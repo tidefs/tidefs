@@ -637,16 +637,23 @@ impl FilesystemVoterMember {
         self.selected.checked_view(self.reader()?).map(|_| ())
     }
 
+    fn checked_observation(
+        &self,
+        range: Option<(std::num::NonZeroU64, u64, u32)>,
+    ) -> Result<crate::namespace::CheckedFilesystemRead, Error> {
+        let (_, view, _) = self.reader()?.inspect_catalog(0.into(), CatalogUse::VerifyFilesystemBinding)?;
+        if view.filesystem_binding != Some(self.selected) {
+            return Err(Error::FilesystemBindingMismatch);
+        }
+        view.checked_filesystem_read(self.selected.binding.dataset, self.selected.cursor.root, range)
+    }
+
     pub fn entries(&self) -> Result<DirectoryEntries, Error> {
-        self.selected
-            .checked_view(self.reader()?)?
-            .voter_entries(self.selected.binding.dataset)
+        Ok(self.checked_observation(None)?.entries())
     }
 
     pub fn lookup(&self, name: &[u8]) -> Result<Option<NamedFile>, Error> {
-        self.selected
-            .checked_view(self.reader()?)?
-            .voter_lookup(self.selected.binding.dataset, name)
+        self.checked_observation(None)?.lookup(name)
     }
 
     pub fn read_inode(
@@ -655,12 +662,7 @@ impl FilesystemVoterMember {
         offset: u64,
         size: u32,
     ) -> Result<Option<(NamedFile, Vec<u8>)>, Error> {
-        self.selected.checked_view(self.reader()?)?.voter_inode(
-            self.selected.binding.dataset,
-            inode,
-            offset,
-            size,
-        )
+        Ok(self.checked_observation(Some((inode, offset, size)))?.into_file())
     }
 
     pub fn read(&self, name: &[u8]) -> Result<Vec<u8>, Error> {

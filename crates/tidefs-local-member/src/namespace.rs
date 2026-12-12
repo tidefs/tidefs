@@ -265,6 +265,39 @@ pub struct NamedFile {
 }
 /// Ordered raw names and inode identities captured by one successful directory open.
 pub type DirectoryEntries = Vec<(Vec<u8>, NonZeroU64)>;
+/// Namespace and optional reply bytes observed during one logical-root check.
+/// Neither this value nor a decoded name survives the observation request.
+pub(super) struct CheckedFilesystemRead {
+    names: Names,
+    inodes: Inodes,
+    file: Option<(NamedFile, Vec<u8>)>,
+}
+
+impl CheckedFilesystemRead {
+    pub(super) fn entries(self) -> DirectoryEntries {
+        self.names.into_iter().collect()
+    }
+
+    pub(super) fn lookup(&self, name: &[u8]) -> Result<Option<NamedFile>, Error> {
+        valid_name(name)?;
+        let Some(&inode) = self.names.get(name) else { return Ok(None); };
+        self.info(inode).map(Some)
+    }
+
+    pub(super) fn into_file(self) -> Option<(NamedFile, Vec<u8>)> {
+        self.file
+    }
+
+    fn info(&self, inode: NonZeroU64) -> Result<NamedFile, Error> {
+        let placement = self.inodes.get(&inode).ok_or(Error::InvalidNamespace)?;
+        Ok(NamedFile {
+            inode,
+            size: placement.frame.payload_len,
+            links: live_links(&self.names, inode),
+        })
+    }
+}
+
 impl Filesystem {
     fn directory(
         &self,
@@ -547,22 +580,39 @@ impl PoolView<'_> {
         Ok((root, bytes))
     }
 
-    pub(super) fn voter_entries(&self, id: DatasetId) -> Result<DirectoryEntries, Error> {
-        fs(&self.catalog, id)?.entries(self.reader, id)
-    }
-
-    pub(super) fn voter_lookup(&self, id: DatasetId, name: &[u8]) -> Result<Option<NamedFile>, Error> {
-        valid_name(name)?;
-        fs(&self.catalog, id)?.probe(self.reader, id, name)
-    }
-
-    pub(super) fn voter_inode(&self, id: DatasetId, inode: NonZeroU64, offset: u64, size: u32) -> Result<Option<(NamedFile, Vec<u8>)>, Error> {
+    pub(super) fn checked_filesystem_read(
+        &self,
+        id: DatasetId,
+        expected: [u8; 32],
+        range: Option<(NonZeroU64, u64, u32)>,
+    ) -> Result<CheckedFilesystemRead, Error> {
         let fs = fs(&self.catalog, id)?;
-        let Some(&placement) = fs.inodes.get(&inode) else { return Ok(None); };
-        let pin = fs.observe_pin(self.reader, id, inode, placement, None)?;
-        let (file_size, links) = pin.info();
-        let bytes = pin.read_at(self.reader, offset, size)?;
-        Ok(Some((NamedFile { inode, size: file_size, links }, bytes)))
+        let (names, table) = fs.directory(self.reader, id)?;
+        let inodes = read_inodes(self.reader, id, table, &names)?;
+        let mut captured = Vec::new();
+        let actual = logical_root_observing(self.reader, id, &names, &inodes, None, |inode, bytes| {
+            if let Some((wanted, offset, size)) = range {
+                if inode == wanted {
+                    let start = offset.min(bytes.len() as u64) as usize;
+                    let count = (bytes.len() - start).min(size as usize);
+                    captured.extend_from_slice(&bytes[start..start + count]);
+                }
+            }
+        })?;
+        if actual != expected {
+            return Err(Error::FilesystemBindingMismatch);
+        }
+        let mut checked = CheckedFilesystemRead { names, inodes, file: None };
+        if let Some((inode, _, _)) = range {
+            let birth = fs.inodes.get(&inode);
+            if birth != checked.inodes.get(&inode) {
+                return Err(Error::InvalidNamespace);
+            }
+            if birth.is_some() {
+                checked.file = Some((checked.info(inode)?, captured));
+            }
+        }
+        Ok(checked)
     }
 
     pub fn read_named_file(&self, id: DatasetId, name: &[u8]) -> Result<Vec<u8>, Error> {
@@ -583,6 +633,14 @@ fn logical_root(
 fn logical_root_replacing(
     reader: &MemberReader, id: DatasetId, names: &Names, inodes: &Inodes,
     replacement: Option<(NonZeroU64, &[u8])>,
+) -> Result<[u8; 32], Error> {
+    logical_root_observing(reader, id, names, inodes, replacement, |_, _| {})
+}
+
+fn logical_root_observing(
+    reader: &MemberReader, id: DatasetId, names: &Names, inodes: &Inodes,
+    replacement: Option<(NonZeroU64, &[u8])>,
+    mut observe: impl FnMut(NonZeroU64, &[u8]),
 ) -> Result<[u8; 32], Error> {
     if inodes.contains_key(&NonZeroU64::MIN) {
         return Err(Error::InvalidNamespace);
@@ -608,6 +666,7 @@ fn logical_root_replacing(
         h.update(&inode.get().to_le_bytes());
         h.update(&(bytes.len() as u64).to_le_bytes());
         h.update(bytes);
+        observe(*inode, bytes);
     }
     Ok(*h.finalize().as_bytes())
 }
