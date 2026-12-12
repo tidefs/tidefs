@@ -793,6 +793,13 @@ published for both singleton and grouped packs. Cut log SHA-256
 These are local canonical block results, not physical power-cut, named Pool,
 native, S3, or cluster qualification.
 
+**Taken — snajpagent, isolate the allocation that requires an authoritative bank move.**
+Compare an active allocator scanner with and without cleaning on the same
+standalone canonical ublk geometry and retained generations. Require an
+otherwise impossible hole allocation to spend the moved frame with the
+original fd and recover live and snapshot bytes independently. No format,
+write-path or job policy change.
+
 **A completed bank move stays visible after a no-space write.** The
 standalone canonical ublk job discards allocation scans from its old cut
 only after confirming pack publication. On Linux `7.0.0-44-generic`, a
