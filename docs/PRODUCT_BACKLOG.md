@@ -12932,6 +12932,11 @@ Read-only reopen kept the original receipt and could still serve the
 logical bytes. This check hashes only rebuilt shards on the repair path;
 it does not change ordinary reads or the full-stripe rewrite policy.
 
+**Taken — snajpagent, check whether losing members hides a raw `4+2` decision.**
+Compare the same four survivors before and after the first canonical
+selection on an omitted member. Model the recovery boundary; do not
+change import, the selector format, or allocation.
+
 **Cold `4+2` composition still refuses absent receipt targets.**
 In two [Linux loop runs](../validation/performance/hosted-singleton/EC-COLD-ROSTER.md),
 ordinary receipt-backed reads reconstructed the exact canonical and volume
