@@ -6739,12 +6739,23 @@ The migration paths match the tested archive; concurrent master changes
 outside those paths are not part of this package evidence. This run did not
 qualify the instrumented runtime, xfstests, or any physical hardware.
 
-**Taken — session b851, M3 native directory leaf split and insertion.**
-Unchanged xfstests `generic/001` fills a directory leaf at `sub/b.5`. Split
-full leaves and update indexed branches with the existing balanced page
-format, retaining untouched page keys and receipts. Check the real native
-writer, cold selector recovery, and FUSE readback. This excludes rename,
-unlink, new media formats and FUSE writer changes.
+**M3 native create splits full indexed directory leaves.**
+Create and mkdir split by serialized row boundaries, rebalance the existing
+indexed tree and keep original page keys and receipts for untouched subtrees.
+On the installed Linux 7.3.8 package, 31 focused QEMU cases verified the first
+split, edits in a branched directory, a rotated tree, selector fault recovery,
+refusal of a damaged staged leaf, and exact cold native and FUSE readback.
+The focused fixture confirmed that one of three pages and four of seven pages
+kept their original placement receipts after the corresponding edits.
+Coq checked split order and ranks and rotation order; that is model evidence.
+Focused evidence: `26bb721bd26cd7597a865b1abdd0414758d75d4c59a42f312b0fabcce9b00961`.
+Unchanged xfstests `generic/001` passed the former `sub/b.5` failure and
+first failed when moving `small.5` to `small.last` returned `EPERM`; cleanup
+still failed on unlink. The failed trace took 303.44 s (prior matching ext4
+row passed in 3.405 s); these timings do not qualify performance. The native
+writer still decodes the selected directory's page rows and publishes a new
+full manifest. Next investigate that cost alongside the missing namespace
+mutation. Xfstests evidence: `0179428fe82ac3ad203103685ef75d0f7d9e3b54b030ea60cffa9375d0a71a7d`.
 
 **M3 native create promotes inline directories to a single indexed leaf.**
 Create and mkdir can now add a name after 1,024 inline directory bytes.
@@ -6756,8 +6767,7 @@ models checked successfully; they do not prove executable conformance.
 Package evidence: `c92817cf114bef9ce248f2ad3692e6f1fdc5c8f30e5d99515fe65ed86dd3b077`.
 Unchanged xfstests `generic/001` passed the former `sub/i00.0` failure and
 stopped at `sub/b.5`, where the single leaf filled. The row failed in
-166.52 s; cleanup still does not support unlink. Branch writes and leaf
-splits remain unsupported, and neither POSIX nor performance is qualified.
+166.52 s; cleanup still does not support unlink. This earlier checkpoint did not yet support branch writes or splits.
 Xfstests evidence: `68498c52b7a3a899690126f6503cbd3543c2173b9c7dbd75b0afecebe1b983f0`.
 
 **M3 native buffered EOF writes up to 128 KiB per transaction.** A

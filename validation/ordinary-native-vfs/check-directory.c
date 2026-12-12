@@ -34,12 +34,14 @@ static int later(struct timespec a, struct timespec b)
 
 static void seeded_files(int fd, int count, int seed)
 {
-    char path[7 + 1 + 222 + 1];
+    const size_t width = count >= 16 ? 225 : 222;
+    char path[7 + 225 + 1];
     memcpy(path, "subdir/", 7);
-    memset(path + 7, 'z', 222);
-    path[7 + 222] = 0;
+    memset(path + 7, 'z', width);
+    path[7 + width] = 0;
     for (int i = 0; i < count; ++i) {
-        path[7 + 221] = (char)('0' + i);
+        path[7 + width - 2] = (char)('0' + i / 10);
+        path[7 + width - 1] = (char)('0' + i % 10);
         if (seed)
             CHECK(create_child(fd, path, 1) == 0);
         struct stat s = attr(fd, path);
@@ -58,7 +60,7 @@ int main(int argc, char **argv)
 
     CHECK(argc == 5);
     int fill = atoi(argv[4]);
-    CHECK(fill == 0 || fill == 4 || fill == 5);
+    CHECK(fill == 0 || fill == 4 || fill == 5 || fill == 16 || fill == 20 || fill == 36);
     regular = !strcmp(argv[3], "regular");
     CHECK(regular || !strcmp(argv[3], "directory"));
     child = regular ? "create-new" : "mkdir-new";

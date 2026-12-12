@@ -3,6 +3,7 @@
 mod content;
 mod create;
 mod directory;
+mod directory_edit;
 mod envelope;
 mod fold;
 mod growth;

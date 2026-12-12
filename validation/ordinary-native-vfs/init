@@ -56,7 +56,7 @@ check_entries() {
     fi
 }
 create_kind=$($bb sed -n 's/.* tidefs_create_kind=\([a-z]*\).*/\1/p' /proc/cmdline)
-create_fill=$($bb sed -n 's/.* tidefs_create_fill=\([045]\).*/\1/p' /proc/cmdline)
+create_fill=$($bb sed -n 's/.* tidefs_create_fill=\([0-9][0-9]*\).*/\1/p' /proc/cmdline)
 case "$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)" in
 seed)
     tidefsctl pool create --zero "$p" --no-mount --devices "$f"

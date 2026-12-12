@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Insert one empty inode into an inline parent in the ordinary named filesystem.
 use super::{
-    directory,
+    directory_edit::{self, Key},
     envelope::{self, metadata_key, u16_at, u64_at},
     fold::{alloc, append_row, push, replace_edge, set64, successor, verify_prepared_graph},
     namespace::{read_edge, u32_at, CTIME_OFFSET, MAX_INODES, MTIME_OFFSET},
@@ -108,63 +108,6 @@ fn add_bitmap(old: &[u8], child: u64, next: u64, count: u64, generation: u64) ->
         set64(&mut sb, offset, field);
     }
     Ok(sb)
-}
-
-type Key = [u8; 32];
-
-// Keep all nonmutated page rows. The changed leaf's one row, when present,
-// follows its directory header in the canonical userspace manifest order.
-fn directory_rows<'a>(
-    root: &'a [u8],
-    manifest: &[u8],
-    objects: &crate::ordinary::object::Objects<'_>,
-    page: &'a mut Option<(Key, KVVec<u8>)>,
-    id: [u8; 16],
-    tx: u64,
-) -> Result<&'a [u8]> {
-    let body = root.get(36..).ok_or_else(dirty)?;
-    match u16_at(root, 10)? {
-        wire::DIRECTORY_INLINE => Ok(body),
-        wire::DIRECTORY_INDEXED => {
-            let key: Key = body.try_into().map_err(|_| dirty())?;
-            let edge = manifest[wire::MANIFEST_HEADER..]
-                .chunks_exact(wire::MANIFEST_ROW_BYTES)
-                .find(|row| row[0] == 8 && row[4..36] == key)
-                .ok_or_else(dirty)?;
-            *page = Some((key, read_edge(objects, edge, wire::DIRECTORY_PAGE_MAX)?));
-            directory::single_leaf(
-                &page.as_ref().ok_or_else(dirty)?.1,
-                key,
-                id,
-                u64_at(root, 12)?,
-                u64_at(root, 28)?,
-                tx,
-            )
-        }
-        _ => Err(dirty()),
-    }
-}
-
-fn insert_entry(old: &[u8], r: &Create<'_>, child: u64, gen: u64) -> Result<KVVec<u8>> {
-    let mut tail = old;
-    while !tail.is_empty() {
-        let (name, rest) = directory::name(tail)?;
-        match name.cmp(r.name) {
-            core::cmp::Ordering::Less => tail = rest.get(20..).ok_or_else(dirty)?,
-            core::cmp::Ordering::Equal => return Err(code::EEXIST),
-            core::cmp::Ordering::Greater => break,
-        }
-    }
-    let offset = old.len() - tail.len();
-    let mut out = alloc(&old[..offset])?;
-    out.extend_from_slice(&(r.name.len() as u32).to_le_bytes(), GFP_KERNEL)?;
-    out.extend_from_slice(r.name, GFP_KERNEL)?;
-    out.extend_from_slice(
-        &wire::directory_entry_fields(child, gen, r.kind.wire_kind()),
-        GFP_KERNEL,
-    )?;
-    out.extend_from_slice(tail, GFP_KERNEL)?;
-    Ok(out)
 }
 
 fn new_inode(r: &Create<'_>, child: u64, gen: u64) -> Result<KVVec<u8>> {
@@ -310,7 +253,7 @@ pub(super) fn plan(
     let sb = add_bitmap(&state.superblock, child, next, count, generation)?;
     let mut parent_inode = None;
     let mut parent_directory = None;
-    let mut leaf_change = None;
+    let mut page_change = None;
     let mut has_superblock = false;
     for (i, row) in manifest[wire::MANIFEST_HEADER..]
         .chunks_exact_mut(wire::MANIFEST_ROW_BYTES)
@@ -359,41 +302,24 @@ pub(super) fn plan(
             3 if parent_directory.is_none() => {
                 let old = read_edge(&objects, row, wire::DIRECTORY_PAGE_MAX)?;
                 if u64_at(&old, 12)? == r.parent {
-                    let mut old_page = None;
-                    let old_rows = directory_rows(
+                    let start = wire::MANIFEST_HEADER + (i + 1) * wire::MANIFEST_ROW_BYTES;
+                    let prior = directory_edit::page_edges(&state.manifest[start..]);
+                    let edit = directory_edit::insert(
                         &old,
-                        &state.manifest,
+                        prior,
                         &objects,
-                        &mut old_page,
                         id,
                         selected.transaction,
-                    )?;
-                    let rows = insert_entry(old_rows, r, child, generation)?;
-                    let count = u64_at(&old, 28)?.checked_add(1).ok_or(code::ENOSPC)?;
-                    let prior = old_page.map(|(key, _)| key);
-                    let indexed = prior.is_some() || rows.len() > wire::DIRECTORY_INLINE_MAX;
-                    let mut bytes = alloc(&wire::directory_header(
-                        if indexed {
-                            wire::DIRECTORY_INDEXED
-                        } else {
-                            wire::DIRECTORY_INLINE
-                        },
-                        r.parent,
+                        tx,
                         generation,
-                        count,
-                    ))?;
-                    if indexed {
-                        let (key, page) = directory::stage_leaf(id, r.parent, tx, count, &rows)?;
-                        if !vacant(key) {
-                            return Err(dirty());
-                        }
-                        bytes.extend_from_slice(&key, GFP_KERNEL)?;
-                        leaf_change = Some((i + 1, prior, key, page));
-                    } else {
-                        bytes.extend_from_slice(&rows, GFP_KERNEL)?;
-                    }
-                    replace_edge(row, pdir, &bytes);
-                    parent_directory = Some(bytes);
+                        r.name,
+                        child,
+                        r.kind.wire_kind(),
+                        vacant,
+                    )?;
+                    replace_edge(row, pdir, &edit.root);
+                    parent_directory = Some(edit.root);
+                    page_change = Some((start, prior.len(), edit.edges, edit.pages));
                 }
             }
             6 => return Err(unsupported()),
@@ -403,28 +329,16 @@ pub(super) fn plan(
     if !has_superblock {
         return Err(dirty());
     }
-    let mut graph = KVVec::new();
-    if let Some((i, prior, key, page)) = leaf_change {
-        let start = wire::MANIFEST_HEADER + i * wire::MANIFEST_ROW_BYTES;
-        let mut next = alloc(&manifest[..start])?;
-        append_row(&mut next, 8, key, &page)?;
-        let mut tail = &manifest[start..];
-        if let Some(old) = prior {
-            let edge = tail.get(..wire::MANIFEST_ROW_BYTES).ok_or_else(dirty)?;
-            if edge[0] != 8 || edge[4..36] != old {
-                return Err(dirty());
-            }
-            tail = &tail[wire::MANIFEST_ROW_BYTES..];
-        } else {
-            nrows = nrows.checked_add(1).ok_or(code::ENOSPC)?;
-            set64(&mut next, 28, nrows);
-        }
-        next.extend_from_slice(tail, GFP_KERNEL)?;
-        manifest = next;
-        // Prepend the optional leaf. Every original object stays at its
-        // old distance from the selector, including the parent directory.
-        push(&mut graph, page, key)?;
-    }
+    let (start, removed, edges, mut graph) = page_change.ok_or_else(dirty)?;
+    nrows = nrows
+        .checked_sub((removed / wire::MANIFEST_ROW_BYTES) as u64)
+        .and_then(|n| n.checked_add((edges.len() / wire::MANIFEST_ROW_BYTES) as u64))
+        .ok_or_else(dirty)?;
+    let mut next = alloc(&manifest[..start])?;
+    set64(&mut next, 28, nrows);
+    next.extend_from_slice(&edges, GFP_KERNEL)?;
+    next.extend_from_slice(&manifest[start + removed..], GFP_KERNEL)?;
+    let manifest = next;
     let child_inode = new_inode(r, child, generation)?;
     let child_dir = if r.kind == Kind::Directory {
         Some(alloc(&wire::directory_header(
@@ -515,43 +429,34 @@ pub(super) fn recover(
         return Err(dirty());
     }
     let mut table = None;
-    for edge in rows.chunks_exact(wire::MANIFEST_ROW_BYTES) {
-        let k: [u8; 32] = edge[4..36].try_into().map_err(|_| dirty())?;
+    let row_len = wire::MANIFEST_ROW_BYTES;
+    for (i, edge) in rows.chunks_exact(row_len).enumerate() {
+        let k: Key = edge[4..36].try_into().map_err(|_| dirty())?;
         if edge[0] == 3 && held.index.sequence(k) == Some(index) {
             if table.is_some() {
                 return Err(dirty());
             }
-            table = Some(read_edge(&objects, edge, wire::DIRECTORY_PAGE_MAX)?);
+            table = Some((
+                read_edge(&objects, edge, wire::DIRECTORY_PAGE_MAX)?,
+                (i + 1) * row_len,
+            ));
         }
     }
-    let table = table.ok_or_else(dirty)?;
+    let (table, at) = table.ok_or_else(dirty)?;
     let parent = u64_at(&table, 12)?;
-    let pages = usize::from(u16_at(&table, 10)? == wire::DIRECTORY_INDEXED);
-    let mut leaf = None;
-    let mut tail = directory_rows(
+    let (name, pages) = directory_edit::prepared_entry(
         &table,
-        &manifest,
+        directory_edit::page_edges(&rows[at..]),
         &objects,
-        &mut leaf,
         id,
         requested.transaction,
+        child,
     )?;
     let first = suffix.checked_sub(2 * pages as u64).ok_or_else(dirty)?;
-    let mut name = None;
-    while !tail.is_empty() {
-        let (entry, rest) = directory::name(tail)?;
-        if u64_at(rest, 0)? == child {
-            if name.is_some() {
-                return Err(dirty());
-            }
-            name = Some(entry);
-        }
-        tail = rest.get(20..).ok_or_else(dirty)?;
-    }
     let request = Create {
         kind,
         parent,
-        name: name.ok_or_else(dirty)?,
+        name: &name,
         mode: u32_at(&inode, 32)?,
         uid: u32_at(&inode, 36)?,
         gid: u32_at(&inode, 40)?,

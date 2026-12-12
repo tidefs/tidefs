@@ -17,7 +17,7 @@ use kernel::{
     rbtree::{RBTree, RBTreeNode},
 };
 
-const HEADER: usize = 33;
+pub(super) const HEADER: usize = 33;
 type Key = [u8; 32];
 
 pub(super) fn name(bytes: &[u8]) -> Result<(&[u8], &[u8])> {
@@ -103,56 +103,11 @@ pub(super) struct Pages<'a, 'member> {
 }
 
 #[inline(never)]
-fn page_key(bytes: &[u8], id: [u8; 16]) -> Key {
+pub(super) fn page_key(bytes: &[u8], id: [u8; 16]) -> Key {
     let mut hash = blake3::Hasher::new();
     hash.update(wire::DIRECTORY_PAGE_DOMAIN);
     hash.update(bytes);
     scope_filesystem_key(id, *hash.finalize().as_bytes())
-}
-
-// The mutations currently support one indexed leaf, not a branch. The
-// selected predecessor has already passed Pages::load and its manifest.
-pub(super) fn single_leaf<'a>(
-    page: &'a [u8],
-    key: Key,
-    id: [u8; 16],
-    owner: u64,
-    count: u64,
-    tx: u64,
-) -> Result<&'a [u8]> {
-    if !page.starts_with(&wire::DIRECTORY_PAGE_MAGIC)
-        || u64_at(page, 8)? != owner
-        || !(1..=tx).contains(&u64_at(page, 16)?)
-        || u64_at(page, 25)? != count
-        || page_key(page, id) != key
-    {
-        return Err(dirty());
-    }
-    if page[24] != 1 {
-        return Err(crate::ordinary::unsupported());
-    }
-    page.get(HEADER..)
-        .filter(|rows| rows.len() <= wire::DIRECTORY_LEAF_MAX)
-        .ok_or_else(dirty)
-}
-
-pub(super) fn stage_leaf(
-    id: [u8; 16],
-    owner: u64,
-    tx: u64,
-    count: u64,
-    rows: &[u8],
-) -> Result<(Key, KVVec<u8>)> {
-    if rows.len() > wire::DIRECTORY_LEAF_MAX {
-        return Err(crate::ordinary::unsupported());
-    }
-    let mut page = super::fold::alloc(&wire::DIRECTORY_PAGE_MAGIC)?;
-    page.extend_from_slice(&owner.to_le_bytes(), GFP_KERNEL)?;
-    page.extend_from_slice(&tx.to_le_bytes(), GFP_KERNEL)?;
-    page.push(1, GFP_KERNEL)?;
-    page.extend_from_slice(&count.to_le_bytes(), GFP_KERNEL)?;
-    page.extend_from_slice(rows, GFP_KERNEL)?;
-    Ok((page_key(&page, id), page))
 }
 
 impl<'a, 'member> Pages<'a, 'member> {

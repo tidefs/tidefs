@@ -271,6 +271,37 @@ def selected_payload_damage(disk):
     assert f'ordinary member: payload checksum mismatch at {payload}' in output, output[-6000:]
 
 
+def create_pages(path, selector):
+    # Inspect the test fixture's selected manifest, not an alternate mount
+    # reader. Each page must keep exactly the same adjacent receipt frame.
+    with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        frames = {}
+        manifests = {}
+        manifest_checksum = None
+        at = 294912
+        while media[at:at + 8] == b'VLOSREC1' and u64(media, at + 16) <= u64(selector, 8):
+            end = at + 96 + u64(media, at + 24)
+            if media[at + 10:at + 12] == b'\x01\0':
+                magic = media[at + 96:at + 104]
+                if magic == b'VLFSPLAN':
+                    manifests[u64(media, at + 32)] = (at + 96, end)
+                if magic == b'VFSROOT1':
+                    manifest_checksum = u64(media, at + 96 + 60)
+                if magic == b'VFSDPAGE':
+                    key = media[at + 56:at + 88]
+                    receipt = end + 128
+                    assert media[receipt:receipt + 8] == b'VLOSREC1'
+                    assert u64(media, receipt + 16) == u64(media, at + 16) + 1
+                    assert key not in frames
+                    frames[key] = (at, u64(media, at + 112), media[at + 120],
+                                   media[receipt:receipt + 128 + u64(media, receipt + 24)])
+            at = end + 128
+        start, end = manifests[manifest_checksum]
+        return {key: frames[key] for row in range(start + 36, end, 44)
+                if media[row:row + 2] == b'\x08\0'
+                for key in [media[row + 4:row + 36]]}
+
+
 def native_create(seed, kind, fill=0):
     prefix = 'create' if kind == 'regular' else 'mkdir'
 
@@ -298,6 +329,7 @@ def native_create(seed, kind, fill=0):
     assert original == [original[0]] * 3
     generation, birth = struct.unpack_from('<QQ', original[0])
     first = (generation + 1) & 1
+    old_pages = create_pages(seed, original[0]) if fill >= 16 else None
     for label, fail in [('acknowledged', None), ('before-first-normal', first)]:
         path = work / f'{label_base}-{label}.raw'
         sp.run(['cp', '--sparse=always', seed, path], check=True)
@@ -311,6 +343,22 @@ def native_create(seed, kind, fill=0):
         stage = selectors(path)
         new = stage[2]
         assert u64(new, 0) == generation + 1 and u64(new, 8) > birth
+        if old_pages is not None:
+            new_pages = create_pages(path, new)
+            retained = old_pages.keys() & new_pages.keys()
+            assert all(old_pages[key] == new_pages[key] for key in retained)
+            if fill == 16:
+                assert [v[2] for v in old_pages.values()] == [1]
+                assert [v[2] for v in new_pages.values()] == [1, 1, 2]
+                assert not retained
+            else:
+                assert len(new_pages) == len(old_pages)
+                assert max(v[2] for v in new_pages.values()) == (2 if fill == 20 else 3)
+                assert len(new_pages) == (3 if fill == 20 else 7)
+                assert len(new_pages) - len(retained) == max(v[2] for v in new_pages.values())
+            (evidence / f'{label_base}-{label}-pages.txt').write_text(
+                f'old={len(old_pages)} new={len(new_pages)} retained={len(retained)} '
+                f'height={max(v[2] for v in new_pages.values())}\n')
         if fault is None:
             assert stage == [new] * 3
             expected = inode(live)
@@ -948,6 +996,12 @@ for shape in ('inline', 'indexed', 'sparse'):
         native_create(disk, 'regular')
         native_create(disk, 'regular', fill=4)
         native_create(disk, 'directory', fill=5)
+        # 16 x 249 + 32 = 4016 bytes; the next entry splits this leaf.
+        native_create(disk, 'regular', fill=16)
+        # Already branched: insert into the left leaf, keeping the right.
+        native_create(disk, 'directory', fill=20)
+        # Three successive byte splits on the right force an AVL rotation.
+        native_create(disk, 'directory', fill=36)
         native_growth(disk)
         fault_arms(disk)
         for phase in ('write', 'cut'):

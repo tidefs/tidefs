@@ -156,8 +156,24 @@ Proof. now rewrite drop_rank_has_exact_suffix. Qed.
 Theorem rotate_preserves_exact_view a b c :
   rows (Join (Join a b) c) = rows (Join a (Join b c)).
 Proof. simpl. symmetry. apply app_assoc. Qed.
+(* Splitting an over-budget leaf keeps exact order and rank. Rotating a
+   new spine does not change retained subtree rows or their bindings. *)
+Theorem leaf_split_has_exact_rows_and_count entries cut :
+  let t := Join (Leaf (firstn cut entries)) (Leaf (skipn cut entries)) in
+  rows t = entries /\ count t = length entries.
+Proof.
+  simpl. assert (E := firstn_skipn cut entries). split; [exact E|].
+  rewrite <- length_app. now rewrite E.
+Qed.
+
+Theorem double_rotation_preserves_order a b c d :
+  rows (Join (Join a (Join b c)) d) = rows (Join (Join a b) (Join c d)).
+Proof. simpl. repeat rewrite <- app_assoc. reflexivity. Qed.
 End OrderedWindows.
 
 Print Assumptions count_is_logical_length.
 Print Assumptions bounded_window_has_exact_ranks.
 Print Assumptions rotate_preserves_exact_view.
+
+Print Assumptions leaf_split_has_exact_rows_and_count.
+Print Assumptions double_rotation_preserves_order.
