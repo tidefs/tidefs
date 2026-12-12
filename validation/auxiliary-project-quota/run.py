@@ -62,7 +62,8 @@ CONTRACT = sys.argv[4:] == ['shared-contract']
 LAYERED = sys.argv[4:] == ['layered']
 IDENTITY = sys.argv[4:] == ['quota-identity']
 HARD_LIMITS = sys.argv[4:] == ['hard-limits']
-LIVE_HARD_LIMITS = sys.argv[4:] == ['live-hard-limits']
+HARD_INODE_LIMITS = sys.argv[4:] == ['hard-inode-limits']
+LIVE_HARD_LIMITS = sys.argv[4:] == ['live-hard-limits'] or HARD_INODE_LIMITS
 QUOTA_OWNER = sys.argv[4:] == ['quota-owner']
 LEGACY_QUOTA_OWNER = sys.argv[4:] == ['legacy-quota-owner']
 UNMARKED_QUOTA_OWNER = sys.argv[4:] == ['unmarked-quota-owner'] or LEGACY_QUOTA_OWNER
@@ -144,7 +145,8 @@ class Volume:
     def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None,
                  mirror=(), retire_gate=None, pack_dir=None, stage_gate=None, create_trace=None,
                  link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False, mirror_read_gate=None, link_readback=False, stop_timeout=20,
-                 quota_identity=None, stage_release=None, quota_max_kib=None, require_quota_owner=False, pack_trace=None, alloc_probe=None):
+                 quota_identity=None, stage_release=None, quota_max_kib=None, require_quota_owner=False,
+                 pack_trace=None, alloc_probe=None, quota_max_inodes=None):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -157,6 +159,8 @@ class Volume:
             args += ['--pack-quota-identity', quota_identity]
         if quota_max_kib is not None:
             args += ['--pack-quota-max-kib', quota_max_kib]
+        if quota_max_inodes is not None:
+            args += ['--pack-quota-max-inodes', quota_max_inodes]
         if require_quota_owner:
             args += ['--require-pack-quota-owner']
         if readonly:
@@ -718,13 +722,62 @@ def live_hard_limits(left, right):
     control = os.environ.get('TIDEFS_TEST_ATTACH_ONLY_CEILINGS') == '1'
     policy = dict(follow=True, quota_identity='21:24601', quota_max_kib='16:32')
     slots = set(Path('/sys/class/ublk-char').iterdir())
+    initial, raised = (2, 4) if HARD_INODE_LIMITS else (16, 28)
 
-    def limit(project_kib):
-        sp.run([ROOT / 'quota', DEVICE, '21', str(project_kib)], check=True, timeout=10)
-        assert project_charge(21)[0] == project_kib
+    def limit(value):
+        if HARD_INODE_LIMITS:
+            inode_limit(value)
+        else:
+            sp.run([ROOT / 'quota', DEVICE, '21', str(value)], check=True, timeout=10)
+            assert project_charge(21)[0] == value
 
     def check_refusal(log):
-        assert 'hard quotas exceed declared ceilings: project 28/16 KiB, group 32/32 KiB' in log.read_text(), log.read_text()
+        error = ('hard inode quotas exceed declared ceilings: project 4/2, group 4/4'
+                 if HARD_INODE_LIMITS else
+                 'hard quotas exceed declared ceilings: project 28/16 KiB, group 32/32 KiB')
+        assert error in log.read_text(), log.read_text()
+
+    def inode_limit(value, group=False):
+        args = ['--group'] if group else []
+        raw = sp.check_output([ROOT / 'quota', *args, '--inodes', DEVICE,
+                               '24601' if group else '21', str(value)], text=True, timeout=10)
+        assert int(raw.split()[0]) == value, raw
+
+    if HARD_INODE_LIMITS:
+        policy['quota_max_inodes'] = '2:4'
+        before = hashlib.sha256(left.image.read_bytes()).digest()
+        base = [CLI, 'block', 'attach', left.target, *left.common, '--pack-follow',
+                '--pack-copy-dir', left.directory, '--pack-bytes', '12288',
+                '--pack-quota-identity', '21:24601']
+        inode_args = ['--pack-quota-max-inodes', '2:4']
+        checks = [*base, '--pack-quota-max-kib', '16:32', *inode_args]
+
+        def refuse(args, expected):
+            child = sp.run(args, stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=15)
+            assert child.returncode != 0 and expected in child.stdout, child.stdout
+            assert set(Path('/sys/class/ublk-char').iterdir()) == slots
+            assert not left.packs() and hashlib.sha256(left.image.read_bytes()).digest() == before
+            print(child.stdout.strip(), flush=True)
+
+        refuse([*base, *inode_args], '--pack-quota-max-kib')
+        refuse([*base, '--pack-quota-max-kib', '16:32', '--pack-quota-max-inodes', '0:4'],
+               'expected nonzero decimal inode limits')
+        refuse(checks, 'project 21 has no hard inode limit')
+        inode_limit(2)
+        refuse(checks, 'group 24601 has no hard inode limit')
+        inode_limit(8, group=True)
+        refuse(checks, 'project 2/2, group 8/4')
+        inode_limit(4, group=True)
+        inode_limit(4)
+        refuse(checks, 'project 4/2, group 4/4')
+        inode_limit(2)
+        fd = os.open(left.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            refuse(checks, 'busy')
+        finally:
+            os.close(fd)
+        print('PASS: missing, excessive and busy inode policy refused before ublk export', flush=True)
 
     staged, release = ROOT / 'quota-stage', ROOT / 'quota-release'
     with left.attached('quota-link-drift', stage_gate=staged, stage_release=release, **policy) as (a, log):
@@ -733,20 +786,20 @@ def live_hard_limits(left, right):
             until(lambda: staged.is_file() and staged.stat().st_size != 0, log.read_text)
             assert tuple(map(int, staged.read_text().split())) == (3 * BLOCK, 3 * BLOCK)
             assert project_charge(21) == (16, 4 * BLOCK) and not left.packs()
-            limit(28)
+            limit(raised)
         finally:
             release.touch()
         if control:
             installed(left, a, 0x21)
         else:
-            until(lambda: project_charge(21) == (28, BLOCK), log.read_text)
+            until(lambda: project_charge(21) == (16 if HARD_INODE_LIMITS else 28, BLOCK), log.read_text)
             assert not left.packs()
         exact(a, 0x21)
         assert left.diskseq == seq
     if not control:
         check_refusal(log)
-    assert project_charge(21) == (28, BLOCK) and not left.packs()
-    limit(16)
+    assert project_charge(21) == (16 if HARD_INODE_LIMITS else 28, BLOCK) and not left.packs()
+    limit(initial)
 
     trace = ROOT / 'quota-creates'
     with left.attached('quota-create-drift', create_trace=trace, **policy) as (a, log):
@@ -756,7 +809,7 @@ def live_hard_limits(left, right):
         workers = [task for task in tasks.iterdir()
                    if (task / 'comm').read_text().strip() == 'tidefs-pack-cop']
         assert len(workers) == 1, workers
-        limit(28)
+        limit(raised)
         write(a, 0x43)
         if control:
             installed(left, a, 0x43, old=old)
@@ -770,8 +823,8 @@ def live_hard_limits(left, right):
     attempts = [line for path in ROOT.glob(trace.name + '.*') for line in path.read_text().splitlines()
                 if 'O_TMPFILE' in line and str(left.directory) in line]
     assert len(attempts) == (2 if control else 1), attempts
-    assert project_charge(21) == (28, BLOCK) and not left.packs()
-    limit(16)
+    assert project_charge(21) == (16 if HARD_INODE_LIMITS else 28, BLOCK) and not left.packs()
+    limit(initial)
     with left.attached('quota-restored', **policy) as (a, _):
         installed(left, a, 0x43)
         assert project_charge(21) == (16, 4 * BLOCK)

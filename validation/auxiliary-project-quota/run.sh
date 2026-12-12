@@ -4,8 +4,8 @@ set -eu
 umask 077
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 case ${1-}:${2-}:${3-} in
-    /*:/*:|/*:/*:race|/*:/*:hole-refill|/*:/*:hole-refill-control|/*:/*:growth-refusal|/*:/*:growth-refusal-new-root|/*:/*:growth-retry|/*:/*:growth-retry-stale|/*:/*:reuse|/*:/*:reuse-short|/*:/*:reuse-boundary|/*:/*:removed-pack|/*:/*:selective-pressure|/*:/*:selective-pressure-s3|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:detach-missing|/*:/*:detach-refused|/*:/*:live-refusal-detach|/*:/*:unlink-refusal-detach|/*:/*:retire-header|/*:/*:retire-header-refusal|/*:/*:retire-header-s3|/*:/*:link-sync|/*:/*:link-sync-s3|/*:/*:link-readback-s3|/*:/*:shared-project|/*:/*:shared-inodes|/*:/*:shared-contract|/*:/*:layered|/*:/*:quota-identity|/*:/*:hard-limits|/*:/*:live-hard-limits|/*:/*:quota-owner|/*:/*:live-quota-owner|/*:/*:unmarked-quota-owner|/*:/*:legacy-quota-owner|/*:/*:stage-quota-identity|/*:/*:payload-fault|/*:/*:busy-directory|/*:/*:anonymous-stage|/*:/*:readonly-tier|/*:/*:readonly-tier-s3|/*:/*:wait-interrupt|/*:/*:wait-interrupt-s3|/*:/*:readonly-unlink|/*:/*:readonly-unlink-s3|/*:/*:readonly-prefix|/*:/*:readonly-prefix-s3|/*:/*:readonly-prefix-stale-s3|/*:/*:verified-payload-s3|/*:/*:mirror-overflow-s3|/*:/*:mirror-readback|/*:/*:mirror-stop-put|/*:/*:mirror-stop-get|/*:/*:mirror-stale-put|/*:/*:mirror-stale-get|/*:/*:canonical-slot-reuse|/*:/*:pack-start-refusal) ;;
-    *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|hole-refill|hole-refill-control|growth-refusal|growth-refusal-new-root|growth-retry|growth-retry-stale|reuse|reuse-short|reuse-boundary|removed-pack|selective-pressure|selective-pressure-s3|reuse-damaged|full|link-space|mirror-capacity|retire-sync|detach-missing|detach-refused|live-refusal-detach|unlink-refusal-detach|retire-header|retire-header-refusal|retire-header-s3|link-sync|link-sync-s3|link-readback-s3|shared-project|shared-inodes|shared-contract|layered|quota-identity|hard-limits|live-hard-limits|quota-owner|live-quota-owner|unmarked-quota-owner|legacy-quota-owner|stage-quota-identity|payload-fault|busy-directory|anonymous-stage|readonly-tier|readonly-tier-s3|wait-interrupt|wait-interrupt-s3|readonly-unlink|readonly-unlink-s3|readonly-prefix|readonly-prefix-s3|readonly-prefix-stale-s3|verified-payload-s3|mirror-overflow-s3|mirror-readback|mirror-stop-put|mirror-stop-get|mirror-stale-put|mirror-stale-get|canonical-slot-reuse|pack-start-refusal]' >&2; exit 2;;
+    /*:/*:|/*:/*:race|/*:/*:hole-refill|/*:/*:hole-refill-control|/*:/*:growth-refusal|/*:/*:growth-refusal-new-root|/*:/*:growth-retry|/*:/*:growth-retry-stale|/*:/*:reuse|/*:/*:reuse-short|/*:/*:reuse-boundary|/*:/*:removed-pack|/*:/*:selective-pressure|/*:/*:selective-pressure-s3|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:detach-missing|/*:/*:detach-refused|/*:/*:live-refusal-detach|/*:/*:unlink-refusal-detach|/*:/*:retire-header|/*:/*:retire-header-refusal|/*:/*:retire-header-s3|/*:/*:link-sync|/*:/*:link-sync-s3|/*:/*:link-readback-s3|/*:/*:shared-project|/*:/*:shared-inodes|/*:/*:shared-contract|/*:/*:layered|/*:/*:quota-identity|/*:/*:hard-limits|/*:/*:live-hard-limits|/*:/*:hard-inode-limits|/*:/*:quota-owner|/*:/*:live-quota-owner|/*:/*:unmarked-quota-owner|/*:/*:legacy-quota-owner|/*:/*:stage-quota-identity|/*:/*:payload-fault|/*:/*:busy-directory|/*:/*:anonymous-stage|/*:/*:readonly-tier|/*:/*:readonly-tier-s3|/*:/*:wait-interrupt|/*:/*:wait-interrupt-s3|/*:/*:readonly-unlink|/*:/*:readonly-unlink-s3|/*:/*:readonly-prefix|/*:/*:readonly-prefix-s3|/*:/*:readonly-prefix-stale-s3|/*:/*:verified-payload-s3|/*:/*:mirror-overflow-s3|/*:/*:mirror-readback|/*:/*:mirror-stop-put|/*:/*:mirror-stop-get|/*:/*:mirror-stale-put|/*:/*:mirror-stale-get|/*:/*:canonical-slot-reuse|/*:/*:pack-start-refusal) ;;
+    *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|hole-refill|hole-refill-control|growth-refusal|growth-refusal-new-root|growth-retry|growth-retry-stale|reuse|reuse-short|reuse-boundary|removed-pack|selective-pressure|selective-pressure-s3|reuse-damaged|full|link-space|mirror-capacity|retire-sync|detach-missing|detach-refused|live-refusal-detach|unlink-refusal-detach|retire-header|retire-header-refusal|retire-header-s3|link-sync|link-sync-s3|link-readback-s3|shared-project|shared-inodes|shared-contract|layered|quota-identity|hard-limits|live-hard-limits|hard-inode-limits|quota-owner|live-quota-owner|unmarked-quota-owner|legacy-quota-owner|stage-quota-identity|payload-fault|busy-directory|anonymous-stage|readonly-tier|readonly-tier-s3|wait-interrupt|wait-interrupt-s3|readonly-unlink|readonly-unlink-s3|readonly-prefix|readonly-prefix-s3|readonly-prefix-stale-s3|verified-payload-s3|mirror-overflow-s3|mirror-readback|mirror-stop-put|mirror-stop-get|mirror-stale-put|mirror-stale-get|canonical-slot-reuse|pack-start-refusal]' >&2; exit 2;;
 esac
 test "${TIDEFS_TEST_ISOLATED_UBLK-}" = 1
 test "$(id -u)" = 0
@@ -20,7 +20,7 @@ test -x "$1"
 case ${3-} in
     *-s3) case ${TIDEFS_TEST_VERSITYGW-} in /*) test -x "$TIDEFS_TEST_VERSITYGW";; *) exit 2;; esac;;
 esac
-case ${3-} in link-space|readonly-tier|readonly-tier-s3|payload-fault|shared-inodes) command -v strace >/dev/null;; esac
+case ${3-} in link-space|readonly-tier|readonly-tier-s3|payload-fault|shared-inodes|hard-inode-limits) command -v strace >/dev/null;; esac
 mkdir -m 700 -- "$2"
 root=$(realpath "$2")
 tier=$root/tier
@@ -36,7 +36,7 @@ trap cleanup EXIT
 truncate -s 64M "$root/tier.img"
 case ${3-} in full) reserved=0;; *) reserved=5;; esac
 case ${3-} in
-    layered|quota-identity|hard-limits|live-hard-limits|quota-owner|live-quota-owner|unmarked-quota-owner|legacy-quota-owner|stage-quota-identity) types=grpquota:prjquota; options=loop,grpquota,prjquota;;
+    layered|quota-identity|hard-limits|live-hard-limits|hard-inode-limits|quota-owner|live-quota-owner|unmarked-quota-owner|legacy-quota-owner|stage-quota-identity) types=grpquota:prjquota; options=loop,grpquota,prjquota;;
     *) types=prjquota; options=loop,prjquota;;
 esac
 mkfs.ext4 -F -b 4096 -m "$reserved" -O quota,project -E "quotatype=$types" "$root/tier.img"
@@ -78,7 +78,7 @@ else
     "$root/quota" "$dev" 21 "$left_kib"
     "$root/quota" "$dev" 22 40
 fi
-if [ "${3-}" = layered ] || [ "${3-}" = quota-identity ] || [ "${3-}" = hard-limits ] || [ "${3-}" = live-hard-limits ] || [ "${3-}" = quota-owner ] || [ "${3-}" = live-quota-owner ] || [ "${3-}" = unmarked-quota-owner ] || [ "${3-}" = legacy-quota-owner ] || [ "${3-}" = stage-quota-identity ]; then
+if [ "${3-}" = layered ] || [ "${3-}" = quota-identity ] || [ "${3-}" = hard-limits ] || [ "${3-}" = live-hard-limits ] || [ "${3-}" = hard-inode-limits ] || [ "${3-}" = quota-owner ] || [ "${3-}" = live-quota-owner ] || [ "${3-}" = unmarked-quota-owner ] || [ "${3-}" = legacy-quota-owner ] || [ "${3-}" = stage-quota-identity ]; then
     chgrp 24601 "$tier/a" "$tier/b"
     chmod g+s "$tier/a" "$tier/b"
     "$root/quota" --group "$dev" 24601 32
@@ -103,7 +103,7 @@ case ${3-} in
     retire-sync)
         cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-retire-sync.so" "$here/hold-retire-sync.c" -ldl;;
 esac
-if [ "${3-}" = anonymous-stage ] || [ "${3-}" = quota-identity ] || [ "${3-}" = live-hard-limits ] || [ "${3-}" = live-quota-owner ] || [ "${3-}" = unmarked-quota-owner ] || [ "${3-}" = legacy-quota-owner ] || [ "${3-}" = stage-quota-identity ]; then
+if [ "${3-}" = anonymous-stage ] || [ "${3-}" = quota-identity ] || [ "${3-}" = live-hard-limits ] || [ "${3-}" = hard-inode-limits ] || [ "${3-}" = live-quota-owner ] || [ "${3-}" = unmarked-quota-owner ] || [ "${3-}" = legacy-quota-owner ] || [ "${3-}" = stage-quota-identity ]; then
     cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-stage-sync.so" "$here/hold-stage-sync.c" -ldl
 fi
 if [ "$#" -eq 3 ]; then
