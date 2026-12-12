@@ -12932,6 +12932,10 @@ append-spending cleanup path. The [model and result](design/recovered-ingest-dra
 do not establish hold restoration or writable activation. No runtime or
 format change landed.
 
+**Taken — snajpagent, selected file grant as an ingest recovery control.**
+Exercise a real root-selected capacity promise across singleton open.
+Do not treat a file grant as an ingest descriptor or change publication.
+
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left
 261,427 bytes, too little for a 512 KiB modeled drain. Reserving the drain
