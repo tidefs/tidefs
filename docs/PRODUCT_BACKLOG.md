@@ -445,6 +445,13 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
+**Taken — session 926a, retire an unmarked authoritative bank pack without a move.**
+Use the canonical ublk Pool owner and its retained roots. Refuse when both
+roots still select the pack, then free one exact session-owned inode without
+requiring a new member frame. A full-tier control and separate recovery must
+show a new allocation succeeds on the original device. Not an auxiliary
+cache, raw checkpoint, S3, or ordinary write timing change.
+
 **A live coalesce can retry after its final directory sync fails.**
 The old ublk writer had no vacant slot after a failed sync of the renamed
 pack and reported `blocked` on retry. The Pool now checks whether the
