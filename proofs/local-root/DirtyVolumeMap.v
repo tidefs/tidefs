@@ -514,3 +514,7 @@ Qed.
 Theorem five_level_edit_pair_prefix_budget shared :
   shared <= 4 -> (1 + (8 - shared) + 2 <= 9 <-> 2 <= shared).
 Proof. lia. Qed.
+
+Theorem six_level_edit_pair_prefix_budget shared :
+  shared <= 5 -> (1 + (10 - shared) + 2 <= 9 <-> 4 <= shared).
+Proof. lia. Qed.
