@@ -313,8 +313,8 @@ impl<FS: Filesystem> Session<FS> {
                     }
                 }
                 let fs = &self.dispatch.filesystem;
-                let [first_read, second_read] = fs.pending_read_completions();
-                let completions = [fs.pending_completion(), first_read, second_read];
+                let [r0, r1, r2, r3] = fs.pending_read_completions();
+                let completions = [fs.pending_completion(), r0, r1, r2, r3];
                 if completions.iter().any(Option::is_some) {
                     let timeout = self.dispatch.filesystem.pending_completion_timeout()
                         .map(|left| std::time::Instant::now() + left);

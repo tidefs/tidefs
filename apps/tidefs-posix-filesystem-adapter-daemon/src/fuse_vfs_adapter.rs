@@ -3292,7 +3292,7 @@ struct HostedRead {
     owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
     directory: std::path::PathBuf,
     fence: std::fs::File,
-    pending: [Option<HostedReadReply>; 2],
+    pending: [Option<HostedReadReply>; 4],
     width: usize,
 }
 
@@ -3986,18 +3986,20 @@ impl FuseVfsAdapter {
     #[cfg(target_os = "linux")]
     pub(crate) fn with_hosted_read(mut self, owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
         directory: std::path::PathBuf, fence: std::fs::File) -> Self {
-        let width = if std::env::var_os("TIDEFS_EXPERIMENT_HOST_READ_WIDTH").is_some_and(|value| value == "2") {
-            2
-        } else {
-            1
+        let mode = std::env::var_os("TIDEFS_EXPERIMENT_HOST_REQUEST_VIEWS");
+        let mode = mode.as_deref().and_then(std::ffi::OsStr::to_str);
+        let requested = std::env::var_os("TIDEFS_EXPERIMENT_HOST_READ_WIDTH");
+        let width = match (requested.as_deref().and_then(std::ffi::OsStr::to_str), mode) {
+            (Some("4"), Some("published")) => 4,
+            (Some("2"), _) => 2,
+            _ => 1,
         };
-        if width == 2 {
-            match std::env::var_os("TIDEFS_EXPERIMENT_HOST_REQUEST_VIEWS").as_deref().and_then(std::ffi::OsStr::to_str) {
-                Some("1") => owner.enable_request_scoped_host_reads(false),
-                Some("published") => owner.enable_request_scoped_host_reads(true),
-                _ => (),
-            }
-        }
+        let enabled = match (width, mode) {
+            (2, Some("1")) => owner.enable_request_scoped_host_reads(false, width),
+            (2 | 4, Some("published")) => owner.enable_request_scoped_host_reads(true, width),
+            _ => false,
+        };
+        let width = if width == 4 && !enabled { 1 } else { width };
         self.hosted_read = Some(HostedRead { owner, directory, fence, pending: Default::default(), width });
         self
     }
@@ -4023,7 +4025,7 @@ impl FuseVfsAdapter {
         if lane.pending[..lane.width].iter().all(Option::is_some) {
             // A full experimental lane does not spend a third raw pin or
             // send another direct request down the strict fallback.
-            return if lane.width == 2 { Err(Errno::EAGAIN) } else { Ok(None) };
+            return if lane.width > 1 { Err(Errno::EAGAIN) } else { Ok(None) };
         }
         let read = lane.owner.post_open_file_read(handle.inode_id, handle.fh_id.0, generation,
             plan.offset, size as usize, &lane.directory, &lane.fence)?;
@@ -9990,8 +9992,8 @@ impl Filesystem for FuseVfsAdapter {
     fn defers_file_read(&self) -> bool { self.hosted_read.is_some() }
 
     #[cfg(target_os = "linux")]
-    fn pending_read_completions(&self) -> [Option<std::os::fd::BorrowedFd<'_>>; 2] {
-        let Some(lane) = &self.hosted_read else { return [None; 2]; };
+    fn pending_read_completions(&self) -> [Option<std::os::fd::BorrowedFd<'_>>; 4] {
+        let Some(lane) = &self.hosted_read else { return [None; 4]; };
         lane.pending.each_ref().map(|slot| slot.as_ref().map(|read| read.read.readiness()))
     }
 
@@ -10016,7 +10018,8 @@ impl Filesystem for FuseVfsAdapter {
 
     #[cfg(target_os = "linux")]
     fn complete_pending(&mut self) {
-        for slot in 0..2 { self.complete_hosted_read(slot); }
+        let width = self.hosted_read.as_ref().map_or(0, |lane| lane.width);
+        for slot in 0..width { self.complete_hosted_read(slot); }
         let Some(hosted) = self.hosted_fsync.as_mut() else { return; };
         let Some((request, pending)) = hosted.pending.take() else { return; };
         let owner = hosted.owner.clone();

@@ -426,7 +426,7 @@ pub trait Filesystem {
 
     /// Bounded read completions, polled alongside the write completion.
     #[cfg(target_os = "linux")]
-    fn pending_read_completions(&self) -> [Option<std::os::fd::BorrowedFd<'_>>; 2] { [None; 2] }
+    fn pending_read_completions(&self) -> [Option<std::os::fd::BorrowedFd<'_>>; 4] { [None; 4] }
 
     /// While a private write owns raw space, retain mutation requests in
     /// order in the local session. Reads and interrupts can pass them.

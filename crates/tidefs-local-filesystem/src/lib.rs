@@ -2521,7 +2521,7 @@ impl PendingOpenFileRead {
 
 const ATTACHED_READ_VIEWS: usize = 3;
 const OPEN_READ_VIEWS_PER_DATASET: usize = 2;
-const OPEN_READ_VIEWS: usize = ATTACHED_READ_VIEWS + OPEN_READ_VIEWS_PER_DATASET;
+const OPEN_READ_VIEWS: usize = ATTACHED_READ_VIEWS + 4;
 // Experimental descriptor capacity, separate from the two active root views.
 const PUBLISHED_READ_DESCRIPTORS: usize = 16;
 type OpenReadViews = [Option<OpenReadView>; OPEN_READ_VIEWS + PUBLISHED_READ_DESCRIPTORS];
@@ -2940,7 +2940,7 @@ pub struct SharedPoolDatasetOwner {
     worker_budget: WorkerBudget,
     open_file_reads: Arc<Mutex<OpenReadViews>>,
     #[cfg(target_os = "linux")]
-    request_scoped_host_reads: Arc<std::sync::OnceLock<bool>>,
+    request_scoped_host_reads: Arc<std::sync::OnceLock<(bool, usize)>>,
     file_preparation: [Arc<PreparationCredits>; 2],
     #[cfg(target_os = "linux")]
     fsync_manifest_reads: Arc<PreparationCredits>,
@@ -3041,20 +3041,26 @@ impl SharedPoolDatasetOwner {
 
     fn primary_request_slots(&self) -> std::ops::Range<usize> {
         let mut slots = self.open_read_slots();
-        slots.end = slots.end.min(OPEN_READ_VIEWS);
+        let width = OPEN_READ_VIEWS_PER_DATASET;
+        #[cfg(target_os = "linux")]
+        let width = self.request_scoped_host_reads.get().map_or(width, |(_, width)| *width);
+        slots.end = slots.end.min(ATTACHED_READ_VIEWS + width);
         slots
     }
 
     #[cfg(target_os = "linux")]
-    pub fn enable_request_scoped_host_reads(&self, published: bool) {
-        if !self.attached && self.dataset == ROOT_DATASET_ID && content::pilot_content_units_enabled() {
-            assert!(self.request_scoped_host_reads.set(published).is_ok());
+    pub fn enable_request_scoped_host_reads(&self, published: bool, width: usize) -> bool {
+        if self.attached || self.dataset != ROOT_DATASET_ID || !content::pilot_content_units_enabled() {
+            return false;
         }
+        assert!(width == 2 || (published && width == 4));
+        assert!(self.request_scoped_host_reads.set((published, width)).is_ok());
+        true
     }
 
     #[cfg(target_os = "linux")]
     fn request_view_mode(&self) -> Option<bool> {
-        if self.attached { None } else { self.request_scoped_host_reads.get().copied() }
+        if self.attached { None } else { self.request_scoped_host_reads.get().map(|(published, _)| *published) }
     }
 
     fn clean_open_read_record(owner: &PoolDatasetOwner, inode: InodeId) -> Result<Option<InodeRecord>> {
@@ -3236,7 +3242,12 @@ impl SharedPoolDatasetOwner {
     {
         use tidefs_types_vfs_core::Errno;
         let slot = self.primary_request_slots().find(|&slot| views[slot].is_none()).ok_or(Errno::EAGAIN)?;
-        let Some(reader) = source.pin() else { return Err(Errno::EAGAIN); };
+        let pin = if self.request_scoped_host_reads.get() == Some(&(true, 4)) {
+            source.pin_four_hosted()
+        } else {
+            source.pin()
+        };
+        let Some(reader) = pin else { return Err(Errno::EAGAIN); };
         // Separate request identity even for two reads through one descriptor.
         let read = Arc::new(OpenFileRead { record });
         views[slot] = Some(OpenReadView {

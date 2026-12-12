@@ -862,6 +862,7 @@ pub(crate) struct RawReadLease {
     generation: Arc<AtomicU64>,
     expected: u64,
     units: u64,
+    shared_limit: u64,
     held: bool,
 }
 
@@ -878,14 +879,19 @@ pub(crate) struct RawReadSource {
 
 impl RawReadSource {
     pub(crate) fn pin_shared(&self) -> Option<RawReadLease> {
-        self.pin(1)
+        self.pin(1, 2)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn pin_four_hosted(&self) -> Option<RawReadLease> {
+        self.pin(1, 4)
     }
 
     fn pin_exclusive(&self) -> Option<RawReadLease> {
-        self.pin(RawReadLease::EXCLUSIVE)
+        self.pin(RawReadLease::EXCLUSIVE, 0)
     }
 
-    fn pin(&self, units: u64) -> Option<RawReadLease> {
+    fn pin(&self, units: u64, shared_limit: u64) -> Option<RawReadLease> {
         let mut lease = RawReadLease {
             current_file: Arc::clone(&self.file),
             path: self.path.clone(),
@@ -893,6 +899,7 @@ impl RawReadSource {
             generation: Arc::clone(&self.generation),
             expected: self.expected,
             units,
+            shared_limit,
             held: false,
         };
         lease.resume().then_some(lease)
@@ -960,9 +967,9 @@ impl LeasedRawRecord {
 }
 
 impl RawReadLease {
-    // Low two bits: 0 idle, 1 or 2 detached readers, 3 exclusive.
-    const PIN_MASK: u64 = 3;
-    const EXCLUSIVE: u64 = 3;
+    // Low three bits: 0 idle, 1..=4 readers, 7 exclusive.
+    const PIN_MASK: u64 = 7;
+    const EXCLUSIVE: u64 = Self::PIN_MASK;
 
     pub(crate) fn park(&mut self) {
         if self.held {
@@ -986,7 +993,7 @@ impl RawReadLease {
                 return None;
             }
             let pins = state & Self::PIN_MASK;
-            (pins == 0 || (pins == 1 && self.units == 1)).then(|| state + self.units)
+            (pins == 0 || (self.units == 1 && pins < self.shared_limit)).then(|| state + self.units)
         }).is_ok();
         self.held
     }

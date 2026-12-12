@@ -2213,6 +2213,11 @@ pub struct DetachedMemberRead {
 }
 
 impl DetachedMemberSource {
+    #[cfg(target_os = "linux")]
+    pub fn pin_four_hosted(self: &Arc<Self>) -> Option<DetachedMemberRead> {
+        Some(DetachedMemberRead { source: Arc::clone(self), lease: self.raw.pin_four_hosted()? })
+    }
+
     /// Attempt acquisition without the Pool owner; fail after raw reuse.
     pub fn pin(self: &Arc<Self>) -> Option<DetachedMemberRead> {
         Some(DetachedMemberRead { source: Arc::clone(self), lease: self.raw.pin_shared()? })

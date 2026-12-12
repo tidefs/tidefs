@@ -38,7 +38,7 @@ impl Channel {
     #[cfg(target_os = "linux")]
     pub(crate) fn wait_for_kernel(
         &self,
-        completions: [Option<std::os::fd::BorrowedFd<'_>>; 3],
+        completions: [Option<std::os::fd::BorrowedFd<'_>>; 5],
         prefer_kernel: bool,
         accept_kernel: bool,
         deadline: Option<std::time::Instant>,
@@ -46,6 +46,7 @@ impl Channel {
         let mut fds = [
             libc::pollfd { fd: self.0.as_raw_fd(), events: if accept_kernel { libc::POLLIN } else { 0 }, revents: 0 },
             read_completion_fd(completions[0]), read_completion_fd(completions[1]), read_completion_fd(completions[2]),
+            read_completion_fd(completions[3]), read_completion_fd(completions[4]),
         ];
         loop {
             // SAFETY: poll writes only within this array. The channel and the
