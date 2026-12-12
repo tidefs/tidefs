@@ -139,3 +139,134 @@ fn null_fs_session_creation() {
         se.unmount();
     }
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires /dev/fuse in a disposable private mount namespace"]
+fn mounted_read_progresses_while_fsync_waits_for_completion() {
+    use fuser::{ReplyAttr, ReplyData, ReplyEmpty, ReplyEntry, ReplyOpen, Request};
+    use std::ffi::OsStr;
+    use std::io::{Read, Write};
+    use std::os::fd::{AsFd, BorrowedFd};
+    use std::os::unix::net::UnixStream;
+    use std::sync::mpsc::{self, Sender};
+    use std::time::Duration;
+
+    const WAIT: Duration = Duration::from_secs(5);
+    const ROOT: u64 = fuser::FUSE_ROOT_ID;
+
+    struct Gate {
+        completion: UnixStream,
+        has_request: Sender<()>,
+        reply: Option<ReplyEmpty>,
+    }
+
+    fn attr(ino: u64) -> FileAttr {
+        FileAttr {
+            ino,
+            size: u64::from(ino != ROOT),
+            blocks: 1,
+            atime: SystemTime::UNIX_EPOCH,
+            mtime: SystemTime::UNIX_EPOCH,
+            ctime: SystemTime::UNIX_EPOCH,
+            crtime: SystemTime::UNIX_EPOCH,
+            kind: if ino == ROOT { FileType::Directory } else { FileType::RegularFile },
+            perm: if ino == ROOT { 0o755 } else { 0o644 },
+            nlink: 1,
+            uid: 0,
+            gid: 0,
+            rdev: 0,
+            blksize: 4096,
+            flags: 0,
+        }
+    }
+
+    impl Filesystem for Gate {
+        fn lookup(&mut self, _: &Request<'_>, parent: u64, name: &OsStr, reply: ReplyEntry) {
+            let ino = match (parent, name.to_str()) {
+                (ROOT, Some("sync")) => 2,
+                (ROOT, Some("read")) => 3,
+                _ => return reply.error(libc::ENOENT),
+            };
+            reply.entry(&Duration::ZERO, &attr(ino), 1);
+        }
+
+        fn getattr(&mut self, _: &Request<'_>, ino: u64, reply: ReplyAttr) {
+            reply.attr(&Duration::ZERO, &attr(ino));
+        }
+
+        fn open(&mut self, _: &Request<'_>, ino: u64, _: i32, reply: ReplyOpen) {
+            reply.opened(ino, fuser::consts::FOPEN_DIRECT_IO);
+        }
+
+        fn read(&mut self, _: &Request<'_>, ino: u64, _: u64, offset: i64, size: u32,
+                _: i32, _: Option<u64>, reply: ReplyData) {
+            assert_eq!(ino, 3);
+            reply.data(if offset == 0 && size != 0 { b"b" } else { b"" });
+        }
+
+        fn fsync(&mut self, _: &Request<'_>, ino: u64, _: u64, _: bool, reply: ReplyEmpty) {
+            assert_eq!(ino, 2);
+            assert!(self.reply.is_none());
+            self.reply = Some(reply);
+            self.has_request.send(()).unwrap();
+        }
+
+        fn pending_completion(&self) -> Option<BorrowedFd<'_>> {
+            self.reply.as_ref().map(|_| self.completion.as_fd())
+        }
+
+        fn complete_pending(&mut self) {
+            let mut decision = [0];
+            let reply = self.reply.take().unwrap();
+            match self.completion.read(&mut decision) {
+                Ok(1) if decision == [1] => reply.ok(),
+                Ok(_) => reply.error(libc::EIO),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => self.reply = Some(reply),
+                Err(error) => panic!("completion read: {error}"),
+            }
+        }
+
+        fn destroy(&mut self) -> Result<(), i32> {
+            if let Some(reply) = self.reply.take() {
+                reply.error(libc::EINTR);
+            }
+            Ok(())
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (completion, mut provider) = UnixStream::pair().unwrap();
+    completion.set_nonblocking(true).unwrap();
+    let (has_request, admitted) = mpsc::channel();
+    let session = fuser::spawn_mount2(
+        Gate { completion, has_request, reply: None }, tmp.path(), &[MountOption::DefaultPermissions],
+    ).unwrap();
+    assert!(session.wait_until_initialized(WAIT).unwrap());
+    let sync_file = std::fs::OpenOptions::new().write(true).open(tmp.path().join("sync")).unwrap();
+    let mut read_file = std::fs::File::open(tmp.path().join("read")).unwrap();
+    let (synced, sync_done) = mpsc::channel();
+    let syncer = std::thread::spawn(move || {
+        // Both replies belong to this mount; a ready error must never turn
+        // into success just because the previous reply was successful.
+        for _ in 0..2 {
+            synced.send(sync_file.sync_all()).unwrap();
+        }
+    });
+    admitted.recv_timeout(WAIT).unwrap();
+    let (read, read_done) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut bytes = [0];
+        read.send(read_file.read_exact(&mut bytes).map(|()| bytes)).unwrap();
+    });
+    assert_eq!(read_done.recv_timeout(WAIT).unwrap().unwrap(), *b"b");
+    assert!(matches!(sync_done.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    provider.write_all(&[1]).unwrap();
+    sync_done.recv_timeout(WAIT).unwrap().unwrap();
+    admitted.recv_timeout(WAIT).unwrap();
+    provider.write_all(&[0]).unwrap();
+    assert_eq!(sync_done.recv_timeout(WAIT).unwrap().unwrap_err().raw_os_error(), Some(libc::EIO));
+    reader.join().unwrap();
+    syncer.join().unwrap();
+    session.join().unwrap();
+}

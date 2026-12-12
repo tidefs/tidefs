@@ -1235,7 +1235,7 @@ mod tests {
         abort_registry.register(unique);
         let reply: crate::ReplyEmpty = Reply::new(
             unique,
-            AbortClearingReplySender::new(dummy_channel(), abort_registry.clone(), unique),
+            AbortClearingReplySender::new(RequestSender::Host(dummy_channel()), abort_registry.clone(), unique),
         );
 
         reply.ok();
@@ -1250,7 +1250,7 @@ mod tests {
         abort_registry.register(unique);
         let reply: crate::ReplyEmpty = Reply::new(
             unique,
-            AbortClearingReplySender::new(dummy_channel(), abort_registry.clone(), unique),
+            AbortClearingReplySender::new(RequestSender::Host(dummy_channel()), abort_registry.clone(), unique),
         );
 
         drop(reply);
