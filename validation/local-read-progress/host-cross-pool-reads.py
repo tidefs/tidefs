@@ -26,7 +26,9 @@ def run(cli, worker, scratch, width):
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env.update(TIDEFS_EXPERIMENT_CONTENT_UNITS='1', TIDEFS_CONTENT_CHUNK_SIZE=str(1 << 20),
                TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
-    files = {f'leaf-{i}': hashlib.shake_256(f'cross-pool:{i}'.encode()).digest(1 << 20) for i in range(3)}
+    names = (tuple(f'leaf-{i}' for i in range(max(width, 2))), ('peer',))
+    files = {name: hashlib.shake_256(f'cross-pool:{name}'.encode()).digest(1 << 20)
+             for group in names for name in group}
     pools = ['qacross' + secrets.token_hex(4) for _ in range(2)]
     processes = []
 
@@ -52,7 +54,7 @@ def run(cli, worker, scratch, width):
             config = env.copy()
             options = []
             if phase == 'active':
-                config.update(TIDEFS_EXPERIMENT_HOST_FILE_READ=str(lane), TIDEFS_EXPERIMENT_HOST_READ_WIDTH='2',
+                config.update(TIDEFS_EXPERIMENT_HOST_FILE_READ=str(lane), TIDEFS_EXPERIMENT_HOST_READ_WIDTH=str(max(width, 2)),
                               TIDEFS_EXPERIMENT_HOST_REQUEST_VIEWS='published', TIDEFS_EXPERIMENT_HOST_MAP_UNITS='1',
                               TIDEFS_QA_UNIT_MAINTENANCE=str(root / 'unused-maintenance-gate'))
             elif phase == 'reopened':
@@ -83,13 +85,13 @@ def run(cli, worker, scratch, width):
             return [row.split()[1:] for row in (root / log).read_text().splitlines() if row.startswith(prefix)]
 
         try:
-            for i, names in enumerate((('leaf-0', 'leaf-1'), ('leaf-2',))):
+            for i, group in enumerate(names):
                 points[i].mkdir()
                 with members[i].open('xb') as image:
                     image.truncate(128 << 20)
                 ctl('pool', 'create', pools[i], '--file-devices', '--no-mount', '--devices', members[i])
                 seeded = mount(i, 'seed')
-                for name in names:
+                for name in group:
                     with (points[i] / name).open('xb', buffering=0) as writer:
                         assert writer.write(files[name]) == 1 << 20
                         os.fsync(writer.fileno())
@@ -99,7 +101,8 @@ def run(cli, worker, scratch, width):
             owners = [mount(i, 'active') for i in range(2)]
             assert len({provider.pid, *(owner.pid for owner in owners)}) == 3
             a = [actor(0, f'leaf-{i}') for i in range(width)]
-            b = actor(1, 'leaf-2')
+            b = actor(1, 'peer')
+            extra = actor(0, 'leaf-0') if width == 4 else None
 
             def held():
                 return [(key, thread) for event, key, thread in events('worker.log', 'QA_CROSS ') if event == 'hold']
@@ -111,6 +114,11 @@ def run(cli, worker, scratch, width):
             assert len({key for key, _ in initial}) == width and len({thread for _, thread in initial}) == width
             assert all(key.startswith(f'{members[0].stat().st_ino}-') for key, _ in initial)
             assert all(thread.startswith(f'{provider.pid}/task/') for _, thread in initial)
+            if extra:
+                step(extra, b'g')
+                line(extra, b'error EAGAIN', timeout=.5)
+                assert extra.wait(timeout=1) == 0 and held() == initial
+                print('local fifth read refused before worker admission', flush=True)
             step(b, b'g')
             until(lambda: any(row[0] == 'post' for row in events('active-1.log', 'QA_UNIT ')), b, timeout=.6)
             assert not select([p.stdout for p in (*a, b)], [], [], .08)[0]
@@ -121,26 +129,30 @@ def run(cli, worker, scratch, width):
             until(lambda: len(held()) == width + 1, provider, timeout=.6)
             bkey, bthread = held()[-1]
             assert bkey.startswith(f'{members[1].stat().st_ino}-') and bthread == thread
-            if width == 2:
-                assert not select([a[0].stdout], [], [], 0)[0]
+            assert not select([p.stdout for p in a[:-1]], [], [], 0)[0]
             (gate / bkey).touch(exist_ok=False)
-            exact(b, 'leaf-2')
+            exact(b, 'peer')
             exact(a[-1], f'leaf-{width - 1}')
-            if width == 2:
-                assert not select([a[0].stdout], [], [], 0)[0]
-                (gate / initial[0][0]).touch(exist_ok=False)
-                exact(a[0], 'leaf-0')
+            for i in reversed(range(width - 1)):
+                assert not select([p.stdout for p in a[:i+1]], [], [], 0)[0]
+                (gate / initial[i][0]).touch(exist_ok=False)
+                exact(a[i], f'leaf-{i}')
+            if extra:
+                retry = actor(0, 'leaf-0')
+                step(retry, b'g')
+                until(lambda: len(held()) == width + 2, provider, timeout=.6)
+                assert held()[-1][0] == initial[0][0]
+                exact(retry, 'leaf-0')
             history = events('worker.log', 'QA_CROSS ')
             assert sorted((k, t) for kind, k, t in history if kind == 'sealed') == sorted(held())
             for i in range(2):
                 log = events(f'active-{i}.log', 'QA_UNIT ')
                 posted = [row[1] for row in log if row[0] == 'post']
                 replied = [row[1] for row in log if row[0] == 'reply' and row[2:] == ['current', str(length)]]
-                assert len(posted) == (width if i == 0 else 1) and sorted(posted) == sorted(replied), log
+                assert len(posted) == (width + (extra is not None) if i == 0 else 1) and sorted(posted) == sorted(replied), log
                 unmount(i, owners[i])
                 reopened = mount(i, 'reopened')
-                names = ('leaf-0', 'leaf-1') if i == 0 else ('leaf-2',)
-                for name in names:
+                for name in names[i]:
                     assert (points[i] / name).read_bytes() == files[name]
                 unmount(i, reopened)
             print(f'width={width}: owners {[owner.pid for owner in owners]}, worker {provider.pid}', flush=True)
@@ -166,6 +178,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('cli', 'worker', 'scratch'):
         parser.add_argument(arg, type=lambda s: Path(s).resolve(strict=True))
-    parser.add_argument('width', type=int, choices=(1, 2))
+    parser.add_argument('width', type=int, choices=(1, 2, 4))
     args = parser.parse_args()
     run(args.cli, args.worker, args.scratch, args.width)
