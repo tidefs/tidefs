@@ -37296,6 +37296,12 @@ and extended the volume. A compatible reader still returned an unused
 grant when its source was absent, and the warm-cache and minority tests
 passed. The serving loop and grant-return rules are unchanged.
 
+**Taken — session 6952, clustered FUSE mount-wide sync.** Request the
+existing `syncfs` barrier when Linux offers it. Check exact recovery of
+a lost edit reply and minority refusal through the mount, distinguishing
+kernel fallback from a forwarded request. Scope: `canonical_cluster_mount`,
+`FilesystemMount.v` and the mounted `voter.py` fixture, not local FUSE.
+
 **Clustered FUSE after a lost growth refusal.** With three Linux voter
 processes, `voter.py --mounted --exhaust-overwrite --exhaust-reply-cut`
 lost the reply to an extension at capacity. On `721450e0b`, even after
