@@ -1869,13 +1869,39 @@ impl PoolRuntime {
         {
             return Err(PoolRuntimeError::CorruptRoot("filesystem fallback lost its singleton authority"));
         }
-        let (next, mut entries) = self.next_metadata_with_roots_and_reclaim(
+        let (mut next, mut entries) = self.next_metadata_with_roots_and_reclaim(
             std::slice::from_ref(update), reclaim,
         )?;
         let floor = next.file_reservations.total.max(self.root.file_reservations.total);
         let protected = self.held_payload_with_grants(floor)?;
         entries.extend(transaction.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
         self.validate_root_publication(&next)?;
+        if protected == 0 && self.pending_metadata.is_none()
+            && self.root.replicated_volume.is_none()
+            && entries.len() < 128 && self.pool.raw_data_append_credit()? == Some(0)
+        {
+            // Do not wait until the selecting append fails: several metadata
+            // checkpoints can use the reserve after Data runs out, leaving
+            // no window for a later inventory move. Carry the selected
+            // inventory, omitting no semantic objects. This size is only a
+            // search demand; the coupled publisher below still prices the
+            // exact closure and the actual frontier before staging.
+            next.member_next_records = self.pool.raw_member_next_records();
+            let mut demand = self.pool.data_object_append_cost(encode_pool_root(&next).len() as u64)?;
+            for (_, bytes) in &entries {
+                demand = demand.checked_add(self.pool.data_object_append_cost(bytes.len() as u64)?)
+                    .ok_or(StoreError::NoSpace)?;
+            }
+            if demand <= 256 * 1024 {
+                if let Err(error) = self.pool.make_raw_grant_append_room(demand) {
+                    return Err(if self.publication_requires_reopen() {
+                        PoolRuntimeError::PublicationOutcomeUncertain(error)
+                    } else {
+                        error.into()
+                    });
+                }
+            }
+        }
         self.publish_root_with_required_dependencies(
             next, &entries, (protected != 0).then_some(protected),
         )?;
