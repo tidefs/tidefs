@@ -1213,3 +1213,43 @@ admission and reply predicates; it does not prove Linux mapping semantics.
 | Timing and routing batch results | `5ba16e1f49a5020a6f33a44f0ecb8cf1721b33d4cdc7fb7c5c1e42062852b81c` |
 | Invalid worker output log | `0a16a76403a604bbd3587f259fa91084408a557aa73fa16fbccdbb8272bc9c75` |
 | Mounted lifetime log | `b8ae01db97ffd7e10a4f65c31af07641719fcd5e19f561d7ec617aa353ea384b` |
+
+## Socket handoff and worker transfer
+
+With two clients and held-open files, socket creation, connect, and
+peer authentication took 25.7 µs together. The whole dispatcher
+handoff took 48.3 µs. The worker's frame transfer and output sealing
+took 119.6 µs. This does not justify leaving each pooled worker tied
+to an idle connection. With the current accept loop, a worker services
+one connection and returns to the shared listener. Reusing the socket
+inside that worker's loop would let an idle client hold the worker.
+
+Each cell is the median of successful spans, in µs. The send span
+includes encoding the request and attaching three file descriptors.
+Worker transfer starts after request and descriptor checks. It includes
+pipe creation, frame splicing, and sealing; it excludes queue wait and
+status delivery. These diagnostics are not clean throughput measurements.
+
+| Clients | Handles | Reads | Socket | Connect | Peer check | Output `memfd` | Encode and send | Whole handoff | Worker transfer and seal |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Open/read/close | 96 | 7.8 | 17.1 | 2.5 | 12.3 | 9.4 | 51.2 | 117.4 |
+| 1 | Held open | 80 | 6.9 | 16.9 | 2.4 | 12.5 | 9.9 | 50.7 | 115.8 |
+| 2 | Open/read/close | 96 | 7.7 | 17.3 | 2.6 | 13.7 | 10.0 | 55.1 | 119.1 |
+| 2 | Held open | 96 | 6.8 | 16.4 | 2.4 | 11.5 | 9.1 | 48.3 | 119.6 |
+
+In 23 of 24 mounted batches, all sixteen reads returned exact bytes.
+The analyzer matched each submission to the worker seal at the same
+frame offset. In one single-client held-open batch, all sixteen reads
+returned `EAGAIN` before any preparation or handoff marker. The trace
+cannot distinguish a missing descriptor from a failed pin or another
+early refusal. This batch contributes no timing sample. All 24 Pools
+passed exact read-only reopen. No runtime source changed.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `6dba0ffc87950365e20256b3d5888bb59ef5c0b2` |
+| Diagnostic instrumentation | `d2657999781d3b1d0a855c41c4c606e34bd1850a` |
+| Diagnostic CLI | `006c32cfebcba3d5d2c542fe974fc7ac8b1de759f80dc1036469dd13bfb69591` |
+| Diagnostic worker | `dc876892f95d7f3c3ef0ff457e718729b9607c5f1a97fc9a0488e1717fa59825` |
+| Batch results | `4bb79d3eb79078dc8eb5e1d8190d91c16e030db8a9863a82d1754ca273bdb15e` |
+| Batch and span checksum manifest | `0a661ea49325acd84f9acfd9e356b08950bf8eb100a24bb9de71e49be3fd49e8` |

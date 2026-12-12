@@ -11714,9 +11714,10 @@ rejected invalid output and improved ordinary two-client reads in this
 bracket. It did not consistently improve the held-open case. Keep the
 prototype off master.
 
-**Taken — shared execution redesign:** measure socket setup, output
-allocation, and descriptor handoff on the mounted first-unit read path.
-Keep the existing host worker routing and custody while measuring.
+**Private diagnostic — hosted read handoff.** The [submission trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#socket-handoff-and-worker-transfer)
+measured about 26 µs for connection setup and 120 µs for worker
+transfer and sealing. Keep one-shot connections. Investigate the
+held-open batch that refused reads before worker admission.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
