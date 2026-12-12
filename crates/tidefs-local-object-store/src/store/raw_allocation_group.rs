@@ -19,6 +19,27 @@ pub(crate) struct DetachedReadFrame {
 }
 
 impl DetachedReadFrame {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn post(&self, directory: &Path, fence: &File) -> Result<crate::host_manifest_read::PendingReadFrames> {
+        use std::os::fd::AsRawFd;
+        let at = self.location;
+        let len = LocalObjectStore::checked_record_total_len_u64(at.payload_len);
+        if len > SLOT_BYTES { return Err(invalid()); }
+        let member = File::open(format!("/proc/self/fd/{}", self.file.as_raw_fd()))
+            .map_err(|error| io_error("open pinned body read-only", &self.path, error))?;
+        crate::host_manifest_read::post(directory, &member, fence,
+            crate::host_manifest_read::FrameReadKind::Detached, [(0, 0), (at.record_offset, len as usize)])
+            .map_err(|error| io_error("post pinned body", directory, error))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn verify_hosted<'a>(&self, frame: &'a [u8], digest: &[u8; 32]) -> Result<&'a [u8]> {
+        let body = LocalObjectStore::verify_host_plain_frame(&self.path,
+            self.location.record_offset + SLOT_BYTES, self.location, frame, true)?;
+        if blake3::hash(body).as_bytes() != digest { return Err(invalid()); }
+        Ok(body)
+    }
+
     pub(crate) fn read(&self, digest: &[u8; 32]) -> Result<Vec<u8>> {
         read_body(&self.file, &self.path, self.location, digest)
     }

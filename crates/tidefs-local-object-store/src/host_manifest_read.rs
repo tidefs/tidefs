@@ -19,6 +19,8 @@ use rustix::pipe::{pipe_with, splice, PipeFlags, SpliceFlags};
 
 const MANIFEST_MAGIC: [u8; 4] = *b"TMR1";
 const FILE_MAGIC: [u8; 4] = *b"TFR1";
+#[cfg(feature = "root-bound-allocation-trial")]
+const DETACHED_MAGIC: [u8; 4] = *b"TDR1";
 const READ_LANE: &str = "manifest-read";
 const MAX_SMALL_FRAME: usize = 9 * 1024;
 const MAX_FILE_FRAME: usize = 132 * 1024;
@@ -55,17 +57,33 @@ fn immutable_seals() -> SealFlags {
 pub(crate) enum FrameReadKind {
     Manifest,
     File,
+    #[cfg(feature = "root-bound-allocation-trial")]
+    Detached,
 }
 
 impl FrameReadKind {
     fn magic(self) -> [u8; 4] {
-        match self { Self::Manifest => MANIFEST_MAGIC, Self::File => FILE_MAGIC }
+        match self {
+            Self::Manifest => MANIFEST_MAGIC, Self::File => FILE_MAGIC,
+            #[cfg(feature = "root-bound-allocation-trial")]
+            Self::Detached => DETACHED_MAGIC,
+        }
     }
 
     fn checked_len(self, ranges: [(u64, usize); 2]) -> io::Result<usize> {
-        // Both requests start with a small receipt. Only File allows a
+        #[cfg(feature = "root-bound-allocation-trial")]
+        if matches!(self, Self::Detached) {
+            let [(zero, empty), (offset, len)] = ranges;
+            if zero != 0 || empty != 0 || !(1..=MAX_FILE_FRAME).contains(&len)
+                || offset > i64::MAX as u64 - len as u64
+            {
+                return Err(invalid("detached read requires one bounded body frame"));
+            }
+            return Ok(len);
+        }
+        // Both other requests start with a small receipt. Only File allows a
         // full data frame as the second range. Total output stays bounded.
-        let payload_max = match self { Self::Manifest => MAX_SMALL_FRAME, Self::File => MAX_FILE_FRAME };
+        let payload_max = if matches!(self, Self::Manifest) { MAX_SMALL_FRAME } else { MAX_FILE_FRAME };
         for ((offset, len), max) in ranges.into_iter().zip([MAX_SMALL_FRAME, payload_max]) {
             if !(1..=max).contains(&len) || offset > i64::MAX as u64 - len as u64 {
                 return Err(invalid("host read range outside the admitted bound"));
@@ -235,6 +253,8 @@ fn serve_request(stream: &mut UnixStream) -> io::Result<()> {
     let kind = match request[..4].try_into().unwrap() {
         MANIFEST_MAGIC => FrameReadKind::Manifest,
         FILE_MAGIC => FrameReadKind::File,
+        #[cfg(feature = "root-bound-allocation-trial")]
+        DETACHED_MAGIC => FrameReadKind::Detached,
         _ => return Err(invalid("unknown host read request")),
     };
     let mut ranges = [(0, 0); 2];

@@ -2510,25 +2510,42 @@ struct OpenReadView {
 /// Clean direct I/O admitted through one exact engine handle and raw pin.
 #[cfg(target_os = "linux")]
 pub struct PendingOpenFileRead {
-    view: Arc<OpenFileRead>,
-    pending: content::PendingChunkRead,
+    kind: HostedOpenRead,
     binding: (u64, u64),
     dataset: [u8; 16],
 }
 
 #[cfg(target_os = "linux")]
+enum HostedOpenRead {
+    Append(Arc<OpenFileRead>, content::PendingChunkRead),
+    #[cfg(feature = "root-bound-allocation-trial")]
+    Detached(InodeRecord, content::PendingDetachedChunk),
+}
+
+#[cfg(target_os = "linux")]
 impl PendingOpenFileRead {
     pub fn readiness(&self) -> std::os::fd::BorrowedFd<'_> {
-        self.pending.readiness()
+        match &self.kind {
+            HostedOpenRead::Append(_, read) => read.readiness(),
+            #[cfg(feature = "root-bound-allocation-trial")]
+            HostedOpenRead::Detached(_, read) => read.pending.readiness(),
+        }
     }
 
-    /// Check whether an abandoned read has returned custody to the owner.
     pub fn poll_retired(&mut self) -> std::result::Result<bool, tidefs_types_vfs_core::Errno> {
-        self.pending.poll_retired().map_err(|error| vfs_engine_impl::map_errno(&error))
+        match &mut self.kind {
+            HostedOpenRead::Append(_, read) => read.poll_retired(),
+            #[cfg(feature = "root-bound-allocation-trial")]
+            HostedOpenRead::Detached(_, read) => read.pending.poll_retired().map_err(FileSystemError::from),
+        }.map_err(|error| vfs_engine_impl::map_errno(&error))
     }
 
     pub fn poll(&mut self) -> std::result::Result<Option<Vec<u8>>, tidefs_types_vfs_core::Errno> {
-        self.pending.poll().map_err(|error| vfs_engine_impl::map_errno(&error))
+        match &mut self.kind {
+            HostedOpenRead::Append(_, read) => read.poll(),
+            #[cfg(feature = "root-bound-allocation-trial")]
+            HostedOpenRead::Detached(_, read) => read.poll(),
+        }.map_err(|error| vfs_engine_impl::map_errno(&error))
     }
 }
 
@@ -3125,19 +3142,44 @@ impl SharedPoolDatasetOwner {
     ) -> std::result::Result<Option<PendingOpenFileRead>, tidefs_types_vfs_core::Errno> {
         if len != MemberReadPlan::MIN_DETACHED_BYTES { return Ok(None); }
         let map = |error| vfs_engine_impl::map_errno(&error);
+        #[cfg(feature = "root-bound-allocation-trial")]
+        if let Some(owner) = self.try_borrow_mut() {
+            if owner.store.pool().trial_detached_file_enabled() && !owner.store.publication_requires_reopen()
+                && !owner.has_buffered_file_state(inode) && !owner.inode_has_pending_sync_work(inode)
+            {
+                if let Some(record) = Self::member_read_record(&owner, inode).map_err(map)? {
+                    if let Some(plan) = owner.mounted_content_reader().prepare_trial_chunk(&record, offset, len).map_err(map)? {
+                        drop(owner);
+                        let pending = plan.post(directory, fence).map_err(map)?;
+                        return Ok(Some(PendingOpenFileRead { kind: HostedOpenRead::Detached(record, pending),
+                            binding: (handle, generation), dataset: self.dataset }));
+                    }
+                }
+            }
+        }
         let Some((view, plan)) = self.prepare_open_range(inode, handle, generation, offset, len).map_err(map)? else {
             return Ok(None);
         };
         let Some(pending) = plan.post_single_chunk(directory, fence).map_err(map)? else { return Ok(None); };
-        Ok(Some(PendingOpenFileRead { view, pending, binding: (handle, generation), dataset: self.dataset }))
+        Ok(Some(PendingOpenFileRead { kind: HostedOpenRead::Append(view, pending), binding: (handle, generation), dataset: self.dataset }))
     }
 
     /// Recheck that no write, close or topology change withdrew this exact view.
     #[cfg(target_os = "linux")]
     pub fn open_file_read_is_current(&self, read: &PendingOpenFileRead) -> bool {
-        read.dataset == self.dataset && self.open_file_reads.lock().unwrap()[self.open_read_slots()]
-            .iter().flatten().any(|view| view.dataset == self.dataset
-                && Arc::ptr_eq(&view.read, &read.view) && view.bindings.contains(&Some(read.binding)))
+        if read.dataset != self.dataset { return false; }
+        match &read.kind {
+            HostedOpenRead::Append(previous, _) => self.open_file_reads.lock().unwrap()[self.open_read_slots()]
+                .iter().flatten().any(|view| view.dataset == self.dataset
+                    && Arc::ptr_eq(&view.read, previous) && view.bindings.contains(&Some(read.binding))),
+            #[cfg(feature = "root-bound-allocation-trial")]
+            HostedOpenRead::Detached(previous, _) => self.try_borrow_mut().is_some_and(|owner| {
+                let inode = previous.inode_id;
+                !owner.store.publication_requires_reopen() && !owner.has_buffered_file_state(inode)
+                    && !owner.inode_has_pending_sync_work(inode)
+                    && owner.inode(inode).is_ok_and(|record| record == *previous)
+            }),
+        }
     }
 
     // Broader typed operations withdraw the selected dataset. File ingress,

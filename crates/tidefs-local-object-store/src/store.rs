@@ -1031,27 +1031,7 @@ impl RawReadLease {
     pub(crate) fn verify_host_frame<'a>(&self, record: &LeasedRawRecord, frame: &'a [u8]) -> Result<&'a [u8]> {
         assert!(self.held);
         let location = record.location;
-        let invalid = || StoreError::CorruptHeader {
-            segment_id: location.segment_id, offset: location.record_offset,
-            reason: "host frame differs from the leased production record",
-        };
-        LocalObjectStore::validate_indexed_payload_offset(location)?;
-        if frame.len() != self.host_frame_len(record) || frame.len() < RECORD_HEADER_LEN {
-            return Err(invalid());
-        }
-        let (header, bytes) = frame.split_at(RECORD_HEADER_LEN);
-        let header_bytes = header.try_into().map_err(|_| invalid())?;
-        let header = decode_header(header_bytes, location.segment_id, location.record_offset)?;
-        validate_location_header(location, header)?;
-        if header.format_version != RECORD_FORMAT_VERSION || header.compression_algorithm != 0 {
-            return Err(invalid());
-        }
-        let range = checked_record_range(header, location.segment_id, location.record_offset)?;
-        if range.end_offset > self.data_end { return Err(invalid()); }
-        let (payload, mut trailer) = bytes.split_at(location.payload_len as usize);
-        verify_stored_record_tail(&mut trailer, &self.path, location.segment_id,
-            header, header_bytes, range, payload, Some(location))?;
-        if !trailer.is_empty() { return Err(invalid()); }
+        let payload = LocalObjectStore::verify_host_plain_frame(&self.path, self.data_end, location, frame, false)?;
         self.verify_pinned_checksum(record, payload)?;
         Ok(payload)
     }
@@ -12703,6 +12683,35 @@ impl LocalObjectStore {
     fn read_indexed_raw_frame_once(&self, location: ObjectLocation) -> Result<DecodedStoredRecord> {
         debug_assert!(self.supports_raw_retirement());
         Self::read_indexed_frame_once(&self.current_file, &self.root, self.capacity_bytes(), location)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn verify_host_plain_frame<'a>(path: &Path, end: u64, location: ObjectLocation,
+                                  frame: &'a [u8], detached: bool) -> Result<&'a [u8]> {
+        let invalid = || StoreError::CorruptHeader {
+            segment_id: location.segment_id, offset: location.record_offset,
+            reason: "host frame differs from the leased production record",
+        };
+        Self::validate_indexed_payload_offset(location)?;
+        if frame.len() != Self::checked_record_total_len_u64(location.payload_len) as usize || frame.len() < RECORD_HEADER_LEN {
+            return Err(invalid());
+        }
+        let (header, bytes) = frame.split_at(RECORD_HEADER_LEN);
+        let header_bytes = header.try_into().map_err(|_| invalid())?;
+        let header = decode_header(header_bytes, location.segment_id, location.record_offset)?;
+        validate_location_header(location, header)?;
+        if header.format_version != RECORD_FORMAT_VERSION || header.compression_algorithm != 0
+            || (detached && (header.raw_window_epoch != 0 || header.raw_receipt_parent.is_some() || header.raw_receipt_prepared))
+        {
+            return Err(invalid());
+        }
+        let range = checked_record_range(header, location.segment_id, location.record_offset)?;
+        if range.end_offset > end { return Err(invalid()); }
+        let (payload, mut trailer) = bytes.split_at(location.payload_len as usize);
+        verify_stored_record_tail(&mut trailer, path, location.segment_id,
+            header, header_bytes, range, payload, Some(location))?;
+        if !trailer.is_empty() { return Err(invalid()); }
+        Ok(payload)
     }
 
     fn read_indexed_frame_once(file: &File, path: &Path, end: u64, location: ObjectLocation) -> Result<DecodedStoredRecord> {

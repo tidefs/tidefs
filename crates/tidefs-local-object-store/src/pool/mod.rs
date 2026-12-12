@@ -19,6 +19,8 @@ pub mod commit_group;
 mod detached_file;
 #[cfg(feature = "root-bound-allocation-trial")]
 pub use detached_file::{DetachedBody, DetachedFileRead, DETACHED_FILE_BIRTH, MAX_DETACHED_BODY, DETACHED_SLOT_BYTES};
+#[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+pub use detached_file::PendingDetachedFileRead;
 pub mod transform_pipeline;
 #[cfg(target_os = "linux")]
 mod private_append;

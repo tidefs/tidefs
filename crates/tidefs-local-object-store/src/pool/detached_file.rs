@@ -66,6 +66,49 @@ impl DetachedFileRead {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub struct PendingDetachedFileRead {
+    plan: DetachedFileRead,
+    frames: crate::host_manifest_read::PendingReadFrames,
+}
+
+#[cfg(target_os = "linux")]
+impl PendingDetachedFileRead {
+    pub fn readiness(&self) -> std::os::fd::BorrowedFd<'_> { self.frames.readiness() }
+
+    pub fn poll_retired(&mut self) -> Result<bool> {
+        self.frames.poll_retired().map(|status| status.is_some())
+            .map_err(|error| crate::store::io_error("retire hosted detached body", "host read lane", error))
+    }
+
+    pub fn poll(&mut self) -> Result<Option<Vec<u8>>> {
+        let Some(mut frame) = self.frames.poll()
+            .map_err(|error| crate::store::io_error("collect hosted detached body", "host read lane", error))?
+        else { return Ok(None); };
+        let len = self.plan.frame.verify_hosted(&frame, &self.plan.digest)?.len();
+        frame.copy_within(crate::RECORD_HEADER_LEN..crate::RECORD_HEADER_LEN + len, 0);
+        frame.truncate(len);
+        Ok(Some(frame))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for PendingDetachedFileRead {
+    fn drop(&mut self) {
+        // EOF/short status is not proof of terminal custody. Leave the slot
+        // charged until reopen, whose import fence is held by the provider.
+        if !self.frames.has_terminal_status() { self.plan.pin.bit = 0; }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl DetachedFileRead {
+    pub fn post(self, directory: &Path, fence: &fs::File) -> Result<PendingDetachedFileRead> {
+        let frames = self.frame.post(directory, fence)?;
+        Ok(PendingDetachedFileRead { plan: self, frames })
+    }
+}
+
 fn invalid() -> StoreError {
     StoreError::InvalidOptions { reason: "invalid detached filesystem body or owner" }
 }

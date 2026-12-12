@@ -1894,11 +1894,33 @@ pub(crate) struct DetachedChunkRead {
 
 #[cfg(feature = "root-bound-allocation-trial")]
 impl DetachedChunkRead {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn post(self, directory: &std::path::Path, fence: &std::fs::File) -> Result<PendingDetachedChunk> {
+        Ok(PendingDetachedChunk { inode: self.inode, chunk: self.chunk, pending: self.read.post(directory, fence)? })
+    }
+
     pub(crate) fn read(self) -> Result<Vec<u8>> {
         let bytes = self.read.read()?;
         let (chunk, _) = try_validate_chunk_bytes_with_get(self.inode, &self.chunk, &bytes, |_| Ok(None))?
             .ok_or(FileSystemError::CorruptState { reason: "leased detached chunk mismatch" })?;
         Ok(chunk.bytes)
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+pub(crate) struct PendingDetachedChunk {
+    inode: InodeId,
+    chunk: ContentChunkRef,
+    pub(crate) pending: tidefs_local_object_store::pool::PendingDetachedFileRead,
+}
+
+#[cfg(all(target_os = "linux", feature = "root-bound-allocation-trial"))]
+impl PendingDetachedChunk {
+    pub(crate) fn poll(&mut self) -> Result<Option<Vec<u8>>> {
+        let Some(bytes) = self.pending.poll()? else { return Ok(None); };
+        let (chunk, _) = try_validate_chunk_bytes_with_get(self.inode, &self.chunk, &bytes, |_| Ok(None))?
+            .ok_or(FileSystemError::CorruptState { reason: "hosted detached chunk mismatch" })?;
+        Ok(Some(chunk.bytes))
     }
 }
 
