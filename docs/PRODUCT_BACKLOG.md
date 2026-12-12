@@ -12771,6 +12771,10 @@ from all new writers at import. Replay must not use a new append prefix on
 each restart. The checked model does not qualify a mount or allocator;
 ordinary sync and existing block-volume guarantees are unchanged.
 
+**Taken — snajpagent, bound retries of a torn ingest completion.**
+Design and check reuse of one reserved range that is outside ordinary
+replay. Keep receipt allocation, selectors, and publishers unchanged.
+
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left
 261,427 bytes, too little for a 512 KiB modeled drain. Reserving the drain
