@@ -155,8 +155,8 @@ possible failed node set on a normal write.
    and its own end-to-end failure check.
 3. **Fund.** Quote each target's actual aligned payload, framing, receipts,
    changed map and catalog paths, selection, replay and release work. Hold
-   the per-device ranges and generation credit as one admissible set before
-   accepting bytes. For a two-copy write on disks with 9 and 1 free units,
+   the per-device ranges and generation credit as [one admissible set](design/pool-writeback-and-reuse.md#keep-every-accepted-write-payable)
+   before accepting bytes. For a two-copy write on disks with 9 and 1 free units,
    at most 1 unit fits before overhead, not 5. Price a reservation against
    the same placement rules as its eventual spend. Distinguish quota,
    exhausted space, missing protection, stale authority and uncertain I/O

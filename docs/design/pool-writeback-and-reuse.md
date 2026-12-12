@@ -296,6 +296,171 @@ Expose these debts and the oldest waiting barrier to the operator. Delayed
 reclaim, exhausted reserve, media failure, and uncertain commit are different
 states and must not become one generic I/O error or an indefinite wait.
 
+### Keep every accepted write payable
+
+**Design target, not a current guarantee.** A write can return before its
+sync. From then on, a sibling write, rename, checkpoint or rebuild must not
+make that sync fail for lack of space. The writer still needs functioning
+media and authority. A file reservation adds a longer obligation: even after
+a restart the holder must be able to spend the remaining unwritten ranges.
+A queued dirty write alone makes no such durability promise.
+
+The local paths already share [pending payload](../../crates/tidefs-pool-runtime/src/pending_payload.rs).
+At `20e2623a9` the shared counter holds one number per runtime. The
+[filesystem](../../crates/tidefs-local-filesystem/src/write_buffer_space.rs)
+prices chunks, tail changes and manifest growth. The [volume writer](../../crates/tidefs-pool-runtime/src/lib.rs)
+prices changed ranges, map levels and roots in `reserve_volume_edit` and
+`commit_bound`. Both use [Pool](../../crates/tidefs-local-object-store/src/pool/mod.rs)
+prices in logical credit units. `raw_data_append_credit` is explicitly an
+upper bound. `batch_member_credit` later checks receipts and a possible
+generation extension per member. Neither a shared number nor separate
+successful batch checks prove that **all** the pending publications fit.
+
+#### Build one physical plan from the proposed edit
+
+1. Each engine supplies the old references, changed ranges, object lengths,
+   dependencies, quota changes, retained pins and its barrier frontier.
+   Include the old partial file tail on sparse extension and both map paths
+   on a cross-leaf discard. Keep these logical rules in their engines.
+   Use the same frozen coordinates and layout for admission and emission.
+2. Pool Runtime groups the dependencies that must publish together. Include
+   the typed roots, catalog, Pool root, durable intent or selector and
+   retirement record. Price shared changes once **within that decision**.
+   Independent syncs must work in either order. Charge each for its own
+   publication until a combined plan replaces both indivisibly.
+3. Pool binds the [dataset policy](../POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#turn-intent-into-a-durable-placement)
+   and verified allocation view. Price each aligned fragment, receipt copy,
+   selector, stop header, generation marker and following workspace where
+   **that record** must go. A member can need a receipt without receiving a
+   payload. A generation extension can touch members outside the data class.
+   An unresolved compression or reuse win saves nothing at admission.
+4. Check each independent limit on each member incarnation. For example,
+   log slots cannot pay for body space. When both consume the same tail,
+   charge their **sum** against that tail too. Subtract occupied ranges and
+   protected progress reserves once. Require an actual assignment of
+   disjoint ranges or a constructive bound valid in every permitted order.
+   Two holes totalling 8 KiB cannot hold one required contiguous 8 KiB
+   frame. A raw prefix reader cannot skip an unfilled reservation. Allocate
+   exact offsets in publication order when order determines the offset.
+
+#### Budget the losing outcome too
+
+For one such resource let `limit` be its verified capacity still available
+before pending claims. Give each independent publication a row. Include an
+existing grant in its converting row **instead of** leaving a second charge
+in the parked grants. Keep unconverted peers, including detached datasets,
+covered by their own rows or deduct them once from `limit`.
+
+| Bound per row | What must fit |
+| --- | --- |
+| `concurrent` | Peak charged outside the exclusive publication step, including overlapping staging, I/O still in flight and continuing promises. |
+| `previous` | Newly consumed space if the predecessor wins, **plus** all obligations then outstanding, including the old grant. Count stranded appends until the allocator can actually return them. |
+| `successor` | Newly consumed space if the successor wins, **plus** its remaining grants, replay and retirement obligations. Count any old references still pinned. |
+| `exclusive` | Total peak for this row during the sole exclusive step, including transition and recovery work that must finish before the next row can use its workspace. |
+
+Use upper bounds over every permitted cut. With one exclusive publisher:
+
+```text
+base[i]   = max(concurrent[i], previous[i], successor[i])
+extra[i]  = max(0, exclusive[i] - base[i])
+required  = sum(base) + max(extra, default=0)
+admit iff required <= limit for every resource and the placement fits
+```
+
+Only demonstrably reusable workspace qualifies for `extra`. A serialized
+selector does not serialize outstanding writes. Start with all costs private
+(`concurrent` covers the entire peak). Share only after proving exclusion,
+including cancellation and replay, and return of the workspace before the
+next user. With independent publishers, sum their separate budgets on any
+shared resource. Do not hold the admission lock while waiting for a turn.
+
+Example in abstract units on each of two members:
+
+| Row | Concurrent | Previous: consumed + owed | Successor: consumed + owed | Exclusive | Base | Extra |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| File converting a grant | 8 | 2 + 6 | 7 + 0 | 10 | 8 | 2 |
+| Volume overwrite | 3 | 3 + 0 | 5 + 0 | 7 | 5 | 2 |
+
+Taking just the larger of the old grant (6) and the successful spend (7)
+underprices the old branch: it needs 6 plus 2 stranded units. The pair needs
+15 with proven exclusion, 17 if the peaks overlap. With 14 and 16 free,
+the total looks sufficient for the exclusive case but the first member
+cannot pay. With 15 each, recovering the old file grant leaves 7 for the
+volume. Publishing the volume first leaves 10 for the file.
+
+[PublicationBudget.v](../../proofs/local-root/PublicationBudget.v) checks
+that bound for one exclusive step at a time, equivalence of split and flat
+summaries, all-or-none replacement, and conservation after every ordering
+of known outcomes, including partial sequences. The model assumes complete
+keys, correct bounds, stable sibling prices, a single decision across all
+members and verified capacity. It neither finds ranges nor proves that the
+encoder, allocator or recovery path satisfies those premises.
+
+#### Replace a claim without revoking a promise
+
+- **Admit.** Build a candidate outside the owner lock. Bind it to the Pool
+  incarnation, selected parent, policy and topology epochs, allocation and
+  receipt frontiers, writer identity, dirty revision and ledger revision.
+  Under the owner, validate them and replace the old row and all affected
+  prices together before exposing the edit. Stale means retry, never spend.
+  Overflow or missing evidence cannot yield credit. Refusal leaves the old
+  claim, visible bytes, grants and media unchanged.
+- **Preserve siblings.** A catalog change that makes the Pool root one page
+  larger can increase the price of every outstanding publication. Either
+  hold a stable upper bound, or charge the growth to all affected rows in
+  the same swap. Reject the growing operation if it cannot pay. The same
+  rule applies when an intervening batch consumes the last receipt number,
+  or a new snapshot pins an expected release. A smaller dirty byte count
+  is not proof of a cheaper placement.
+- **Stage.** Move actual costs from held to occupied exactly once. Never
+  subtract them from free space and leave them in the remaining bill too.
+  A write prefix that cannot be undone costs space even on cancellation.
+  Reprice the remaining path before admitting intervening work. If the
+  publisher cannot prove the outcome, fence it with the claim intact.
+  Neither dropping a handle nor a timeout releases in-flight work.
+- **Settle.** Use the verified selected branch, not the reply status. Move
+  its continuing obligations to the appropriate owners, return only proven
+  slack, and retain every sibling's claim. After a crash, reconstruct from
+  the selected grants, allocation facts, unresolved writes and replay before
+  admitting a writer. Never restore volatile dirty data from a counter.
+  A rebuilt pair needs a new feasible assignment for the remaining grants,
+  not just the old logical balances on new disks.
+
+For a durable file grant, show how to continue after **each** allowed partial
+spend. Price the smallest separately synced allocation units, short tails,
+changed paths and bounded turnover. Prove that a successful step leaves the
+same guarantee for the remaining ranges. If a failed attempt would exhaust the next spend,
+require bounded cleanup back to a spendable grant, even after a cut in that cleanup.
+If each failed attempt strands another record indefinitely, no fixed margin
+proves this. Fix turnover or refuse the initial promise. Do not narrow an
+existing grant to one convenient write size. Use the [alternating write-size
+case](foreground-storage-redesign.md#two-grants-changing-write-size-must-still-work).
+
+#### Bound the cost of checking other writers
+
+Start with inline member entries and a bounded flat fold over active rows.
+At high occupancy use a per-resource tree keyed by stable claim identity.
+Each subtree stores `(sum of bases, largest extra)`. Recompute the changed
+path on replacement or deletion, including ties for the maximum. With `a`
+active rows on a resource the change costs `O(log a)` rather than `O(a)`.
+For a common per-publication root bound maintain a count by price class and
+charge checked `count × growth` to the affected class instead of visiting
+all datasets. Use this shortcut only where that common increase bounds
+every branch. Compare both representations on the same ledger revision at
+conversion. Apply the [switch rules](adaptive-storage.md#control-the-total-cost-not-one-counter).
+
+A small local Pool needs no remote calls or per-dataset background workers.
+On a large host, keep proposals sparse and combine changes before the
+ordered swap. Across sites, debit a fenced, disjoint allocation grant
+locally only while its scope covers the whole operation. Otherwise obtain
+binding reservations from the participating authorities under the same
+decision, not independent samples of free space. A required all-member
+marker still costs all-member work. A sparse index cannot remove that
+protocol cost. Record the limiting member and resource, time in admission,
+rows visited, unused bound at settlement, peak memory, mixed sync p95 and
+space actually spent before refusal. A quote that refuses most usable space
+is not an acceptable performance fix.
+
 ## Replace the raw allocator's full-inventory turnover
 
 This is the proposed first implementation for an ordinary direct raw

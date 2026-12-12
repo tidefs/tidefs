@@ -484,19 +484,30 @@ framework is a deliverable.
   claims and [Pool ceiling checks](../proofs/local-root/ReceiptCeiling.v).
   If admission differs for equivalent evidence, fix the shared decision,
   not the transport. Keep missing or contradictory evidence fail-closed.
-- **Give both engines the same cost for a durable edit.**
-  **Taken — session six, design and model only:** specify how replacement
-  of a pending claim preserves other datasets' ability to publish and
-  recover on each member. No claim on grant, turnover or carrier code.
-  Start in
-  [buffered admission](../crates/tidefs-local-filesystem/src/write_buffer_space.rs),
-  [pending payload](../crates/tidefs-pool-runtime/src/pending_payload.rs) and
-  [Pool preflight](../crates/tidefs-local-object-store/src/pool/mod.rs).
-  Replace independent width arithmetic with one per-member quote including
-  the last selector, tail and recovery space. Coordinate with mixed-grant
-  and raw turnover work. Spend a file reservation while a volume fills an
-  unequal pair. Reverse the order. The first refusal must leave all accepted
-  bytes syncable and both open handles usable after reclaim.
+- **Use one physical admission decision for files and volumes.** Implement
+  the [per-member budget](design/pool-writeback-and-reuse.md#keep-every-accepted-write-payable)
+  in this order, coordinating with [grant recovery](#mixed-file-grants-after-mirror-rebuild)
+  and allocator turnover. The model checks the arithmetic, not the encoders
+  or the ability to find usable ranges.
+  1. **Pool:** derive costs from the actual [batch planner](../crates/tidefs-local-object-store/src/pool/mod.rs).
+     Include exact receipts, changed roots, marker growth and the following
+     workspace. Compare with emitted records on a singleton and unequal pair.
+     Force the last receipt number and a short tail. Check that the first
+     unpayable operation changes no member.
+  2. **Runtime:** replace scalar-only [claim replacement](../crates/tidefs-pool-runtime/src/pending_payload.rs)
+     for [file](../crates/tidefs-local-filesystem/src/write_buffer_space.rs)
+     and [volume](../crates/tidefs-pool-runtime/src/lib.rs) writes together.
+     Charge catalog growth and maintenance against the same commitments.
+     Keep scalar space estimates for reporting only. Extend [held mixed
+     writes](../validation/power-cut/README.md#mixed-low-space-refusal-and-reopen)
+     through both sync orders with an intervening rename that grows the root.
+     Refuse the new work before mutation, never the older writer's sync.
+  3. **Recovery:** stage a grant conversion and interrupt before selection,
+     then after selection but before reply. Verify exact selected balances
+     and spend them with alternating write sizes. Repeat the [healthy and
+     replacement arms](../validation/power-cut/README.md#partly-spent-file-reservations-on-a-healthy-mirror)
+     through the second cut. Check actual refill and mixed latency. Do not
+     buy a safe refusal by making the last usable space inaccessible.
 - **Share preparation without sharing replies.** Extend the existing
   [transaction buffer work](design/transaction-writeback.md#implementation-pieces-contributors-can-take).
   Move physical batch eligibility out of file and volume branches into

@@ -1,0 +1,135 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Arith Bool List Lia.
+Import ListNotations.
+
+(* One verified allocation view. A coordinate names one fungible resource on
+   one member. The caller accounts for geometry separately, enumerates every
+   affected coordinate, and supplies conservative costs for EVERY legal cut.
+   A settlement is a known outcome, never a guess after a lost reply. *)
+Record outcome := Cost { consumed : nat; still_owed : nat }.
+Definition retained r := consumed r + still_owed r.
+Record bill := Bill {
+  concurrent : nat;                (* peak outside the exclusive turn *)
+  previous : outcome;             (* predecessor wins, including stranded work *)
+  successor : outcome;            (* successor wins, including retained debt *)
+  exclusive : nat                 (* total peak while holding the turn *)
+}.
+Definition base q := Nat.max (concurrent q)
+  (Nat.max (retained (previous q)) (retained (successor q))).
+Definition extra q := exclusive q - base q.
+Definition outcome_of q (selected : bool) := if selected then successor q else previous q.
+
+Section Budget.
+Context {K : Type}.
+Definition row := K -> bill.
+Variable k : K.
+Fixpoint held (xs : list row) : nat :=
+  match xs with [] => 0 | q :: more => base (q k) + held more end.
+Fixpoint scratch (xs : list row) : nat :=
+  match xs with [] => 0 | q :: more => Nat.max (extra (q k)) (scratch more) end.
+Definition charge xs := held xs + scratch xs.
+
+(* The small flat fold and a tree split at any row agree. *)
+Theorem combine l r :
+  held (l ++ r) = held l + held r /\
+  scratch (l ++ r) = Nat.max (scratch l) (scratch r).
+Proof. induction l as [|a l [H S]]; simpl; lia. Qed.
+
+(* Necessary and sufficient for these independent bounds with at most ONE
+   extra live. Parallel staging, orphan bytes and promises are not scratch. *)
+Theorem exact_turn_budget xs n :
+  charge xs <= n <->
+    held xs <= n /\ (forall q, In q xs -> held xs + extra (q k) <= n).
+Proof.
+  unfold charge. generalize (held xs) as h. intro h. induction xs as [|a xs IH].
+  - simpl. split; [intuition lia|intuition lia].
+  - simpl. split.
+    + intro H. destruct (proj1 IH ltac:(lia)) as [_ T].
+      split; [lia|]. intros q [<-|Q]; [lia|now apply T].
+    + intros [B T]. assert (A := T a (or_introl eq_refl)).
+      assert (D : h + scratch xs <= n) by (apply IH; firstorder).
+      lia.
+Qed.
+
+(* Pool selection may settle any one row. Subtract its real occupancy and
+   keep its outstanding promises, with the full budget for all other rows. *)
+Theorem settle_one l (q : row) r selected n :
+  charge (l ++ q :: r) <= n ->
+  let out := outcome_of (q k) selected in
+  consumed out <= n /\ still_owed out + charge (l ++ r) <= n - consumed out.
+Proof.
+  pose proof (combine l (q :: r)) as [H S]. pose proof (combine l r) as [A B].
+  unfold charge. cbn [held scratch] in H, S. unfold outcome_of, base, retained in *.
+  destruct selected; simpl; lia.
+Qed.
+End Budget.
+
+Section Pool.
+Context {K : Type}.
+Variable keys : list K.
+Definition funded (limit : K -> nat) (xs : list (@row K)) :=
+  forall k, In k keys -> charge k xs <= limit k.
+
+(* The caller validates identity and owns the old row and the ledger revision
+   through this one swap. The new rows include any changed sibling prices. *)
+Definition try_swap (limit : K -> nat) old next :=
+  if forallb (fun k => charge k next <=? limit k) keys then next else old.
+Theorem all_or_none limit old next :
+  (funded limit next /\ try_swap limit old next = next) \/
+  ((exists k, In k keys /\ limit k < charge k next) /\ try_swap limit old next = old).
+Proof.
+  unfold try_swap. destruct (forallb _ keys) eqn:E.
+  - left. split; [|reflexivity]. rewrite forallb_forall in E. unfold funded.
+    intros k H. apply Nat.leb_le. now apply E.
+  - right. split; [|reflexivity].
+    assert (existsb (fun k => negb (charge k next <=? limit k)) keys = true) as W.
+    { clear old. induction keys as [|k ks IH]; simpl in *; [discriminate|].
+      destruct (charge k next <=? limit k); simpl in *; auto. }
+    apply existsb_exists in W as [k [I L]]. exists k. split; [exact I|].
+    now apply Nat.leb_gt, negb_true_iff.
+Qed.
+
+(* Remaining capacity excludes both actual consumption and the surviving
+   entitlement. One Pool decision chooses the branch on every member. *)
+Definition remainder (limit : K -> nat) (q : @row K) selected (k : K) :=
+  limit k - retained (outcome_of (q k) selected).
+Inductive settles : list (@row K) -> (K -> nat) -> list (@row K) ->
+                    (K -> nat) -> (K -> nat) -> Prop :=
+  | stop xs limit : settles xs limit xs limit (fun _ => 0)
+  | turn l q r selected limit rest final paid :
+      settles (l ++ r) (remainder limit q selected) rest final paid ->
+      settles (l ++ q :: r) limit rest final
+        (fun k => retained (outcome_of (q k) selected) + paid k).
+Theorem every_order xs limit rest final paid :
+  settles xs limit rest final paid -> funded limit xs ->
+  funded final rest /\ (forall k, In k keys -> paid k + final k = limit k).
+Proof.
+  intros T. induction T as [|l q r selected limit rest final paid T IH].
+  - intro F. split; [exact F|reflexivity].
+  - intro F. assert (R : funded (remainder limit q selected) (l ++ r)).
+    { intros k I. unfold remainder, retained.
+      pose proof (settle_one k l q r selected _ (F k I)) as S. cbn zeta in S. lia. }
+    destruct (IH R) as [Final Balance]. split; [exact Final|].
+    intros k I. specialize (Balance k I). unfold remainder, retained in *.
+    pose proof (settle_one k l q r selected _ (F k I)) as S. cbn zeta in S. lia.
+Qed.
+End Pool.
+
+(* With 6 units of grant intact, a cut can strand 2 more units. A quote of
+   max(6,7) covers the successor but cannot restore the predecessor. *)
+Definition file (_ : bool) := Bill 8 (Cost 2 6) (Cost 7 0) 10.
+Definition volume (_ : bool) := Bill 3 (Cost 3 0) (Cost 5 0) 7.
+Example preselection_loss : Nat.max 6 7 < base (file true).
+Proof. repeat constructor. Qed.
+Example sharing_requires_exclusion :
+  charge true [file;volume] = 15 /\ exclusive (file true) + exclusive (volume true) = 17.
+Proof. split; reflexivity. Qed.
+Example spare_capacity_elsewhere_cannot_pay :
+  try_swap [true;false] (fun k => if k then 14 else 16) [file] [file;volume] = [file].
+Proof. reflexivity. Qed.
+
+Print Assumptions combine.
+Print Assumptions exact_turn_budget.
+Print Assumptions settle_one.
+Print Assumptions all_or_none.
+Print Assumptions every_order.
