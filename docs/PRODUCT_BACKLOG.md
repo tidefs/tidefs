@@ -1730,7 +1730,7 @@ Refill log SHA-256: `98799f99610cb16919af53b751df007f58bd7d92a3a9dcde49cce9f599a
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
 | Installation and administration | An [empty offline receiver](../validation/offline-transfer/README.md#installed-receiver-result) authenticated the [exact `d18cfa27` test bundle](#repeat-local-recovery-and-performance-on-d18cfa27), refused six invalid bundles before import, and ran three recovery histories. [Local device lifecycle](#installed-loop-replacement-refusal-and-recovery) passed on `c89211e6`. The [read-only import refusal and fresh reopen](../validation/mounted-volume-preparation/README.md#repeat-a-read-only-pool-import) passed on `e0fe3089`. | Repeat on the accepted revision and authenticate the distributed artifact. The offline exercise used a disposable key. |
-| Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [quota and read-only recovery](#installed-local-quota-readonly-and-release), and [synced truncate and offline rollback](#installed-nonzero-truncate-and-refill-repeat) passed on their named builds. The [offline-verified `d18cfa27` matrix](#repeat-local-recovery-and-performance-on-d18cfa27) passed native recovery and bounded FUSE `KEEP_SIZE`, append and punch checks with guarded controls. [Offline-verified `b9c0b688`](#combined-offline-local-recovery-on-b9c0b688) passed read-only native admission with a covered intent head. The [writable follow-up](#independent-native-slot-reuse) retired that head before reusing its slot on `5f3c8141`. A [combined offline repeat](#independent-native-whole-and-fuse) passed native whole-file checkpoint recovery and FUSE allocation-error recovery on `d85867ac`. [Writable native repair](#independent-offline-writable-native-prepared) refused damaged or unwitnessed checkpoints and recovered exact acknowledged bytes on `4621fb3c`. | Both [singleton refill profiles](#independent-offline-refill-after-carry) still stop in the second pass on `729a2ecd`, even after the inventory carry fix. In the [mixed mirror test](#mixed-file-grants-after-mirror-rebuild), the rebuilt pair recovered the synced data but returned `ENOSPC` within a persisted reservation. The [matched filesystem timings](#offline-verified-mirror-row-timing) still fail: `generic/001` took 7.31× as long as ext4 RAID1 (limit 1.25×), and the mirrored archive slice still took 21.90× as long as OpenZFS on `d18cfa27`. |
+| Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [quota and read-only recovery](#installed-local-quota-readonly-and-release), and [synced truncate and offline rollback](#installed-nonzero-truncate-and-refill-repeat) passed on their named builds. The [offline-verified `d18cfa27` matrix](#repeat-local-recovery-and-performance-on-d18cfa27) passed native recovery and bounded FUSE `KEEP_SIZE`, append and punch checks with guarded controls. [Offline-verified `b9c0b688`](#combined-offline-local-recovery-on-b9c0b688) passed read-only native admission with a covered intent head. The [writable follow-up](#independent-native-slot-reuse) retired that head before reusing its slot on `5f3c8141`. A [combined offline repeat](#independent-native-whole-and-fuse) passed native whole-file checkpoint recovery and FUSE allocation-error recovery on `d85867ac`. [Writable native repair](#independent-offline-writable-native-prepared) refused damaged or unwitnessed checkpoints and recovered exact acknowledged bytes on `4621fb3c`. The [full native range log](#independent-offline-native-full-range-log) recovered on writable reopen on offline-verified `064c30aa`. | Both [singleton refill profiles](#independent-offline-refill-after-carry) still stop in the second pass on `729a2ecd`, even after the inventory carry fix. In the [mixed mirror test](#mixed-file-grants-after-mirror-rebuild), the rebuilt pair recovered the synced data but returned `ENOSPC` within a persisted reservation. The [matched filesystem timings](#offline-verified-mirror-row-timing) still fail: `generic/001` took 7.31× as long as ext4 RAID1 (limit 1.25×), and the [latest fixed archive slice](#independent-offline-selftests-064c30aa) took 22.76× as long as OpenZFS on `064c30aa`. |
 | Local block volume | Named ublk passed [queue refusal and reuse](#installed-queue-refusal-and-named-volume-space-reuse) and [selector, live, and snapshot recovery](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). [Offline-verified `fc2b756d`](#local-recovery-and-sustained-reads-on-fc2b756d) recovered sustained mixed FUSE and ublk writes after a fixed-size mirror guest cut. The [offline-verified standalone retry](#offline-verified-standalone-and-native-recovery) recovered exact bytes without taking an unrelated disk. [Offline-verified `b9c0b688`](#combined-offline-local-recovery-on-b9c0b688) passed the first cold FLUSH fault. The [combined `0e301018` install](#combined-offline-local-recovery-on-0e301018) passed the grouped FLUSH cut, mounted overlap controls, and local tail protection. The [offline paired FLUSH cases](#independent-offline-paired-flush) checked mirrored I/O refusal and an acknowledged guest cut. | [Matched durable-write tests](#matched-ublk-mirror-prefix-comparison) missed both throughput and p95 latency. The [warm-read comparison](#local-recovery-and-sustained-reads-on-fc2b756d) did not establish parity or meet the reference noise limit. Repeat both on the accepted build. [Repeated sustained mirrored writes](../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-phases) recovered exactly but delivered 48.28% of OpenZFS throughput at 2.02× p95 with both arms inside the noise limit. A [newer offline repeat](../validation/sustained-mirror-zvol/README.md#offline-verified-0c350861) still delivered 48.15% at 2.05× p95. |
 | Clustered mounted filesystem | [Installed four-carrier recovery](#installed-four-carrier-recovery-cases) on `b278c297` refused minority read, write, and sync, then recovered exact edits on all three original members after cold and warm lost-reply cuts. [Offline-verified `7254d247`](#clustered-recovery-with-an-offline-verified-cli) repeated minority refusal and exact overwrite recovery. [Capacity refusal and smaller-voter catch-up](#installed-selector-reader-and-capacity-cases) passed on their named builds. | Repeat capacity, replay, and fencing across the supported roster on the accepted build. The [overwrite diagnostic](#clustered-fuse-overwrite-openzfs-reference) missed the OpenZFS target and does not qualify performance at equivalent durability and topology. |
 | Clustered block volume | [Installed `b278c297`](#installed-four-carrier-recovery-cases) distinguished unconfirmed attachment from committed busy. [Offline-verified `7254d247`](#clustered-recovery-with-an-offline-verified-cli) repeated lone-voter refusal and recovered 1,024 blocks over RXE. [Drained voter replacement](#installed-voter-replacement-reads-and-auxiliary-quota-refusal) preserved exact warm and cold reads on `bcc94346`. | [First cold read during source Raft rejoin](#installed-first-cold-read-at-the-raft-rejoin-boundary) returned `EIO` in both rejoin trials on offline-verified `fc2b756d`; the held-cut control recovered exact bytes. No causal fix is verified. [Warm recovery](#installed-combined-recovery-and-refill-repeat) also returned intermittent `EIO` on an earlier build. Repeat sustained I/O and leader/route loss on a combined fix. The loopback/zvol comparison missed both performance measures and does not cover physical failure domains. |
@@ -6059,6 +6059,36 @@ not a physical power-loss test. Evidence: authorized Proxmox guest
 `tidefs-dev-b851`, `m3-native-partial-checkpoint-master.QqzqTJ`, `pack/result=0`,
 `pack/trial.result=0`, verified manifest SHA-256
 `4badf3cba24f9fb410a0c1ce7149873df7e7adbadb3174d442d252bca3656b7d`.
+
+<a id="independent-offline-native-full-range-log"></a>
+
+**Independent offline repeat: checkpoint a full native range log on reopen.**
+The authenticated offline install from `tidefs/tidefs@064c30aaf4d16c35777e7eb1d45a80f802d68d00`
+recovered one existing singly linked file with a single allocated plain chunk.
+Both arms preserved 32 acknowledged overlapping and disjoint `O_DSYNC`
+overwrite ranges after guest loss. Without a FUSE handoff, a fresh writable
+native mount checkpointed the clean arm. In the lower-write failure arm, the
+old mount refused remount, and a cold read-only mount returned the acknowledged
+bytes without modifying the member. A fresh writable mount sealed the exact
+witnessed checkpoint. Both arms advanced the ordinary selector from generation
+8, receipt birth 161, to generation 9, birth 279. Both then accepted the next
+synchronous write and sync. After another guest cut, native VFS and then FUSE
+read the exact final bytes. The FUSE allocation error and zero-range controls
+also passed on this install.
+
+Rocq checked three facts in
+[`NativePartialCheckpoint.v`](../proofs/mount-admission/NativePartialCheckpoint.v):
+chronological folding agrees with the overlay, bytes past EOF stay unchanged,
+and the modeled selector cut exposes the previous overlay or the full folded
+result. The model assumes correct authentication and storage. This run does not
+exercise live rollover, multi-inode logs, or physical power loss.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Offline manifest | `9be0bb7dda181237871396c673074494226a2cd3539d5bbb99516c362e9840b1` |
+| Installed CLI | `ae446a2a23fa0e92b2ea922e654792335a73e5cc00fbd85e727581f6dcc4850a` |
+| Qualification log | `e4d8d3761df9e7e89c91c3dbaeb4aa6e3cb27e89987d6bbbb915247b5d62f7f8` |
+| Rocq log | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
 
 **Installed live native filesystem range-log rollover.** The offline
 package at `tidefs/tidefs@4b7104f39ae1694054f35b9b9836a1dc85f3364c`
@@ -16651,6 +16681,35 @@ not qualify the full archive, per-close equivalence, or physical durability.
 
 Comparison log SHA-256:
 `dae99edb981fef06cedbacbeb814e914e35ef9f4847363ab66389d0a4addd96c`.
+
+<a id="independent-offline-selftests-064c30aa"></a>
+
+**Independent offline repeat: the fixed mirrored archive still misses the target.**
+The default offline install from `tidefs/tidefs@064c30aaf4d16c35777e7eb1d45a80f802d68d00`
+ran three alternating pairs against OpenZFS on equivalent loop mirrors on
+Linux `7.0.0-44-generic`. Both ran the unchanged Linux 7.0 selftests slice:
+`tar --no-same-owner -xpf`, then `fsync` on each file and directory. All six
+arms verified 5,198 paths and 25,128,021 bytes twice after clean export and
+fresh import.
+
+| Mirror | Extract through explicit sync (s), in run order | Median (s) | Range / median |
+| --- | ---: | ---: | ---: |
+| TideFS strict FUSE | 26.211227 / 25.542447 / 25.569548 | 25.569548 | 2.62% |
+| OpenZFS | 1.109893 / 1.126298 / 1.123309 | 1.123309 | 1.46% |
+
+TideFS took **22.76×** as long. The separate extract medians were 22.520 and
+0.566 s; explicit sync medians were 2.743 and 0.246 s. Both sides used the
+same application sync calls, but the result does not establish equivalent
+ordinary-close guarantees. It identifies no causal change from the earlier
+21.90× bracket and does not qualify the full archive or physical durability.
+The full unpack still has a 600-second limit.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Archive | `a27d3e81042d451d4f4a0544ce661bec0aa36a73f0869b11f88d02b1ea7c8f4b` |
+| Path, metadata, and byte oracle | `f7f34cf9ae50d1fc823aab09fb6c6cb44fe83ede48ccd9d28af054c2388e4381` |
+| Comparison log | `fe5640c2b2d929a0d4e08e4e2ef39aaa14571cb516f5343c85fc81e5cde78eee` |
+| Timing summary | `2903a1287b2bf4a1bed81cd2c90d4d3d204db8da9e4ff96d9976bb8db211fa87` |
 
 <a id="combined-installed-source-tree-slice"></a>
 On the default install from `tidefs/tidefs@787b0239`, the directory
