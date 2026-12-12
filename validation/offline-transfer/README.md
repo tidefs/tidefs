@@ -168,3 +168,11 @@ power loss, or sustained performance.
 | Transferred archive (71,590,798 bytes) | `92faf36eac2f7f45b387773090ec6fd9c3d31d747e58d80e63536512b6c5f2fc` |
 | Identical producer and receiver closure manifests | `993d2f9e8ee1720243d77743b99d24ef95d646b0a84043da80290291f5c6c35f` |
 | Receiver runtime hash list | `197fac91d3663febd61fa71c768b1bac6bb6be14e8f817ccf152168b09859046` |
+
+The disconnected receiver also passed all eight refusal controls and all
+three local mounted recovery tests on the published revision
+`tidefs/tidefs@5432ceb514a8921deb1b9426ba5e9362bda10a02` with the same
+Linux `7.3.8` image. Archive SHA-256 (71,612,202 bytes):
+`071163920d7a97c82ade8b7cb456e99d1d646d8f5f217f26712e8558927f4173`.
+Gate log SHA-256:
+`80d819f97631ab08f27297ec1dc1c0bd50f96934ec1e24d5f7a714fcf65a7f06`.
