@@ -68,7 +68,7 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress):
             assert select([process.stdout], [], [], 3)[0] and process.stdout.readline() == message, message
 
         def request(index, operation):
-            point = points[index] / ('guard' if operation == 'read' else 'payload')
+            point = points[index] / {'read': 'guard', 'rename': 'warm'}.get(operation, 'payload')
             process = sp.Popen(['python3', __file__, 'actor', operation, point], stdin=sp.PIPE,
                                stdout=sp.PIPE, env=env, bufsize=0)
             jobs.append(process)
@@ -112,7 +112,8 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress):
             # the fixture's fusectl paths before it starts either writer.
             waiting = [Path(f'/sys/fs/fuse/connections/{os.minor(point.stat().st_dev)}/waiting')
                        for point in points]
-            guard = None if owner_loss else request(0, 'read')
+            guard = None if owner_loss and not read_progress else request(0, 'read')
+            mutation = request(0, 'rename') if read_progress and not owner_loss else None
             a = request(0, 'owner-loss' if owner_loss else 'sync')
             b = request(1, 'sync')
             for process in (a, b):
@@ -121,6 +122,8 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress):
                 expect(process, b'staged\n')
             start(a)
             until(held.is_file, a)
+            if mutation:
+                start(mutation)
             if guard:
                 start(guard)
                 if read_progress:
@@ -136,6 +139,8 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress):
                 until(peer.is_file, b, timeout=3)
                 assert b.wait(timeout=3) == 0
             assert a.poll() is None
+            if mutation:
+                assert not select([mutation.stdout], [], [], .1)[0], 'rename bypassed the reserved write'
             if owner_loss:
                 active[0].kill()
                 assert active[0].wait(timeout=3) == -signal.SIGKILL
@@ -195,6 +200,9 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress):
             if not read_progress:
                 expect(guard, b'exact\n')
             assert guard.wait(timeout=5) == 0
+            if mutation:
+                expect(mutation, b'renamed\n')
+                assert mutation.wait(timeout=5) == 0
             outcome = 'read before release' if read_progress else 'waited'
             print(f'width={width}: B {"waited for release" if width == 1 else "synced before release"}; A guard {outcome}', flush=True)
             for i in range(2):
@@ -202,7 +210,12 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress):
                 owner = mount(i, 'reopen', readonly=True)
                 assert (points[i] / 'payload').read_bytes() == PAYLOAD
                 assert (points[i] / 'guard').read_bytes() == GUARD
+                if mutation and i == 0:
+                    assert not (points[i] / 'warm').exists()
+                    assert (points[i] / 'renamed').read_bytes() == b'native generation warmup'
                 unmount(i, owner)
+            if mutation:
+                print('same-mount rename waited for release and persisted the exact source bytes')
             print('both Pools reopened with exact payload and guard bytes')
         except Exception:
             for log in sorted(row.glob('*.log')):
@@ -222,11 +235,12 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress):
 def actor(operation, path):
     import mmap
     import sys
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECT if operation == 'read' else os.O_RDWR)
+    path = Path(path)
+    fd = os.open(path, {'read': os.O_RDONLY | os.O_DIRECT, 'rename': os.O_RDONLY}.get(operation, os.O_RDWR))
     disconnected = (errno.ENOTCONN, errno.ECONNABORTED, errno.EIO)
     try:
         print('open', flush=True)
-        if operation != 'read':
+        if operation in ('sync', 'owner-loss'):
             assert sys.stdin.buffer.read(1) == b'w'
             assert os.write(fd, PAYLOAD) == len(PAYLOAD)
             print('staged', flush=True)
@@ -242,6 +256,9 @@ def actor(operation, path):
             print('disconnected', flush=True)
         elif operation == 'sync':
             os.fsync(fd)
+        elif operation == 'rename':
+            os.rename(path, path.with_name('renamed'))
+            print('renamed', flush=True)
         else:
             with mmap.mmap(-1, len(GUARD)) as block:
                 assert os.preadv(fd, [block], 0) == len(GUARD) and block[:] == GUARD
