@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 
-use std::{fs::File, os::unix::fs::FileExt};
+use std::{fs::File, ops::Range, os::unix::fs::FileExt};
 
-use super::{LeasedRawRecord, RawReadLease};
+use super::{RawReadLease, authenticated_plain_units::{MAX_UNITS, PlainUnitWitness, UNIT}};
 use crate::{
     DeviceBacking, DeviceClass, DeviceConfig, DeviceIoClass as IoClass, DeviceKind, ObjectKey,
     ObjectLocation, PlacementReceipt, Pool, PoolConfig, PoolProperties, StoreOptions,
     INTEGRITY_TRAILER_V2_LEN, RECORD_FOOTER_LEN, RECORD_HEADER_LEN,
 };
 
-const UNIT: usize = 128 * 1024;
-const GROUP: usize = 8 * UNIT;
+const GROUP: usize = MAX_UNITS * UNIT;
 const TAG: &[u8; 8] = b"TESTREAD";
-const ROOT_LEN: usize = 144;
+const HASHES: usize = 112;
+const ROOT_LEN: usize = HASHES + 32 * MAX_UNITS;
 
 // One test-selected unit. The live raw pin and the root receipt are distinct
 // evidence: the former protects addresses, the latter authorizes this view.
@@ -20,10 +20,10 @@ struct AdmittedUnit {
     root: PlacementReceipt,
     pool_guid: [u8; 16],
     placement_epoch: u64,
-    raw: LeasedRawRecord,
+    location: ObjectLocation,
     lease: RawReadLease,
     envelope: blake3::Hash,
-    digest: blake3::Hash,
+    digests: [blake3::Hash; MAX_UNITS],
 }
 
 fn envelope(file: &File, location: ObjectLocation) -> std::io::Result<blake3::Hash> {
@@ -60,31 +60,28 @@ impl AdmittedUnit {
             root,
             pool_guid,
             placement_epoch,
-            raw,
+            location,
             lease,
-            envelope: blake3::Hash::from_bytes(bytes[80..112].try_into().unwrap()),
-            digest: blake3::Hash::from_bytes(bytes[112..].try_into().unwrap()),
+            envelope: blake3::Hash::from_bytes(bytes[80..HASHES].try_into().unwrap()),
+            digests: std::array::from_fn(|i| {
+                let offset = HASHES + 32 * i;
+                blake3::Hash::from_bytes(bytes[offset..offset + 32].try_into().unwrap())
+            }),
         })
     }
 
-    fn verify(&self) -> Option<Vec<u8>> {
-        assert!(self.lease.held);
-        let location = self.raw.location;
-        let member = &self.lease.current_file;
-        if envelope(member, location).unwrap() != self.envelope {
-            return None;
-        }
-        let mut unit = vec![0; UNIT];
-        member
-            .read_exact_at(&mut unit, location.payload_offset + UNIT as u64)
-            .unwrap();
-        (blake3::hash(&unit) == self.digest).then_some(unit)
+    fn verify_range(&self, range: Range<usize>) -> crate::Result<super::authenticated_plain_units::VerifiedUnits> {
+        self.lease.read_authenticated_plain_units(&PlainUnitWitness {
+            location: self.location,
+            envelope: self.envelope,
+            units: &self.digests,
+        }, range)
     }
 
     // Conservative fixture rule for a current-view reply: any root change
     // refuses. No filesystem dirty-range or snapshot eligibility is modeled.
     fn finish(self, pool: &Pool, reply: impl FnOnce(Vec<u8>)) -> bool {
-        let Some(unit) = self.verify() else {
+        let Ok(unit) = self.verify_range(UNIT..2 * UNIT) else {
             return false;
         };
         if pool.pool_guid() != self.pool_guid
@@ -96,7 +93,7 @@ impl AdmittedUnit {
         {
             return false;
         }
-        reply(unit);
+        reply(unit.as_ref().to_vec());
         drop(self);
         true
     }
@@ -119,7 +116,9 @@ fn stage(pool: &mut Pool, member: &File, key: ObjectKey, data: &[u8]) -> Vec<u8>
     root.extend_from_slice(&location.sequence.to_le_bytes());
     root.extend_from_slice(&location.payload_offset.to_le_bytes());
     root.extend_from_slice(envelope(member, location).unwrap().as_bytes());
-    root.extend_from_slice(blake3::hash(&data[UNIT..2 * UNIT]).as_bytes());
+    for unit in data.chunks(UNIT) {
+        root.extend_from_slice(blake3::hash(unit).as_bytes());
+    }
     assert_eq!(root.len(), ROOT_LEN);
     root
 }
@@ -129,7 +128,7 @@ fn held_plain_unit_cannot_reply_after_its_pool_root_is_superseded() {
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("member.img");
     File::create(&image).unwrap().set_len(64 << 20).unwrap();
-    let member = File::open(&image).unwrap();
+    let member = File::options().read(true).write(true).open(&image).unwrap();
     let config = PoolConfig {
         name: "selected-partial-reply".into(),
         root_path: dir.path().join("metadata"),
@@ -146,7 +145,7 @@ fn held_plain_unit_cannot_reply_after_its_pool_root_is_superseded() {
     let properties = PoolProperties::default();
     let options = StoreOptions::default();
     let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
-    let old_data = vec![0x21; GROUP];
+    let old_data: Vec<_> = (0..GROUP).map(|pos| ((pos / UNIT + pos * 13) % 251) as u8).collect();
     let old = stage(
         &mut pool,
         &member,
@@ -160,6 +159,28 @@ fn held_plain_unit_cannot_reply_after_its_pool_root_is_superseded() {
     let control = AdmittedUnit::admit(&pool).unwrap();
     assert!(control.finish(&pool, |unit| assert_eq!(unit, old_data[UNIT..2 * UNIT])));
     let inflight = AdmittedUnit::admit(&pool).unwrap();
+    let cross = UNIT - 37..UNIT + 49;
+    assert_eq!(inflight.verify_range(cross.clone()).unwrap().as_ref(), &old_data[cross.clone()]);
+    assert!(inflight.verify_range(GROUP..GROUP + 1).is_err());
+    assert!(inflight.verify_range(0..0).is_err());
+    let damage = |offset, check: &dyn Fn()| {
+        let mut byte = [0];
+        member.read_exact_at(&mut byte, offset).unwrap();
+        member.write_all_at(&[byte[0] ^ 1], offset).unwrap();
+        check();
+        member.write_all_at(&byte, offset).unwrap();
+    };
+    for offset in [inflight.location.record_offset + 11,
+                   inflight.location.payload_offset + GROUP as u64 + 20,
+                   inflight.location.payload_offset + UNIT as u64 + 6000] {
+        damage(offset, &|| assert!(inflight.verify_range(cross.clone()).is_err()));
+    }
+    let untouched = 6 * UNIT + 123;
+    damage(inflight.location.payload_offset + untouched as u64, &|| {
+        assert_eq!(inflight.verify_range(cross.clone()).unwrap().as_ref(), &old_data[cross.clone()]);
+        assert!(inflight.verify_range(untouched..untouched + 1).is_err());
+        assert!(pool.get_with_current_receipt(IoClass::Data, inflight.location.key).is_err());
+    });
     let new_data = vec![0x72; GROUP];
     let new = stage(
         &mut pool,
@@ -167,7 +188,7 @@ fn held_plain_unit_cannot_reply_after_its_pool_root_is_superseded() {
         ObjectKey::from_name(b"new partial unit"),
         &new_data,
     );
-    assert_eq!(inflight.verify().unwrap(), old_data[UNIT..2 * UNIT]);
+    assert_eq!(inflight.verify_range(UNIT..2 * UNIT).unwrap().as_ref(), &old_data[UNIT..2 * UNIT]);
     started = false;
     assert_eq!(
         pool.replace_canonical_root_if_current(&inflight.root, ROOT_LEN, 0, &mut started, |_| new)
@@ -175,7 +196,7 @@ fn held_plain_unit_cannot_reply_after_its_pool_root_is_superseded() {
         crate::pool::CanonicalRootReplacement::Selected { pool_barrier_complete: true },
     );
     assert!(started);
-    assert_eq!(inflight.verify().unwrap(), old_data[UNIT..2 * UNIT]);
+    assert_eq!(inflight.verify_range(UNIT..2 * UNIT).unwrap().as_ref(), &old_data[UNIT..2 * UNIT]);
     assert!(!inflight.finish(&pool, |_| panic!("a stale read must not reply")));
     let fresh = AdmittedUnit::admit(&pool).unwrap();
     assert!(fresh.finish(&pool, |unit| assert_eq!(unit, new_data[UNIT..2 * UNIT])));

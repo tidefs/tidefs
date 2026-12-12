@@ -61,7 +61,7 @@ impl RawReadLease {
 
         let mut envelope = [0; ENVELOPE_LEN];
         let (header, tail) = envelope.split_at_mut(RECORD_HEADER_LEN);
-        let read = |bytes, offset| RawPositionedIo::SingleAttempt.read_at(&self.current_file, bytes, offset)
+        let read = |bytes: &mut [u8], offset| RawPositionedIo::SingleAttempt.read_at(&self.current_file, bytes, offset)
             .map_err(|error| io_error("read authenticated plain units", &self.path, error));
         read(header, at.record_offset)?;
         read(tail, range.footer_offset)?;
