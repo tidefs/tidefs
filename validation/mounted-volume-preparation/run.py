@@ -413,8 +413,9 @@ def scenario(cli, work, mode):
     assert not list(Path('/sys/class/ublk-char').iterdir())
     destroy_error = mode == 'fuse-destroy-sync-error'
     integrity_limits = mode == 'pool-integrity-limits'
-    root_remount = mode in ('fuse-root-remount', 'fuse-root-exit-on-unmount')
-    exit_on_unmount = mode == 'fuse-root-exit-on-unmount'
+    remount = mode in ('fuse-root-remount', 'fuse-root-exit-on-unmount', 'fuse-child-remount')
+    child_remount = mode == 'fuse-child-remount'
+    exit_on_unmount = mode in ('fuse-root-exit-on-unmount', 'fuse-child-remount')
     fuse_abort = mode in ('fuse-abort-root', 'fuse-abort-child')
     mixed_read = mode.startswith('mixed-read-')
     cold = mode.startswith('cold-') or mixed_read
@@ -637,57 +638,72 @@ def scenario(cli, work, mode):
                 sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-o', interposer, Path(__file__).with_name('fail-fuse-destroy.c'), '-ldl'],
                        check=True, timeout=30)
-            if root_remount:
+            if remount:
                 alternate = row / 'alternate'
                 alternate.mkdir()
+                first = row / 'first-child' if child_remount else mnt
+                dataset = pool + '/child' if child_remount else pool
                 mount('live', attach=False)
+                if child_remount:
+                    first.mkdir()
+                    ok('filesystem', 'create', dataset, '--no-mount')
+                    ok('filesystem', 'mount', dataset, first)
                 seed = bytes(range(256)) * 64
-                with file.open('xb', buffering=0) as f:
+                with (first / 'file').open('xb', buffering=0) as f:
                     assert f.write(seed) == len(seed)
                     os.fsync(f.fileno())
-                result = ctl('filesystem', 'mount', pool, alternate)
-                assert result.returncode == 1 and 'root mount already exists' in result.stderr, result
-                assert os.path.ismount(mnt) and not os.path.ismount(alternate)
-                sp.run(['umount', mnt], check=True, timeout=10)
-                if exit_on_unmount:
-                    result = ctl('filesystem', 'mount', pool, alternate)
+                result = ctl('filesystem', 'mount', dataset, alternate)
+                assert result.returncode == 1 and 'already' in result.stderr, result
+                assert os.path.ismount(first) and not os.path.ismount(alternate)
+                sp.run(['umount', first], check=True, timeout=10)
+                if exit_on_unmount and not child_remount:
+                    result = ctl('filesystem', 'mount', dataset, alternate)
                     assert result.returncode != 0 and not os.path.ismount(alternate), result
                     assert owner.wait(timeout=15) == 0
                     print('external root unmount honored automatic export', flush=True)
                     return
 
-                def has_no_root():
-                    result = ctl('pool', 'status', pool, '--json')
-                    if result.returncode != 0:
-                        return False
-                    status = json.loads(result.stdout)
-                    return status['pid'] == owner.pid and status['mountpoint'] is None
+                if not child_remount:
+                    def has_no_root():
+                        result = ctl('pool', 'status', pool, '--json')
+                        if result.returncode != 0:
+                            return False
+                        status = json.loads(result.stdout)
+                        return status['pid'] == owner.pid and status['mountpoint'] is None
 
-                wait_until(has_no_root, [owner])
+                    wait_until(has_no_root, [owner])
                 # A different mount at the old location is never retired by remount.
-                sp.run(['mount', '-t', 'tmpfs', 'none', mnt], check=True, timeout=10)
+                sp.run(['mount', '-t', 'tmpfs', 'none', first], check=True, timeout=10)
                 try:
-                    (mnt / 'guard').write_bytes(seed)
-                    result = ctl('filesystem', 'mount', pool, alternate)
-                    assert result.returncode == 1 and 'root mount already exists' in result.stderr, result
-                    assert (mnt / 'guard').read_bytes() == seed and not os.path.ismount(alternate)
+                    (first / 'guard').write_bytes(seed)
+                    result = ctl('filesystem', 'mount', dataset, alternate)
+                    assert result.returncode == 1 and 'already' in result.stderr, result
+                    assert (first / 'guard').read_bytes() == seed and not os.path.ismount(alternate)
                 finally:
-                    sp.run(['umount', mnt], check=True, timeout=10)
-                ok('filesystem', 'mount', pool, alternate)
+                    sp.run(['umount', first], check=True, timeout=10)
+                ok('filesystem', 'mount', dataset, alternate)
                 try:
                     assert os.path.ismount(alternate) and (alternate / 'file').read_bytes() == seed
                     status = ctl('pool', 'status', pool, '--json')
                     assert status.returncode == 0, status
                     state = json.loads(status.stdout)
-                    assert state['pid'] == owner.pid and state['mountpoint'] == str(alternate), state
+                    assert state['pid'] == owner.pid, state
+                    assert state['mountpoint'] == str(mnt if child_remount else alternate), state
                     export()
                 finally:
                     if os.path.ismount(alternate):
                         sp.run(['umount', alternate], check=True, timeout=10)
                 mount('reopen', attach=False)
-                assert file.read_bytes() == seed
-                export()
-                print('same-owner root remount kept exact bytes; clean export and fresh reopen passed', flush=True)
+                try:
+                    if child_remount:
+                        ok('filesystem', 'mount', dataset, first)
+                    assert (first / 'file').read_bytes() == seed
+                    export()
+                finally:
+                    if child_remount and os.path.ismount(first):
+                        sp.run(['umount', first], check=True, timeout=10)
+                carrier = 'named child' if child_remount else 'root'
+                print(f'same-owner {carrier} remount kept exact bytes; clean export and fresh reopen passed', flush=True)
                 return
             if integrity_limits:
                 def check_limits(route, source):
@@ -1173,6 +1189,7 @@ if __name__ == '__main__':
         parser.add_argument('cli', type=Path)
         parser.add_argument('scratch', type=Path)
         parser.add_argument('mode', choices=('fuse-root-remount', 'fuse-root-exit-on-unmount',
+                                             'fuse-child-remount',
                                              'pool-integrity-limits', 'fuse-destroy-sync-error',
                                              'fuse-abort-root', 'fuse-abort-child',
                                              'plain', 'serial', 'overlap', 'dual-serial', 'dual-overlap',
