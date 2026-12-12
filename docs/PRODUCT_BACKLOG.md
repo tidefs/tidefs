@@ -15106,6 +15106,11 @@ then reads without retention. After unmount, a read-only import returns
 the distinct, newer live bytes. This covers the local daemon cache, not
 kernel page-cache memory, clustered FUSE, or a cluster-wide limit.
 
+**Taken — Pool cache delivery: bind an explicitly quota-configured Linux
+auxiliary worker to the initially unmarked directory.** A new foreign
+owner marker must stop allocation or publication; restart must not adopt
+stranded packs or relax the quota. Local canonical ublk only.
+
 Managed Linux ublk readers now lock the dataset allowance on `slot-0`,
 outside its payload cell range. In the [same-dataset regression](../validation/clustered-ublk-cut/#check-the-dataset-lock-across-count-file-replacement),
 replacing only the `limit` inode let the old build admit a second cache.
