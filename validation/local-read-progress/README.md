@@ -188,7 +188,12 @@ baseline and `--require-overlap` on the candidate.
 at aligned EOF; `punch-clipped-edge` holds the partial start chunk. Both
 use `--expect-wait` on the baseline and `--require-overlap` on the
 candidate. Reopen checks the zeroed range, file size, and sparse boundary.
-`punch-clipped-short-tail --expect-wait` checks the guarded short-tail path.
+`punch-clipped-whole-short-tail` holds the manifest read for a fully covered
+short final chunk. `punch-clipped-short-tail` holds the sole partial start
+chunk when the punch extends through a short tail. Use `--expect-wait` on
+the baseline and `--require-overlap` on the candidate. The buffered case,
+`punch-clipped-buffered-short-tail --expect-wait`, also verifies the staged
+write outside the punched range.
 
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
