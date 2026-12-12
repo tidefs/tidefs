@@ -45,8 +45,38 @@ pub struct VolumeCache {
 struct CacheState {
     frames: VecDeque<Entry>,
     limit: usize,
+    reused_pair: bool,
+    last_bypass: Option<([u8; 16], [FrameRef; 2])>,
 }
 impl CacheState {
+    // At the two-frame cap only, protect a pair that has already served
+    // a full hit. A different exact witness can displace it on reuse.
+    fn admit_witness(&mut self, pool: [u8; 16], refs: [FrameRef; 2], hits: usize, filling: bool) -> bool {
+        if self.limit != 2 {
+            return filling;
+        }
+        let resident = refs.iter().filter(|r| self.payload(pool, r).is_some()).count();
+        if resident == 2 {
+            self.reused_pair |= hits == 2;
+            return false;
+        }
+        if !filling {
+            return false;
+        }
+        let witness = (pool, refs);
+        if self.reused_pair && resident == 0 && self.last_bypass != Some(witness) {
+            self.last_bypass = Some(witness);
+            return false;
+        }
+        self.reset_admission();
+        true
+    }
+
+    fn reset_admission(&mut self) {
+        self.reused_pair = false;
+        self.last_bypass = None;
+    }
+
     // A canonical frame reference does not include its pool. Every retained
     // payload lookup, including duplicate detection, must check both.
     fn payload(&self, pool: [u8; 16], frame: &FrameRef) -> Option<&[u8]> {
@@ -89,6 +119,8 @@ impl Default for VolumeCache {
             state: Mutex::new(CacheState {
                 frames: VecDeque::with_capacity(CACHE_FRAMES),
                 limit: CACHE_FRAMES,
+                reused_pair: false,
+                last_bypass: None,
             }),
         }
     }
@@ -107,6 +139,9 @@ impl VolumeCache {
             return Err(CacheReadError::Range);
         }
         let mut state = self.state.lock().map_err(|_| CacheReadError::Poisoned)?;
+        if state.limit != limit {
+            state.reset_admission();
+        }
         state.limit = limit;
         while state.frames.len() > limit {
             state.frames.pop_front();
@@ -216,6 +251,7 @@ impl VolumeCache {
         let mut frame = [0; tidefs_canonical_frame::FRAME_BYTES];
         let mut snapshot = None;
         let mut zero_tail = None;
+        let mut hits = 0;
         for (part, ((frame_ref, dst), fill)) in refs
             .into_iter()
             .zip(staged.bytes.chunks_mut(MAX_PAYLOAD))
@@ -228,6 +264,7 @@ impl VolumeCache {
             };
             if let Some(bytes) = state.payload(pool, &frame_ref) {
                 dst.copy_from_slice(bytes);
+                hits += 1;
                 snapshot = Some(state);
                 continue;
             }
@@ -260,7 +297,7 @@ impl VolumeCache {
             }
         }
         drop(snapshot);
-        staged.fills = Some(Fills::Witnessed { pool, refs, missing });
+        staged.fills = Some(Fills::Witnessed { pool, refs, missing, hits });
         Ok(staged)
     }
 }
@@ -290,6 +327,7 @@ enum Fills {
         pool: [u8; 16],
         refs: [FrameRef; 2],
         missing: [bool; 2],
+        hits: usize,
     },
 }
 impl PreparedRead<'_> {
@@ -319,11 +357,14 @@ impl PreparedRead<'_> {
             .publish_read(|| {
                 match &mut self.fills {
                     Some(Fills::Mapped(fills)) => {
+                        if !fills.is_empty() {
+                            state.reset_admission();
+                        }
                         for e in fills.drain(..) {
                             state.insert(e.pool, e.frame, None, || e.data);
                         }
                     }
-                    Some(Fills::Witnessed { pool, refs, missing }) => {
+                    Some(Fills::Witnessed { pool, refs, missing, hits }) => {
                         // With one slot, keeping either matching fragment
                         // saves one fetch on another read of this block. Do
                         // not evict it just to retain its sibling instead.
@@ -331,7 +372,7 @@ impl PreparedRead<'_> {
                         let keep = single && state.frames.front().is_some_and(|e| {
                             e.pool == *pool && refs.contains(&e.frame)
                         });
-                        if !keep {
+                        if !keep && state.admit_witness(*pool, *refs, *hits, missing.contains(&true)) {
                             for (part, (retain, bytes)) in
                                 missing.iter().zip(self.bytes.chunks(MAX_PAYLOAD)).enumerate()
                             {
