@@ -98,6 +98,28 @@ attach ublk on a kernel older than Linux 7.0. No sustained timing ran.
 Do not disable the TideFS preflight to make the comparator run.
 TideFS refusal console SHA-256: `b3a292001da39458c32cc8aba279eb81c1f67a3428057183409e6b2effce8f05`.
 
+### Stock Linux 7.0 recovery control
+
+The authenticated offline install of `tidefs/tidefs@39d5cac6` passed both
+smoke arms on stock Ubuntu `7.0.0-44-generic`. Each arm acknowledged 64
+separately synced 4 KiB writes before the whole-VM cut and verified all
+16,384 pages on a fresh boot. The two TideFS member selectors agreed.
+This qualifies the comparator setup, not sustained timing or the
+packaged Linux `7.3.8` image.
+
+The kernel and modules came from Ubuntu Noble HWE packages at
+`7.0.0-44.44~24.04.1`. The ZFS and SPL modules and the Resolute OpenZFS
+user tools were all `2.4.1-1ubuntu5.1`. The reference tools used their
+matching archive libraries; only the library search path was relocated
+for the initrd. The QA host kernel and its OpenZFS install were unchanged.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Offline-installed TideFS CLI | `0487203e125a6a947ba19e5f22a1b8e20c058dd38944f09a51e26092169a7abd` |
+| Ubuntu stock kernel image | `b9bf9d1463a63a53512e473f3589e66097eb6d40981d6059af231b6ef251a3b9` |
+| Staged comparator checksum list | `385c3dd766217659f569f192826a4a0d978b269654521990afe28752b3596b92` |
+| Smoke console | `42d5ecc24c8eadca793e815c9f99015853223d1834ad82860d865a2855bcc5c9` |
+
 ## Diagnose write and sync time
 
 Pass `--phase-breakdown` to time the application's `pwrite` and
