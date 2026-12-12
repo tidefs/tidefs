@@ -11483,6 +11483,10 @@ restored hosted reads on an unchanged file's original handle before
 and after `fsync`. The stale reply stayed refused. General mutation
 renewal and matched performance remain open.
 
+**Taken — shared execution redesign:** test two published hosted reads
+through one real protected-file reclaim turn. Check both reply identities,
+slot custody, and reuse of the original handles after reclaim settles.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
