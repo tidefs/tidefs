@@ -23,6 +23,8 @@ import threading
 
 CLI, ROOT, DEVICE = sys.argv[1:4]
 RACE = sys.argv[4:] == ['race']
+HOLE_REFILL = sys.argv[4:] in (['hole-refill'], ['hole-refill-control'])
+HOLE_CONTROL = sys.argv[4:] == ['hole-refill-control']
 GROWTH_RACE = sys.argv[4:] == ['growth-refusal-new-root']
 GROWTH_STALE = sys.argv[4:] == ['growth-retry-stale']
 GROWTH_RETRY = sys.argv[4:] == ['growth-retry'] or GROWTH_STALE
@@ -75,7 +77,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, LIVE_QUOTA_OWNER, PAYLOAD_FAULT, BUSY,
+assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, LIVE_QUOTA_OWNER, PAYLOAD_FAULT, BUSY,
                                ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -384,6 +386,54 @@ def growth_refusal(left, right):
         exact(b, 0x32)
     print(alog.read_text(), blog.read_text(), sep='', end='', flush=True)
     print('PASS: repeated EDQUOT preserved the verified prefix; added pack after quota increase', flush=True)
+
+
+def hole_refill(left, right):
+    gate = ROOT / 'edquot'
+    gate.mkdir()
+    tail = 2 * BLOCK
+    with left.attached('hole', follow=True, gate=gate) as (a, alog), \
+            right.attached('hole', follow=True) as (b, _):
+        suffix = until(lambda: next(iter(left.packs()), None), alog.read_text)
+        assert_pack_reads(suffix, a, 0x21, tail)
+        inode = suffix.stat().st_ino
+        sibling = installed(right, b, 0x32)
+        seq = left.diskseq, right.diskseq
+        assert (quota(21), quota(22)) == (4 * BLOCK, 4 * BLOCK)
+        write(a, 0x78)
+        try:
+            until((gate / 'refused').exists, alog.read_text)
+            assert left.packs() == {suffix} and quota(21) == 4 * BLOCK
+            exact(a, 0x78)
+        finally:
+            (gate / 'release').touch()
+        if HOLE_CONTROL:
+            until(lambda: suffix not in left.packs(), alog.read_text)
+            print('Observed control retire the unchanged suffix after EDQUOT', flush=True)
+        else:
+            until((gate / 'retry-refused').exists, alog.read_text)
+            assert left.packs() == {suffix} and suffix.stat().st_ino == inode and quota(21) == 4 * BLOCK
+            assert_pack_reads(suffix, a, 0x21, tail)
+        exact(a, 0x78)
+        exact(a, 0, BLOCK)
+        exact(a, 0x21, tail)
+        assert_pack_reads(sibling, b, 0x32)
+        set_limit(21, 28)
+        if not HOLE_CONTROL:
+            (new,) = until(lambda: left.packs() - {suffix}, alog.read_text)
+            assert_pack_reads(new, a, 0x78)
+            assert suffix.stat().st_ino == inode and quota(21) == 7 * BLOCK
+            assert_pack_reads(suffix, a, 0x21, tail)
+        assert (left.diskseq, right.diskseq) == seq
+    assert not left.packs() and not right.packs() and (quota(21), quota(22)) == (BLOCK, BLOCK)
+    with left.attached('hole-reopen', readonly=True) as (a, _):
+        exact(a, 0x78)
+        exact(a, 0, BLOCK)
+        exact(a, 0x21, tail)
+    with right.attached('hole-reopen', readonly=True) as (b, _):
+        exact(b, 0x32)
+    print(alog.read_text(), end='', flush=True)
+    print(f'PASS: {"retired" if HOLE_CONTROL else "preserved"} the unchanged suffix under EDQUOT; both members reopened exact', flush=True)
 
 
 def quota_publication_race(left, right):
@@ -2571,8 +2621,9 @@ def pack_start_refusal(volume):
 left, right = Volume('a', '07', 21), Volume('b', '09', 21 if SHARED or ANONYMOUS or CONTRACT else 22)
 for v, value in ((left, 0x21), (right, 0x32)):
     with v.attached('seed') as (disk, _):
-        write(disk, value)
-        exact(disk, value)
+        offset = 2 * BLOCK if HOLE_REFILL and v is left else 0
+        write(disk, value, offset)
+        exact(disk, value, offset)
         if (REUSE or PREFIX or DETACH_REFUSE or LIVE_REFUSAL_DETACH or UNLINK_REFUSAL_DETACH) and v is left:
             write(disk, 0x42, 2 * BLOCK)
             exact(disk, 0x42, 2 * BLOCK)
@@ -2706,6 +2757,10 @@ if SHORT_REUSE:
 
 if REUSE:
     follow_reuse(left, right)
+    sys.exit(0)
+
+if HOLE_REFILL:
+    hole_refill(left, right)
     sys.exit(0)
 
 if GROWTH_REFUSAL:

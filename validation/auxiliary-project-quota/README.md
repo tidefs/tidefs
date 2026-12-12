@@ -76,6 +76,13 @@ verify that the new range becomes cached without another write or
 reattachment. The sibling must keep its own pack, and both authoritative
 members must reopen with exact bytes.
 
+Run `hole-refill` to fill a hole before the existing pack. With the same
+16 KiB quota, the original inode must keep serving the unchanged range
+while the member serves the new data. After raising the quota to 28 KiB,
+the worker caches the new range without replacing that inode or reopening
+the device. Use `hole-refill-control` with the old binary to reproduce
+retirement of the unchanged pack.
+
 Run `growth-retry` to count opens of the existing pack between the
 first and second refusals, without foreground reads of that pack. The
 worker must not reopen it while retrying the same root. Run
