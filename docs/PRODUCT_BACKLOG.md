@@ -25538,13 +25538,21 @@ or body bytes. All four requests and the member-only reopen returned
 exact bytes. The intact path still used the combined read. This is not a
 latency or quota result.
 
-**Shipped — retry failed writes or syncs on unnamed auxiliary packs.**
-**Taken — Pool cache delivery:** test append-only auxiliary `--pack-follow`
-source reads outside the volume owner lock. Preserve exact frame verification,
-cut checks before seal and install, and current-cut fencing. Hold a real
-worker source read and check foreground Linux ublk progress and stale discard.
-Do not change reclaimable sources, authority placement, or destination quota.
+**Not shipped — stage append-only auxiliary sources outside the owner lock.**
+On Linux ublk, a held member read blocked foreground I/O on the old build.
+The prototype completed an exact read, write and flush on the same device
+while the read was held. It discarded a stale successful read and an `EIO`
+for an overwritten frame without naming a pack. An `EIO` for a frame still
+needed by the successor fenced the writer. Independent member reopens
+verified the committed bytes. The fixed-quota reuse and retirement regressions
+passed. Reclaimable sources and authoritative packs keep their existing path.
 
+The runtime and reproducer are on `experiment/append-auxiliary-source-unlock`
+(`tidefs/tidefs@75f355238`). This is fault-path evidence, not a latency or
+throughput comparison. The runtime stays off `master` pending the competitive
+performance gate.
+
+**Shipped — retry failed writes or syncs on unnamed auxiliary packs.**
 On Linux, `--pack-follow` retries `EIO` before link with the existing
 backoff. It drops the failed inode, preserves the installed placements,
 and checks the current cut before staging again. An error after link
