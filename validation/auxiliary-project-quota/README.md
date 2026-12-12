@@ -631,6 +631,22 @@ restores that byte, checks same-attachment local quota reuse and exact
 remote contents, and verifies live and snapshot bytes on separate cold
 attaches with the gateway stopped.
 
+## Verify a mirror without buffering a second pack
+
+Run `mirror-readback` on Linux with glibc. A signed loopback receiver
+returns a short object with HTTP 200, an object with the last byte changed,
+a truncated transfer, and an exact body with HTTP 206. The worker must
+reject all four and credit only the final exact HTTP 200 response. Both
+live ublk descriptors must still read their local packs, and a fresh
+read-only attachment verifies the whole original member range.
+
+A preload probe counts the carrier's `malloc` and `realloc` requests of
+512 KiB or more after release of the final GET. The candidate must make
+none. For the buffered control, pass `TIDEFS_TEST_BUFFERED_READBACK=1`
+through the same isolated runner; that arm requires at least one such
+allocation. The probe does not measure total process memory, kernel
+buffers, or curl's upload memory.
+
 ## Mirror a complete view after capacity returns
 
 Append `mirror-capacity` to the same command. A signed loopback receiver

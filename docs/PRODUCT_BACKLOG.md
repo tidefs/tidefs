@@ -15583,10 +15583,19 @@ its host RAM slot; the neighboring Pool stayed uncached until a fresh
 import after export. Child mounts, writeback admission, and detach rules
 are unchanged.
 
-**Taken — bound the S3 auxiliary mirror readback buffer.** Compare the
-signed full-object GET against the verified upload as it arrives. Preserve
-the exact bytes, successful transfer, status, cancellation, and live-cut
-checks before granting mirror credit. No foreground range-read change.
+The auxiliary S3 mirror compares the signed full-object GET with the
+verified upload in 8 KiB chunks. It credits the object only after an
+exact match, HTTP 200, successful transfer, and a current worker check.
+On Linux ublk, the [readback fixture](../validation/auxiliary-project-quota/README.md#verify-a-mirror-without-buffering-a-second-pack)
+rejected four invalid responses and credited one exact 536,576-byte
+object. The control made two allocations of at least 512 KiB during the
+final GET; the candidate made none. Both local blocks and the full cold
+reopen remained exact. Stalled and obsolete GETs still cancelled cleanly.
+This does not change foreground range reads or measure cutover latency,
+total process memory, or network performance. Control log SHA-256:
+`1a07a6a8a0e10bb8f5caba0ab7d0bb7971367760b0bb3eede396c6ea9d990ca6`.
+Candidate log SHA-256:
+`cec6a9461fea281f02fe7f428d45728866d19b16980b3842f570e8e97ce32179`.
 
 Managed Linux ublk readers now lock the dataset allowance on `slot-0`,
 outside its payload cell range. In the [same-dataset regression](../validation/clustered-ublk-cut/#check-the-dataset-lock-across-count-file-replacement),
