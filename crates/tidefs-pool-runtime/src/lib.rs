@@ -5773,17 +5773,14 @@ impl PoolVolume {
             && [self, other].into_iter().all(|volume| {
                 volume.export_pin.is_some()
                     && !volume.export_read_only()
-                    && volume.can_prepare_local_flush()
-                    && volume.local_flush_map_fits(volume.root.geometry.map_level())
+                    && volume.can_prepare_bounded_local_flush()
             })
     }
 
-    /// An empty predecessor within the existing encoder budget needs no
-    /// captured or pinned member reads before preparing its successor.
+    /// Bound both private packing and the eventual map rewrite.
     #[must_use]
-    pub fn can_prepare_first_local_flush(&self) -> bool {
-        self.root.map_root.is_none()
-            && self.can_prepare_local_flush()
+    pub fn can_prepare_bounded_local_flush(&self) -> bool {
+        self.can_prepare_local_flush()
             && self.local_flush_map_fits(self.root.geometry.map_level())
     }
 

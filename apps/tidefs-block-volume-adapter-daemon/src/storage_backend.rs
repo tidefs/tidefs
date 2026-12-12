@@ -1372,17 +1372,6 @@ fn flush_standalone_volume<'a>(
 ) -> Result<(), BackendError> {
     let admission = guard.standalone_checkpoint_admission();
     if !admission.closed() {
-        if guard.can_protect_ordinary_root() && volume.can_prepare_first_local_flush() {
-            // No old map to pin. Leave the pairing decision above unchanged;
-            // the prepared flush checks live authority and credit under the owner.
-            drop(guard);
-            if let Some(prepared) = volume.prepare_local_flush() {
-                let mut guard = lock_pool_runtime(runtime)?;
-                return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
-            }
-            guard = lock_pool_runtime(runtime)?;
-            return volume.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
-        }
         let pinned = volume.pin_local_flush_map(&guard).map_err(map_pool_runtime_error)?;
         if let Some(pinned) = pinned {
             drop(guard);
@@ -1392,6 +1381,15 @@ fn flush_standalone_volume<'a>(
             admission.read_stage_finished();
             if let Some(read) = read {
                 let prepared = read.prepare(volume).map_err(map_pool_runtime_error)?;
+                let mut guard = lock_pool_runtime(runtime)?;
+                return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+            }
+            guard = lock_pool_runtime(runtime)?;
+        } else if guard.can_protect_ordinary_root() && volume.can_prepare_bounded_local_flush() {
+            // Without a pin, the committed map remains guarded. Private
+            // packing still needs neither the Pool owner nor append credit.
+            drop(guard);
+            if let Some(prepared) = volume.prepare_local_flush() {
                 let mut guard = lock_pool_runtime(runtime)?;
                 return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
             }
