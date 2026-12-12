@@ -4602,6 +4602,17 @@ kind/name, live-owner refusal, unchanged member and cold checkpoint on
 installed native block. Do not expose a filesystem or a control API from
 this refactor; a native mount still needs the keyed namespace verifier.
 
+**Taken — session b851, M3 native named filesystem root and namespace.**
+Use the shared ordinary reader in the native mount path. Share filesystem
+root decoding and authentication with userspace. Authenticate the exact root
+selected by the typed catalog, then verify the superblock, manifest and
+namespace dependencies before publishing any dentry. Pass the key by a
+private descriptor or a permission-checked key reference, not as mount
+text. Test the same whole block member through FUSE, native VFS, and FUSE
+again; cover wrong key, wrong kind, live custody and unchanged media.
+Do not substitute the canonical validation format or claim writable VFS or
+independent Pool import from a read-only mount.
+
 **Open: independent native Pool ownership.** The current canonical kernel
 validation carrier owns a single mount, not an independently imported Pool.
 `pool import --owner kernel` refuses before opening members and never falls back
