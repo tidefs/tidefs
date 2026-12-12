@@ -126,16 +126,22 @@ impl<'a> StandaloneBlockOwner<'a> {
         fs::rename(temporary, &self.path)
     }
 
-    pub(super) fn require_no_published_record(&self) -> io::Result<()> {
-        // A pending record without a carrier claim cannot have allocated:
-        // the claim comes first and is released only after safe cleanup.
-        // Here the prior name is not recovery authority. Validate the whole
-        // record, but allow a new allocation token for a different name.
+    pub(super) fn require_replaceable_startup_record(&self) -> io::Result<()> {
+        // Called for fresh ACTIVE import, with standalone exclusion and no
+        // stale carrier claim. A pending record cannot have allocated. A
+        // published record can outlive successful deletion and claim release.
         match self.read_record() {
             Ok((DiskRecord::Pending(_), _)) => Ok(()),
-            Ok((DiskRecord::Published(_), _)) => Err(io::Error::other(
-                "recorded ublk disk still requires same-boot recovery",
-            )),
+            Ok((DiskRecord::Published(disk), _)) => {
+                // Absence is not recovery authority for this ID. Fresh
+                // attach still has to claim the Pool and allocate a new disk.
+                if disk.slot_retired()? {
+                    return Ok(());
+                }
+                Err(io::Error::other(
+                    "recorded ublk disk still requires same-boot recovery",
+                ))
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error),
         }
@@ -174,17 +180,8 @@ mod tests {
         let pending = fs::read(&path).unwrap();
         drop(old);
         let new = StandaloneBlockOwner::acquire(dir.path(), [7; 16], "live").unwrap();
-        assert!(new.require_no_published_record().is_ok());
+        assert!(new.require_replaceable_startup_record().is_ok());
         assert!(new.read().is_err());
-
-        let mut published = pending.clone();
-        published[52..56].copy_from_slice(&0u32.to_le_bytes());
-        fs::write(&path, &published).unwrap();
-        assert!(new
-            .require_no_published_record()
-            .unwrap_err()
-            .to_string()
-            .contains("same-boot recovery"));
 
         let mut other_pool = pending.clone();
         other_pool[0] ^= 1;
@@ -205,7 +202,7 @@ mod tests {
             &pending[..HEADER],
         ] {
             fs::write(&path, refused).unwrap();
-            assert!(new.require_no_published_record().is_err());
+            assert!(new.require_replaceable_startup_record().is_err());
             assert_eq!(fs::read(&path).unwrap(), refused);
         }
         fs::write(&path, pending).unwrap();

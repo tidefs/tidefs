@@ -111,7 +111,7 @@ Definition claim_admitted request state predecessor_exclusive :=
     match state with Free => true | _ => predecessor_exclusive end.
 
 (* This decision selects a path, not custody. For fresh creation the
-   unresolved flag means a published or invalid standalone record; for
+   unresolved flag means a record that fresh startup cannot replace; for
    takeover the separate flag means exact standalone recovery evidence.
    Neither an ACTIVE label nor an unreachable cached endpoint is authority. *)
 Inductive AttachDecision := Route | Create | Recover | Refuse.
@@ -380,33 +380,48 @@ Inductive StartupStep : DiskRecord -> DiskRecord -> Prop :=
   | retire_and_rearm old next : StartupStep (Pending old) (Pending next)
   | publish_started token disk : StartupStep (Pending token) (Published disk).
 
-(* With standalone exclusion held, a fresh attach can replace a pending
-   token left without a carrier claim. ADD requires the claim, and release
-   requires cleanup. The saved name is evidence only for actual takeover;
-   a valid Pool/boot record need not name the new request. An invalid
-   record, published disk, or claimed startup is not reusable here. *)
-Definition fresh_startup_record (carrier_claim : bool) (record : option DiskRecord) : bool :=
-  match record with
-  | Some Missing | Some (Pending _) => negb carrier_claim
-  | _ => false
+(* The standalone directory lock serializes this decision with other
+   standalone attaches. A pending token without a carrier claim cannot
+   have allocated. A published record can outlive successful deletion
+   and claim release. Fresh startup can ignore it only when same-boot
+   kernel control confirms no slot. The next ADD allocates its own ID;
+   this observation does not grant custody of the old ID. The name is
+   checked in carrier takeover, not in this fresh-start decision. *)
+Definition fresh_startup_record (carrier_claim : bool) (record : option DiskRecord)
+    (slot : SlotObservation) : bool :=
+  match record, slot with
+  | Some Missing, _ | Some (Pending _), _ | Some (Published _), NoSlot => negb carrier_claim
+  | _, _ => false
   end.
 
-Theorem unclaimed_pending_allows_retry token :
-  fresh_startup_record false (Some (Pending token)) = true.
+Theorem unclaimed_pending_allows_retry token slot :
+  fresh_startup_record false (Some (Pending token)) slot = true.
 Proof. reflexivity. Qed.
 
-Theorem claimed_startup_not_overwritten record :
-  fresh_startup_record true record = false.
-Proof. destruct record as [[|token|disk]|]; reflexivity. Qed.
+Theorem claimed_startup_not_overwritten record slot :
+  fresh_startup_record true record slot = false.
+Proof. destruct record as [[|token|disk]|], slot; reflexivity. Qed.
 
-Theorem ambiguous_startup_not_overwritten claim disk :
-  fresh_startup_record claim None = false /\
-  fresh_startup_record claim (Some (Published disk)) = false.
-Proof. auto. Qed.
+Theorem unclaimed_retired_disk_allows_fresh_attach disk :
+  choose_active_attach false
+    (negb (fresh_startup_record false (Some (Published disk)) NoSlot))
+    false Reapable = Create.
+Proof. reflexivity. Qed.
+
+Theorem unclaimed_published_requires_retired_slot claim disk slot :
+  fresh_startup_record claim (Some (Published disk)) slot = true ->
+  claim = false /\ slot = NoSlot.
+Proof. destruct claim, slot; simpl; intuition discriminate. Qed.
+
+Theorem invalid_startup_not_overwritten claim slot :
+  fresh_startup_record claim None slot = false.
+Proof. now destruct slot. Qed.
 
 Print Assumptions unclaimed_pending_allows_retry.
 Print Assumptions claimed_startup_not_overwritten.
-Print Assumptions ambiguous_startup_not_overwritten.
+Print Assumptions unclaimed_retired_disk_allows_fresh_attach.
+Print Assumptions unclaimed_published_requires_retired_slot.
+Print Assumptions invalid_startup_not_overwritten.
 
 Definition may_dispatch (record : DiskRecord) : bool :=
   match record with Published _ => true | _ => false end.

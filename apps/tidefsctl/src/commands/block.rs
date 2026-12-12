@@ -793,14 +793,14 @@ fn handle_attach(
                 "block", "attach", &target.pool, config.pool_uuid, live_args,
             );
             if active_label {
-                // A published disk without a carrier claim has unresolved
-                // custody. An unclaimed startup did not allocate a disk.
-                standalone_owner.require_no_published_record().map_err(|error| {
-                    format!(
-                        "refuse fresh ublk attach for {}/{}: {error}",
-                        target.pool, target.dataset
-                    )
-                })?;
+                standalone_owner
+                    .require_replaceable_startup_record()
+                    .map_err(|error| {
+                        format!(
+                            "refuse fresh ublk attach for {}/{}: {error}",
+                            target.pool, target.dataset
+                        )
+                    })?;
             }
             (None, None)
         }
