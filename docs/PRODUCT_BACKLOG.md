@@ -19126,6 +19126,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, retain demand across interleaved FUSE reads.**
+Check two or more files whose alternating misses overwrite the single
+read-window hint. Keep bounded, exact reuse evidence in `read_cache.rs`
+without charging a scan to the Pool or extending the life of payloads.
+
 **Pool status separates whole files, read windows and table bytes.**
 The [mounted checks](../validation/mounted-ram-admission/README.md)
 reported one 4 KiB window and 188 table bytes for both a header and an
