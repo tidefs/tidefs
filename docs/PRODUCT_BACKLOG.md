@@ -4643,10 +4643,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — clean FUSE growth within a short committed tail (snajpagent):**
-use the existing verified resize path without crossing a chunk boundary.
-Check progress during the old tail read and exact EOF, old bytes, and
-zero extension after reopen. Keep buffered growth guarded.
+**Clean FUSE growth within a short committed tail:** an unrelated writer
+synced during the held tail read on both mounts with bounded cold
+verification, and with a warm allocation cache. The `4374fd0da` baselines
+and larger cold file waited. Reopen verified exact EOF, old bytes and the
+zero extension. Buffered growth and publication are unchanged.
 
 **Bounded allocation verification for aligned FUSE growth:** on primary and
 attached mounts, an unrelated writer synced during verification of an

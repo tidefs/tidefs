@@ -122,6 +122,11 @@ reopen. `grow-cold-batch` uses seven committed rows and holds the short-tail
 read. `grow-cold-prefix` holds an unchanged prefix row instead. Require
 overlap for the bounded candidate and a wait on the baseline.
 
+`grow-within-tail` extends the last chunk from 4 KiB to 8 KiB without
+crossing a chunk boundary. Require overlap for the bounded cold file and
+for `grow-within-tail-warm`, which primes the allocation cache on a larger
+file. Use `grow-within-tail-large --expect-wait` to leave that cache cold.
+
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
 the primary append and check the attached writer's progress. The handle
