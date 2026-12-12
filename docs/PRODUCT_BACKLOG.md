@@ -11678,9 +11678,10 @@ kept seal, receipt, and reply checks. It improved the median held-open
 two-client result in this bracket, but did not show a consistent gain
 for open/read/close. Keep the candidate off master.
 
-**Taken — shared execution redesign:** test mapping the immutable
-first-unit worker output without copying it. Keep exact length and
-integrity checks, bounded mapping lifetime, and a copied control.
+**Private trial — sealed output mapping.** The [mapped reply trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#mapping-sealed-first-unit-output)
+rejected invalid output and improved ordinary two-client reads in this
+bracket. It did not consistently improve the held-open case. Keep the
+prototype off master.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

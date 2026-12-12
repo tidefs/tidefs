@@ -1173,3 +1173,43 @@ into the candidate's output buffer.
 | Diagnostic candidate CLI | `9ca3cac5f79b374a03748c295738af87d41f80e5c36962b216125f845aa74c4f` |
 | Timing and routing batch results | `a793e23c2fe287ea43f1ae30a34c7410a02f04cc971fe559088ed4286d138cc1` |
 | Mounted lifetime log | `2aa1aed17ff2d9dcc041b7b4778945e51ddf4d61b5a878521fe00f27cb3f6d9c` |
+
+## Mapping sealed first-unit output
+
+With two clients in the open/read/close test, the mapped variant won
+five of six pairs. The median paired gain was 9.6%. With two clients
+and held-open files, it won two of six pairs. This bracket used a copied
+TideFS control, not a simultaneous OpenZFS arm.
+
+The Linux file-descriptor wrapper checks permanent write, grow, and
+shrink seals and exact file size before creating a private read-only
+mapping. The storage crate still forbids unsafe code. It uses the same
+receipt, frame, digest, content prefix, and owner reply checks for both
+variants. Only the opt-in first-unit path maps the output. The mapping
+lives with the existing bounded reply slot, including during reclaim.
+
+| Clients | Handles | Copied median MiB/s | Mapped median MiB/s | Median paired change | Mapped wins |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | Open/read/close | 125.77 | 138.78 | +8.8% | 5/6 |
+| 1 | Held open | 200.89 | 201.55 | +2.0% | 4/6 |
+| 2 | Open/read/close | 199.85 | 216.16 | +9.6% | 5/6 |
+| 2 | Held open | 297.99 | 305.42 | −1.2% | 2/6 |
+
+All 48 timed batches returned exact bytes without `EAGAIN` and passed
+read-only reopen. Each of the eight separate routing runs confirmed 16
+worker replies. On a disposable mount, a test peer returned successful
+status with unsealed, short, wrong-digest, and wrong-prefix output. Both
+variants rejected all four with `EIO` and returned exact bytes on the
+same handle when the peer sent valid output again. All seven mounted
+lifetime cases passed with mapping enabled. The Rocq model checks
+admission and reply predicates; it does not prove Linux mapping semantics.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `6dba0ffc87950365e20256b3d5888bb59ef5c0b2` |
+| Fixtures and abstract model | `2529c4a9f18a3e2c74824102b7b72ce1555a40e1` |
+| Clean CLI, both variants | `ed2b8b699f7c8bb8c9278beca6eef474cb41f4c161aa25dfec59062fa8fdb77b` |
+| Clean worker, both timing variants | `f7ab59a2b81fd321b61b5cd43f5865a1e32e62d0b52978818d856630297c3345` |
+| Timing and routing batch results | `5ba16e1f49a5020a6f33a44f0ecb8cf1721b33d4cdc7fb7c5c1e42062852b81c` |
+| Invalid worker output log | `0a16a76403a604bbd3587f259fa91084408a557aa73fa16fbccdbb8272bc9c75` |
+| Mounted lifetime log | `b8ae01db97ffd7e10a4f65c31af07641719fcd5e19f561d7ec617aa353ea384b` |
