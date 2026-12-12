@@ -543,6 +543,66 @@ def missing_pack_opens(cli, work, expected_attempts):
             assert os.preadv(fd, [buf], 0) == size and buf[:] == data[:size]
 
 
+def header_io_fallback(cli, work, shim, expected_attempts):
+    # The first sixty KiB (15 frames) is in one pack. The full request
+    # crosses into a separate, still healthy pack.
+    size = 16 * BLOCK
+    member, packs, args, data = fixture(cli, work, False, size)
+    log, trace = work / 'header-io.log', work / 'header-io.trace'
+    header, body = work / 'fail-header', work / 'fail-body'
+    inject = ('-E', f'LD_PRELOAD={shim.resolve(strict=True)}',
+              '-E', f'TIDEFS_FAIL_EXACT_HEADER={header}', '-E', f'TIDEFS_FAIL_EXACT_BODY={body}')
+    requests = []
+    with attach(args, log, packs, trace, inject) as disk:
+        wait_for_packs(packs, log, size)
+        first, = (p for p in packs.glob('*.tpack') if p.read_bytes()[BLOCK + 64:2 * BLOCK] == data[:CHUNK])
+        assert first.stat().st_size == 16 * BLOCK and len(list(packs.glob('*.tpack'))) == 2
+        with direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, size) as page:
+            def read(label, at, n, exact_headers, pairs, bodies, fallbacks, reopens=0):
+                before = len(log.read_bytes())
+                start = time.time_ns()
+                with memoryview(page)[:n] as buf:
+                    assert os.preadv(fd, [buf], at) == n
+                    end = time.time_ns()
+                    assert buf == data[at:at + n]
+                observed = log.read_bytes()[before:]
+                counts = tuple(observed.count(f'injected {name} EIO'.encode()) for name in
+                               ('exact pack header', 'pack pair', 'exact pack body'))
+                assert counts == (exact_headers, pairs, bodies), (label, counts, observed)
+                requests.append((label, (start, end), counts, fallbacks, reopens))
+
+            read('clean', 0, size, 0, 0, 0, 0)
+            header.symlink_to(first)
+            try:
+                read('header-failure', 0, size, expected_attempts, 1, 0, 15)
+                read('next-request', 0, size, expected_attempts, 1, 0, 15)
+                read('start-inside-pack', BLOCK, size - BLOCK, max(1, expected_attempts - 1), 0, 0, 14)
+            finally:
+                header.unlink()
+            read('restored', 0, size, 0, 0, 0, 0)
+            body.symlink_to(first)
+            try:
+                read('first-body-failure', 0, BLOCK, 0, 1, 1, 1, int(expected_attempts != 1))
+            finally:
+                body.unlink()
+            read('restored-body', 0, BLOCK, 0, 0, 0, 0)
+    intervals = [interval for _, interval, _, _, _ in requests]
+    for (label, _, faults, fallbacks, reopens), counts in zip(
+            requests, backing_counts(member, packs, trace, intervals, False), strict=True):
+        assert counts['arena'] == fallbacks, (label, counts)
+        if label == 'first-body-failure':
+            assert counts['pack_header'] == 1 + reopens and counts['pack_body'] == 1, counts
+        else:
+            # Even with an unreadable first header, the other pack is live.
+            assert counts['pack_first'] > 0, (label, counts)
+        print(json.dumps(dict(counts, request=label, exact_header_errors=faults[0],
+                              pair_errors=faults[1], body_errors=faults[2])), flush=True)
+    with attach([*args, '--read-only'], work / 'header-io-reopen.log') as disk:
+        with direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, size) as page:
+            assert os.preadv(fd, [page], 0) == size and page[:] == data[:size]
+    print('exact cold member-only reopen', flush=True)
+
+
 def fail_first_pack_pair(cli, work, replayable, shim):
     _, packs, args, data = fixture(cli, work, replayable)
     log = work / 'first-pair.log'
@@ -692,6 +752,8 @@ if __name__ == '__main__':
     parser.add_argument('--short-root-read', type=Path, help='inject a short combined backup read with this shim')
     parser.add_argument('--fail-first-pack-pair', type=Path,
                         help='inject an I/O error on the combined pack header and first frame')
+    parser.add_argument('--header-io', nargs=2, metavar=('SHIM', 'ATTEMPTS'),
+                        help='count exact header I/O failures and verified member fallbacks')
     parser.add_argument('--rejected-header-attempts', choices=(1, 2), type=int,
                         help='count header reads with a corrupt and subsequently restored pack')
     parser.add_argument('--missing-pack-opens', choices=(1, 8), type=int,
@@ -706,6 +768,11 @@ if __name__ == '__main__':
                         help='interleave a second pinned pack build with this build and the zvol')
     parser.add_argument('--samples', type=int, help='exact reads per timed batch (256 to 65536)')
     opts = parser.parse_args()
+    if opts.header_io and any(value for name, value in vars(opts).items()
+                              if name not in ('header_io', 'cli', 'sha', 'scratch')):
+        parser.error('--header-io is a separate append-only trace run')
+    if opts.header_io and opts.header_io[1] not in ('1', '15'):
+        parser.error('--header-io ATTEMPTS must be 1 (fixed) or 15 (control)')
     if opts.readonly_catalog_reads is not None and any(
             value for name, value in vars(opts).items()
             if name not in ('readonly_catalog_reads', 'cli', 'sha', 'scratch')):
@@ -766,7 +833,9 @@ if __name__ == '__main__':
         print('pack-before', opts.control[1], flush=True)
     work.mkdir(mode=0o700)
     print(opts.sha, command('uname', '-r'), 'replayable' if opts.replayable else 'append-only', flush=True)
-    if opts.readonly_catalog_reads is not None:
+    if opts.header_io:
+        header_io_fallback(cli, work, Path(opts.header_io[0]), int(opts.header_io[1]))
+    elif opts.readonly_catalog_reads is not None:
         read_only_catalog_capture(cli, work, opts.readonly_catalog_reads)
     elif opts.missing_pack_opens is not None:
         missing_pack_opens(cli, work, opts.missing_pack_opens)
