@@ -17665,12 +17665,45 @@ impl Pool {
             // to omit history: the Store will still check exact pins and keep
             // any retained retired births. Never infer one member's absence
             // from the other's retirement.
-            if named.contains(&key) && !files.contains(&key) && self.devices.iter().all(|member| {
-                member.store().raw_slot_retired_or_missing(key)
-                    && member.store().raw_slot_retired_or_missing(receipt)
-            }) {
-                already_retired.insert(key);
+            if self.devices.iter().all(|member| [key, receipt].into_iter()
+                .all(|k| member.store().raw_slot_retired_or_missing(k)))
+                && (!files.contains(&key) || self.devices.iter().any(|member| [key, receipt].into_iter()
+                    .any(|k| !member.store().version_locations(k).is_empty()))) {
+                // The prior cursor can satisfy the named requirement. A file
+                // queue entry still needs its own acknowledgement: do not
+                // return it solely because the named cursor finished.
+                if named.contains(&key) { already_retired.insert(key); }
                 continue;
+            }
+            if self.devices.iter().all(|member| [key, receipt].into_iter()
+                .all(|k| member.store().raw_slot_ends_in_retirement(k))) {
+                // Both current pairs were retired but older births remain. We
+                // cannot verify or erase them as a current pair. Retain the
+                // entire named ancestry if it nominated this key; never
+                // acknowledge the file entry or synthesize an omission.
+                if named.contains(&key) { return Ok((0, Vec::new())); }
+                continue;
+            }
+            // Pruning the retired frames on the source can leave just the
+            // receipt for its old roster. It cannot grant file-queue credit.
+            // Preserve it for a later inventory; no read authority changes.
+            if !named.contains(&key) {
+                if let Some((idx, evidence)) = source {
+                    let store = self.devices[idx].store();
+                    let peer = self.devices[1 - idx].store();
+                    if store.version_locations(key).is_empty() && store.location_of(key).is_none()
+                        && store.location_of(receipt).is_none() && peer.raw_slot_retired_or_missing(key)
+                        && peer.raw_slot_retired_or_missing(receipt) {
+                        if let [old] = store.version_locations(receipt) {
+                            let r = decode_strict_receipt(&store.get_at_location(*old)?, key)?;
+                            if self.matches_missing_rebuild_source(idx, evidence, &r)
+                                && r.policy == self.properties.redundancy_policy
+                                && r.generation <= self.reserved_placement_receipt_generation_through {
+                                continue;
+                            }
+                        }
+                    }
+                }
             }
             let a = self.read_raw_mirror_pair(0, key)?;
             let b = self.read_raw_mirror_pair(1, key)?;

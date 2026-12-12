@@ -6660,6 +6660,13 @@ impl LocalObjectStore {
                 .all(|birth| self.retired_raw_births.contains(&birth.sequence))
     }
 
+    /// Unlike `raw_slot_retired_or_missing`, this says nothing about older
+    /// history. Use only to defer a nomination, never as omission authority.
+    pub(crate) fn raw_slot_ends_in_retirement(&self, key: ObjectKey) -> bool {
+        self.location_of(key).is_none() && self.version_locations(key).last()
+            .is_some_and(|birth| self.retired_raw_births.contains(&birth.sequence))
+    }
+
     /// Receipt births admissible as historical Pool evidence on this member.
     /// A staged canonical receipt is not evidence, even with a durable frame.
     /// Stop at a reclaimed or corrupt ancestor rather than interpreting an

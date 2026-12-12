@@ -146,3 +146,20 @@ Theorem mirror_release_requires_both_free l r p v :
   mirror_release l r p v = true <-> l = false /\ r = false /\ (p = true \/ v = true).
 Proof. destruct l,r,p,v; simpl; intuition discriminate. Qed.
 Print Assumptions mirror_release_requires_both_free.
+
+(* A deferred file nomination is not evidence that the file queue can be
+   acknowledged. A deferred named nomination also retains its entire ancestry:
+   one unproved name vetoes a plan even when all other names were checked. *)
+Inductive checkpoint_observation := LiveChecked | PriorRetirement | DeferredHistory.
+Definition handles_name o := match o with DeferredHistory => false | _ => true end.
+Definition completes_file o left right :=
+  match o with LiveChecked => left && right | _ => false end.
+Theorem deferred_name_vetoes_plan observations :
+  In DeferredHistory observations -> forallb handles_name observations = false.
+Proof. induction observations as [|x xs IH]; simpl; [tauto|]. intros [H|H];
+  [subst; reflexivity|rewrite (IH H), andb_false_r; reflexivity]. Qed.
+Theorem completed_file_requires_both_inventories o l r : completes_file o l r = true ->
+  o = LiveChecked /\ l = true /\ r = true.
+Proof. destruct o,l,r; simpl; intuition discriminate. Qed.
+Print Assumptions deferred_name_vetoes_plan.
+Print Assumptions completed_file_requires_both_inventories.
