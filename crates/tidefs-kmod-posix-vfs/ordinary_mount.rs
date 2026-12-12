@@ -71,6 +71,29 @@ fn prepared_commit(
     Ok(commit)
 }
 
+// A rollover retains the whole selected inventory. The prepared graph can
+// be retried unchanged: its transaction, object keys and placement births
+// are independent of the raw append location. Until both span selectors
+// are durable and read back, an error fences the old writable mount.
+fn publish_graph(
+    member: &Member,
+    base: &mut ordinary::publish::WriteBase,
+    graph: &[ordinary::publish::NewObject],
+    started: &mut bool,
+) -> Result<()> {
+    use ordinary::publish::publish;
+    let mut full = false;
+    let first = publish(member, base, graph, started, &mut full, |_| Ok(()));
+    if !full {
+        return first;
+    }
+    debug_assert!(!*started);
+    ordinary::rollover::rotate(member, base, started, |_, _, _| Ok(None))?;
+    // Keep 'started' set until the caller reloads the writer from media.
+    // A failed retry may have left its cached raw cursor in the old window.
+    publish(member, base, graph, started, &mut false, |_| Ok(()))
+}
+
 fn verify_root_once(
     member: &Member,
     target: &str,
@@ -157,12 +180,12 @@ fn verify_root_once(
             return Err(ordinary::unsupported());
         }
         let (graph, birth) = growth::plan(&held, reference, &root, &state, request, key, None)?;
-        use ordinary::publish::{self, WriteBase};
+        use ordinary::publish::WriteBase;
         let mut base = WriteBase::from_held(held, row, reference)?;
         if base.first_placement_generation()? != birth {
             return Err(ordinary::dirty());
         }
-        publish::publish(member, &mut base, &graph, started, &mut false, |_| Ok(()))?;
+        publish_graph(member, &mut base, &graph, started)?;
         return Ok(None);
     }
     if let Some((request, started)) = create {
@@ -170,21 +193,20 @@ fn verify_root_once(
             return Err(ordinary::unsupported());
         }
         let graph = create::plan(&held, reference, &root, &state, request, key, None)?;
-        use ordinary::publish::{self, WriteBase};
+        use ordinary::publish::WriteBase;
         let mut base = WriteBase::from_held(held, row, reference)?;
-        publish::publish(member, &mut base, &graph, started, &mut false, |_| Ok(()))?;
+        publish_graph(member, &mut base, &graph, started)?;
         return Ok(None);
     }
     if let Some((mode, started)) = fold {
         if let Some(file) = ranges.checkpoint_file(&state.namespace, head, mode)? {
             if let Some((graph, birth)) = fold::plan(&held, reference, &root, &state, &file, key)? {
-                use ordinary::publish::{self, WriteBase};
+                use ordinary::publish::WriteBase;
                 let mut base = WriteBase::from_held(held, row, reference)?;
                 if base.first_placement_generation()? != birth {
                     return Err(ordinary::dirty());
                 }
-                let mut full = false;
-                publish::publish(member, &mut base, &graph, started, &mut full, |_| Ok(()))?;
+                publish_graph(member, &mut base, &graph, started)?;
                 return Ok(None);
             }
         }

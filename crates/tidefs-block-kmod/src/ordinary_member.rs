@@ -2,9 +2,9 @@
 //! Ordinary block-device adapter of the shared kernel Pool reader.
 use crate::blake3;
 use crate::ordinary::{
-    catalog_wire, checkpoint as ordinary_checkpoint, dirty, object as ordinary_object,
+    catalog_wire, dirty, object as ordinary_object,
     placement as ordinary_root, placement_receipt_wire, pool_keys_wire, pool_root_wire,
-    raw_inventory_wire, raw_receipt_wire, raw_span_wire, receipt as ordinary_receipt, record_wire,
+    raw_inventory_wire, receipt as ordinary_receipt, record_wire, rollover as ordinary_rollover,
     unsupported, Member,
 };
 use core::ffi::c_void;
@@ -14,8 +14,6 @@ use kernel::{error::code, prelude::*};
 mod ordinary_publish;
 #[path = "ordinary_retirement.rs"]
 mod ordinary_retirement;
-#[path = "ordinary_rollover.rs"]
-mod ordinary_rollover;
 #[path = "ordinary_volume.rs"]
 mod ordinary_volume;
 #[path = "ordinary_volume_admission.rs"]

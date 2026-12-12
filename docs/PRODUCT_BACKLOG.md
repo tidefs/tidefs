@@ -6684,12 +6684,20 @@ The migration paths match the tested archive; concurrent master changes
 outside those paths are not part of this package evidence. This run did not
 qualify the instrumented runtime, xfstests, or any physical hardware.
 
-**Taken — session b851, M3 native filesystem append-window rollover.**
-Reproduce the out-of-window `ENOSPC` on the ordinary named native filesystem.
-Reuse the native block Store inventory rollover for this VFS writer without
-changing the selected file graph, raw format, or reclaim policy. Scope: the
-shared retaining rollover and VFS EOF-publication retry. Check selector
-faults, cold FUSE readback, and the unchanged xfstests `generic/001`.
+**M3 native filesystem append-window rollover.** The VFS writer now
+retries a graph publication in a fresh raw window without dropping records
+or reusing the block volume's reclaim policy. Linux 7.3.8 QEMU tests checked
+an acknowledged append past the first window, a subsequent create, and
+cold FUSE readback. Faults at each span selector fenced the writer and cold
+FUSE read the unchanged file. `NativeOrdinaryRollover.v` passed `coqc` and
+`coqchk`; the installed-package fixture recorded 130 boots (manifest
+`2acda8be6d50f08b3088509cad23c10c03107ccf22d32527bfea7a14001b4a7e`).
+The unchanged xfstests `generic/001` on a 2 GiB member completed setup
+without the previous `ENOSPC`. It still failed in file copies
+(`EOPNOTSUPP`) and cleanup (`EPERM`), taking 58.26 s; the matched ext4
+reference passed in 3.41 s. This does not qualify the POSIX or performance
+gate or sustained space reclaim. Xfstests evidence manifest:
+`e737780586124b88be4c06b0b9f983b8d335912fb1c60f36c6f73ec0dfc99704`.
 
 **M3 native buffered append across chunk boundaries.** The installed Linux
 7.3.8 test package passed all 123 named native carrier cases. A 4 KiB append

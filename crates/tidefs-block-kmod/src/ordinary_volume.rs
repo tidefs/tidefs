@@ -192,8 +192,12 @@ impl State {
         );
         if window_full {
             debug_assert!(!started);
-            result =
-                super::ordinary_rollover::rotate(&mut self.member, &mut writer.base, &mut started);
+            result = super::ordinary_rollover::rotate(
+                &self.member,
+                &mut writer.base,
+                &mut started,
+                super::ordinary_retirement::project,
+            );
             if result.is_ok() {
                 started = false;
                 window_full = false;

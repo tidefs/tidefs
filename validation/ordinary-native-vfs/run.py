@@ -461,6 +461,48 @@ def native_growth(seed):
     fault.unlink()
     source.unlink()
 
+    # The predecessor stops just short of the end of the first raw window.
+    # The next append must retain its receipts across the selector move.
+    spans = (274432, 278528)
+
+    def span_copies(path):
+        with path.open('rb') as f:
+            return [os.pread(f.fileno(), 88, at) for at in spans]
+
+    source = work / 'grow-window.raw'
+    clone(seed, source)
+    boot(source, 'inline', 'growseed', 'grow-window-seed', extra='tidefs_growth_old=3', seconds=900)
+    before = span_copies(source)
+    assert before[0] == before[1]
+    old_root = select(source)
+    live = work / 'grow-window-live.raw'
+    clone(source, live)
+    run(live, 'growlive', 'window-live', 3)
+    after = span_copies(live)
+    assert after[0] == after[1] and after[0][:8] == b'TFRAWSEL'
+    assert u64(after[0], 8) == 2 and select(live) != old_root
+    out = run(live, 'growhandoff', 'window-live-handoff', 3)
+    assert 'M3:checked-growfuse-3' in out
+    live.unlink()
+    for i, at in enumerate(spans):
+        fault = work / f'grow-window-fault-{i}.raw'
+        clone(source, fault)
+        conf = evidence / f'grow-window-fault-{i}.conf'
+        conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                        f'sector = "{at // 512}"\n')
+        out = run(fault, 'growfault', f'window-fault-{i}', 3, fault=f'blkdebug:{conf}:{fault}')
+        assert 'I/O error, dev vda' in out
+        cut = span_copies(fault)
+        assert cut[1] == before[1] and select(fault) == old_root
+        if i == 0:
+            assert cut[0] == before[0]
+        else:
+            assert cut[0][:8] == b'TFRAWSEL' and u64(cut[0], 8) == 2
+        out = run(fault, 'growspanfuse', f'window-fault-{i}-fuse', 3)
+        assert 'M3:checked-growspanfuse-3' in out
+        fault.unlink()
+    source.unlink()
+
 
 def native_metadata_sync(seed):
     slots = (282624, 286720, 290816)

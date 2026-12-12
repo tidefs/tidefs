@@ -56,14 +56,15 @@ static void check_large(int fd, off_t length)
     CHECK(pread(fd, actual, 1, length) == 0);
 }
 
-static void large(int dir, const char *phase)
+static void large(int dir, const char *phase, int arm)
 {
+    const off_t prior = arm == 3 ? 471040 : before_cut;
     char data[4096];
     if (!strcmp(phase, "growseed")) {
         int fd = openat(dir, "subdir/grow", O_WRONLY | O_CREAT | O_EXCL, 0644);
         CHECK(fd >= 0);
-        for (off_t pos = 0; pos < before_cut;) {
-            size_t n = before_cut - pos > (off_t)sizeof(data) ? sizeof(data) : (size_t)(before_cut - pos);
+        for (off_t pos = 0; pos < prior;) {
+            size_t n = prior - pos > (off_t)sizeof(data) ? sizeof(data) : (size_t)(prior - pos);
             pattern(data, (size_t)pos, n);
             if (write(fd, data, n) != (ssize_t)n) {
                 fprintf(stderr, "growth seed stopped at %lld\n", (long long)pos);
@@ -75,23 +76,29 @@ static void large(int dir, const char *phase)
     } else if (!strcmp(phase, "growlive") || !strcmp(phase, "growfault")) {
         int fd = openat(dir, "subdir/grow", O_RDWR);
         CHECK(fd >= 0);
-        check_large(fd, before_cut);
-        CHECK(lseek(fd, 0, SEEK_END) == before_cut);
-        pattern(data, before_cut, sizeof(data));
+        check_large(fd, prior);
+        CHECK(lseek(fd, 0, SEEK_END) == prior);
+        pattern(data, prior, sizeof(data));
         if (!strcmp(phase, "growfault")) {
             CHECK(write(fd, data, sizeof(data)) == -1 && errno == EIO);
-            CHECK(lseek(fd, 0, SEEK_CUR) == before_cut);
+            CHECK(lseek(fd, 0, SEEK_CUR) == prior);
             CHECK(fsync(fd) == -1 && errno == EIO);
+            CHECK(pread(fd, data, 1, 0) == -1 && errno == EIO);
         } else {
             CHECK(write(fd, data, sizeof(data)) == (ssize_t)sizeof(data));
-            check_large(fd, before_cut + append_len);
+            check_large(fd, prior + append_len);
             CHECK(fsync(fd) == 0);
+            if (arm == 3) {
+                // The new append cursor must also serve the next graph.
+                int next = openat(dir, "subdir/after-window", O_CREAT | O_EXCL | O_WRONLY, 0644);
+                CHECK(next >= 0 && close(next) == 0);
+            }
         }
         CHECK(close(fd) == 0);
     } else {
         int fd = openat(dir, "subdir/grow", O_RDONLY);
         CHECK(fd >= 0);
-        check_large(fd, !strcmp(phase, "growold") ? before_cut : before_cut + append_len);
+        check_large(fd, !strcmp(phase, "growold") || !strcmp(phase, "growspanfuse") ? prior : prior + append_len);
         CHECK(close(fd) == 0);
     }
 }
@@ -101,11 +108,11 @@ int main(int argc, char **argv)
     CHECK(argc == 4);
     const char *phase = argv[1];
     const int old = atoi(argv[3]);
-    CHECK(old >= 0 && old <= 2);
+    CHECK(old >= 0 && old <= 3);
     int dir = open(argv[2], O_RDONLY | O_DIRECTORY);
     CHECK(dir >= 0);
-    if (old == 2) {
-        large(dir, phase);
+    if (old >= 2) {
+        large(dir, phase, old);
     } else if (!strcmp(phase, "growseed")) {
         CHECK(close(openat(dir, "subdir/grow", O_WRONLY | O_CREAT | O_EXCL, 0644)) == 0);
     } else if (!strcmp(phase, "growlive") || !strcmp(phase, "growfault")) {

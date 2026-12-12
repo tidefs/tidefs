@@ -36,6 +36,7 @@ pub(crate) mod raw_receipt_wire;
 #[path = "../../../crates/tidefs-local-object-store/src/store/raw_span_wire.rs"]
 pub(crate) mod raw_span_wire;
 pub(crate) mod receipt;
+pub(crate) mod rollover;
 #[path = "../../../crates/tidefs-local-object-store/src/record_wire.rs"]
 pub(crate) mod record_wire;
 #[path = "../../../crates/tidefs-placement-planner/src/replay_seal_wire.rs"]

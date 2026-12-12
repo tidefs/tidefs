@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Bounded direct Store checkpoint under continuous exclusive custody.
 use super::{
-    dirty, ordinary_checkpoint,
-    ordinary_object::{sort, Index, MAX_RECORDS},
-    ordinary_receipt::{read_selected_receipt, verify_record},
-    ordinary_retirement, pool_keys_wire,
+    checkpoint, dirty,
+    object::{sort, Index, MAX_RECORDS},
+    pool_keys_wire,
+    publish::{verify_copy, zero_tail, WriteBase},
     raw_inventory_wire::{Inventory, Kind, Layout, Row, HEADER},
     raw_receipt_wire::{self, ALIGN, DATA_START, SPAN_SELECTOR},
     raw_span_wire::{self, Selector, DESCRIPTOR_LEN, SELECTOR_LEN},
+    receipt::{read_plain, read_selected_receipt, verify_record},
     record_wire::{
         self, Header, RecordKind, RECORD_FOOTER_LEN, RECORD_FORMAT_VERSION, RECORD_HEADER_LEN,
         RECORD_HEADER_LEN_U64,
     },
     Member,
 };
-use crate::ordinary::publish::{verify_copy, zero_tail, WriteBase};
 use core::ops::Range;
 use kernel::{error::code, prelude::*};
 
@@ -208,7 +208,7 @@ fn inventory(member: &Member, base: &WriteBase) -> Result<(KVVec<Row>, Range<u64
     let root = pool_keys_wire::canonical_root_key();
     let receipt = pool_keys_wire::placement_receipt_key(root);
     let selected = base.choice.receipt.ok_or_else(dirty)?;
-    let scan = ordinary_checkpoint::select(
+    let scan = checkpoint::select(
         member,
         base.member_end,
         base.id,
@@ -316,7 +316,7 @@ fn inventory(member: &Member, base: &WriteBase) -> Result<(KVVec<Row>, Range<u64
     }
     let root_row = root_row.ok_or_else(dirty)?;
     let (h, range) = row_header(member, root_row, receipt)?;
-    let bytes = super::ordinary_receipt::read_plain(member, h, range, base.pool_root.len())?;
+    let bytes = read_plain(member, h, range, base.pool_root.len())?;
     if bytes.as_slice() != base.pool_root.as_slice() {
         return Err(dirty());
     }
@@ -335,7 +335,7 @@ fn inventory(member: &Member, base: &WriteBase) -> Result<(KVVec<Row>, Range<u64
     ))
 }
 
-pub(super) fn row_header(
+pub(crate) fn row_header(
     member: &Member,
     row: Row,
     receipt: [u8; 32],
@@ -368,12 +368,16 @@ fn verify_span(member: &Member, at: u64, expected: &[u8; SELECTOR_LEN]) -> Resul
 }
 
 #[inline(never)]
-pub(super) fn rotate(member: &mut Member, base: &mut WriteBase, started: &mut bool) -> Result<()> {
+pub(crate) fn rotate(
+    member: &Member,
+    base: &mut WriteBase,
+    started: &mut bool,
+    project: impl FnOnce(&Member, &WriteBase, &[Row]) -> Result<Option<KVVec<Row>>>,
+) -> Result<()> {
     let (mut rows, prefix, metadata) = inventory(member, base).inspect_err(|_| *started = true)?;
     let layout = Layout::for_member(base.member_end);
     let encoded_len = |n: usize| HEADER + layout.row_bytes() * n;
-    let mut projected = ordinary_retirement::project(member, base, rows.as_slice())
-        .inspect_err(|_| *started = true)?;
+    let mut projected = project(member, base, rows.as_slice()).inspect_err(|_| *started = true)?;
     let mut index = None;
     let mut placement = None;
     if let Some(keep) = &mut projected {
@@ -483,7 +487,7 @@ pub(super) fn rotate(member: &mut Member, base: &mut WriteBase, started: &mut bo
 }
 
 fn activate(
-    member: &mut Member,
+    member: &Member,
     next: Selector,
     id: raw_receipt_wire::BlockStoreIdentity,
 ) -> Result<()> {
