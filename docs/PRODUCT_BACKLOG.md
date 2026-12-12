@@ -12932,10 +12932,13 @@ Read-only reopen kept the original receipt and could still serve the
 logical bytes. This check hashes only rebuilt shards on the repair path;
 it does not change ordinary reads or the full-stripe rewrite policy.
 
-**Taken — snajpagent, check cold `4+2` authority with absent members.**
-Use an existing selected Pool and typed root on Linux loop members. Contrast
-receipt-backed payload reconstruction with cold read-only composition. Do
-not relax import, placement, or automatic recovery in this fixture.
+**Cold `4+2` composition still refuses absent receipt targets.**
+In two [Linux loop runs](../validation/performance/hosted-singleton/EC-COLD-ROSTER.md),
+ordinary receipt-backed reads reconstructed the exact canonical and volume
+roots with four or five members. Runtime open refused at strict receipt
+target verification. Three survivors returned no ordinary root bytes.
+The full-roster controls retained the selected volume, snapshot, and raw
+frontiers. This does not qualify degraded import or change serving authority.
 
 **Raw `4+2` body reads distinguish rack pairs from a shared feed.**
 On six Linux loop members, the ordinary Pool read reconstructed the

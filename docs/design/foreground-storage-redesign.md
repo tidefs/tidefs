@@ -3707,7 +3707,12 @@ checked this distinction using each receipt's actual shard assignment.
 Ordinary reads reconstructed with four verified bodies but returned no
 payload with three. All member labels and receipt frames remained present;
 this is evidence for body reconstruction, not degraded import or a
-higher-level placement guarantee.
+higher-level placement guarantee. With members omitted, the separate
+[cold `4+2` fixture](../../validation/performance/hosted-singleton/EC-COLD-ROSTER.md)
+reconstructed both root payloads with four survivors, but strict canonical
+selection refused the absent targets. Keep that refusal. A degraded open
+needs evidence that the surviving decision was selected, not just enough
+shards to reconstruct its bytes.
 
 Start with a bounded direct check of the named cases and no extra work on
 healthy reads. For larger layouts, compile loss masks at the policy or
