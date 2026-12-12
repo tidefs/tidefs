@@ -6217,6 +6217,14 @@ serial timestamp. The rerun separates the ring-buffer report and keeps the
 exact comparison. This result excludes general buffered writes, directory
 sync, other inode layouts, timed xfstests, and physical power removal.
 
+**Taken — session b851, M3 xfstests on the ordinary named native mount.**
+Run the pinned upstream `generic/001` on an installed ordinary named native
+Pool, not the raw-device activation used by the existing k7 runner. Fix the
+row and ext4 reference before testing. Record the first failing syscall or
+prerequisite. A skip, missing mount witness, or different carrier is not a
+pass; only compare times if both filesystems pass. This does not claim FUSE
+expectations, formal suite inventory, or the aggregate acceptance gate.
+
 **Installed shared ordinary Pool publisher.** The offline package at
 `tidefs/tidefs@7578505efabf489768fd90407571131f5856b09c` passed the
 ordinary named filesystem and block trials in the Linux 7.0 KVM guest.
