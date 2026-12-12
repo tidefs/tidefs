@@ -3128,6 +3128,14 @@ blocks and the untouched guard exactly. This uses TCP on a private switch,
 not RXE, and does not close cold RXE rejoin or sustained performance.
 Run log SHA-256: `82f1b9f08903b0edeb272c415aebbc16b059d84ea75e95fe40b9c6d76850a250`.
 
+**Clustered FUSE on the same offline install.** After a synced overwrite,
+the one remaining voter refused reads, writes, file sync and directory sync.
+The original mount kept its open handle as all three voters restarted on
+original 4 KiB-sector members. The retained handle and a fresh open read
+the exact data and inode. After grant return a distinct holder read back
+the committed overwrite, and the original member/journal pairs each verified
+exactly one edit. Run log SHA-256: `72b4fdb71b06aad93de446cf77ebdb3b6d04ea8c26de17bdaf7c9890ec392466`.
+
 The [startup model](../proofs/host-device/ClusteredGateUblkStartup.v)
 was checked before the harness changes. It assumes Linux's `insmod`,
 character-device test and sysfs observations; it does not prove quorum or
