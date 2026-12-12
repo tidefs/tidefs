@@ -4375,6 +4375,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — owner loss during bounded cold FUSE truncate (snajpagent):**
+hold the read of a row beyond the proposed EOF, sync unrelated data, then
+kill the disposable owner before releasing the read. Verify that recovery
+keeps the acknowledged write and the entire pre-truncate file.
+
 **Bounded cold allocation check for clean FUSE truncate:** the first
 truncate after reopen verified seven committed chunk rows outside the Pool
 owner. An unrelated writer synced during a held read on both mounts, and
