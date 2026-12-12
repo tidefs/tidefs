@@ -466,6 +466,23 @@ enum ReadyVolumeFlush {
     Paired(WaitingVolumeFlush),
 }
 
+// Clear the slot on leader unwind, including during private preparation.
+struct ReadyFlushLeader<'a>(Option<&'a Mutex<ReadyVolumeFlush>>);
+
+impl ReadyFlushLeader<'_> {
+    fn take(&mut self) -> ReadyVolumeFlush {
+        self.0.take().map_or(ReadyVolumeFlush::Idle, |slot| {
+            std::mem::replace(&mut *slot.lock().unwrap(), ReadyVolumeFlush::Idle)
+        })
+    }
+}
+
+impl Drop for ReadyFlushLeader<'_> {
+    fn drop(&mut self) {
+        drop(self.take());
+    }
+}
+
 #[derive(Default)]
 struct VolumeFlushReply {
     state: Mutex<Option<(PoolVolume, Option<Result<(), BackendError>>)>>,
@@ -1318,8 +1335,15 @@ fn flush_ready_volume(
         ReadyVolumeFlush::Idle => *ready = ReadyVolumeFlush::Open,
     }
     drop(ready);
+    let mut leader = ReadyFlushLeader(Some(&runtime.ready));
+    let leader_dataset = volume.dataset_id();
+    let early = if runtime.pack_before_wait && volume.has_empty_flush_map() {
+        volume.prepare_local_flush()
+    } else {
+        None
+    };
     let owner = lock_pool_runtime(runtime);
-    let joined = std::mem::replace(&mut *runtime.ready.lock().unwrap(), ReadyVolumeFlush::Idle);
+    let joined = leader.take();
     if let ReadyVolumeFlush::Paired(mut peer) = joined {
         let mut guard = match owner {
             Ok(guard) => guard,
@@ -1330,18 +1354,24 @@ fn flush_ready_volume(
         let other = peer.volume.as_mut().expect("waiting export");
         let result = if guard.can_protect_coupled_raw_root()
             && !guard.standalone_checkpoint_closed()
-            && volume.can_prepare_local_flush_pair(other)
+            && leader_dataset != other.dataset_id()
+            && other.can_offer_standalone_flush_pair()
         {
             // Both exports remain exclusive. Nothing is selected until the
             // live owner checks both predecessors and their combined credit.
             let admission = guard.standalone_checkpoint_admission();
             // A declined pin is not a request outcome. Joint selection can
             // still authenticate that predecessor on the guarded path.
-            let (left, right) = if guard.can_protect_ordinary_root() {
-                (volume.pin_local_flush_map(&guard).ok().flatten(),
-                 other.pin_local_flush_map(&guard).ok().flatten())
+            let singleton = guard.can_protect_ordinary_root();
+            let (early, left) = match early {
+                Some(prepared) => (Some(prepared), None),
+                None if singleton => (None, volume.pin_local_flush_map(&guard).ok().flatten()),
+                None => (None, None),
+            };
+            let right = if singleton {
+                other.pin_local_flush_map(&guard).ok().flatten()
             } else {
-                (None, None) // A mirror still authenticates maps under the owner.
+                None // A mirror still authenticates maps under the owner.
             };
             let pinned = left.is_some() || right.is_some();
             drop(guard);
@@ -1350,7 +1380,10 @@ fn flush_ready_volume(
             if pinned {
                 admission.read_stage_finished();
             }
-            let left = prepare_standalone_pair_side(volume, left);
+            let left = match early {
+                Some(prepared) => Some(prepared),
+                None => prepare_standalone_pair_side(volume, left),
+            };
             let right = prepare_standalone_pair_side(other, right);
             guard = lock_pool_runtime(runtime)?;
             match (left, right) {
@@ -1358,6 +1391,7 @@ fn flush_ready_volume(
                 _ => Ok(false),
             }
         } else {
+            drop(early);
             volume.try_flush_standalone_pair(other, &mut guard)
         };
         match result {
@@ -1376,7 +1410,14 @@ fn flush_ready_volume(
             }
         }
     }
-    flush_standalone_volume(runtime, volume, owner?)
+    let mut guard = owner?;
+    if let Some(prepared) = early {
+        if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
+            return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+        }
+        drop(prepared);
+    }
+    flush_standalone_volume(runtime, volume, guard)
 }
 
 fn prepare_standalone_pair_side(

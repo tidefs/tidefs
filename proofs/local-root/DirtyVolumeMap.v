@@ -723,3 +723,14 @@ Theorem serial_pack_hint_never_changes_selection {Image Packed Successor : Type}
     (pack : Image -> Packed) (finish : Packed -> Successor) hint live image :
   serial_pack_after_wait pack finish hint live image = finish (pack image).
 Proof. now destruct hint, live. Qed.
+
+(* A ready leader can privately pack the first unmapped image without
+   waiting for the follower. Selection still consumes the live checks. *)
+Theorem early_first_pair_leader_has_same_selection
+    {Image Packed Successor : Type} (pack : Image -> Packed)
+    (finish_left finish_right : Packed -> option Successor)
+    credit left right :
+  let prepared_leader := pack left in
+  finish_packed_pair finish_left finish_right credit prepared_leader (pack right) =
+  finish_packed_pair finish_left finish_right credit (pack left) (pack right).
+Proof. reflexivity. Qed.

@@ -5852,6 +5852,11 @@ impl PoolVolume {
             && self.local_flush_map_fits(self.root.geometry.map_level())
     }
 
+    /// An empty predecessor needs no member reads before preparing its map.
+    pub fn has_empty_flush_map(&self) -> bool {
+        self.root.map_root.is_none()
+    }
+
     /// Pack bounded edits across at most eight local leaves without touching the
     /// Pool. An empty predecessor needs no map reads, so a successor map
     /// within the node budget and its semantic object can both be encoded here.
