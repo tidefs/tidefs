@@ -35282,6 +35282,11 @@ guarded map read. Both volumes reopened byte-for-byte, and the mirrored
 selector-failure control still fenced retries and preserved predecessors.
 Pair admission, pin limits and publication order are unchanged.
 
+**Taken — first ready FLUSH preparation during a held member sync (snajpagent).**
+Let the leader of a standalone ready pair prepare a bounded first FLUSH
+while the Pool owner is busy. Keep the follower slot and live joint checks;
+check one publication, exact reopen and selector-failure recovery.
+
 **Serial-only FLUSHes can pack while a sibling holds a member sync.**
 On Linux the single-member baseline waited; the candidate reached packing
 on both a single member and a complete raw mirror. The Pool did not select
