@@ -2070,7 +2070,7 @@ struct PreparedMemberRead {
 
 enum PreparedReadReceipt {
     Observed(PlacementReceipt),
-    Expected(PlacementReceipt),
+    Expected { receipt: PlacementReceipt, confirm_after_payload: bool },
     PublishedDigest { key: ObjectKey, digest: [u8; 32], epoch: u64, member: [u8; 16] },
     FromManifest { key: ObjectKey, generation: u64, epoch: u64, member: [u8; 16] },
 }
@@ -2425,6 +2425,16 @@ pub struct PreparedMemberReads {
 }
 
 impl PreparedMemberReads {
+    /// Also re-observe the expected parent receipt after its payload, so
+    /// the caller can use this batch as a strict second parent observation.
+    pub fn with_metadata_confirmation(mut self) -> Option<Self> {
+        let PreparedMemberRead {
+            receipt: PreparedReadReceipt::Expected { confirm_after_payload, .. }, ..
+        } = self.plans.last_mut()? else { return None; };
+        *confirm_after_payload = true;
+        Some(self)
+    }
+
     /// Execute exact positioned reads and check the same receipt copy again.
     /// Each result stays in request order, including when a record fails.
     pub fn read(self, workers: Option<&rayon::ThreadPool>) -> Option<Vec<Result<Vec<u8>>>> {
@@ -2451,7 +2461,7 @@ impl PreparedMemberReads {
             } else {
                 let Some(copy) = self.accounting.observe(self.lease.read(&plan.copy))? else { return Ok(None); };
                 decoded = match &plan.receipt {
-                    PreparedReadReceipt::Expected(receipt) => {
+                    PreparedReadReceipt::Expected { receipt, .. } => {
                         let current = decode_strict_receipt(&copy, receipt.object_key)?;
                         if current != *receipt { return Ok(None); }
                         current
@@ -2489,7 +2499,9 @@ impl PreparedMemberReads {
                 return Ok(None);
             };
             verify_detached_payload(&payload, receipt)?;
-            if observed.is_some() {
+            if observed.is_some() || matches!(plan.receipt,
+                PreparedReadReceipt::Expected { confirm_after_payload: true, .. })
+            {
                 let Some(copy) = self.accounting.observe(self.lease.read(&plan.copy))? else { return Ok(None); };
                 if PlacementReceipt::decode(&copy).as_ref() != Some(receipt) {
                     return Err(StoreError::InvalidOptions {
@@ -11931,7 +11943,9 @@ impl Pool {
                 return Ok(None);
             }
             plans.push(PreparedMemberRead {
-                payload, copy, receipt: PreparedReadReceipt::Expected(receipt.clone()),
+                payload, copy, receipt: PreparedReadReceipt::Expected {
+                    receipt: receipt.clone(), confirm_after_payload: false,
+                },
             });
         }
         Ok(Some(PreparedMemberReads {

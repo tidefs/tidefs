@@ -761,7 +761,8 @@ pub(crate) struct ColdAllocationRead {
 
 struct VerifiedColdAllocation {
     births: Vec<(ObjectKey, RawReceiptIdentity)>,
-    entries: BTreeMap<ObjectKey, u64>,
+    entries: Option<BTreeMap<ObjectKey, u64>>,
+    parent_confirmed: bool,
 }
 
 struct VerifiedResizeTail {
@@ -789,6 +790,8 @@ impl RetainedPatchManifest {
         let shorter = size.min(layout.file_size);
         let tail = (shorter % grain != 0).then_some(shorter / grain);
         let ColdAllocationRead { rows, births, read } = plan;
+        let parent_confirmed = size > layout.file_size && layout.file_size % grain == 0;
+        let read = if parent_confirmed { read.with_metadata_confirmation()? } else { read };
         // The extra read is the manifest's exact receipt and payload, not a row.
         let checked = read.read_map(None, |index, bytes, _| {
             let Some(row) = rows.get(index) else { return Some(None); };
@@ -807,7 +810,7 @@ impl RetainedPatchManifest {
         }
         let entries = crate::allocation::content_allocation_entries_for_layout(inode, &self.predecessor.layout)
             .ok()?.into_iter().map(|(key, len)| (self.predecessor.keyspace.scope(key), len)).collect();
-        self.cold_allocation = Some(VerifiedColdAllocation { births, entries });
+        self.cold_allocation = Some(VerifiedColdAllocation { births, entries: Some(entries), parent_confirmed });
         self.resize_tail = resize_tail;
         Some(())
     }
@@ -1108,10 +1111,13 @@ impl<'a> MountedContentReadAuthority<'a> {
     pub(crate) fn current_confirmed_resize_layout<'manifest>(
         &self, record: &InodeRecord, retained: &'manifest RetainedPatchManifest,
     ) -> Option<&'manifest ContentLayout> {
-        if !retained.resize_confirmed {
-            return None;
+        let layout = self.current_patch_layout(record.inode_id, record, retained)?;
+        if retained.resize_confirmed || retained.cold_allocation.as_ref().is_some_and(|allocation| {
+            allocation.parent_confirmed && self.cold_allocation_births_current(allocation)
+        }) {
+            return Some(layout);
         }
-        self.current_patch_layout(record.inode_id, record, retained)
+        None
     }
 
     pub(crate) fn prepare_initial_patch_manifest(
@@ -1158,10 +1164,17 @@ impl<'a> MountedContentReadAuthority<'a> {
         retained: &mut RetainedPatchManifest,
     ) -> Option<BTreeMap<ObjectKey, u64>> {
         self.current_patch_layout(record.inode_id, record, retained)?;
-        let allocation = retained.cold_allocation.take()?;
+        let allocation = retained.cold_allocation.as_mut()?;
+        if !self.cold_allocation_births_current(allocation) {
+            return None;
+        }
+        allocation.entries.take()
+    }
+
+    fn cold_allocation_births_current(&self, allocation: &VerifiedColdAllocation) -> bool {
         allocation.births.iter().all(|&(key, birth)| {
             self.pool.raw_receipt_identity(DeviceIoClass::Data, key) == Some(birth)
-        }).then_some(allocation.entries)
+        })
     }
 
     pub(crate) fn capture_resize_tail(
