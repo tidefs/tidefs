@@ -37680,6 +37680,13 @@ read the last synced bytes and returned the grant. The reclaimable voter
 still completed 96 writes through failover. These were process cuts on
 one Linux host. Bootstrap needs all three voters and fresh enrollments.
 
+**Taken — session 6952, resume a fully applied filesystem window.**
+Use the exact durable journal and mirrored member to distinguish a stopped
+append-only voter between edits from an interrupted publication. Require
+mounted catch-up after a stop without touching uncertain slots. Scope:
+`tidefs-local-member` filesystem window and takeover, voter replay, local
+allocator and cluster proofs, and clustered filesystem validation.
+
 **Open — clustered FUSE follower replay capacity.** Fund the cold path in
 [the admission design](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits).
 The initial limit cannot cover space abandoned after a crash. In
