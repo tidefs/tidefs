@@ -9,7 +9,7 @@ use super::{
 use crate::{
     DeviceBacking, DeviceClass, DeviceConfig, DeviceIoClass as IoClass, DeviceKind, ObjectKey,
     ObjectLocation, PlacementReceipt, Pool, PoolConfig, PoolProperties, StoreOptions,
-    StoreError, placement_receipt_object_key,
+    StoreError, pool::placement_receipt_object_key,
 };
 
 const GROUP: usize = MAX_UNITS * UNIT;
