@@ -1884,7 +1884,7 @@ Refill log SHA-256: `98799f99610cb16919af53b751df007f58bd7d92a3a9dcde49cce9f599a
 | --- | --- | --- |
 | Installation and administration | An [empty offline receiver](../validation/offline-transfer/README.md#installed-receiver-result) authenticated the [exact `d18cfa27` test bundle](#repeat-local-recovery-and-performance-on-d18cfa27), refused six invalid bundles before import, and ran three recovery histories. [Local device lifecycle](#installed-loop-replacement-refusal-and-recovery) passed on `c89211e6`. The [read-only import refusal and fresh reopen](../validation/mounted-volume-preparation/README.md#repeat-a-read-only-pool-import) passed on `e0fe3089`. [Offline-verified export during a held volume scrub](#independent-offline-operator-recovery-e44f08ca) retained the claim until the scrub stopped. | Repeat on the accepted revision and authenticate the distributed artifact. The offline exercise used a disposable key. |
 | Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [quota and read-only recovery](#installed-local-quota-readonly-and-release), and [synced truncate and offline rollback](#installed-nonzero-truncate-and-refill-repeat) passed on their named builds. The [offline-verified `d18cfa27` matrix](#repeat-local-recovery-and-performance-on-d18cfa27) passed native recovery and bounded FUSE `KEEP_SIZE`, append and punch checks with guarded controls. [Offline-verified `b9c0b688`](#combined-offline-local-recovery-on-b9c0b688) passed read-only native admission with a covered intent head. The [writable follow-up](#independent-native-slot-reuse) retired that head before reusing its slot on `5f3c8141`. A [combined offline repeat](#independent-native-whole-and-fuse) passed native whole-file checkpoint recovery and FUSE allocation-error recovery on `d85867ac`. [Writable native repair](#independent-offline-writable-native-prepared) refused damaged or unwitnessed checkpoints and recovered exact acknowledged bytes on `4621fb3c`. The [full native range log](#independent-offline-native-full-range-log) recovered on writable reopen on offline-verified `064c30aa`. [Live rollover](#independent-offline-operator-recovery-e44f08ca) also kept open handles and fenced a failed checkpoint on `e44f08ca`. | Both [singleton refill profiles](#independent-offline-refill-after-carry) still stop in the second pass on `729a2ecd`, even after the inventory carry fix. In the [mixed mirror test](#mixed-file-grants-after-mirror-rebuild), the rebuilt pair recovered the synced data but could not spend its grants. [On `3f14aefa`](#offline-rebuilt-grants-missing-receipt) the resumed write returned `EIO` with a missing receipt-copy diagnosis, rather than the earlier `ENOSPC`. The [matched filesystem timings](#offline-verified-mirror-row-timing) still fail: `generic/001` took 7.31× as long as ext4 RAID1 (limit 1.25×), and the [latest fixed archive slice](#independent-offline-selftests-064c30aa) took 22.76× as long as OpenZFS on `064c30aa`. |
-| Local block volume | Named ublk passed [queue refusal and reuse](#installed-queue-refusal-and-named-volume-space-reuse) and [selector, live, and snapshot recovery](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). [Offline-verified `fc2b756d`](#local-recovery-and-sustained-reads-on-fc2b756d) recovered sustained mixed FUSE and ublk writes after a fixed-size mirror guest cut. The [offline-verified standalone retry](#offline-verified-standalone-and-native-recovery) recovered exact bytes without taking an unrelated disk. [Offline-verified `b9c0b688`](#combined-offline-local-recovery-on-b9c0b688) passed the first cold FLUSH fault. The [combined `0e301018` install](#combined-offline-local-recovery-on-0e301018) passed the grouped FLUSH cut, mounted overlap controls, and local tail protection. The [offline paired FLUSH cases](#independent-offline-paired-flush) checked mirrored I/O refusal and an acknowledged guest cut. [Synchronous-write success and refusal](#independent-offline-operator-recovery-e44f08ca) survived guest loss on `e44f08ca`. | [Matched durable-write tests](#matched-ublk-mirror-prefix-comparison) missed both throughput and p95 latency. The [warm-read comparison](#local-recovery-and-sustained-reads-on-fc2b756d) did not establish parity or meet the reference noise limit. Repeat both on the accepted build. [Repeated sustained mirrored writes](../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-phases) recovered exactly but delivered 48.28% of OpenZFS throughput at 2.02× p95 with both arms inside the noise limit. A [newer offline repeat](../validation/sustained-mirror-zvol/README.md#offline-verified-0c350861) still delivered 48.15% at 2.05× p95. |
+| Local block volume | Named ublk passed [queue refusal and reuse](#installed-queue-refusal-and-named-volume-space-reuse) and [selector, live, and snapshot recovery](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). [Offline-verified `fc2b756d`](#local-recovery-and-sustained-reads-on-fc2b756d) recovered sustained mixed FUSE and ublk writes after a fixed-size mirror guest cut. The [offline-verified standalone retry](#offline-verified-standalone-and-native-recovery) recovered exact bytes without taking an unrelated disk. [Offline-verified `b9c0b688`](#combined-offline-local-recovery-on-b9c0b688) passed the first cold FLUSH fault. The [combined `0e301018` install](#combined-offline-local-recovery-on-0e301018) passed the grouped FLUSH cut, mounted overlap controls, and local tail protection. The [offline paired FLUSH cases](#independent-offline-paired-flush) checked mirrored I/O refusal and an acknowledged guest cut. [Synchronous-write success and refusal](#independent-offline-operator-recovery-e44f08ca) survived guest loss on `e44f08ca`. | [Matched durable-write tests](#matched-ublk-mirror-prefix-comparison) missed both throughput and p95 latency. The [installed warm reads](#installed-standalone-warm-block-read-gap) on `e05c7965` still missed parity; changing allocation grain helped small reads but hurt larger ones. Repeat both performance comparisons on the accepted build. [Repeated sustained mirrored writes](../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-phases) recovered exactly but delivered 48.28% of OpenZFS throughput at 2.02× p95 with both arms inside the noise limit. A [newer offline repeat](../validation/sustained-mirror-zvol/README.md#offline-verified-0c350861) still delivered 48.15% at 2.05× p95. |
 | Clustered mounted filesystem | [Installed four-carrier recovery](#installed-four-carrier-recovery-cases) on `b278c297` refused minority read, write, and sync, then recovered exact edits on all three original members after cold and warm lost-reply cuts. [Offline-verified `7254d247`](#clustered-recovery-with-an-offline-verified-cli) repeated minority refusal and exact overwrite recovery. [Capacity refusal and smaller-voter catch-up](#installed-selector-reader-and-capacity-cases) passed on their named builds. [Lost resize reply and second replay cut](#independent-offline-operator-recovery-e44f08ca) passed on `e44f08ca`. | Repeat capacity, replay, and fencing across the supported roster on the accepted build. The [overwrite diagnostic](#clustered-fuse-overwrite-openzfs-reference) missed the OpenZFS target and does not qualify performance at equivalent durability and topology. |
 | Clustered block volume | [Installed `b278c297`](#installed-four-carrier-recovery-cases) distinguished unconfirmed attachment from committed busy. [Offline-verified `7254d247`](#clustered-recovery-with-an-offline-verified-cli) repeated lone-voter refusal and recovered 1,024 blocks over RXE. [Drained voter replacement](#installed-voter-replacement-reads-and-auxiliary-quota-refusal) preserved exact warm and cold reads on `bcc94346`. [Fixed-geometry refusal](#clustered-block-volume-geometry-and-local-resize-admission) preserved the selected volume and allowed the next writer. | [First cold read during source Raft rejoin](#installed-first-cold-read-at-the-raft-rejoin-boundary) returned `EIO` in both rejoin trials on offline-verified `fc2b756d`; the held-cut control recovered exact bytes. No causal fix is verified. [Warm recovery](#installed-combined-recovery-and-refill-repeat) also returned intermittent `EIO` on an earlier build. Repeat sustained I/O and leader/route loss on a combined fix. The loopback/zvol comparison missed both performance measures and does not cover physical failure domains. |
 
@@ -18554,14 +18554,44 @@ read and wrote exact data; after restoring the quota, a fresh attachment
 installed a verified pack. The checks do not fence concurrent quota edits
 or qualify physical NVMe or cluster-wide accounting.
 
-**Taken — session four, ordinary named ublk warm direct reads.** Locate the
-cost of repeated verification and copying on a synced, fully populated
-singleton volume with a cleared owner and warm host pages. Use the same
-exact Linux read and corruption controls, and split map, leaf, allocation,
-and queue cost before proposing a change. Retain the existing verification
-on every read unless a real read authority with matching refusal can be
-shown. This does not change hosted auxiliary reads, ready FLUSH writes,
-near-full reclaim, or clustered admission and routing.
+<a id="installed-standalone-warm-block-read-gap"></a>
+
+**Open — session four, ordinary named ublk warm direct reads.** On the
+installed default `tidefs/tidefs@e05c7965` and Linux `7.0.0-44-generic`,
+three alternating batches per carrier each checked 65,536 exact 4 KiB
+replies at queue depth one. Median TideFS throughput was 2,629 IOPS versus
+12,126 on OpenZFS; p95 was 0.443 versus 0.094 ms. The reference varied by
+6.35% in IOPS and 5.92% in p95. This did not pass the performance gate.
+
+The [carrier trace](../validation/standalone-zvol-read/) counted seven
+member reads and 68,415 requested bytes per populated reply, including a
+65,664-byte read for the allocation and its trailer. The mapped hole and
+absent leaf needed four and two member reads, respectively. These are
+positioned requests, not physical I/O. Live corruption of the allocation
+receipt, a payload byte outside the requested block, or the shared map
+caused refusal. Restored data read exactly. Sparse timing varied beyond 5%.
+
+| Seed layout | 4 KiB median IOPS / p95 | 128 KiB median IOPS / p95 |
+| --- | ---: | ---: |
+| Separate 4 KiB allocations | 4,495 / 0.245 ms | 773 / 1.327 ms |
+| Packed 64 KiB allocations | 2,629 / 0.445 ms | 1,498 / 0.682 ms |
+| OpenZFS zvol | 13,565 / 0.081 ms | 6,492 / 0.138 ms |
+
+All 294,912 replies were exact across six rotated orders. At 4 KiB,
+separate allocations reduced member bytes to 16,442 but increased calls
+from seven to ten. At 128 KiB they needed 101 calls instead of ten. Both
+layouts refused a damaged allocation, and reopened exactly after
+restoration. Only the separate layout could read the adjacent block
+before restoration. Reference p95 varied beyond 5% at both request sizes.
+This does not justify changing the default allocation grain. Next isolate
+verification from positioning and queue cost on the packed arm, preserving
+fresh integrity checks. No change to write durability or cache policy.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Installed CLI | `0b757cd646107211c9da74b723f43d8073f089f3afae76a362b1cd5a62a7b90a` |
+| Matched, sparse, and corruption run | `fac5df8f5551b0fcb3301278bb9f706a6eb84cd156c7d40b104d38cc55e45187` |
+| Allocation-grain comparison | `90b0ac48644712ce4362bfc5dca8eda12dca9cf65a1bcce63dcd982405253021` |
 
 Three [sustained warm-read pairs](../validation/standalone-zvol-read/) each
 checked 65,536 exact 4 KiB reads per carrier. Standalone named ublk ran at
