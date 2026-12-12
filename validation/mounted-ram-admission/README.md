@@ -9,8 +9,9 @@ limits are 16 MiB and 4 MiB. The
 `mounted_read_cache` retained byte totals include both payload and allocated
 tables. A table stays charged while it holds any entry, even when most of
 its slots are empty. The cache frees the tables when the last entry leaves.
-A retained attribute reply counts as 256 bytes
-of inode weight. Positive and negative name replies count their inline
+Attribute replies charge their allocated table to the inode allowance,
+including empty slots. Removing a reply returns no credit until its table
+shrinks or is freed. Positive and negative name replies count their inline
 records and retained name bytes, including both copies of a positive name.
 Denied inode admission skips daemon retention without changing the reply
 or its kernel TTL. A zero attribute TTL also skips attribute retention.
