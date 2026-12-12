@@ -33662,6 +33662,11 @@ selected root and retained usage. This is a deterministic overlap
 schedule at the Pool boundary, not a mounted traffic or timing test.
 Runtime policy is unchanged.
 
+**Taken — first standalone singleton FLUSH preparation (snajpagent):**
+prepare a bounded empty-predecessor successor outside the Pool owner. Hold
+the encoder while a sibling writes and syncs; keep mirror grouping, space
+admission, and publication unchanged.
+
 **Standalone ublk stages admitted edits outside the Pool owner.** The
 reservation stays charged, and the export stays exclusively borrowed
 through the copy. In the matched Linux copy hold, a sibling wrote and synced
