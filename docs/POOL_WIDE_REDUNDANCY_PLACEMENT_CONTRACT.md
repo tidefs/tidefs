@@ -337,6 +337,55 @@ meets the policy and preserves every retained view before changing locators.
 Read-only inspection never repairs. Quorum without placement, or surviving
 bytes without current serving authority, cannot authorize a writer.
 
+### Group writes without changing their targets
+
+At `ede500d6d` the [shared checkpoint](../crates/tidefs-local-object-store/src/pool/mod.rs)
+chooses one or two member indices and budgets every dependency on each.
+That shortcut relies on the current uniform layout. Do not extend it to
+mixed policies by taking the union of the payload targets or by issuing
+everything to the members selected for the common root.
+
+For example, the Pool assigns a scratch file page to A and a volume page
+to B and C. Swapping the file write with the volume write on B preserves
+the number of pages per member and copies per object. Both receipts would
+still point at the wrong bytes. Even when A and B are interchangeable at
+planning time, they are not interchangeable after reservation.
+
+**Group commands, not policies.** For each preparation phase number the
+funded writes from zero. Each slot fixes the object and protection binding,
+stored bytes, role, target incarnation, reservation and range. Give common
+records their own slots. Keep this table immutable for the attempt. Build
+commands by reference to the slots, not by copying payloads or constructing
+new placement decisions in a worker. Queue adjacent writes together only
+within the permitted ordering and barrier boundaries. A shared syscall
+does not authorize a shared allocation or a common receipt.
+
+Before submission, check the final queues against that table. Each slot
+must appear exactly once, in bounds, on its actual reserved destination.
+Check destination identity from the queue binding, not a second copy of
+the planned name. Exclude already verified reusable dependencies from the
+new writes only with the original reuse evidence. Keep that evidence in
+the publication check. A grouping mismatch is an internal error, not a
+reason to try a weaker layout. After submission require [complete durable
+coverage](design/foreground-storage-redesign.md#check-a-split-write-on-every-required-target)
+for each slot even if the device splits commands. Retries reference the
+same obligation; they cannot satisfy a different slot.
+
+For tiny plans walk the slots directly. For many writes count and scatter
+slot indices into contiguous runs by active destination, preserving order
+within each run. With dense local destination IDs, `n` slots and `d` used
+destinations this takes `O(n + d)` work and index space. Verify with a
+single word for a small batch or `n` bits and a checked count for a large
+one. Never size a table by the largest physical device ID. If scratch space
+is short, keep the direct walk before submission. Switch only if saved
+queue and barrier time covers the extra indexing, waits and memory.
+
+[TargetDispatch.v](../proofs/local-root/TargetDispatch.v) proves that the
+three checks (count, distinct slots and valid routes) accept exactly the
+permutations of the planned writes. Its list check is a reference for the
+bitmap, not the production algorithm. This assumes a correct plan and
+slot bindings. It proves neither legal ordering nor device completion.
+
 ### Report what scrub actually checked
 
 Keep the [volume walk](../crates/tidefs-pool-runtime/src/volume_scrub.rs)

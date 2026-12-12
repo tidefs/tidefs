@@ -640,9 +640,13 @@ evidence that it used combined file preparation.
      Repeat the supported [file](../validation/fuse-to-native/README.md) and
      [block](../validation/ublk-to-native/README.md) handoffs. Check refusal
      before exposure where a mode cannot honor the policy.
-   - **Taken — session six, design and model only:** check exact per-object
-     targets through grouping and splitting mixed file and volume writes.
-     No claim on batch submission, pack encoding or the current publisher.
+   - **Pool submission:** [preserve exact targets](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#group-writes-without-changing-their-targets)
+     from the funded plan to the device queues. Swap equal-size file and
+     volume writes without changing member totals. Duplicate one slot in
+     place of another. Refuse both before submission. On valid grouped
+     writes, split one copy and fail its last part. Check the affected
+     reply and cold data. Compare direct and grouped submission at equal
+     protection, including memory, barrier count and both writers' p95.
    - **Publication and import:** extend the [missing-selector model](../proofs/local-root/MissingSelector.v)
      to repeated prepares, sector tears, abort and witness reuse. Cut just
      before and after the first activation. Hide that member on both boots.
