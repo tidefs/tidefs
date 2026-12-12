@@ -473,3 +473,9 @@ Theorem shared_branch_pair_requires_every_birth parent branch left right verifie
   parent = false \/ branch = Some false \/ left = Some false \/ right = Some false ->
   fresh_edit_pair (flush_branch_current parent branch) left right verified guarded = guarded.
 Proof. destruct parent, branch as [[]|], left as [[]|], right as [[]|]; cbn; intuition discriminate. Qed.
+
+(* Each present branch must still match, even if its leaf was absent. *)
+Theorem split_branch_pair_requires_both_branches root branch_a branch_b left right verified guarded :
+  branch_a = Some false \/ branch_b = Some false ->
+  fresh_edit_pair (flush_branches_current root branch_a branch_b) left right verified guarded = guarded.
+Proof. destruct root, branch_a as [[]|], branch_b as [[]|]; cbn; intuition discriminate. Qed.
