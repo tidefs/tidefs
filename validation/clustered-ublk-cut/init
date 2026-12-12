@@ -66,6 +66,9 @@ for word in $(cat /proc/cmdline); do
     esac
 done
 . /role.env
+if [ -n "${long_fragments:-}" ]; then
+    export TIDEFS_FIXTURE_LONG_FRAGMENTS=1
+fi
 reader() {
     exec tidefsctl block attach-reader --deployment /deployment.toml --holder "$1" \
         --private-key "/cert/r$2.key" --state-dir "$3" --socket "$3/block.sock" --rdma-route "/reader-$4.json"
@@ -963,8 +966,8 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             }
             echo "CUT-HOST-RAM $outcome"
         fi
-        case "$host_ram" in
-            fuse-*|bind-slot|peer-*) read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/ublkb0;;
+        case "$host_ram:${long_fragments:-}" in
+            fuse-*|bind-slot:*|peer-*|free:1) read_sweep=direct-sweep; read_one=direct-one; read_path=/dev/ublkb0;;
             *) read_sweep=read-sweep; read_one=read-one; read_path=$socket;;
         esac
         if [ "$host_ram" = peer-last ]; then
@@ -1126,6 +1129,10 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             consumer hold-cache-slot || fail 'original FUSE slot not released on export'
             exec 4<&-
             echo 'CUT-HOST-POLICY-RESTORED'
+        elif [ -n "${long_fragments:-}" ]; then
+            busybox dmesg -n 3 || fail 'set console log level'
+            consumer direct-refuse-eio /dev/ublkb0 "$count" || fail 'minority exact cache probe did not return Linux EIO'
+            busybox dmesg -n 4 || fail 'restore console log level'
         else
             consumer refuse "$socket" "$count" || { cat /holder.log; fail 'minority read did not refuse'; }
         fi

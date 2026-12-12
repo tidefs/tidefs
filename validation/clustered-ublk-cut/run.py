@@ -276,6 +276,8 @@ def stage(opts, report, tmp):
                 role_env.write(f'mixed_block={"head" if opts.mixed_zero_head else "tail"}\n')
             if opts.pair_refill:
                 role_env.write('pair_refill=1\n')
+            if opts.peer_resident_bytes:
+                role_env.write('long_fragments=1\n')
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
         with (tmp / f'boot-{slot}.gz').open('xb') as f:
@@ -642,7 +644,7 @@ class Lab:
                     if len(frame) < 14:
                         continue
                     roce, segment = roce_packet(frame), tcp_segment(frame)
-                    if (self.opts.source_return or self.opts.minority_read) and slot == 6 and segment and segment[1] == 19203 and segment[2] & 2:
+                    if (self.opts.source_return or self.opts.minority_read or self.opts.peer_resident_bytes) and slot == 6 and segment and segment[1] == 19203 and segment[2] & 2:
                         self.frame_connects += 1
                     tcp = segment if segment and 19202 in segment[:2] else None
                     trace = (self.switch_trace and segment and
@@ -1875,7 +1877,25 @@ def run(opts, tmp):
             require(lab.roce[source, 6] and lab.roce[6, source], 'cold sweep did not fetch payload over RXE')
             before, controls = lab.roce.copy(), lab.traffic.copy()
             commands = lab.vm[6].stdin
-            if opts.reader_cache_frames is None:
+            if opts.peer_resident_bytes:
+                require(lab.has(6, 'CUT-EXACT direct-sweep 32') and lab.frame_connects == 32,
+                        'each cold block must fetch its single nonzero frame')
+                oldest = int(opts.peer_resident_bytes == 'bounded')
+                for command, marker, demands in (
+                    (b'PROBE-CACHE\n', 'CUT-CACHE-LAST', 0),
+                    (b'READ-FIRST\n', 'CUT-CACHE-FIRST', oldest),
+                    (b'READ-LAST\n', 'CUT-CACHE-REFILLED', 0),
+                ):
+                    rx, control, connects = lab.roce.copy(), lab.traffic.copy(), lab.frame_connects
+                    commands.write(command)
+                    commands.flush()
+                    lab.wait(marker, lambda: lab.has(6, marker), 90)
+                    require(lab.frame_connects - connects == demands and
+                            (lab.roce != rx) == bool(demands), f'{marker}: incorrect peer refill traffic')
+                    require(any(lab.traffic[s, 6] > control[s, 6] for s in votes),
+                            f'{marker}: missing voter response')
+                    print(f'{marker}: {demands} actual peer demands and fresh voter traffic', flush=True)
+            elif opts.reader_cache_frames is None:
                 commands.write(b'READ-WARM\n')
                 commands.flush()
                 lab.wait('same blocks on the same live reader', lambda: lab.has(6, 'CUT-CACHE-WARM'), 90)
@@ -2397,6 +2417,8 @@ def main():
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 1, 2],
                         help='probe exact reads with a zero-, one-, or two-frame cache')
+    parser.add_argument('--peer-resident-bytes', choices=['bounded', 'payload-control'],
+                        help='probe 32 long frames competing for one 128 KiB node RAM cell')
     parser.add_argument('--pair-refill', choices=['preserve', 'fifo-control'],
                         help='check a two-frame refill after a one-fragment mixed-block read')
     parser.add_argument('--reader-host-ram',
@@ -2564,9 +2586,14 @@ def main():
     require(not opts.source_raft_split or (opts.minority_read and opts.blocks == 2 and
             opts.mixed_zero_head == 'local' and opts.switch_trace),
             '--source-raft-split requires --minority-read --blocks 2 --mixed-zero-head local and --switch-trace')
-    require(not opts.warm_minority_read or (opts.rxe_root and opts.blocks <= 16 and
+    if opts.peer_resident_bytes:
+        require(opts.warm_minority_read and opts.reader_host_ram == 'free' and opts.blocks == 32 and
+                opts.reader_cache_frames is None and not any(value is True and name != 'warm_minority_read'
+                    for name, value in vars(opts).items()),
+                '--peer-resident-bytes requires RXE warm minority, free host RAM and 32 blocks')
+    require(not opts.warm_minority_read or (opts.rxe_root and (opts.blocks <= 16 or opts.peer_resident_bytes) and
                                            not (opts.rxe_cut or opts.leader_cut or opts.handoff or opts.failed_drain)),
-            '--warm-minority-read requires RXE, at most 16 blocks and no other fault or handoff option')
+            '--warm-minority-read requires RXE and an allowed block count with no other fault or handoff option')
     require(not opts.write_cut or (opts.blocks == 2 and not opts.return_cut),
             '--write-cut requires --blocks 2 without a simultaneous return cut')
     if opts.write_route_cut:
@@ -2602,7 +2629,7 @@ def main():
     require(opts.reader_cache_frames is None or opts.same_dataset_peer_ram or opts.pair_refill or
             (opts.warm_minority_read and opts.blocks >= 2 and not opts.reader_control_cut),
             '--reader-cache-frames requires --warm-minority-read with at least two blocks and no control cut')
-    require(opts.idle_reader_return or opts.reader_start_stop or opts.reader_host_refusal or opts.reader_host_ram == 'none' or opts.reader_cache_frames == 2 or
+    require(opts.idle_reader_return or opts.reader_start_stop or opts.reader_host_refusal or opts.reader_host_ram == 'none' or opts.reader_cache_frames == 2 or opts.peer_resident_bytes or
             (opts.reader_host_ram == 'free' and opts.reader_cache_frames == 1),
             '--reader-host-ram requires two frames (free also accepts one frame)')
     require(not opts.reader_host_ram.startswith('fuse-') or not (
