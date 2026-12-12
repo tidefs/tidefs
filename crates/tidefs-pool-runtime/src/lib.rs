@@ -4086,7 +4086,7 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
     ) -> Result<LocalVolumeLeafAdmission<'volume, 'data>> {
         let plan = (|| -> Result<_> {
             let level = self.volume.root.geometry.map_level();
-            if level > if mounted { PreparedMemberNodeWalk::MAX_PATH_LEVEL } else { 1 } {
+            if level > PreparedMemberNodeWalk::MAX_PATH_LEVEL {
                 return Ok(None);
             }
             let mut fresh = self.fresh_leaf_ranges();
@@ -8157,6 +8157,16 @@ mod tests {
             second = select_volume_map_child(&bytes, parent_level, digit).unwrap().unwrap();
         }
         let write = ClassifiedVolumeWrite::classify(&[2; 2 * BLOCK]);
+        if level == PreparedMemberNodeWalk::MAX_PATH_LEVEL {
+            assert!(matches!(volume.plan_local_write(start, write).pin_fresh_leaf(&pool).unwrap(),
+                LocalVolumeLeafAdmission::Guarded(_)));
+            let LocalVolumeLeafAdmission::Pinned(pinned) = volume
+                .plan_local_write(start + 1, write).pin_fresh_leaf(&pool).unwrap()
+            else { panic!("expected one pinned path at maximum depth"); };
+            let read = pinned.read();
+            assert_eq!(read.verified.as_ref().unwrap().branches.iter().flatten().count(), usize::from(level));
+            assert!(!read.finish(&pool).unwrap().can_capture_fresh_leaves());
+        }
         let LocalVolumeLeafAdmission::Pinned(pinned) = volume
             .plan_local_write(start, write).pin_fresh_leaves(&pool).unwrap()
         else { panic!("expected two pinned branches"); };
