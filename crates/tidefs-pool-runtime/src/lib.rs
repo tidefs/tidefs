@@ -45,9 +45,11 @@ pub use replicated_volume::{CommittedVolumeWrite, PublishedVolumeWrite};
 
 use blake3;
 mod pool_root_wire;
-use pool_root_wire::{POOL_ROOT_MAGIC, POOL_ROOT_VERSION, POOL_ROOT_VERSION_RECLAIM, POOL_ROOT_VERSION_INTENTS};
+use pool_root_wire::{POOL_ROOT_MAGIC, POOL_ROOT_VERSION, POOL_ROOT_VERSION_RECLAIM, POOL_ROOT_VERSION_INTENTS, POOL_ROOT_VERSION_INTENT_COVERAGE};
 mod reserved_intent;
 mod reserved_intent_head;
+#[doc(hidden)]
+pub use reserved_intent_head::ReservedIntentReplay;
 mod volume_keys_wire;
 mod volume_root_wire;
 mod volume_map_wire;
@@ -3366,7 +3368,9 @@ impl PoolRuntime {
             || (!next.intent_extents.is_empty() && !Arc::ptr_eq(&next.catalog, &self.root.catalog))
         {
             reserved_intent::validate(&self.pool, next)?;
-            if self.root.intent_extents.iter().any(|(id, extent)| next.intent_extents.get(id) != Some(extent)) {
+            if self.root.intent_extents.iter().any(|(id, old)| {
+                next.intent_extents.get(id).is_none_or(|next| !old.permits_successor(next))
+            }) {
                 return Err(PoolRuntimeError::InvalidFilesystem("intent extent retirement is not supported"));
             }
         }
@@ -6301,7 +6305,10 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
     let properties = root.pool_properties.to_key_value_blob();
     let mut bytes = Vec::new();
     bytes.extend_from_slice(POOL_ROOT_MAGIC);
-    let version = if !root.intent_extents.is_empty() {
+    let has_coverage = root.intent_extents.values().any(|extent| extent.covered.is_some());
+    let version = if has_coverage {
+        POOL_ROOT_VERSION_INTENT_COVERAGE
+    } else if !root.intent_extents.is_empty() {
         POOL_ROOT_VERSION_INTENTS
     } else if root.filesystem_reclaim_indexes.is_empty() {
         POOL_ROOT_VERSION
@@ -6319,7 +6326,7 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
     if version != POOL_ROOT_VERSION {
         bytes.extend_from_slice(&(root.filesystem_reclaim_indexes.len() as u32).to_le_bytes());
     }
-    if version == POOL_ROOT_VERSION_INTENTS {
+    if version >= POOL_ROOT_VERSION_INTENTS {
         bytes.extend_from_slice(&(root.intent_extents.len() as u32).to_le_bytes());
     }
     bytes.extend_from_slice(&catalog);
@@ -6351,7 +6358,7 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
         bytes.extend_from_slice(id.as_bytes());
         bytes.extend_from_slice(digest);
     }
-    reserved_intent::encode(&root.intent_extents, &mut bytes);
+    reserved_intent::encode(&root.intent_extents, has_coverage, &mut bytes);
     let digest = blake3::hash(&bytes);
     bytes.extend_from_slice(digest.as_bytes());
     bytes
@@ -6462,7 +6469,7 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
         dataset_roots,
         filesystem_reclaim_indexes,
         file_reservations,
-        intent_extents: Arc::new(reserved_intent::decode(wire.intent_extents)?),
+        intent_extents: Arc::new(reserved_intent::decode(wire.intent_extents, wire.has_intent_coverage())?),
         volume_reclaim_cursors,
         replicated_volume,
         member_next_records,

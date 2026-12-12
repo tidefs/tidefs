@@ -17,7 +17,9 @@ pub(crate) const POOL_ROOT_MAGIC: &[u8; 8] = b"TFSPOOL1";
 pub(crate) const POOL_ROOT_VERSION: u16 = 2;
 pub(crate) const POOL_ROOT_VERSION_RECLAIM: u16 = 3;
 pub(crate) const POOL_ROOT_VERSION_INTENTS: u16 = 4;
+pub(crate) const POOL_ROOT_VERSION_INTENT_COVERAGE: u16 = 5;
 pub(crate) const INTENT_ROW_BYTES: usize = 56;
+pub(crate) const INTENT_COVERAGE_ROW_BYTES: usize = INTENT_ROW_BYTES + 40;
 pub(crate) const MAX_INTENT_EXTENTS: usize = 256;
 pub(crate) const BINDING_BYTES: usize = 16 + 32 * 3;
 const ROW_BYTES: usize = 16 + 1 + 8 + 32 + 32 + 8;
@@ -77,7 +79,7 @@ impl<'a> Root<'a> {
         let mut rest = &payload[8..];
         let version = u16::from_le_bytes(read(&mut rest)?);
         if !(matches!(version, POOL_ROOT_VERSION | POOL_ROOT_VERSION_RECLAIM)
-            || (allow_intents && version == POOL_ROOT_VERSION_INTENTS))
+            || (allow_intents && matches!(version, POOL_ROOT_VERSION_INTENTS | POOL_ROOT_VERSION_INTENT_COVERAGE)))
         {
             return Err("unsupported Pool-root version");
         }
@@ -97,7 +99,8 @@ impl<'a> Root<'a> {
         } else {
             0
         };
-        let intents = if version == POOL_ROOT_VERSION_INTENTS {
+        let has_intent_coverage = version == POOL_ROOT_VERSION_INTENT_COVERAGE;
+        let intents = if version == POOL_ROOT_VERSION_INTENTS || has_intent_coverage {
             let count = u32::from_le_bytes(read(&mut rest)?) as usize;
             if !(1..=MAX_INTENT_EXTENTS).contains(&count) {
                 return Err("invalid reserved intent extent count");
@@ -120,7 +123,11 @@ impl<'a> Root<'a> {
             },
             member_frontiers: take_rows(&mut rest, members, 24)?,
             reclaim_indexes: take_rows(&mut rest, indexes, 48)?,
-            intent_extents: take_rows(&mut rest, intents, INTENT_ROW_BYTES)?,
+            intent_extents: take_rows(&mut rest, intents, if has_intent_coverage {
+                INTENT_COVERAGE_ROW_BYTES
+            } else {
+                INTENT_ROW_BYTES
+            })?,
         };
         if !rest.is_empty() {
             return Err("Pool-root length fields disagree");
@@ -147,11 +154,16 @@ impl<'a> Root<'a> {
         ))
     }
 
+    #[allow(dead_code)] // Only userspace decodes intent extents.
+    pub(crate) fn has_intent_coverage(&self) -> bool {
+        self.version == POOL_ROOT_VERSION_INTENT_COVERAGE
+    }
+
     /// Compute the two fixed offsets for a same-shape singleton update.
     /// A caller must first check the exact predecessor and catalog access.
     #[allow(dead_code)] // Used by the bounded native writer.
     pub(crate) fn singleton_volume_offsets(&self, index: usize) -> Option<(usize, usize)> {
-        if self.version == POOL_ROOT_VERSION_INTENTS
+        if self.version >= POOL_ROOT_VERSION_INTENTS
             || self.replica.is_some()
             || self.member_frontiers.len() != 24
             || self.dataset(index)?.kind != 2

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Append-only storage pilot. No operation replay or retirement is authorized here.
-use crate::reserved_intent::ReservedIntentExtent;
-use crate::{DatasetRootKind, DatasetRootRef, ObjectKey, PoolRuntime, PoolRuntimeError, Result};
+use crate::reserved_intent::{CoveredPrefix, ReservedIntentExtent};
+use crate::{DatasetRootKind, DatasetRootRef, DatasetRootUpdate, FilesystemReclaimQueueUpdate, ObjectKey, PoolRuntime, PoolRuntimeError, Result};
+use std::sync::Arc;
 use tidefs_dataset_catalog::DatasetId;
 
 const SECTOR: usize = 4096;
@@ -53,6 +54,16 @@ impl VerifiedIntentPrefix {
     }
 }
 
+/// Proof that the selected log contained exactly one outstanding record.
+/// Only the Pool publisher can turn this into persisted coverage.
+#[doc(hidden)]
+pub struct ReservedIntentReplay {
+    extent: ReservedIntentExtent,
+    pool: [u8; 16],
+    next: CoveredPrefix,
+    base: DatasetRootRef,
+}
+
 /// The borrow keeps the existing Pool owner through record and head barriers.
 /// Reopen scans the bounded prefix once, not once per append.
 #[doc(hidden)]
@@ -79,6 +90,36 @@ impl PoolRuntime {
         log.verify_prefix(prior, selected, |_| {})?;
         log.selected = selected;
         Ok(log)
+    }
+
+    /// Select the replayed semantic root and coverage in the same publication.
+    #[doc(hidden)]
+    pub fn publish_reserved_intent_replay(
+        &mut self, replay: ReservedIntentReplay, updates: &[DatasetRootUpdate<'_>],
+        reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
+    ) -> Result<()> {
+        let id = replay.extent.dataset_id;
+        let [update] = updates else { return Err(corrupt("reserved replay requires one filesystem update")); };
+        if self.pool.pool_guid() != replay.pool || self.pending_metadata.is_some()
+            || self.dataset_root(id) != Some(&replay.base)
+            || self.reserved_intent_extent(id, replay.extent.creation_txg) != Some(replay.extent)
+            || update.dataset_id != id || update.kind != DatasetRootKind::Filesystem
+            || update.semantic_generation <= replay.base.semantic_generation
+        {
+            return Err(corrupt("reserved replay lost its exact filesystem predecessor"));
+        }
+        let log = self.open_reserved_intent_log(id, replay.extent.creation_txg)?;
+        if log.selected.seq != replay.next.sequence || log.selected.chain != replay.next.chain {
+            return Err(corrupt("reserved replay lost its exact selected log cut"));
+        }
+        let (mut next, entries) = self.next_metadata_with_roots_and_reclaim(updates, reclaim)?;
+        let mut extent = replay.extent;
+        extent.covered = Some(replay.next);
+        Arc::make_mut(&mut next.intent_extents).insert(id, extent);
+        self.validate_root_publication(&next)?;
+        let floor = next.file_reservations.total.max(self.root.file_reservations.total);
+        let protected = self.held_payload_with_grants(floor)?;
+        self.publish_root_with_required_dependencies(next, &entries, Some(protected))
     }
 }
 
@@ -173,6 +214,10 @@ impl ReservedIntentLog<'_> {
         if selected.seq > MAX_RECOVERY_BYTES / SECTOR as u64 {
             return Err(PoolRuntimeError::Bounds);
         }
+        let covered = self.extent.covered;
+        if covered.is_some_and(|cut| cut.sequence > selected.seq) {
+            return Err(corrupt("reserved intent heads precede selected Pool coverage"));
+        }
         let mut chain = [0; 32];
         let mut sector = [0; SECTOR];
         for seq in 1..=selected.seq {
@@ -184,6 +229,7 @@ impl ReservedIntentLog<'_> {
                 || sector[HEADER + len..CHECKSUM].iter().any(|&byte| byte != 0)
                 || sector[CHECKSUM..] != chain
                 || (prior.seq == seq && prior.chain != chain)
+                || covered.is_some_and(|cut| cut.sequence == seq && cut.chain != chain)
             {
                 return Err(corrupt("selected reserved intent prefix is corrupt"));
             }
@@ -211,6 +257,29 @@ impl ReservedIntentLog<'_> {
         let mut sectors = Vec::with_capacity(selected.seq as usize);
         self.verify_prefix(prior, selected, |sector| sectors.push(*sector))?;
         Ok(VerifiedIntentPrefix { dataset: self.extent.dataset_id, sectors })
+    }
+
+    /// Hand off one outstanding record only after checking the whole chain.
+    /// A covered record is never inferred from names or sequence alone.
+    #[doc(hidden)]
+    pub fn prepare_single_replay(&self) -> Result<Option<(ReservedIntentReplay, Vec<u8>)>> {
+        let covered = self.extent.covered.map_or(0, |cut| cut.sequence);
+        if self.selected.seq == covered { return Ok(None); }
+        if self.selected.seq != covered + 1 {
+            return Err(corrupt("reserved replay pilot requires exactly one uncovered record"));
+        }
+        let prefix = self.read_verified_prefix(MAX_RECOVERY_BYTES)?;
+        let record = prefix.records().last().unwrap();
+        if self.owner.dataset_root(self.extent.dataset_id) != Some(&record.base) {
+            return Err(corrupt("reserved replay record does not name the selected filesystem base"));
+        }
+        let replay = ReservedIntentReplay {
+            extent: self.extent,
+            pool: self.owner.pool.pool_guid(),
+            next: CoveredPrefix { sequence: self.selected.seq, chain: self.selected.chain },
+            base: record.base,
+        };
+        Ok(Some((replay, record.payload.to_vec())))
     }
 
     /// Persist an opaque record and then its head. This is not a filesystem

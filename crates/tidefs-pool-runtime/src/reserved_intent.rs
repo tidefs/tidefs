@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Dataset-owned extents in a singleton's reserved raw-member arena.
-use super::pool_root_wire::{INTENT_ROW_BYTES, MAX_INTENT_EXTENTS};
+use super::pool_root_wire::{INTENT_COVERAGE_ROW_BYTES, INTENT_ROW_BYTES, MAX_INTENT_EXTENTS};
 use super::{CanonicalPoolRoot, Pool, PoolRuntime, PoolRuntimeError, Result, next_generation};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -11,12 +11,28 @@ const ALIGN: u64 = 4096;
 const MIN_EXTENT: u64 = 3 * ALIGN;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct CoveredPrefix {
+    pub(super) sequence: u64,
+    pub(super) chain: [u8; 32],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ReservedIntentExtent {
     pub dataset_id: DatasetId,
     pub creation_txg: u64,
     pub member_id: [u8; 16],
     pub offset: u64,
     pub length: u64,
+    pub(super) covered: Option<CoveredPrefix>,
+}
+
+impl ReservedIntentExtent {
+    pub(super) fn permits_successor(&self, next: &Self) -> bool {
+        *self == Self { covered: self.covered, ..*next }
+            && self.covered.is_none_or(|old| next.covered.is_some_and(|new| {
+                new.sequence > old.sequence || new == old
+            }))
+    }
 }
 
 pub(super) type Extents = BTreeMap<DatasetId, ReservedIntentExtent>;
@@ -45,9 +61,9 @@ impl PoolRuntime {
         let (member_id, _) = self.pool.reserved_intent_member().ok_or(PoolRuntimeError::InvalidFilesystem(
             "Pool has no reserved intent arena",
         ))?;
-        let extent = ReservedIntentExtent { dataset_id: id, creation_txg, member_id, offset, length };
+        let extent = ReservedIntentExtent { dataset_id: id, creation_txg, member_id, offset, length, covered: None };
         if let Some(old) = self.root.intent_extents.get(&id) {
-            return if *old == extent { Ok(*old) } else {
+            return if extent.permits_successor(old) { Ok(*old) } else {
                 Err(PoolRuntimeError::InvalidFilesystem("filesystem already owns a different intent extent"))
             };
         }
@@ -132,6 +148,7 @@ pub(super) fn validate(pool: &Pool, root: &CanonicalPoolRoot) -> Result<()> {
         let end = extent.offset.checked_add(extent.length);
         if extent.offset < previous_end || extent.offset % ALIGN != 0
             || extent.length < MIN_EXTENT || extent.length % ALIGN != 0
+            || extent.covered.is_some_and(|cut| cut.sequence > extent.length / ALIGN - 2)
             || end.is_none_or(|end| end > capacity)
         {
             return Err(PoolRuntimeError::CorruptRoot("intent extents overlap or exceed the reserved member arena"));
@@ -141,32 +158,52 @@ pub(super) fn validate(pool: &Pool, root: &CanonicalPoolRoot) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn encode(extents: &Extents, bytes: &mut Vec<u8>) {
+pub(super) fn encode(extents: &Extents, has_coverage: bool, bytes: &mut Vec<u8>) {
     for extent in extents.values() {
         bytes.extend_from_slice(extent.dataset_id.as_bytes());
         bytes.extend_from_slice(&extent.creation_txg.to_le_bytes());
         bytes.extend_from_slice(&extent.member_id);
         bytes.extend_from_slice(&extent.offset.to_le_bytes());
         bytes.extend_from_slice(&extent.length.to_le_bytes());
+        if has_coverage {
+            let cut = extent.covered.unwrap_or(CoveredPrefix { sequence: 0, chain: [0; 32] });
+            bytes.extend_from_slice(&cut.sequence.to_le_bytes());
+            bytes.extend_from_slice(&cut.chain);
+        }
     }
 }
 
-pub(super) fn decode(bytes: &[u8]) -> Result<Extents> {
+pub(super) fn decode(bytes: &[u8], has_coverage: bool) -> Result<Extents> {
+    let width = if has_coverage { INTENT_COVERAGE_ROW_BYTES } else { INTENT_ROW_BYTES };
     let mut extents = BTreeMap::new();
     let mut previous = None;
-    for row in bytes.chunks_exact(INTENT_ROW_BYTES) {
+    for row in bytes.chunks_exact(width) {
         let id = DatasetId::from_bytes(row[..16].try_into().unwrap());
         if previous.is_some_and(|last| last >= id) {
             return Err(PoolRuntimeError::CorruptRoot("intent extents are not in canonical dataset order"));
         }
         previous = Some(id);
+        let mut covered = None;
+        if has_coverage {
+            let sequence = u64::from_le_bytes(row[56..64].try_into().unwrap());
+            let chain = row[64..96].try_into().unwrap();
+            if sequence != 0 {
+                covered = Some(CoveredPrefix { sequence, chain });
+            } else if chain != [0; 32] {
+                return Err(PoolRuntimeError::CorruptRoot("empty covered intent cut has a checksum"));
+            }
+        }
         extents.insert(id, ReservedIntentExtent {
             dataset_id: id,
             creation_txg: u64::from_le_bytes(row[16..24].try_into().unwrap()),
             member_id: row[24..40].try_into().unwrap(),
             offset: u64::from_le_bytes(row[40..48].try_into().unwrap()),
             length: u64::from_le_bytes(row[48..56].try_into().unwrap()),
+            covered,
         });
+    }
+    if has_coverage && extents.values().all(|extent| extent.covered.is_none()) {
+        return Err(PoolRuntimeError::CorruptRoot("intent coverage root has no covered cut"));
     }
     Ok(extents)
 }
@@ -181,7 +218,7 @@ mod tests {
             let mut rows = [0; 2 * INTENT_ROW_BYTES];
             rows[0] = ids[0];
             rows[INTENT_ROW_BYTES] = ids[1];
-            assert!(matches!(decode(&rows), Err(PoolRuntimeError::CorruptRoot(_))));
+            assert!(matches!(decode(&rows, false), Err(PoolRuntimeError::CorruptRoot(_))));
         }
     }
 
