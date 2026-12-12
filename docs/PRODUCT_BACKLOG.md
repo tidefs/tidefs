@@ -6572,6 +6572,12 @@ The row does not pass and no timing is credited. Evidence:
 `m3-native-growth-exact-row.Tgyt9n`, checks manifest SHA-256
 `f531bc0711e63ff15e654d137aa50ddaff2a7ad1ce22342753a3651caff53af9`.
 
+**Taken — session b851, stable Linux development kernel.**
+Move the pinned development, packaged modules, and QEMU validation kernels
+to the newest kernel.org stable release. Keep the 7.0 results as historical
+evidence. Check that the upgraded guest boots and exercises the packaged
+native VFS and block modules before resuming the native growth slice.
+
 **Taken — session b851, M3 native file growth past one chunk.**
 Remove the demonstrated buffered growth limit in the named native file path.
 Keep unchanged chunks and their receipts, and publish new EOF and accounting
