@@ -3130,14 +3130,13 @@ impl SharedPoolDatasetOwner {
         (owner, Some(retained))
     }
 
-    fn punch_open_handle(
+    fn prepare_keep_size_range_edit(
         &self,
         inode: InodeId,
         offset: u64,
         length: u64,
-        timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
-    ) -> Result<()> {
-        use tidefs_inode_attributes::timestamp::TimestampUpdate;
+        require_in_bounds: bool,
+    ) -> (MutexGuard<'_, PoolDatasetOwner>, Option<RetainedPatchManifest>, Option<BoundaryRows>) {
         let owner = self.lock_selected();
         let read = (|| {
             if !self.supports_open_read() || length == 0
@@ -3152,7 +3151,7 @@ impl SharedPoolDatasetOwner {
             }
             let grain = u64::from(content_chunk_size());
             let available = record.size.saturating_sub(offset);
-            if available == 0 {
+            if available == 0 || (require_in_bounds && length > available) {
                 return None;
             }
             let effective_length = length.min(available);
@@ -3160,7 +3159,7 @@ impl SharedPoolDatasetOwner {
             let read = owner.mounted_content_reader().prepare_initial_patch_manifest(&record).ok().flatten()?;
             Some((read, whole_chunks))
         })();
-        let (owner, retained, edges) = if let Some((read, whole_chunks)) = read {
+        if let Some((read, whole_chunks)) = read {
             drop(owner);
             let confirmed = read.read_confirmed().ok().flatten();
             let owner = self.lock_selected();
@@ -3187,7 +3186,18 @@ impl SharedPoolDatasetOwner {
             }
         } else {
             (owner, None, None)
-        };
+        }
+    }
+
+    fn punch_open_handle(
+        &self,
+        inode: InodeId,
+        offset: u64,
+        length: u64,
+        timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
+    ) -> Result<()> {
+        use tidefs_inode_attributes::timestamp::TimestampUpdate;
+        let (owner, retained, edges) = self.prepare_keep_size_range_edit(inode, offset, length, false);
         self.scoped_file_change_locked(owner, None, false, false, |owner| {
             owner.punch_hole_by_inode(inode, offset, length, retained.as_ref(), edges.as_ref())?;
             if owner.apply_timestamp_update(inode, TimestampUpdate::Write, timestamp).is_err() {
@@ -3206,33 +3216,12 @@ impl SharedPoolDatasetOwner {
         length: u64,
         timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
     ) -> Result<()> {
-        let owner = self.lock_selected();
-        let grain = u64::from(content_chunk_size());
-        let plan = (|| {
-            if !self.supports_open_read() || length == 0 || offset % grain != 0
-                || length % grain != 0 || owner.has_buffered_file_state(inode)
-                || owner.inode_has_pending_sync_work(inode)
-            {
-                return None;
-            }
-            let record = owner.inode(inode).ok()?;
-            if !Self::plain_member_file(&owner, &record) || record.nlink == 0
-                || length > record.size.saturating_sub(offset)
-            {
-                return None;
-            }
-            owner.mounted_content_reader().prepare_initial_patch_manifest(&record).ok().flatten()
-        })();
-        let (owner, retained) = if let Some(plan) = plan {
-            drop(owner);
-            let retained = plan.read_for_direct_io().ok().flatten();
-            (self.lock_selected(), retained)
-        } else {
-            (owner, None)
-        };
+        let (owner, retained, edges) = self.prepare_keep_size_range_edit(inode, offset, length, true);
         // Keep the existing Pool-wide withdrawal on mutable access.
         let mut owner = SharedPoolOwnerGuard { owner, open_reads: &self.open_file_reads };
-        owner.zero_range_by_inode(inode, offset, length, retained.as_ref())?;
+        owner.zero_range_by_inode(
+            inode, offset, length, retained.as_ref().map(|manifest| (manifest, edges.as_ref())),
+        )?;
         let _ = owner.apply_timestamp_update(
             inode, tidefs_inode_attributes::timestamp::TimestampUpdate::Write, timestamp,
         );
@@ -14386,7 +14375,7 @@ impl PoolDatasetOwner {
         inode_id: InodeId,
         offset: u64,
         length: u64,
-        retained: Option<&RetainedPatchManifest>,
+        retained: Option<(&RetainedPatchManifest, Option<&BoundaryRows>)>,
     ) -> Result<InodeRecord> {
         self.zero_range_by_inode_with_target(
             inode_id,
@@ -14403,7 +14392,7 @@ impl PoolDatasetOwner {
         target: &str,
         offset: u64,
         length: u64,
-        retained: Option<&RetainedPatchManifest>,
+        retained: Option<(&RetainedPatchManifest, Option<&BoundaryRows>)>,
     ) -> Result<InodeRecord> {
         self.ensure_mutation_allowed("zero file range by inode")?;
         let logical_size = self.effective_file_size(inode_id);
@@ -14434,7 +14423,8 @@ impl PoolDatasetOwner {
         // complete accepted write epoch first so the zeroing operation and
         // later writeback cannot publish from different Pool base records.
         let retained = retained.filter(|_| {
-            !self.has_buffered_file_state(inode_id) && !self.inode_has_pending_sync_work(inode_id)
+            effective_length == length && !self.has_buffered_file_state(inode_id)
+                && !self.inode_has_pending_sync_work(inode_id)
                 && record.nlink != 0 && SharedPoolDatasetOwner::plain_member_file(self, &record)
         });
         self.flush_write_buffer(inode_id)?;
@@ -14442,10 +14432,13 @@ impl PoolDatasetOwner {
         let record_size = record.size;
         let (data_bytes, _reserved_bytes) =
             self.accounted_extent_bytes(inode_id, offset, effective_length);
-        let verified_layout = retained.and_then(|manifest| {
-            self.mounted_content_reader().current_whole_chunk_punch_layout(
-                &record, manifest, offset, effective_length,
-            )
+        let (verified_layout, verified_edges) = retained.map_or((None, [None, None]), |(manifest, edges)| {
+            let reader = self.mounted_content_reader();
+            if let Some(edges) = edges {
+                return reader.current_punch_edges(&record, manifest, edges, offset, effective_length)
+                    .map_or((None, [None, None]), |(layout, edges)| (Some(layout), edges));
+            }
+            (reader.current_whole_chunk_punch_layout(&record, manifest, offset, effective_length), [None, None])
         });
         let materialized_data = if let Some(layout) = verified_layout {
             Self::layout_range_has_materialized_data(layout, &record, offset, effective_length)?
@@ -14568,7 +14561,7 @@ impl PoolDatasetOwner {
             inode_id,
             old_record: &record,
             verified_layout,
-            verified_edges: [None, None],
+            verified_edges,
             new_record: &updated,
             hole_offset: offset,
             hole_length: effective_length,
