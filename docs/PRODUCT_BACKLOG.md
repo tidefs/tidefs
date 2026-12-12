@@ -483,6 +483,10 @@ framework is a deliverable.
 
 #### First changes on the existing local paths
 
+**Taken — session six, handoff only:** trace what files and volumes can
+share in the current placement path before mixed datasets. Specify the
+first joint carrier check. No claim on publisher, allocator or carrier code.
+
 - **Recover the same Pool through either owner.** Extend the [interrupted
   reservation case](../validation/power-cut/README.md#recover-an-interrupted-receipt-reservation-on-an-ordinary-ublk-mirror)
   to ordinary mounted import with a synced file, directory and named volume.
