@@ -15767,6 +15767,11 @@ then reads without retention. After unmount, a read-only import returns
 the distinct, newer live bytes. This covers the local daemon cache, not
 kernel page-cache memory, clustered FUSE, or a cluster-wide limit.
 
+**Taken — Pool cache delivery:** recheck the owner marker on the locked
+auxiliary directory even when the Linux ublk owner did not request quota
+IDs. Check both anonymous stage creation and link without changing the
+live member read path or authoritative pack placement.
+
 **Linux ublk rechecks initially unmarked auxiliary quota directories.**
 When a foreign owner marker was added after the anonymous pack synced,
 the old worker published the pack. The fixed worker discarded it and made
