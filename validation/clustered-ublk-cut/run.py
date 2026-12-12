@@ -190,7 +190,7 @@ def stage(opts, report, tmp):
             stage_runtime(prefix / 'etc/libibverbs.d/rxe.driver')
     base_gz = tmp / 'base.gz'
     archive(base, base_gz)
-    reader_count = 6 if opts.same_dataset_peer_ram or opts.cluster_ram_contention else 2
+    reader_count = 6 if opts.same_dataset_peer_ram or opts.cluster_ram_contention else 4 if opts.replacement_ram else 2
     learner = opts.block_learner or opts.block_replace
     operator = opts.maintenance_hold or learner
     host_credentials = block_credentials(opts.cli, certs, reader_count, operator=operator,
@@ -209,7 +209,10 @@ def stage(opts, report, tmp):
         readers = ''
         if opts.rxe_root:
             routes = [(SOURCE_SLOT, source_ip, 1, 2, 6)]
-            if opts.same_dataset_peer_ram or opts.cluster_ram_contention:
+            if opts.replacement_ram:
+                routes = [(src, f'192.0.2.{src}', reader - 1, reader, dst)
+                          for src, reader, dst in ((1, 2, 7), (2, 4, 8))]
+            elif opts.same_dataset_peer_ram or opts.cluster_ram_contention:
                 second, successor = (7, 8) if opts.cluster_ram_contention else (6, 6)
                 routes.extend(((SECOND_SOURCE, f'192.0.2.{SECOND_SOURCE}', 3, 4, second),
                                (SUCCESSOR_SOURCE, f'192.0.2.{SUCCESSOR_SOURCE}', 5, 6, successor)))
@@ -226,7 +229,7 @@ def stage(opts, report, tmp):
                     reader = {'source': READERS[sender-1], 'source_address': f'{addr}:19203',
                               'source_name': f'r{sender}', 'source_gid': gid(src), 'local_gid': gid(slot)}
                     readers += f'reader_{sink}_holder={READERS[sink-1]}\n'
-                    if opts.cluster_ram_contention:
+                    if opts.cluster_ram_contention or opts.replacement_ram:
                         readers += f'cluster_reader={READERS[sink-1]}\ncluster_reader_key={sink}\n'
                     if opts.reader_cache_frames is not None:
                         reader['cache_frames'] = opts.reader_cache_frames
@@ -272,9 +275,10 @@ def stage(opts, report, tmp):
                                       f'second_source={SECOND_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'cluster_ram_owner_loss={int(opts.cluster_ram_owner_loss)}\n'
+                                      f'replacement_ram={int(opts.replacement_ram)}\n'
                                       f'peer_cache_slots={"none" if opts.peer_cache_slots is None else opts.peer_cache_slots}\n'
-                                      f'host_ram={opts.reader_host_ram if slot == 6 or (opts.cluster_ram_contention and slot in (7, 8)) else "none"}\n'
-                                      f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_start_stop or opts.same_dataset_peer_ram or opts.cluster_ram_contention or opts.reader_host_ram.startswith(("fuse-", "peer-")))}\n'
+                                      f'host_ram={opts.reader_host_ram if slot == 6 or ((opts.cluster_ram_contention or opts.replacement_ram) and slot in (7, 8)) else "none"}\n'
+                                      f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_start_stop or opts.same_dataset_peer_ram or opts.cluster_ram_contention or opts.replacement_ram or opts.reader_host_ram.startswith(("fuse-", "peer-")))}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n' + readers)
         with (role / 'role.env').open('a') as role_env:
             if opts.zero_blocks:
@@ -1074,6 +1078,8 @@ def block_learner(lab, votes, elected):
         if lab.opts.rebuild_promoted_member:
             print('PASS: after the interrupted member rebuild, exact I/O required the promoted voter with its original journal', flush=True)
         print(f'PASS: stale old majority refused after full restart; the only successor majority served exact writes via guest {next(iter(served_by))}', flush=True)
+        if lab.opts.replacement_ram:
+            cluster_ram_contention(lab)
         return
     command('LEARNER-RECOVER', 'CUT-LEARNER-RECOVERED')
     lab.wait('operator node stopped', lambda: 4 not in lab.vm, 30, holders=(4,))
@@ -1232,8 +1238,9 @@ def return_recovery(lab, original_leader):
 
 
 def cluster_ram_contention(lab):
-    owner, contender, successor = 6, 7, 8
-    votes = (1, 2, 3)
+    replaced = lab.opts.replacement_ram
+    owner, contender, successor = (7, 8, None) if replaced else (6, 7, 8)
+    votes = (1, 2, 6) if replaced else (1, 2, 3)
     capped = lab.opts.peer_cache_slots == 1
     heard = lambda s: lab.has(s, 'confirmed a fresh majority')
 
@@ -1284,6 +1291,28 @@ def cluster_ram_contention(lab):
         require(len(snapshots) == 1 and snapshots[0]['status'] == 'confirmed' and
                 snapshots[0]['source'] == 'quorum', f'guest {slot}: no quorum-confirmed grant view')
         return snapshots[0]['grants']
+
+    if replaced:
+        for slot in (1, 2, 3):
+            lab.take_down(slot, cut=True)
+        lab.isolated_voters.clear()
+        # Only the surviving original and promoted voter can order this
+        # first cache grant or witness the initial warm read.
+        lab.spawn(1, 'source', log_label='replacement-source')
+        start(1, owner, True)
+        probe(1, owner, 'COLD', False)
+        probe(1, owner, 'WARM', True)
+        lab.spawn(2, 'source', log_label='replacement-contender-source')
+        start(2, contender, not capped)
+        probe(2, contender, 'COLD', False)
+        probe(2, contender, 'WARM', not capped)
+        finish(owner)
+        probe(2, contender, 'AFTER-RETURN', not capped)
+        finish(contender)
+        for slot in (2, 1):
+            stop_source(slot, False)
+        print(f'PASS: {"one-slot" if capped else "uncapped"} cluster RAM after drained voter replacement', flush=True)
+        return
 
     start(SOURCE_SLOT, owner, True)
     probe(SOURCE_SLOT, owner, 'COLD', False)
@@ -2400,6 +2429,8 @@ def main():
                         help='admit and confirm the exact nonvoting learner across minority and full restart')
     parser.add_argument('--block-replace', action='store_true',
                         help='replace one held voter, then exercise old and successor majorities')
+    parser.add_argument('--replacement-ram', action='store_true',
+                        help='check peer RAM admission after a drained voter replacement')
     parser.add_argument('--rebuild-promoted-member', action='store_true',
                         help='with --block-replace, interrupt and resume a member rebuild on the promoted voter')
     parser.add_argument('--maintenance-hold', action='store_true',
@@ -2543,7 +2574,7 @@ def main():
                 "--cluster-ram-contention requires RXE and --blocks 3, optionally with --peer-cache-slots 1")
         opts.reader_host_ram = "free"
         opts.reader_cache_frames = 2
-    elif opts.peer_cache_slots is not None:
+    elif opts.peer_cache_slots is not None and not opts.replacement_ram:
         require(opts.warm_minority_read and opts.reader_cache_frames == 2 and
                 opts.reader_host_ram == 'free' and not opts.reader_control_cut and
                 not opts.read_probe_cut and opts.blocks >= 2,
@@ -2621,13 +2652,18 @@ def main():
                           if getattr(opts, name)), None)
     if offline_check:
         selected = offline_check
-        allowed = {selected, 'rebuild_promoted_member'} if selected == 'block_replace' else {selected}
+        allowed = {selected, 'rebuild_promoted_member', 'replacement_ram'} if selected == 'block_replace' else {selected}
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name not in allowed}
-        require(opts.blocks == 2 and not conflicting and not opts.rxe_root and
+        require(opts.blocks == 2 and not conflicting and bool(opts.rxe_root) == opts.replacement_ram and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
-                f'--{selected.replace("_", "-")} requires --blocks 2 without other scenarios or RXE')
-    opts.guests = (1 if opts.seed_install_interrupt else 6 if opts.writer_machine_cut or opts.maintenance_hold or opts.block_learner or opts.block_replace else
+                f'--{selected.replace("_", "-")} requires --blocks 2 and RXE only with --replacement-ram')
+    if opts.replacement_ram:
+        require(offline_check == 'block_replace' and not opts.rebuild_promoted_member and opts.peer_cache_slots != 0,
+                '--replacement-ram requires --block-replace with RXE and an absent or one-slot cap')
+        opts.reader_host_ram = 'free'
+        opts.reader_cache_frames = 2
+    opts.guests = (1 if opts.seed_install_interrupt else 8 if opts.replacement_ram else 6 if opts.writer_machine_cut or opts.maintenance_hold or opts.block_learner or opts.block_replace else
                    5 if opts.minority_write or opts.writer_handoff or opts.planned_recall or offline_check else 8 if opts.issue_cut or opts.cluster_ram_contention else
                    7 if opts.same_dataset_peer_ram or opts.idle_reader_return or opts.reader_start_stop or opts.reader_host_refusal or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')

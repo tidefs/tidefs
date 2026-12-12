@@ -594,9 +594,9 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
     if [ "$mode" = read-cluster-ram ]; then
         [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'reader is not read-only'
         ram=/run/tidefs/cache-ram/slot-0
-        if [ "$peer_cache_slots" = 1 ] && {
-            [ "$slot" = 7 ] || { [ "$cluster_ram_owner_loss" = 1 ] && [ "$slot" = 8 ]; }
-        }; then
+        bypass_slot=7
+        if [ "$replacement_ram" = 1 ] || [ "$cluster_ram_owner_loss" = 1 ]; then bypass_slot=8; fi
+        if [ "$peer_cache_slots" = 1 ] && [ "$slot" = "$bypass_slot" ]; then
             disposition=bypassed
             grep -Fxq 'cluster block attach-reader: cache cluster admission bypassed' /holder.log || fail 'missing cluster budget refusal'
             ! grep -Fq 'cache host admission' /holder.log || fail 'contender used host admission'
