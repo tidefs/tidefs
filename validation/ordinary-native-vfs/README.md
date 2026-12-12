@@ -8,15 +8,28 @@ python3 validation/ordinary-native-vfs/run.py "$PWD" "$cli" "$kernel" \
   "$vfs" "$busybox" "$scratch" "$evidence"
 ```
 
-Use a new empty scratch directory and an empty evidence directory. The script
-The guest disables writes to held block devices as required for custody.
-creates its own 96 MiB disposable image and passes it to a KVM guest without a
-NIC. The FUSE boot creates and exports an ordinary named filesystem and a block
-volume on that whole member. A fresh boot exercises native `fsopen` admission:
-no key, text key, unsealed key, writable mount, live writer, absent name, wrong
-kind, and wrong MAC must be refused. The correct key verifies the authenticated
-superblock and transaction manifest but still cannot produce a mount. Releasing the context releases
-custody; the test compares the full member before and after the probes. The last
-boot reopens the same filesystem through FUSE and checks bytes and modes.
+Use new, empty scratch and evidence directories on a QA host with KVM,
+`cc` with static linking, `cpio`, and `gzip`. The fixture creates a
+96 MiB disposable member and boots guests without a network device.
+The guest disallows writes to held block devices so the test can check
+exclusive custody.
 
-This is not a native namespace, performance, or physical power-cut test.
+The first boot uses FUSE to create and export a named filesystem and a
+block volume. The next boot uses native `fsopen`: it rejects missing,
+text, unsealed, and wrong keys, a writable mount request, a live writer,
+an absent name, and a volume name. With the correct sealed key, it
+mounts the filesystem read-only, checks the directory entries and file
+metadata, and reads the full file and a nonzero-offset range. The mount
+refuses writes and a writable remount, and keeps out a raw writer even
+after the mount input descriptors close. Unmount leaves the member
+unchanged.
+
+Six more boots each damage one selected dependency: the superblock,
+manifest, inode, directory, file layout, or content chunk. Each must
+refuse the mount without changing the damaged image. The fixture restores
+the bytes between boots. The final boot reopens the original member through
+FUSE and checks the same file bytes and modes.
+
+This fixture covers small uncompressed content and an inline manifest
+and directories on one member. It does not qualify indexed directories,
+sparse readback, native writes, performance, or physical power loss.

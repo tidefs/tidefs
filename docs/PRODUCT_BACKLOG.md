@@ -4920,6 +4920,14 @@ readback, paged directories, native writes, independent ownership or parity.
 Evidence manifest SHA-256:
 `e96a4352ed4872c7b559048f1669f47060ea13abc86557c372ec0f74976451b4`.
 
+The [read-only handoff fixture](../validation/ordinary-native-vfs/README.md)
+passed independently on the installed `tidefs/tidefs@5771b8af` package with
+its matching Linux 7.0 kernel and module. The same CLI passed named ublk
+[drain deadline admission](../validation/mounted-volume-preparation/README.md#ublk-drain-deadline-admission)
+and the [foreign-namespace FUSE drain retry](../validation/mounted-volume-preparation/README.md#drain-a-detached-local-fuse-carrier)
+on Linux `7.0.0-44-generic`. Combined log SHA-256:
+`2b19e43136123ef65de8c35328a92e81982f5c0da45c9445f83b354a705991f3`.
+
 **Taken — session b851, M3 native indexed-directory handoff.**
 Read the existing authenticated directory pages through the ordinary native
 mount, checking scoped keys, ordered ranges, page depth and parent/rank
