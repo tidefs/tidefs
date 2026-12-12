@@ -2743,6 +2743,12 @@ impl PendingFsyncManifest {
         self.frames.readiness()
     }
 
+    /// Drain the descriptor handoff before the owner can release its raw pin.
+    pub fn drain(&mut self, timeout: std::time::Duration) -> bool {
+        self.frames.drain(timeout).is_ok()
+    }
+
+
     pub fn take_ready(mut self) -> std::result::Result<std::result::Result<FsyncManifest, Self>, tidefs_types_vfs_core::Errno> {
         use tidefs_types_vfs_core::Errno;
         let Some(frames) = self.frames.poll().map_err(|_| Errno::EIO)? else {
@@ -3266,7 +3272,15 @@ impl SharedPoolDatasetOwner {
 
     /// Use the verified predecessor in the same live flush path as the local read.
     #[cfg(target_os = "linux")]
-    pub fn flush_with_fsync_manifest(&self, inode: InodeId, manifest: FsyncManifest) -> Result<()> {
+    pub fn flush_with_fsync_manifest(&self, inode: InodeId, manifest: FsyncManifest)
+        -> std::result::Result<(), tidefs_types_vfs_core::Errno>
+    {
+        self.materialize_hosted_fsync_manifest(inode, manifest)
+            .map_err(|error| vfs_engine_impl::map_errno(&error))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn materialize_hosted_fsync_manifest(&self, inode: InodeId, manifest: FsyncManifest) -> Result<()> {
         let lane = &self.file_preparation[usize::from(self.attached)];
         if !Arc::ptr_eq(&manifest.permit.0, lane) {
             return Err(FileSystemError::Unsupported {

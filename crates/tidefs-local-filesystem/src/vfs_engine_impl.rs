@@ -134,7 +134,7 @@ fn join_child_path(parent_path: &str, name: &str) -> String {
 }
 
 /// Map a PoolDatasetOwner error to the canonical VFS Errno.
-fn map_errno(err: &FileSystemError) -> Errno {
+pub(crate) fn map_errno(err: &FileSystemError) -> Errno {
     match err {
         FileSystemError::NotFound { .. } => Errno::ENOENT,
         FileSystemError::AlreadyExists { .. } => Errno::EEXIST,

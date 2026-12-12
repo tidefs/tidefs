@@ -819,7 +819,7 @@ pub(crate) struct InitialPatchManifestRead {
 
 impl InitialPatchManifestRead {
     #[cfg(target_os = "linux")]
-    pub(crate) fn post_hosted(&self, directory: &Path, fence: &std::fs::File)
+    pub(crate) fn post_hosted(&self, directory: &std::path::Path, fence: &std::fs::File)
         -> Result<tidefs_local_object_store::host_manifest_read::PendingManifestFrames>
     {
         Ok(self.read.post_hosted(directory, fence)?)

@@ -1685,7 +1685,7 @@ struct PreparedMount {
 
 fn prepare_mount(
     config: &MountConfig,
-    import_owner: Option<&mut tidefs_pool_import::PoolImportOwner>,
+    mut import_owner: Option<&mut tidefs_pool_import::PoolImportOwner>,
     mount: bool,
     managed_root: bool,
 ) -> Result<PreparedMount, String> {
@@ -1912,7 +1912,7 @@ fn prepare_mount(
             recovery_policy
         };
         if !effective_mode.read_only {
-            if let Some(owner) = import_owner {
+            if let Some(owner) = import_owner.as_deref_mut() {
                 owner.activate_admitted_labels()
                     .map_err(|error| format!("activate mounted Pool labels: {error}"))?;
             }
@@ -2075,6 +2075,19 @@ fn prepare_mount(
         .map_err(|e| format!("adapter init: {e:?}"))?
         .with_read_cache_budget(&shared_pool_owner)
         .with_coherency_profile(config.coherency_profile);
+
+    #[cfg(target_os = "linux")]
+    if mount && !managed_root && !snapshot_export && !effective_mode.read_only
+        && !config.rebuild_only && !config.mount_authority.is_cluster_authorized()
+        && !effective_mode.writeback_cache
+        && config.block_devices.as_ref().is_some_and(|members| members.len() == 1)
+    {
+        if let Some(directory) = std::env::var_os("TIDEFS_EXPERIMENT_HOST_MANIFEST_READ") {
+            let owner = import_owner.as_deref().ok_or("host manifest read needs a live import record")?;
+            let fence = owner.retain_member_io().map_err(|error| format!("retain exact host manifest import record: {error}"))?;
+            adapter = adapter.with_hosted_fsync(shared_pool_owner.clone(), directory.into(), fence);
+        }
+    }
 
     if !effective_mode.read_only {
         adapter = adapter

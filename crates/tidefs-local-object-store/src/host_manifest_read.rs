@@ -71,6 +71,25 @@ impl PendingManifestFrames {
         self.stream.as_fd()
     }
 
+    /// Wait for terminal custody without consuming or validating any payload.
+    /// A valid reply or EOF is terminal; a timed-out wait is not.
+    pub fn drain(&mut self, timeout: Duration) -> io::Result<()> {
+        let deadline = std::time::Instant::now() + timeout;
+        self.stream.set_nonblocking(false)?;
+        while self.received < self.status.len() {
+            let wait = deadline.saturating_duration_since(std::time::Instant::now());
+            if wait.is_zero() { return Err(io::ErrorKind::TimedOut.into()); }
+            self.stream.set_read_timeout(Some(wait))?;
+            match self.stream.read(&mut self.status[self.received..]) {
+                Ok(0) => break,
+                Ok(count) => self.received += count,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
     /// Receive both exact frames, with no retry on media when custody was lent.
     pub fn poll(&mut self) -> io::Result<Option<Vec<u8>>> {
         while self.received < self.status.len() {
