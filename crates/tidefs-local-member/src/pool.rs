@@ -442,62 +442,91 @@ fn append_member_piece(
     reader.with_frame(place, |bytes| append_piece(out, bytes, piece))?
 }
 
-
 // A fresh request owns the span. Only a strictly consecutive run from the
 // checked map supplies bytes; each use still authenticates its own frame.
-#[derive(Default)]
-struct MemberBodySpan {
+struct MemberBodySpan<'a> {
+    reader: &'a MemberReader,
+    chunks: &'a BTreeMap<u64, FramePlacement>,
+    last: u64,
     start: u64,
     bytes: Vec<u8>,
     failed: bool,
 }
 
-impl MemberBodySpan {
+impl<'a> MemberBodySpan<'a> {
     const FRAMES: u64 = 8;
 
+    fn new(reader: &'a MemberReader, chunks: &'a BTreeMap<u64, FramePlacement>, end: u64) -> Self {
+        Self {
+            reader,
+            chunks,
+            last: end.saturating_sub(1) / CHUNK,
+            start: 0,
+            bytes: Vec::new(),
+            failed: false,
+        }
+    }
+
     fn append(
-        &mut self, reader: &MemberReader, chunks: &BTreeMap<u64, FramePlacement>,
-        q: u64, last: u64, p: &FramePlacement, piece: Range<usize>, out: &mut Vec<u8>,
+        &mut self,
+        q: u64,
+        p: &FramePlacement,
+        piece: Range<usize>,
+        out: &mut Vec<u8>,
     ) -> Result<bool, Error> {
         let at = p.offset.checked_sub(self.start).and_then(|n| usize::try_from(n).ok());
         let covered = at.is_some_and(|at| at < self.bytes.len() && at % FRAME_BYTES == 0);
         if !covered {
-            self.bytes.clear();
-            // Avoid gathering for small reads or after a short/failed gather.
-            if !self.failed && last - q >= 2 && reader.check_placement(p).is_ok() {
-                let mut count = 1u64;
-                for (&next, place) in chunks.range(q + 1..=last.min(q + Self::FRAMES - 1)) {
-                    if next != q + count || p.offset.checked_add(count * BLOCK) != Some(place.offset)
-                        || reader.check_placement(place).is_err()
-                    {
-                        break;
-                    }
-                    count += 1;
-                }
-                if count >= 3 {
-                    self.start = p.offset;
-                    self.bytes.resize(count as usize * FRAME_BYTES, 0);
-                    if !matches!(reader.file.read_at(&mut self.bytes, p.offset), Ok(n) if n == self.bytes.len()) {
-                        self.bytes.clear();
-                        self.failed = true;
-                    }
-                }
-            }
+            self.fill(q, p);
         }
         if !self.bytes.is_empty() {
             let at = (p.offset - self.start) as usize;
             if let Some(frame) = self.bytes.get(at..at + FRAME_BYTES) {
-                reader.check_placement(p)?;
+                self.reader.check_placement(p)?;
                 if let Ok(bytes) = tidefs_canonical_frame::verify(&p.frame, frame) {
                     return append_piece(out, bytes, piece);
                 }
             }
-            // Use the ordinary exact read (and its error) if verification
-            // failed. Do not retry speculative reads for this request.
-            self.bytes.clear();
-            self.failed = true;
+            self.discard();
         }
-        append_member_piece(reader, Some(p), piece, out)
+        append_member_piece(self.reader, Some(p), piece, out)
+    }
+
+    fn fill(&mut self, q: u64, p: &FramePlacement) {
+        self.bytes.clear();
+        if self.failed || self.last - q < 2 || self.reader.check_placement(p).is_err() {
+            return;
+        }
+        let mut count = 1u64;
+        for (&next, place) in self.chunks.range(q + 1..=self.last.min(q + Self::FRAMES - 1)) {
+            if next != q + count
+                || p.offset.checked_add(count * BLOCK) != Some(place.offset)
+                || self.reader.check_placement(place).is_err()
+            {
+                break;
+            }
+            count += 1;
+        }
+        if count < 3 {
+            return;
+        }
+        // Allocate once, with a fixed maximum rather than geometric growth
+        // as later spans become wider. Small and fragmented reads allocate none.
+        if self.bytes.capacity() == 0 {
+            self.bytes.reserve_exact(Self::FRAMES as usize * FRAME_BYTES);
+        }
+        self.start = p.offset;
+        self.bytes.resize(count as usize * FRAME_BYTES, 0);
+        if !matches!(self.reader.file.read_at(&mut self.bytes, p.offset), Ok(n) if n == self.bytes.len()) {
+            self.discard();
+        }
+    }
+
+    fn discard(&mut self) {
+        // A short read or wrong frame supplies no further bytes. Keep the
+        // ordinary exact read (and its errors) for the rest of the request.
+        self.bytes.clear();
+        self.failed = true;
     }
 }
 
@@ -2340,15 +2369,16 @@ impl AttachedVolume {
                 end,
             )?;
             let mut packed = self.packed.as_ref().map(|copy| (copy, copy.reader()));
-            let last = end.saturating_sub(1) / CHUNK;
-            let mut member_span = (packed.is_none() && len > 2 * CHUNK as usize
-                && reader.format() == crate::MemberFormat::AppendOnly).then(MemberBodySpan::default);
+            let mut member_span = (packed.is_none()
+                && len > 2 * CHUNK as usize
+                && reader.format() == crate::MemberFormat::AppendOnly)
+                .then(|| MemberBodySpan::new(reader, &v.chunks, end));
             let mut bytes = read_data(v.capacity, offset, len, |q, piece, out| {
                 let Some(p) = v.chunks.get(&q) else {
                     return Ok(false);
                 };
                 if let Some(span) = &mut member_span {
-                    return Ok(span.append(reader, &v.chunks, q, last, p, piece, out)?);
+                    return Ok(span.append(q, p, piece, out)?);
                 }
                 if let Some((copy, pack_reader)) = &mut packed {
                     if let Some(row) = copy.matching_frame(q, &p.frame) {
