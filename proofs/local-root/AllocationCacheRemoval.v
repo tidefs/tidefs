@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith.PeanoNat.
+From Stdlib Require Import Bool Arith.PeanoNat.
 
 (* The live allocation map is derived. Retained roots use a separate map.
    Rollback can restore an inode without restoring its cache; a miss then
