@@ -2192,10 +2192,10 @@ impl LocalObjectStore {
     }
 
     fn validate_block_format_identity(
-        header: BlockFormatHeader,
+        actual: BlockStoreIdentity,
         expected: BlockStoreIdentity,
     ) -> Result<()> {
-        if header.identity != expected {
+        if actual != expected {
             return Err(StoreError::InvalidOptions {
                 reason:
                     "block-device store format identity does not match the labelled Pool member",
@@ -2459,12 +2459,7 @@ impl LocalObjectStore {
                 identity: Some(identity),
                 ..
             } => {
-                Self::validate_block_format_identity(
-                    BlockFormatHeader {
-                        identity: *identity,
-                    },
-                    expected,
-                )?;
+                Self::validate_block_format_identity(*identity, expected)?;
                 return Ok(());
             }
             BlockStoreBootstrapInspection {
@@ -2483,7 +2478,7 @@ impl LocalObjectStore {
 
         match Self::read_block_format_header(file, BLOCK_DEVICE_DATA_REGION_OFFSET)? {
             BlockFormatHeaderState::Current(header) if header.intent_arena.is_none() => {
-                return Self::validate_block_format_identity(header, expected)
+                return Self::validate_block_format_identity(header.identity, expected)
             }
             BlockFormatHeaderState::Current(_) => return Err(StoreError::InvalidOptions {
                 reason: "reserved intent arena cannot be initialized or replaced by legacy bootstrap",
@@ -3133,7 +3128,7 @@ impl LocalObjectStore {
             }
         };
         if let Some(expected) = expected_identity {
-            Self::validate_block_format_identity(header, expected)?;
+            Self::validate_block_format_identity(header.identity, expected)?;
         }
 
         let before_backup_label = capacity - POOL_LABEL_SIZE as u64;
@@ -15170,7 +15165,7 @@ mod block_device_open_tests {
         assert_eq!(writer.current_offset + RECORD_HEADER_LEN_U64, ordinary_end);
         writer.sync_strict_pool_authority().unwrap();
         drop(writer);
-        let cold = LocalObjectStore::open_block_device_read_only_existing(&image, opts.clone(), id).unwrap();
+        let cold = LocalObjectStore::open_block_device_read_only_existing(&image, opts.clone(), id.pool_guid, id.device_guid).unwrap();
         assert_eq!(cold.capacity_bytes(), ordinary_end);
         assert_eq!(cold.get(key).unwrap().as_deref(), Some(bytes.as_slice()));
         let mut observed = vec![0; untouched.len()];
