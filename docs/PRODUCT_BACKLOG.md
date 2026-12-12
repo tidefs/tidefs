@@ -377,6 +377,11 @@ clone, mirror, or physical power-loss evidence.
 | Candidate evidence SHA-256 | `2a7a44ebbb15e2a689d473569e4f2ab3903f385894f7c26b21d65c88ce6d1b75` |
 | Negative-control evidence SHA-256 | `c6e9c56f8079dbc752dcde89a5fdc3e7c29de66c4291f17597639b6e1d1ed866` |
 
+**Taken — session six, preserve Linux NOUNMAP in lease-backed Pool ublk.**
+Restore the mapping-preserving mode lost in the standalone read-preparation
+split. Keep lease checks and guarded Pool admission; ordinary local detached
+admission and clustered write-performance work are out of scope.
+
 **Ordinary named ublk zeroout preserves mapped blocks.**
 `5c1bfc7d1` routes Linux no-unmap zeroout through the common sparse leaf
 planner. The live edit takes precedence over the committed mapping: an
