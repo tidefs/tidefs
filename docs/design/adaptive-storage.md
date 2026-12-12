@@ -281,6 +281,66 @@ Charge the overlapping generations before sealing. Reject the increase if
 it consumes the sibling's progress reserve. Do not let a cache controller
 claim the same released memory for a speculative fill.
 
+### Bound unused memory across workers
+
+At `d9d221b27` the [Linux host policy](../../crates/tidefs-cache-core/src/mounted_ram.rs)
+can assign one 40 MiB slot to a mounted Pool or split it into 128 KiB
+cells for managed block readers. The [governor](../../crates/tidefs-cache-core/src/governor.rs)
+budgets mounted read retention. [MountedRamSlots.v](../../proofs/local-root/MountedRamSlots.v)
+checks that division. A free cell does not fund dirty writes, ublk request
+buffers or the scratch needed to finish a sync. A managed reader is not an
+ordinary writable volume.
+
+For [shared payload memory](transaction-writeback.md#share-memory-without-weakening-direct-io),
+start with exact charges on one host. Deduct fixed reservations, including
+any existing cache slots. Within the remaining budget, count the memory
+needed to finish admitted work as busy. Count physical pages once, including
+rounding and retained backing storage. Charge a simultaneous copy separately.
+Keep Pool and dataset limits in force. A worker cannot spend one dataset's
+credit for another. Do not promise a limit on process RSS or kernel memory
+from an allocator budget.
+
+Use the central balance directly on a small host. If contention on that
+balance limits useful throughput, let active workers keep small local
+balances. Pick **one** host maximum `S` for idle credit. Divide it among
+active accounts, not configured queues. Give new accounts zero until there
+is room. For example, 1 MiB divided equally among 64 active accounts allows
+16 KiB each. With only four active, each could keep 256 KiB. These are caps
+on unused credit, not allocations or limits on request size.
+
+```text
+central free + sum(busy + idle) = flexible budget
+idle[i] <= allowance[i]            sum(allowance) <= S
+```
+
+1. Spend local idle credit first. If short, ask for the difference and
+   refill only from what remains, up to the allowance. If the difference
+   fits but the refill does not, admit the request anyway. Never partially
+   debit on refusal. Acquire all applicable limits for the same operation.
+2. When the last user releases a buffer, keep at most the local allowance
+   idle and return the excess. Charge pins, reserved completions and unconfirmed
+   returns as busy. Keep the grant identity live until the host accounts
+   for that return exactly once. A timeout is not a release.
+3. If one worker is short while others hold idle credit, stop refills and
+   recall idle balances. Trim before redistributing an allowance. Serialize
+   recall with local spending. Retry against fresh balances outside the
+   Pool owner. A stalled worker can delay a recall. Never issue its credit
+   again on suspicion of death. Skip optional retention before parking new
+   requests. Keep completion capacity available to the original holders.
+
+[WorkerCredit.v](../../proofs/local-root/WorkerCredit.v) checks conservation
+on take, release and trim. At a fixed instant, if idle peers alone prevent
+admission, the shortfall is at most `S` and a complete recall suffices.
+This assumes serialized transfers, valid releases and a funded allowance
+split. It does not bound busy bytes by `S` or prove that recall will finish.
+
+The local hit is constant work. A full recall visits every active account.
+Keep one bounded list of borrowers and combine concurrent recalls. Grow
+local allowances only when fewer central transfers repay that cost. Trim to
+zero under pressure or if recall stalls outweigh the savings. With multiple
+hosts, each funds its own buffers. Returning sender credit does not imply
+that the receiving host released its copy.
+
 ## Switch without splitting authority
 
 **Disposable state.** Derive an index, read window or queue from a pinned

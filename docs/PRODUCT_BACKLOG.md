@@ -597,14 +597,19 @@ evidence that it used combined file preparation.
 - **Reduce copies and stalls, not durability.** With the existing host
   execution and cache owners, compare inline versus leased gather I/O on
   [one mount under a synced writer](../validation/mounted-ram-admission/README.md#compare-retention-under-a-synced-writer).
-  **Taken — session six, design and model only:** bound unused local
-  memory grants across file and volume workers under one host limit.
-  No claim on cache, executor, or carrier implementation or measurements.
   Start with one hot overlapping read and one independent cold read.
   Check invalidation, digest failure, cancellation and a held completion.
   Count copies, transform scratch, memory and oldest wait through export.
   Repeat under constrained memory and many queues. No leaked pin, unbounded
   waiters or cache gain at the expense of the writer.
+- **Bound unused worker memory.** Compare [central and local credit](design/adaptive-storage.md#bound-unused-memory-across-workers)
+  during [mixed FUSE and named ublk reuse](../validation/power-cut/README.md#fuse-and-named-ublk-sustained-space-reuse-and-cold-recovery).
+  Hold a completion, switch the hot dataset, then shrink idle allowances
+  while the other writer syncs. Kill a borrower and verify no early reissue
+  or duplicate release. Check the [managed reader](../validation/mounted-ram-admission/README.md#verify-shared-admission-with-a-managed-block-reader)
+  separately. Measure peak charges, actual memory, central transfers,
+  recall waits and mixed sync p95. Reject local credit if it slows drain,
+  starves the other writer or saves no end-to-end work.
 - **Recover space while the Pool stays open.** Extend existing raw inventory,
   [reclaim](../proofs/local-root/ReclaimDebtFold.v) and [pack](../validation/pack-power/README.md)
   work. Alternate small random deletes with a large sequential refill.
