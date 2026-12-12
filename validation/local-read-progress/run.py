@@ -998,15 +998,22 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 if overwrite_admission in ZERO_RANGE_ADMISSION:
                     delta, length = ZERO_RANGE_ADMISSION[overwrite_admission]
                     start = offset + delta
+                    end = start + length
                     if overwrite_admission in ZERO_RANGE_GROWTH:
                         gap = max(0, start - len(readable))
                         expected_read = readable[:start] + bytes(gap + length)
-                        new_reservation = start + length - max(start, len(readable))
-                        assert second_path.stat().st_blocks == original_blocks + new_reservation // 512
                     else:
-                        length = min(length, len(readable) - start)
-                        expected_read = readable[:start] + bytes(length) + readable[start + length:]
-                        assert second_path.stat().st_blocks == original_blocks
+                        visible_end = min(end, len(readable))
+                        visible_length = max(0, visible_end - start)
+                        expected_read = readable[:start] + bytes(visible_length) + readable[visible_end:]
+                    # The seeded file is dense. Beyond EOF, charge only the
+                    # covered range, even if KEEP_SIZE keeps it unreadable.
+                    new_reservation = max(0, end - max(start, len(readable)))
+                    assert new_reservation % 512 == 0
+                    actual = second_path.stat()
+                    assert actual.st_size == len(expected_read), (actual.st_size, len(expected_read))
+                    expected_blocks = original_blocks + new_reservation // 512
+                    assert actual.st_blocks == expected_blocks, (actual.st_blocks, expected_blocks)
                 if edit_reader and not zero_refused:
                     expected_read = readable[:offset] + HOLE
                 if zero_refused:

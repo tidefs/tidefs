@@ -207,8 +207,9 @@ baseline and `--require-overlap` on the candidate. `zero-range-partial`
 shifts the same range by 4 KiB and holds the left boundary chunk read;
 `zero-range-partial-right` holds the right boundary instead. Use the same
 verdicts. `zero-range-clipped --expect-wait` holds the guarded boundary
-read when the request extends past EOF. Reopen checks the zeroed range,
-untouched bytes, file size, and unchanged `st_blocks`.
+read when the request extends past EOF. After reopen, the fixture checks
+unchanged EOF, exact visible bytes, and a block charge for the portion
+past EOF. The in-file cases still check unchanged `st_blocks`.
 
 `allocate-aligned` holds the manifest read for default `fallocate` one
 chunk past an aligned EOF. Use `--expect-wait` on the baseline and
