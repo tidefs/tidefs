@@ -5538,6 +5538,14 @@ Evidence manifest SHA-256:
 This covers the bounded data-only range prefix. Writable reopen still
 requires FUSE to fold it; native fold and reclamation remain open.
 
+**Taken — session b851, M3 native VFS writable reopen.**
+Validate the selected pending range prefix during cold kernel mount,
+then continue writing within the existing bound. Preserve the previous
+head until the next complete entry is sealed; handle an unpublished
+staged range without confusing it with acknowledged data. Scope: native
+VFS and the installed singleton recovery fixture, not raw reclamation,
+canonical Pool root publication, or the native block path.
+
 **Mounted status during a held owner:** on ordinary FUSE, `pool status`
 returns a retryable `owner_busy` refusal when it cannot acquire the live
 owner. It does not report cached counters or use offline labels. The
