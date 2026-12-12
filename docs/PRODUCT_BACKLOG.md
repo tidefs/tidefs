@@ -6538,26 +6538,33 @@ The diagnostic named-mount run of the pinned upstream `generic/001` opens
 `m3-native-create-exact-row.Xs3CpP`, checks manifest SHA-256
 `2604123d19b918df946760f9219363553e5655b8f5da79adbb040e7875c6e349`.
 
-**M3 native buffered file growth: development evidence.**
-The named native inline mount now accepts buffered writes at EOF up to
-4 KiB total file length, starting empty or with one contiguous, singly owned
-extent. It publishes the new bytes, size, space counters, and extent together
-using the authenticated Pool publisher. The 17-case development VM trial
-checked immediate EOF and size, refused a hole before publication, reopened
-both acknowledged writes via native VFS and FUSE, and rejected a corrupt
-prepared chunk without changing the member. See `NativeBufferedGrowth.v`
-for the checked model; media ordering and kernel execution remain separate.
-Evidence: `tidefs-dev-b851`, `m3-native-growth-fixture.WFHEvi`, manifest
-SHA-256 `9062edb48aa5464c5d9d7593767ecc8ab0a06f93746507639977893c09b2b85a`.
+**M3 native buffered file growth: installed package evidence.**
+The offline package at `tidefs/tidefs@64c2b383be2fb4d1e12d4a11693467deb41cf0e9`
+installed and passed all 116 named native VFS and block cases on pinned Linux
+7.0. The integrated implementation `tidefs/tidefs@9699b0bb4854fd946ee5f9f165df2981c20aa9a0`
+has identical native source, models and fixtures. Evidence: `tidefs-dev-b851`,
+`m3-native-growth-package.d0qgwp`, verified manifest SHA-256
+`757b2b2f0b0e69cc6b942104bb3aecb24c60d2033d327fb384b27ca3a89a902d`.
 
-The diagnostic `generic/001` run now writes `small`. The second 4 KiB write
-to `big` returns `EOPNOTSUPP`; the row continues, then reports copy and
-cleanup failures. It does not pass and no timing is credited. Evidence:
-`m3-native-growth-chain.Hsd3UM`, manifest SHA-256
-`84290902897566341e19379fb2e13baf07201314b4de8f1ac0016ed86debfe4f`.
-The native path does not yet support multiple extents, buffered overwrites,
-sparse growth, `O_APPEND`, or any existing-file truncation. It rechecks the
-whole selected root per write; these tests do not establish throughput.
+The named native inline mount accepts writes at EOF up to 4 KiB total file
+length. The publisher commits data, size, space counters, and the extent
+map together. The fixture checks live size and EOF, refusal of a hole,
+cold native and FUSE handoff, fencing after an injected selector write error,
+and exact recovery. Recovery rejects a damaged staged chunk without changing
+the member. The formal model does not prove kernel execution or media ordering.
+
+The pinned upstream `generic/001` writes `small`, then hits `EOPNOTSUPP`
+on the second 4 KiB write to `big`. It later reports copy and cleanup errors.
+The row does not pass and no timing is credited. Evidence:
+`m3-native-growth-exact-row.Tgyt9n`, checks manifest SHA-256
+`f531bc0711e63ff15e654d137aa50ddaff2a7ad1ce22342753a3651caff53af9`.
+
+**Taken — session b851, M3 native file growth past one chunk.**
+Remove the demonstrated buffered growth limit in the named native file path.
+Keep unchanged chunks and their receipts, and publish new EOF and accounting
+atomically using the existing formats. Check the upstream row unchanged, and
+verify cold recovery across a chunk boundary before taking on overwrite,
+rename, or cleanup failures. This does not cover the FUSE writer.
 
 **Installed shared ordinary Pool publisher.** The offline package at
 `tidefs/tidefs@7578505efabf489768fd90407571131f5856b09c` passed the
