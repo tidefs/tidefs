@@ -547,3 +547,24 @@ Proof.
     apply forallb_forall with (x := false) in current; [discriminate|assumption]. }
   rewrite not_current. now destruct open_, pinned, owner, root.
 Qed.
+
+Definition standalone_pair_admission open_ pinned owner root parent a b verified guarded reserve old next :=
+  if open_ && negb pinned then
+    match fresh_edit_pair parent a b verified guarded with
+    | Some (left_bound, right_bound) =>
+        admit_private_pair (owner && root) reserve left_bound right_bound old next
+    | None => (old, false)
+    end
+  else (old, false).
+
+Theorem standalone_pair_waits_without_pin open_ owner root parent a b verified guarded reserve old next :
+  standalone_pair_admission open_ true owner root parent a b verified guarded reserve old next = (old, false).
+Proof. now destruct open_. Qed.
+
+Theorem standalone_pair_stale_second_reprices_both owner root parent a verified guarded reserve old next :
+  standalone_pair_admission true false owner root parent a (Some false) verified guarded reserve old next =
+  match guarded with
+  | Some (l, r) => admit_private_pair (owner && root) reserve l r old next
+  | None => (old, false)
+  end.
+Proof. now destruct parent, a as [[]|]. Qed.
