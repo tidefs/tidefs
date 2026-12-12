@@ -141,6 +141,9 @@ at the old manifest's member offset and verifies the hole after reopen.
 `grow-cold-tail-seal` uses the same read counts with a short last chunk that
 must be rewritten. Reopen checks the original bytes and the zero extension
 up to the new EOF.
+`shrink-cold-seal` uses the same read counts on a seven-chunk file while
+shrinking partway into a retained chunk. It checks the exact shortened
+file after reopen and verifies that regrowth returns zeros.
 
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold

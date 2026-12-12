@@ -4781,10 +4781,12 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — reuse the bounded cold shrink manifest at seal (snajpagent):**
-confirm the allocation batch's parent receipt after its payload, including
-for shrink. Keep removed-row birth checks, guarded fallback and publication.
-Check old manifest read counts, exact retained bytes and zero regrowth.
+**Bounded cold shrink reuses the allocation batch's manifest:** on primary
+and attached FUSE mounts, old-manifest reads fell from three to two. An
+unrelated writer still synced during the held second read. Reopen verified
+the retained bytes and exact EOF, and regrowth did not expose discarded
+bytes. Larger cold files still take the guarded path. The writer rechecks
+the parent and all old row births, including those of removed rows.
 
 **Bounded cold short-tail growth reuses the allocation batch's manifest:**
 on primary and attached FUSE mounts, reads of the old manifest fell from
