@@ -575,7 +575,7 @@ static pid_t group_sync_actor(int fd, int replies)
     return child;
 }
 
-static void volume_group(const char *const paths[3], int cut)
+static void volume_group(const char *const paths[3], int cut, const char *peer)
 {
     const unsigned char seed[3] = {'A', 'K', 'U'};
     const unsigned char edit[3] = {'E', 'O', 0};
@@ -596,11 +596,14 @@ static void volume_group(const char *const paths[3], int cut)
 
     map_page(fd[0], 2 * FRAME, edit[0], 1);
     map_page(fd[1], 2 * FRAME, edit[1], 1);
-    unsigned char choices[3][80];
-    volume_receipt_peer("/dev/vda", choices, 0);
-    uint64_t generation;
-    memcpy(&generation, choices[0], sizeof generation);
-    printf("M2:group-pair-predecessor %llu\n", (unsigned long long)le64toh(generation));
+    const char *members[] = {"/dev/vda", peer};
+    for (size_t i = 0; i < (peer ? 2 : 1); ++i) {
+        unsigned char choices[3][80];
+        volume_receipt_peer(members[i], choices, 0);
+        uint64_t generation;
+        memcpy(&generation, choices[0], sizeof generation);
+        printf("M2:group-pair-predecessor-%zu %llu\n", i, (unsigned long long)le64toh(generation));
+    }
     CHECK(fflush(stdout) == 0);
 
     int gate = open("/stall-release", O_RDWR | O_CLOEXEC);
@@ -1329,10 +1332,10 @@ int main(int argc, char **argv)
         map_page(9, 0, next, 1);
         map_page(9, 8 * FRAME, next + 1, 1);
         CHECK(fsync(9) == 0);
-    } else if (argc == 5 && (!strcmp(argv[1], "volume-group-cut") ||
-                              !strcmp(argv[1], "volume-group-check"))) {
+    } else if (((argc == 5 || argc == 6) && !strcmp(argv[1], "volume-group-cut")) ||
+               (argc == 5 && !strcmp(argv[1], "volume-group-check"))) {
         const char *paths[3] = {argv[2], argv[3], argv[4]};
-        volume_group(paths, !strcmp(argv[1], "volume-group-cut"));
+        volume_group(paths, !strcmp(argv[1], "volume-group-cut"), argc == 6 ? argv[5] : NULL);
     } else if (strcmp(argv[1], "volume-sparse-batch-write") == 0 && argc == 4)
         volume_sparse_batch(argv[2], argv[3], 1);
     else if (strcmp(argv[1], "volume-sparse-batch-check") == 0 && argc == 4)

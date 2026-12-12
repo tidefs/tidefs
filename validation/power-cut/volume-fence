@@ -1176,14 +1176,24 @@ startup-*)
     if [ "$cut" != blocked ]; then check_startup after-start; fi
     exit 0
     ;;
-siblings-loss|siblings-final|siblings-fault|siblings-fault-reopen|siblings-space-cut|siblings-space-reopen|siblings-group-cut|siblings-group-reopen)
+siblings-loss|siblings-final|siblings-fault|siblings-fault-reopen|siblings-space-cut|siblings-space-reopen|siblings-group-cut|siblings-group-reopen|siblings-group-mirror-cut|siblings-group-mirror-reopen)
+    case "$phase" in
+        siblings-group-mirror-*)
+            [ "$("$bb" cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
+            scrub_peer=/dev/vdb
+            phase=siblings-group-${phase##*-} ;;
+    esac
     sibling="$pool/sibling"
     if [ "$phase" = siblings-loss ] || [ "$phase" = siblings-fault ] || [ "$phase" = siblings-space-cut ] || [ "$phase" = siblings-group-cut ]; then
         size=8388608
         if [ "$phase" = siblings-space-cut ]; then size=1073741824; fi
-        tidefsctl pool create "$pool" --no-mount --devices /dev/vda
-        tidefsctl volume create "$volume" --size "$size" --devices /dev/vda
-        tidefsctl volume create "$sibling" --size 8388608 --devices /dev/vda
+        if [ -n "${scrub_peer:-}" ]; then
+            tidefsctl pool create "$pool" --no-mount --redundancy replicated=2 --devices /dev/vda "$scrub_peer"
+        else
+            tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+        fi
+        tidefsctl volume create "$volume" --size "$size" --devices /dev/vda ${scrub_peer:+"$scrub_peer"}
+        tidefsctl volume create "$sibling" --size 8388608 --devices /dev/vda ${scrub_peer:+"$scrub_peer"}
     fi
     attach_peer() {
         peer_name=$1; shift
@@ -1210,7 +1220,7 @@ siblings-loss|siblings-final|siblings-fault|siblings-fault-reopen|siblings-space
     }
     attach_sibling() { attach_peer sibling "$@"; }
     if [ "$phase" = siblings-group-cut ]; then
-        tidefsctl volume create "$pool/guard" --size 8388608 --devices /dev/vda
+        tidefsctl volume create "$pool/guard" --size 8388608 --devices /dev/vda ${scrub_peer:+"$scrub_peer"}
         export TIDEFS_TEST_STALL_MEMBER=/dev/vda TIDEFS_TEST_STALL_ARM=/stall-arm
         export TIDEFS_TEST_STALL_READY=/stall-ready TIDEFS_TEST_STALL_RELEASE=/stall-release
         $bb mkfifo /stall-release
@@ -1228,13 +1238,13 @@ siblings-loss|siblings-final|siblings-fault|siblings-fault-reopen|siblings-space
             m2-consumer volume-sibling-write /dev/ublkb0 A
             m2-consumer volume-sibling-write "$sibling_disk" K
             m2-consumer volume-sibling-write "$guard_disk" U
-            m2-consumer volume-group-cut /dev/ublkb0 "$sibling_disk" "$guard_disk"
+            m2-consumer volume-group-cut /dev/ublkb0 "$sibling_disk" "$guard_disk" ${scrub_peer:+"$scrub_peer"}
             exit 1 # Only the host may end the cut arm.
         fi
         m2-consumer volume-group-check /dev/ublkb0 "$sibling_disk" "$guard_disk"
         kill -TERM "$owner"; wait "$guard_owner"; wait "$sibling_owner"; wait "$owner"
         [ ! -e /dev/ublkb0 ]; [ ! -e "$sibling_disk" ]; [ ! -e "$guard_disk" ]
-        tidefsctl pool scan --devices /dev/vda | $bb grep -q 'pool_state=EXPORTED'
+        tidefsctl pool scan --devices /dev/vda ${scrub_peer:+"$scrub_peer"} | $bb grep -q 'pool_state=EXPORTED'
         echo M2:group-pair-cold-exact
         ;;
     siblings-space-cut)

@@ -153,7 +153,7 @@ def stage(opts, dst):
         if injector:
             run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
                 here / f'{injector}.c', '-o', out / f'{injector}.so', '-ldl', '-pthread')
-        if opts.ordinary_ublk_status or opts.ordinary_ublk_siblings == 'group-cut':
+        if opts.ordinary_ublk_status or opts.ordinary_ublk_siblings in ('group-cut', 'group-mirror-cut'):
             run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
                 here.parent / 'local-read-progress/stall.c', '-o', out / 'stall.so', '-ldl')
         runtime = set(elf_runtime_paths(opts.cli))
@@ -1349,7 +1349,7 @@ def main():
                        help='test a fatal mounted data-queue poll with the original named ublk descriptor open')
     modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked', 'cross-name', 'released-record', 'released-record-blocked', 'host-refused', 'queue-refused', 'queue-open-refused', 'allocation-refused', 'no-safe-stop'),
                        help='check standalone ublk startup admission and interrupted publication')
-    modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error', 'space', 'group-cut'),
+    modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error', 'space', 'group-cut', 'group-mirror-cut'),
                        help='check standalone sibling recovery, close error, sparse write admission, or grouped FLUSH cut')
     modes.add_argument('--ordinary-ublk-status', choices=('busy', 'blocked'),
                        help='check live status during a held standalone member sync')
@@ -2164,21 +2164,33 @@ def main():
                  cut_when=('M2:standalone-sparse-batch-acked',))
             boot(opts, 'volume-fence-siblings-space-reopen', disk,
                  expect=('M2:standalone-sparse-batch-cold-exact',))
-        elif opts.ordinary_ublk_siblings == 'group-cut':
-            lines = boot(opts, 'volume-fence-siblings-group-cut', disk,
+        elif opts.ordinary_ublk_siblings in ('group-cut', 'group-mirror-cut'):
+            mirror = opts.ordinary_ublk_siblings == 'group-mirror-cut'
+            members = ()
+            mode = 'volume-fence-siblings-group'
+            if mirror:
+                peer = dst / 'mirror.raw'
+                with peer.open('xb') as image:
+                    image.truncate(disk.stat().st_size)
+                members = (peer,)
+                mode += '-mirror'
+            paths = (disk, *members)
+            markers = tuple(f'M2:group-pair-predecessor-{i} ' for i in range(len(paths)))
+            lines = boot(opts, f'{mode}-cut', disk, members=members,
                          cut_when=('M2:group-pair-acked',),
-                         expect=('M2:group-pair-predecessor ', 'M2:group-pair-no-early-reply'))
-            (predecessor,) = [int(line.split()[-1]) for line in lines
-                              if line.startswith('M2:group-pair-predecessor ')]
-            with disk.open('rb') as raw:
-                choices = [os.pread(raw.fileno(), 80, offset)
-                           for offset in (282624, 286720, 290816)]
-            after = int.from_bytes(choices[0][:8], 'little')
-            if (not all(len(choice) == 80 and choice == choices[0] for choice in choices)
-                    or not any(choices[0][8:16]) or after != predecessor + 1):
-                raise RuntimeError(f'grouped FLUSH must select exactly one successor: {predecessor} -> {after}')
-            print(f'M2:group-pair-selected {predecessor} -> {after}', flush=True)
-            boot(opts, 'volume-fence-siblings-group-reopen', disk,
+                         expect=(*markers, 'M2:group-pair-no-early-reply'))
+            for path, marker in zip(paths, markers):
+                (predecessor,) = (int(line[len(marker):]) for line in lines if line.startswith(marker))
+                with path.open('rb') as raw:
+                    choices = [os.pread(raw.fileno(), 80, offset)
+                               for offset in (282624, 286720, 290816)]
+                after = int.from_bytes(choices[0][:8], 'little')
+                if (not all(len(choice) == 80 and choice == choices[0] for choice in choices)
+                        or not any(choices[0][8:16]) or after != predecessor + 1):
+                    raise RuntimeError(f'{path.name}: grouped FLUSH must select exactly one successor: '
+                                       f'{predecessor} -> {after}')
+                print(f'M2:group-pair-selected {path.name} {predecessor} -> {after}', flush=True)
+            boot(opts, f'{mode}-reopen', disk, members=members,
                  expect=('M2:group-pair-cold-exact',))
         elif opts.ordinary_ublk_siblings == 'close-error':
             boot(opts, 'volume-fence-siblings-fault', disk,

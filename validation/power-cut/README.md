@@ -931,6 +931,12 @@ exactly once. A fresh guest attaches all three volumes and reads every
 page using direct I/O, including the two edits, all holes, and the
 unchanged guard volume.
 
+To run the same gate on a complete raw mirror, use `group-mirror-cut`
+instead of `group-cut`. The runner reads the predecessor and the three
+post-cut selector copies on each member separately. Each member must
+select once. The fresh guest imports both members, reads all three
+volumes, and checks that the owner exports the pool on shutdown.
+
 The Rocq model assumes one initial selection, no unrelated publisher,
 and recovery through the selected root. The fixture checks the selector
 and the real recovered bytes separately. This test does not measure
