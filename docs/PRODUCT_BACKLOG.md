@@ -6247,13 +6247,45 @@ serial timestamp. The rerun separates the ring-buffer report and keeps the
 exact comparison. This result excludes general buffered writes, directory
 sync, other inode layouts, timed xfstests, and physical power removal.
 
-**Taken — session b851, M3 xfstests on the ordinary named native mount.**
-Run the pinned upstream `generic/001` on an installed ordinary named native
-Pool, not the raw-device activation used by the existing k7 runner. Fix the
-row and ext4 reference before testing. Record the first failing syscall or
-prerequisite. A skip, missing mount witness, or different carrier is not a
-pass; only compare times if both filesystems pass. This does not claim FUSE
-expectations, formal suite inventory, or the aggregate acceptance gate.
+**Ordinary named native VFS fails the first directory create in xfstests.**
+The installed package at `tidefs/tidefs@71d7343ac` ran on pinned Linux 7.0 in
+KVM against a fresh 2 GiB whole virtio disk. The preregistered row was
+`generic/001` from xfstests `63a29724a85f1999e49bf0a9bf0d22643b6116e5`, with
+ext4 as reference. Unmodified `check` first rejected the nodev mount source
+`none` as a non-block device. The native CLI had mounted the named dataset
+read-write. A separately retained diagnostic patch admitted that exact
+mount and checked its identity instead of running a nonexistent `fsck.tidefs`
+or trying to replace it with a raw-device mount. `check`, the test script,
+its expected output, and the five-iteration schedule were unchanged.
+
+Three fresh ext4 runs completed the row without skips, using the real
+upstream helpers and ext4 consistency check. Their `check` wall times were
+2.529, 2.523, and 2.546 seconds. All three native diagnostic runs failed at
+setup. The third traced the row's first `mkdir` returning `EPERM`; an
+independent `mkdir` on the verified native mount produced the same errno.
+The ordinary directory inode operations have no `mkdir` callback. This is
+not a matched timing result: no native run passed, the reference and native
+consistency hooks differ, and the native mount currently reports zero
+capacity via `statfs`. Neither the raw-device k7 runner nor the diagnostic
+mount check qualifies the named Pool. After fixing the product failure,
+rerun with a real named-mount lifecycle/consistency check before timing.
+
+Evidence: authorized Proxmox guest `tidefs-dev-b851`, directory
+`m3-native-xfstests-001.cNSVC1`, verified manifest SHA-256
+`cbd901901ac2a5bc637dec1683fefffe081168b80e5da2ccd6f3118335edcfb5`.
+The separate install/extraction record `m3-native-xfstests-package.7ko8x9`
+finished `0:0`, manifest SHA-256
+`b61e48f6974ed25676b4fd039f7df84d144422e393c1f30a785aa03380059a72`.
+
+**Taken — session b851, M3 ordinary native `mkdir`.**
+Resolve the first namespace failure above. Start by modeling one directory
+creation under the held native writer: atomic authenticated parent/child
+publication, rejection without mutation, and recovery on the shared Pool
+format. Reuse shared namespace encodings and publication authority. Validate
+live lookup/listing and cold native and FUSE readback of that member after
+an acknowledged create; test interrupted publication and no double entry.
+This does not claim regular-file create, FUSE replay changes, or a full
+`generic/001` pass. Keep the row fixed to expose its next failure.
 
 **Installed shared ordinary Pool publisher.** The offline package at
 `tidefs/tidefs@7578505efabf489768fd90407571131f5856b09c` passed the
