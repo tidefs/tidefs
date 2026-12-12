@@ -4877,6 +4877,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — detach the manifest read for clean aligned FUSE hole punch (snajpagent):**
+recheck the exact live manifest and punch range before use. Verify unrelated
+sync during the held member read, sparse reopen, and partial-punch refusal.
+Keep buffered and partial punches on the existing path.
+
 **Bounded cold FUSE `ftruncate(0)` verifies the old allocation outside the
 Pool lock.** With seven materialized chunks, an unrelated writer synced
 during the held second manifest read on both primary and attached mounts.
