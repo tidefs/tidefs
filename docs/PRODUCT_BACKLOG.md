@@ -1604,7 +1604,7 @@ Refill log SHA-256: `98799f99610cb16919af53b751df007f58bd7d92a3a9dcde49cce9f599a
 | Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [quota and read-only recovery](#installed-local-quota-readonly-and-release), and [synced truncate and offline rollback](#installed-nonzero-truncate-and-refill-repeat) passed on their named builds. | Both [singleton refill profiles](#installed-coupled-fallback-refill) still stop in the second pass. In the [mixed mirror test](#mixed-file-grants-after-mirror-rebuild), the rebuilt pair recovered the synced data but returned `ENOSPC` within a persisted reservation. The [matched `generic/001` row](#installed-combined-recovery-and-refill-repeat) took 7.02× as long as ext4 RAID1 (limit 1.25×), and the [mirrored archive slice](#mirrored-archive-after-selected-filesystem-accounting) missed OpenZFS. |
 | Local block volume | Named ublk passed [queue refusal and reuse](#installed-queue-refusal-and-named-volume-space-reuse) and [selector, live, and snapshot recovery](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). [Shared-owner cuts](#local-block-volume-and-shared-transaction-owner) verified synced FUSE and ublk data. | [Matched ublk and zvol tests](#matched-ublk-mirror-prefix-comparison) missed both throughput and p95 latency. Repeat recovery and sustained I/O on the accepted build. |
 | Clustered mounted filesystem | [Installed four-carrier recovery](#installed-four-carrier-recovery-cases) on `b278c297` refused minority read, write, and sync, then recovered exact edits on all three original members after cold and warm lost-reply cuts. [Offline-verified `7254d247`](#clustered-recovery-with-an-offline-verified-cli) repeated minority refusal and exact overwrite recovery. [Capacity refusal and smaller-voter catch-up](#installed-selector-reader-and-capacity-cases) passed on their named builds. | Repeat capacity, replay, and fencing across the supported roster on the accepted build. The [overwrite diagnostic](#clustered-fuse-overwrite-openzfs-reference) missed the OpenZFS target and does not qualify performance at equivalent durability and topology. |
-| Clustered block volume | [Installed `b278c297`](#installed-four-carrier-recovery-cases) distinguished unconfirmed attachment from committed busy. [Offline-verified `7254d247`](#clustered-recovery-with-an-offline-verified-cli) repeated lone-voter refusal and recovered 1,024 blocks over RXE. [Drained voter replacement](#installed-voter-replacement-reads-and-auxiliary-quota-refusal) preserved exact warm and cold reads on `bcc94346`. | [First cold read during source Raft rejoin](#installed-first-cold-read-at-the-raft-rejoin-boundary) repeatedly returned `EIO` on `debaa3c4`. [Warm recovery](#installed-combined-recovery-and-refill-repeat) also returned intermittent `EIO` on an earlier build. Repeat sustained I/O and leader/route loss on a combined fix. The loopback/zvol comparison missed both performance measures and does not cover physical failure domains. |
+| Clustered block volume | [Installed `b278c297`](#installed-four-carrier-recovery-cases) distinguished unconfirmed attachment from committed busy. [Offline-verified `7254d247`](#clustered-recovery-with-an-offline-verified-cli) repeated lone-voter refusal and recovered 1,024 blocks over RXE. [Drained voter replacement](#installed-voter-replacement-reads-and-auxiliary-quota-refusal) preserved exact warm and cold reads on `bcc94346`. | [First cold read during source Raft rejoin](#installed-first-cold-read-at-the-raft-rejoin-boundary) passed twice on `eb989707` after repeated `EIO` on `debaa3c4`; no causal fix verified. [Warm recovery](#installed-combined-recovery-and-refill-repeat) also returned intermittent `EIO` on an earlier build. Repeat sustained I/O and leader/route loss on a combined fix. The loopback/zvol comparison missed both performance measures and does not cover physical failure domains. |
 
 The local FUSE row also needs the [second-manifest receipt overlap
 check](#default-package-second-manifest-receipt) on an accepted default
@@ -1882,6 +1882,24 @@ first cold read as separate checks; a TLS EOF is not a checked negative reply.
 | Uninstrumented rejoin B console summary | `a5acec3b58597805c24475d6bee3eaa50ab3128c9e59d78a75347975c5835d50` |
 | Uninstrumented held-cut console summary | `f54bd5f49ff90e6843d15e33beccf8526903a5c190fb31b9fd07ff888657300f` |
 | Switch-window comparison with diagnostic runs | `39320801cb8782687b289349bdf3924fd75aedabb4d5f14dbda2282e2f0cb12c` |
+
+**Independent repeat on `tidefs/tidefs@eb989707`.** With the same fixture
+and stock Linux `7.0.0-44-generic`, both uninstrumented rejoin runs read
+exact cold bytes over RXE on the first attempt. The switch forwarded 282
+and 361 packets on the source's Raft link during those reads. The held-cut
+control dropped eight source Raft packets in the cold window and also
+recovered. Each run refused actual minority reads without returning data,
+then completed the reader drain, grant return and next writer check.
+These three runs do not explain the earlier `EIO` or establish that a
+particular change fixed it. Repeat this boundary on the accepted build;
+the switch trace does not identify an authenticated authority decision.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `0b346910584195ba254c3d0c0b250428a57777a121a91901297e71bd30d1e27a` |
+| Rejoin A | `9aee241ff7d8b0a495c9418874b5bce7107e5ea3466e5d710aec1e0aa8a54bcf` |
+| Held cut | `445eb6e4b7b762b67289452d6d3deabcf5a2957fbc05e481124bd4bfdef51342` |
+| Rejoin B | `15bbe089327a91940416c6a68e8dd4fe5c76f90ce70bbc597ca393e4df025f44` |
 
 ### Installed voter replacement reads and auxiliary quota refusal
 
@@ -21267,6 +21285,13 @@ identified a successful `WRITE_ZEROES` request for the middle block,
 not a fallback write of zeros. The controller killed all three voter VMs
 before writer drain or flush. The original and a different writer checked
 all three blocks exactly after reopen and returned their grants.
+
+The same Linux zeroout and discard check passed independently on the
+`tidefs/tidefs@eb989707` install, without RXE in this fixture. Both the
+original and successor writer verified the zeroed block and its guards
+and returned their grants after all three voter guests were cut and
+reopened. Log SHA-256:
+`413586ea2cd2da5dd8083187d62a1da2d5b02048eca6c2f269922bce83c2885e`.
 
 The Rocq model checks refusal, confirmed admission, and the result given
 exact replay; it does not prove that the media or the kernel preserve it.
