@@ -8126,8 +8126,7 @@ impl PoolDatasetOwner {
                 self.filesystem.idle_reclaim_turn_owed = false;
                 let keys = Arc::clone(&protection.keys);
                 before_mutation();
-                return match self.drain_local_reclaim_queue_with_limit(max_items, true, Some(&keys), false)
-                {
+                return match self.drain_idle_queue(max_items, &keys) {
                     Ok(stats) => Ok(IdleReclaimSlice {
                         entries_drained: stats.entries_drained,
                         ..IdleReclaimSlice::default()
@@ -8355,6 +8354,33 @@ impl PoolDatasetOwner {
             self.persist_local_reclaim_queue(true)?;
         }
 
+        self.drain_persisted_reclaim_queue(limit, rotate, idle_protection, close_batch)
+    }
+
+    fn drain_idle_queue(&mut self, limit: usize, keys: &HashSet<ObjectKey>) -> Result<ReclaimDrainStats> {
+        self.ensure_mutation_allowed("drain mounted reclaim queue")?;
+        if let Some(pending) = self.pending_reclaim_queue_publication()? {
+            let keyspace = self.object_keyspace();
+            if let Err(error) = pending.persist(&mut self.store, keyspace) {
+                // The last checkpoint may have shortened the live queue.
+                // Leave both queues alone and start no handoff on refusal.
+                if pending.refused_before_write(&self.store, &error) {
+                    return Ok(ReclaimDrainStats { entries_drained: 0 });
+                }
+                return Err(error);
+            }
+        }
+        self.store.pool_mut().sync_all()?;
+        self.drain_persisted_reclaim_queue(limit, true, Some(keys), false)
+    }
+
+    fn drain_persisted_reclaim_queue(
+        &mut self,
+        limit: usize,
+        rotate: bool,
+        idle_protection: Option<&HashSet<ObjectKey>>,
+        close_batch: bool,
+    ) -> Result<ReclaimDrainStats> {
         let batch = {
             let q = self.filesystem.reclaim_queue.lock().unwrap();
             let limit = limit.min(LOCAL_RECLAIM_BATCH);
@@ -8683,20 +8709,12 @@ impl PoolDatasetOwner {
         } else if let Some(pending) =
             reclaim_persistence::pending(&self.store, keyspace, candidate)?
         {
-            let result = pending.persist(&mut self.store, keyspace);
-            if mounted && self.store.can_protect_coupled_raw_root()
-                && matches!(pending, reclaim_persistence::PendingQueue::Paged { .. })
-                && matches!(&result, Err(FileSystemError::PoolRuntime(
-                    tidefs_pool_runtime::PoolRuntimeError::Store(StoreError::NoSpace)
-                )))
-                && !self.store.publication_requires_reopen()
-            {
-                // The raw queue publisher reports a started publication as
-                // uncertain. Here the selected index and original replay
-                // entries still own the completed handoffs; retry later.
-                return Ok(false);
+            match pending.persist(&mut self.store, keyspace) {
+                Err(error) if mounted && pending.refused_before_write(&self.store, &error) => {
+                    return Ok(false);
+                }
+                result => result.map(|()| true),
             }
-            result.map(|()| true)
         } else {
             Ok(false)
         };

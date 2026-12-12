@@ -96,6 +96,17 @@ pub(crate) enum PendingQueue {
 }
 
 impl PendingQueue {
+    /// A coupled raw publication reports an error after its first write as
+    /// uncertain. Only a clean capacity refusal can skip optional cleanup.
+    pub(crate) fn refused_before_write(&self, runtime: &PoolRuntime, error: &FileSystemError) -> bool {
+        matches!(self, Self::Paged { .. })
+            && matches!(error, FileSystemError::PoolRuntime(
+                tidefs_pool_runtime::PoolRuntimeError::Store(tidefs_local_object_store::StoreError::NoSpace)
+            ))
+            && runtime.can_protect_coupled_raw_root()
+            && !runtime.publication_requires_reopen()
+    }
+
     pub(crate) fn persist(
         &self,
         runtime: &mut PoolRuntime,
