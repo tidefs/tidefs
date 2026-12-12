@@ -17962,6 +17962,13 @@ impl PoolDatasetOwner {
     }
 
     fn do_commit_with_snapshot_admission(&mut self, protect_snapshot_append: bool) -> Result<()> {
+        let group = &self.filesystem.commit_group;
+        let prior_schedule = (
+            group.phase,
+            group.phase_start,
+            group.trigger,
+            group.backpressure_active,
+        );
         let mut published = false;
         let mut replay_undo = None;
         let result = self.do_commit_inner(&mut published, &mut replay_undo, protect_snapshot_append);
@@ -17969,8 +17976,14 @@ impl PoolDatasetOwner {
             if published {
                 // A selected root is not subject to rollback, even if a later readback fails.
                 self.arm_mutation_reopen_fence();
-            } else if let Some(undo) = replay_undo {
-                undo.restore(&mut self.filesystem.state, &mut self.filesystem.extent_allocator);
+            } else if !self.mutation_requires_reopen() {
+                if let Some(undo) = replay_undo {
+                    undo.restore(&mut self.filesystem.state, &mut self.filesystem.extent_allocator);
+                }
+                // Keep accepted work in the same group without signaling durability.
+                let group = &mut self.filesystem.commit_group;
+                (group.phase, group.phase_start, group.trigger, group.backpressure_active) =
+                    prior_schedule;
             }
         }
         result
