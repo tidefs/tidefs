@@ -16,8 +16,13 @@ const FS: DatasetId = DatasetId([4; 16]);
 const JOURNAL: [u8; 32] = [3; 32];
 
 fn created(path: &Path) -> LocalPool {
+    created_with_frames(path, 96)
+}
+
+fn created_with_frames(path: &Path, frames: u64) -> LocalPool {
     let mut pool =
-        LocalPool::create_new(path, ID, 2 * LABEL_AREA_BYTES + 96 * FRAME_BYTES as u64).unwrap();
+        LocalPool::create_new(path, ID, 2 * LABEL_AREA_BYTES + frames * FRAME_BYTES as u64)
+            .unwrap();
     pool.create_filesystem(FS).unwrap();
     pool.create_file(FS, b"source", b"kept file").unwrap();
     pool.create_file(FS, b"target", b"displaced file").unwrap();
@@ -228,5 +233,75 @@ fn descriptor_cuts_select_old_namespace_and_cursor_or_new_pair() {
         assert_eq!(voter.cursor(), cursor);
         assert_eq!(voter.read(b"target").unwrap(), b"kept file");
         assert!(matches!(voter.read(b"source"), Err(Error::NameNotFound)));
+    }
+}
+
+#[test]
+fn two_interrupted_attempts_leave_exact_fit_or_one_frame_short() {
+    let temp = tempfile::tempdir().unwrap();
+    let reference = temp.path().join("reference");
+    let mut local = created(&reference);
+    local.rename_file(FS, b"source", b"target").unwrap();
+    drop(local);
+    let after = verified(&reference);
+    for tail in [13, 14] {
+        let path = temp.path().join(format!("member-{tail}"));
+        // Two files and enrollment, then a 32-frame warm reservation.
+        drop(created_with_frames(&path, 22 + 32 + tail));
+        let seed = verified(&path);
+        LocalPool::bind_filesystem(&path, ID, FS, 1, seed, || Ok(((), JOURNAL))).unwrap();
+        let binding = FilesystemBinding {
+            dataset: FS,
+            slot: 1,
+            seed,
+            journal: JOURNAL,
+        };
+        let entry = FilesystemRenameStamp {
+            index: 6,
+            term: 2,
+            entry: [8; 32],
+            before: seed,
+            after,
+        };
+        let open = || {
+            FilesystemVoterMember::open(&path, ID, binding, |_| {
+                Ok(FilesystemApplyCursor::from_seed(seed))
+            })
+            .unwrap()
+        };
+        let apply = |mut voter: FilesystemVoterMember| {
+            voter.apply_committed_rename(entry, b"source", b"target", RenameMode::Replace, 6)
+        };
+        assert_eq!(open().enrollment_limit().unwrap().1, Some(32 + tail));
+        for _ in 0..2 {
+            let before = fs::read(&path).unwrap();
+            let published = apply(open()).unwrap();
+            // Undo only the edited descriptor. Retain the takeover, both
+            // seals and every submitted frame as of a cut before backup.
+            let sector = (1 + published.generation.get() as usize % 2) * FRAME_BYTES;
+            let backup = before.len() - LABEL_AREA_BYTES as usize + sector;
+            let f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            for at in [sector, backup] {
+                f.write_all_at(&before[at..at + FRAME_BYTES], at as u64)
+                    .unwrap();
+            }
+            f.sync_all().unwrap();
+        }
+        let before = fs::read(&path).unwrap();
+        let voter = open();
+        // Seven frames went to the interrupted retry. The next takeover
+        // needs one more allocator before it can append the replacement.
+        let remaining = tail - 7 - 1;
+        voter.check_edit_space(remaining).unwrap();
+        assert!(matches!(
+            voter.check_edit_space(remaining + 1),
+            Err(Error::NoSpace)
+        ));
+        if tail == 13 {
+            assert!(matches!(apply(voter), Err(Error::NoSpace)));
+            assert_eq!(fs::read(&path).unwrap(), before);
+        } else {
+            apply(voter).unwrap();
+        }
     }
 }

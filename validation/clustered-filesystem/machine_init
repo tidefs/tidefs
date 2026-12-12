@@ -62,6 +62,7 @@ if [ "$slot" -le 3 ]; then
             (read -r arm </dev/ttyS0 && [ "$arm" = 'ARM-ROOT-CUT' ] || fail 'arm root cut';
              : >/run/hold-root-copy; echo 'FS-ROOT-CUT-ARMED') &
             ;;
+        retry) : >/run/hold-root-copy; root_cut=backup ;;
         primary|none) ;;
         *) fail 'invalid root cut' ;;
     esac

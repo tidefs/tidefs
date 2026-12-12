@@ -78,8 +78,15 @@ def stage(opts):
     helpers['certificates'](cert)
     roots = set()
     for i in VOTERS:
-        compact = opts.repair_full_window or opts.reuse_cut
-        capacity = 2 * LABEL_AREA + 64 * BLOCK if compact else opts.member_mib << 20
+        capacity = opts.member_mib << 20
+        if opts.reuse_cut:
+            capacity = 2 * LABEL_AREA + 64 * BLOCK
+        elif opts.repair_full_window:
+            # The seed and first reservation end at block 53. One takeover
+            # allocator plus five rename or six byte-edit frames per retry.
+            charge = 6 if opts.operation == 'rename' else 7
+            retries = 2 if opts.repeat_replay_cut else 1
+            capacity = 2 * LABEL_AREA + (53 + retries * charge) * BLOCK
         fmt = ('--reclaimable',) if opts.reuse_cut else ()
         seed.run('pool', 'create', POOL, *seed.member(i)[1], '--file-devices',
                  '--member-bytes', str(capacity), *fmt)
@@ -602,11 +609,37 @@ def interrupted_replay(opts, m, root, slot, member, before, image):
     print(f'voter {slot} cut before backup root; exact committed edit at index {first[-1][0]}', flush=True)
 
     abandoned_limit = plant_abandoned_frame(member) if opts.abandoned_frame else None
+    if opts.repeat_replay_cut:
+        seal, other = windows(member)
+        start = int.from_bytes(seal[40:48], 'little')
+        end = member.stat().st_size - LABEL_AREA
+        demand = 6 if opts.operation == 'rename' else 7
+        require(seal == other and seal[:8] == b'TIDEWIN1' and end - start == 2 * demand * BLOCK,
+                'first cut did not leave exactly two attempts')
+        m.start(slot, 'retry-cut', root_cut='retry')
+        m.wait('cold replay paused before backup', lambda: m.heard(slot, 'FS-HOLD-ROOT backup '))
+        require(not m.heard(slot, 'listening on') and not m.heard(slot, 'holder service on'),
+                'interrupted retry exposed a service')
+        m.stop(slot, cut=True)
+        roots = root_slots(member)
+        retry = max(roots, key=root_generation)
+        require(roots[:2] == roots[2:] and root_generation(retry) == root_generation(stable) + 1
+                and retry[136:200] == seed_catalog, 'retry selected more than the allocator')
+        require(committed_edits(cold_journal(opts, slot, 'retry-journal') / 'journal', count) == first,
+                'retry changed the pending edit')
+        seal, other = windows(member)
+        limit = int.from_bytes(seal[40:48], 'little')
+        require(seal == other and end - limit == demand * BLOCK,
+                f'retry left {(end - limit) // BLOCK} frames for another {demand}-frame attempt')
+        interrupted = member.read_bytes()[start:limit]
+        print(f'same edit cut twice before backup; retry stranded only {demand} frames', flush=True)
     m.start(slot, 'replay-cut', root_cut='primary')
     m.wait('cold replay paused before its primary root write', lambda: m.heard(slot, 'FS-HOLD-ROOT primary '))
     require(not m.heard(slot, 'listening on') and not m.heard(slot, 'holder service on'),
             'replay exposed a service before confirming its root')
     m.stop(slot, cut=True)
+    if opts.repeat_replay_cut:
+        require(member.read_bytes()[start:limit] == interrupted, 'replay overwrote the interrupted retry')
     after = root_slots(member)
     primary = max(after[:2], key=root_generation)
     backup = max(after[2:], key=root_generation)
@@ -615,7 +648,7 @@ def interrupted_replay(opts, m, root, slot, member, before, image):
             and root_generation(backup) == root_generation(primary) + 1
             and backup[72:104] == primary[-32:]
             and after[1 - parity] == after[3 - parity],
-            'second cut did not leave exactly one new, linked catalog in the backup')
+            'final cut did not leave exactly one new, linked catalog in the backup')
     if abandoned_limit is not None:
         with member.open('rb', buffering=0) as f:
             require(os.pread(f.fileno(), BLOCK, abandoned_limit - BLOCK) == ABANDONED,
@@ -742,7 +775,7 @@ def workload(opts):
         require(m.heard(5, 'FS-REPLACEMENT-EXACT'), 'replacement marker missing')
         for slot in VOTERS:
             m.stop(slot, cut=True)
-        require(len(m.boots) == 8 + opts.replay_cut, f'wrong independent boot count: {len(m.boots)}')
+        require(len(m.boots) == 8 + opts.replay_cut + opts.repeat_replay_cut, f'wrong independent boot count: {len(m.boots)}')
     if opts.repair_full_window or opts.reuse_cut:
         after = member.read_bytes()
         require(after == pre_cold_image[: repair_at] + replay_witness[2] + pre_cold_image[repair_at + BLOCK:],
@@ -791,6 +824,8 @@ def main():
                    help='plant an unreferenced nonzero block in the prior reservation before cold replay')
     p.add_argument('--repair-full-window', action='store_true',
                    help='require in-place cold descriptor repair with all append credit consumed')
+    p.add_argument('--repeat-replay-cut', action='store_true',
+                   help='interrupt the same unselected edit again before the final exact-fit replay')
     p.add_argument('--reuse-cut', action='store_true',
                    help='warm seven writes and cut before root selection on a reclaimable member')
     p.add_argument('--accel', choices=('kvm', 'tcg'), default='kvm')
@@ -812,6 +847,8 @@ def main():
     if args.reuse_cut and (not args.replay_cut or args.operation != 'overwrite' or args.repair_full_window
                            or args.abandoned_frame or args.member_mib != 8):
         p.error('--reuse-cut requires --raw-members --replay-cut --overwrite and its own compact size')
+    if args.repeat_replay_cut and not args.repair_full_window:
+        p.error('--repeat-replay-cut requires --repair-full-window')
     if args.repair_full_window and (not args.replay_cut or args.member_mib != 8):
         p.error('--repair-full-window sets its own compact raw-member size and requires --replay-cut')
     if args.abandoned_frame and not args.replay_cut:

@@ -283,12 +283,21 @@ frame within the original voter’s reservation after the first cut. The
 second cut checks that replay placed the new catalog beyond that reservation
 and did not overwrite the abandoned frame.
 
-Add `--repair-full-window` to run the replay cuts on 2.25 MiB raw members.
-The second cut must leave the entire append reservation sealed. Cold
-startup completes the selected root copy in place, without appending a
-frame or allocating another generation. The fixture compares the complete
-image and allows only the exact root sector to change. This does not
-reclaim space for subsequent edits.
+Add `--repair-full-window` to leave exactly one attempt beyond the first
+abandoned window. On these raw members, the takeover allocator and rename
+need six frames together. An overwrite or resize needs seven including the
+allocator. Stop the VM after the backup root is durable. The entire arena
+must be sealed. The next boot must repair only the missing primary sector,
+without allocating another generation. The test compares the full image.
+
+Add `--repeat-replay-cut` to that command to leave room for two attempts.
+The test kills the same voter twice before the edited backup root write:
+once on the original operation and once on its first retry. Both cuts must
+leave the same committed edit pending. The first retry must seal only its
+allocator and that edit. The final attempt must leave the interrupted
+retry’s frames intact, use the exact remaining space and pass the same
+backup-only cut and sector repair check. This tests VM loss, not physical
+power loss or a guarantee of space before the quorum commits.
 
 Run `voter.py --mounted --exhaust-overwrite` for the low-capacity FUSE
 case. Linux overwrite and truncate must return `ENOSPC` without changing
