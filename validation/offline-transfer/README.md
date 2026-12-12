@@ -81,6 +81,31 @@ admission, clustered I/O, or physical power loss.
 | Identical producer and receiver closure manifests | `35949fe78b63b443cb353d2780968af38e0510797068f31efe06c22848d3b733` |
 | Receiver runtime hash list | `a10826e5a63621fb797dea3862b5de1ffe61ee95e38d7e24a49b4344a5d4a15b` |
 
+### Linux 7.3.8 receiver
+
+On December 12, 2026, the disconnected, empty receiver passed on exact
+`tidefs/tidefs@d9d221b273b6ae5c18f71b58c96408af8ba32319`. All six invalid
+inputs were refused before import. The receiver matched all 28 closure
+entries to the signed metadata, checked the imported NAR bytes, and
+installed all four outputs. The packaged boot image and both native
+modules selected Linux `7.3.8`.
+
+The installed package recovered the acknowledged FUSE rename and ublk
+flush after two guest cuts and refused corrupted reads on both carriers.
+Native VFS reopened the FUSE-selected root read-only and recovered the
+file bytes and hard link. The native block test cut after the first flush,
+replayed the pending index growth, and verified all 2,048 blocks through
+ublk. The test used a disposable key and guest cuts, not an official
+signature or a physical power cut. It covers neither clustered I/O nor
+performance acceptance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Gate log | `eab9961335806e9f5dc65c2bb17f54eaec387bb36774d9c928a3a9f22a4f3015` |
+| Transferred archive (71,883,489 bytes) | `c7127df9f9b3580c622a5ba1ac2baa0e21f73d67a21c1e6bd4fe35f8575918ea` |
+| Identical producer and receiver closure manifests | `f17c818c360549bdbf91a64c82e44a9a8ce01c928ab43e54f0373295fcdd783f` |
+| Receiver runtime hash list | `30a64800867d973f23f65cd16eed3f2535af54558f940fb06571dd0489ca4e06` |
+
 ## Verify a transferred bundle
 
 Before receiving a bundle, obtain the full expected Git revision and the

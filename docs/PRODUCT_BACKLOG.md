@@ -2050,14 +2050,13 @@ POSIX coverage and matched performance remain open.
 
 <a id="offline-stable-kernel-receiver"></a>
 
-**Taken — session four: run the empty offline receiver after the kernel migration.**
-The receiver requests `linuxKernelStable` but still selects module paths and
-vermagic for Linux 7.0.0. Check the release binding, then use the authenticated
-kernel and the exact installed native modules without accepting a mixed or
-ambiguous release. Repeat the six pre-import refusals and all three existing
-recovery histories on the exact published package. Scope: the receiver in
-[`validation/offline-transfer`](../validation/offline-transfer/README.md), not
-the kernel patch set or native module implementation.
+**The empty offline receiver passed on Linux 7.3.8.**
+The receiver no longer hard-codes a kernel release. On exact published
+`tidefs/tidefs@d9d221b273b6ae5c18f71b58c96408af8ba32319`, it refused six
+invalid inputs before import, verified 28 closure paths and both native
+modules, and passed all three local recovery histories. See the
+[installed result](../validation/offline-transfer/README.md#linux-738-receiver).
+This does not qualify an official release, clustered I/O, or performance.
 
 <a id="offline-operator-profile-install"></a>
 
