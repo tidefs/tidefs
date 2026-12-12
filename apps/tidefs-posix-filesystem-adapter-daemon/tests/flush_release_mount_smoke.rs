@@ -216,3 +216,69 @@ fn flush_release_open_close_clean_file_returns_no_error() {
     let readback = fs::read(&path).expect("read clean file after close");
     assert!(readback.is_empty(), "clean file must be empty after close");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires /dev/fuse and mount permission on a disposable Linux guest"]
+fn buffered_sync_capacity_refusal_preserves_visible_and_reopened_bytes() {
+    use std::os::unix::fs::{FileExt, OpenOptionsExt};
+    use std::time::Duration;
+    use tidefs_local_filesystem::{
+        LocalFileSystem, LocalFileSystemOpenConfig, LocalStorageAllocatorPolicy,
+        RootAuthenticationKey, content_chunk_size, vfs_engine_impl::VfsLocalFileSystem,
+    };
+    use tidefs_posix_filesystem_adapter_daemon::fuse_vfs_adapter::FuseVfsAdapter;
+
+    let _guard = serial_test_guard();
+    let scratch = tempfile::tempdir().unwrap();
+    let store = scratch.path().join("store");
+    let mount = scratch.path().join("mount");
+    fs::create_dir(&store).unwrap();
+    fs::create_dir(&mount).unwrap();
+    let grain = u64::from(content_chunk_size());
+    let key = RootAuthenticationKey::demo_key();
+    let mut fs = LocalFileSystem::open_with_allocator_policy_and_root_authentication_key(
+        &store,
+        LocalFileSystemOpenConfig {
+            options: Default::default(),
+            allocator_policy: LocalStorageAllocatorPolicy::new(2 * grain, 128),
+            root_authentication_key: key,
+            encryption: None,
+            compression: None,
+            log_device_device_path: None,
+            recovery_policy: Default::default(),
+            block_devices: None,
+        },
+    ).unwrap();
+    fs.create_file("/payload", 0o600).unwrap();
+    fs.replace_file("/payload", &[0x31; 32]).unwrap();
+    fs.create_snapshot("keep").unwrap();
+    fs.replace_file("/payload", &[0x42; 32]).unwrap();
+    fs.fsync_all().unwrap();
+    let adapter = FuseVfsAdapter::new(Box::new(VfsLocalFileSystem::new(fs))).unwrap();
+    let session = fuser::spawn_mount2(adapter, &mount, &[]).unwrap();
+    assert!(session.wait_until_initialized(Duration::from_secs(5)).unwrap());
+    let path = mount.join("payload");
+    let file = OpenOptions::new().read(true).write(true).custom_flags(libc::O_SYNC).open(&path).unwrap();
+    let refused = file.write_at(&[0x51], grain).unwrap_err();
+    assert_eq!(refused.raw_os_error(), Some(libc::ENOSPC));
+    let mut prefix = [0; 32];
+    file.read_exact_at(&mut prefix, 0).unwrap();
+    assert_eq!(prefix, [0x42; 32]);
+    let mut byte = [0];
+    let n = file.read_at(&mut byte, grain).unwrap();
+    let visible_len = file.metadata().unwrap().len();
+    let sync = file.sync_all().err().and_then(|error| error.raw_os_error());
+    let close = close_fd(file.into_raw_fd()).err().and_then(|error| error.raw_os_error());
+    let teardown = session.join();
+    eprintln!("buffered sync refusal: live_len={visible_len} tail_count={n} tail={} sync_errno={sync:?} close_errno={close:?} teardown={teardown:?}", byte[0]);
+
+    let reopened = LocalFileSystem::open_with_root_authentication_key(&store, Default::default(), key).unwrap();
+    let durable = reopened.read_file("/payload").unwrap();
+    assert_eq!(durable.len(), 32);
+    assert_eq!(durable, prefix);
+    eprintln!("buffered sync refusal: reopened_len={}", durable.len());
+    assert_eq!((visible_len, n), (32, 0), "refused synchronous bytes remained visible");
+    assert_eq!((sync, close), (None, None));
+    teardown.unwrap();
+}
