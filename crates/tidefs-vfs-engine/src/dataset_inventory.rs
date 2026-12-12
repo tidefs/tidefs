@@ -11,6 +11,7 @@ pub struct DatasetInventoryRow<'a> {
     pub kind: String,
     pub used: Option<u64>,
     pub available: Option<u64>,
+    pub last_observed: bool,
     pub mountpoint: Option<&'a str>,
 }
 
@@ -21,12 +22,18 @@ pub fn dataset_inventory_table<'a>(
 ) -> String {
     let headers = ["NAME", "TYPE", "USED", "AVAILABLE"];
     let mut widths = headers.map(str::len);
-    let size = |bytes: Option<u64>| {
-        bytes.map_or_else(|| "-".to_string(), |bytes| units.display(bytes).to_string())
-    };
     let rows: Vec<_> = rows
         .into_iter()
         .map(|row| {
+            let size = |bytes: Option<u64>| {
+                bytes.map_or_else(|| "-".into(), |bytes| {
+                    let mut text = units.display(bytes).to_string();
+                    if row.last_observed {
+                        text.insert(0, '~');
+                    }
+                    text
+                })
+            };
             let cells = [row.name, row.kind, size(row.used), size(row.available)];
             for (width, cell) in widths.iter_mut().zip(&cells) {
                 *width = (*width).max(cell.chars().count());
@@ -56,11 +63,11 @@ mod tests {
         let text = dataset_inventory_table([
             DatasetInventoryRow {
                 name: "tank".into(), kind: "filesystem".into(), used: Some(0),
-                available: Some(u64::MAX), mountpoint: Some("/mnt/tank"),
+                available: Some(u64::MAX), last_observed: false, mountpoint: Some("/mnt/tank"),
             },
             DatasetInventoryRow {
                 name: "tank/a-dataset-name-longer-than-the-old-column-width/volume".into(),
-                kind: "volume".into(), used: None, available: None, mountpoint: None,
+                kind: "volume".into(), used: None, available: None, last_observed: false, mountpoint: None,
             },
         ], ByteUnits::Raw);
         let mut lines = text.lines();

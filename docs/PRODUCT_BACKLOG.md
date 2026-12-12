@@ -5,11 +5,13 @@ The [README product contract](../README.md#product-contract) defines the product
 Start with [delivery order](#delivery-order), [shared storage implementation](#shared-storage-implementation),
 and [operator acceptance](#operator-acceptance).
 
-**Taken — operator dataset listing under writes (snajpagent).** Keep mounted
-filesystem space visible in `ds ls` while the Pool writer is held. Mark any
-last observed values as such; preserve exact live and unavailable reporting.
-Scope: local mounted owner inventory, its text/JSON output, and a real FUSE
-held-writer regression.
+**Local dataset listing retains space values during writes.** When the Pool
+writer is busy, `ds ls` shows the last observed `USED` and `AVAILABLE` for
+visible mounted filesystems, prefixed with `~`. JSON marks that pair with
+`"space_sample": "last_observed"`; a fresh sample is `"current"`. Without a
+valid observation, the values remain unavailable. A held-member FUSE test
+checks both rows before release, a concurrent child read, and exact reopen.
+This changes the report, not allocation, quota, or offline accounting.
 
 **Local mounted filesystem usage follows accepted changes.** `ds ls` and
 `fs get space.used` used to keep charging a removed file until the next
@@ -6713,8 +6715,8 @@ The nonzero-offset child read still completed during the held writer.
 Neither status change alters stop or export completion.
 
 **Live FUSE catalog listing during writes.** The CLI reads committed dataset
-identities and registered mountpoints independently of the data writer. It
-omits space values when it cannot sample them. The real member-barrier check
+identities and registered mountpoints independently of the data writer. Current builds also identify the last
+observed space values when the writer is busy. The original member-barrier check
 returned both mounted filesystems in text and JSON before releasing the
 writer; the previous build refused. Both files matched after reopen and
 capacity returned after release. Catalog changes are visible only after

@@ -1190,6 +1190,7 @@ fn print_dataset_rows(pool: Option<&str>, rows: &[DatasetListRow], json: bool) {
             kind: row.dataset_type.to_string(),
             used: row.used_bytes,
             available: row.available_bytes,
+            last_observed: false,
             mountpoint: row.mountpoint.as_deref(),
         }
     }), crate::output::units());

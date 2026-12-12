@@ -567,6 +567,15 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                            "--active-worker-limit", "4", "--devices", member)
             assert rejected.returncode != 0 and "another owner holds the Pool" in rejected.stderr, rejected
             assert not worker_threads(("tidefs-read-", "tidefs-write-", "tidefs-csum-"))
+        if catalog_mode == "last-observed":
+            result = ctl("ds", "ls", "--pool", name, "--json")
+            assert result.returncode == 0, (result.stdout, result.stderr)
+            before_stall = {item["name"]: item for item in json.loads(result.stdout)["items"]}
+            assert len(before_stall) == 2, before_stall
+            for item in before_stall.values():
+                # The older binary has no sample marker; it is the negative control.
+                assert item.get("space_sample", "current") == "current", item
+                assert item["used"] > 0 and item["available"] > 0, item
         # Open handles in advance so only READ, not LOOKUP or OPEN, is probed.
         if placement:
             writer = start("write-A", writer_path)
@@ -692,7 +701,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             query = ["dataset", "list", "--pool", name] if catalog_mode else ["pool", "status", name]
             expected = catalog_mode or status_mode
             for arguments in ([], ["--json"]):
-                process = sp.Popen([cli, *query, *arguments], env=env,
+                process = sp.Popen([cli, *query, "--units=raw", *arguments], env=env,
                                    stdout=sp.PIPE, stderr=sp.PIPE, text=True)
                 pending_status.append(process)
                 try:
@@ -700,7 +709,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 except sp.TimeoutExpired:
                     assert expected == "blocked", "live query waited behind the barrier"
                 else:
-                    if expected == "ready":
+                    if expected in ("ready", "last-observed"):
                         assert process.returncode == 0 and not stderr, (stdout, stderr)
                         if arguments:
                             reply = json.loads(stdout)
@@ -709,11 +718,20 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                             for dataset, mountpoint in ((name, mnt), (name + "/child", read_dir)):
                                 item = rows[dataset]
                                 assert item["mountpoint"] == str(mountpoint), item
-                                assert item["type"] == "filesystem" and item["used"] is None and item["available"] is None, item
+                                assert item["type"] == "filesystem", item
+                                if expected == "last-observed":
+                                    assert item.get("space_sample") == "last_observed", item
+                                    assert (item["used"], item["available"]) == (
+                                        before_stall[dataset]["used"], before_stall[dataset]["available"]), item
+                                else:
+                                    assert item["used"] is None and item["available"] is None, item
                         else:
                             rows = {line.split()[0]: line.split()[1:] for line in stdout.splitlines()}
-                            assert rows[name] == ["filesystem", "-", "-", str(mnt)], rows
-                            assert rows[name + "/child"] == ["filesystem", "-", "-", str(read_dir)], rows
+                            for dataset, mountpoint in ((name, mnt), (name + "/child", read_dir)):
+                                cells = ["-", "-"]
+                                if expected == "last-observed":
+                                    cells = [f"~{before_stall[dataset][field]}" for field in ("used", "available")]
+                                assert rows[dataset] == ["filesystem", *cells, str(mountpoint)], rows
                         pending_status.remove(process)
                         continue
                     assert expected == "busy" and process.returncode == 1, (stdout, stderr)
@@ -909,6 +927,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                     item = rows[dataset]
                     assert item["type"] == "filesystem" and item["mountpoint"] == str(mountpoint), item
                     assert item["used"] > 0 and item["available"] > 0, item
+                    if catalog_mode == "last-observed":
+                        assert item["space_sample"] == "current", item
             else:
                 assert reply["owner_kind"] == "fuse" and reply["members_present"] == 1, reply
                 assert reply["physical_capacity"]["total_bytes"] > 0 and reply["carrier_statfs"]["total_blocks"] > 0, reply
@@ -1112,7 +1132,7 @@ if __name__ == "__main__":
                             help="use a separate attached mount for the writer")
         parser.add_argument("--status-during-barrier", choices=("blocked", "busy"),
                             help="check live status while the mounted writer still holds the member")
-        parser.add_argument("--catalog-during-barrier", choices=("blocked", "busy", "ready"),
+        parser.add_argument("--catalog-during-barrier", choices=("blocked", "busy", "ready", "last-observed"),
                             help="check live catalog listing while the writer still holds the member")
         parser.add_argument("--observe-capacity", choices=("pool-status", "statvfs"),
                             help="query capacity between opening the reader and arming the writer")

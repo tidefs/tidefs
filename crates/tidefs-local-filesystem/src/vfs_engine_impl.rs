@@ -3478,7 +3478,7 @@ fn mounted_scrub_finding_text(violation: &crate::scrub::ScrubViolation) -> Strin
 
 impl SharedPoolDatasetOwner {
     /// List the committed catalog without acquiring the FUSE engine or waiting
-    /// for the Pool writer. Space values are optional observations.
+    /// for the Pool writer. If busy, report the last measured values as such.
     pub fn list_live_datasets(
         &self,
         request: &LivePoolAdminRequest,
@@ -3505,23 +3505,46 @@ impl SharedPoolDatasetOwner {
             .filter(|(_, _, kind, _, _, _)| type_filter.is_none_or(|filter| filter == *kind))
             .collect();
         let mut capacity = BTreeMap::new();
-        match self.try_borrow_checked() {
+        let last_observed = match self.try_borrow_checked() {
             Ok(mut fs) => {
                 // A catalog commit can win the race with the capacity sample.
                 // Never attach measurements from that newer view to these rows.
                 if self.committed_catalog.snapshot().is_some_and(|current| Arc::ptr_eq(&current, &catalog)) {
                     for (_, id, kind, _, _, _) in &entries {
                         if *kind == DatasetType::Filesystem && fs.filesystem_is_attached(*id) {
-                            if let Ok(stats) = fs.attached_dataset_capacity(*id) {
+                            // Read-only observation: do not invalidate open read views.
+                            if let Ok(stats) = fs.owner.attached_dataset_capacity(*id) {
+                                capacity.insert(*id, stats);
+                            }
+                        }
+                    }
+                    // Serialize sample replacement with the observation, not with rendering.
+                    if let Ok(mut last) = self.last_dataset_space.lock() {
+                        for (_, id, _, _, _, _) in &entries {
+                            if let Some(&stats) = capacity.get(id) {
+                                last.insert(*id, stats);
+                            } else {
+                                last.remove(id);
+                            }
+                        }
+                    }
+                }
+                false
+            }
+            Err(Errno::EBUSY) => {
+                if let Ok(last) = self.last_dataset_space.lock() {
+                    for (_, id, kind, _, _, _) in &entries {
+                        if *kind == DatasetType::Filesystem && mountpoint(id).is_some() {
+                            if let Some(&stats) = last.get(id) {
                                 capacity.insert(*id, stats);
                             }
                         }
                     }
                 }
+                true
             }
-            Err(Errno::EBUSY) => {}
             Err(_) => return live_admin_error(1, "live owner Pool lock poisoned"),
-        }
+        };
         if wants_json {
             let values: Vec<_> = entries
                 .iter()
@@ -3536,6 +3559,7 @@ impl SharedPoolDatasetOwner {
                         "type": dataset_type.to_string(),
                         "used": row_used_bytes,
                         "available": row_available_bytes,
+                        "space_sample": row_used_bytes.map(|_| if last_observed { "last_observed" } else { "current" }),
                         "mountpoint": mountpoint,
                         "id": id.to_string(),
                         "sync": catalog.sync_guarantee(path).ok().map(|value| value.to_string()),
@@ -3569,6 +3593,7 @@ impl SharedPoolDatasetOwner {
                 kind: dataset_type.to_string(),
                 used,
                 available,
+                last_observed,
                 mountpoint,
             }
         });
@@ -8811,24 +8836,44 @@ mod tests {
     }
 
     #[test]
-    fn live_dataset_list_has_committed_rows_without_a_capacity_sample() {
+    fn live_dataset_list_preserves_last_space_pair_without_waiting_for_the_writer() {
         let (engine, _td) = temp_fs();
+        let engine = engine.with_live_mountpoint("/mnt/tank");
         let mut request = LivePoolAdminRequest::new(LivePoolAdminCommand::DatasetList, "tank");
         request.output = LivePoolAdminOutput::MachineJson;
-        let guard = engine.fs.borrow();
-        let response = engine.live_pool_admin_request(&request).unwrap();
-        assert_eq!(response.exit_code, 0);
-        let LivePoolAdminResponseBody::MachineJson(body) = response.body else {
-            panic!("expected committed rows");
+        let row = || {
+            let response = engine.live_pool_admin_request(&request).unwrap();
+            assert_eq!(response.exit_code, 0);
+            let LivePoolAdminResponseBody::MachineJson(body) = response.body else {
+                panic!("expected committed rows");
+            };
+            let parsed: Value = serde_json::from_str(&body).unwrap();
+            parsed["items"][0].clone()
         };
-        let detail: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(detail["items"][0]["name"], "tank");
-        assert_eq!(detail["items"][0]["used"], Value::Null);
-        assert_eq!(detail["items"][0]["available"], Value::Null);
+        assert_eq!(row()["space_sample"], "current");
+        let before = row();
+        let mut guard = engine.fs.borrow_mut();
+        guard.create_file("/capacity-fixture", 0o644).unwrap();
+        guard.write_file("/capacity-fixture", 0, &[1; 8192]).unwrap();
+        let busy = row();
+        assert_eq!(busy["name"], "tank");
+        assert_eq!(busy["space_sample"], "last_observed");
+        assert_eq!(busy["used"], before["used"]);
+        assert_eq!(busy["available"], before["available"]);
+        assert!(busy["available"].is_u64());
+
+        let response = engine.fs.list_live_datasets(&request, None, &BTreeMap::new());
+        let LivePoolAdminResponseBody::MachineJson(body) = response.body else {
+            panic!("expected catalog without mount evidence");
+        };
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        assert!(parsed["items"][0]["used"].is_null());
+        assert!(parsed["items"][0]["available"].is_null());
+        assert!(parsed["items"][0]["space_sample"].is_null());
         drop(guard);
-        let response = engine.live_pool_admin_request(&request).unwrap();
-        assert_eq!(response.exit_code, 0);
-        assert!(matches!(response.body, LivePoolAdminResponseBody::MachineJson(_)));
+        let after = row();
+        assert_eq!(after["space_sample"], "current");
+        assert!(after["used"].as_u64().unwrap() > before["used"].as_u64().unwrap());
     }
 
     #[test]
@@ -8896,6 +8941,8 @@ mod tests {
             Value::Null,
             "unmounted filesystem row: {child}"
         );
+        assert_eq!(root["space_sample"], "current");
+        assert!(child["space_sample"].is_null());
         assert!(expected_used > 0);
 
         let human = live_admin(

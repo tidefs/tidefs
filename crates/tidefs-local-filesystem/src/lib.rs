@@ -2701,6 +2701,7 @@ impl Drop for PreparationPermit<'_> {
 pub struct SharedPoolDatasetOwner {
     owner: Arc<Mutex<PoolDatasetOwner>>,
     committed_catalog: tidefs_pool_runtime::CommittedDatasetCatalog,
+    last_dataset_space: Arc<Mutex<BTreeMap<DatasetId, (u64, u64)>>>,
     dataset: [u8; 16],
     read_cache_budget: tidefs_cache_core::Governor,
     member_read_workers: Arc<std::sync::OnceLock<Option<rayon::ThreadPool>>>,
@@ -2728,7 +2729,7 @@ impl SharedPoolDatasetOwner {
     }
 
     fn with_read_cache_budget(
-        owner: PoolDatasetOwner,
+        mut owner: PoolDatasetOwner,
         read_cache_budget: tidefs_cache_core::Governor,
     ) -> Self {
         let dataset = owner.mounted_dataset_id();
@@ -2736,8 +2737,12 @@ impl SharedPoolDatasetOwner {
             read_cache_budget.clone(),
             dataset.into(),
         );
+        let id = DatasetId::from_bytes(dataset);
+        let last_dataset_space = owner.attached_dataset_capacity(id).ok()
+            .map_or_else(BTreeMap::new, |space| BTreeMap::from([(id, space)]));
         Self {
             worker_budget: owner.worker_budget.clone(),
+            last_dataset_space: Arc::new(Mutex::new(last_dataset_space)),
             committed_catalog: owner.store.committed_dataset_catalog(),
             owner: Arc::new(Mutex::new(owner)),
             read_cache_budget,
@@ -3542,17 +3547,28 @@ impl SharedPoolDatasetOwner {
         let result = owner.close_selected_filesystem(false);
         owner.select_attached_filesystem(previous);
         owner.parked_filesystems.remove(&secondary.dataset);
+        if let Ok(mut last) = self.last_dataset_space.lock() {
+            last.remove(&DatasetId::from_bytes(secondary.dataset));
+        }
         result
     }
 
     /// Open an independent filesystem against this same live Pool runtime.
     pub fn attach_filesystem(&self, path: &str, read_only: bool) -> Result<Self> {
-        let dataset = self
-            .borrow_mut()
-            .attach_filesystem_engine(path, read_only, &self.read_cache_budget)?;
+        let mut owner = self.borrow_mut();
+        let dataset = owner.attach_filesystem_engine(path, read_only, &self.read_cache_budget)?;
+        let id = DatasetId::from_bytes(dataset);
+        let space = owner.owner.attached_dataset_capacity(id);
+        if let Ok(mut last) = self.last_dataset_space.lock() {
+            last.remove(&id);
+            if let Ok(space) = space {
+                last.insert(id, space);
+            }
+        }
         Ok(Self {
             owner: Arc::clone(&self.owner),
             committed_catalog: self.committed_catalog.clone(),
+            last_dataset_space: Arc::clone(&self.last_dataset_space),
             worker_budget: self.worker_budget.clone(),
             read_cache_budget: self.read_cache_budget.clone(),
             member_read_workers: Arc::clone(&self.member_read_workers),
