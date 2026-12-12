@@ -265,6 +265,105 @@ fn recycle_bank_prefers_a_source_not_pinned_by_a_snapshot() {
     eprintln!("snapshot-aware move: reused {source} after {last} writes and recovered both snapshots at {tip}");
 }
 
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
+fn full_bank_finishes_a_move_into_an_existing_group() {
+    let (f, volume) = Fixture::with_slots(64, Some(2));
+    let (mut owner, dev, fd) = f.attach(
+        volume["generation"].as_u64().unwrap(),
+        volume["root_digest"].as_str().unwrap(),
+    );
+    let initial = f.job("status", None);
+    let token = initial["instance"].as_str().unwrap();
+    let rdev = fd.metadata().unwrap().rdev();
+    let seq = format!("/sys/dev/block/{}:{}/diskseq", libc::major(rdev), libc::minor(rdev));
+    let diskseq = fs::read_to_string(&seq).unwrap();
+    let write = |at, value| fd.write_all_at(&Page([value; 4096]).0, at).unwrap();
+
+    write(12288, 0x12);
+    let g = f.job("status", None)["generation"].as_u64().unwrap();
+    f.snap(&"09".repeat(16), token, g);
+    write(0, 0x22);
+    let first = f.tier.join("tidefs-bank-0.tpack");
+    f.job_with_frames("compact-one", Some(token), Some(2));
+    assert_eq!(f.wait("complete")["generation"], g + 3);
+    let group = fs::read(&first).unwrap();
+    assert_eq!(group.len(), 3 * 4096);
+    assert_eq!(u64::from_le_bytes(group[8192 + 40..8192 + 48].try_into().unwrap()), 0);
+
+    write(8192, 0x44);
+    f.job("compact-one", Some(token));
+    assert_eq!(f.wait("complete")["generation"], g + 5);
+    write(16384, 0x55);
+    let cut = g + 6;
+    assert_eq!(f.job("status", None)["generation"], cut);
+    let second = f.tier.join("tidefs-bank-1.tpack");
+    let packs = [first, second].map(|path| {
+        let held = File::open(&path).unwrap();
+        let sealed = fs::read(&path).unwrap();
+        (path, held, sealed)
+    });
+    let before = fs::read(&f.member).unwrap();
+    let mut matching = before.chunks_exact(4096).enumerate()
+        .filter(|(_, bytes)| *bytes == &group[8192..]);
+    let source = matching.next().expect("group's still-local frame").0 * 4096;
+    assert!(matching.next().is_none());
+
+    f.job("recycle-one", Some(token));
+    let end = Instant::now() + Duration::from_secs(8);
+    loop {
+        let status = f.job("status", None);
+        match status["state"].as_str() {
+            Some("complete") => {
+                assert_eq!(status["generation"], cut + 1);
+                assert_eq!(status["instance"], token);
+                break;
+            }
+            Some("pending" | "running") if Instant::now() < end => thread::sleep(Duration::from_millis(5)),
+            _ => panic!("a verified group had the missing destination: {status}"),
+        }
+    }
+    assert_eq!(fs::read(&f.member).unwrap()[source..source + 4096], group[8192..]);
+    assert_eq!(fs::read_dir(&f.tier).unwrap().count(), 2);
+    let mut last = 0;
+    for value in 1..=64 {
+        super::power::write_under_pressure(&fd, 16384, value);
+        last = value;
+        if fs::read(&f.member).unwrap()[source..source + 4096] != group[8192..] {
+            break;
+        }
+    }
+    assert_ne!(fs::read(&f.member).unwrap()[source..source + 4096], group[8192..]);
+    let mut expected = vec![0; 20480];
+    expected[..4096].fill(0x22);
+    expected[8192..12288].fill(0x44);
+    expected[12288..16384].fill(0x12);
+    expected[16384..].fill(last);
+    fd.sync_all().unwrap();
+    let mut live = vec![0; expected.len()];
+    dev.read_exact_at(&mut live, 0).unwrap();
+    assert_eq!(live, expected);
+    assert_eq!(fs::read_to_string(seq).unwrap(), diskseq);
+    let tip = f.job("status", None)["generation"].as_u64().unwrap();
+
+    owner.0.kill().unwrap();
+    assert_eq!(owner.0.wait().unwrap().signal(), Some(9));
+    drop(fd);
+    drop(dev);
+    let reader = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+    let view = reader.recover_pool(tip).unwrap();
+    assert_eq!(view.stamp().generation.get(), tip);
+    assert_eq!(view.read_volume(VOL, 0, expected.len()).unwrap(), expected);
+    expected.fill(0);
+    expected[12288..16384].fill(0x12);
+    assert_eq!(view.read_volume_snapshot(VOL, [9; 16], 0, expected.len()).unwrap(), expected);
+    for (path, held, sealed) in packs {
+        assert_eq!(held.metadata().unwrap().ino(), fs::metadata(&path).unwrap().ino());
+        assert_eq!(fs::read(path).unwrap(), sealed);
+    }
+    eprintln!("full bank: existing group released source {source}, reused after {last} writes, exact cold images at {tip}");
+}
+
 fn exercise_append_pressure(queued_pressure: bool) {
     use tidefs_canonical_frame::{leaf_wire::Tree, root_wire::{self, Decoded}, HEADER_BYTES};
 
