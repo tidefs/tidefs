@@ -854,10 +854,87 @@ def inode_refill_budget(cli, scratch, expected):
     print(f'{expected}: exact FUSE xattrs at the inode allowance and after reopen', flush=True)
 
 
+def snapshot_budget(cli, scratch, expected):
+    work = Path(tempfile.mkdtemp(prefix='snapshot-ram-', dir=scratch))
+    print('fixture:', work, flush=True)
+    with ExitStack() as cleanup:
+        live, saved = Pool(cli, work / 'live', b'l'), Pool(cli, work / 'saved', b's')
+        cleanup.callback(live.close)
+        cleanup.callback(saved.close)
+        live.seed()
+        saved.seed()
+        saved.mount('create-snapshot')
+        saved.ctl('snapshot', 'create', f'{saved.name}@retained')
+        changed = b'x' * len(saved.payload)
+        with saved.file.open('wb', buffering=0) as f:
+            assert f.write(changed) == len(changed)
+            os.fsync(f.fileno())
+        saved.export()
+        slot = configure('one') / 'slot-0'
+        # Snapshot export's explicit store argument currently opens its
+        # fixed member path rather than accepting a device list.
+        store = saved.row / 'store'
+        member = store / '.tidefs-devices' / 'data0.img'
+        member.parent.mkdir(parents=True)
+        os.link(saved.member, member)
+
+        @contextmanager
+        def snapshot(phase, admission):
+            log = saved.row / f'{phase}.log'
+            with log.open('xb') as f:
+                saved.owner = sp.Popen([
+                    cli, 'snapshot', 'export', f'{saved.name}@retained', saved.mnt, '--store', store,
+                ], stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, env=saved.env)
+            deadline = time.monotonic() + 30
+            while not mounted(saved.mnt):
+                assert saved.owner.poll() is None and time.monotonic() < deadline, log.read_text()
+                time.sleep(.025)
+            try:
+                options = sp.check_output(['findmnt', '-rnf', '-M', saved.mnt, '-o', 'OPTIONS'],
+                                          text=True, timeout=5).strip().split(',')
+                assert 'ro' in options, options
+                if expected != 'control':
+                    assert f'snapshot export: cache host admission {admission}' in log.read_text(), log.read_text()
+                with saved.file.open('rb', buffering=0) as f:
+                    assert f.read() == saved.payload
+                    yield f
+            finally:
+                sp.run(['umount', '--no-canonicalize', saved.mnt], check=True, timeout=15)
+                assert saved.owner.wait(timeout=30) == 0 and not mounted(saved.mnt), log.read_text()
+                saved.owner = None
+
+        live.mount('hold-slot')
+        with ExitStack() as reads:
+            live.read(reads, 'reserved')
+            with snapshot('while-slot-held', 'bypassed') as f:
+                assert_locked(slot, True)
+                reads.close()
+                live.export()
+                assert_locked(slot, False)
+                f.seek(0)
+                assert f.read() == saved.payload
+
+        with snapshot('fresh-snapshot', 'reserved'):
+            assert_locked(slot, expected != 'control')
+            live.mount('while-snapshot-open')
+            with ExitStack() as reads:
+                live.read(reads, 'reserved' if expected == 'control' else 'bypassed')
+            live.export()
+        assert_locked(slot, False)
+        saved.mount('live-reopen', '--read-only')
+        assert saved.file.read_bytes() == changed
+        saved.export()
+        assert_locked(slot, False)
+    print(f'{expected}: exact live and snapshot reads; snapshot holds shared slot: {expected != "control"}', flush=True)
+
+
 def main(cli, scratch, replacement_expected, attributes=False, names=False, siblings=False,
          sibling_inodes=False, pool_payload=False, refused_refill=False, expired_names=False,
-         strict_negative=False, rollback_observations=None, inode_refill=None):
+         strict_negative=False, rollback_observations=None, inode_refill=None, snapshot_ram=None):
     require_private_runtime()
+    if snapshot_ram:
+        snapshot_budget(cli, scratch, snapshot_ram)
+        return
     if inode_refill:
         inode_refill_budget(cli, scratch, inode_refill)
         return
@@ -1064,10 +1141,12 @@ if __name__ == '__main__':
                       help='keep an occupied working set when a refill would exceed the Pool ceiling')
     mode.add_argument('--inode-refill', choices=('protected', 'control'),
                       help='check inode replacement when FUSE replies share the allowance')
+    mode.add_argument('--snapshot-ram', choices=('shared', 'control'),
+                      help='check shared host admission for read-only snapshot mounts')
     mode.add_argument('--rollback-observations', choices=('bounded', 'below-limit', 'control'),
                       help='check live rollback below or above the FUSE observation limit')
     args = parser.parse_args()
     main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
          args.replacement, args.attributes, args.names, args.siblings, args.sibling_inodes,
          args.pool_payload, args.refused_refill, args.expired_names, args.strict_negative,
-         args.rollback_observations, args.inode_refill)
+         args.rollback_observations, args.inode_refill, args.snapshot_ram)

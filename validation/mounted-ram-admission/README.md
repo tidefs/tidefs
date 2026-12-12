@@ -1,7 +1,8 @@
 # Host RAM reservation for mounted read caches
 
-An ordinary Linux FUSE Pool owner can reserve one 40 MiB envelope from a
-host policy: 32 MiB for whole-file payload copies and 8 MiB for inode ARC
+An ordinary Linux FUSE Pool owner or a read-only snapshot export can reserve
+one 40 MiB envelope from the host policy: 32 MiB for whole-file payload
+copies and 8 MiB for inode ARC
 records and daemon attribute and name replies. The respective per-dataset
 limits are 16 MiB and 4 MiB. A retained attribute reply counts as 256 bytes
 of inode weight. Positive and negative name replies count their inline
@@ -55,8 +56,8 @@ deny retention; it cannot let a second attachment bypass the dataset cap.
 An explicitly zero-frame reader does not reserve anything. Neither
 admission nor local reservation release changes quorum, grant return, or
 frame validation.
-Nonparticipating mount namespaces, older versions, snapshot exports,
-clustered FUSE, rebuild-only mounts, native mounts and other block paths
+Nonparticipating mount namespaces, older versions, clustered FUSE,
+rebuild-only mounts, native mounts and other block paths
 are outside this policy. It is not a cluster-wide limit.
 
 ## Verify on Linux FUSE
@@ -83,6 +84,14 @@ directory, slot, and `limit` file. In each case the next owner must bypass
 retention and read exact data. In the directory cases the original slot
 stays locked until its owner exports, and a fresh mount can then reserve
 it again.
+
+Add `--snapshot-ram shared` to verify that a read-only snapshot export
+shares the slot with ordinary live mounts. The snapshot reads exact bytes
+without retention when a live mount holds the slot. A fresh export can
+then reserve it and force the live mount to bypass retention. The test
+reopens the live dataset and verifies that it contains the later data,
+not the snapshot bytes. Use `--snapshot-ram control` with the old binary
+to reproduce the unaccounted snapshot mount.
 
 Add `--replacement protect` to the Python command to test the clean
 payload policy. The runner fills all 256 entries, drops a reused file's
