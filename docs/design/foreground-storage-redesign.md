@@ -3981,7 +3981,9 @@ strict reopen, and reclaim with both survivor births still selected before
 claiming a write saving or restored protection.
 
 Keep scratch, provider slots, and publication credit separate from these
-payload charges. A space budget cannot establish a repair deadline.
+payload charges. The [restoration service check](ec-restoration-service.md)
+requires reserved service on the exact assignment and a time bound through
+verified selection. A space budget cannot establish a repair deadline.
 
 Sum the assignments for each loss history per destination, then take the
 maximum across alternatives and add the outstanding charges once. Use
