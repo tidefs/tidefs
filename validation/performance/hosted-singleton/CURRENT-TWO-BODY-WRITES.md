@@ -105,3 +105,36 @@ not the shared read pool. No runtime change or performance claim follows.
 | Linux CLI | `573ee43e2323b9a69d0a7af1bc7f7426ddaee3c26e344be4e6b35a6abac0e4d5` |
 | Linux provider | `55a0bb8c033f7ebd7231b8e7837dd4d965ff935d7770b39ae21c51c378e5261f` |
 | Successful run log | `25e38ebc7d33d34ecf340563d19abbae8eaa16ab57cc16c3b655d3730e8fb2c8` |
+
+
+## Previously selected range was not reused
+
+The next private candidate refreshed the protection set after a verified
+raw inventory change, without dropping in-flight grants. The mounted
+fixture selected both bodies, saved a snapshot, and truncated B. While
+the snapshot existed, a new full write used a different range and
+snapshot scrub verified the retained bytes.
+
+After snapshot deletion, the owner synced 90 one-MiB pressure files but
+still used raw inventory epoch 2. A second run unlinked ten of the
+pressure files and left an eight-second idle interval. The result was
+unchanged. Reading the first run's stopped image found the exact 112-byte
+locator still in its append stream, with about 30.6 MiB of append space
+remaining. A follow-up used the receipt's exact target to verify a detached
+body during retirement. That change did not produce the required selection
+in the same mounted workload. These runs do not establish which admission
+condition kept the checkpoint from selecting or that all workloads fail.
+
+Do not promote this path or lower the raw checkpoint threshold to make
+the fixture pass. The [design](../../../docs/design/foreground-storage-redesign.md#select-a-bounded-mapping-update-not-a-new-member-inventory)
+keeps raw inventory rollover for control storage. A mounted retire and
+reuse must be driven by the allocation state selected with the Pool root.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private exact-target candidate | `e7305a1ef99246eebf9850a38e81b35dcbbebc0b` |
+| Mounted fixture with idle interval | `abcd91a8afd0a318f709922eef712f58eb735ba9` |
+| Rocq selection model | `7eb869fadc35ab793c522fdfafd2d0c127724252` |
+| Linux candidate CLI | `6788aab94927af9f9b1f71c28c5ad3254bd2e9684c5dc6f2b6778c3d55694a72` |
+| First run's stopped-image observations | `b41d801c9883ec5978c065a1ce2bbe103504c481d3a1f606c72d407917e2e7ff` |
+| Final mounted refusal to qualify | `40478d1dfc6f2138b5ffa43d54eaa20d927cfcdce1ba586797446afa11be3ce9` |
