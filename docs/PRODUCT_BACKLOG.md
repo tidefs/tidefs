@@ -483,9 +483,15 @@ framework is a deliverable.
 
 #### First changes on the existing local paths
 
-**Taken — session six, handoff only:** trace what files and volumes can
-share in the current placement path before mixed datasets. Specify the
-first joint carrier check. No claim on publisher, allocator or carrier code.
+For admission and publication, start with [one shared checkpoint decision](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#share-the-checkpoint-decision-before-changing-the-format)
+on the existing format. Coordinate with the mounted transaction and
+volume FLUSH work. Use [held writes](../validation/power-cut/README.md#mixed-low-space-refusal-and-reopen)
+in both directions on the singleton, then [both sync orders](../validation/power-cut/README.md#ordinary-mirrored-pool-guest-loss-after-both-carriers-sync)
+on the mirror. Cross the framed batch limit. After a clean decline, sync
+the held write on its original descriptor. Separately fail after preparation
+begins. Check fencing and exact acknowledged data after recovery, not
+survival of unsynced writes. The separate mirror file path is a control, not
+evidence that it used combined file preparation.
 
 - **Recover the same Pool through either owner.** Extend the [interrupted
   reservation case](../validation/power-cut/README.md#recover-an-interrupted-receipt-reservation-on-an-ordinary-ublk-mirror)

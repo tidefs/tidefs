@@ -33,6 +33,61 @@ ordering and evacuation. Extend them with two policies on one roster, then
 exercise the same cases through the installed carriers. Those tests describe
 the physical layer. They do not establish dataset policy support.
 
+### Share the checkpoint decision before changing the format
+
+Start with one imported local Pool. Hold a successful unsynced file write
+while flushing a named volume, then exchange the roles. The first writer
+must still be able to sync. Either writer can lose the opportunity to batch
+without losing space already promised to it. This is a joint check of the
+existing placement path, not a request to commit the two writes together.
+
+At `9c175f0c6` the two paths already meet in [PoolRuntime](../crates/tidefs-pool-runtime/src/lib.rs)
+at `try_select_shared_checkpoint`. **Reuse that call.** The gap is what
+each caller decides before and after it:
+
+| Caller | Keep with the caller | Move into the shared decision |
+| --- | --- | --- |
+| [Filesystem persistence](../crates/tidefs-local-filesystem/src/persistence.rs) | Build the root update, transaction metadata and exact reclaim candidate. Bound the scratch copy of the queue. Distinguish unchanged snapshots from a multi-root change. | `try_combined` and `try_publish_combined_filesystem_checkpoint` test singleton eligibility. Preserve the restriction on the current combined operation. A generic mirror capability does not qualify its reclaim handoff. |
+| [Volume writeback](../crates/tidefs-pool-runtime/src/lib.rs) | Check the predecessor, pack dirty leaves, encode the new map and volume root. Keep clean sync, quorum apply and dirty local publication distinct. | The `batch` and `mirror_batch` branches test layout, watermark and size before `publish_volume_writeback`. Pass a bounded dependency list to the same decision. Do not equate its byte count with the framed physical cost. |
+
+**One change through both callers.** Keep the current fixed protection
+and on-disk records. Pass the operation kind, predecessor, borrowed immutable
+dependencies, root size, protected claims and who retires the predecessor.
+Runtime owns the claims and authority restrictions. [Pool](../crates/tidefs-local-object-store/src/pool/mod.rs)
+owns roster, generation room, placement, framing, contiguous append space and
+the readback bound. A small volume batch can still exceed the shared limit
+once the Pool root and receipts are included. Keep cheap rejections ahead of
+expensive encoding, but use one definition of each physical limit. Delete
+the duplicate shape decisions in these callers when switching them over.
+
+Treat the result at the boundary of **this attempt**:
+
+- **Not eligible, no write started:** retain the predecessor and every
+  claim. The caller can use its existing separate preparation only if that
+  path independently funds the same operation. A prior receipt refill is
+  not undone by declining a later batch.
+- **Selected and verified:** install the successor once. Settle only its
+  covered claims and answer each waiter at its own durability requirement.
+- **Error:** propagate the cause. Never route an error through the decline
+  branch. If the result is uncertain, fence and reopen before retrying.
+
+Use the [per-member quote](design/pool-writeback-and-reuse.md#keep-every-accepted-write-payable)
+for both paths. In particular, account for the difference between the file
+grant floor and workspace in `reserve_volume_edit` and the other pending
+payloads passed as `protected_data` at flush. Trace where each obligation
+remains covered. Neither adding the same grant twice nor assuming the first
+capacity check still holds is safe. This is a source-level question to test,
+not an attribution of a recovery failure.
+
+**What would reject the change?** On the same installed build exercise
+both sides of the physical bound, including a request whose payload fits
+but whose framed batch does not. Confirm which path actually ran. Reject a
+missing guard byte, lost grant, retry after a started error, or a successful
+sync that cannot be recovered. Compare usable capacity, sync latency and
+member work against the previous build with identical protection. A higher
+batch rate alone is not a win. Do not expose a per-dataset knob until the
+[mixed-policy readers and writers](design/mixed-dataset-recovery.md) agree.
+
 ## Bind the promise before admitting work
 
 Use the existing [property registry](../crates/tidefs-dataset-properties/src/lib.rs),
