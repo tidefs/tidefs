@@ -14448,11 +14448,26 @@ copy's failure behavior. Keep the current serial Store barriers: a worker
 per batch did not produce a repeatable gain. This is separate from reclaim,
 strict checkpoint prepare, and the multi-parent buffered close path.
 
-Session four is also testing whether the bounded plain mirror copy can
-reuse its private checked source buffer to encode the destination identity.
-Keep destination-owned chunks, exact receipt checks, and all barriers.
-Keep the existing path for redirects, transformed data, and failed checks.
-Require a matched mounted cost and recovery result before changing `master`.
+**Not landed: reusing the checked plain copy buffer.** The installed
+control and candidate both returned `EIO` on an injected member seal
+failure, preserved the empty destination, and recovered the exact sparse
+copy after a retry and owner loss. Reusing the private buffer avoided two
+128 KiB copies and two allocations in the encoder for the two-leaf copy.
+The counter does not measure other allocation, I/O, or barrier work.
+
+The pinned `generic/001` row and copy witness passed in all six runs on
+Linux `7.0.0-44-generic`. Control row times were 45.73, 41.89, and 41.92 s;
+candidate times were 44.96, 44.18, and 46.19 s. The candidate lost two of
+three pairs, with a 44.96 s median against 41.92 s for the control. Keep the
+current implementation. These were stock-kernel diagnostics with separate
+clean export, not a forwarded `syncfs` or OpenZFS comparison. Bounded copy
+placement and shared reclaim remain open.
+
+| Trial artifact | SHA-256 |
+| --- | --- |
+| Installed control CLI (`tidefs/tidefs@9052530a`) | `feb07ae67f7b80b79a2200533a8aa9091a8c4a0c50ffc477d6a9b55bb5063405` |
+| Installed unshipped candidate CLI | `5517b7da6dee377312f4317c52aea10f6dd799c0e8dee43855bc9387d675af2e` |
+| Matched row and seal results | `6e75b53441182eb3cf72a17e2e48daa3d54c77895306f9afdd968b352dbe6fd0` |
 
 A separate stock-kernel trace on the installed `tidefs/tidefs@83f6647c`
 completed the pinned copy-and-rename row and its independent copy witness.
