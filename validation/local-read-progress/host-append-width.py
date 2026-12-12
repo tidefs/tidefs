@@ -70,7 +70,7 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress):
         def request(index, operation):
             point = points[index] / ('guard' if operation == 'read' else 'payload')
             process = sp.Popen(['python3', __file__, 'actor', operation, point], stdin=sp.PIPE,
-                               stdout=sp.PIPE, env=env)
+                               stdout=sp.PIPE, env=env, bufsize=0)
             jobs.append(process)
             expect(process, b'open\n')
             return process
