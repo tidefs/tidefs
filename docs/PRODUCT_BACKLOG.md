@@ -1355,10 +1355,10 @@ same mount and after reimport.
   Two repeats each on `c89211e6` and `0b79bdad`, using the same fixture,
   recovered exact warm and cold bytes before grant return and write handoff.
   In all four repeats voter 2 eventually reported a fresh majority too.
-  That does not isolate a persistent non-source leader or identify the failed
-  check. For session nine's existing quorum and holder-route work, force a
-  different voter to lead and correlate the first restored read with the
-  fresh witness. Keep minority refusal and the same open Linux descriptor.
+  The [alternate-voter diagnostic](#installed-alternate-voter-recovery-diagnostic)
+  later observed a separate cold-read failure. Neither test explained the
+  original warm failure. Keep the same open Linux descriptor and verify the
+  first restored warm and cold requests independently.
 - **Matched `generic/001` failed its time limit.** On the same installed
   CLI, Linux `7.4.0-070400rc6-generic` forwarded FUSE `syncfs`. An owner
   kill before the handles closed and a fresh import recovered all 786,470
@@ -1389,6 +1389,37 @@ same mount and after reimport.
 | Forwarded `syncfs` and cold recovery | `298906f9712884dd9f06e6ea3b60d665e3e72329e8e7f4931cf1566651317e1c` |
 | Matched xfstests row (six runs) | `c929e9759cd5c81603ce3813d8334ae6dfb1214e5fe743ee6812bdc7f2b458f3` |
 | Stock copy and rename trace analysis | `503d74a004d09f2e1f04a62b9f432d627e62802c793c8f1165a8f5fcca7cd195` |
+
+### Installed alternate-voter recovery diagnostic
+
+On stock Linux `7.0.0-44-generic`, a private switch kept frame source voter 2
+out of Raft through the first batch of restored warm reads. It left holder
+RPC and RXE paths connected. Voter 1 reported a fresh majority. Both default
+installs, `c89211e6` and `2840641d`, refused minority reads on the same
+open ublk descriptor and then returned the exact warm data and holes.
+The recorded warm holder calls went to voter 1. Its startup report alone
+is not an ongoing witness.
+
+When the switch restored the source's Raft link, `c89211e6` completed the
+first cold read and the writer handoff. `2840641d` returned `EIO` at
+sector 16400 on that cold read. The switch saw the source accept the TCP
+connection on port 19203, acknowledge the first client payload and reset
+without sending TLS payload. The same `2840641d` install passed warm and
+cold recovery and handoff without the extra Raft cut, when the source
+reported a majority. The affected cluster runtime source was unchanged
+between the split arms. This distinguishes a cold source-control failure
+from the earlier warm `EIO`; it neither attributes a regression to a
+particular change nor establishes why the source reset the connection.
+Session nine owns the route and quorum work. Compare the source's first
+frame authorization against the exact pair and voter reply, including the
+source's local leadership observation, without relaxing minority refusal
+or retrying the first cold read in the fixture.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Three-arm summary | `5587a1b6a5dd3b6cb5e2727e30f2a0209683749a58de8025becb83a805cb0136` |
+| Failing Linux reader console | `71b6e441af879ed88243245e57c7ee69721862849328b4e9750e4d0a323dfcb4` |
+| Failing split-arm switch trace | `f0b70b541f00a5d4cab86d7604987153934186ff7e54b08eaa4c0ac53e263e5b` |
 
 ### Installed nonzero truncate and refill repeat
 
