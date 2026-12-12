@@ -10210,6 +10210,11 @@ Keep direct placement and investigate the preparation and verification
 cost without dropping the readback or changing the selector. See the
 [direct-ingest evidence](../validation/performance/hosted-singleton/DIRECT-INGEST.md).
 
+**Taken — snajpagent, restore ingest drain before writable admission.**
+Specify replayable filesystem ingest's durable locator, protected finishing
+space, and exact restart/retirement cuts. No new acknowledgement, log wire
+format, writable import behavior, or change to replayable block volumes.
+
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left
 261,427 bytes, too little for a 512 KiB modeled drain. Reserving the drain
