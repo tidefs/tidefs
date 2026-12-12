@@ -5420,6 +5420,12 @@ old chunk, syncs its replacement, then submits the verified old result to
 the punch. The filesystem rejects the stale result and reopen preserves
 the replacement bytes outside the punched range.
 
+**Taken — detach clean aligned default FUSE allocation growth (snajpagent):**
+use the verified resize predecessor when `fallocate` starts at or beyond a
+clean, chunk-aligned EOF. Keep live quota, unwritten extent reservation and
+publication guarded. Verify progress through held member reads and exact
+size, block count and bytes on reopen; keep a short old tail guarded.
+
 **Clean in-bounds partial FUSE ZERO_RANGE with KEEP_SIZE verifies up to
 two boundary chunks outside the Pool lock.** An unrelated writer synced
 during the held left or right boundary read; both baselines waited.
