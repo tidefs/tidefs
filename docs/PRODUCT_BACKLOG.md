@@ -6952,10 +6952,12 @@ guarded flush. The file and volume reopened byte-for-byte. The general
 fallback and failures still withdraw views; placement, receipt selection,
 and standalone ublk are unchanged.
 
-**Taken — keep unrelated read views across FUSE KEEP_SIZE zeroing (snajpagent):**
-keep the untouched inode readable during a held member sync. The zeroed
-inode must use its current view, and an ENOSPC refusal must retain the old
-bytes and accounting while withdrawing view admissions. No growth changes.
+**FUSE KEEP_SIZE zeroing withdraws only the edited inode's view on success.**
+On primary and attached mounts, an untouched file read during a held member
+sync. The zeroed file's existing handle waited and returned zeros. Reopen
+verified the original EOF and the block charge for one newly reserved hole.
+An oversized reservation returned `ENOSPC` without changing bytes or block
+charges, and both reads waited afterward. Grow-and-zero is unchanged.
 
 **FUSE hole punch withdraws only the edited inode's read view.** During a
 held member sync, an untouched file on the same mount read its exact 1 MiB

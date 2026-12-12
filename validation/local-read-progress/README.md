@@ -330,6 +330,12 @@ and return zeros; its untouched neighbor must complete before release. Use
 to test the same case on the primary mount. Reopen checks the hole and both
 files' exact bytes.
 
+Replace `--punch reader` with `--zero-reader reserve` to check a KEEP_SIZE
+zero that reserves one new chunk. The same overlap controls apply. Use
+`--zero-reader enospc --second-file serial --expect-wait` to check a refused
+reservation: both reads wait, and reopen confirms the original data, EOF,
+and block count.
+
 For the reverse stall, use `child --nonzero-offset --sibling-writer
 --primary-reader --read-first --require-overlap`. The primary reader opens
 with `O_RDWR | O_DIRECT`, so it cannot use a retained read view. The
