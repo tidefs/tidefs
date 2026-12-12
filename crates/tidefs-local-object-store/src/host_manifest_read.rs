@@ -57,46 +57,21 @@ fn check_ranges(ranges: [(u64, usize); 2]) -> io::Result<usize> {
     Ok(ranges[0].1 + ranges[1].1)
 }
 
-/// One submitted read. The socket becomes readable only after the worker
-/// drops its member, import lock and output descriptors. The import lock
-/// protects takeover even if the submitting owner exits without polling.
-pub struct PendingManifestFrames {
+#[derive(Debug)]
+struct HostStatus {
     stream: UnixStream,
-    output: File,
-    len: usize,
-    status: [u8; 4],
+    bytes: [u8; 4],
     received: usize,
 }
 
-impl PendingManifestFrames {
-    /// Register this descriptor until the reply or EOF has been consumed.
-    pub fn readiness(&self) -> BorrowedFd<'_> {
-        self.stream.as_fd()
+impl HostStatus {
+    fn new(stream: UnixStream) -> Self {
+        Self { stream, bytes: [0; 4], received: 0 }
     }
 
-    /// Wait for terminal custody without consuming or validating any payload.
-    /// A valid reply or EOF is terminal; a timed-out wait is not.
-    pub fn drain(&mut self, timeout: Duration) -> io::Result<()> {
-        let deadline = std::time::Instant::now() + timeout;
-        self.stream.set_nonblocking(false)?;
-        while self.received < self.status.len() {
-            let wait = deadline.saturating_duration_since(std::time::Instant::now());
-            if wait.is_zero() { return Err(io::ErrorKind::TimedOut.into()); }
-            self.stream.set_read_timeout(Some(wait))?;
-            match self.stream.read(&mut self.status[self.received..]) {
-                Ok(0) => break,
-                Ok(count) => self.received += count,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(())
-    }
-
-    /// Receive both exact frames, with no retry on media when custody was lent.
-    pub fn poll(&mut self) -> io::Result<Option<Vec<u8>>> {
-        while self.received < self.status.len() {
-            match self.stream.read(&mut self.status[self.received..]) {
+    fn poll(&mut self) -> io::Result<Option<()>> {
+        while self.received < self.bytes.len() {
+            match self.stream.read(&mut self.bytes[self.received..]) {
                 Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
                 Ok(count) => self.received += count,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -104,10 +79,56 @@ impl PendingManifestFrames {
                 Err(error) => return Err(error),
             }
         }
-        match i32::from_le_bytes(self.status) {
-            0 => (),
-            errno if errno > 0 => return Err(io::Error::from_raw_os_error(errno)),
-            _ => return Err(invalid("invalid host manifest status")),
+        match i32::from_le_bytes(self.bytes) {
+            0 => Ok(Some(())),
+            errno if errno > 0 => Err(io::Error::from_raw_os_error(errno)),
+            _ => Err(invalid("invalid host I/O status")),
+        }
+    }
+
+    fn read_until(&mut self, timeout: Duration) -> io::Result<Option<()>> {
+        let deadline = std::time::Instant::now() + timeout;
+        self.stream.set_nonblocking(false)?;
+        while self.received < self.bytes.len() {
+            let wait = deadline.saturating_duration_since(std::time::Instant::now());
+            if wait.is_zero() { return Err(io::ErrorKind::TimedOut.into()); }
+            self.stream.set_read_timeout(Some(wait))?;
+            match self.stream.read(&mut self.bytes[self.received..]) {
+                Ok(0) => return Ok(None),
+                Ok(count) => self.received += count,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Err(io::ErrorKind::TimedOut.into()),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(Some(()))
+    }
+}
+
+/// One submitted read. The socket becomes readable only after the worker
+/// drops its member, import lock and output descriptors. The import lock
+/// protects takeover even if the submitting owner exits without polling.
+pub struct PendingManifestFrames {
+    status: HostStatus,
+    output: File,
+    len: usize,
+}
+
+impl PendingManifestFrames {
+    /// Register this descriptor until the reply or EOF has been consumed.
+    pub fn readiness(&self) -> BorrowedFd<'_> {
+        self.status.stream.as_fd()
+    }
+
+    /// Drain the descriptor handoff up to the supplied deadline.
+    pub fn drain(&mut self, timeout: Duration) -> io::Result<()> {
+        self.status.read_until(timeout).map(|_| ())
+    }
+
+    /// Receive both exact frames, with no retry on media when custody was lent.
+    pub fn poll(&mut self) -> io::Result<Option<Vec<u8>>> {
+        if self.status.poll()?.is_none() {
+            return Ok(None);
         }
         if !fcntl_get_seals(&self.output)?.contains(immutable_seals()) || self.output.metadata()?.len() != self.len as u64 {
             return Err(invalid("host manifest output is not sealed at the exact size"));
@@ -135,7 +156,7 @@ pub fn post(directory: &Path, member: &File, import_fence: &File, ranges: [(u64,
     if send_request(&stream, &request, [member.as_fd(), import_fence.as_fd(), output.as_fd()])? != request.len() {
         return Err(invalid("partial host manifest request"));
     }
-    Ok(PendingManifestFrames { stream, output, len, status: [0; 4], received: 0 })
+    Ok(PendingManifestFrames { status: HostStatus::new(stream), output, len })
 }
 
 fn copy_frames(member: &File, output: &File, ranges: [(u64, usize); 2]) -> io::Result<()> {
@@ -281,39 +302,60 @@ pub(crate) enum AppendTransfer {
 }
 
 impl AppendWriter {
-    // The existing owner still owns this whole write boundary; no raw table
-    // or selector authority crosses the socket. Only bounded sealed input does.
     pub(crate) fn transfer(&self, member: &File, offset: u64, bytes: &[u8]) -> AppendTransfer {
-        let Some(fence) = self.import_fence.upgrade() else { return AppendTransfer::NotSent; };
-        let staged = (|| -> io::Result<_> {
+        match self.post(member, offset, bytes) {
+            Ok(None) => AppendTransfer::NotSent,
+            Ok(Some(pending)) => AppendTransfer::Posted(pending.wait(Duration::from_secs(5))),
+            Err(error) => AppendTransfer::Posted(Err(error)),
+        }
+    }
+
+    // Only the bytes and physical custody leave this owner. Ok(None) means
+    // definitely unsent; a posting error cannot authorize a local write.
+    pub(crate) fn post(&self, member: &File, offset: u64, bytes: &[u8]) -> io::Result<Option<PendingAppend>> {
+        let Some(fence) = self.import_fence.upgrade() else { return Ok(None); };
+        let stage = (|| -> io::Result<_> {
+            if !(1..=MAX_APPEND).contains(&bytes.len()) || offset.checked_add(bytes.len() as u64).is_none() {
+                return Err(invalid("invalid host append bounds"));
+            }
             let stream = connect_lane(&self.directory, "append-write")?;
-            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
             let input: File = memfd_create("tidefs-append-input", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?.into();
             input.write_all_at(bytes, 0)?;
             fcntl_add_seals(&input, immutable_seals())?;
             Ok((stream, input))
         })();
-        let Ok((mut stream, input)) = staged else { return AppendTransfer::NotSent; };
+        let Ok((stream, input)) = stage else { return Ok(None); };
         let mut request = [0; APPEND_REQUEST_BYTES];
         request[..4].copy_from_slice(&APPEND_MAGIC);
         request[4..12].copy_from_slice(&offset.to_le_bytes());
         request[12..].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
-        // Any partial or unobserved request is conservatively ambiguous.
-        // Never repeat this member write once descriptor transfer was tried.
-        let result = (|| {
-            if send_request(&stream, &request, [member.as_fd(), fence.as_fd(), input.as_fd()])? != request.len() {
-                return Err(invalid("partial host append request"));
-            }
-            stream.set_nonblocking(false)?;
-            let mut status = [0; 4];
-            stream.read_exact(&mut status)?;
-            match i32::from_le_bytes(status) {
-                0 => Ok(()),
-                errno if errno > 0 => Err(io::Error::from_raw_os_error(errno)),
-                _ => Err(invalid("invalid host append status")),
-            }
-        })();
-        AppendTransfer::Posted(result)
+        if send_request(&stream, &request, [member.as_fd(), fence.as_fd(), input.as_fd()])? != request.len() {
+            return Err(invalid("partial host append request"));
+        }
+        Ok(Some(PendingAppend(HostStatus::new(stream))))
+    }
+}
+
+/// The connected socket stands only for the transfer, never a durability
+/// witness. A status is sent after the worker drops its raw descriptors.
+#[must_use = "a posted append must be collected or its owner fenced"]
+#[derive(Debug)]
+pub struct PendingAppend(HostStatus);
+
+impl PendingAppend {
+    pub fn readiness(&self) -> BorrowedFd<'_> {
+        self.0.stream.as_fd()
+    }
+
+    pub fn poll(&mut self) -> io::Result<Option<()>> {
+        self.0.poll()
+    }
+
+    fn wait(mut self, timeout: Duration) -> io::Result<()> {
+        if self.0.read_until(timeout)?.is_none() {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        self.poll()?.ok_or_else(|| invalid("host append has no completion"))
     }
 }
 
