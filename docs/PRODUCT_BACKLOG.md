@@ -12865,9 +12865,12 @@ refused a selected receipt absent from the recovered inventory and kept
 an older receipt that the newer inventory retained. Writable repair
 preserved that decision. No new reservation or publication behavior.
 
-**Taken — snajpagent, measure append credit spent at writable ingest recovery.**
-Compare read-only open, member open, and full writable PoolRuntime open
-with a selected volume reclaim cursor. No allocator or publication change.
+**Writable open can spend append credit before returning the owner.**
+The [Linux regression](design/recovered-ingest-drain.md#recover-the-exact-liability-under-the-pool-owner)
+observed a 5,064-byte reduction in Data append credit while resuming a
+selected volume reclaim cursor. Read-only and clean writable opens did
+not advance the record frontier. Restore any future ingest hold before
+reclaim resumes, not after open returns. No runtime change.
 
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left

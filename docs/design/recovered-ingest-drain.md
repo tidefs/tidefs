@@ -88,6 +88,28 @@ additional finishing charge if exact verified reuse or accounting proves
 it no longer needs to be written. If uncertain, keep both occupancy and the
 remaining finishing bound and refuse new admission if their sum does not fit.
 
+Writable `PoolRuntime::open` can spend append credit before it returns
+the owner. On a 64 MiB Linux file-backed singleton, read-only open left
+a selected volume reclaim cursor pending. Opening the writable Pool
+alone left the record frontier at 35. Constructing the runtime on that
+same Pool handed off four objects, advanced the root generation from
+5 to 7, moved the record frontier from 35 to 70, and reduced available
+Data append credit by 5,064 bytes. The retained volume read back exactly
+before and after recovery. A second writable open with no pending cursor
+advanced neither the root nor the record frontier and spent no append
+credit. This is a measured credit change, not a byte charge to use for
+other reclaim plans. Linux log SHA-256:
+`722496a62ace5af1fe58202eb275d3aff381bcc887ac7d8402545f87acf8898d`.
+
+Restoring an ingest hold in a mount callback or immediately after
+`PoolRuntime::open` returns is therefore too late. In the proposed first
+singleton slice, restore it during open, after authenticating the selected
+descriptor and before resuming the volume reclaim cursor. If that recovery
+work cannot account for the hold, leave the cursor pending rather than
+let it consume finishing space. This test did not cover mutations during
+earlier member open or multi-member repair; audit those separately before
+admitting either geometry.
+
 ## Make restart use the same space
 
 An ordinary append grant that fits once does not fund arbitrarily many

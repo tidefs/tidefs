@@ -9385,6 +9385,85 @@ mod tests {
     }
 
     #[test]
+    fn writable_open_spends_append_credit_before_returning_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "released", 43);
+        create_volume(&mut owner, "retained", 44);
+        for (name, value) in [("released", 0x43), ("retained", 0x44)] {
+            let mut volume = owner.open_volume(name).unwrap();
+            volume.write_blocks(&owner, 0, &[value; 4096]).unwrap();
+            volume.flush(&mut owner).unwrap();
+        }
+        let candidates = publish_volume_destroy_with_pending_reclaim(&mut owner, "released");
+        assert!(!candidates.is_empty());
+        let pending_generation = owner.generation();
+        let pending_records = owner.pool().raw_member_next_records();
+        let config = owner.pool().config().clone();
+        let device = dir.path().join("device.img");
+        drop(owner);
+
+        let check_guard = |owner: &PoolRuntime| {
+            let volume = owner.open_volume("retained").unwrap();
+            assert_eq!(volume.read_blocks(owner, 0, 1).unwrap(), [0x44; 4096]);
+        };
+        let read_only = || {
+            PoolRuntime::open_block_devices_read_only(
+                dir.path(), std::slice::from_ref(&device), "tank",
+                PoolRedundancyPolicy::default(), &StoreOptions::default(),
+            ).unwrap()
+        };
+        let inspect = read_only();
+        check_guard(&inspect);
+        assert_eq!(inspect.generation(), pending_generation);
+        assert_eq!(inspect.pool().raw_member_next_records(), pending_records);
+        assert_eq!(inspect.pending_volume_reclaim_objects(), candidates.len() as u64);
+        assert_eq!(inspect.last_volume_reclaim_outcome().handed_off_objects, 0);
+        drop(inspect);
+
+        let pool = Pool::open(config.clone(), PoolProperties::default(), &StoreOptions::default()).unwrap();
+        assert_eq!(pool.raw_member_next_records(), pending_records);
+        // Quote both sides on the same writable Pool incarnation. A cold
+        // open can already withhold generation refill credit; do not
+        // compare this quote to a warm writer's preceding allowance.
+        let before = pool.raw_data_append_credit().unwrap().unwrap();
+        let owner = PoolRuntime::open(pool).unwrap();
+        let after = owner.pool().raw_data_append_credit().unwrap().unwrap();
+        let recovered_records = owner.pool().raw_member_next_records();
+        let recovered_generation = owner.generation();
+        assert!(after < before, "append credit: {before} -> {after}");
+        assert!(recovered_generation > pending_generation);
+        let (&member, &first) = pending_records.iter().next().unwrap();
+        assert_eq!(pending_records.len(), 1);
+        let last = recovered_records[&member];
+        assert!(last > first);
+        assert_eq!(owner.pending_volume_reclaim_objects(), 0);
+        let outcome = owner.last_volume_reclaim_outcome();
+        assert_eq!(outcome.handed_off_objects, candidates.len() as u64);
+        assert!(outcome.handoff_error.is_none());
+        check_guard(&owner);
+        println!("open recovery handed off {} objects; generation {pending_generation}->{recovered_generation}; \
+                  next record {first}->{last}; append credit {before}->{after} ({} bytes spent)",
+                 candidates.len(), before - after);
+        drop(owner);
+
+        let inspect = read_only();
+        check_guard(&inspect);
+        assert_eq!(inspect.generation(), recovered_generation);
+        assert_eq!(inspect.pool().raw_member_next_records(), recovered_records);
+        assert_eq!(inspect.pending_volume_reclaim_objects(), 0);
+        drop(inspect);
+
+        let pool = Pool::open(config, PoolProperties::default(), &StoreOptions::default()).unwrap();
+        let before_clean_open = pool.raw_data_append_credit().unwrap();
+        let owner = PoolRuntime::open(pool).unwrap();
+        assert_eq!(owner.pool().raw_data_append_credit().unwrap(), before_clean_open);
+        assert_eq!(owner.pool().raw_member_next_records(), recovered_records);
+        assert_eq!(owner.generation(), recovered_generation);
+        check_guard(&owner);
+    }
+
+    #[test]
     fn volume_reclaim_retry_protects_recreated_object_lifetime() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
