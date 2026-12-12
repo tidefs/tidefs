@@ -5847,6 +5847,14 @@ seek offsets before export and exact bytes after reopen. Live layout and
 dirty ranges still determine the result; a fenced owner does not admit a
 detached read.
 
+**Taken — session six, preserve EOF on refused extending FUSE ZERO_RANGE.**
+An installed 64 MiB singleton returned `ENOSPC` but enlarged a 4 KiB file
+when an extending range could not be funded. Separate admission from
+mutation, preserving prior bytes, EOF, and earlier accepted writes on a
+clean refusal. Exercise a crossing-EOF range and a sparse gap through FUSE,
+including a funded control and reopen. Keep unrelated placement and
+preallocation work with its existing owners.
+
 **FUSE ZERO_RANGE growth can verify the old manifest outside the Pool
 lock.** With seven cold chunks and a reservation starting past a clean,
 chunk-aligned EOF, an unrelated writer synced during the second manifest
