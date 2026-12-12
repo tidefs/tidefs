@@ -62,7 +62,8 @@ IDENTITY = sys.argv[4:] == ['quota-identity']
 HARD_LIMITS = sys.argv[4:] == ['hard-limits']
 LIVE_HARD_LIMITS = sys.argv[4:] == ['live-hard-limits']
 QUOTA_OWNER = sys.argv[4:] == ['quota-owner']
-LIVE_QUOTA_OWNER = sys.argv[4:] == ['live-quota-owner']
+UNMARKED_QUOTA_OWNER = sys.argv[4:] == ['unmarked-quota-owner']
+LIVE_QUOTA_OWNER = sys.argv[4:] == ['live-quota-owner'] or UNMARKED_QUOTA_OWNER
 PAYLOAD_FAULT = sys.argv[4:] == ['payload-fault']
 BUSY = sys.argv[4:] == ['busy-directory']
 ANONYMOUS = sys.argv[4:] == ['anonymous-stage']
@@ -909,23 +910,28 @@ def live_quota_owner(left, right):
     marker = 'user.tidefs.pack-quota-owner'
     owner = f'v1:{left.target.replace("/", ":")}:21:24601'.encode()
     foreign = f'v1:{right.target.replace("/", ":")}:21:24601'.encode()
+    unmarked = UNMARKED_QUOTA_OWNER
     control = os.environ.get('TIDEFS_TEST_ATTACH_ONLY_OWNER') == '1'
     limit = '20:32'
     slots = set(Path('/sys/class/ublk-char').iterdir())
     denied = 'auxiliary pack quota owner mismatch'
     policy = dict(follow=True, quota_identity='21:24601', quota_max_kib=limit)
-    os.setxattr(left.directory, marker, owner, flags=os.XATTR_CREATE)
-    assert project_charge(21) == (20, 2 * BLOCK)
+    if not unmarked:
+        os.setxattr(left.directory, marker, owner, flags=os.XATTR_CREATE)
+    before_stage = BLOCK if unmarked else 2 * BLOCK
+    assert project_charge(21) == (20, before_stage)
 
     staged, release = ROOT / 'owner-stage', ROOT / 'owner-release'
-    with left.attached('owner-link-drift', require_quota_owner=True,
+    with left.attached('owner-link-drift', require_quota_owner=not unmarked,
                        stage_gate=staged, stage_release=release, **policy) as (a, log):
         seq = left.diskseq
         try:
             until(lambda: staged.is_file() and staged.stat().st_size != 0, log.read_text)
             assert tuple(map(int, staged.read_text().split())) == (3 * BLOCK, 3 * BLOCK)
-            assert project_charge(21) == (20, 5 * BLOCK) and not left.packs()
-            os.setxattr(left.directory, marker, foreign, flags=os.XATTR_REPLACE)
+            assert project_charge(21) == (20, before_stage + 3 * BLOCK) and not left.packs()
+            os.setxattr(left.directory, marker, foreign,
+                        flags=os.XATTR_CREATE if unmarked else os.XATTR_REPLACE)
+            assert project_charge(21) == (20, 5 * BLOCK)
         finally:
             release.touch()
         if control:
@@ -938,10 +944,18 @@ def live_quota_owner(left, right):
     if not control:
         assert denied in log.read_text(), log.read_text()
     assert not left.packs() and os.getxattr(left.directory, marker) == foreign
-    os.setxattr(left.directory, marker, owner, flags=os.XATTR_REPLACE)
+    if unmarked:
+        refused = sp.run([CLI, 'block', 'attach', left.target, *left.common, '--pack-follow',
+                          '--pack-copy-dir', left.directory, '--pack-bytes', '12288',
+                          '--pack-quota-identity', '21:24601', '--pack-quota-max-kib', limit],
+                         stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=15)
+        assert refused.returncode != 0 and denied in refused.stdout, refused.stdout
+        assert set(Path('/sys/class/ublk-char').iterdir()) == slots
+        os.removexattr(left.directory, marker)
+    else:
+        os.setxattr(left.directory, marker, owner, flags=os.XATTR_REPLACE)
 
-    # A marker that was present at attach is binding even without the flag
-    # that requires one. The second arm removes it before the next stage.
+    # The second arm changes the admitted marker state before staging.
     trace = ROOT / 'owner-creates'
 
     def creates():
@@ -957,7 +971,10 @@ def live_quota_owner(left, right):
         assert len(workers) == 1, workers
         before = len(creates())
         assert before > 0, 'trace missed the initial pack creation'
-        os.removexattr(left.directory, marker)
+        if unmarked:
+            os.setxattr(left.directory, marker, foreign, flags=os.XATTR_CREATE)
+        else:
+            os.removexattr(left.directory, marker)
         write(a, 0x43)
         if control:
             installed(left, a, 0x43, old=old)
@@ -973,8 +990,8 @@ def live_quota_owner(left, right):
         assert new_attempts, 'attach-only control did not attempt a new pack'
     else:
         assert not new_attempts, new_attempts
-    assert not left.packs() and project_charge(21) == (20, BLOCK)
-    os.setxattr(left.directory, marker, owner, flags=os.XATTR_CREATE)
+    assert not left.packs() and project_charge(21) == (20, 2 * BLOCK if unmarked else BLOCK)
+    os.setxattr(left.directory, marker, owner, flags=os.XATTR_REPLACE if unmarked else os.XATTR_CREATE)
     with left.attached('owner-restored', require_quota_owner=True, **policy) as (a, _):
         installed(left, a, 0x43)
         assert project_charge(21) == (20, 5 * BLOCK)
@@ -982,7 +999,7 @@ def live_quota_owner(left, right):
         with vol.attached('owner-drift-reopen', readonly=True) as (disk, _):
             exact(disk, value)
     assert not left.packs() and not right.packs() and set(Path('/sys/class/ublk-char').iterdir()) == slots
-    print(f'PASS: observed {len(new_attempts)} anonymous creates after marker removal, '
+    print(f'PASS: observed {len(new_attempts)} anonymous creates after marker change, '
           f'{"published" if control else "discarded"} the synced stage after marker drift, '
           'and independently reopened exact member bytes', flush=True)
 

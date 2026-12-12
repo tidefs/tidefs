@@ -15127,10 +15127,15 @@ then reads without retention. After unmount, a read-only import returns
 the distinct, newer live bytes. This covers the local daemon cache, not
 kernel page-cache memory, clustered FUSE, or a cluster-wide limit.
 
-**Taken — Pool cache delivery: bind an explicitly quota-configured Linux
-auxiliary worker to the initially unmarked directory.** A new foreign
-owner marker must stop allocation or publication; restart must not adopt
-stranded packs or relax the quota. Local canonical ublk only.
+**Linux ublk rechecks initially unmarked auxiliary quota directories.**
+When a foreign owner marker was added after the anonymous pack synced,
+the old worker published the pack. The fixed worker discarded it and made
+no new allocation attempt when the marker was added before staging.
+The open device still read exact member bytes; a fresh attach refused the
+foreign marker and worked after the rightful marker was restored. The
+restart regression also confirmed that a stranded pack stays charged but
+is not adopted. This does not make administrative changes atomic with
+allocation or linking, and does not change unconfigured attachments.
 
 Managed Linux ublk readers now lock the dataset allowance on `slot-0`,
 outside its payload cell range. In the [same-dataset regression](../validation/clustered-ublk-cut/#check-the-dataset-lock-across-count-file-replacement),
