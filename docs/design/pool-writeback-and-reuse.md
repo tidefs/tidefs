@@ -53,9 +53,10 @@ recovery contracts match, not its separate catalog or CLI path.
 The useful principles are [OpenZFS transaction-group dirty-data throttling][zfs]
 and [Ceph BlueStore's distinction between overwrite, allocation, and checksum
 units][bluestore]. [Ceph's separation of client and recovery service][mclock]
-is relevant for background work. TideFS should not copy a second database, a new intent log, or a
-scheduler from either project. Its own recovery set and acknowledgement rules
-must be explicit.
+is relevant for background work. TideFS keeps its own recovery set and
+acknowledgement rules. The [transaction writeback handoff](transaction-writeback.md)
+spells out the Pool buffer, reserved per-dataset intent logs, shared memory,
+and throttle. It extends this design without adding another root selector.
 
 ## Named volume map
 
@@ -267,8 +268,10 @@ change is needed.
    only when recovery selects a state including those dependencies. A later
    unknown publication outcome fences further writes until recovery resolves
    it. Do not promise that Linux `syncfs` reaches ordinary FUSE if it does not.
-   Do not add early durable acknowledgement via intent replay before proving
-   it against the same selection and reclaim rules.
+   A [reserved dataset intent log](transaction-writeback.md#reserve-a-persistent-intent-log-per-dataset)
+   may satisfy a replayable reply only after its carrier proves the same
+   selection, dependency, and retirement rules. Final placement still
+   requires selection.
 4. **Retire and reuse.** The current root, all still-admissible predecessor
    roots, snapshots, clones, open handles, and replay prefixes protect exact
    lifetimes. Commit references to immutable graph edges as part of the root

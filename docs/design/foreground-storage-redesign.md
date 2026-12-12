@@ -61,6 +61,11 @@ leadership, every carrier, or every cache or format in TideFS.
 
 ## Design
 
+Use the [transaction writeback handoff](transaction-writeback.md) for
+the next foreground slice: buffer whole transactions, reserve per-dataset
+intent space, and bound writeback and shared memory. Direct I/O joins
+the same live view and durability order.
+
 Keep one Pool publisher. Order **logical changes and the durable commit that
 makes them visible**, not the physical positions, preparation, or completion
 order of their writes. A later file's bytes may be installed while an earlier
@@ -656,7 +661,7 @@ installed callbacks and failure boundaries:
 | --- | --- |
 | Buffered write | Admit the exact returned prefix under ordered live visibility. Reserve enough to carry the accepted bytes and their metadata to a commit or surface a failure. |
 | Dirty close (`FLUSH`) | Complete the required materialization and report its write or barrier failure on that close. The mounted path can also publish under its commit policy; close alone does not promise that every dirty dependency is recoverable. `RELEASE` is not a substitute for reporting the error. |
-| Explicit sync or synchronous write | Establish recoverability of the exact effects covered by the operation, including the metadata needed to find the bytes, under the requested and supported failure policy. In the first slice, verify dependencies and their selection through the existing Pool commit. |
+| Explicit sync or synchronous write | Establish recoverability of the exact effects covered by the operation, including the metadata needed to find the bytes, under the requested and supported failure policy. The existing path verifies selection through the Pool commit. Qualify [durable dataset intent coverage](transaction-writeback.md#reserve-a-persistent-intent-log-per-dataset) before using it as an earlier reply point. |
 | Explicit final-layout requirement | Also verify that the required protection and placement are selected. Recoverability via replay alone does not qualify. |
 
 Capture the exact accepted bytes or namespace effects at admission, including

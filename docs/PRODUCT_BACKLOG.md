@@ -8995,19 +8995,36 @@ selection. Exact evidence for one operation cannot answer another policy
 or cut. Compare through the same recoverable cut and charge the deferred
 work. No close batching, intent, or runtime behavior changed.
 
-**Taken — host-wide foreground read/write executors (snajpagent):**
-Use the [execution invariant](design/foreground-storage-redesign.md#wait-on-the-dependency-not-in-the-owner)
-as an implementation gate. The dispatcher and Pool owner must not wait on
-media, compute, queue credit, or a completion while they own a critical
-section. Apply this across foreground, maintenance and recovery. The next
-runtime gate is independent ordinary file placement on the same member,
-followed by ordered selection through the existing root. Preserve separate
-host-wide lanes and coordinate with the raw allocator/publication owners.
-A [cold replay control](../validation/performance/hosted-singleton/RAW-HEADER-LAST.md)
-rejected header-last staging inside the current append tail: a refill of
-another length let the scanner discover a record inside staged payload
-bytes. Carry the range in recoverable allocation geometry before testing
-mounted reuse. No runtime change landed.
+**Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
+Use the [transaction writeback handoff](design/transaction-writeback.md)
+for the next slice. Maintain one ordered Pool publisher and separate
+host-wide read and write lanes. Admit a successor while the sealed group
+runs, without waiting for media, compute, or credit under the owner or
+on the dispatcher. Test ordinary same-mount progress and exact recovery.
+The [header-last replay control](../validation/performance/hosted-singleton/RAW-HEADER-LAST.md)
+remains a constraint on any independent physical placement.
+
+**Open — per-dataset intent-log reservation and recovery.** Keep bounded
+log extents out of ordinary transactional allocation. Prove exact replay
+and retirement at the log-head and selected-root cuts, including two
+datasets, a full log, and refusal by older writers.
+
+**Open — synchronous metadata and data integration.** Map actual
+carrier policies to the dataset log. Start with file `fsync` and one
+synchronous namespace operation, then qualify operation families. Do
+not split a rename or weaken a final-placement barrier.
+
+**Open — writeback throttle.** Share one admission ledger with the Pool
+transaction buffer. Measure bounded dirty bytes, outstanding work and log
+occupancy, plus fair progress under sustained overload and slow media.
+
+**Open — shared memory pool and owner cache.** Coordinate with current
+cache delivery owners. Test physical page sharing, byte accounting,
+verified owner retention, and terminal custody across Pool processes.
+
+**Open — direct I/O integration.** Test aligned mixed buffered, direct,
+and mapped I/O against the same transactional view. Preserve carrier
+semantics and measure copies rather than adding a staging copy by default.
 
 **Detached singleton body range on the current inventory, private:**
 the existing raw checkpoint installer reserved a range outside serial
