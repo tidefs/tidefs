@@ -86,6 +86,10 @@ impl<F: FnMut(&[u8], bool, usize) -> Result<Vec<u8>>> FileWorker for FramedFileE
     fn destroyed(&self) -> bool {
         self.destroyed
     }
+
+    fn needs_clean_detach(&self) -> bool {
+        true
+    }
 }
 
 fn exchange(

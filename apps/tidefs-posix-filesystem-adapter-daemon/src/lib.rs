@@ -2130,7 +2130,7 @@ fn start_mount(
     managed_root: bool,
 ) -> Result<StartedMount, String> {
     let snapshot_export = config.snapshot_name.is_some();
-    let PreparedMount { mut adapter, effective_mode, dataset_id, shared_pool_owner } =
+    let PreparedMount { adapter, effective_mode, dataset_id, shared_pool_owner } =
         prepare_mount(config, import_owner, mount, managed_root)?;
     let shutdown = Arc::new(AtomicBool::new(false));
     install_signal_handlers(Arc::clone(&shutdown)).map_err(|e| format!("signal handler: {e}"))?;

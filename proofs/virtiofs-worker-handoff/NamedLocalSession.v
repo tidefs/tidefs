@@ -75,3 +75,42 @@ Proof. now inversion 1. Qed.
 Print Assumptions no_partial_completion.
 Print Assumptions ordinary_completion_needs_a_full_bounded_reply.
 Print Assumptions forget_retires_zero_bytes.
+
+(* Queue shutdown and storage close supply independent facts. A connection
+   disappearing cannot substitute for either. Recovery relinquishes custody
+   with the existing labels, whether the failure occurred before or after a
+   cursor response. *)
+Record ExitEvidence := exit_evidence {
+  guest_destroyed : bool;
+  hiprio_cursor_sent : bool;
+  request_cursor_sent : bool;
+  local_mapping_released : bool;
+  storage_closed : bool;
+  publication_uncertain : bool
+}.
+
+Definition may_export (e : ExitEvidence) : bool :=
+  guest_destroyed e && hiprio_cursor_sent e && request_cursor_sent e &&
+  local_mapping_released e && storage_closed e && negb (publication_uncertain e).
+
+Theorem export_needs_both_cursors_and_released_mapping e :
+  may_export e = true -> hiprio_cursor_sent e = true /\
+  request_cursor_sent e = true /\ local_mapping_released e = true.
+Proof.
+  unfold may_export. intros H. repeat rewrite andb_true_iff in H. tauto.
+Qed.
+
+Theorem export_needs_successful_storage_close e :
+  may_export e = true -> storage_closed e = true /\ publication_uncertain e = false.
+Proof.
+  unfold may_export. intros H. repeat rewrite andb_true_iff in H.
+  destruct H as ((_ & Close) & Certain). split; auto. now apply negb_true_iff in Certain.
+Qed.
+
+Theorem disconnected_without_destroy_never_exports e :
+  guest_destroyed e = false -> may_export e = false.
+Proof. unfold may_export. intros H. now rewrite H. Qed.
+
+Print Assumptions export_needs_both_cursors_and_released_mapping.
+Print Assumptions export_needs_successful_storage_close.
+Print Assumptions disconnected_without_destroy_never_exports.

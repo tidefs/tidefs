@@ -413,6 +413,8 @@ impl BoundFilePeer {
 
     /// Run one synchronous FUSE dispatcher over the authorized memory.
     /// The callback owns packet bytes only. Return drops all mappings.
+    /// Success requires FUSE_DESTROY and both final queue cursors. A control
+    /// disconnect or external stop is not a clean handback.
     pub fn serve_frames(
         self,
         dispatch: impl FnMut(&[u8], bool, usize) -> Result<Vec<u8>>,

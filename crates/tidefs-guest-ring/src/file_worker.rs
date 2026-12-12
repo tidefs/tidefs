@@ -135,6 +135,11 @@ pub(super) trait FileWorker: Sized {
     fn step_lookup(&mut self) -> Result<u16>;
     fn destroyed(&self) -> bool;
 
+    // Only named attachments use this result to qualify clean Pool export.
+    fn needs_clean_detach(&self) -> bool {
+        false
+    }
+
     fn service_turn(&mut self) -> Result<FileTurn> {
         include!("file-service-turn.inc")
     }
@@ -191,6 +196,11 @@ pub(super) trait FileWorker: Sized {
                 Err(e) => return Err(e.into()),
             };
             if recall_index.is_some_and(|i| !fds[i].revents().is_empty()) {
+                if self.needs_clean_detach() {
+                    return Err(io::Error::other(
+                        "named guest stopped without a clean detach",
+                    ));
+                }
                 return Ok(FileQueueBases {
                     hiprio: self.rings()[0].base,
                     requests: self.rings()[1].base,
@@ -211,6 +221,12 @@ pub(super) trait FileWorker: Sized {
                 };
                 use crate::file_control::{runtime_request, RuntimeRequest};
                 let (i, get) = match runtime_request(socket)? {
+                    None if self.needs_clean_detach() => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "VMM disconnected before reporting both queue cursors",
+                        ));
+                    }
                     None => return Ok(bases),
                     Some(RuntimeRequest::AnsweredFeatures) => continue,
                     Some(RuntimeRequest::Stop { index, get }) => (index, get),
