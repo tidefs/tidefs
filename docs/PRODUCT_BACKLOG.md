@@ -26995,6 +26995,19 @@ disjoint-stage and attempt rules under its stated assumptions, not Rust or
 member I/O. Linux QA handoff SHA-256:
 `2667d3036e6f1d7c21bea520e5925d753c057fe829ee231feeb4c54b3322c9eb`.
 
+**Mounted raw retirement retries a short online stage.** On an ordinary
+64 MiB Linux loop-backed Strict mount, the control wrote 64 of 144
+successor descriptor bytes at an inventory-backed predecessor, then
+fenced. The repaired owner retried from epoch 5, selected epoch 6, and
+acknowledged another fsync. After SIGKILL a read-only import recovered
+the exact file and guard. An incomplete selected-inventory read still
+retried; an incomplete staged-inventory readback still fenced and
+recovered the last acknowledged bytes. The first inventory and serial
+seals keep their existing failure policy. `RawCheckpointRetry.v` checks
+the bounded retry and nomination cursor, not the Rust or member I/O.
+See [the mounted fixture](../validation/mounted-raw-checkpoint-retry/README.md).
+This does not change allocation or pass the sustained refill gate.
+
 **A corrupt relocation source fences the raw writer.** On a 32 MiB Linux
 loop member, changing one retained PUT payload byte without changing its
 framing made the old writer return a checksum error but leave mutation
