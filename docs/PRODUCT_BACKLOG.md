@@ -23837,14 +23837,37 @@ runner and is not cumulative M1–M7 evidence.
 
 <a id="clustered-block-local-snapshot-refusal"></a>
 
-**Taken — session four, local snapshot refusal on a quorum-bound volume.**
-Check the ordinary offline `volume snapshot create` path with no coordinated
-quorum transition. Compare the selected catalog and append bytes, excluding
-writable import/export labels, and reopen the same original voters and Linux
-ublk writer. Exercise a local unbound snapshot as a positive control. If
-refusal happens after writing dependencies, move that check ahead of the
-writes in Pool Runtime. This does not claim coordinated snapshots, clones,
-Raft rejoin, or a change to the cluster write protocol.
+**December 12: local snapshot refusal preserves the enrolled member.**
+`snapshot create --devices` cannot advance the source volume root without
+advancing the voter history. Validate the complete successor before staging
+on either path. On the old split path, a live external mutation deadline
+made Runtime write both immutable dependencies before returning the quorum
+error. The selected root and inventory stayed unchanged, but the file
+backing did not. The regression detects that difference, and all 19
+snapshot-related Runtime tests pass with the check in place. Rocq checked
+three statements in [ClusteredVolumeSnapshot.v](../proofs/local-root/ClusteredVolumeSnapshot.v)
+about selection and the staging frontier, not device ordering or Raft.
+
+The [clustered Linux regression](../validation/clustered-ublk-cut/README.md)
+passed with the default package built and installed from
+`tidefs/tidefs@a6786110470d67f6b6709b61ab9d8b3e3405b823` on Linux
+`7.0.0-44-generic`. The unbound control created and listed a snapshot after
+reopen. An enrolled voter refused local resize and snapshot creation; the
+refused snapshot did not appear in inventory or change any bytes outside
+the import/export labels. All three original voters reopened. A fresh
+Linux ublk writer saw 64 MiB, read the exact two acknowledged blocks,
+synced a third, and returned its grant. The earlier authenticated offline
+package `fc2b756d` already refused without writing on this healthy raw
+path. The split-path result comes from a separate causal Runtime test.
+Neither run qualifies coordinated snapshots, restore, physical loss, or
+an empty offline receiver for the candidate.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Before-fix causal Runtime log | `134260d5781f8238c0a0af6193d03aa9d782246d38ea88dc1e5930cb28a5db43` |
+| Fixed Runtime suite | `74d6db4286716296bdb3789e75fa8a7f96fb06a8fb2ced3068fa1e5c9bf69294` |
+| Rocq log | `7ccca6ca1c77045d516761a1838e64ece830d89692082f5111947393e4ffd4ad` |
+| Installed candidate cut | `5bad8419d701b2b84b270f2077bbb83eba883c6283333cdef4eb8d4deccec15d` |
 
 ### M5: installed snapshot-admission candidate on clustered guest block
 
