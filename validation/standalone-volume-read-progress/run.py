@@ -44,7 +44,7 @@ def actor(label, path, length, offset, mode):
             assert sys.stdin.buffer.read(1) == b"g"
             print("issuing", flush=True)
             if mode.startswith('flush'):
-                if mode in ('flush-fault', 'flush-pair-fault'):
+                if mode in ('flush-fault', 'flush-fenced'):
                     try:
                         os.fsync(fd)
                     except OSError as error:
@@ -52,7 +52,7 @@ def actor(label, path, length, offset, mode):
                     else:
                         raise AssertionError('dirty FLUSH acknowledged the injected failure')
                     print('refused', flush=True)
-                    if mode == 'flush-pair-fault':
+                    if mode == 'flush-fenced':
                         assert sys.stdin.buffer.read(1) == b'g'
                         try:
                             os.fsync(fd)
@@ -280,7 +280,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -421,6 +421,52 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             TIDEFS_TEST_STALL_READ="1",
             TIDEFS_TEST_STALL_READ_MIN=str(ALLOCATION),
         )
+        if cold_receipts:
+            count = row / 'member-syncs'
+            fault = cold_receipts == 'fault'
+            del probed_env['TIDEFS_TEST_STALL_READ']
+            probed_env['TIDEFS_TEST_COLD_SYNC_LOG'] = str(count)
+            if fault:
+                probed_env['TIDEFS_TEST_STALL_FAIL_SYNC'] = '1'
+            else:
+                del probed_env['TIDEFS_TEST_STALL_RELEASE']
+            devices = attach(probed_env, 'probe')
+            mode = 'flush-fenced' if fault else 'flush'
+            first = start_actor('primary', devices['primary'], 1, mode=mode)
+            before = max(pool_root_generations(image))
+            arm.touch(exist_ok=False)
+            start(first)
+            if fault:
+                deadline = time.monotonic() + 5
+                while not held.exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                assert held.exists(), 'first reservation sync did not run'
+                assert not select([first.stdout], [], [], .10)[0], 'early FLUSH reply'
+                os.write(gate, b'e')
+                assert select([first.stdout], [], [], 15)[0]
+                assert first.stdout.readline() == b'refused\n'
+                first.stdin.write(b'g')
+                assert select([first.stdout], [], [], 15)[0]
+                assert first.stdout.readline() == b'fenced\n'
+                assert first.wait(timeout=15) == 0
+                assert before == max(pool_root_generations(image)), 'uncertain marker selected a root'
+                print('reservation sync gave EIO, retry stayed fenced, no successor was appended', flush=True)
+            else:
+                synced(first)
+                assert max(pool_root_generations(image)) == before + 1
+            print('first dirty FLUSH member syncs:', count.stat().st_size, flush=True)
+            arm.unlink()
+            stop(devices, status=int(fault))
+            devices = attach(env, 'reopen')
+            expected = bytearray(payload('primary'))
+            if not fault:
+                expected[OFFSET:OFFSET + BLOCK] = payload('primary-overwrite')[:BLOCK]
+            direct_check(devices['primary'], expected)
+            direct_check(devices['sibling'], payload('sibling'))
+            stop(devices)
+            print('both named volumes reopened byte-exact', flush=True)
+            return
+
         if flush_pair:
             del probed_env['TIDEFS_TEST_STALL_READ']  # Hold the clean member sync, not a read.
             fault = flush_pair == 'fault'
@@ -431,7 +477,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             devices = attach(probed_env, 'probe')
             # Warm the writable import's receipt reservation before making the pair.
             direct_write(devices['guard'], payload('guard'))
-            mode = 'flush-pair-fault' if fault else 'flush'
+            mode = 'flush-fenced' if fault else 'flush'
             first = start_actor('primary', devices['primary'], 1, mode=mode)
             second = start_actor('sibling', devices['sibling'], 1, mode=mode)
             blocker = start_actor('guard', devices['guard'], 1, mode='flush-clean')
@@ -715,12 +761,16 @@ if __name__ == "__main__":
                             help='issue BLKZEROOUT at the boundary, with the selected pin-release rule')
         parser.add_argument('--flush-pair', choices=('success', 'fault'),
                             help='join two ready FLUSHes; optionally fail before the first selector')
+        parser.add_argument('--cold-receipts', choices=('count', 'fault'),
+                            help='probe the first dirty FLUSH after reopening a standalone owner')
         args = parser.parse_args()
-        if args.flush_pair and (args.require_overlap or args.primary_blocks != 1 or args.hold_volume_map
+        if (args.flush_pair or args.cold_receipts) and (args.require_overlap or args.primary_blocks != 1 or args.hold_volume_map
                 or args.hold_volume_leaf or args.hold_allocation_receipt or args.check_range_fallback
                 or args.mapped_hole or args.absent_leaf or args.flush_primary or args.fault_flush_map
                 or args.write_sibling or args.exhaust_while_pinned or args.resume_at != -1 or args.zeroout):
-            parser.error('--flush-pair is a separate three-volume case')
+            parser.error('the dedicated FLUSH probes cannot be combined with read-progress probes')
+        if args.flush_pair and args.cold_receipts:
+            parser.error('--flush-pair and --cold-receipts are separate probes')
         if args.zeroout and args.resume_at < 1:
             parser.error('--zeroout requires at least one synced write before --resume-at')
         if args.resume_at != -1 and (not args.exhaust_while_pinned or not 0 <= args.resume_at < 512):
@@ -744,4 +794,4 @@ if __name__ == "__main__":
             args.require_overlap, args.primary_blocks, args.hold_allocation_receipt,
             args.check_range_fallback, args.hold_volume_map, args.hold_volume_leaf, offset, args.write_sibling,
             args.exhaust_while_pinned, args.resume_at, args.zeroout, args.flush_primary,
-            args.fault_flush_map, args.flush_pair)
+            args.fault_flush_map, args.flush_pair, args.cold_receipts)

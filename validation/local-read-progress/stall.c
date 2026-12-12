@@ -196,9 +196,21 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
     return real(fd, buf, count, offset);
 }
 
+static void count_cold_member_sync(int fd) {
+    const char *path = getenv("TIDEFS_TEST_COLD_SYNC_LOG");
+    const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
+    const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
+    if (!path || !member || !arm || access(arm, F_OK) || !exact_member(fd, member)) return;
+    int saved = errno;
+    int log = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+    if (log < 0 || write(log, "s", 1) != 1 || close(log)) _exit(191);
+    errno = saved;
+}
+
 int fsync(int fd) {
     int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
     if (!real) _exit(193);
+    count_cold_member_sync(fd);
     if (!getenv("TIDEFS_TEST_PLACED_B") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
                                                     || getenv("TIDEFS_TEST_STALL_MANIFEST") != NULL)) {
         errno = EIO;
@@ -210,6 +222,7 @@ int fsync(int fd) {
 int fdatasync(int fd) {
     int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
     if (!real) _exit(194);
+    count_cold_member_sync(fd);
     if (!getenv("TIDEFS_TEST_PLACED_B") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
                                                     || getenv("TIDEFS_TEST_STALL_MANIFEST") != NULL)) {
         errno = EIO;

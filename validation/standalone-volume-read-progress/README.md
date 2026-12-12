@@ -286,3 +286,17 @@ retries must fail. Stop the fenced owner and reopen the two predecessors
 and the unchanged guard. The presence of a prepared root in the raw image
 does not show that recovery selected it. This is a carrier ordering and
 recovery test, not a throughput or physical power-loss measurement.
+
+## First dirty FLUSH after reopen
+
+```sh
+python3 validation/standalone-volume-read-progress/run.py "$CLI" "$SCRATCH" --cold-receipts count
+python3 validation/standalone-volume-read-progress/run.py "$CLI" "$SCRATCH" --cold-receipts fault
+```
+
+The fixture seeds and exports two volumes, reopens them, then syncs one
+4 KiB overwrite. It counts member sync calls during that first dirty FLUSH
+and checks exact bytes after another reopen. The fault case returns `EIO`
+at the first reservation sync; the same descriptor must remain fenced, no
+successor Pool root may be appended, and the next owner must read both prior
+images. This fixture counts I/O calls; it does not measure throughput or p95.
