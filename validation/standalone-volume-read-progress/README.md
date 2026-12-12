@@ -300,3 +300,19 @@ and checks exact bytes after another reopen. The fault case returns `EIO`
 at the first reservation sync; the same descriptor must remain fenced, no
 successor Pool root may be appended, and the next owner must read both prior
 images. This fixture counts I/O calls; it does not measure throughput or p95.
+
+## Hold a committed leaf during a fresh overwrite
+
+```sh
+python3 validation/standalone-volume-read-progress/run.py "$CLI" "$SCRATCH" \
+  --hold-volume-leaf --write-sibling --edit-primary write --require-overlap
+python3 validation/standalone-volume-read-progress/run.py "$CLI" "$SCRATCH" \
+  --hold-volume-leaf --write-sibling --edit-primary fault --require-overlap
+```
+
+The fixture holds the exact committed leaf read of a fresh 4 KiB overwrite.
+The sibling must write and sync before the held request replies. For the
+control, omit `--require-overlap` to require the sibling to wait. The fault
+case damages one leaf byte, requires `EIO` on the overwrite, and checks that
+restoring the leaf exposes the unchanged predecessor. The same descriptor
+then retries and syncs. Both cases verify both volumes after clean reopen.

@@ -66,6 +66,21 @@ def actor(label, path, length, offset, mode):
                 os.fsync(fd)
                 print("synced", flush=True)
                 return
+            if mode.startswith('edit'):
+                buf[:] = payload('primary-overwrite')[:length]
+                if mode == 'edit-fault':
+                    try:
+                        os.pwritev(fd, [buf], offset)
+                    except OSError as error:
+                        assert error.errno == errno.EIO, error
+                    else:
+                        raise AssertionError('write used a damaged leaf')
+                    print('refused', flush=True)
+                    assert sys.stdin.buffer.read(1) == b'g'
+                assert os.pwritev(fd, [buf], offset) == length
+                os.fsync(fd)
+                print('synced', flush=True)
+                return
             if mode == 'write':
                 buf[:] = payload('sibling-append')[:length]
                 assert os.pwritev(fd, [buf], offset) == length
@@ -280,7 +295,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -539,6 +554,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             held_read = 'volume leaf' if hold_leaf else 'volume map'
         devices = attach(probed_env, "probe")
         primary_mode = 'flush-fault' if fault_flush_map else 'flush' if flush_primary else 'read'
+        if edit_primary:
+            primary_mode = 'edit-fault' if edit_primary == 'fault' else 'edit'
         first = start_actor("primary", devices["primary"], primary_blocks, offset, primary_mode)
         if exhaust_while_pinned:
             if zeroout:
@@ -554,9 +571,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                                  'write' if write_sibling else 'read')
         verified = b"synced\n" if write_sibling else b"verified\n"
         operation = 'synced write' if write_sibling else 'read'
-        if fault_flush_map:
-            # Hide the real child key without changing the interposer's magic.
-            # The dirty image already exists, so only FLUSH reads this damage.
+        if fault_flush_map or edit_primary == 'fault':
+            # Damage the named node, but keep the fixture's magic recognizable.
             before = raw_selector(image)
             assert before is not None
             at = node + 14
@@ -666,17 +682,22 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         assert not select([first.stdout], [], [], 0)[0], "primary replied before release"
         os.write(gate, b"g")
         assert select([first.stdout], [], [], 15)[0]
-        if fault_flush_map:
+        if fault_flush_map or edit_primary == 'fault':
             assert first.stdout.readline() == b'refused\n'
-            assert raw_selector(image) == before, 'failed FLUSH changed the selected Pool'
+            if fault_flush_map:
+                assert raw_selector(image) == before, 'failed FLUSH changed the selected Pool'
             with Path(member).open('r+b', buffering=0) as backing:
                 assert os.pwrite(backing.fileno(), original, at) == 1
                 os.fsync(backing.fileno())
+            if edit_primary:
+                direct_check(devices['primary'], payload('primary'))
+                print('damaged leaf refused the write; restoring it exposed the unchanged predecessor', flush=True)
             first.stdin.write(b'g')
             first.stdin.flush()
             assert select([first.stdout], [], [], 15)[0]
+        if fault_flush_map:
             print('damaged map returned EIO without selection; retry used the staged edit', flush=True)
-        assert first.stdout.readline() == (b"synced\n" if flush_primary else b"verified\n")
+        assert first.stdout.readline() == (b"synced\n" if flush_primary or edit_primary else b"verified\n")
         if not overlap:
             assert select([second.stdout], [], [], 15)[0]
             assert second.stdout.readline() == verified
@@ -684,13 +705,13 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         first = second = None
         if check_receipt:
             check_range_fallback(member, devices['primary'], allocation, receipt, primary_blocks)
-        if (hold_map or hold_leaf) and not flush_primary:
+        if (hold_map or hold_leaf) and not (flush_primary or edit_primary):
             check_warmed_mapping(member, devices['primary'], node, hold_leaf)
         stop(devices)
 
         devices = attach(env, "reopen")
         expected = bytearray(payload('primary'))
-        if flush_primary:
+        if flush_primary or edit_primary:
             length = primary_blocks * BLOCK
             expected[offset:offset + length] = payload('primary-overwrite')[:length]
         direct_check(devices['primary'], expected)
@@ -763,7 +784,13 @@ if __name__ == "__main__":
                             help='join two ready FLUSHes; optionally fail before the first selector')
         parser.add_argument('--cold-receipts', choices=('count', 'fault'),
                             help='probe the first dirty FLUSH after reopening a standalone owner')
+        parser.add_argument('--edit-primary', choices=('write', 'fault'),
+                            help='hold a fresh overwrite during the committed leaf read')
         args = parser.parse_args()
+        if args.edit_primary and (not args.hold_volume_leaf or not args.write_sibling
+                or args.flush_primary or args.fault_flush_map or args.exhaust_while_pinned
+                or args.absent_leaf or args.mapped_hole or args.primary_blocks != 1):
+            parser.error('--edit-primary requires --hold-volume-leaf --write-sibling on a populated 4 KiB range')
         if (args.flush_pair or args.cold_receipts) and (args.require_overlap or args.primary_blocks != 1 or args.hold_volume_map
                 or args.hold_volume_leaf or args.hold_allocation_receipt or args.check_range_fallback
                 or args.mapped_hole or args.absent_leaf or args.flush_primary or args.fault_flush_map
@@ -794,4 +821,4 @@ if __name__ == "__main__":
             args.require_overlap, args.primary_blocks, args.hold_allocation_receipt,
             args.check_range_fallback, args.hold_volume_map, args.hold_volume_leaf, offset, args.write_sibling,
             args.exhaust_while_pinned, args.resume_at, args.zeroout, args.flush_primary,
-            args.fault_flush_map, args.flush_pair, args.cold_receipts)
+            args.fault_flush_map, args.flush_pair, args.cold_receipts, args.edit_primary)
