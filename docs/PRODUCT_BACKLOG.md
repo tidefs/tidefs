@@ -37783,6 +37783,13 @@ a torn seal the follower still refused the overwrite without changing
 its member, even after seal restoration with the edit pending. A five-frame
 rename fit after takeover. These were process cuts on one Linux host.
 
+**Taken — session 6952, check the full committed filesystem suffix on
+cold start.** Refuse an append-only voter restart before any member write
+when takeover and the first edit fit but the entire known suffix does not.
+Check exact fit and a one-frame shortfall in `tidefs-pool-log`, member
+admission, cluster proofs and clustered filesystem validation. This is the
+zero-additional-cut case on reopen, not a precommit interruption reserve.
+
 **Open — clustered FUSE follower replay capacity.** Fund the cold path in
 [the admission design](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits).
 An interrupted publication or damaged seal can still force a voter to
