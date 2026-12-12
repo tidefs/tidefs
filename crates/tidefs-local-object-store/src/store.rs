@@ -12571,8 +12571,8 @@ impl LocalObjectStore {
         Ok(record)
     }
 
-    /// Project only a settled selector with adjacent live payload and receipt
-    /// frames. A newer unselected payload is not a reason to search history.
+    /// Project a settled selector with consecutive indexed payload and receipt
+    /// births. A newer unselected payload is not a reason to search history.
     pub(crate) fn raw_replacement_predecessor_locations(
         &self, key: ObjectKey,
     ) -> Option<(ObjectLocation, ObjectLocation)> {
@@ -12581,10 +12581,11 @@ impl LocalObjectStore {
         }
         let chosen = self.raw_receipt_selection?.receipt()?;
         let (payload, receipt) = self.raw_evidence_locations(key, crate::pool::canonical_root_receipt_key())?;
+        // Inventory relocation preserves births but can move either frame
+        // independently. The caller verifies the exact indexed frames
+        // against the selector and receipt; never search hidden history here.
         (receipt.sequence == chosen.sequence
-            && payload.sequence.checked_add(1) == Some(receipt.sequence)
-            && payload.record_offset.checked_add(Self::checked_record_total_len_u64(payload.payload_len))
-                == Some(receipt.record_offset))
+            && payload.sequence.checked_add(1) == Some(receipt.sequence))
             .then_some((payload, receipt))
     }
 
