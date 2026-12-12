@@ -793,6 +793,13 @@ published for both singleton and grouped packs. Cut log SHA-256
 These are local canonical block results, not physical power-cut, named Pool,
 native, S3, or cluster qualification.
 
+**Taken — snajpagent, preserve a completed local bank move against stale allocation pressure.**
+Reproduce a no-space write queued behind an explicit pack move on the held
+standalone canonical ublk export. Keep the explicit result observable when
+its publication supersedes the earlier allocation scan. Check subsequent
+allocation on the same descriptor and independent recovery. No change to
+job authority, format, ordinary durability barriers, or mounted raw reclaim.
+
 **Authoritative pack-bank retirement can resume after unlink.** In
 `b420b57b7`, a fresh canonical ublk `recycle-one` job can finish a failed
 directory sync under the same writer. The held inode must have no links,
