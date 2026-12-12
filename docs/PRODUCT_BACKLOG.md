@@ -31123,6 +31123,12 @@ byte and reopening returned exact data. The [carrier test](../validation/standal
 sets the acceptance boundary for a combined map and leaf read. No runtime
 behavior changed.
 
+**Taken — Pool cache delivery:** verify clean two-level standalone named
+ublk reads outside the Pool owner lock for one bounded radix path. Hold
+an exact interior node and prove sibling progress, fresh damage refusal,
+and exact reopen. Preserve the existing read and receipt fallback, with
+no retained map, mounted-path, or clustered authority change.
+
 **Clean standalone named ublk reads verify a small level-zero map off-owner.**
 The export pins the exact node and receipt for a fresh read. Before using
 its child or returning zeros for an absent leaf, the owner rechecks the
