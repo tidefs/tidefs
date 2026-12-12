@@ -13057,6 +13057,10 @@ refused a missing or wrong-digest selected object without advancing the
 raw frontier. Restoring the exact payload let the pending reclaim finish.
 This does not cover the earlier Pool cleanup or ingest birth validation.
 
+**Taken — snajpagent, distinguish a selected ingest birth from equal bytes.**
+Extend the singleton required-dependency control to observe both receipts
+across cold reopen. No shared wire or mounted read change.
+
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left
 261,427 bytes, too little for a 512 KiB modeled drain. Reserving the drain
