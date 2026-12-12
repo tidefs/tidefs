@@ -4659,9 +4659,6 @@ impl PreparedLocalVolumeFlush<'_> {
         other: Self,
         runtime: &mut PoolRuntime,
     ) -> Result<bool> {
-        if !runtime.can_protect_ordinary_root() {
-            return Ok(false);
-        }
         let left_current = self.is_current_for_pair(runtime);
         let right_current = other.is_current_for_pair(runtime);
         self.volume.try_flush_standalone_pair_with(

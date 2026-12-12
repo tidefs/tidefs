@@ -1308,7 +1308,7 @@ fn flush_ready_volume(
             }
         };
         let other = peer.volume.as_mut().expect("waiting export");
-        let result = if guard.can_protect_ordinary_root()
+        let result = if guard.can_protect_coupled_raw_root()
             && !guard.standalone_checkpoint_closed()
             && volume.can_prepare_local_flush_pair(other)
         {
@@ -1317,8 +1317,12 @@ fn flush_ready_volume(
             let admission = guard.standalone_checkpoint_admission();
             // A declined pin is not a request outcome. Joint selection can
             // still authenticate that predecessor on the guarded path.
-            let left = volume.pin_local_flush_map(&guard).ok().flatten();
-            let right = other.pin_local_flush_map(&guard).ok().flatten();
+            let (left, right) = if guard.can_protect_ordinary_root() {
+                (volume.pin_local_flush_map(&guard).ok().flatten(),
+                 other.pin_local_flush_map(&guard).ok().flatten())
+            } else {
+                (None, None) // A mirror still authenticates maps under the owner.
+            };
             let pinned = left.is_some() || right.is_some();
             drop(guard);
             let left = left.and_then(tidefs_pool_runtime::PinnedLocalFlushMap::read);
