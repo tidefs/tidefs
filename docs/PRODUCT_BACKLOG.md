@@ -524,7 +524,11 @@ framework is a deliverable.
   xattrs and names. Show that lookup, listing resume and a synced rename
   touch the changed paths rather than all rows. Cut during split and merge.
   Verify both parents, link counts and held handles on cold reopen.
-- **Bound work per changed range.** Use the [region example](design/adaptive-storage.md#worked-choice-a-dense-leaf-can-still-be-a-bad-switch)
+- **Bound work per changed range.**
+  **Taken — session six, design and model only:** specify common range
+  operations and independent choices of index, rewrite and verification
+  units. No claim on file manifests, map walks, or carrier performance work.
+  Use the [region example](design/adaptive-storage.md#worked-choice-a-dense-leaf-can-still-be-a-bad-switch)
   and [dirty map model](../proofs/local-root/DirtyVolumeMap.v) to compare
   alternating holes, long runs, independent blocks and sparse high offsets.
   Start with a fragmented 4 KiB overwrite and its file equivalent. Reuse
