@@ -18336,7 +18336,13 @@ mod block_device_open_tests {
     fn raw_member_header_last_stops_recovered_gap_refill() {
         // Each case uses the ordinary raw format and real cold scanner. The
         // later record's leading header is the only byte range under test.
-        for (later_header, expect_after_refill) in [(0, false), (48, false), (RECORD_HEADER_LEN, true)] {
+        for (later_header, shifted, precleared, expect_later, expect_embedded) in [
+            (0, false, false, false, false),
+            (48, false, false, false, false),
+            (RECORD_HEADER_LEN, false, false, true, false),
+            (0, true, false, false, true),
+            (0, true, true, false, false),
+        ] {
             let dir = tempdir().unwrap();
             let image = create_block_image(&dir);
             let id = block_test_identity();
@@ -18354,8 +18360,12 @@ mod block_device_open_tests {
             let epoch = owner.raw_span.unwrap().epoch();
             drop(owner);
 
-            let earlier_bytes = vec![0x67; 64 * 1024];
-            let later_bytes = vec![0xa3; 64 * 1024];
+            const BASE: usize = 64 * 1024;
+            const INNER_AT: usize = 1024;
+            const INNER: &[u8] = b"staged frame-shaped application bytes";
+            let embedded = ObjectKey::from_name(b"shifted frontier application bytes");
+            let earlier_bytes = vec![0x67; BASE + if shifted { RECORD_HEADER_LEN + INNER_AT } else { 0 }];
+            let mut later_bytes = vec![0xa3; BASE];
             let encode = |key, sequence, bytes: &[u8]| {
                 let mut wire = Vec::new();
                 encode_record_frame(RecordHeader {
@@ -18372,9 +18382,14 @@ mod block_device_open_tests {
                 }, bytes).append_to(&mut wire);
                 wire
             };
+            if shifted {
+                let inner = encode(embedded, next + 1, INNER);
+                later_bytes[INNER_AT..INNER_AT + inner.len()].copy_from_slice(&inner);
+            }
             let a = encode(early, next, &earlier_bytes);
             let b = encode(later, next + 1, &later_bytes);
-            let b_start = start + a.len() as u64;
+            let b_start = start + a.len() as u64
+                - if shifted { (RECORD_HEADER_LEN + INNER_AT) as u64 } else { 0 };
             let disk = OpenOptions::new().read(true).write(true).open(&image).unwrap();
             let cold = || LocalObjectStore::open_block_device_read_only_existing(
                 &image, options.clone(), id.pool_guid, id.device_guid,
@@ -18398,12 +18413,21 @@ mod block_device_open_tests {
             // Install exactly one earlier frame without writing its next
             // stop header, as at the write/terminator gap in a crash cut.
             // No Rust index or Pool selector is changed by the fixture.
+            // The alternate-size refill ends inside ordinary staged
+            // application bytes. Skipping the outer header is not a guard
+            // at this different frontier. The last control invalidates
+            // that exact frontier before making the refill discoverable.
+            if precleared {
+                disk.write_all_at(&[0; RECORD_HEADER_LEN], start + a.len() as u64).unwrap();
+                disk.sync_data().unwrap();
+            }
             disk.write_all_at(&a, start).unwrap();
             disk.sync_data().unwrap();
             let recovered = cold();
-            assert_eq!(recovered.next_sequence, next + 1 + u64::from(expect_after_refill));
+            assert_eq!(recovered.next_sequence, next + 1 + u64::from(expect_later || expect_embedded));
             assert_eq!(recovered.get(early).unwrap().as_deref(), Some(earlier_bytes.as_slice()));
-            assert_eq!(recovered.get(later).unwrap().as_deref(), expect_after_refill.then_some(later_bytes.as_slice()));
+            assert_eq!(recovered.get(later).unwrap().as_deref(), expect_later.then_some(later_bytes.as_slice()));
+            assert_eq!(recovered.get(embedded).unwrap().as_deref(), expect_embedded.then_some(INNER));
             assert_eq!(recovered.get(guard).unwrap().as_deref(), Some(&b"protected bytes"[..]));
         }
     }
