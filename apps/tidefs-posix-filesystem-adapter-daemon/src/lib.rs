@@ -2026,7 +2026,7 @@ fn prepare_mount(
 
         // The PoolDatasetOwner already owns the exact typed dataset root.
         #[cfg(target_os = "linux")]
-        let engine = if config.mount_authority.is_cluster_authorized() || config.rebuild_only {
+        let engine = if config.mount_authority.is_cluster_authorized() {
             VfsLocalFileSystem::new(lfs)
         } else {
             VfsLocalFileSystem::from_shared_filesystem(

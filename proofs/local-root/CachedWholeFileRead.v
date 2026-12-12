@@ -68,22 +68,23 @@ Proof. reflexivity. Qed.
 Print Assumptions release_tables_preserves_resident_set.
 Print Assumptions drained_tables_hold_no_capacity.
 
-(* Snapshot and live owners each require an exclusive slot in the same
-   configured host policy. Refusing retention does not change the view. *)
+(* Snapshot, ordinary, and rebuild-only owners each use the same exclusive
+   slot for configured retention. Refusal neither changes the selected view
+   nor promotes a rebuild-only owner to a writable namespace. *)
 Definition reserve (limit occupied : nat) := occupied <? limit.
 Definition mounted_payload (admitted : bool) (view : file_view) offset size :=
   if admitted then cache_reply view (generation view) offset size
   else Some (range (bytes view) offset size).
 
-Theorem full_host_denies_snapshot_and_preserves_read limit occupied view offset size :
+Theorem full_host_denies_retention_and_preserves_read limit occupied view offset size :
   limit <= occupied ->
   reserve limit occupied = false /\
   mounted_payload (reserve limit occupied) view offset size = Some (range (bytes view) offset size).
 Proof. intros H. unfold mounted_payload, reserve. rewrite (proj2 (Nat.ltb_ge _ _) H). auto. Qed.
 
-Theorem snapshot_admission_stays_within_host_limit limit occupied :
+Theorem mounted_admission_stays_within_host_limit limit occupied :
   reserve limit occupied = true -> S occupied <= limit.
 Proof. unfold reserve. now rewrite Nat.ltb_lt. Qed.
 
-Print Assumptions full_host_denies_snapshot_and_preserves_read.
-Print Assumptions snapshot_admission_stays_within_host_limit.
+Print Assumptions full_host_denies_retention_and_preserves_read.
+Print Assumptions mounted_admission_stays_within_host_limit.
