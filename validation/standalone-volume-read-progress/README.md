@@ -69,6 +69,20 @@ parity. Leaf I/O still holds the owner on populated reads.
 | Tested CLI, `tidefs/tidefs@d2c217338` | `41c227272776b6ee37502e6741dac852411fce1be692a0c932fea894822e6b99` |
 | Linux carrier and timing log | `1e23d7b1328f81a8f1cd9144bf00681e8ca262618e23ef9d7ec072dfd62117ee` |
 
+## Hold the predecessor map during a dirty FLUSH
+
+Use `--hold-volume-map --flush-primary --write-sibling --require-overlap`
+with ordinary standalone ublk. The fixture stages an aligned overwrite
+before arming the hold. The sibling writes and syncs before the primary
+FLUSH returns. Both volumes must reopen with the exact bytes. Omit
+`--require-overlap` for a control that holds the owner during the map read.
+
+Use `--hold-volume-map --flush-primary --fault-flush-map --require-overlap`
+for the refusal case. The sibling only reads. The primary FLUSH must
+return `EIO` without advancing the Pool selector. Restore the damaged map
+byte and retry on the same descriptor without restaging the write. Reopen
+must return the exact overwrite and both sets of unchanged bytes.
+
 ## Hold an interior map node
 
 The unshipped two-level experiment uses one shared raw pin for up to

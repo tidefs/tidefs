@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Hold one standalone volume member read and probe a sibling volume."""
+"""Hold a standalone volume member read during READ or FLUSH and probe a sibling."""
 
 import argparse
 import errno
@@ -31,15 +31,32 @@ def payload(label):
     return hashlib.shake_256(f"standalone sibling {label}".encode()).digest(ALLOCATION)
 
 
-def actor(label, path, length, offset, write):
-    access = os.O_RDWR if write else os.O_RDONLY
+def actor(label, path, length, offset, mode):
+    access = os.O_RDONLY if mode == 'read' else os.O_RDWR
     fd = os.open(path, access | os.O_DIRECT | os.O_CLOEXEC)
     try:
-        print("open", flush=True)
-        assert sys.stdin.buffer.read(1) == b"g"
         with mmap.mmap(-1, length) as buf:
+            if mode.startswith('flush'):
+                # Stage before arming, so the read hold can only belong to FLUSH.
+                buf[:] = payload('primary-overwrite')[:length]
+                assert os.pwritev(fd, [buf], offset) == length
+            print("open", flush=True)
+            assert sys.stdin.buffer.read(1) == b"g"
             print("issuing", flush=True)
-            if write:
+            if mode.startswith('flush'):
+                if mode == 'flush-fault':
+                    try:
+                        os.fsync(fd)
+                    except OSError as error:
+                        assert error.errno == errno.EIO, error
+                    else:
+                        raise AssertionError('dirty FLUSH acknowledged a damaged map')
+                    print('refused', flush=True)
+                    assert sys.stdin.buffer.read(1) == b'g'
+                os.fsync(fd)
+                print("synced", flush=True)
+                return
+            if mode == 'write':
                 buf[:] = payload('sibling-append')[:length]
                 assert os.pwritev(fd, [buf], offset) == length
                 os.fsync(fd)
@@ -242,7 +259,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -333,9 +350,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         assert not any(path.exists() for path in devices.values())
         owner = sibling = None
 
-    def start_actor(label, path, blocks, offset=OFFSET, write=False):
+    def start_actor(label, path, blocks, offset=OFFSET, mode='read'):
         process = sp.Popen([
-            sys.executable, __file__, "actor", label, path, str(blocks * BLOCK), str(offset), str(int(write)),
+            sys.executable, __file__, "actor", label, path, str(blocks * BLOCK), str(offset), mode,
         ], env=clean_env, stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0)
         assert select([process.stdout], [], [], 5)[0]
         assert process.stdout.readline() == b"open\n"
@@ -382,7 +399,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                               TIDEFS_TEST_STALL_MAP_OFFSET=str(node_offset))
             held_read = 'volume leaf' if hold_leaf else 'volume map'
         devices = attach(probed_env, "probe")
-        first = start_actor("primary", devices["primary"], primary_blocks, offset)
+        primary_mode = 'flush-fault' if fault_flush_map else 'flush' if flush_primary else 'read'
+        first = start_actor("primary", devices["primary"], primary_blocks, offset, primary_mode)
         if exhaust_while_pinned:
             if zeroout:
                 maximum = Path('/sys/class/block') / devices['sibling'].name / 'queue/write_zeroes_max_bytes'
@@ -393,9 +411,21 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             assert second.stdout.readline() == b"open\n"
         else:
             second = start_actor("sibling", devices["sibling"], 1,
-                                 ALLOCATION if write_sibling else OFFSET, write_sibling)
+                                 ALLOCATION if write_sibling else OFFSET,
+                                 'write' if write_sibling else 'read')
         verified = b"synced\n" if write_sibling else b"verified\n"
         operation = 'synced write' if write_sibling else 'read'
+        if fault_flush_map:
+            # Hide the real child key without changing the interposer's magic.
+            # The dirty image already exists, so only FLUSH reads this damage.
+            before = raw_selector(image)
+            assert before is not None
+            at = node + 14
+            with Path(member).open('r+b', buffering=0) as backing:
+                original = os.pread(backing.fileno(), 1, at)
+                assert len(original) == 1
+                assert os.pwrite(backing.fileno(), bytes([original[0] ^ 1]), at) == 1
+                os.fsync(backing.fileno())
         arm.touch(exist_ok=False)
         first.stdin.write(b"g")
         first.stdin.flush()
@@ -494,10 +524,20 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             f"sibling {operation} completed during held {held_read}" if overlap
             else f"sibling {operation} waited behind the Pool owner during held {held_read}"
         )
-        assert first.poll() is None, "held read returned before release"
+        assert not select([first.stdout], [], [], 0)[0], "primary replied before release"
         os.write(gate, b"g")
         assert select([first.stdout], [], [], 15)[0]
-        assert first.stdout.readline() == b"verified\n"
+        if fault_flush_map:
+            assert first.stdout.readline() == b'refused\n'
+            assert raw_selector(image) == before, 'failed FLUSH changed the selected Pool'
+            with Path(member).open('r+b', buffering=0) as backing:
+                assert os.pwrite(backing.fileno(), original, at) == 1
+                os.fsync(backing.fileno())
+            first.stdin.write(b'g')
+            first.stdin.flush()
+            assert select([first.stdout], [], [], 15)[0]
+            print('damaged map returned EIO without selection; retry used the staged edit', flush=True)
+        assert first.stdout.readline() == (b"synced\n" if flush_primary else b"verified\n")
         if not overlap:
             assert select([second.stdout], [], [], 15)[0]
             assert second.stdout.readline() == verified
@@ -505,13 +545,17 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         first = second = None
         if check_receipt:
             check_range_fallback(member, devices['primary'], allocation, receipt, primary_blocks)
-        if hold_map or hold_leaf:
+        if (hold_map or hold_leaf) and not flush_primary:
             check_warmed_mapping(member, devices['primary'], node, hold_leaf)
         stop(devices)
 
         devices = attach(env, "reopen")
-        for volume in volumes:
-            direct_check(devices[volume], payload(volume))
+        expected = bytearray(payload('primary'))
+        if flush_primary:
+            length = primary_blocks * BLOCK
+            expected[offset:offset + length] = payload('primary-overwrite')[:length]
+        direct_check(devices['primary'], expected)
+        direct_check(devices['sibling'], payload('sibling'))
         if write_sibling:
             direct_check(devices["sibling"], payload("sibling-append")[:BLOCK], ALLOCATION)
         stop(devices)
@@ -541,7 +585,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
 
 if __name__ == "__main__":
     if len(sys.argv) == 7 and sys.argv[1] == "actor":
-        actor(sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), sys.argv[6] == "1")
+        actor(sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), sys.argv[6])
     elif len(sys.argv) == 5 and sys.argv[1] == "churn":
         churn_until_refused(sys.argv[2], int(sys.argv[3]), sys.argv[4] == '1')
     else:
@@ -564,6 +608,10 @@ if __name__ == "__main__":
                           help="read a sparse range in the existing leaf")
         hole.add_argument("--absent-leaf", action="store_true",
                             help="read a sparse range that requires the map but no leaf")
+        parser.add_argument("--flush-primary", action="store_true",
+                            help="stage a primary overwrite and hold its map read during fsync")
+        parser.add_argument("--fault-flush-map", action="store_true",
+                            help="require EIO on a damaged map, then restore and retry the staged FLUSH")
         parser.add_argument("--write-sibling", action="store_true",
                             help="append and fsync a 4 KiB block on the sibling during the hold")
         parser.add_argument("--exhaust-while-pinned", action="store_true",
@@ -584,10 +632,16 @@ if __name__ == "__main__":
             parser.error('--absent-leaf requires --hold-volume-map')
         if args.mapped_hole and not (args.hold_volume_map or args.hold_volume_leaf):
             parser.error('--mapped-hole requires a map or leaf hold')
+        if args.fault_flush_map and (not args.flush_primary or args.write_sibling):
+            parser.error('--fault-flush-map requires --flush-primary and a sibling read')
+        if args.flush_primary and (not args.hold_volume_map or args.absent_leaf
+                or args.mapped_hole or args.check_range_fallback):
+            parser.error('--flush-primary requires --hold-volume-map with populated data')
         if args.check_range_fallback and (args.absent_leaf or args.mapped_hole):
             parser.error('--check-range-fallback requires populated data')
         offset = ABSENT_LEAF if args.absent_leaf else ALLOCATION if args.mapped_hole else OFFSET
         run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
             args.require_overlap, args.primary_blocks, args.hold_allocation_receipt,
             args.check_range_fallback, args.hold_volume_map, args.hold_volume_leaf, offset, args.write_sibling,
-            args.exhaust_while_pinned, args.resume_at, args.zeroout)
+            args.exhaust_while_pinned, args.resume_at, args.zeroout, args.flush_primary,
+            args.fault_flush_map)
