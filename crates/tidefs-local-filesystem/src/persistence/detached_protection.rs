@@ -117,6 +117,66 @@ mod tests {
     use tidefs_pool_runtime::ROOT_DATASET_ID;
 
     #[test]
+    fn detached_pts_file_sync_selects_snapshot_and_reuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(128 << 20).unwrap();
+        let open = |policy| {
+            let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                dir.path(), std::slice::from_ref(&member), "tidefs", Default::default(),
+                StoreOptions::default(), RootAuthenticationKey::demo_key(), policy,
+            ).unwrap();
+            fs.stop_background_scheduler();
+            fs
+        };
+        let write = |fs: &mut LocalFileSystem, path: &str, data: &[u8]| {
+            fs.write_file(path, 0, data).unwrap();
+            let generation = fs.pool_runtime().generation();
+            fs.fsync_file(path).unwrap();
+            assert_eq!(fs.pool_runtime().generation(), generation + 1);
+        };
+        let bodies = |fs: &LocalFileSystem| fs.pool_runtime().pool().trial_file_bodies().collect::<Vec<_>>();
+        let data = vec![0x21; 128 * 1024];
+        let other = vec![0x47; 128 * 1024];
+        let mut fs = open(RecoveryPolicy::default());
+        fs.create_file("/file", crate::DEFAULT_FILE_PERMISSIONS).unwrap();
+        fs.create_file("/other", crate::DEFAULT_FILE_PERMISSIONS).unwrap();
+        fs.sync_all().unwrap();
+        fs.enable_detached_filesystem_trial().unwrap();
+        fs.set_auto_commit(false).unwrap();
+        write(&mut fs, "/file", &data);
+        let allocated = bodies(&fs);
+        assert_eq!(allocated.len(), 1, "normal file fsync must allocate a detached chunk");
+        let first = allocated[0];
+        assert_eq!(first.slot, 0);
+        assert!(fs.pool_runtime().pool().raw_retirement_slots_empty(first.key));
+        assert_eq!(fs.read_file("/file").unwrap(), data);
+        fs.create_snapshot("hold").unwrap();
+        fs.truncate_file("/file", 0).unwrap();
+        fs.fsync_file("/file").unwrap();
+        write(&mut fs, "/other", &other);
+        assert!(bodies(&fs).iter().any(|row| row.slot == 1));
+        assert!(bodies(&fs).contains(&first));
+        assert_eq!(fs.extract_snapshot_file_from_open_pool("hold", "/file").unwrap(), data);
+        drop(fs);
+        let mut fs = open(RecoveryPolicy::default());
+        assert_eq!(fs.extract_snapshot_file_from_open_pool("hold", "/file").unwrap(), data);
+        assert_eq!(fs.read_file("/other").unwrap(), other);
+        fs.delete_snapshot("hold").unwrap();
+        assert!(!bodies(&fs).contains(&first));
+        fs.set_auto_commit(false).unwrap();
+        write(&mut fs, "/file", &data);
+        let reissued = bodies(&fs).into_iter().find(|row| row.slot == first.slot).unwrap();
+        assert!(reissued.birth > first.birth);
+        assert_ne!(reissued.key, first.key);
+        drop(fs);
+        let fs = open(RecoveryPolicy::ReadOnly);
+        assert_eq!(fs.read_file("/file").unwrap(), data);
+        assert_eq!(fs.read_file("/other").unwrap(), other);
+        assert!(bodies(&fs).contains(&reissued));
+    }
+
+    #[test]
     fn detached_protection_follows_real_filesystem_snapshot_and_clone() {
         let dir = tempfile::tempdir().unwrap();
         let member = dir.path().join("member.img");
