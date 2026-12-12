@@ -97,3 +97,34 @@ impl ReplySender for ChannelSender {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::fd::{AsFd, OwnedFd};
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn ready_completion_yields_to_kernel_once() {
+        let (kernel, mut request) = UnixStream::pair().unwrap();
+        let (completion, mut provider) = UnixStream::pair().unwrap();
+        let channel = Channel::new(Arc::new(File::from(OwnedFd::from(kernel))));
+        provider.write_all(b"d").unwrap();
+        assert!(!channel.wait_for_kernel(completion.as_fd(), true).unwrap());
+        request.write_all(b"k").unwrap();
+        assert!(channel.wait_for_kernel(completion.as_fd(), true).unwrap());
+        assert!(!channel.wait_for_kernel(completion.as_fd(), false).unwrap());
+    }
+
+    #[test]
+    fn kernel_disconnect_preempts_ready_completion() {
+        let (kernel, request) = UnixStream::pair().unwrap();
+        let (completion, mut provider) = UnixStream::pair().unwrap();
+        let channel = Channel::new(Arc::new(File::from(OwnedFd::from(kernel))));
+        provider.write_all(b"d").unwrap();
+        drop(request);
+        assert!(channel.wait_for_kernel(completion.as_fd(), false).unwrap());
+        assert_eq!(channel.receive(&mut [0; 1]).unwrap(), 0);
+    }
+}
