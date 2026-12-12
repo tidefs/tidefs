@@ -3614,6 +3614,11 @@ mountpoint is unavailable when the carrier cannot be observed. The default
 package from `tidefs/tidefs@f0ca67e3c` passed the [root and child listing
 checks](../validation/mounted-volume-preparation/README.md#live-dataset-mountpoints).
 
+**Taken — session six, refuse read-only import of a live writable Pool.**
+An explicit access restriction must not report success against a writable
+owner. Preserve the existing owner and keep discovery without a requested
+restriction idempotent. Scope: repeated local `pool import` via the live owner.
+
 ### Installed named filesystem lifecycle
 
 The default Nix install from `tidefs/tidefs@c1fd2779` on Linux

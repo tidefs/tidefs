@@ -225,3 +225,19 @@ Theorem managed_repair_denies_read_only_owner
 Proof. reflexivity. Qed.
 
 Print Assumptions managed_repair_denies_read_only_owner.
+
+(* Repeating import observes the existing owner, not a remount. A caller
+   can request read-only protection or leave the owner's access unchanged. *)
+Definition repeat_local_import request_read_only owner_read_only :=
+  negb request_read_only || owner_read_only.
+
+Theorem successful_read_only_repeat_requires_read_only_owner owner :
+  repeat_local_import true owner = true -> owner = true.
+Proof. exact (fun H => H). Qed.
+
+Theorem unrestricted_repeat_accepts_existing_access owner :
+  repeat_local_import false owner = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions successful_read_only_repeat_requires_read_only_owner.
+Print Assumptions unrestricted_repeat_accepts_existing_access.
