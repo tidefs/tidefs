@@ -27142,6 +27142,25 @@ Capture: `linux-checkpoint-descriptor-parent-rematch.tar.gz` in the same
 handoff, SHA-256
 `8e571162bf67eb662ac7d42a274d849f153509d0602df5b21d050f3421f3e955`.
 
+**Not shipped — smaller manifest writes do not fix detached refill.**
+On disposable 256 MiB loop members, the private Pool-selected placement
+candidate used the existing authenticated manifest page format with smaller
+bounds. Only the local page partition changed; signed logical bytes were
+unchanged. Compared with the same candidate without early paging, median
+metadata payload per publication fell from 96,508 to about 51,150 bytes.
+The first near-full closure instead grew from 286 rows to 304. Both profiles
+still passed isolated truncate/write/fsync recovery after owner loss and
+filled 256,507,904 bytes (61 full files) on copy one. Copy two refilled
+255,983,616 bytes (57 full files) in Strict and 256,114,688 bytes (58 full
+files) in Writeback; the control reached 256,114,688 in both. Leave the
+production manifest bounds unchanged. Distinguish fewer bytes staged over
+time from fewer live sectors charged at the refused grant. The remaining
+work is to identify which selected ranges keep the first and following
+placements from fitting together, with the recovery reserve intact.
+Capture: `linux-runtime-placement-reuse-authenticated-pages.tar.gz` in the
+same handoff, SHA-256
+`3f3367207d0f204a69a276895a18209fb5ebb00cbf2718206a04df48c317515f`.
+
 **December 12 mounted cut on `4bed2b5e6`.** Both Strict and Writeback
 retired exact records before the first replacement and selected an
 11,636,736-byte append window. Both still stopped at 3 MiB on copy two:
