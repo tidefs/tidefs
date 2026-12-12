@@ -5247,6 +5247,50 @@ fn allocator_does_not_charge_unpinned_fallback_roots_against_live_capacity() {
 }
 
 #[test]
+fn buffered_snapshot_extension_refusal_keeps_earlier_dirty_bytes() {
+    let root = temp_root("buffered-snapshot-extension-refusal");
+    let grain = u64::from(content_chunk_size());
+    let policy = LocalStorageAllocatorPolicy::new(2 * grain, DEFAULT_LOCAL_FILESYSTEM_INODE_CAPACITY);
+    let mut fs = LocalFileSystem::open_with_allocator_policy(&root, options(), policy).unwrap();
+    fs.stop_background_scheduler();
+    fs.create_file("/payload", 0o600).unwrap();
+    fs.replace_file("/payload", &[0x31; 32]).unwrap();
+    fs.create_snapshot("keep").unwrap();
+    fs.replace_file("/payload", &[0x42; 32]).unwrap();
+    fs.fsync_all().unwrap();
+    fs.set_auto_commit(false).unwrap();
+    fs.write_file("/payload", 3, &[0x43]).unwrap();
+    let pending = fs.stat("/payload").unwrap();
+    assert!(fs.has_buffered_file_state(pending.inode_id));
+    let before = fs.capacity_authority().used_bytes();
+    let error = fs.write_file("/payload", grain, &[0x51]).unwrap_err();
+    assert!(matches!(error, FileSystemError::NoSpace {
+        resource: LocalStorageResource::ContentBytes, requested, capacity, ..
+    } if requested == 3 * grain && capacity == 2 * grain), "{error:?}");
+    assert_eq!(fs.stat("/payload").unwrap(), pending);
+    assert_eq!(fs.capacity_authority().used_bytes(), before);
+    assert!(fs.has_buffered_file_state(pending.inode_id));
+    let mut expected = [0x42; 32];
+    expected[3] = 0x43;
+    assert_eq!(fs.read_file("/payload").unwrap(), expected);
+    fs.fsync_all().unwrap();
+    drop(fs);
+
+    let mut fs = LocalFileSystem::open_with_allocator_policy(&root, options(), policy).unwrap();
+    assert_eq!(fs.read_file("/payload").unwrap(), expected);
+    fs.delete_snapshot("keep").unwrap();
+    fs.write_file("/payload", grain, &[0x51]).unwrap();
+    fs.fsync_all().unwrap();
+    let expanded = fs.read_file("/payload").unwrap();
+    assert_eq!(expanded.len() as u64, grain + 1);
+    assert_eq!(&expanded[..32], expected);
+    assert!(expanded[32..grain as usize].iter().all(|&byte| byte == 0));
+    assert_eq!(expanded[grain as usize], 0x51);
+    drop(fs);
+    cleanup(&root);
+}
+
+#[test]
 fn allocator_counts_snapshot_roots_hidden_behind_newer_slots() {
     let root = temp_root("allocator-snapshot-hidden-root");
     let policy = LocalStorageAllocatorPolicy::new(
