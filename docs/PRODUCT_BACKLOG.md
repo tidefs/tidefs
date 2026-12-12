@@ -17979,6 +17979,13 @@ checks that the surviving receipt keeps its sequence and exact bytes even if
 compaction moves it. Spending both file reservations after replacing a mirror
 member remains unverified: the mounted write can still return `ENOSPC` or `EIO`.
 
+When a paged file cleanup queue shrinks, its new pages and Pool root must fit
+without spending outstanding file reservations or pending writes. With only
+the reserved 1 MiB available on a two-member mirror, cleanup now defers before
+either member appends. Reopening kept the same queue, file and reservation.
+This checks refusal under a low-space threshold, not a full rebuild or a
+successful write into that reservation.
+
 **Mirrored reservations survive guest loss without a preparatory reimport.**
 On two 96 MiB raw devices, a sibling volume could sync 63 MiB before a file
 hit `ENOSPC` less than 1.4 MiB into its 8 MiB reservation (`9475229d0`).
