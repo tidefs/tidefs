@@ -12304,6 +12304,11 @@ after reopen. A separate trace reread the same manifest frame 512 times
 on each 64 MiB pass. Test bounded reuse under the exact selected view
 before moving more work to a shared read lane.
 
+**Taken — Pool cache delivery:** charge the shipped read-only FUSE manifest
+entry to its mounted Pool and dataset budget. Check that host bypass keeps
+reads exact without retaining the entry, and that admitted reads still
+verify chunk data.
+
 **Shipped — reuse one verified manifest on read-only singleton FUSE.** The
 [delivery comparison](../validation/performance/hosted-singleton/BUFFERED-SEQUENTIAL-READ.md#default-path-fix)
 cut member read calls roughly in half and raised paired throughput by
