@@ -5883,9 +5883,10 @@ state. Qualify the exact predecessor pair and next witness, then verify the
 prepared filesystem graph and its coverage of the pending log before any
 selector repair. A cold writable mount must then be able to write again.
 A damaged or unwitnessed candidate must not change any selector. Scope:
-`kmod/src/ordinary/receipt.rs`, the native VFS ordinary mount and its VM
-fixture, and the corresponding proof. This does not change mounted ublk,
-canonical block storage, or userspace selector repair.
+`kmod/src/ordinary/{receipt,object,publish}.rs`, the native VFS ordinary
+mount and its VM fixture, and the corresponding proof. The receipt code
+will expose a checked prepared state to the filesystem owner only. This
+does not change mounted ublk, canonical block storage, or userspace repair.
 
 **Installed shared ordinary Pool publisher.** The offline package at
 `tidefs/tidefs@7578505efabf489768fd90407571131f5856b09c` passed the
