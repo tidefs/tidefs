@@ -5573,6 +5573,13 @@ impl Pool {
     }
 
     #[cfg(feature = "root-bound-allocation-trial")]
+    pub fn trial_verify_allocation_selectors(&mut self) -> Result<()> {
+        self.trial_body_group()?;
+        self.ensure_writable("verify detached allocation selectors")?;
+        self.devices[0].store_mut().trial_verify_allocation_selectors()
+    }
+
+    #[cfg(feature = "root-bound-allocation-trial")]
     pub fn trial_reserve_body_group(&mut self) -> Result<()> {
         self.trial_body_group()?;
         self.ensure_writable("reserve detached allocation group")?;

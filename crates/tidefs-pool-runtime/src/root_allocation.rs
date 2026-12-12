@@ -161,7 +161,10 @@ impl PoolRuntime {
             if !(1..=4096).contains(&bytes.len()) { return Err(PoolRuntimeError::Bounds); }
         }
         let generation = next_generation(self.root.generation)?;
-        self.pool.verify_live_canonical_receipt_selectors()?;
+        if let Err(error) = self.pool.trial_verify_allocation_selectors() {
+            self.publication_requires_reopen = true;
+            return Err(error.into());
+        }
         let mut page = if let Some(digest) = self.root.allocation_page {
             Page::load(&self.pool, digest)?
         } else {

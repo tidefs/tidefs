@@ -16,6 +16,16 @@ impl LocalObjectStore {
         Some((self.raw_span?.identity().device_guid, self.raw_allocation_group.clone()?))
     }
 
+    pub(crate) fn trial_verify_allocation_selectors(&mut self) -> Result<()> {
+        self.ensure_writable("verify detached allocation selectors")?;
+        self.ensure_pool_raw_mutation_allowed()?;
+        // Recovery can choose a view with one selector still on its
+        // predecessor. Use the existing guarded repair before admitting a
+        // range; until then the old bytes must remain intact.
+        self.repair_raw_selectors()?;
+        self.verify_live_checkpoint_receipt_selector()
+    }
+
     pub(crate) fn trial_reserve_body_group(&mut self) -> Result<()> {
         self.ensure_writable("reserve detached allocation group")?;
         self.ensure_pool_raw_mutation_allowed()?;
