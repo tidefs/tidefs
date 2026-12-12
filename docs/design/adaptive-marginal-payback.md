@@ -80,6 +80,41 @@ invalidating unrelated entries. The model assumes a complete footprint,
 correct local generations, and a valid comparison. It cannot infer shared
 queues or prove independence from topology labels.
 
+## Bound the cost of changing direction
+
+Two fresh windows can justify a change just before demand reverses. Limit
+the work spent on all attempts, including abandoned ones. Keep this limit
+separate from [service reserves](deferred-service-budget.md) and live memory.
+
+Start with optional copies on one host. The owner of the shared copy budget
+counts completed foreground bytes once, at the serving boundary. A duplicate
+sample, internal retry, speculative read or background copy earns nothing.
+File and block workers cannot each spend the same increase. For a fixed
+owner epoch, use a cumulative counter and a positive rate `r`:
+
+1. Start empty at the current counter. Add only its advance since the last
+   sample, capped at the burst limit. No timer or new window refills it.
+2. Before issue, debit `r × work` for an upper bound on copied bytes through
+   completion or abort. Reserve the peak live bytes alongside all old pins.
+   Combine this with the existing evidence and service checks, all or none.
+3. Never refund the work. Release memory only when the exact ticket's final
+   user finishes. A timeout, generation change or eviction request is not
+   completion. Under pressure discard unused credit and advance the counter
+   baseline. Do not lose live charges. After owner loss, fence old work and
+   reconcile pins before restarting empty. Refuse on uncertain accounting.
+
+For example, at `r = 4`, serving 16 MiB can fund at most 4 MiB of optional
+copies from an empty balance. If the attempt aborts, releasing its memory
+does not fund the reverse move. This is an example, not a default ratio.
+Zero burst disables optional changes without delaying a required drain.
+
+[AdaptiveSwitchBudget.v](../../proofs/local-root/AdaptiveSwitchBudget.v)
+checks that over any interval `r × work + closing balance` cannot exceed
+the opening balance plus the counter advance. It also checks the fixed live
+limit and that a late duplicate release cannot free a later allocation.
+It assumes accurate charges, terminal collection and a single serialized
+owner. It does not bound latency or prove the rate is profitable.
+
 ## Reject the design if the comparison costs more than it saves
 
 Start with a bounded offline comparison of the existing carrier controls.

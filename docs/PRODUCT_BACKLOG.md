@@ -553,9 +553,11 @@ framework is a deliverable.
      bytes, member calls, retained memory and p95. Include write, sync and
      cleanup cost. Don't buy cheaper short reads by making the stream wait
      for one transfer per verification unit.
-- **Taken — session six, design and model only:** bound optional changes
-  across layers under reversing demand, pin pressure and deferred work.
-  No claim on cache, adaptive serving experiments or carrier code.
+- **Bound optional changes across layers.** Test the [shared switching budget](design/adaptive-marginal-payback.md#bound-the-cost-of-changing-direction)
+  on the existing host owner with FUSE and ublk. Reverse demand after issue,
+  hold a pin, replay the last sample, abort and deliver a late completion.
+  Check no double credit or early release. Compare with switching disabled
+  through file sync, volume FLUSH and full drain under memory pressure.
 - **Reduce copies and stalls, not durability.** With the existing host
   execution and cache owners, compare inline versus leased gather I/O on
   [one mount under a synced writer](../validation/mounted-ram-admission/README.md#compare-retention-under-a-synced-writer).
