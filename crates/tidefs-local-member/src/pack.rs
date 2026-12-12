@@ -358,15 +358,13 @@ impl PackDirectory {
 
     #[cfg(target_os = "linux")]
     fn check_directory_quota(&self) -> Result<(), Error> {
-        // Quota-configured workers must also preserve the observed absence
-        // of a marker. A new marker takes effect only at a fresh admission.
-        if self.quota.is_some() {
-            let current = quota_owner(&self.dir)?;
-            if current.as_ref().map(QuotaOwnerMarker::bytes)
-                != self.quota_owner.as_ref().map(QuotaOwnerMarker::bytes)
-            {
-                return Err(quota_owner_mismatch());
-            }
+        // Every worker pins the marker state it admitted, even when it
+        // requested no quota IDs. A new owner requires fresh admission.
+        let current = quota_owner(&self.dir)?;
+        if current.as_ref().map(QuotaOwnerMarker::bytes)
+            != self.quota_owner.as_ref().map(QuotaOwnerMarker::bytes)
+        {
+            return Err(quota_owner_mismatch());
         }
         self.check_quota_limits()
     }

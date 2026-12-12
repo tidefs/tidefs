@@ -282,19 +282,14 @@ Proof. reflexivity. Qed.
 Print Assumptions strict_seal_requires_both_observations.
 Print Assumptions legacy_seal_needs_no_quota_observation.
 
-(* Treat a changed, absent or unreadable admitted marker as a failed
-   observation. This models only an observed cut, not an admin fence. *)
-Definition seal_under_owner (marked at_create at_link : bool) :=
-  negb marked || (at_create && at_link).
+(* Every attachment checks the observed owner state at both boundaries.
+   An unmarked admission pins absence, not permission to ignore a new
+   marker. This does not freeze metadata between the two observations. *)
+Definition seal_under_owner (at_create at_link : bool) := at_create && at_link.
 
 Theorem admitted_marker_change_prevents_link at_create at_link :
-  seal_under_owner true at_create at_link = true <->
+  seal_under_owner at_create at_link = true <->
     at_create = true /\ at_link = true.
-Proof. simpl; apply andb_true_iff. Qed.
-
-Theorem unmarked_owner_check_is_compatible at_create at_link :
-  seal_under_owner false at_create at_link = true.
-Proof. reflexivity. Qed.
+Proof. apply andb_true_iff. Qed.
 
 Print Assumptions admitted_marker_change_prevents_link.
-Print Assumptions unmarked_owner_check_is_compatible.
