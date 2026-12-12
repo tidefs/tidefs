@@ -6870,6 +6870,14 @@ also failed to remove `sub`. Evidence:
 Ext4 passed in 19.05 s. This does not meet the pass or latency gate; full
 metadata re-admission still occurs and the runs did not do equal work.
 
+**Taken — session b851, M3 native same-directory replacement rename.**
+Fix the first remaining `generic/001` failure: replace one last-link regular
+file with another in the same parent, preserving any open reader of the
+displaced file. Scope: the ordinary singleton native VFS writer, exact
+prepared recovery, and cold native and FUSE readback. This does not overlap
+mirrored FUSE replacement work. Leave cross-parent rename, open writers on
+the destination, hard-link variants, directory removal and exchange out.
+
 **M3 native VFS moves a regular file to a vacant name in the same directory.**
 The native writer publishes the new directory binding and inode times in
 one authenticated transaction. Held source descriptors keep their inode
