@@ -838,7 +838,7 @@ def pool_payload_budget(cli, scratch, refill=False):
           'two exact hits across unmount, all three datasets reopened', flush=True)
 
 
-def sibling_inode_budget(cli, scratch, control):
+def sibling_inode_budget(cli, scratch, control, balance):
     pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-sibling-inodes-', dir=scratch)) / 'pool', b'i')
     print('fixture:', pool.row, flush=True)
     target, quiet = pool.name + '/quiet', pool.mnt / 'quiet'
@@ -894,6 +894,47 @@ def sibling_inode_budget(cli, scratch, control):
         before = inode_weights()
         quiet_charge = before[dataset]
         assert quiet_charge >= size, before
+        if balance:
+            # Keep one frequent record hot while the tail of a strict stat
+            # scan changes from one-time traffic into a small working set.
+            for i, path in enumerate(paths):
+                assert path.stat().st_size == 0
+                if i % 8 == 0:
+                    assert os.getxattr(paths[1], key) == value(1)
+            scan = residency()
+            start = activity()
+            tail = paths[-8:]
+            for path in tail:
+                assert path.stat().st_size == 0
+            learned = residency()
+            trained = activity()
+            assert trained['b1_hits'] > start['b1_hits'], (start, trained)
+            begin = time.perf_counter_ns()
+            for path in tail:
+                assert path.stat().st_size == 0
+            elapsed = time.perf_counter_ns() - begin
+            end = activity()
+            print('tail reuse:', json.dumps(dict(
+                recent=[scan['t1_entries'], learned['t1_entries']],
+                b1_hits=trained['b1_hits'] - start['b1_hits'],
+                probes={k: end[k] - v for k, v in trained.items()},
+                elapsed_us=elapsed / 1000)), flush=True)
+            if balance == 'control':
+                assert end['misses'] > trained['misses'], (trained, end)
+            else:
+                assert learned['t1_entries'] > scan['t1_entries'], (scan, learned)
+                assert end['hits'] > trained['hits'] and end['misses'] == trained['misses'], (trained, end)
+            assert os.getxattr(paths[1], key) == value(1)
+            assert activity()['misses'] == end['misses']
+            assert inode_weights()[dataset] == quiet_charge
+            pool.export()
+            pool.mount('cold', '--read-only', '--coherency', 'strict')
+            for i in [1, *range(count - len(tail), count)]:
+                assert os.getxattr(paths[i], key) == value(i)
+            assert os.getxattr(sentinel, key) == value(count)
+            pool.export()
+            assert_locked(policy / 'slot-0', False)
+            return
         initial = activity()
         pressure = []
         for i, path in enumerate(paths):
@@ -1282,7 +1323,7 @@ def strict_root_remount(cli, scratch, control):
 def main(cli, scratch, replacement_expected, attributes=False, names=False, siblings=False,
          sibling_inodes=False, pool_payload=False, refused_refill=False, expired_names=False,
          strict_negative=False, rollback_observations=None, inode_refill=None, snapshot_ram=None,
-         root_remount=None, rebuild_ram=None, charge=None):
+         root_remount=None, rebuild_ram=None, charge=None, balance=None):
     require_private_runtime()
     if charge:
         table_charge(cli, scratch, charge == 'control')
@@ -1305,8 +1346,8 @@ def main(cli, scratch, replacement_expected, attributes=False, names=False, sibl
     if pool_payload or refused_refill:
         pool_payload_budget(cli, scratch, refused_refill)
         return
-    if sibling_inodes:
-        sibling_inode_budget(cli, scratch, sibling_inodes == 'control')
+    if sibling_inodes or balance:
+        sibling_inode_budget(cli, scratch, sibling_inodes == 'control', balance)
         return
     if siblings:
         sibling_budget(cli, scratch)
@@ -1498,6 +1539,8 @@ if __name__ == '__main__':
                       help='verify inode weight isolation and release across two mounted datasets')
     mode.add_argument('--sibling-inodes-control', dest='sibling_inodes', action='store_const', const='control',
                       help='expect repeated misses on the build before local inode replacement')
+    mode.add_argument('--inode-balance', choices=('weighted', 'control'),
+                      help='check repeated scans at the recent/frequent inode boundary')
     mode.add_argument('--table-charge', choices=('funded', 'control'),
                       help='measure retained table charge and release on a mounted dataset')
     mode.add_argument('--pool-payload', action='store_true',
@@ -1519,4 +1562,4 @@ if __name__ == '__main__':
          args.replacement, args.attributes, args.names, args.siblings, args.sibling_inodes,
          args.pool_payload, args.refused_refill, args.expired_names, args.strict_negative,
          args.rollback_observations, args.inode_refill, args.snapshot_ram,
-         args.strict_root_remount, args.rebuild_ram, args.table_charge)
+         args.strict_root_remount, args.rebuild_ram, args.table_charge, args.inode_balance)

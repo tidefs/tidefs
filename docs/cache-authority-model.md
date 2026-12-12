@@ -143,9 +143,10 @@ A hot record can keep missing before the ARC reaches its own target.
 
 Keep the governor as the only admission authority. Rather than raising
 the allowance or reclaiming a sibling's metadata, try one local exchange
-when growth fails twice for the same inode and the original plan had no
-victim. Inspect at most four old records in each lane. One clean, unpinned
-record must pay for the incoming record and its table capacity. Limit the
+on repeat demand (a second refused fill or eviction history for that
+inode) when the original plan had no victim. Inspect at most four old
+records in each lane. One clean, unpinned record must pay for the
+incoming record and its table capacity. Limit the
 victim to twice the incoming weight so a small miss cannot drop a large
 record. No suitable victim means no change. Eviction history still needs
 its own admission. The hint holds one inode number, never data. No new
@@ -160,6 +161,41 @@ replacement outweighs the saved work. Report syscall throughput and p95
 separately from hit counts. An OpenZFS comparison requires the same
 attribute sizes, persistence and cache pressure; this local control does
 not establish that comparison or a clustered result.
+
+### Balance recent and frequent inodes by record weight
+
+At `tidefs/tidefs@3a4223e57`, a strict mounted `stat` scan left 82
+records in the frequent lane (T2) and just one in the recent lane (T1).
+Several probes can serve one syscall. After the governor refuses growth,
+the last probe can install a record in T1 that the next lookup evicts.
+Revisiting its eviction history (B1) moves the target by one byte, and
+both replacement paths compare that target with *all* resident weight.
+
+Adapt the T1 target from Megiddo and Modha's ARC (FAST 2003).
+TideFS charges variable-sized records. Move the target by the evicted
+record's weight, up for B1 and down for B2, within the dataset's record
+limit. Do not amplify a single signal by a ratio of history sizes: the
+governor can deny history storage independently. When T1 is at or below
+its target, prefer a suitable victim from T2. Probes still return a miss
+for either history hit.
+
+A fast `stat` can probe a missing inode just once. On a scan of eight
+recent names, seven probes found B1 entries and none could refill: each
+new inode replaced the previous refusal hint. Let a B1 or B2 hit set
+the same one-inode hint. A repeated lookup can then reuse one funded
+slot even if the kernel issues no second probe. Invalidation removes
+the hint. An eviction record cannot supply inode data or RAM credit.
+
+Track one T1 byte total per ARC. Count only inserts, promotions and
+removals, not T2 recency updates. Subtract planned T1 victims before
+choosing the next lane. Neither history nor the target pays for admission.
+Keep the existing protected-record, table and governor checks, including
+the bounded search on a denied fill. No new lock, background scan, disk
+state or recovery work. The risk is displacing useful T2 records as T1
+grows. Compare another pass over a scan tail and a reused frequent record
+on the same strict mount, then check exact values after reimport. A scan
+with no reuse should not grow the target. This checks local reuse, not
+release performance, multiple clients or parity with another filesystem.
 
 ## Future Kernel Page-Cache Targets
 

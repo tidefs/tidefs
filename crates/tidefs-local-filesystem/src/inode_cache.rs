@@ -94,6 +94,7 @@ struct Residents {
     index: InodeIndex,
     free: Option<Slot>,
     lanes: [Ends; 2],
+    recent_bytes: u64,
 }
 
 type InodeIndex = HashMap<InodeId, Slot, RandomState>;
@@ -138,7 +139,10 @@ impl Residents {
         }
     }
 
-    fn unlink(&mut self, recency: Recency) {
+    fn unlink(&mut self, recency: Recency, weight: u64) {
+        if recency.lane == ResidentLane::T1 {
+            self.recent_bytes -= weight;
+        }
         if let Some(newer) = recency.newer {
             self.entry_mut(newer).recency.older = recency.older;
         } else {
@@ -153,6 +157,9 @@ impl Residents {
     }
 
     fn link_newest(&mut self, slot: Slot, lane: ResidentLane) {
+        if lane == ResidentLane::T1 {
+            self.recent_bytes += self.entry(slot).weight;
+        }
         let ends = &mut self.lanes[lane as usize];
         let older = ends.newest.replace(slot);
         if older.is_none() {
@@ -171,7 +178,7 @@ impl Residents {
 
     fn move_to_newest(&mut self, slot: Slot, prev: Recency, lane: ResidentLane) {
         if prev.lane != lane || prev.newer.is_some() {
-            self.unlink(prev);
+            self.unlink(prev, self.entry(slot).weight);
             self.link_newest(slot, lane);
         }
     }
@@ -284,7 +291,7 @@ impl Residents {
         else {
             unreachable!("removed slot must be in use");
         };
-        self.unlink(entry.recency);
+        self.unlink(entry.recency, entry.weight);
         self.index.remove(&entry.inode);
         self.free = Some(slot);
         entry
@@ -351,12 +358,11 @@ impl Ghosts {
         }
     }
 
-    fn take_hit(&mut self, inode: InodeId) -> bool {
-        let Some(index) = self.entries.iter().position(|(id, _)| *id == inode) else {
-            return false;
-        };
-        self.weight -= self.entries.remove(index).expect("located ghost").1;
-        true
+    fn take_hit(&mut self, inode: InodeId) -> Option<u64> {
+        let index = self.entries.iter().position(|(id, _)| *id == inode)?;
+        let (_, weight) = self.entries.remove(index)?;
+        self.weight -= weight;
+        Some(weight)
     }
 
     fn forget(&mut self, inode: InodeId) {
@@ -461,7 +467,8 @@ pub(crate) struct InodeCache {
     b2: Ghosts,
     adaptive_p: u64,
     resident_bytes: u64,
-    denied: Option<InodeId>,
+    // A previous refused fill or a lookup in either eviction history.
+    reuse_hint: Option<InodeId>,
     hits: u64,
     misses: u64,
     insertions: u64,
@@ -539,7 +546,7 @@ impl InodeCache {
             b2: Ghosts::new(),
             adaptive_p: 0,
             resident_bytes: 0,
-            denied: None,
+            reuse_hint: None,
             hits: 0,
             misses: 0,
             insertions: 0,
@@ -629,26 +636,6 @@ impl InodeCache {
         self.b1.weight + self.b2.weight
     }
 
-    fn adapt_p_up(&mut self) {
-        let (wb1, wb2) = (self.b1.weight, self.b2.weight);
-        let delta = if wb1 >= wb2 && wb2 > 0 {
-            (wb2 / wb1).max(1)
-        } else {
-            1
-        };
-        self.adaptive_p = (self.adaptive_p + delta).min(self.weight_capacity());
-    }
-
-    fn adapt_p_down(&mut self) {
-        let (wb1, wb2) = (self.b1.weight, self.b2.weight);
-        let delta = if wb2 >= wb1 && wb1 > 0 {
-            (wb1 / wb2).max(1)
-        } else {
-            1
-        };
-        self.adaptive_p = self.adaptive_p.saturating_sub(delta);
-    }
-
     fn release_empty_history(&mut self) {
         let released = self.b1.release_if_empty() + self.b2.release_if_empty();
         self.release_budget(released);
@@ -684,6 +671,7 @@ impl InodeCache {
         let mut remaining = [t1.len, t2.len];
         let mut unvisited = remaining;
         let before = self.resident_bytes;
+        let mut recent = self.resident.recent_bytes;
         let mut weight = 0;
         let mut victims = 0;
         loop {
@@ -693,9 +681,7 @@ impl InodeCache {
             {
                 return Some((weight, victims));
             }
-            let first = usize::from(
-                remaining[0] == 0 || (resident < self.adaptive_p.max(1) && remaining[1] != 0),
-            );
+            let first = usize::from(recent <= self.adaptive_p);
             let mut take = |lane: usize| {
                 let lane_kind = [ResidentLane::T1, ResidentLane::T2][lane];
                 while unvisited[lane] != 0 {
@@ -731,7 +717,11 @@ impl InodeCache {
                 None
             };
             let slot = take(first).or_else(|| take(1 - first))?;
-            weight += self.resident.entry(slot).weight;
+            let entry = self.resident.entry(slot);
+            if entry.recency.lane == ResidentLane::T1 {
+                recent -= entry.weight;
+            }
+            weight += entry.weight;
             victims += 1;
             if !evict {
                 continue;
@@ -772,11 +762,11 @@ impl InodeCache {
     }
 
     // Tables and other caches can exhaust the dataset allowance before
-    // the ARC reaches its own weight limit. On repeated refusal, reuse one
+    // the ARC reaches its own weight limit. On repeated demand, reuse one
     // funded slot. An unlucky scan must not walk the whole working set.
     fn pressure_victim(&self, incoming: u64) -> Option<Slot> {
         let [recent, frequent] = &self.resident.lanes;
-        let lanes = if self.resident_bytes < self.adaptive_p {
+        let lanes = if self.resident.recent_bytes <= self.adaptive_p {
             [frequent, recent]
         } else {
             [recent, frequent]
@@ -814,14 +804,21 @@ impl InodeCache {
             return Some(&self.resident.entry(slot).cached);
         }
 
-        if self.b1.take_hit(inode_id) {
+        // Learn in bytes, not probes. A ghost remembers the record weight,
+        // even when the next admission cannot retain the record.
+        if let Some(weight) = self.b1.take_hit(inode_id) {
+            self.reuse_hint = Some(inode_id);
             self.b1_hits = self.b1_hits.saturating_add(1);
-            self.adapt_p_up();
+            self.adaptive_p = self
+                .adaptive_p
+                .saturating_add(weight)
+                .min(self.weight_capacity());
             self.enforce_ghost_cap();
         }
-        if self.b2.take_hit(inode_id) {
+        if let Some(weight) = self.b2.take_hit(inode_id) {
+            self.reuse_hint = Some(inode_id);
             self.b2_hits = self.b2_hits.saturating_add(1);
-            self.adapt_p_down();
+            self.adaptive_p = self.adaptive_p.saturating_sub(weight);
             self.enforce_ghost_cap();
         }
 
@@ -844,6 +841,8 @@ impl InodeCache {
                 self.remove(inode_id);
                 return;
             }
+            // Unlink at the previous weight before installing a resized record.
+            self.resident.move_to_newest(slot, recency, ResidentLane::T2);
             let entry = self.resident.entry_mut(slot);
             entry.cached = cached;
             entry.weight = entry_size;
@@ -853,8 +852,6 @@ impl InodeCache {
                 .resident_bytes
                 .saturating_sub(old_size)
                 .saturating_add(entry_size);
-            self.resident
-                .move_to_newest(slot, recency, ResidentLane::T2);
             self.release_budget(old_size.saturating_sub(entry_size));
             return;
         }
@@ -881,7 +878,7 @@ impl InodeCache {
         let mut after = self.resident_bytes - victim_bytes + entry_size + refill.bytes;
         let growth = after.saturating_sub(before);
         if growth != 0 && !self.admit_budget(growth) {
-            if victims != 0 || self.denied.replace(inode_id) != Some(inode_id) {
+            if victims != 0 || self.reuse_hint.replace(inode_id) != Some(inode_id) {
                 return;
             }
             let Some(slot) = self.pressure_victim(entry_size) else {
@@ -904,7 +901,7 @@ impl InodeCache {
                 "funded ARC victims changed"
             );
         }
-        self.denied = None;
+        self.reuse_hint = None;
         let expected = refill.bytes;
         self.resident.install_refill(refill);
         self.resident_bytes += entry_size;
@@ -918,8 +915,8 @@ impl InodeCache {
     }
 
     pub(crate) fn remove(&mut self, inode_id: InodeId) {
-        if self.denied == Some(inode_id) {
-            self.denied = None;
+        if self.reuse_hint == Some(inode_id) {
+            self.reuse_hint = None;
         }
         if let Some(slot) = self.resident.find(inode_id) {
             let ArcEntry { weight, .. } = self.resident.remove(slot);
@@ -941,6 +938,9 @@ impl InodeCache {
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn invalidate_for_disposal(&mut self, inode_id: InodeId) -> Option<DisplacedCachedInode> {
         self.invalidations = self.invalidations.saturating_add(1);
+        if self.reuse_hint == Some(inode_id) {
+            self.reuse_hint = None;
+        }
         let Some(slot) = self.resident.find(inode_id) else {
             self.b1.forget(inode_id);
             self.b2.forget(inode_id);
@@ -965,7 +965,7 @@ impl InodeCache {
     }
 
     pub(crate) fn clear(&mut self) {
-        self.denied = None;
+        self.reuse_hint = None;
         let backing = self.resident.bytes();
         self.resident = Residents::default();
         let history = self.b1.clear() + self.b2.clear();
@@ -1144,7 +1144,7 @@ mod tests {
                 }
                 5 => {
                     let old = rows.iter().position(|(key, _)| *key == id);
-                    assert_eq!(ghosts.take_hit(id), old.is_some());
+                    assert_eq!(ghosts.take_hit(id), old.map(|i| rows[i].1));
                     if let Some(index) = old {
                         rows.remove(index);
                     }
@@ -1265,6 +1265,38 @@ mod tests {
         cache.clear();
         check(&cache);
         assert_eq!(governor.partition_used(home, category), 0);
+    }
+
+    #[test]
+    fn ghost_reuse_is_enough_for_one_prepaid_exchange() {
+        let governor = inode_governor();
+        let category = BudgetCategory::InodeState;
+        let home = partition_key(1);
+        let cap = governor.partition_limit(home, category);
+        let mut cache = InodeCache::new(policy());
+        cache.set_governor(governor.clone(), home);
+        let old = InodeId::new(1);
+        let next = InodeId::new(2);
+        cache.insert(old, cached(1));
+        // Leave room for one history buffer but not another record.
+        let spare = 4 * size_of::<(InodeId, u64)>() as u64;
+        governor
+            .admit_for_partition(home, category, cap - cache.resident_charge() - spare)
+            .unwrap();
+        cache.insert(next, cached(2));
+        assert!(cache.resident.find(old).is_some());
+        cache.insert(next, cached(2));
+        assert!(cache.resident.find(next).is_some());
+        assert!(cache.get(old).is_none());
+        assert_eq!(cache.b1_hits, 1);
+        cache.insert(old, cached(1));
+        assert!(cache.resident.find(old).is_some());
+        assert!(cache.resident.find(next).is_none());
+        assert!(governor.partition_used(home, category) <= cap);
+        assert!(cache.get(next).is_none());
+        cache.invalidate(next);
+        cache.insert(next, cached(2));
+        assert!(cache.resident.find(old).is_some());
     }
 
     #[test]
@@ -1525,7 +1557,13 @@ mod tests {
         // Ghost hit on k1 should increase p.
         let p_before = cache.adaptive_p;
         cache.get(k1); // B1 ghost hit
-        assert!(cache.adaptive_p > p_before, "p should increase on B1 hit");
+        assert_eq!(cache.adaptive_p - p_before, approx_entry_size(&cached(1)));
+        cache.get(k2); // One recent and one frequent record at the target.
+        cache.insert(k1, cached(1));
+        assert!(cache.resident.find(k3).is_some());
+        assert!(cache.resident.find(k2).is_none());
+        assert!(cache.get(k2).is_none()); // B2 gives the bytes back to T2.
+        assert_eq!(cache.adaptive_p, p_before);
     }
 
     #[test]
@@ -1602,10 +1640,9 @@ mod tests {
                         frequent.insert(0, key);
                     } else {
                         if recent.len() + frequent.len() == 48 {
-                            // All entries weigh 128: the existing adaptive
-                            // rule always prefers a nonempty T1 in this trace.
-                            assert!(cache.adaptive_p <= cache.resident_bytes);
-                            if recent.pop().is_none() {
+                            if recent.len() as u64 * 128 > cache.adaptive_p || frequent.is_empty() {
+                                recent.pop().unwrap();
+                            } else {
                                 frequent.pop().unwrap();
                             }
                         }
@@ -1628,6 +1665,7 @@ mod tests {
                 cache.resident_bytes,
                 128 * (recent.len() + frequent.len()) as u64
             );
+            assert_eq!(cache.resident.recent_bytes, 128 * recent.len() as u64);
             assert!(cache.resident.cells.len() <= 48);
         }
         assert_eq!(cache.resident.cells.len(), 48);

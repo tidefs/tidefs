@@ -226,3 +226,60 @@ Proof. unfold live_gauge. intros. simpl. lia. Qed.
 
 Print Assumptions detach_drops_only_live_gauge.
 Print Assumptions selecting_another_engine_preserves_gauge.
+
+(* The target is a preference, not additional admission credit. B1 and B2
+   carry eviction weights; their allocation size never enters the target. *)
+Definition recent_target (b1 : bool) (limit current remembered : nat) :=
+  if b1 then Nat.min limit (current + remembered) else current - remembered.
+
+Theorem history_moves_target_by_record_weight : forall limit current remembered,
+  current <= limit ->
+  recent_target true limit current remembered =
+    current + Nat.min (limit - current) remembered /\
+  recent_target false limit current remembered + Nat.min current remembered = current /\
+  recent_target true limit current remembered <= limit.
+Proof. unfold recent_target. intros. lia. Qed.
+
+Definition prefer_frequent (recent target : nat) := recent <=? target.
+
+Theorem planned_recent_victim_preserves_preference : forall xs inode e rest p,
+  array_take inode xs = (Some e, rest) ->
+  prefer_frequent (weight xs - snd e) p = prefer_frequent (weight rest) p.
+Proof.
+  intros. rewrite (unlink_subtracts_only_the_found_weight xs inode (Some e) rest H).
+  now rewrite Nat.add_sub.
+Qed.
+
+Theorem history_can_protect_an_equal_recent_record : forall limit w,
+  0 < w -> w <= limit ->
+  prefer_frequent w 0 = false /\
+  prefer_frequent w (recent_target true limit 0 w) = true /\
+  prefer_frequent w (recent_target false limit w w) = false.
+Proof.
+  unfold prefer_frequent, recent_target. intros. repeat split;
+    [apply Nat.leb_gt | apply Nat.leb_le | apply Nat.leb_gt]; lia.
+Qed.
+
+Print Assumptions history_moves_target_by_record_weight.
+Print Assumptions planned_recent_victim_preserves_preference.
+Print Assumptions history_can_protect_an_equal_recent_record.
+
+(* Repeat demand may come from an earlier refusal or a ghost just consumed
+   for this inode. Empty history must not bypass the first-refusal guard. *)
+Definition repeat_demand (inode : nat) (prior : option nat) (ghost : bool) :=
+  match (if ghost then Some inode else prior) with
+  | Some last => Nat.eqb last inode
+  | None => false
+  end.
+
+Theorem exchange_requires_reuse : forall inode prior ghost clean victim incoming backing next,
+  exchange_inode (repeat_demand inode prior ghost) clean victim incoming backing next = true ->
+  (prior = Some inode \/ ghost = true) /\ clean = true /\ incoming + next <= victim + backing.
+Proof.
+  intros. unfold exchange_inode in H. repeat rewrite Bool.andb_true_iff in H.
+  destruct H as [[[Reused Guard] _] Paid]. split.
+  - destruct ghost; [now right|]. left. unfold repeat_demand in Reused.
+    destruct prior as [last|]; [now apply Nat.eqb_eq in Reused; subst|discriminate].
+  - now apply Nat.leb_le in Paid.
+Qed.
+Print Assumptions exchange_requires_reuse.

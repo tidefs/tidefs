@@ -18958,10 +18958,13 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, balance recent and frequent inode ARC records.**
-Use the mounted owner path to check whether a scan displaces records that
-readers reuse. Fix the local ARC's byte target and victim selection in
-`inode_cache.rs`, keeping its current governor and authority checks.
+**The inode ARC balances recent and frequent records by byte weight.**
+After a strict mounted `stat` scan, the second pass over eight names
+had 14 and 16 misses in two control runs and zero with the change.
+The frequent record stayed resident and the child kept its allowance.
+The [mounted check](../validation/mounted-ram-admission/README.md) covers
+one working set. Scans with other record sizes and competing readers
+can still displace useful records.
 
 **Pool status shows current inode ARC contents.** The mounted sibling
 check saw 87 frequent records and 10 history entries. Unmounting the

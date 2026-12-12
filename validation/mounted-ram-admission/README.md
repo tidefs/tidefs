@@ -221,6 +221,15 @@ p95 fell from 553 to 471 µs. A single syscall can issue several probes.
 These short runs don't measure scan cost, optimized builds or parity with
 other filesystems.
 
+To check adaptation, run `--inode-balance control` on the build before
+byte-weighted replacement and `--inode-balance weighted` on the new build.
+The test scans 93 files with `stat`, rereads one frequent record during
+the scan, then revisits the last eight files twice. The second pass must
+miss on the control and hit without a miss on the new build. Both must
+keep the frequent record, leave the quiet child's charge unchanged and
+return the stored values after read-only reimport. The elapsed time covers
+eight `stat` calls, not the initial scan or the cost of learning.
+
 Use `--inode-refill protected` to check a refused inode ARC replacement
 on three mounted datasets. Fill the root ARC to 1,024 entries, then read
 the siblings' extended attributes until little of the 8 MiB inode
