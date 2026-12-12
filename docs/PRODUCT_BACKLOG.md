@@ -12181,6 +12181,11 @@ improved paired throughput by 26–29%. The read-only singleton still
 trailed OpenZFS by 83–90%. Keep the prototype off master and measure the
 remaining chunk verification before widening the route.
 
+**Taken — shared execution redesign:** attribute buffered singleton
+chunk reads with the verified manifest retained. Separate backing reads,
+raw and receipt integrity, and filesystem decode. Keep all checks and
+use uninstrumented mounted timing as the performance reference.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
