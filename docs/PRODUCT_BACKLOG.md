@@ -15096,6 +15096,11 @@ all three mounts. This checks residency isolation and read correctness, not
 tail-latency isolation: the rereads may have hit the Linux page cache. It
 does not qualify mounted performance or a node-wide or cluster-wide limit.
 
+**Taken — snajpagent, locate read time after canonical member batching.**
+Compare the saved append-only span build and its unchanged control on Linux
+ublk. Separate the backend interval from dispatch and completion, and time
+fresh frame verification separately. No production or cache change.
+
 **Not shipped — bounded canonical member body reads.** The
 [Linux ublk comparison](../validation/auxiliary-pack-zvol/README.md#compare-bounded-member-body-reads)
 cut a sampled 128 KiB request from 38 to 10 member reads without changing
