@@ -12878,6 +12878,11 @@ Read-only reopen kept the original receipt and could still serve the
 logical bytes. This check hashes only rebuilt shards on the repair path;
 it does not change ordinary reads or the full-stripe rewrite policy.
 
+**Taken — snajpagent, exercise rack and shared-feed shard losses on raw EC.**
+Use an exact `4+2` receipt and Linux loop members. Contrast two unavailable
+shards from one declared rack with three from a shared feed. Do not change
+placement or use body reconstruction to qualify degraded import.
+
 The EC projection model checks survivors and all replacements together. A
 `3+2` fixture can place either replacement in a rack with one surviving
 shard, provided the other goes elsewhere. It rejects placing both there:
