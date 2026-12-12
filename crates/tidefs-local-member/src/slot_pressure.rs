@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Scan the retained graph captured by the transaction that refused space.
 //! No second verification path, member descriptor, foreground payload or I/O.
-use super::*;
+use super::{volume_relocate::PackMove, *};
 use crate::MemberFormat;
 use std::{
     sync::{
@@ -77,6 +77,23 @@ impl SlotScan {
             self.slots.push(*s)
         }
         self.cursor += BLOCK;
+    }
+    fn step(&mut self, budget: &ServiceBudget) -> u64 {
+        let start = Instant::now();
+        let limit = if budget.max_items == 0 {
+            BUDGET.max_items
+        } else {
+            BUDGET.max_items.min(budget.max_items)
+        };
+        let mut examined = 0;
+        while !self.complete()
+            && examined < limit
+            && (budget.max_ms == 0 || start.elapsed() < Duration::from_millis(budget.max_ms))
+        {
+            self.advance();
+            examined += 1;
+        }
+        examined
     }
     // A foreground request cannot retry after staging. Walk the ordered retained
     // addresses once, taking unpinned slots from the gaps until its full demand
@@ -207,11 +224,12 @@ impl NodeJobControl {
                 if p.member.member.authority.is_none() {
                     return Err(Error::UnsupportedBacking);
                 }
-                Some((
-                    Cut::current(p)?,
-                    action == NodeJobAction::RecycleOne,
+                Some(PackJob {
+                    cut: Cut::current(p)?,
+                    recycle: action == NodeJobAction::RecycleOne,
                     target,
-                ))
+                    metadata: None,
+                })
             } else {
                 None
             };
@@ -283,9 +301,29 @@ pub(super) struct Pressure {
     wake: Weak<SyncSender<()>>,
     last: Option<Cut>,
     pending: Option<SlotScan>,
-    compact: Option<(Cut, bool, u8)>,
+    compact: Option<PackJob>,
+}
+struct PackJob {
+    cut: Cut,
+    recycle: bool,
+    target: u8,
+    metadata: Option<SlotScan>,
 }
 impl LocalPool {
+    pub(super) fn pack_metadata_scan(
+        &self,
+        frames: u64,
+        retained: Option<Arc<Retained>>,
+    ) -> Result<Option<SlotScan>, Error> {
+        let Some(retained) = retained.filter(|_| self.format() == MemberFormat::PackBank) else {
+            return Ok(None);
+        };
+        let suffix = (self.member.member.layout.backup() - self.member.next) / BLOCK;
+        // A new grant replaces the old one; count the entire append deficit.
+        let deficit = usize::try_from(frames.saturating_sub(suffix)).map_err(|_| Error::NoSpace)?;
+        Ok(Some(SlotScan::capture(self, retained, deficit)?))
+    }
+
     pub(super) fn reserve_block_write(
         &mut self,
         frames: u64,
@@ -394,22 +432,8 @@ impl BackgroundService for Service {
                     return Ok(TickReport::default());
                 };
                 if !link.progress.paused {
-                    if let Some((cut, recycle, target)) = link.compact.take() {
-                        link.progress.dispatches = link.progress.dispatches.saturating_add(1);
-                        let result = v.compact_one(cut.root, recycle, target);
-                        let link = v.owner.pressure.as_mut().expect("same owner");
-                        link.progress.state = match result {
-                            Ok(true) => NodeReclaimState::Complete,
-                            Ok(false) => NodeReclaimState::Blocked,
-                            Err(_) => NodeReclaimState::Failed,
-                        };
-                        return Ok(TickReport {
-                            items_consumed: 1,
-                            processed: u64::from(matches!(result, Ok(true))),
-                            errors: u64::from(result.is_err()),
-                            has_more: link.pending.is_some(),
-                            ..Default::default()
-                        });
+                    if let Some(job) = link.compact.take() {
+                        return Ok(Self::pack(v, job, b));
                     }
                 }
                 step(&mut v.owner)
@@ -435,6 +459,57 @@ impl BackgroundService for Service {
     }
 }
 impl Service {
+    fn pack(v: &mut AttachedVolume, mut job: PackJob, budget: &ServiceBudget) -> TickReport {
+        let mut examined = 0;
+        let result = (|| {
+            if let Some(mut scan) = job.metadata.take() {
+                // A foreground edit or a prior spend invalidates this exact grant.
+                let valid = scan.valid(&v.owner)?;
+                if !valid {
+                    return Ok(PackMove::Blocked);
+                }
+                if !scan.complete() {
+                    examined = scan.step(budget);
+                    return Ok(PackMove::NeedsMetadata(scan));
+                }
+                let full = scan.slots.len() == scan.target;
+                if !include!("pack_metadata_grant.in") {
+                    return Ok(PackMove::Blocked);
+                }
+                scan.install(&mut v.owner)?;
+                // This job now owns the exact current grant. A concurrently
+                // requested pressure walk must not supersede it or its status.
+                let link = v.owner.pressure.as_mut().expect("same owner");
+                if link.pending.take().is_some() {
+                    link.last = None;
+                }
+            }
+            v.compact_one(job.cut.root, job.recycle, job.target)
+        })();
+        let link = v.owner.pressure.as_mut().expect("same owner");
+        link.progress.dispatches = link.progress.dispatches.saturating_add(1);
+        link.progress.slots_examined = link.progress.slots_examined.saturating_add(examined);
+        let processed = u64::from(matches!(result, Ok(PackMove::Complete)));
+        let errors = u64::from(result.is_err());
+        link.progress.state = match result {
+            Ok(PackMove::NeedsMetadata(scan)) => {
+                job.metadata = Some(scan);
+                link.compact = Some(job);
+                NodeReclaimState::Running
+            }
+            Ok(PackMove::Complete) => NodeReclaimState::Complete,
+            Ok(PackMove::Blocked) => NodeReclaimState::Blocked,
+            Err(_) => NodeReclaimState::Failed,
+        };
+        TickReport {
+            items_consumed: examined.max(1),
+            processed,
+            errors,
+            has_more: link.compact.is_some() || link.pending.is_some(),
+            ..Default::default()
+        }
+    }
+
     fn scan(p: &mut LocalPool, b: &ServiceBudget) -> Result<TickReport, Error> {
         let mut r = TickReport::default();
         let Some(link) = &mut p.pressure else {
@@ -464,19 +539,7 @@ impl Service {
                 return Err(Error::WriterFenced);
             }
         }
-        let start = Instant::now();
-        let limit = if b.max_items == 0 {
-            BUDGET.max_items
-        } else {
-            BUDGET.max_items.min(b.max_items)
-        };
-        while !j.complete()
-            && r.items_consumed < limit
-            && (b.max_ms == 0 || start.elapsed() < Duration::from_millis(b.max_ms))
-        {
-            j.advance();
-            r.items_consumed += 1;
-        }
+        r.items_consumed = j.step(b);
         r.processed = r.items_consumed;
         let progress = &mut p.pressure.as_mut().unwrap().progress;
         progress.slots_examined = progress.slots_examined.saturating_add(r.items_consumed);

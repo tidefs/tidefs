@@ -1,17 +1,24 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! One external placement edit under the same lock as foreground volume I/O.
 use super::*;
+
+pub(super) enum PackMove {
+    Blocked,
+    NeedsMetadata(slot_pressure::SlotScan),
+    Complete,
+}
+
 impl AttachedVolume {
     pub(super) fn compact_one(
         &mut self,
         cut: RootStamp,
         recycle: bool,
         target: u8,
-    ) -> Result<bool, Error> {
+    ) -> Result<PackMove, Error> {
         let p = &mut self.owner;
         p.member.require_writer()?;
         if p.member.head.map(|h| h.0) != Some(cut) {
-            return Ok(false);
+            return Ok(PackMove::Blocked);
         }
         let mut edit = p.begin_edit()?;
         let g = edit.generation;
@@ -25,15 +32,17 @@ impl AttachedVolume {
             .filter(|(_, r)| layout.contains_frame(r.offset))
             .max_by_key(|(_, r)| r.offset)
         else {
-            return Ok(false);
+            return Ok(PackMove::Blocked);
         };
-        // Never install a space grant here or spend the last three slots unless
-        // the transaction has room to publish the complete metadata successor.
+        // Pack creation and retirement both need the complete metadata successor.
         let map = MapEdit::plan(v, std::iter::empty(), &[q..=q]);
         let metadata_frames = map.frames() as u64 + 2;
         if let Err(e) = p.reserve(metadata_frames) {
             return if matches!(e, Error::NoSpace) {
-                Ok(false)
+                Ok(match p.pack_metadata_scan(metadata_frames, edit.retained)? {
+                    Some(scan) => PackMove::NeedsMetadata(scan),
+                    None => PackMove::Blocked,
+                })
             } else {
                 Err(e)
             };
@@ -78,7 +87,7 @@ impl AttachedVolume {
         let member_row = layout.contains_frame(old.offset);
         let metadata_room = p.reserve(metadata_frames).is_ok();
         if !include!("authority_publish.in") {
-            return Ok(false);
+            return Ok(PackMove::Blocked);
         }
         v.chunks.insert(
             q,
@@ -97,6 +106,6 @@ impl AttachedVolume {
             self.owner.member.fence();
             return Err(Error::ReadbackMismatch);
         }
-        Ok(true)
+        Ok(PackMove::Complete)
     }
 }

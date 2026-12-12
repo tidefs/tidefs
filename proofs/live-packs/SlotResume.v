@@ -27,6 +27,24 @@ Redirect "slot_resume" Eval vm_compute in (concat " && " (map nm checks)).
 Definition and_expr := concat " && " (map (fun c=>match c with Valid=>"valid"|Complete=>"complete" end) installation_checks).
 Redirect "slot_install" Eval vm_compute in and_expr.
 
+(* Exhausting the prefix is enough to finish a pressure walk, but it does
+   not fund a pack transaction. Only an exact, unspent cut with the full
+   append deficit can install a grant for the metadata successor. The owner
+   lock covers installation, repeated metadata admission, and publication. *)
+Definition pack_metadata_grant valid full := valid && full.
+Theorem pack_metadata_grant_funds_successor valid frames suffix granted :
+  pack_metadata_grant valid (Nat.eqb granted (frames - suffix)) = true ->
+  valid = true /\ frames <= suffix + granted.
+Proof.
+  unfold pack_metadata_grant. rewrite andb_true_iff, Nat.eqb_eq.
+  intros [V G]; split; [exact V|lia].
+Qed.
+Theorem pack_metadata_no_partial_grant valid : pack_metadata_grant valid false = false.
+Proof. apply andb_false_r. Qed.
+Print Assumptions pack_metadata_grant_funds_successor.
+Print Assumptions pack_metadata_no_partial_grant.
+Redirect "pack_metadata_grant" Eval vm_compute in (concat " && " ["valid"; "full"]).
+
 (* Below the guest ABI, only exact whole-operation NoSpace may offer a mark.
    IOERR alone loses the distinction between space and integrity failure;
    a pressure signal never changes the guest reply or replays its request. *)

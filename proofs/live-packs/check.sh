@@ -25,6 +25,7 @@ check read_get_guard crates/tidefs-local-member/src/remote_read_get.in
 check slot_guard crates/tidefs-local-member/src/eligible.in
 check slot_resume crates/tidefs-local-member/src/slot_resume.in
 check slot_install crates/tidefs-local-member/src/slot_install.in
+check pack_metadata_grant crates/tidefs-local-member/src/pack_metadata_grant.in
 check instance_guard apps/tidefsctl/src/commands/job_instance.in
 check snapshot_capture crates/tidefs-local-member/src/snapshot_capture.in
 check existing_capture crates/tidefs-local-member/src/existing_capture.in
