@@ -80,7 +80,9 @@ GROW = {**dict.fromkeys(("grow-clean", "grow-aligned", "grow-aligned-large", *GR
         "grow-within-tail-large": len(PAYLOAD) + 8192,
         "grow-within-tail-warm": len(PAYLOAD) + 8192}
 RESIZE = {**SHRINK, **GROW}
-PUNCH_ADMISSION = {"punch-aligned": 0, "punch-partial": 4096}
+PUNCH_SINGLE_EDGE = "punch-single-edge"
+PUNCH_ADMISSION = {"punch-aligned": (0, CHUNK), "punch-partial": (4096, CHUNK),
+                   PUNCH_SINGLE_EDGE: (4096, 4096)}
 SHRINK_TAIL_WITNESS = b"tidefs:truncate:retained-tail"
 SPARSE_START = 3 * CHUNK
 SPARSE_PAYLOAD = HOLE[:SPARSE_START] + PAYLOAD[:CHUNK] + HOLE[SPARSE_START + CHUNK:]
@@ -191,7 +193,8 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
                 punch(f.fileno(), offset, len(HOLE))
                 print("punched", flush=True)
             elif kind in PUNCH_ADMISSION:
-                punch(f.fileno(), offset + PUNCH_ADMISSION[kind], CHUNK)
+                start, length = PUNCH_ADMISSION[kind]
+                punch(f.fileno(), offset + start, length)
                 print("punched", flush=True)
             elif kind == "manifest-writer":
                 assert os.pwrite(f.fileno(), MANIFEST_PATCH, CHUNK + CHUNK // 4) == len(MANIFEST_PATCH)
@@ -354,6 +357,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                   else {"one": SPARSE_PAYLOAD, "empty": HOLE}.get(sparse, PAYLOAD))
         prefix = PREFIX[:offset] + PREFIX[:max(0, offset - len(PREFIX))]
         readable = prefix + window
+        if overwrite_admission == PUNCH_SINGLE_EDGE:
+            end = offset + len(SHRINK_TAIL_WITNESS)
+            readable = readable[:offset] + SHRINK_TAIL_WITNESS + readable[end:]
         if overwrite_admission in (*SHRINK_COLD_BATCH, SHRINK_COLD_SEAL, SHRINK_ZERO_BATCH):
             readable = readable[:7 * CHUNK]
         if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH):
@@ -424,7 +430,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if placement:
             child_env["TIDEFS_TEST_PLACED_B"] = str(placed_b)
         if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH, *GROW_TAIL, *GROW_COLD_BATCH,
-                                   *GROW_ALIGNED_ROWS, *GROW_WITHIN_TAIL):
+                                   *GROW_ALIGNED_ROWS, *GROW_WITHIN_TAIL, PUNCH_SINGLE_EDGE):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "shrink-tail"
         elif overwrite_admission in (*GROW_SECOND_MANIFEST, *COUNTED_MANIFEST, *WARM_TAIL_SEAL,
                                      *SHRINK_ALIGNED_MANIFEST, *SHRINK_ZERO_MANIFEST):
@@ -833,8 +839,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 if overwrite_admission in GROW:
                     expected_read = readable.ljust(offset + GROW[overwrite_admission], b"\0")
                 if overwrite_admission in PUNCH_ADMISSION:
-                    start = offset + PUNCH_ADMISSION[overwrite_admission]
-                    expected_read = readable[:start] + bytes(CHUNK) + readable[start + CHUNK:]
+                    delta, length = PUNCH_ADMISSION[overwrite_admission]
+                    start = offset + delta
+                    expected_read = readable[:start] + bytes(length) + readable[start + length:]
                 if punch_mode == "reader":
                     expected_read = readable[:offset] + HOLE
                 assert (read_dir / "readable").read_bytes() == expected_read
