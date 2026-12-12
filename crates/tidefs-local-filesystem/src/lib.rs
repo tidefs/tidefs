@@ -19235,6 +19235,10 @@ impl PoolDatasetOwner {
             return content_reader.read_all(inode_id, record);
         }
 
+        #[cfg(target_os = "linux")]
+        if let Some(bytes) = self.mounted_content_reader().read_pilot_range(inode_id, record, offset, clipped_len)? {
+            return Ok(bytes);
+        }
         let layout = self.read_committed_content_layout(inode_id, record)?;
         let content_reader = self.mounted_content_reader();
         let bytes = content_reader.read_range(&layout, offset, clipped_len)?;

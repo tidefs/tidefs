@@ -1337,9 +1337,57 @@ fn encode_content_manifest_impl(manifest: &ContentManifestObject, sparse: bool) 
     out
 }
 
+// A single full-chunk private pilot. A previous decoder rejects the reserved
+// format word instead of silently mounting a layout it does not understand.
+const PILOT_MANIFEST_FLAG: u32 = 0x3154_494e;
+const PILOT_FLAG_OFFSET: usize = 40;
+const PILOT_TRAILER_BYTES: usize = 16 + 32 + 8 * 32;
+
+fn split_pilot_manifest(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>)> {
+    if bytes.get(PILOT_FLAG_OFFSET..PILOT_FLAG_OFFSET + 4) != Some(&PILOT_MANIFEST_FLAG.to_le_bytes()) {
+        return Ok((bytes, None));
+    }
+    let invalid = || FileSystemError::CorruptState { reason: "invalid experimental content mapping" };
+    if !bytes.starts_with(&CONTENT_MANIFEST_SPARSE_MAGIC)
+        || bytes.len() != 52 + MANIFEST_ENTRY_WIRE_BYTES as usize + PILOT_TRAILER_BYTES
+    {
+        return Err(invalid());
+    }
+    let (manifest, trailer) = bytes.split_at(bytes.len() - PILOT_TRAILER_BYTES);
+    Ok((manifest, Some(trailer)))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn encode_pilot_manifest(
+    manifest: &ContentManifestObject,
+    units: &tidefs_local_object_store::pool::ExperimentalContentUnits,
+) -> Vec<u8> {
+    let mut bytes = encode_content_manifest_sparse(manifest);
+    bytes[PILOT_FLAG_OFFSET..PILOT_FLAG_OFFSET + 4].copy_from_slice(&PILOT_MANIFEST_FLAG.to_le_bytes());
+    bytes.extend_from_slice(&units.offset.to_le_bytes());
+    bytes.extend_from_slice(&units.sequence.to_le_bytes());
+    bytes.extend_from_slice(&units.envelope);
+    for unit in &units.units {
+        bytes.extend_from_slice(unit);
+    }
+    bytes
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn read_pilot_units(bytes: &[u8]) -> Result<Option<tidefs_local_object_store::pool::ExperimentalContentUnits>> {
+    use tidefs_local_object_store::pool::ExperimentalContentUnits;
+    Ok(split_pilot_manifest(bytes)?.1.map(|tail| ExperimentalContentUnits {
+        offset: u64::from_le_bytes(tail[..8].try_into().unwrap()),
+        sequence: u64::from_le_bytes(tail[8..16].try_into().unwrap()),
+        envelope: tail[16..48].try_into().unwrap(),
+        units: std::array::from_fn(|i| tail[48 + i*32..80 + i*32].try_into().unwrap()),
+    }))
+}
+
 pub(crate) fn decode_manifest_header(
     bytes: &[u8],
 ) -> Result<(Decoder<'_>, ContentManifestObject, usize)> {
+    let (bytes, pilot) = split_pilot_manifest(bytes)?;
     let mut decoder = Decoder::new("local filesystem content manifest", bytes);
     let sparse = if bytes.len() >= 8 && bytes[0..8] == CONTENT_MANIFEST_SPARSE_MAGIC {
         decoder.expect_magic(CONTENT_MANIFEST_SPARSE_MAGIC)?;
@@ -1366,7 +1414,7 @@ pub(crate) fn decode_manifest_header(
     let data_version = decoder.read_u64()?;
     let file_size = decoder.read_u64()?;
     let chunk_size = decoder.read_u32()?;
-    if decoder.read_u32()? != 0 {
+    if decoder.read_u32()? != pilot.map_or(0, |_| PILOT_MANIFEST_FLAG) {
         return Err(FileSystemError::Decode {
             object: "local filesystem content manifest",
             reason: "reserved chunk-size field is non-zero",
@@ -1375,6 +1423,9 @@ pub(crate) fn decode_manifest_header(
     // A row always contains its receipt field, including an explicit zero
     // for a hole. Check the entire frame before allocating or projecting it.
     let count = decoder.read_count()?;
+    if pilot.is_some() && (count != 1 || chunk_size != 1 << 20 || file_size != 1 << 20) {
+        return Err(FileSystemError::CorruptState { reason: "experimental mapping requires one full chunk" });
+    }
     if count.checked_mul(MANIFEST_ENTRY_WIRE_BYTES as usize) != Some(decoder.remaining()) {
         return Err(FileSystemError::Decode {
             object: "local filesystem content manifest",

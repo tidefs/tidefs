@@ -37,6 +37,12 @@ use crate::object_keys::{
 use crate::types::*;
 use crate::{ContentChunkObject, ContentChunkRef, ContentLayout, ContentManifestObject, Result};
 
+#[cfg(target_os = "linux")]
+fn pilot_content_units_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("TIDEFS_EXPERIMENT_CONTENT_UNITS").as_deref() == Some(std::ffi::OsStr::new("1")))
+}
+
 /// Trait abstracting content-store I/O so that mutation functions can accept
 /// either a receipt-producing [`PoolStoreMut`] (VFS write path) or a raw
 /// [`LocalObjectStore`] (transaction serialisation path). Pool-backed reads
@@ -61,6 +67,12 @@ pub(crate) trait ContentWriteStore {
     }
 
     fn put_with_receipt(&mut self, key: ObjectKey, payload: &[u8]) -> Result<PlacementReceipt>;
+
+    #[cfg(target_os = "linux")]
+    fn seal_pilot_units(&mut self, _key: ObjectKey, _frame: &[u8]) -> Result<Option<(PrepublicationLeaf, tidefs_local_object_store::pool::ExperimentalContentUnits)>> {
+        Ok(None)
+    }
+
 
     /// Publish immutable prepublication objects and return receipts in input order.
     ///
@@ -196,6 +208,11 @@ impl<S: ContentWriteStore> ContentWriteStore for FilesystemContentWriteStore<S> 
             .put_with_receipt(self.keyspace.scope(key), payload)
     }
 
+    #[cfg(target_os = "linux")]
+    fn seal_pilot_units(&mut self, key: ObjectKey, frame: &[u8]) -> Result<Option<(PrepublicationLeaf, tidefs_local_object_store::pool::ExperimentalContentUnits)>> {
+        self.inner.seal_pilot_units(self.keyspace.scope(key), frame)
+    }
+
     fn put_prepublication_batch_with_receipts(
         &mut self,
         entries: &[(ObjectKey, &[u8])],
@@ -257,6 +274,11 @@ impl<'a> ContentWriteStore for PoolStoreMut<'a> {
     fn put_with_receipt(&mut self, key: ObjectKey, payload: &[u8]) -> Result<PlacementReceipt> {
         Ok(PoolStoreMut::put_with_receipt(self, key, payload)?.1)
     }
+    #[cfg(target_os = "linux")]
+    fn seal_pilot_units(&mut self, key: ObjectKey, frame: &[u8]) -> Result<Option<(PrepublicationLeaf, tidefs_local_object_store::pool::ExperimentalContentUnits)>> {
+        Ok(self.seal_experimental_content_units(key, frame)?)
+    }
+
     fn put_prepublication_batch_with_receipts(
         &mut self,
         entries: &[(ObjectKey, &[u8])],
@@ -1544,6 +1566,48 @@ impl<'a> MountedContentReadAuthority<'a> {
                 })
             }
         }
+    }
+
+    /// Reuse the same selected mapping read for the pilot and strict fallback.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn read_pilot_range(
+        &self, inode: InodeId, record: &InodeRecord, offset: u64, len: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        use tidefs_local_object_store::pool::{EXPERIMENT_CONTENT_GROUP_BYTES, EXPERIMENT_CONTENT_UNIT_BYTES};
+        if !self.pool.is_read_only() || !pilot_content_units_enabled()
+            || record.size != EXPERIMENT_CONTENT_GROUP_BYTES as u64 || len > EXPERIMENT_CONTENT_UNIT_BYTES
+        {
+            return Ok(None);
+        }
+        let mapping = content_object_key_for_version(inode, record.data_version);
+        let Some((bytes, _)) = self.read_current_object(mapping)? else {
+            return Err(FileSystemError::CorruptState { reason: "selected read is missing its content mapping" });
+        };
+        let layout = decode_and_validate_content_layout(inode, record, &bytes)?;
+        if let (ContentLayout::Chunked(manifest), Some(units)) = (&layout, crate::encoding::read_pilot_units(&bytes)?) {
+            let row = &manifest.chunks[0];
+            if row.chunk_index != 0 || row.is_hole() || row.placement_receipt_generation == 0 {
+                return Err(FileSystemError::CorruptState { reason: "invalid experimental content row" });
+            }
+            let key = self.keyspace.scope(content_chunk_object_key_for_version(inode, row.data_version, row.chunk_index));
+            let request = offset as usize..offset as usize + len;
+            if let Some((prefix, reply)) = self.pool.read_experimental_content_units(key, row.placement_receipt_generation, row.checksum, &units, request)? {
+                // The raw layer authenticated these bytes. This check binds
+                // the v6 codec and identity to the selected filesystem row.
+                let mut expected = [0; 44];
+                expected[..8].copy_from_slice(&CONTENT_CHUNK_MAGIC);
+                expected[8..10].copy_from_slice(&FILESYSTEM_FORMAT_VERSION.to_le_bytes());
+                expected[12..20].copy_from_slice(&inode.get().to_le_bytes());
+                expected[20..28].copy_from_slice(&row.data_version.to_le_bytes());
+                expected[28..36].copy_from_slice(&row.chunk_index.to_le_bytes());
+                expected[36..44].copy_from_slice(&u64::from(row.len).to_le_bytes());
+                if prefix != expected {
+                    return Err(FileSystemError::CorruptState { reason: "authenticated content prefix differs from selected row" });
+                }
+                return Ok(Some(reply));
+            }
+        }
+        self.read_range(&layout, offset, len).map(Some)
     }
 
     pub(crate) fn read_range(
@@ -3768,6 +3832,31 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
         &mut tidefs_quorum_write_runtime::QuorumObjectStore,
     >,
 ) -> Result<ContentWriteOutcome> {
+    #[cfg(target_os = "linux")]
+    if pilot_content_units_enabled() && chunks.is_empty() {
+        use tidefs_local_object_store::pool::EXPERIMENT_CONTENT_GROUP_BYTES;
+        if let [chunk] = chunk_batch.as_slice() {
+            if grain as usize == EXPERIMENT_CONTENT_GROUP_BYTES
+                && record.size == u64::from(grain) && chunk.index == 0 && chunk.len == grain
+                && crate::encoding::decode_content_chunk_frame(&chunk.encoded).is_ok_and(|f| {
+                    f.algorithm == ContentCompressionAlgorithm::None && f.payload.len() == grain as usize
+                    && f.inode_id == record.inode_id && f.data_version == record.data_version && f.chunk_index == 0
+                })
+            {
+                if let Some((leaf, units)) = store.seal_pilot_units(chunk.key, &chunk.encoded)? {
+                    let manifest = sparse_manifest_with_placement(grain, record, BTreeMap::new(), &chunk_batch, &[leaf]);
+                    let bytes = crate::encoding::encode_pilot_manifest(&manifest, &units);
+                    let key = content_object_key_for_version(record.inode_id, record.data_version);
+                    let mut receipts = store.put_prepublication_batch_with_receipts(&[(key, &bytes)])?;
+                    if receipts.len() != 1 || receipts[0].object_key != store.physical_key(key) {
+                        return Err(FileSystemError::CorruptState { reason: "experimental mapping seal returned the wrong receipt" });
+                    }
+                    dedup_index.record_chunks_written(1);
+                    return Ok(ContentWriteOutcome::chunked(manifest, receipts.remove(0)));
+                }
+            }
+        }
+    }
     let payloads: Vec<_> = chunk_batch
         .iter()
         .map(|chunk| (chunk.key, chunk.encoded.as_slice()))
