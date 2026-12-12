@@ -999,6 +999,23 @@ the earlier intermittent `EIO` or evidence of equivalent performance.
 Run log SHA-256: `70280bd035749b8cb3c5c695a8ecb47d5f957dc56a9a056a4df56ac49bb5b5ba`.
 Switch trace SHA-256: `b8ce339c8b3108fcb541318cf8db59ae6fdbe87507e3dad4418c4cd1e9b20a16`.
 
+Three more `until-warm` runs on that exact install used fresh guest
+images and the same runner, kernel, CLI, and RXE kit. One passed. Of the
+two failures, one returned `EIO` at block 2049 while seeding the warm
+cache, before cutting Raft; the source reported a TLS EOF before SEND.
+The other correctly refused minority reads and recovered the warm bytes
+and hole, then returned `EIO` on the first cold read at block 2050
+(sector 16400) after restoring the source's Raft link. Neither failed
+run reached grant handoff. Of four `until-warm` attempts, three reached
+the rejoin boundary and only two of those passed. The same setup's passing
+`until-cold` control does not explain either failure.
+
+| Repeat | Run log SHA-256 | Switch trace SHA-256 |
+| --- | --- | --- |
+| Warm-cache seed `EIO` | `3df4f4341e3596fcc4c221201c14b850209bbc831c99a03ae1d89634100c7d87` | `75010ac650db72daad2b0ae67e9a521c32d50216f0c376f50b8f4fa059dce2d5` |
+| Cold rejoin `EIO` | `1aebade609ea60a6d115c1e70eed25efa1f8e841f31c76af18aa38fa447bcfe0` | `9e7039199cc425ec570f9ff4d558921b00fd79da8812d679b4a178329c282e98` |
+| Exact rejoin and handoff | `3749bd499bc2ce70314c4f14a1812cad791006a44229d4aa736544fa3ec504e7` | `b30fa4c39c077a12a08c338bfad2c72d6d48935af010492bbb300404fec5bfda` |
+
 The [startup model](../../proofs/host-device/ClusteredGateUblkStartup.v)
 was checked with Coq 8.18 before implementation. Its nine theorems have
 no added axiom. It assumes the runner's observations of the Linux link,
