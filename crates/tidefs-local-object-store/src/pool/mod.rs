@@ -25578,12 +25578,19 @@ mod tests {
                 Some("before selection") => pool.fail_placement_receipt_verification_once = true,
                 _ => {}
             }
+            let reads_before = [0, 1].map(|idx| pool.devices[idx].stats().read_ops);
             let result = pool.try_put_canonical_root_with_shared_dependencies(
                 &entries, 4, 0, inventory_owns, &mut started, &mut || {}, |frontiers| {
                     assert_eq!(frontiers, start.iter().map(|(guid, next)| (*guid, next + 2)).collect());
                     b"next".to_vec()
                 },
             );
+            if fault.is_none() {
+                let reads = [0, 1].map(|idx| pool.devices[idx].stats().read_ops - reads_before[idx]);
+                // Each member supplies the prepared root only once before
+                // selection; do not make a second owned copy to hash it again.
+                assert_eq!(reads, [14, 14], "prepared mirror member reads");
+            }
             assert!(started, "{fault:?}: {result:?}");
             let expected = if fault.is_some() {
                 assert!(result.is_err(), "{fault:?}");
