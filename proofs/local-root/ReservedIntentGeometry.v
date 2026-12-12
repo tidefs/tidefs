@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith.PeanoNat Lia.
+From Stdlib Require Import Arith.PeanoNat Bool.Bool Lia.
 
 (* The member header binds one fixed tail reservation. The Store's ordinary
    admission checks the entire extent, including any terminal bytes. The old
@@ -33,3 +33,15 @@ Proof. reflexivity. Qed.
 Print Assumptions ordinary_admission_cannot_touch_intent.
 Print Assumptions intent_and_backup_label_do_not_overlap.
 Print Assumptions changed_capacity_cannot_relocate_the_arena.
+
+(* This is an admission model, not an ordering or device-atomicity model.
+   [agrees] includes verified label seals, identities, and fixed geometry. *)
+Definition accepts_reserved mounted v3 primary backup agrees :=
+  mounted && v3 && primary && backup && agrees.
+
+Theorem no_incomplete_reserved_mount mounted v3 primary backup agrees :
+  accepts_reserved mounted v3 primary backup agrees = true ->
+  mounted = true /\ v3 = true /\ primary = true /\ backup = true /\ agrees = true.
+Proof. destruct mounted, v3, primary, backup, agrees; simpl; intuition congruence. Qed.
+
+Print Assumptions no_incomplete_reserved_mount.
