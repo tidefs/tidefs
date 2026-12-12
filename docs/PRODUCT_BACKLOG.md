@@ -5917,17 +5917,27 @@ publication unchanged. Re-run the installed ordinary native block success
 and failure paths before using the shared publisher for a filesystem fold.
 This does not cover the mounted ublk Pool workers.
 
-**Taken — session b851, M3 writable recovery of a prepared native VFS checkpoint.**
-After the whole-file checkpoint fault, a fresh read-only owner sees the
-acknowledged writes, but writable admission still refuses the prepared
-state. Qualify the exact predecessor pair and next witness, then verify the
-prepared filesystem graph and its coverage of the pending log before any
-selector repair. A cold writable mount must then be able to write again.
-A damaged or unwitnessed candidate must not change any selector. Scope:
-`kmod/src/ordinary/{receipt,object,publish}.rs`, the native VFS ordinary
-mount and its VM fixture, and the corresponding proof. The receipt code
-will expose a checked prepared state to the filesystem owner only. This
-does not change mounted ublk, canonical block storage, or userspace repair.
+**Installed writable recovery of a witnessed native filesystem checkpoint.**
+The offline package at `tidefs/tidefs@c75dc1e8d02ee33ab23431353c139fea9154ed96`
+passed the ordinary named native filesystem and block trials in a Linux 7.0 KVM
+guest. After a lower write failure left both normal selectors on the previous
+root, the next writable filesystem mount rebuilt the expected checkpoint from
+the authenticated predecessor and its acknowledged log. It checked the exact Pool
+successor and all seven staged object and placement-receipt pairs, then completed
+selection at generation 9, receipt birth 189. The mounted owner acknowledged a
+new one-byte `O_DSYNC` write and `fdatasync`. After another VM kill, native VFS
+and then FUSE read the new bytes. The native read-only check left the image unchanged.
+
+With separate damage to the staged chunk or removal of the witness, writable
+admission refused and the whole member digest stayed unchanged. A prepared block
+publication still refuses writable filesystem custody. This covers the bounded
+singleton whole-file checkpoint before either normal advances. It does not
+establish recovery between the two normal writes or after physical power loss.
+
+Evidence: authorized Proxmox guest `tidefs-dev-b851`,
+`m3-native-prepared-master.04XPkN`, `pack/result=0`, `pack/trial.result=0`,
+verified manifest SHA-256
+`d5176124c74dce65fccdc9992499a523e54bf888ddf862ac9c47f761a7e53fe4`.
 
 **Taken — session b851, M3 cut between native filesystem normal selectors.**
 After the first normal selector reaches the prepared filesystem checkpoint,
