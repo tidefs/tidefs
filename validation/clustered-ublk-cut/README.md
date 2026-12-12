@@ -743,6 +743,17 @@ recovery from a host failure after device startup.
 
 ### Return an unused reader grant
 
+With `--rxe-root` and `--blocks 2`, use `--late-reader-host-refusal` to
+mask the real ublk control path after the reader acquires its grant but
+before it can finish checking its source. The reader reserves host RAM,
+refuses the device before allocation, then frees the reservation and
+commits its grant return. The runner compares quorum-confirmed grant
+lists before and after the refusal: only the unused reader disappears.
+It checks that no device or socket remains and no peer payload moved.
+After the source returns separately, a distinct writer verifies both
+existing blocks and syncs and reads back a third. The same test on the
+previous build leaves the exact reader grant committed.
+
 With `--rxe-root` and `--blocks 2`, use `--idle-reader-return` to leave
 the source grant absent after restarting the voter quorum. The reader
 must receive a quorum refusal without attempting host RAM admission,
