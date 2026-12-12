@@ -142,11 +142,11 @@ reuse, before relying on these facts. Do not add a competing selector.
 | Closed + Chosen, contradictory links, or unverified state | Refuse. A required invariant or its evidence is missing. |
 
 **Why agreement is insufficient.** Cut immediately before the first selector
-activation. Then repeat immediately after activation on disk C. Hide C on
-both boots. A and B have identical armed states, but the first history
+activation. Then repeat immediately after activation on disk A. Hide A on
+both boots. B and C have identical armed states, but the first history
 selects the predecessor and the second the successor. Picking either root
 unconditionally gives the wrong answer in one history. No read-only retry
-on A and B can supply the missing fact.
+on B and C can supply the missing fact.
 
 [MissingSelector.v](../../proofs/local-root/MissingSelector.v) checks the
 table against all hidden states, proves the indistinguishability result,
@@ -184,10 +184,107 @@ walk at open. Missing or invalid evidence is not an alternative answer.
   missing copy separately. If all private copies are gone, report unavailable,
   not a hole, deleted dataset or empty namespace.
 
-Recover an ambiguous choice by obtaining the missing authenticated decision
-and applying the complete-roster rules under exclusive custody. If the
-member is permanently gone, the three facts alone cannot always recover a
-changed view. **Do not promise availability for that combined failure.** A
-policy requiring it needs a different proved decision protocol. Do not allow
-mixed creation until its actual failure contract passes on the installed
-[operator journeys](../PRODUCT_BACKLOG.md#reuse-the-operator-journeys).
+With only the unordered evidence above, obtain the missing authenticated
+decision and apply the complete-roster rules under exclusive custody. If the
+member is permanently gone, those facts cannot always recover a changed
+view. Do not promise availability for that combined failure.
+
+## Finish a pending decision without guessing
+
+A recovery writer can do something a read-only inspector cannot: **complete
+the exact operation**. That is safe only if the operation was authorized to
+finish and all its required prepares are known durable. The two armed disks
+in the example above cannot prove the latter by themselves. C could also
+have stopped before preparing. Do not solve this by treating a prepare as a
+selection or by reissuing the original user request.
+
+### Order the same three members
+
+For this fixed-roster design, bind roles A, B and C to the ordered member
+incarnations in the authenticated predecessor, before starting the change.
+Every reader must derive the same roles, even when a member is absent. Never
+assign roles by discovery order, current speed, mount or choice of recovery
+owner. Require these durable dependencies for **one** pending successor:
+
+1. Prepare A and B in parallel. Verify both, including exact parents,
+   receipt births, sealed tails and all dependencies they owe. Finish the
+   full placement and permission checks before the final arm can take effect.
+2. Arm C **last**. Stage its data earlier if useful, but a recoverable arm on
+   C must certify completion of both peers' prepares and its own. If C can
+   become armed before its required data is durable, the ordering is broken.
+3. Activate A and B. At least one of them must be durably chosen and
+   verified before issuing anything that can activate C. This includes a
+   witness that the reader could use after torn ordinary selector writes.
+   Verify all three choices before acknowledging success to the writer.
+4. A full owner may abort only after draining all effects and proving **no**
+   choice on any member. Disarm C durably first, then A and B. Keep the
+   original candidate and predecessor until all old writes are terminal and
+   reuse cannot resurrect an abandoned arm. Never start a different candidate
+   on the strength of a two-member observation.
+
+This adds two implications to the [inspection rule](#what-two-survivors-can-prove):
+C ready implies both early members ready, and C chosen implies at least one
+early member chosen. Ready here means armed or already chosen. Reject a
+visible violation, including a closed peer beside an armed C. A damaged
+member with unknown state is not a closed member.
+
+| Missing | Two matching prepares, neither visible selector activated | Why |
+| --- | --- | --- |
+| C | The predecessor still wins. No recovery write is needed to inspect it. Keep the unresolved operation fenced. | Both possible first selectors are present and neither selected. This is not a completed abort. |
+| A or B | Read-only inspection still cannot decide a changed view. An authorized recovery may activate the **surviving early peer**, then C. | C proves that both early peers prepared. The hidden one is armed or chosen. Activating the visible peer is valid in either case. |
+
+For example, hide A. B and C both show the same armed successor. If A
+already chose it, activating B continues that choice. If A was only armed,
+activating B makes the first choice **now**. Record completion, not a claim
+that the old caller received success. C alone may never select first. The
+ordinary selectors remain the only decision. No extra election log is needed
+for this argument.
+
+### Restrict the recovery writer
+
+- Require an explicit recovery operation with exclusive custody, a fenced
+  previous owner, drained device work and a stable missing-member boundary.
+  Refuse if another host could activate, abort or reuse any member. A timeout,
+  an unreachable route or seeing two labels is not exclusion.
+- Revalidate the exact identity, durable authorization to finish, protected
+  dependencies, reserved completion space and the admitted loss. Include
+  every side effect of the batch. A prepared topology change, irreversible
+  external effect, unresolved replay, or a required missing private body
+  that prevents verification disqualifies this completion. Never publish
+  just the convenient half of a group. Keep unrelated unavailable state
+  isolated as required by the [view rule](#open-only-the-proven-view).
+- Permit only the specified selector writes for the exact prepared successor.
+  No new allocation, changed layout, invented replacement, grant, user write
+  or retirement. Verify the surviving early choice before C. If interrupted,
+  re-read under custody: two arms restart at the early peer; that peer chosen
+  and C armed resumes at C; both chosen need no repeat. A lost reply is not
+  evidence of failure. Unknown selector effects stop the operation.
+- With both survivors chosen, any later pair of these exact member images
+  contains a choice. On return, check the missing member's incarnation,
+  parent and exact candidate before completing a lagging selector. Never let
+  a reappearing disk roll back a selection. Quarantine contradictions. Allow
+  new writes only after complete-roster convergence, ordinary health checks
+  and restoration of protection. A permanently absent member still needs a
+  separately proved replacement protocol.
+
+[OrderedPreparation.v](../../proofs/local-root/OrderedPreparation.v) checks
+all three missing positions, every compatible hidden state, and arbitrary
+prefixes of the ordered steps, including aborts. It proves that the ambiguous
+case permits the early activation in every compatible history, that a retry
+can finish C, and that a returning member with the same verified history can
+converge. It assumes each step resolves to its exact old or new fact. It does
+not prove the sector encoding, write exclusion, repeated candidate reuse,
+payload preservation or permission to finish a real command.
+
+**Cost and decision.** This candidate introduces four ordered durability
+stages (prepare A/B, arm C, select on an early member, select C) instead of
+just parallel prepare and parallel selection. These are dependencies, not
+measured flush counts. Charge every additional wait to the affected sync.
+Measure cold recovery and normal throughput and p95 at equal protection,
+including a slow C. Compare with requiring the missing member back. If the
+extra ordering does not pay, retain safe refusal and the narrower advertised
+failure contract. Never apply the ordered inference to unordered evidence.
+The current three-member proof says nothing about a two-disk mirror or
+cross-site consensus. Do not enable mixed creation until the installed
+[operator journeys](../PRODUCT_BACKLOG.md#reuse-the-operator-journeys) cover
+the actual contract.

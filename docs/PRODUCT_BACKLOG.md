@@ -561,16 +561,18 @@ framework is a deliverable.
      Repeat the supported [file](../validation/fuse-to-native/README.md) and
      [block](../validation/ublk-to-native/README.md) handoffs. Check refusal
      before exposure where a mode cannot honor the policy.
-   - **Taken — session six, recovery design and model only:** check whether
-     a fixed roster can finish the exact pending decision after losing one
-     selector, including retry and return of the absent disk. No claim on
-     carrier, replacement or device-lifecycle code.
    - **Publication and import:** extend the [missing-selector model](../proofs/local-root/MissingSelector.v)
-     to repeated prepares, sector tears, abort and witness reuse. Cut on
-     either side of the first activation. Hide that member on both boots.
+     to repeated prepares, sector tears, abort and witness reuse. Cut just
+     before and after the first activation. Hide that member on both boots.
      Require the same refusal for a changed view, unchanged member images
      on read-only inspection, and the correct **different** choices after
      restoring the missing member. Never infer selection from a prepare.
+   - **Recovery-only completion:** try the [ordered three-member protocol](design/mixed-dataset-recovery.md#finish-a-pending-decision-without-guessing)
+     on copies of the same cut images. Lose each member in turn. Cut the
+     recovery writer between activations, rejoin the original disk, and
+     verify one exact result without reissuing user work. Refuse stale
+     incarnations and uncertain custody before writing. Measure the extra
+     healthy-path waits before adopting this order. No degraded user writes.
    - **Both carriers:** extend the [mixed sync case](../validation/power-cut/README.md#ordinary-mirrored-pool-guest-loss-after-both-carriers-sync)
      on three disks with one-copy files and two-copy volume, then reverse.
      Check actual placement, shared metadata and accounting. Refuse an
