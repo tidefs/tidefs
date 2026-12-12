@@ -4086,7 +4086,7 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
     ) -> Result<LocalVolumeLeafAdmission<'volume, 'data>> {
         let plan = (|| -> Result<_> {
             let level = self.volume.root.geometry.map_level();
-            if level > if mounted { PreparedMemberNodeWalk::MAX_PATH_LEVEL } else { 0 } {
+            if level > if mounted { PreparedMemberNodeWalk::MAX_PATH_LEVEL } else { 1 } {
                 return Ok(None);
             }
             let mut fresh = self.fresh_leaf_ranges();
@@ -8078,7 +8078,7 @@ mod tests {
     }
 
     #[test]
-    fn planned_mounted_two_level_edit_rejects_replaced_branch_even_for_a_hole() {
+    fn planned_mounted_and_standalone_two_level_edit_rechecks_hole_branch() {
         use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
@@ -8095,7 +8095,8 @@ mod tests {
         let replacement = [2; BLOCK];
         let write = ClassifiedVolumeWrite::classify(&replacement);
 
-        assert!(matches!(volume.plan_local_write(start, write).pin_fresh_leaf(&pool).unwrap(),
+        assert!(matches!(volume.plan_local_write(start - 1, ClassifiedVolumeWrite::classify(&[2; 2 * BLOCK]))
+            .pin_fresh_leaf(&pool).unwrap(),
             LocalVolumeLeafAdmission::Guarded(_)));
         for (block, branch_present, leaf_present) in [(0, false, false), (start, true, true)] {
             let LocalVolumeLeafAdmission::Pinned(pinned) = volume
@@ -8109,7 +8110,7 @@ mod tests {
         }
 
         let LocalVolumeLeafAdmission::Pinned(pinned) = volume
-            .plan_local_write(start + u64::from(BLOCKS), write).pin_fresh_leaves(&pool).unwrap()
+            .plan_local_write(start + u64::from(BLOCKS), write).pin_fresh_leaf(&pool).unwrap()
         else { panic!("expected a pinned hole"); };
         let read = pinned.read();
         let path = read.verified.as_ref().unwrap();
