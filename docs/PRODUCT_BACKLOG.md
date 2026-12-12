@@ -23749,6 +23749,17 @@ cut during an ambiguous request. It does not show that an already faulted
 holder's unresolved grant can be recovered. The package source predates the
 runner and is not cumulative M1–M7 evidence.
 
+<a id="clustered-block-local-snapshot-refusal"></a>
+
+**Taken — session four, local snapshot refusal on a quorum-bound volume.**
+Check the ordinary offline `volume snapshot create` path with no coordinated
+quorum transition. Compare the selected catalog and append bytes, excluding
+writable import/export labels, and reopen the same original voters and Linux
+ublk writer. Exercise a local unbound snapshot as a positive control. If
+refusal happens after writing dependencies, move that check ahead of the
+writes in Pool Runtime. This does not claim coordinated snapshots, clones,
+Raft rejoin, or a change to the cluster write protocol.
+
 ### M5: installed snapshot-admission candidate on clustered guest block
 
 The installed `b9788312d5f1c6ee0d1203ece2cc0488050198d7` candidate passed two histories
