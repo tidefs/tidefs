@@ -11436,6 +11436,10 @@ all sixteen reads reached the host workers while the Pool owner lock
 stayed held. The try-lock control refused all sixteen reads in each
 batch. Descriptor withdrawal and matched performance remain open.
 
+**Taken — shared execution redesign:** test private published descriptors
+across a real truncate. Require refusal of the in-flight stale reply,
+continued hosted reads on an unchanged handle, and exact reopen bytes.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
