@@ -7387,6 +7387,14 @@ checks passed. Chunk receipt selection and final publication remain guarded.
 
 <a id="default-package-second-manifest-receipt"></a>
 
+**Taken — session four, installed local FUSE verification.** Repeat the
+second-manifest receipt hold on the default package, with a disjoint root
+`fsync`, an ineligible guarded control, and exact file and sparse-hole
+verification after cold reopen. This checks the existing detached write
+path. It does not change fresh-file replay admission, physical space
+reuse, or the feature and durability defaults; it does not qualify
+sustained OpenZFS performance.
+
 **Bounded empty-base FUSE preparation with policy observation:** in the
 Linux `tidefs-local-filesystem/full` build, the root `fsync` finished while
 the encoder was held for sparse creation and regrowth after truncate.
