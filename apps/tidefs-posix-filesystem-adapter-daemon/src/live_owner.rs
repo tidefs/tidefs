@@ -19,6 +19,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::time::Instant;
 
 use crate::coherency_profile::CoherencyProfile;
 
@@ -43,6 +45,9 @@ use tidefs_vfs_engine::{
 };
 #[cfg(test)]
 use tidefs_vfs_engine::{LivePoolAdminErrorKind, LivePoolAdminOutput, LivePoolAdminResponseBody};
+
+#[cfg(target_os = "linux")]
+const FUSE_ADMIN_DRAIN_WAIT: Duration = Duration::from_secs(1);
 
 pub type LiveOwnerEngine = Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>;
 
@@ -124,7 +129,7 @@ impl LiveOwnerHandle {
                 let mut mounts = mounts
                     .lock()
                     .map_err(|_| "secondary filesystem mount lock poisoned".to_string())?;
-                let unmount_result = mounts.unmount_all();
+                let unmount_result = mounts.unmount_all(None);
                 combine_completion_results(mounts.close_result(), unmount_result)
             },
         );
@@ -280,11 +285,11 @@ impl PoolExportCompletion {
             // alias keeps the FUSE session alive after its original unmount.
             mounts.refuse_visible_aliases()?;
             // Serialize export and attachment even when there is no primary FUSE session.
-            if let Err(error) = mounts.unmount_all() {
+            if let Err(error) = mounts.unmount_all(Some(Instant::now() + FUSE_ADMIN_DRAIN_WAIT)) {
                 return combine_completion_results(mounts.close_result(), Err(error));
             }
             if let Some(primary) = &mounts.primary_mount {
-                if let Err(error) = primary.unmount() {
+                if let Err(error) = primary.unmount(false) {
                     return combine_completion_results(mounts.close_result(), Err(error));
                 }
             }
@@ -436,15 +441,23 @@ impl FuseExportUnmount {
         Ok(())
     }
 
-    fn unmount(&self) -> Result<(), String> {
+    fn unmount(&self, allow_absent: bool) -> Result<(), String> {
         let table = fs::read("/proc/self/mountinfo").map_err(|e| format!("read mountinfo: {e}"))?;
+        self.refuse_visible_alias(&table)?;
+        if allow_absent {
+            let escaped = Self::mountinfo_path(&self.path);
+            if !mountinfo_rows(&table).any(|(_, _, path, _)| path == escaped) {
+                // A former request or an external unmount may have detached
+                // this path without ending the FUSE session.
+                return Ok(());
+            }
+        }
         if Self::mount_from_table(&self.path, &table)? != self.identity {
             return Err(format!(
                 "FUSE mount at {} was replaced; refusing export",
                 self.path.display()
             ));
         }
-        self.refuse_visible_alias(&table)?;
         let errno = match rustix::mount::unmount(
             self.path.as_path(),
             rustix::mount::UnmountFlags::NOFOLLOW,
@@ -636,11 +649,22 @@ impl SecondaryFilesystemMount {
         }
     }
 
-    fn unmount_if_attached(&self) -> Result<(), String> {
-        // A terminal FUSE error may stop the thread without removing the
-        // mount. Only remove the mount if its exact identity still matches.
-        if !self.session.guard.is_finished() || FuseExportUnmount::path_is_mountpoint(&self.unmount.path)? {
-            self.unmount.unmount()?;
+    fn prepare_close(&self, wait_until: Option<Instant>) -> Result<(), String> {
+        self.unmount.unmount(true)?;
+        if let Some(wait_until) = wait_until {
+            // A normal unmount removes the path, not necessarily the last
+            // kernel reference. Do not take the session from the registry
+            // until its thread can be joined without waiting for an alias.
+            while !self.session.guard.is_finished() {
+                let left = wait_until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(format!(
+                        "FUSE path {} was detached but its carrier is still draining; release any remaining mounts or references and retry",
+                        self.unmount.path.display()
+                    ));
+                }
+                thread::sleep(left.min(Duration::from_millis(10)));
+            }
         }
         Ok(())
     }
@@ -779,7 +803,7 @@ impl SecondaryFilesystemMounts {
 
                 Ok(Some(mount)) => self.mounts.push(mount),
                 Err(error) => {
-                    let unmount_result = self.unmount_all();
+                    let unmount_result = self.unmount_all(None);
                     let cleanup = combine_completion_results(self.close_result(), unmount_result)
                         .err()
                         .map(|error| {
@@ -796,11 +820,11 @@ impl SecondaryFilesystemMounts {
         Ok(())
     }
 
-    /// Return only refusals to unmount, which can be retried. Once unmounted,
-    /// join and close the carrier even when a sibling's close already failed.
-    fn unmount_all(&mut self) -> Result<(), String> {
+    /// A finite wait is for admin requests only. Once the owner has committed
+    /// to teardown it must drain before returning storage custody.
+    fn unmount_all(&mut self, wait_until: Option<Instant>) -> Result<(), String> {
         while let Some(mount) = self.mounts.last() {
-            mount.unmount_if_attached()?;
+            mount.prepare_close(wait_until)?;
             let mount = self.mounts.pop().expect("secondary mount just checked");
             let dataset = mount.dataset.clone();
             let carrier = if mount.primary_read_only.is_some() { "root" } else { "secondary" };
@@ -818,7 +842,7 @@ impl SecondaryFilesystemMounts {
             .map_err(|error| format!("filesystem '{dataset}': {error}"))?;
         let index = self.mounts.iter().position(|mount| mount.dataset_id == *id.as_bytes())
             .ok_or_else(|| format!("filesystem '{dataset}' has no independently mounted carrier"))?;
-        self.mounts[index].unmount_if_attached()?;
+        self.mounts[index].prepare_close(Some(Instant::now() + FUSE_ADMIN_DRAIN_WAIT))?;
         self.close_mount(index, dataset)
     }
 
@@ -1076,7 +1100,7 @@ fn start_owner(
     if let Err(error) = write_manifest(&manifest_path, &manifest) {
         #[cfg(target_os = "linux")]
         if let Some(mounts) = &export_completion.state.secondary {
-            let _ = mounts.lock().map(|mut mounts| mounts.unmount_all());
+            let _ = mounts.lock().map(|mut mounts| mounts.unmount_all(None));
         }
         cleanup_endpoint(&socket_path, &manifest_path);
         return Err(error);
