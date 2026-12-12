@@ -172,7 +172,16 @@ def run(args):
                     owner = mount(hosted=args.mode == 'hosted')
                 assert os.path.ismount(point)
                 before = direct_counters(name) if imported else None
+                log.flush()
+                start = log.tell()
                 result['first_read'] = timed(rows, args.clients)
+                if args.phases:
+                    log.flush()
+                    with (root / 'mount.log').open('rb') as markers:
+                        markers.seek(start)
+                        phases = [line for line in markers.readlines() if line.startswith(b'QA_DIRECT ')]
+                    with args.phases.open('xb') as out:
+                        out.writelines(phases)
                 if before is not None:
                     result['zfs_dio'] = {field: value - before[field] for field, value in direct_counters(name).items()}
                     assert result['zfs_dio'] == {'direct_read_count': ROWS, 'direct_read_bytes': ROWS * CHUNK}, result
@@ -213,6 +222,8 @@ if __name__ == '__main__':
     parser.add_argument('mode', choices=('native', 'hosted', 'zfs'))
     parser.add_argument('clients', type=int, choices=(1, 2))
     parser.add_argument('--trace', type=lambda s: Path(s).resolve())
+    parser.add_argument('--phases', type=lambda s: Path(s).resolve(),
+                        help='collect private in-process markers, separately from benchmark runs')
     args = parser.parse_args()
     if args.trace and args.mode == 'zfs':
         parser.error('the trace counts TideFS read-worker completions')
