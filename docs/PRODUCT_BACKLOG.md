@@ -551,6 +551,9 @@ evidence that it used combined file preparation.
   cut after the first selector. Verify each file sync and FLUSH against its
   own covered prefix. Improve sustained durable throughput and p95, not
   just the first flush or a counter of eliminated sync calls.
+  - **Taken — session six, design and model only:** compute the required
+    predecessor set for one sync across Pool transactions. No claim on
+    publisher code, intent storage, mounted execution or performance runs.
 - **Bound metadata per edit.** Follow [one rename through publication](design/bounded-metadata-publication.md).
   1. **Catalog correctness first, independent of paging:** guard every
      derived path in `DatasetCatalog::rename` before mutation. Run the
@@ -3256,8 +3259,8 @@ release, physical power loss, or physical RNIC validation.
 all 12 cuts recovered exact bytes and the uninstrumented comparison still
 failed. About 95% of the diagnostic's extra TideFS time was inside
 `fdatasync`. Trace the mirrored publisher within that call without changing
-barrier order or the acknowledgment floor. Session six owns publisher
-changes. Reuse the sustained fixture to qualify a fix.
+barrier order or the acknowledgment floor. Reuse the sustained fixture
+to qualify a fix.
 
 **Passed — mirrored recovery smoke on Linux 7.3.8 with built-in ublk.**
 The [same-kernel comparison](../validation/sustained-mirror-zvol/README.md#same-kernel-recovery-smoke-on-linux-738)
@@ -3280,9 +3283,9 @@ other xfstests carriers or the sustained durable-write throughput and p95 gate.
 on offline-verified `b9c0b688` recovered all bytes. Issued backing-member
 requests overlapped about 55–57% of the extra TideFS sync time; the rest
 fell outside those intervals. Do not equate that remainder with CPU or
-with any single publisher stage. Session six retains publisher changes;
-qualify any reduction in the ordered publication stages with the
-unchanged sustained fixture and the mirrored failure cuts.
+with any single publisher stage. Qualify any reduction in the ordered
+publication stages with the unchanged sustained fixture and the mirrored
+failure cuts.
 
 **Diagnostic — the caller-side ublk handoff is not a useful latency target.**
 A 64-write guest trace on the older `f3a1bd68f` CLI put 1,106.592 ms of
