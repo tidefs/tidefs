@@ -11852,6 +11852,23 @@ impl Pool {
         )
     }
 
+    /// Select a scrub wave under the owner through worker join. Only a
+    /// normal read-only import of a read-only member can share its pin.
+    pub fn prepare_member_scrub_reads(
+        &self,
+        keys: &[(ObjectKey, u64, u64)],
+    ) -> Result<Option<PreparedMemberReads>> {
+        let [member] = self.devices.as_slice() else { return Ok(None); };
+        if !self.read_only || self.missing_member_rebuild_only || !member.store().is_read_only() {
+            return self.prepare_member_reads(keys);
+        }
+        self.prepare_bound_member_reads(
+            keys.iter().map(|&(key, generation, len)| (key, MemberReadBinding::Generation(generation), len)),
+            MemberReadPin::Shared,
+            None,
+        )
+    }
+
     /// Pin the exact chunk positions named by a verified manifest, then append
     /// that manifest as the final row. Verify all pairs only off-owner;
     /// callers must fall back on refusal and recheck all live births at seal.
@@ -32828,6 +32845,36 @@ mod tests {
         assert!(pool.prepare_current_member_metadata(key).unwrap().is_none());
         assert_eq!(pool.raw_receipt_identity(IoClass::Data, key), Some(birth));
         drop((next, peer));
+    }
+
+    #[test]
+    fn scrub_member_reads_share_only_on_read_only_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "scrub-pin-scope", 8 << 20);
+        let props = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), props.clone(), &options).unwrap();
+        let key = ObjectKey::from_name(b"scrub pin scope");
+        let bytes = b"verified scrub contents";
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, bytes).unwrap();
+        pool.sync_all().unwrap();
+        let keys = [(key, receipt.generation, bytes.len() as u64)];
+
+        let source = Arc::new(pool.detached_member_source().unwrap().unwrap());
+        let wave = pool.prepare_member_scrub_reads(&keys).unwrap().unwrap();
+        assert!(source.pin().is_none());
+        assert_eq!(wave.read(None).unwrap().pop().unwrap().unwrap(), bytes);
+        drop((source, pool));
+
+        let pool = Pool::open_read_only_existing(config, props, &options).unwrap();
+        let source = Arc::new(pool.detached_member_source().unwrap().unwrap());
+        let wave = pool.prepare_member_scrub_reads(&keys).unwrap().unwrap();
+        let peer = source.pin().expect("one shared slot remains during scrub");
+        assert!(source.pin().is_none());
+        assert!(pool.prepare_member_scrub_reads(&keys).unwrap().is_none());
+        assert_eq!(wave.read(None).unwrap().pop().unwrap().unwrap(), bytes);
+        assert!(source.pin().is_some());
+        drop(peer);
     }
 
     #[test]

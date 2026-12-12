@@ -208,6 +208,23 @@ Theorem detached_cannot_join_exclusive_or_exceed_two :
   acquire_detached Exclusive = None /\ acquire_detached Two = None.
 Proof. now split. Qed.
 
+(* The scrub-specific caller keeps the owner through selection and join.
+   Only an ordinary read-only Pool with a read-only singleton member uses
+   the shared transition; receipt and frame checks are unchanged. *)
+Definition scrub_uses_shared pool_ro member_ro rebuild_only :=
+  pool_ro && member_ro && negb rebuild_only.
+
+Theorem shared_scrub_requires_read_only_authority pool_ro member_ro rebuild_only :
+  scrub_uses_shared pool_ro member_ro rebuild_only = true ->
+  pool_ro = true /\ member_ro = true /\ rebuild_only = false.
+Proof.
+  unfold scrub_uses_shared. rewrite !andb_true_iff, negb_true_iff. tauto.
+Qed.
+
+Theorem held_shared_scrub_leaves_one_peer_slot g :
+  pin_step (g, One) (g, Two) /\ acquire_detached Two = None.
+Proof. split; [apply pin_detached |]; reflexivity. Qed.
+
 (* The owner selects published locations. The pinned positions supply a
    strict receipt and the whole allocation before any block is returned. *)
 Definition deferred_receipt_read published pinned receipt_ok digest_ok payload_ok :=
