@@ -2,7 +2,7 @@
 //! Select a native whole-file checkpoint in the existing singleton Pool.
 use super::{
     envelope::{self, metadata_key, u64_at},
-    namespace::{read_edge, u32_at},
+    namespace::{read_edge, u32_at, CTIME_OFFSET, MTIME_OFFSET},
     wire, write,
 };
 use crate::{
@@ -169,6 +169,7 @@ struct Whole<'a> {
     inode: u64,
     version: u64,
     data: &'a [u8],
+    timestamp: u64,
     tx: u64,
     generation: u64,
     birth: u64,
@@ -187,6 +188,7 @@ fn prepare(
         inode,
         version,
         data,
+        timestamp,
         tx,
         generation,
         birth,
@@ -258,6 +260,8 @@ fn prepare(
                     let revision = u64_at(&bytes, 128)?.saturating_add(1).max(1);
                     set64(&mut bytes, 60, generation);
                     set64(&mut bytes, 68, metadata);
+                    set64(&mut bytes, MTIME_OFFSET, timestamp);
+                    set64(&mut bytes, CTIME_OFFSET, timestamp);
                     set64(&mut bytes, 128, revision);
                     replace_edge(row, inode_key, &bytes);
                     found[1] = true;
@@ -364,7 +368,7 @@ pub(super) fn recover(
     reference: Dataset,
     selected: &wire::Commit,
     state: &envelope::Verified,
-    whole: (u64, u64, &[u8]),
+    whole: &write::CheckpointFile<'_>,
     key: &[u8; 32],
     started: &mut bool,
 ) -> Result<()> {
@@ -433,7 +437,7 @@ pub(super) fn plan(
     reference: Dataset,
     selected: &wire::Commit,
     state: &envelope::Verified,
-    whole: (u64, u64, &[u8]),
+    whole: &write::CheckpointFile<'_>,
     key: &[u8; 32],
 ) -> Result<Option<(KVVec<NewObject>, u64)>> {
     plan_inner(held, reference, selected, state, whole, key, None)
@@ -445,7 +449,7 @@ fn plan_inner(
     reference: Dataset,
     selected: &wire::Commit,
     state: &envelope::Verified,
-    whole: (u64, u64, &[u8]),
+    whole: &write::CheckpointFile<'_>,
     key: &[u8; 32],
     recovery: Option<(u64, u64)>,
 ) -> Result<Option<(KVVec<NewObject>, u64)>> {
@@ -477,7 +481,7 @@ fn plan_inner(
         let vacant = [
             metadata_key(reference.id, &wire::manifest_name(tx)),
             metadata_key(reference.id, &wire::superblock_name(tx)),
-            metadata_key(reference.id, &wire::inode_name(tx, whole.0)),
+            metadata_key(reference.id, &wire::inode_name(tx, whole.inode)),
         ]
         .into_iter()
         .all(|key| {
@@ -494,9 +498,10 @@ fn plan_inner(
                 None => held.reserved.checked_add(1).ok_or(code::EOVERFLOW)?,
             };
             let whole = Whole {
-                inode: whole.0,
-                version: whole.1,
-                data: whole.2,
+                inode: whole.inode,
+                version: whole.version,
+                data: whole.bytes.as_slice(),
+                timestamp: whole.timestamp,
                 tx,
                 generation,
                 birth,

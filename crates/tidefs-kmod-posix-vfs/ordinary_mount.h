@@ -18,7 +18,7 @@ ssize_t tidefs_ordinary_segment(const void *mount, u64 ino, u64 at, size_t len,
 
 int tidefs_ordinary_write(const void *mount, u64 ino, u64 at, const u8 *bytes, size_t len,
 			  u64 timestamp);
-int tidefs_ordinary_check(const void *mount, bool datasync);
+int tidefs_ordinary_fsync_file(const void *mount, u64 ino, bool datasync);
 
 struct tidefs_ordinary_sb {
 	struct mutex io;
@@ -42,6 +42,7 @@ static const struct file_operations ordinary_file_fops;
 
 static struct inode *tidefs_ordinary_iget(struct super_block *sb, u64 n)
 {
+	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(sb);
 	struct tidefs_ordinary_attr a;
 	struct inode *inode = iget_locked(sb, n);
 	int rc;
@@ -50,7 +51,9 @@ static struct inode *tidefs_ordinary_iget(struct super_block *sb, u64 n)
 		return ERR_PTR(-ENOMEM);
 	if (!(inode_state_read_once(inode) & I_NEW))
 		return inode;
-	rc = tidefs_ordinary_attr(tidefs_ordinary_state(sb), n, &a);
+	mutex_lock(&view->io);
+	rc = tidefs_ordinary_attr(view->state, n, &a);
+	mutex_unlock(&view->io);
 	if (rc) {
 		iget_failed(inode);
 		return ERR_PTR(rc);
@@ -113,13 +116,16 @@ static int tidefs_ordinary_stat(struct mnt_idmap *idmap, const struct path *path
 			       struct kstat *stat, u32 mask, unsigned int flags)
 {
 	struct inode *inode = d_inode(path->dentry);
+	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(inode->i_sb);
 	struct tidefs_ordinary_attr attr;
 	int rc;
 
 	generic_fillattr(idmap, mask, inode, stat);
 	if (!(mask & STATX_BTIME))
 		return 0;
-	rc = tidefs_ordinary_attr(tidefs_ordinary_state(inode->i_sb), inode->i_ino, &attr);
+	mutex_lock(&view->io);
+	rc = tidefs_ordinary_attr(view->state, inode->i_ino, &attr);
+	mutex_unlock(&view->io);
 	if (rc)
 		return rc;
 	stat->btime = ns_to_timespec64(attr.times[3]);
@@ -166,7 +172,7 @@ static ssize_t tidefs_ordinary_read(struct kiocb *iocb, struct iov_iter *to)
 }
 
 /* The bounded range writer commits data synchronously. It neither grows a
- * file nor allocates a hole, and the recoverer owns fold/retirement. */
+ * file nor allocates a hole. Full sync uses the shared checkpoint path. */
 static ssize_t tidefs_ordinary_write_iter(struct kiocb *iocb, struct iov_iter *from)
 {
 	struct inode *inode = file_inode(iocb->ki_filp);
@@ -214,14 +220,15 @@ static ssize_t tidefs_ordinary_write_iter(struct kiocb *iocb, struct iov_iter *f
 
 static int tidefs_ordinary_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 {
-	struct super_block *sb = file_inode(file)->i_sb;
+	struct inode *inode = file_inode(file);
+	struct super_block *sb = inode->i_sb;
 	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(sb);
 	int rc;
 
 	if (sb_rdonly(sb))
 		return 0;
 	mutex_lock(&view->io);
-	rc = tidefs_ordinary_check(view->state, datasync != 0);
+	rc = tidefs_ordinary_fsync_file(view->state, inode->i_ino, datasync != 0);
 	mutex_unlock(&view->io);
 	return rc;
 }

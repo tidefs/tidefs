@@ -64,6 +64,9 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra=""):
               'repairseal': 'M3:ordinary-repairseal-cut',
               'partfault': 'M3:ordinary-partfault-cut',
               'partnext': 'M3:ordinary-partnext-cut',
+              'metasync': 'M3:ordinary-metasync-cut',
+              'metasyncfault': 'M3:ordinary-metasyncfault-cut',
+              'metarepair': 'M3:ordinary-metarepair-cut',
               'live': 'M3:ordinary-live-cut',
               'livefault': 'M3:ordinary-livefault-cut',
               'foldretirefault': 'M3:ordinary-foldretirefault-cut',
@@ -259,6 +262,50 @@ def selected_payload_damage(disk):
         os.fsync(fh.fileno())
     output = boot(arm, 'inline', 'pendingbad')
     assert f'ordinary member: payload checksum mismatch at {payload}' in output, output[-6000:]
+
+
+def native_metadata_sync(seed):
+    slots = (282624, 286720, 290816)
+
+    def selected(path):
+        with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+            return [media[o:o + 80] for o in slots]
+
+    def stamps(log, event):
+        prefix = f'M3:mtime-ctime-{event}='
+        return [line.removeprefix(prefix) for line in log.splitlines() if line.startswith(prefix)]
+
+    original = selected(seed)
+    assert original == [original[0]] * 3
+    generation, birth = struct.unpack_from('<QQ', original[0])
+    sector = slots[(generation + 1) & 1] // 512
+    conf = evidence / 'native-metadata-sync-fault.conf'
+    conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                    f'sector = "{sector}"\n')
+    for armed in (False, True):
+        phase = 'metasyncfault' if armed else 'metasync'
+        image = work / f'{phase}.raw'
+        sp.run(['cp', '--sparse=always', seed, image], check=True)
+        fault = f'blkdebug:{conf}:{image}' if armed else None
+        live = boot(image, 'inline', phase, fault=fault)
+        before, expected = stamps(live, 'before'), stamps(live, 'expected')
+        assert len(before) == len(expected) == 1 and before != expected
+        stage = selected(image)
+        assert u64(stage[2], 0) == generation + 1 and u64(stage[2], 8) > birth
+        if armed:
+            assert 'I/O error, dev vda' in live and 'Structure needs cleaning' in live
+            assert stage[:2] == original[:2]
+            cold = boot(image, 'inline', 'metacold', 'metasync-original-selector')
+            assert stamps(cold, 'observed') == before
+            repaired = boot(image, 'inline', 'metarepair')
+            assert stamps(repaired, 'observed') == expected
+        assert selected(image) == [stage[2]] * 3
+        cold = boot(image, 'inline', 'metahandoff', f'{phase}-native-fuse')
+        assert stamps(cold, 'observed') == expected * 2
+        assert selected(image) == [stage[2]] * 3
+        (evidence / f'{phase}-selectors.txt').write_text(
+            f'old={generation}/{birth} new={u64(stage[2], 0)}/{u64(stage[2], 8)} repaired={armed}\n')
+        image.unlink()
 
 
 def native_live_fold(seed):
@@ -642,6 +689,7 @@ for shape in ('inline', 'indexed', 'sparse'):
     if shape == 'inline':
         native_whole_fold(disk)
         native_live_fold(disk)
+        native_metadata_sync(disk)
         fault_arms(disk)
         for phase in ('write', 'cut'):
             changed = work / f'{phase}.raw'

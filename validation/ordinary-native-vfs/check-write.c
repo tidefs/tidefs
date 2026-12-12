@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define REQUIRE(expr) do { \
@@ -21,6 +22,18 @@ static void content(int fd, const char *want)
     REQUIRE(!memcmp(data, want, n));
 }
 
+static int same_time(struct timespec a, struct timespec b)
+{
+    return a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec;
+}
+
+static void stamp(const char *label, const struct stat *st)
+{
+    printf("M3:mtime-ctime-%s=%lld.%09ld:%lld.%09ld\n", label,
+           (long long)st->st_mtim.tv_sec, st->st_mtim.tv_nsec,
+           (long long)st->st_ctim.tv_sec, st->st_ctim.tv_nsec);
+}
+
 int main(int argc, char **argv)
 {
     static const char old[] = "ordinary named filesystem\n";
@@ -31,6 +44,52 @@ int main(int argc, char **argv)
     REQUIRE(argc == 3);
     buffered = open(argv[2], O_RDONLY | O_CLOEXEC);
     REQUIRE(buffered >= 0);
+    if (!strcmp(argv[1], "metasync") || !strcmp(argv[1], "metasyncfault")) {
+        const int failing = !strcmp(argv[1], "metasyncfault");
+        struct stat before, first_write, latest, observer;
+        struct timespec delay = { .tv_nsec = 10000000 };
+        char byte;
+
+        content(buffered, old);
+        fd = open(argv[2], O_RDWR | O_DSYNC | O_CLOEXEC);
+        REQUIRE(fd >= 0);
+        REQUIRE(fstat(fd, &before) == 0);
+        stamp("before", &before);
+        REQUIRE(pwrite(fd, "fresh", 5, 9) == 5);
+        REQUIRE(fstat(fd, &first_write) == 0);
+        REQUIRE(nanosleep(&delay, NULL) == 0);
+        REQUIRE(pwrite(fd, "ZY", 2, 11) == 2 && fdatasync(fd) == 0);
+        REQUIRE(fstat(fd, &latest) == 0);
+        REQUIRE(!same_time(before.st_mtim, latest.st_mtim));
+        REQUIRE(!same_time(first_write.st_mtim, latest.st_mtim));
+        REQUIRE(same_time(latest.st_mtim, latest.st_ctim));
+        stamp("expected", &latest);
+        if (failing) {
+            REQUIRE(fsync(fd) == -1 && errno == EIO);
+            REQUIRE(fsync(buffered) == -1 && errno == EIO);
+            REQUIRE(fdatasync(fd) == -1 && errno == EIO);
+            REQUIRE(pread(buffered, &byte, 1, 0) == -1 && errno == EIO);
+            REQUIRE(pwrite(fd, "!", 1, 24) == -1 && errno == EIO);
+        } else {
+            REQUIRE(fsync(buffered) == 0 && fsync(fd) == 0);
+            REQUIRE(fstat(buffered, &observer) == 0);
+            REQUIRE(same_time(latest.st_mtim, observer.st_mtim));
+            REQUIRE(same_time(latest.st_ctim, observer.st_ctim));
+            REQUIRE(same_time(before.st_atim, observer.st_atim));
+            REQUIRE(before.st_ino == observer.st_ino && before.st_size == observer.st_size);
+            content(buffered, "ordinary frZYh filesystem\n");
+        }
+        REQUIRE(close(fd) == 0 && close(buffered) == 0);
+        return 0;
+    }
+    if (!strcmp(argv[1], "metaverify")) {
+        struct stat st;
+        REQUIRE(fstat(buffered, &st) == 0);
+        stamp("observed", &st);
+        content(buffered, "ordinary frZYh filesystem\n");
+        REQUIRE(close(buffered) == 0);
+        return 0;
+    }
     if (!strcmp(argv[1], "whole")) {
         static const char final[] = "Ordinary native committed\n";
         REQUIRE(sizeof(first) == sizeof(old) && sizeof(final) == sizeof(old));
@@ -105,7 +164,6 @@ int main(int argc, char **argv)
             content(buffered, "ordinary frUVh filesystem\n");
         }
         REQUIRE(fdatasync(fd) == 0);
-        REQUIRE(fsync(fd) == -1 && errno == EOPNOTSUPP);
         REQUIRE(close(fd) == 0 && close(buffered) == 0);
         return 0;
     }
@@ -176,7 +234,6 @@ int main(int argc, char **argv)
         REQUIRE(pwrite(fd, i & 1 ? "O" : "o", 1, 0) == 1);
     REQUIRE(fdatasync(fd) == 0);
     content(buffered, new);
-    REQUIRE(fsync(fd) == -1 && errno == EOPNOTSUPP);
     if (live) {
         struct stat before, after, observer;
         REQUIRE(fstat(fd, &before) == 0);

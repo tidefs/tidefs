@@ -21,6 +21,10 @@ const MAX_INODES: u64 = 65536;
 const MAX_EDGES: usize = 262144;
 const MAX_INODE_BYTES: usize = 128 * 1024;
 
+// The signed v1 inode stores these as little-endian i64 nanoseconds.
+pub(super) const MTIME_OFFSET: usize = 88;
+pub(super) const CTIME_OFFSET: usize = 96;
+
 pub(super) struct Namespace(RBTree<u64, Inode>);
 
 #[repr(C)]
@@ -33,6 +37,13 @@ pub(super) struct Attr {
     size: u64,
     blocks: u64,
     times: [i64; 4],
+}
+
+impl Attr {
+    pub(super) fn set_write_times(&mut self, timestamp: u64) {
+        self.times[1] = timestamp as i64;
+        self.times[2] = timestamp as i64;
+    }
 }
 
 struct Inode {
@@ -118,8 +129,8 @@ fn inode_frame(bytes: &[u8]) -> Result<(u64, Inode)> {
                 blocks: 0,
                 times: [
                     u64_at(bytes, 80)? as i64,
-                    u64_at(bytes, 88)? as i64,
-                    u64_at(bytes, 96)? as i64,
+                    u64_at(bytes, MTIME_OFFSET)? as i64,
+                    u64_at(bytes, CTIME_OFFSET)? as i64,
                     u64_at(bytes, 104)? as i64,
                 ],
             },

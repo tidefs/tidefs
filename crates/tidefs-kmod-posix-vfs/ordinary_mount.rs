@@ -44,7 +44,7 @@ fn verify_root_once(
     key: &[u8; 32],
     writable: bool,
     owned: bool,
-    fold_started: Option<&mut bool>,
+    fold: Option<(write::Checkpoint, &mut bool)>,
 ) -> Result<Option<VerifiedMount>> {
     let (pool, name) = split_target(target)?;
     let held = if writable {
@@ -101,32 +101,16 @@ fn verify_root_once(
     let ranges =
         write::Ranges::read_selected(&objects, reference.id, &root, &state.namespace, head)?;
     if held.prepared.is_some() {
-        let started = fold_started.ok_or_else(ordinary::unsupported)?;
-        let (inode, version, bytes) = ranges
-            .checkpoint_file(&state.namespace, head)?
+        let (_, started) = fold.ok_or_else(ordinary::unsupported)?;
+        let file = ranges
+            .checkpoint_file(&state.namespace, head, write::Checkpoint::Prepared)?
             .ok_or_else(ordinary::unsupported)?;
-        fold::recover(
-            &held,
-            row,
-            reference,
-            &root,
-            &state,
-            (inode, version, bytes.as_slice()),
-            key,
-            started,
-        )?;
+        fold::recover(&held, row, reference, &root, &state, &file, key, started)?;
         return Ok(None);
     }
-    if let Some(started) = fold_started {
-        if let Some((inode, version, bytes)) = ranges.checkpoint_file(&state.namespace, head)? {
-            if let Some((graph, birth)) = fold::plan(
-                &held,
-                reference,
-                &root,
-                &state,
-                (inode, version, bytes.as_slice()),
-                key,
-            )? {
+    if let Some((mode, started)) = fold {
+        if let Some(file) = ranges.checkpoint_file(&state.namespace, head, mode)? {
+            if let Some((graph, birth)) = fold::plan(&held, reference, &root, &state, &file, key)? {
                 use ordinary::publish::{self, WriteBase};
                 let mut base = WriteBase::from_held(held, row, reference)?;
                 if base.first_placement_generation()? != birth {
@@ -166,7 +150,7 @@ fn verify_root(
     key: &[u8; 32],
     writable: bool,
     owned: bool,
-    fold_started: &mut bool,
+    fold: (write::Checkpoint, &mut bool),
 ) -> Result<VerifiedMount> {
     if let Some(mount) = verify_root_once(
         member,
@@ -174,7 +158,7 @@ fn verify_root(
         key,
         writable,
         owned,
-        writable.then_some(fold_started),
+        writable.then_some(fold),
     )? {
         return Ok(mount);
     }
@@ -203,7 +187,7 @@ struct Mount {
     ranges: write::Ranges,
     // An owned member pointer is pinned by _owned until kill_sb. Only the
     // writable view uses it for I/O after verification; the C mutex orders
-    // all access to writer, including reads of its published data.
+    // all access to the writer, including reads and inode instantiation.
     borrowed: *const Member,
     live: UnsafeCell<Option<Live>>,
     _member: Option<Member>,
@@ -212,7 +196,7 @@ struct Mount {
 
 /// The C I/O mutex protects this state including the lifetime of borrowed
 /// data slices. Namespace lookups never refer to it; they use the original
-/// mounted namespace, which a bounded data-only checkpoint cannot change.
+/// mounted namespace, whose names a bounded file checkpoint cannot change.
 struct Live {
     current: Option<namespace::Namespace>,
     writer: write::Writer,
@@ -240,12 +224,15 @@ impl Live {
     }
 
     #[inline(never)]
-    fn checkpoint(&mut self, member: &Member) -> Result<()> {
+    fn checkpoint(&mut self, member: &Member, mode: write::Checkpoint) -> Result<()> {
         let target = str::from_utf8(&self.target).map_err(|_| ordinary::dirty())?;
         let mut started = false;
-        let selected = verify_root(member, target, &self.key, true, true, &mut started);
+        let selected = verify_root(member, target, &self.key, true, true, (mode, &mut started));
         if !started {
-            return selected.and(Err(code::ENOSPC));
+            return selected.and(Err(match mode {
+                write::Checkpoint::Fsync(_) => ordinary::unsupported(),
+                _ => code::ENOSPC,
+            }));
         }
         match selected {
             Ok((ns, _, Some(writer))) => {
@@ -332,14 +319,19 @@ unsafe extern "C" fn tidefs_ordinary_open_owned(
                 str::from_utf8(slice::from_raw_parts(name, len)).map_err(|_| code::EINVAL)?;
             let borrowed = member.cast::<Member>();
             let mut started = false;
-            let (namespace, ranges, writer) =
-                verify_root(&*borrowed, name, &*key, writable, true, &mut started).inspect_err(
-                    |_| {
-                        if started {
-                            tidefs_ordinary_owner_require_recovery(owned.0);
-                        }
-                    },
-                )?;
+            let (namespace, ranges, writer) = verify_root(
+                &*borrowed,
+                name,
+                &*key,
+                writable,
+                true,
+                (write::Checkpoint::Eligible, &mut started),
+            )
+            .inspect_err(|_| {
+                if started {
+                    tidefs_ordinary_owner_require_recovery(owned.0);
+                }
+            })?;
             let live = writer
                 .map(|writer| Live::for_mount(writer, name))
                 .transpose()?;
@@ -378,8 +370,14 @@ unsafe extern "C" fn tidefs_ordinary_open(
             let name =
                 str::from_utf8(slice::from_raw_parts(name, len)).map_err(|_| code::EINVAL)?;
             let member = Member::claim_file(input, false)?;
-            let (namespace, ranges, _) =
-                verify_root(&member, name, &*key, false, false, &mut false)?;
+            let (namespace, ranges, _) = verify_root(
+                &member,
+                name,
+                &*key,
+                false,
+                false,
+                (write::Checkpoint::Eligible, &mut false),
+            )?;
             *out = KBox::into_raw(KBox::new(
                 Mount {
                     namespace,
@@ -419,7 +417,24 @@ unsafe extern "C" fn tidefs_ordinary_attr(
     n: u64,
     out: *mut namespace::Attr,
 ) -> i32 {
-    match unsafe { view(mount) }.attr(n) {
+    // SAFETY: the C caller pins the mount and holds its I/O mutex. A
+    // writable inode can be evicted and re-instantiated after a checkpoint.
+    let state = unsafe { &*mount.cast::<Mount>() };
+    let attr = match unsafe { &*state.live.get() } {
+        Some(live) => live
+            .current
+            .as_ref()
+            .unwrap_or(&state.namespace)
+            .attr(n)
+            .map(|mut attr| {
+                if let Some(timestamp) = live.writer.latest_timestamp(n) {
+                    attr.set_write_times(timestamp);
+                }
+                attr
+            }),
+        None => state.namespace.attr(n),
+    };
+    match attr {
         Ok(attr) => {
             unsafe { *out = attr };
             0
@@ -508,6 +523,9 @@ unsafe extern "C" fn tidefs_ordinary_write(
 ) -> i32 {
     // SAFETY: the C caller pins the bounded buffer and the exclusive mount
     // reservation, and orders every writer access under its I/O mutex.
+    if timestamp > i64::MAX as u64 {
+        return code::EOVERFLOW.to_errno();
+    }
     let result = unsafe {
         (|| {
             let state = &*mount.cast::<Mount>();
@@ -518,7 +536,7 @@ unsafe extern "C" fn tidefs_ordinary_write(
                 .writer
                 .at_checkpoint_limit(before, inode, offset, len)?
             {
-                live.checkpoint(member)?;
+                live.checkpoint(member, write::Checkpoint::Eligible)?;
             }
             live.writer.overwrite(
                 member,
@@ -534,10 +552,22 @@ unsafe extern "C" fn tidefs_ordinary_write(
 }
 
 #[no_mangle]
-unsafe extern "C" fn tidefs_ordinary_check(mount: *const c_void, datasync: bool) -> i32 {
-    // SAFETY: C pins the superblock and orders access under the I/O mutex.
-    let live = unsafe { &*(*mount.cast::<Mount>()).live.get() };
-    live.as_ref()
-        .map_or(Ok(()), |live| live.writer.sync(datasync))
-        .map_or_else(|e| e.to_errno(), |()| 0)
+unsafe extern "C" fn tidefs_ordinary_fsync_file(
+    mount: *const c_void,
+    inode: u64,
+    datasync: bool,
+) -> i32 {
+    // SAFETY: C pins the superblock and member under the mount I/O mutex.
+    let result = unsafe {
+        (|| {
+            let state = &*mount.cast::<Mount>();
+            if let Some(live) = (&mut *state.live.get()).as_mut() {
+                if live.writer.needs_checkpoint(inode, datasync)? {
+                    live.checkpoint(&*state.borrowed, write::Checkpoint::Fsync(inode))?;
+                }
+            }
+            Ok(())
+        })()
+    };
+    result.map_or_else(|e: kernel::error::Error| e.to_errno(), |()| 0)
 }

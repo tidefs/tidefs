@@ -25,6 +25,20 @@ pub(super) struct Writer {
 #[derive(Default)]
 pub(super) struct Ranges(KVVec<Range>);
 
+#[derive(Clone, Copy)]
+pub(super) enum Checkpoint {
+    Eligible,
+    Fsync(u64),
+    Prepared,
+}
+
+pub(super) struct CheckpointFile<'a> {
+    pub(super) inode: u64,
+    pub(super) version: u64,
+    pub(super) timestamp: u64,
+    pub(super) bytes: CheckpointBytes<'a>,
+}
+
 pub(super) enum CheckpointBytes<'a> {
     Borrowed(&'a [u8]),
     Staged(KVVec<u8>),
@@ -42,6 +56,7 @@ impl CheckpointBytes<'_> {
 struct Range {
     inode: u64,
     start: u64,
+    timestamp: u64,
     bytes: KVVec<u8>,
 }
 
@@ -101,13 +116,18 @@ impl Writer {
         Ok(())
     }
 
-    pub(super) fn sync(&self, datasync: bool) -> Result<()> {
+    pub(super) fn needs_checkpoint(&self, inode: u64, datasync: bool) -> Result<bool> {
         self.check()?;
-        if !datasync && !self.ranges.0.is_empty() {
-            // These range intents do not carry file timestamp metadata.
-            return Err(unsupported());
-        }
-        Ok(())
+        Ok(!datasync && self.latest_timestamp(inode).is_some())
+    }
+
+    pub(super) fn latest_timestamp(&self, inode: u64) -> Option<u64> {
+        self.ranges
+            .0
+            .iter()
+            .rev()
+            .find(|row| row.inode == inode)
+            .map(|row| row.timestamp)
     }
 
     #[inline(never)]
@@ -175,6 +195,7 @@ impl Writer {
             Range {
                 inode,
                 start,
+                timestamp,
                 bytes: saved,
             },
             GFP_KERNEL,
@@ -270,7 +291,9 @@ impl Ranges {
                 return Err(unsupported());
             }
             let range = wire::decode_sync_range_intent(&raw).ok_or_else(dirty)?;
-            let _ = range.timestamp;
+            if range.timestamp > i64::MAX as u64 {
+                return Err(dirty());
+            }
             let len = usize::try_from(range.length).map_err(|_| unsupported())?;
             if len == 0 || len > MAX_BYTES || range.entry != entry {
                 return Err(dirty());
@@ -290,6 +313,7 @@ impl Ranges {
                     Range {
                         inode: range.inode,
                         start: range.offset,
+                        timestamp: range.timestamp,
                         bytes,
                     },
                     GFP_KERNEL,
@@ -315,26 +339,43 @@ impl Ranges {
         Ok(Self(ranges))
     }
 
-    /// Whole-file writes can use the final payload directly. At the slot
-    /// limit, a single plain extent can also absorb a partial history.
-    /// Both normal publication and prepared recovery call this same fold.
+    /// Reconstruct the same bounded file for synchronous publication and
+    /// prepared repair. A settled cold open need not fold a short partial
+    /// history unless explicitly asked to make its metadata durable.
     #[inline(never)]
     pub(super) fn checkpoint_file<'a>(
         &'a self,
         ns: &'a Namespace,
         head: u64,
-    ) -> Result<Option<(u64, u64, CheckpointBytes<'a>)>> {
-        if let Some((inode, version, bytes)) = self.whole_file(ns, head) {
-            return Ok(Some((inode, version, CheckpointBytes::Borrowed(bytes))));
-        }
-        if head != MAX_RANGES as u64 || self.0.len() != MAX_RANGES {
+        checkpoint: Checkpoint,
+    ) -> Result<Option<CheckpointFile<'a>>> {
+        let Some(last) = self.0.last() else {
+            return Ok(None);
+        };
+        if self.0.len() as u64 != head
+            || matches!(checkpoint, Checkpoint::Fsync(n) if n != last.inode)
+            || self.0.iter().any(|row| row.inode != last.inode)
+        {
             return Ok(None);
         }
-        let inode = self.0[0].inode;
-        if self.0.iter().any(|row| row.inode != inode) {
+        if let Some(version) = ns.whole_file_version(last.inode, last.bytes.len()) {
+            if self
+                .0
+                .iter()
+                .all(|row| row.start == 0 && row.bytes.len() == last.bytes.len())
+            {
+                return Ok(Some(CheckpointFile {
+                    inode: last.inode,
+                    version,
+                    timestamp: last.timestamp,
+                    bytes: CheckpointBytes::Borrowed(&last.bytes),
+                }));
+            }
+        }
+        if matches!(checkpoint, Checkpoint::Eligible) && head != MAX_RANGES as u64 {
             return Ok(None);
         }
-        let Some((version, old)) = ns.single_checkpoint_extent(inode, MAX_BYTES)? else {
+        let Some((version, old)) = ns.single_checkpoint_extent(last.inode, MAX_BYTES)? else {
             return Ok(None);
         };
         let mut bytes = KVVec::new();
@@ -348,20 +389,12 @@ impl Ranges {
                 .ok_or_else(dirty)?
                 .copy_from_slice(&row.bytes);
         }
-        Ok(Some((inode, version, CheckpointBytes::Staged(bytes))))
-    }
-
-    fn whole_file<'a>(&'a self, ns: &Namespace, head: u64) -> Option<(u64, u64, &'a [u8])> {
-        let last = self.0.last()?;
-        if self.0.len() as u64 != head
-            || !self.0.iter().all(|row| {
-                row.inode == last.inode && row.start == 0 && row.bytes.len() == last.bytes.len()
-            })
-        {
-            return None;
-        }
-        let old_version = ns.whole_file_version(last.inode, last.bytes.len())?;
-        Some((last.inode, old_version, &last.bytes))
+        Ok(Some(CheckpointFile {
+            inode: last.inode,
+            version,
+            timestamp: last.timestamp,
+            bytes: CheckpointBytes::Staged(bytes),
+        }))
     }
 
     pub(super) fn segment<'a>(

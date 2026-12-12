@@ -317,6 +317,42 @@ foldcut)
     tidefsctl filesystem mount "$target" /child
     $bb cat /owner.log
     exit 18;;
+metasync|metasyncfault)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
+    /bin/check-write "$phase" /native/subdir/ordinary
+    if [ "$phase" = metasyncfault ]; then
+        $bb umount /native
+        if tidefsctl filesystem mount "$target" /native --owner kernel --range-writes >/refusal 2>&1; then exit 35; fi
+        $bb grep -F 'Structure needs cleaning' /refusal
+    fi
+    echo "M3:ordinary-$phase-cut"
+    while :; do $bb sleep 1; done;;
+metacold|metarepair|metahandoff)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
+    access=read-only
+    if [ "$phase" = metarepair ]; then access=range-writes; else $bb sha256sum "$f" >/before; fi
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel "--$access" --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel "--$access"
+    /bin/check-write metaverify /native/subdir/ordinary
+    [ "$($bb stat -c '%a:%s:%u:%g:%h' /native/subdir/ordinary)" = '640:26:0:0:1' ]
+    if [ "$phase" = metarepair ]; then
+        echo M3:ordinary-metarepair-cut
+        while :; do $bb sleep 1; done
+    fi
+    $bb umount /native
+    tidefsctl pool export "$p" --owner kernel
+    $bb sha256sum -c /before
+    if [ "$phase" = metahandoff ]; then
+        import
+        /bin/check-write metaverify /child/subdir/ordinary
+        [ "$($bb stat -c '%a:%s:%u:%g:%h' /child/subdir/ordinary)" = '640:26:0:0:1' ]
+        export_pool
+    fi
+    echo "M3:ordinary-named-$phase-verified";;
 live|livefault)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb insmod /vfs.ko

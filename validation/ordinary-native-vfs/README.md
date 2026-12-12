@@ -91,3 +91,12 @@ bytes after a second VM kill.
 The fixture covers uncompressed content, inline transaction manifests,
 and both directory layouts. It does not qualify full native POSIX,
 performance, or physical power loss.
+
+The metadata-sync case writes two overlapping ranges in a small existing
+file, then calls `fsync` on a second open descriptor before the VM cut.
+The cold native and FUSE mounts must recover the exact bytes and the last
+write's nanosecond mtime and ctime. With an error on the first normal
+selector after the witness write, the live owner must fence both sync
+forms and further I/O. A cold read-only boot must leave the member intact
+and report the old committed timestamps; a fresh writable owner must
+repair the prepared checkpoint and recover the new timestamps.
