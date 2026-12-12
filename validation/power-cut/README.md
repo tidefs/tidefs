@@ -752,6 +752,15 @@ killing the guest, two cold attaches must refuse without writing or creating
 a disk. A separate control copy with the injected bit restored must recover
 the exact live and snapshot bytes and accept another synced write.
 
+Run `--clean-raw-root` to damage the selected Pool root instead, leaving
+the receipt and all three selectors intact. The clean flush and later
+mutations must fail on the original ublk descriptor. Cold attach must
+refuse twice without changing the image or creating a disk. Restoring
+only the flipped bit on a separate copy must recover the entire live
+volume and snapshot, including holes, and allow another synced write.
+The healthy arm must acknowledge the clean flush and recover the same
+bytes after a separate guest cut.
+
 Run the same clean check on a two-member raw mirror with
 `--clean-mirror-receipt`. It erases a live selector on each member in
 separate runs and checks that every surviving choice on both members is
