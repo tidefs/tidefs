@@ -493,3 +493,18 @@ Proof. destruct root, a as [[]|], b as [[]|], c as [[]|], d as [[]|]; cbn; intui
 Theorem three_level_edit_node_budget upper lower leaves :
   upper <= 2 -> lower <= 2 -> leaves <= 2 -> 1 + upper + lower + leaves <= 7.
 Proof. lia. Qed.
+
+Theorem four_level_edit_node_budget top middle bottom leaves :
+  top <= 2 -> middle <= 2 -> bottom <= 2 -> leaves <= 2 ->
+  1 + top + middle + bottom + leaves <= 9.
+Proof. lia. Qed.
+
+Theorem four_level_edit_refuses_stale_extra_interior root a b c d e f left right verified guarded :
+  e = Some false \/ f = Some false ->
+  fresh_edit_pair (flush_branches_current (three_level_edit_current root a b c d) e f)
+    left right verified guarded = guarded.
+Proof.
+  generalize (three_level_edit_current root a b c d).
+  intros current stale.
+  now apply split_branch_pair_requires_both_branches.
+Qed.
