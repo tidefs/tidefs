@@ -2217,19 +2217,19 @@ mod prior_manifest_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn signed_serial_rebake_refuses_a_short_staging_barrier_grant_before_seal() {
+    fn signed_serial_rebake_refuses_a_short_staging_barrier_grant_before_copy() {
         signed_serial_rebake_cold_open(RebakeCase::StagingBarrierShort);
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn signed_serial_rebake_refuses_a_short_commit_write_grant_before_seal() {
+    fn signed_serial_rebake_refuses_a_short_commit_write_grant_before_copy() {
         signed_serial_rebake_cold_open(RebakeCase::CommitWriteShort);
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn signed_serial_rebake_refuses_a_short_commit_barrier_grant_before_seal() {
+    fn signed_serial_rebake_refuses_a_short_commit_barrier_grant_before_copy() {
         signed_serial_rebake_cold_open(RebakeCase::CommitBarrierShort);
     }
 
@@ -2435,6 +2435,14 @@ mod prior_manifest_tests {
             control: ReplacementReadCredit { reads: 192, bytes: 1 << 20 },
             final_read: ReplacementReadCredit { reads: 6, bytes: 64 << 10 },
         };
+        let staging_grant = ReplacementCommitCredit {
+            read: ReplacementReadCredit { reads: 512, bytes: 16 << 20 },
+            writes: 4, write_bytes: 8 << 20, data_barriers: 4,
+        };
+        let funded_commit = ReplacementCommitCredit {
+            read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
+            writes: 4, write_bytes: 128 << 10, data_barriers: 2,
+        };
         if case == RebakeCase::Select {
             let frontier = runtime.pool().raw_member_next_records();
             let mut changed_inode = old_inode.clone();
@@ -2442,7 +2450,7 @@ mod prior_manifest_tests {
             let mut short = copy_only;
             short.content.bytes -= 1;
             eprintln!("signed-rebake-source: clean refusals begin");
-            let diagnostic = |reads| MoveCredit { reads, staging: Default::default(), commit: Default::default() };
+            let diagnostic = |reads| MoveCredit { reads, staging: staging_grant, commit: funded_commit };
             for (record, index, reads, reason) in [
                 (&changed_inode, source.chunk_index, copy_only, "live inode differs from signed rebake source"),
                 (&old_inode, 0, copy_only, "rebake source is a hole"),
@@ -2474,14 +2482,6 @@ mod prior_manifest_tests {
             assert_eq!(runtime.pool().raw_member_next_records(), frontier);
             assert_eq!(runtime.dataset_root(id), Some(&old_reference));
         }
-        let staging_grant = ReplacementCommitCredit {
-            read: ReplacementReadCredit { reads: 512, bytes: 16 << 20 },
-            writes: 4, write_bytes: 8 << 20, data_barriers: 4,
-        };
-        let funded_commit = ReplacementCommitCredit {
-            read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
-            writes: 4, write_bytes: 128 << 10, data_barriers: 2,
-        };
         let mut staging = staging_grant;
         let mut commit = funded_commit;
         let call_short = match case {
@@ -2490,9 +2490,38 @@ mod prior_manifest_tests {
             RebakeCase::CommitBarrierShort => { commit.data_barriers = 1; true }
             _ => false,
         };
-        let read_source = ExactChunkSource::capture(runtime, &before, MoveCredit {
-            reads: move_credit, staging, commit,
-        }).unwrap();
+        let credit = MoveCredit { reads: move_credit, staging, commit };
+        if call_short {
+            let frontier = runtime.pool().raw_member_next_records();
+            let stats = runtime.pool().stats();
+            let version = old_inode.data_version + 1;
+            let proposed = [keyspace.content_chunk(inode, version, source.chunk_index),
+                            keyspace.content(inode, version)];
+            eprintln!("signed-rebake-source: capture floor refusal begin");
+            let result = ExactChunkSource::capture(runtime, &before, credit);
+            eprintln!("signed-rebake-source: capture floor refusal end");
+            assert!(matches!(result, Err(FileSystemError::CorruptState {
+                reason: "rebake cannot fund its remaining seals and selection",
+            })), "capture must refuse before handing off a source");
+            assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+            let after = runtime.pool().stats();
+            assert_eq!(stats.total_write_ops, after.total_write_ops);
+            assert_eq!(stats.total_read_ops, after.total_read_ops);
+            assert!(!runtime.publication_requires_reopen());
+            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            drop(fs);
+            primary.detach_filesystem(child).unwrap();
+            primary.into_inner().close_mounted().unwrap();
+            let fs = open_child_read_only().unwrap();
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
+            assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
+            assert_eq!(fs.read_file("/data").unwrap(), expected);
+            for key in proposed {
+                assert!(fs.pool_runtime().pool().raw_primary_store().location_of(key).is_none());
+            }
+            return;
+        }
+        let read_source = ExactChunkSource::capture(runtime, &before, credit).unwrap();
         let budget = runtime.pool().worker_budget().clone();
         let hold_final_read = case == RebakeCase::Select
             && std::env::var_os("TIDEFS_TEST_SIGNED_REBAKE_HOLD_FINAL_READ").is_some();
@@ -2660,37 +2689,6 @@ mod prior_manifest_tests {
             assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
             assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
             assert_eq!(fs.read_file("/data").unwrap(), expected);
-            return;
-        }
-        if call_short {
-            let frontier = runtime.pool().raw_member_next_records();
-            let stats = runtime.pool().stats();
-            let version = old_inode.data_version + 1;
-            let proposed = [keyspace.content_chunk(inode, version, source.chunk_index),
-                            keyspace.content(inode, version)];
-            eprintln!("signed-rebake-source: call floor refusal begin");
-            let result = prepared.seal(runtime);
-            eprintln!("signed-rebake-source: call floor refusal end");
-            assert!(matches!(result, Err(FileSystemError::CorruptState {
-                reason: "rebake cannot fund its remaining seals and selection",
-            })), "the first seal must refuse before staging");
-            assert_eq!(runtime.pool().raw_member_next_records(), frontier);
-            let after = runtime.pool().stats();
-            assert_eq!(stats.total_write_ops, after.total_write_ops);
-            assert_eq!(stats.total_read_ops, after.total_read_ops);
-            assert!(!runtime.publication_requires_reopen());
-            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
-            slot.close();
-            drop(fs);
-            primary.detach_filesystem(child).unwrap();
-            primary.into_inner().close_mounted().unwrap();
-            let fs = open_child_read_only().unwrap();
-            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
-            assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
-            assert_eq!(fs.read_file("/data").unwrap(), expected);
-            for key in proposed {
-                assert!(fs.pool_runtime().pool().raw_primary_store().location_of(key).is_none());
-            }
             return;
         }
         eprintln!("signed-rebake-source: stage begin");

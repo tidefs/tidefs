@@ -84,6 +84,12 @@ impl ExactChunkSource {
     pub(crate) fn capture(runtime: &PoolRuntime, captured: &Arc<FilesystemRootReplacement>, credit: MoveCredit) -> Result<Self> {
         let source = runtime.filesystem_replacement_source(captured)
             .ok_or_else(|| refuse("rebake source capture is stale or foreign"))?;
+        // Even exact restage takes one barrier per seal. The funded
+        // canonical publisher costs four writes and two separate barriers.
+        // These floors prove only that a shortage is final for this attempt.
+        if credit.staging.data_barriers < 2 || credit.commit.writes < 4 || credit.commit.data_barriers < 2 {
+            return Err(refuse("rebake cannot fund its remaining seals and selection"));
+        }
         let transport = runtime.pool().replacement_read_source()?
             .ok_or_else(|| refuse("detached rebake source unavailable"))?;
         Ok(Self { credit, captured: Arc::clone(captured), source, transport })
@@ -225,12 +231,6 @@ impl PreparedChunkMove {
     pub(crate) fn seal(self, runtime: &mut PoolRuntime) -> Result<StagedChunkMove> {
         let Self { mut credit, captured, source, evidence, mut predecessor, mut layout, old_key, old_receipt, encoded,
             inode, chunk_index } = self;
-        // Even exact restage takes one barrier per seal. The funded
-        // canonical publisher costs four writes and two separate barriers.
-        // These floors prove only that a shortage is final for this attempt.
-        if credit.staging.data_barriers < 2 || credit.commit.writes < 4 || credit.commit.data_barriers < 2 {
-            return Err(refuse("rebake cannot fund its remaining seals and selection"));
-        }
         if runtime.filesystem_replacement_source(&captured) != Some(source) {
             return Err(refuse("rebake source capture is stale or foreign"));
         }
