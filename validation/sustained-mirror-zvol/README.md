@@ -206,3 +206,18 @@ Signed offline manifest SHA-256:
 `10fd31fd198c09089da89fb0ae47eb9472706f8ab898719be69a8bc841a5db18`.
 Six-arm log SHA-256:
 `6988112bfcbdbf9bca9adc3085ec5c4ae2fd80c13f8700bab95e7993483d2779`.
+
+## Installed first-FLUSH build: unstable sustained run
+
+The default package from `tidefs/tidefs@b5e0b8bdf` recovered all 16,384
+pages in all six trials on Linux `7.0.0-44-generic`. Each arm ran 12,288
+4 KiB direct writes, each followed by `fdatasync`, before its guest cut.
+The median was 131.243 writes/s at 9.418 ms p95 for TideFS and 244.641
+writes/s at 5.393 ms p95 for OpenZFS 2.4.1. Both arms varied by more than
+35% from their respective medians on at least one metric. Do not compare
+these medians with older runs or credit the first-FLUSH change with a
+sustained speedup. The [stable comparison](#offline-verified-0c350861)
+remains the evidence for the performance shortfall.
+
+CLI SHA-256: `f5445017ad026346c47572ed9871111afbdc07bdeeaf4e6dc7c632dbd98e9115`.
+Console SHA-256: `d628b3ea308647fdec0552dd787eb5bc284db8170181dda6cfa833c8d01c80c1`.
