@@ -88,6 +88,13 @@ fn nonblocking(pipe: &impl AsFd, check: Option<TransferCheck<'_>>) -> io::Result
     Ok(())
 }
 
+fn status_code(suffix: &[u8]) -> u16 {
+    std::str::from_utf8(suffix)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0)
+}
+
 impl S3Mirror {
     /// Path-style base URL includes the pre-existing bucket and optional
     /// prefix. No credentials in URLs or inherited proxies/configuration.
@@ -212,20 +219,39 @@ impl S3Mirror {
             .stderr(Stdio::null());
         Ok(cmd)
     }
-    /// Return the status suffix and at most the allowed response bytes. No
-    /// diagnostic includes credentials, URLs, response content or subprocess stderr.
     fn response(
-        mut cmd: Command,
+        cmd: Command,
         limit: usize,
         payload: Option<&[u8]>,
         check: Option<TransferCheck<'_>>,
     ) -> Result<(ExitStatus, u16, Vec<u8>), Error> {
+        let mut data = Vec::new();
+        let (exit, seen) = Self::transfer(cmd, limit, payload, check, |_, chunk| {
+            data.extend_from_slice(chunk);
+        })?;
+        let Some(end) = seen.checked_sub(3) else {
+            return Ok((exit, 0, vec![]));
+        };
+        let status = status_code(&data[end..]);
+        data.truncate(end);
+        Ok((exit, status, data))
+    }
+
+    /// Consume at most the allowed response bytes and status suffix. No
+    /// diagnostic includes credentials, URLs, response content or subprocess stderr.
+    fn transfer(
+        mut cmd: Command,
+        limit: usize,
+        payload: Option<&[u8]>,
+        check: Option<TransferCheck<'_>>,
+        consume: impl FnMut(usize, &[u8]),
+    ) -> Result<(ExitStatus, usize), Error> {
         running(check)?;
         let mut child = cmd
             .stdin(if payload.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .spawn()?;
-        let result = Self::exchange(&mut child, limit, payload, check);
+        let result = Self::exchange(&mut child, limit, payload, check, consume);
         if result.is_err() {
             // This thread owns the precise child until wait reaps it. Never
             // signal by a saved PID, or try to undo an uncertain remote PUT.
@@ -240,7 +266,8 @@ impl S3Mirror {
         limit: usize,
         payload: Option<&[u8]>,
         check: Option<TransferCheck<'_>>,
-    ) -> Result<(ExitStatus, u16, Vec<u8>), Error> {
+        mut consume: impl FnMut(usize, &[u8]),
+    ) -> Result<(ExitStatus, usize), Error> {
         if let Some(mut bytes) = payload {
             // curl --data-binary @- consumes stdin through EOF before it
             // submits a request or writes its response. Drop the pipe here.
@@ -261,20 +288,21 @@ impl S3Mirror {
         }
         let output = child.stdout.take().expect("piped curl output");
         nonblocking(&output, check)?;
-        let mut data = Vec::new();
+        let mut seen = 0;
         let mut buf = [0u8; 8192];
         loop {
-            let cap = buf.len().min(limit + 4 - data.len());
+            let cap = buf.len().min(limit + 4 - seen);
             let n = pipe_io(&output, PollFlags::IN, check, |pipe| {
                 rustix::io::read(pipe.as_fd(), &mut buf[..cap]).map_err(Into::into)
             })?;
             if n == 0 {
                 break;
             }
-            data.extend_from_slice(&buf[..n]);
-            if data.len() > limit + 3 {
+            if seen + n > limit + 3 {
                 return Err(bad("oversized or unreadable S3 response"));
             }
+            consume(seen, &buf[..n]);
+            seen += n;
         }
         let exit = if check.is_none() {
             child.wait()?
@@ -287,25 +315,36 @@ impl S3Mirror {
                 thread::park_timeout(STOP_POLL);
             }
         };
-        if data.len() < 3 {
-            return Ok((exit, 0, vec![]));
-        }
-        let suffix = data.split_off(data.len() - 3);
-        let status = std::str::from_utf8(&suffix)
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
-        Ok((exit, status, data))
+        Ok((exit, seen))
     }
-    fn full_get(&self, id: PackId, limit: usize, check: TransferCheck<'_>) -> Result<(ExitStatus, u16, Vec<u8>), Error> {
+    fn verify_readback(&self, id: PackId, expected: &[u8], check: TransferCheck<'_>) -> Result<(), Error> {
         let mut get = self.command(id)?;
         get.args([
             "--header",
             EMPTY_PAYLOAD,
             "--max-filesize",
-            &limit.to_string(),
+            &expected.len().to_string(),
         ]);
-        Self::response(get, limit, None, Some(check))
+        let mut same_bytes = true;
+        let mut status = [0; 3];
+        let (exit, seen) = Self::transfer(get, expected.len(), None, Some(check), |offset, chunk| {
+            // curl appends the three status digits after the body. The
+            // expected length fixes that boundary even when a read splits it.
+            let body = chunk.len().min(expected.len().saturating_sub(offset));
+            if body != 0 {
+                same_bytes &= chunk[..body] == expected[offset..offset + body];
+            }
+            let at = (offset + body).saturating_sub(expected.len());
+            status[at..at + chunk.len() - body].copy_from_slice(&chunk[body..]);
+        })?;
+        check()?;
+        let ok = exit.success();
+        let code = status_code(&status);
+        let exact = seen == expected.len() + 3 && same_bytes;
+        if !include!("mirror_get.in") {
+            return Err(bad("S3 object readback did not match the sealed pack"));
+        }
+        Ok(())
     }
     pub(crate) fn mirror(&self, id: PackId, expected: &[u8], check: TransferCheck<'_>) -> Result<(), Error> {
         // Sign and send the same verified bytes. A second read from even
@@ -333,12 +372,6 @@ impl S3Mirror {
         }
         // Also resolve an ambiguous PUT or a collision by a fresh GET. No HEAD,
         // ETag or upload response alone is evidence of verified bytes.
-        let (exit, code, got) = self.full_get(id, expected.len(), check)?;
-        check()?;
-        let ok = exit.success();
-        if !include!("mirror_get.in") {
-            return Err(bad("S3 object readback did not match the sealed pack"));
-        }
-        Ok(())
+        self.verify_readback(id, expected, check)
     }
 }

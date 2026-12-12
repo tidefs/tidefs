@@ -58,8 +58,24 @@ Theorem running_worker_still_requires_exact_readback holds :
   complete_transfer false holds = true <-> forall c, holds c = true.
 Proof. apply complete_readback. Qed.
 
+(* The verifier compares disjoint consecutive pieces with the original
+   upload. The caller also checks the total length and HTTP status. *)
+Definition exact_octets := list_eq_dec Nat.eq_dec.
+Definition same_octets (a b : list nat) := if exact_octets a b then true else false.
+
+Lemma same_octets_iff a b : same_octets a b = true <-> a = b.
+Proof. unfold same_octets. destruct (exact_octets a b); intuition congruence. Qed.
+
+Theorem matching_readback_chunks_are_exact a b c d :
+  same_octets a b && same_octets c d = true -> a ++ c = b ++ d.
+Proof.
+  rewrite andb_true_iff, !same_octets_iff. intros [-> ->]. reflexivity.
+Qed.
+
+Print Assumptions matching_readback_chunks_are_exact.
+
 Local Open Scope string_scope.
-Definition rustcheck c := match c with Transport=>"ok"|FullObject=>"code == 200"|SameBytes=>"got == expected" end.
+Definition rustcheck c := match c with Transport=>"ok"|FullObject=>"code == 200"|SameBytes=>"exact" end.
 Definition guard := concat " && " (map rustcheck required).
 Set Printing Width 1000000.
 Redirect "mirror_get_guard" Eval vm_compute in guard.
