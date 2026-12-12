@@ -107,10 +107,13 @@ PUNCH_ADMISSION = {"punch-aligned": (0, CHUNK), "punch-partial": (4096, CHUNK),
                    PUNCH_SHORT_TAIL_BUFFERED: (7 * CHUNK, CHUNK)}
 ZERO_RANGE_EDGES = {"zero-range-partial": 0, "zero-range-partial-right": CHUNK,
                     "zero-range-clipped": 0}
+ZERO_RANGE_GROWTH = ("zero-range-grow", "zero-range-grow-cross-eof")
 ZERO_RANGE_ADMISSION = {"zero-range-aligned": (0, CHUNK),
                         "zero-range-partial": (4096, CHUNK),
                         "zero-range-partial-right": (4096, CHUNK),
-                        "zero-range-clipped": (4096, len(PAYLOAD))}
+                        "zero-range-clipped": (4096, len(PAYLOAD)),
+                        "zero-range-grow": (CHUNK, CHUNK),
+                        "zero-range-grow-cross-eof": (-2 * CHUNK, 3 * CHUNK)}
 SHRINK_TAIL_WITNESS = b"tidefs:truncate:retained-tail"
 SPARSE_START = 3 * CHUNK
 SPARSE_PAYLOAD = HOLE[:SPARSE_START] + PAYLOAD[:CHUNK] + HOLE[SPARSE_START + CHUNK:]
@@ -246,7 +249,8 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
                 print("punched", flush=True)
             elif kind in ZERO_RANGE_ADMISSION:
                 start, length = ZERO_RANGE_ADMISSION[kind]
-                fallocate_range(f.fileno(), 0x11, offset + start, length)  # ZERO_RANGE | KEEP_SIZE
+                flags = 0x10 if kind in ZERO_RANGE_GROWTH else 0x11  # ZERO_RANGE, optionally KEEP_SIZE
+                fallocate_range(f.fileno(), flags, offset + start, length)
                 print("zeroed", flush=True)
             elif kind in ALLOCATE:
                 fallocate_range(f.fileno(), 0x01 if kind in KEEP_SIZE_ALLOCATE else 0,
@@ -428,6 +432,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 # The cold verification budget includes at most seven data chunks.
                 tail = CHUNK
             readable = readable[:offset - tail]
+        if overwrite_admission in ZERO_RANGE_GROWTH:
+            # Keep the cold manifest within the existing seven-chunk budget.
+            readable = readable[:offset - CHUNK]
         if overwrite_admission in (PUNCH_SHORT_TAIL, PUNCH_SHORT_TAIL_WHOLE, PUNCH_SHORT_TAIL_BUFFERED):
             readable = readable[:-(CHUNK // 2)]
         if overwrite_admission in (PUNCH_SINGLE_EDGE, PUNCH_CONFLICT, *PUNCH_PAIR_EDGES, *PUNCH_MIXED_EDGES,
@@ -521,7 +528,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                                    *PUNCH_PAIR_EDGES, *PUNCH_MIXED_EDGES, PUNCH_CLIPPED_EDGE, PUNCH_SHORT_TAIL,
                                    *ZERO_RANGE_EDGES):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "shrink-tail"
-        elif overwrite_admission in ("allocate-keep-size", "allocate-keep-size-eight",
+        elif overwrite_admission in ("allocate-keep-size", "allocate-keep-size-eight", *ZERO_RANGE_GROWTH,
                                      *GROW_SECOND_MANIFEST, *COUNTED_MANIFEST, *WARM_TAIL_SEAL,
                                      *SHRINK_ALIGNED_MANIFEST, *SHRINK_ZERO_MANIFEST):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "second"
@@ -960,9 +967,15 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 if overwrite_admission in ZERO_RANGE_ADMISSION:
                     delta, length = ZERO_RANGE_ADMISSION[overwrite_admission]
                     start = offset + delta
-                    length = min(length, len(readable) - start)
-                    expected_read = readable[:start] + bytes(length) + readable[start + length:]
-                    assert second_path.stat().st_blocks == original_blocks
+                    if overwrite_admission in ZERO_RANGE_GROWTH:
+                        gap = max(0, start - len(readable))
+                        expected_read = readable[:start] + bytes(gap + length)
+                        new_reservation = start + length - max(start, len(readable))
+                        assert second_path.stat().st_blocks == original_blocks + new_reservation // 512
+                    else:
+                        length = min(length, len(readable) - start)
+                        expected_read = readable[:start] + bytes(length) + readable[start + length:]
+                        assert second_path.stat().st_blocks == original_blocks
                 if punch_mode == "reader":
                     expected_read = readable[:offset] + HOLE
                 assert (read_dir / "readable").read_bytes() == expected_read
