@@ -178,3 +178,33 @@ Proof.
 Qed.
 
 Print Assumptions local_exchange_spends_only_resident_credit.
+
+(* Borrow a projection of the same selected inode. The write buffer can
+   extend file size, but does not change the attribute map. The projection
+   covers name lists and selected values, including canonical ACL encoding. *)
+Section AttributeProjection.
+  Context {Attrs Reply : Type}.
+  Definition stored_inode := (nat * Attrs)%type.
+  Definition select_inode (resident dirty cold : option stored_inode) :=
+    match resident, dirty with
+    | Some r, _ => Some r
+    | None, Some d => Some d
+    | None, None => cold
+    end.
+  Definition extend_size (high : nat) (record : stored_inode) :=
+    (Nat.max high (fst record), snd record).
+
+  Theorem project_attributes_before_size_adjustment :
+    forall (read : Attrs -> Reply) resident dirty cold high,
+    option_map (fun r => read (snd r)) (select_inode resident dirty cold) =
+    option_map (fun r => read (snd r))
+      (option_map (extend_size high) (select_inode resident dirty cold)).
+  Proof. intros. destruct (select_inode resident dirty cold); reflexivity. Qed.
+
+  Theorem missing_record_produces_no_reply : forall (read : Attrs -> Reply),
+    option_map (fun r => read (snd r)) (select_inode None None None) = None.
+  Proof. reflexivity. Qed.
+End AttributeProjection.
+
+Print Assumptions project_attributes_before_size_adjustment.
+Print Assumptions missing_record_produces_no_reply.

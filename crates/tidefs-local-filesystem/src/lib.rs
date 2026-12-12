@@ -16076,18 +16076,16 @@ impl PoolDatasetOwner {
 
     pub fn get_xattr_by_inode(&self, inode_id: InodeId, name: &[u8]) -> Result<Option<Vec<u8>>> {
         self.ensure_xattr_inode_exists(inode_id)?;
-        let record = self.inode(inode_id)?;
-        // Re-encode ACL entries from decoded form back to canonical wire format.
-        const ACL_ACCESS: &[u8] = b"system.posix_acl_access";
-        const ACL_DEFAULT: &[u8] = b"system.posix_acl_default";
-        if name == ACL_ACCESS || name == ACL_DEFAULT {
-            if let Some(raw) = record.xattrs.get(name) {
+        self.with_stored_inode(inode_id, |record| {
+            let raw = record.xattrs.get(name)?;
+            // Return canonical ACL bytes if the stored value decodes.
+            if name == b"system.posix_acl_access" || name == b"system.posix_acl_default" {
                 if let Ok(acl) = tidefs_posix_acl::decode_posix_acl_xattr(raw) {
-                    return Ok(Some(tidefs_posix_acl::encode_posix_acl_xattr(&acl)));
+                    return Some(tidefs_posix_acl::encode_posix_acl_xattr(&acl));
                 }
             }
-        }
-        Ok(record.xattrs.get(name).cloned())
+            Some(raw.clone())
+        })
     }
 
     pub fn list_xattr(&self, path: impl AsRef<str>) -> Result<Vec<u8>> {
@@ -16099,13 +16097,14 @@ impl PoolDatasetOwner {
 
     pub fn list_xattr_by_inode(&self, inode_id: InodeId) -> Result<Vec<u8>> {
         self.ensure_xattr_inode_exists(inode_id)?;
-        let record = self.inode(inode_id)?;
-        let mut out = Vec::new();
-        for name in record.xattrs.keys() {
-            out.extend_from_slice(name);
-            out.push(0);
-        }
-        Ok(out)
+        self.with_stored_inode(inode_id, |record| {
+            let mut out = Vec::new();
+            for name in record.xattrs.keys() {
+                out.extend_from_slice(name);
+                out.push(0);
+            }
+            out
+        })
     }
 
     pub fn remove_xattr(&mut self, path: impl AsRef<str>, name: &[u8]) -> Result<()> {
@@ -19560,28 +19559,32 @@ impl PoolDatasetOwner {
     }
 
     fn inode(&self, inode_id: InodeId) -> Result<InodeRecord> {
-        // 1. Check ARC metadata cache.
-        if let Some(cached) = self.filesystem.inode_cache.borrow_mut().get(inode_id) {
-            return Ok(self.adjust_for_write_buffer(inode_id, cached.inode.clone()));
-        }
-        // 2. Check in-memory BTreeMap (holds inodes loaded during writes).
-        if let Some(inode) = self.filesystem.state.inodes.get(&inode_id) {
-            let record = inode.clone();
-            // The resident namespace already owns the child map. Admitting
-            // inode metadata must not clone or weigh that entire directory.
-            self.filesystem.inode_cache.borrow_mut().insert(
-                inode_id,
-                CachedInode {
-                    inode: record.clone(),
-                    directory: None,
-                },
-            );
-            return Ok(self.adjust_for_write_buffer(inode_id, record));
-        }
-        let cached = self.load_cold_inode(inode_id)?;
-        let record = cached.inode.clone();
-        self.filesystem.inode_cache.borrow_mut().insert(inode_id, cached);
+        let record = self.with_stored_inode(inode_id, InodeRecord::clone)?;
         Ok(self.adjust_for_write_buffer(inode_id, record))
+    }
+
+    // Project only stored fields while the ARC record is borrowed. Callers
+    // that need the visible size must use inode() for buffered extensions.
+    fn with_stored_inode<T>(
+        &self,
+        inode_id: InodeId,
+        project: impl FnOnce(&InodeRecord) -> T,
+    ) -> Result<T> {
+        if let Some(cached) = self.filesystem.inode_cache.borrow_mut().get(inode_id) {
+            return Ok(project(&cached.inode));
+        }
+        let cached = if let Some(inode) = self.filesystem.state.inodes.get(&inode_id) {
+            // The resident namespace already owns the child map.
+            CachedInode {
+                inode: inode.clone(),
+                directory: None,
+            }
+        } else {
+            self.load_cold_inode(inode_id)?
+        };
+        let value = project(&cached.inode);
+        self.filesystem.inode_cache.borrow_mut().insert(inode_id, cached);
+        Ok(value)
     }
 
     fn load_cold_inode(&self, inode_id: InodeId) -> Result<CachedInode> {

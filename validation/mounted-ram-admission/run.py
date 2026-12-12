@@ -948,12 +948,33 @@ def sibling_inode_budget(cli, scratch, control):
         assert reopened[ROOT] == after_mount[ROOT] and reopened[dataset] >= size, (after_mount, reopened)
         assert activity()['misses'] > detached['misses']
         print('inode ARC before child detach:', json.dumps(reused), flush=True)
+        # Keep a large value alongside a small one while replacing and
+        # removing the latter. A hit must not return a previous value or list.
+        with paths[-1].open('r+b', buffering=0) as opened:
+            fd = opened.fileno()
+            small = 'user.revision'
+            os.setxattr(fd, small, b'first', flags=os.XATTR_CREATE)
+            assert os.getxattr(fd, small) == b'first'
+            assert {small, key.decode()} <= set(os.listxattr(fd))
+            os.setxattr(fd, small, b'next', flags=os.XATTR_REPLACE)
+            assert os.getxattr(fd, small) == b'next'
+            os.removexattr(fd, small)
+            assert small not in os.listxattr(fd)
+            try:
+                os.getxattr(fd, small)
+            except OSError as exc:
+                assert exc.errno == errno.ENODATA, exc
+            else:
+                raise AssertionError('removed attribute still readable')
+            assert os.getxattr(fd, key) == expected
+
         # A separate read-only import must return the same authoritative bytes.
         pool.export()
         pool.mount('cold', '--read-only', '--coherency', 'strict')
         assert activity()['misses'] < detached['misses']
         assert os.getxattr(paths[0], key) == value(0)
         assert os.getxattr(paths[-1], key) == value(count - 1)
+        assert small not in os.listxattr(paths[-1])
         assert os.getxattr(sentinel, key) == value(count)
         pool.export()
         assert_locked(policy / 'slot-0', False)

@@ -18798,11 +18798,13 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
-**Taken — session 1550, avoid whole-inode copies on live xattr hits.**
-Use the mounted inode ARC to return one attribute or its name list
-without copying unrelated values. Scope: local filesystem metadata read
-path and mounted tests. Keep ACL encoding, permissions, invalidation,
-write-buffer handling and miss accounting intact.
+**Mounted attribute reads borrow the inode ARC record.** A lookup copies
+only the selected value, and listing names no longer copies the values.
+In four paired Linux FUSE development runs, reading one byte then listing
+names beside eight 48 KiB values rose from 2,385 to 3,052 pairs/s at the
+median. Median p95 fell from 451 to 347 µs. Both builds had 3,072 hits
+per run. These figures cover 1,024 warm pairs per run on one descriptor,
+not release builds or unrelated workloads.
 
 **Repeated inode lookups can reuse a clean slot at the byte limit.**
 Across four [mounted pairs](../validation/mounted-ram-admission/README.md),
