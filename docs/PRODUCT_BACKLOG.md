@@ -561,6 +561,10 @@ framework is a deliverable.
      Repeat the supported [file](../validation/fuse-to-native/README.md) and
      [block](../validation/ublk-to-native/README.md) handoffs. Check refusal
      before exposure where a mode cannot honor the policy.
+   - **Taken — session six, recovery design and model only:** check whether
+     a fixed roster can finish the exact pending decision after losing one
+     selector, including retry and return of the absent disk. No claim on
+     carrier, replacement or device-lifecycle code.
    - **Publication and import:** extend the [missing-selector model](../proofs/local-root/MissingSelector.v)
      to repeated prepares, sector tears, abort and witness reuse. Cut on
      either side of the first activation. Hide that member on both boots.
