@@ -717,14 +717,15 @@ impl Validated {
 
 /// Select and install the fixture's single-file move under one owner borrow.
 /// The trusted staging input already preserves bytes, holes and namespace;
-/// signed validation alone does not establish that equivalence.
+/// signed validation alone does not establish that equivalence. Hand the
+/// displaced cache entry back for disposal, not to the borrowed Pool owner.
 pub(crate) fn try_select_and_install_file(
     shared: &crate::SharedPoolDatasetOwner,
     validated: &mut Validated,
     predecessor: tidefs_pool_runtime::DatasetRootRef,
     inode: InodeId,
     demand: &AtomicBool,
-) -> Result<Option<FilesystemReplacementOutcome>> {
+) -> Result<Option<(FilesystemReplacementOutcome, Option<crate::inode_cache::DisplacedCachedInode>)>> {
     if demand.load(Ordering::Acquire) {
         return Ok(None);
     }
@@ -816,13 +817,17 @@ pub(crate) fn try_select_and_install_file(
         }
     }
     let outcome = validated.select(&mut owner.store)?;
-    if outcome == FilesystemReplacementOutcome::Selected {
+    let displaced = if outcome == FilesystemReplacementOutcome::Selected {
         *record = replacement;
         *committed_key = key;
         state.generation = successor.semantic_generation;
-        cache.invalidate(inode);
-    }
-    Ok(Some(outcome))
+        cache.invalidate_for_disposal(inode)
+    } else {
+        None
+    };
+    drop(cache);
+    drop(guard);
+    Ok(Some((outcome, displaced)))
 }
 
 fn content_rows(

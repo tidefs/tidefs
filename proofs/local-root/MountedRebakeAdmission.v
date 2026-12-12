@@ -57,6 +57,20 @@ Theorem terminal_result_needs_fresh_admission_before_selection s demand quiet ex
   s = Prepared /\ demand = false /\ quiet = true /\ exact = true.
 Proof. destruct s, demand, quiet, exact; simpl; intuition discriminate. Qed.
 
+(* The displaced resident has one charge. A successful install hands
+   it back with the retired entry; a refusal leaves the cache unchanged. *)
+Definition install_cache (selected : bool) resident : nat * nat :=
+  if selected then (0, resident) else (resident, 0).
+
+Theorem install_cache_keeps_exact_charge selected resident :
+  let '(live, displaced) := install_cache selected resident in
+  live + displaced = resident.
+Proof. destruct selected; simpl; auto using Nat.add_0_r. Qed.
+
+Theorem refusal_keeps_resident_charge resident :
+  install_cache false resident = (resident, 0).
+Proof. reflexivity. Qed.
+
 (* Atomic admission is assumed. The finite limit includes one slot that
    optional work cannot occupy; foreground is allowed to be using it. *)
 Definition optional_fits cap optional foreground :=
@@ -80,3 +94,5 @@ Print Assumptions a_single_slot_is_never_optional.
 Print Assumptions busy_owner_retains_terminal_slot.
 Print Assumptions demand_discards_terminal_report.
 Print Assumptions collect_quiet_terminal_report.
+Print Assumptions install_cache_keeps_exact_charge.
+Print Assumptions refusal_keeps_resident_charge.

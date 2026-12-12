@@ -217,7 +217,7 @@ impl Residents {
         self.link_newest(slot, lane);
     }
 
-    fn remove(&mut self, slot: Slot) -> (InodeId, u64) {
+    fn remove(&mut self, slot: Slot) -> ArcEntry {
         let Cell::Used(entry) =
             std::mem::replace(&mut self.cells[slot.get() - 1], Cell::Free(self.free))
         else {
@@ -226,7 +226,7 @@ impl Residents {
         self.unlink(entry.recency);
         self.index.remove(&entry.inode);
         self.free = Some(slot);
-        (entry.inode, entry.weight)
+        entry
     }
 
     fn clear(&mut self) {
@@ -317,6 +317,25 @@ pub(crate) struct InodeCache {
     admission_rejected_dirty_state: u64,
     poisoned_on_validate: u64,
     budget: Option<(Governor, BudgetPartitionKey)>,
+}
+
+/// One unlinked resident. The former cache charge covers the entry until
+/// its owner-independent disposal. This value must not be dropped while
+/// the Pool owner is borrowed.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) struct DisplacedCachedInode {
+    cached: Option<CachedInode>,
+    charge: Option<(Governor, BudgetPartitionKey, u64)>,
+}
+
+#[cfg(all(test, target_os = "linux"))]
+impl Drop for DisplacedCachedInode {
+    fn drop(&mut self) {
+        drop(self.cached.take());
+        if let Some((governor, partition, weight)) = &self.charge {
+            governor.release_for_partition(*partition, InodeCache::budget_category(), *weight);
+        }
+    }
 }
 
 fn approx_entry_size(cached: &CachedInode) -> u64 {
@@ -534,7 +553,7 @@ impl InodeCache {
                 self.resident.move_to_newest(slot, recency, lane);
                 continue;
             }
-            let (inode, len) = self.resident.remove(slot);
+            let ArcEntry { inode, weight: len, .. } = self.resident.remove(slot);
             match lane {
                 ResidentLane::T1 => {
                     self.evictions_from_t1 = self.evictions_from_t1.saturating_add(1);
@@ -645,7 +664,7 @@ impl InodeCache {
 
     pub(crate) fn remove(&mut self, inode_id: InodeId) {
         if let Some(slot) = self.resident.find(inode_id) {
-            let (_, weight) = self.resident.remove(slot);
+            let ArcEntry { weight, .. } = self.resident.remove(slot);
             self.resident_bytes = self.resident_bytes.saturating_sub(weight);
             self.release_budget(weight);
             return;
@@ -657,6 +676,20 @@ impl InodeCache {
     pub(crate) fn invalidate(&mut self, inode_id: InodeId) {
         self.invalidations = self.invalidations.saturating_add(1);
         self.remove(inode_id);
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn invalidate_for_disposal(&mut self, inode_id: InodeId) -> Option<DisplacedCachedInode> {
+        self.invalidations = self.invalidations.saturating_add(1);
+        let Some(slot) = self.resident.find(inode_id) else {
+            self.b1.forget(inode_id);
+            self.b2.forget(inode_id);
+            return None;
+        };
+        let ArcEntry { cached, weight, .. } = self.resident.remove(slot);
+        self.resident_bytes = self.resident_bytes.saturating_sub(weight);
+        let charge = self.budget.as_ref().map(|(governor, partition)| (governor.clone(), *partition, weight));
+        Some(DisplacedCachedInode { cached: Some(cached), charge })
     }
 
     pub(crate) fn clear(&mut self) {

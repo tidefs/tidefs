@@ -3133,13 +3133,32 @@ mod prior_manifest_tests {
         // publish an exact old view again before testing scoped withdrawal.
         child.publish_open_read(inode, 9, 1);
         assert!(has_view());
-        let shared_inodes = std::sync::Arc::clone(&child.borrow().filesystem.state.inodes);
+        let (governor, partition) = child.read_cache_budget();
+        let inode_bytes = |partition| governor.partition_pressure_state(
+            partition, tidefs_cache_core::BudgetCategory::InodeState,
+        ).used;
+        let baseline = inode_bytes(partition);
+        let sibling_partition = primary.read_cache_budget().1;
+        let sibling_credit = inode_bytes(sibling_partition);
+        let shared_inodes = {
+            let owner = child.borrow();
+            let mut cache = owner.filesystem.inode_cache.borrow_mut();
+            cache.insert(inode, crate::inode_cache::CachedInode { inode: old_inode.clone(), directory: None });
+            assert_eq!(cache.get(inode).map(|entry| &entry.inode), Some(&old_inode));
+            Arc::clone(&owner.filesystem.state.inodes)
+        };
+        let charged = inode_bytes(partition);
+        // The inode may already be resident. Its exact weight is the change
+        // in local resident bytes when the successful install unlinks it.
+        let resident_before = child.borrow().filesystem.inode_cache.borrow().report().resident_bytes;
+        assert!(charged >= baseline && charged > 0);
+
         let before = child.borrow().pool_runtime().pool().stats();
         let commit_before = validated.remaining_commit();
         let final_before = validated.remaining_final_read();
         eprintln!("signed-rebake-install: shared map refusal begin");
         let refusal = try_select_and_install_file(&child, &mut validated, old_reference, inode, &demand);
-        assert!(matches!(refusal, Err(FileSystemError::CorruptState { reason: "rebake inode map is shared" })), "{refusal:?}");
+        assert!(matches!(refusal, Err(FileSystemError::CorruptState { reason: "rebake inode map is shared" })));
         eprintln!("signed-rebake-install: shared map refusal end");
         {
             let owner = child.borrow();
@@ -3156,7 +3175,7 @@ mod prior_manifest_tests {
         eprintln!("signed-rebake-install: contention begin");
         {
             let foreground = child.borrow();
-            assert_eq!(try_select_and_install_file(&child, &mut validated, old_reference, inode, &demand).unwrap(), None);
+            assert!(try_select_and_install_file(&child, &mut validated, old_reference, inode, &demand).unwrap().is_none());
             let tracker = Arc::clone(&foreground.filesystem.writeback_range_tracker);
             let orphans = Arc::clone(&foreground.filesystem.orphan_index);
             drop(foreground);
@@ -3171,7 +3190,7 @@ mod prior_manifest_tests {
         }
         {
             let views = child.open_file_reads.lock().unwrap();
-            assert_eq!(try_select_and_install_file(&child, &mut validated, old_reference, inode, &demand).unwrap(), None);
+            assert!(try_select_and_install_file(&child, &mut validated, old_reference, inode, &demand).unwrap().is_none());
             assert!(views.iter().any(Option::is_some));
         }
         eprintln!("signed-rebake-install: contention end");
@@ -3184,6 +3203,14 @@ mod prior_manifest_tests {
         }
         assert_eq!(validated.remaining_commit(), commit_before);
         assert_eq!(validated.remaining_final_read(), final_before);
+
+        {
+            let owner = child.borrow();
+            let mut cache = owner.filesystem.inode_cache.borrow_mut();
+            assert_eq!(cache.report().resident_bytes, resident_before);
+            assert_eq!(cache.get(inode).map(|entry| &entry.inode), Some(&old_inode));
+        }
+        assert_eq!(inode_bytes(partition), charged);
 
         let late_damage = if damage_after_validation {
             let owner = child.borrow();
@@ -3199,10 +3226,24 @@ mod prior_manifest_tests {
             None
         };
         eprintln!("signed-funded-rebake: commit begin");
-        let outcome = try_select_and_install_file(&child, &mut validated, old_reference, inode, &demand).unwrap();
+        let (outcome, displaced) = try_select_and_install_file(&child, &mut validated, old_reference, inode, &demand)
+            .unwrap().expect("quiet signed install");
         let commit = validated.remaining_commit();
         eprintln!("signed-funded-rebake: commit end {commit:?}");
-        assert_eq!(outcome, Some(FilesystemReplacementOutcome::Selected));
+        assert_eq!(outcome, FilesystemReplacementOutcome::Selected);
+        let displaced = displaced.expect("old cache entry follows its charge out of the owner");
+        let resident_after = {
+            let owner = child.try_borrow_mut().expect("cache disposal cannot hold the Pool owner");
+            let mut cache = owner.filesystem.inode_cache.borrow_mut();
+            assert!(cache.get(inode).is_none());
+            cache.report().resident_bytes
+        };
+        assert!(resident_after < resident_before);
+        assert_eq!(inode_bytes(partition), charged);
+        assert_eq!(inode_bytes(sibling_partition), sibling_credit);
+        drop(displaced);
+        assert_eq!(inode_bytes(partition), charged - (resident_before - resident_after));
+        assert_eq!(inode_bytes(sibling_partition), sibling_credit);
         assert_eq!(commit.writes, 0);
         assert_eq!(commit.data_barriers, 0);
         assert_eq!(child.borrow().pool_runtime().dataset_root(id), Some(&staged));
