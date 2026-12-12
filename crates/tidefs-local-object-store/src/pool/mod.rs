@@ -7345,18 +7345,17 @@ impl Pool {
         for &idx in indices {
             self.devices[idx].sync_strict_pool_authority()?;
         }
-        self.verify_canonical_roster_prepare(receipt, encoded, prepared, buffered)?;
+        self.verify_canonical_roster_targets(receipt)?;
+        self.verify_canonical_roster_prepare(encoded, prepared, buffered)?;
         self.select_canonical_roster_receipt(indices, receipt, encoded, prepared, false)
     }
 
     fn verify_canonical_roster_prepare(
         &mut self,
-        receipt: &PlacementReceipt,
         encoded: &[u8],
         prepared: &[(usize, u64)],
         buffered: bool,
     ) -> Result<()> {
-        self.verify_canonical_roster_targets(receipt)?;
         if buffered {
             // Buffered appends have not read back the prepare at the append
             // call. Verify both exact births and parents before choosing one.
@@ -10116,7 +10115,22 @@ impl Pool {
             result?;
             return self.finish_shared_checkpoint_barrier(indices, &prepared, before_unscoped);
         }
-        self.verify_canonical_roster_prepare(&receipt, &encoded, &prepared, true)?;
+        // The shared writer derived the validated receipt from these exact
+        // bytes. Read the current index on each target once, requiring both
+        // copies to match. Neither missing members nor predecessor fallback
+        // can justify selecting this prepared root.
+        self.ensure_receipt_replay_authority(&receipt)?;
+        for target in &receipt.targets {
+            let idx = self.resolve_receipt_target(target).ok_or(StoreError::InvalidOptions {
+                reason: "strict read could not resolve canonical prepared target",
+            })?;
+            if self.devices[idx].get(receipt.object_key)?.as_deref() != Some(bytes.as_slice()) {
+                return Err(StoreError::InvalidOptions {
+                    reason: "strict read could not verify canonical prepared target",
+                });
+            }
+        }
+        self.verify_canonical_roster_prepare(&encoded, &prepared, true)?;
         for &idx in indices {
             self.devices[idx].clear_prepublication_batch_readback();
         }
@@ -25510,7 +25524,8 @@ mod tests {
             pool.devices[idx].sync_strict_pool_authority().unwrap();
             prepared.push((idx, birth));
         }
-        pool.verify_canonical_roster_prepare(&receipt, &encoded, &prepared, false).unwrap();
+        pool.verify_canonical_roster_targets(&receipt).unwrap();
+        pool.verify_canonical_roster_prepare(&encoded, &prepared, false).unwrap();
         pool.devices[0].store_mut().select_raw_canonical_prepare(prepared[0].1, &encoded).unwrap();
         drop(pool);
         let mut pool = Pool::open(config, properties, &options).unwrap();
