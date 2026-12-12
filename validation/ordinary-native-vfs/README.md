@@ -39,6 +39,24 @@ present chunk, the fixture verifies that native VFS refuses the mount
 rather than treating the chunk as another hole. FUSE repeats the checks
 after the fixture restores the chunk.
 
+The inline case also exercises the independent kernel owner. With the
+module loaded and the original FUSE owner stopped on a clean singleton
+block device, the fixture uses these commands (with the existing root
+authentication key configured for the mount):
+
+```sh
+tidefsctl pool import nativeqa --owner kernel --read-only --no-mount --devices /dev/vda
+tidefsctl filesystem mount nativeqa/home /native --owner kernel --read-only
+umount /native
+tidefsctl pool export nativeqa --owner kernel
+```
+
+The fixture repeats the mount and unmount under the same kernel owner,
+checks that import and raw write opens cannot bypass its custody, and
+requires export to fail while a mount is live. It compares all member
+bytes after successful export. Unsupported options fail without starting
+a userspace owner.
+
 The fixture covers uncompressed content, inline transaction manifests,
 and both directory layouts. It does not qualify native writes,
 performance, or physical power loss.

@@ -5158,20 +5158,23 @@ changing the member. FUSE passed the same checks after restoration and
 reopen. The inline and indexed cases also passed. Evidence manifest
 SHA-256: `14e1449bf5ba83c2931d2151863a3028250351c2272024f2e062f55828959d7d`.
 
-**Taken — session b851, M3 independent kernel Pool custody.**
-Start with a headless, read-only ordinary singleton Pool held by the native
-kernel after `tidefsctl pool import --owner kernel --read-only --no-mount`
-exits. Serve named read-only VFS mounts without a userspace owner and hold
-custody until explicit export. Reject a second owner and export with live
-mounts. Reopen through FUSE after export, checking all member bytes. This
-claim covers the POSIX kmod and its CLI control path, not native block
-attachment, redundant Pool import or native writes.
+**Independent native read-only Pool ownership.**
+The exact installed package at `tidefs/tidefs@60dbc8e17160024b66b0bada903dc16c17260d92`
+claimed the ordinary singleton after FUSE export and held it after the
+import process exited, including between two native named mount cycles.
+It refused duplicate import, module unload and raw or competing mount
+claims while held. Export refused with a live mount. Wrong-key and non-file
+mount attempts did not strand reservations. After explicit export, a raw
+write open succeeded without writing, the full member hash was unchanged,
+and FUSE reopened the original file. The inline, indexed and sparse cases
+also passed. `OrdinaryPoolCustody.v` checked six closed results for the
+registry and mount-reservation model, not a Linux refinement proof.
+Evidence manifest SHA-256:
+`7472481e01b9280299abe6b403632df86d04379b413944de53f4bbdf9b99bcdd`.
 
-**Open: independent native Pool ownership.** The current canonical kernel
-validation carrier owns a single mount, not an independently imported Pool.
-`pool import --owner kernel` refuses before opening members and never falls back
-to userspace. Expose a native Pool owner only when it can import without
-mounting, serve named mounts and unmounts, and export through the same authority.
+This scope uses an explicit kernel owner selector for mount and export,
+and normal Linux `umount` by path. Native writes and replay, redundant
+Pool import, native block integration and performance remain open.
 
 **Mounted status during a held owner:** on ordinary FUSE, `pool status`
 returns a retryable `owner_busy` refusal when it cannot acquire the live
