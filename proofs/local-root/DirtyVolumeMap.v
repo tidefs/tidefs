@@ -588,3 +588,13 @@ Proof. lia. Qed.
 Theorem five_level_flush_map_budget shared :
   1 + 4 <= 5 /\ (shared <= 3 -> 5 < 1 + (8 - shared)).
 Proof. lia. Qed.
+
+(* Returning the owner after admission exposes the reservation to peers,
+   but only the exclusive export can install or observe its private edit. *)
+Definition release_admitted_edit (admitted : bool) (old next : nat) :=
+  if admitted then (old, next, true) else (old, old, false).
+
+Theorem standalone_retry_releases_only_after_reserving live reserve left right old next :
+  release_admitted_edit (snd (admit_private_pair live reserve left right (old, old) (next, next))) old next =
+  if live && reserve (left + right) then (old, next, true) else (old, old, false).
+Proof. unfold admit_private_pair. now destruct (live && reserve (left + right)). Qed.
