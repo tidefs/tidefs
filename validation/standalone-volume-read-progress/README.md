@@ -342,6 +342,11 @@ early. Check one successor generation and exact reopen of all three volumes.
 Run `--flush-pair fault` to check selector failure and recovery of both
 predecessors.
 
+Add `--pair-map-level 1` to hold the bottom node of a two-level map. Require
+overlap only on the candidate. With `--pair-map-level 2` and no
+`--require-overlap`, the three-level control must still wait. Both cases
+require one successor generation and exact reopen.
+
 ### Hold packing for two populated FLUSHes
 
 Build both revisions with the `flush-pack` instrumentation in disposable
