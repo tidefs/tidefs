@@ -180,8 +180,11 @@ the punched zeros, untouched bytes on both sides, and unchanged file size.
 `punch-pair-left` and `punch-pair-right` hold either partial chunk read of
 the same cross-chunk punch. The range also covers one whole chunk. Use
 `--expect-wait` on the baseline and `--require-overlap` on the candidate.
-`punch-one-aligned-edge --expect-wait` checks the guarded path for a
-crossing punch with just one aligned boundary.
+`punch-one-aligned-edge` and `punch-end-aligned` hold the sole partial
+chunk when the other boundary is aligned. Use `--expect-wait` on the
+baseline and `--require-overlap` on the candidate. `punch-past-eof
+--expect-wait` checks a request that extends beyond EOF: the file size
+is unchanged and only the range inside EOF is zeroed.
 
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
