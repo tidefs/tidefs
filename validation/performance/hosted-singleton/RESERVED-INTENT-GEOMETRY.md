@@ -76,12 +76,25 @@ synced update without changing the reserved bytes. The run also passed
 80 raw Store tests and 135 Pool importer tests. The Rocq model checks the
 admission predicate; it does not model persistence order or tearing.
 
-No CLI provisions this layout. Before enabling it, qualify generic Pool
-label rewrites, which still derive capacity from ordinary Store space and
-construct feature flags without the reservation. Fence unsupported
-maintenance and other recovery paths. Then bind bounded extents to dataset
-incarnations and verify replay, retirement, and full-log behavior. These
-file-backed tests do not qualify power-loss recovery.
+### Export and maintenance
+
+The generic `Pool::export` path now uses the labels on the retained
+member. It preserves the physical capacity, the reservation bit, and
+both copies' layout instead of deriving them from the ordinary Store
+limit. On the disposable image, a read-only reopen after that export
+recovered the exact synced file and the reserved bytes stayed intact.
+
+The mounted CLI refused member offline, online, remove, and replace
+without changing the member image or writing to the replacement
+candidate. After export, both offline destroy modes refused without
+changing the image. The run passed 29 export tests, three reserved
+geometry tests, and all 135 Pool importer tests. The experiment also
+disables discard through the Pool for this layout; this run did not
+exercise hardware discard.
+
+No CLI provisions this layout. Bind bounded extents to dataset
+incarnations next, then qualify replay, retirement, and full-log
+behavior. The file-backed tests do not qualify power-loss recovery.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -102,3 +115,6 @@ file-backed tests do not qualify power-loss recovery.
 | Raw Store regression log (first CLI run used the wrong diagnostic expectation) | `1475110961b5a7c30fdb744fe7667d494db70715efb873a786554611fdde51de` |
 | Pool importer regression log | `d70fbc995a311aa33b3c04d4deb64d0078cbb5b2e45472ae0087192d767a593d` |
 | Activation Rocq log | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
+| Export and maintenance fixture tip | `a49e56bc99e471d8e53ce93b8cb9e9875034920c` |
+| Export and maintenance Linux CLI | `d2df5967788fb87e90942cc34715b33ee0179312f3f07a97e732fa3d5f5b37e3` |
+| Export, maintenance and regression log | `a3f891665973d4b892a9d64464e47e0333c3354c0922f4c716dc94090905ad43` |
