@@ -33903,10 +33903,12 @@ selected root and retained usage. This is a deterministic overlap
 schedule at the Pool boundary, not a mounted traffic or timing test.
 Runtime policy is unchanged.
 
-**Taken — ready pair of first standalone singleton FLUSHes (snajpagent):**
-prepare both empty-map successors outside the Pool owner after pairing.
-Check sibling progress during encoding, joint selection, and fenced
-failure. Retain the existing guarded path for populated maps and mirrors.
+**Ready first standalone singleton FLUSHes can encode outside the Pool
+lock.** In the Linux hold, a third export completed FLUSH before either
+of the paired requests replied; on the baseline it waited. The pair still
+published one generation, and all three volumes reopened byte-for-byte.
+An injected selector failure returned `EIO` to both requests, fenced retries,
+and reopened both empty predecessors. Populated maps and mirrors stay guarded.
 
 **Standalone singleton ublk prepares a bounded first FLUSH outside the
 Pool owner.** A sibling wrote and synced during the held encoder on Linux;

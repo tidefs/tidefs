@@ -331,6 +331,16 @@ retries must still get `EIO`, but recovery can finish a complete selection
 from the other member. The two volumes must reopen as an exact pair,
 never a mix of the predecessor and successor. The guard must stay exact.
 
+### Hold encoding for two first FLUSHes
+
+Build both revisions with the `flush-semantic` instrumentation in disposable
+source copies. Run `--flush-pair success --first-flush-pair --hold-pair-encoding`;
+add `--require-overlap` for the candidate. A third export must complete a clean
+FLUSH while the pair is still encoding and has not selected a root. The pair
+must then publish one generation and all three volumes must reopen exactly.
+With an uninstrumented build, run `--flush-pair fault --first-flush-pair` to
+check that neither request succeeds and both empty predecessors reopen.
+
 ## First dirty FLUSH on a volume with no map
 
 Run `validation/mounted-volume-preparation/instrument.py SOURCE flush-semantic`
