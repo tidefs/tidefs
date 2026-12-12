@@ -2312,6 +2312,11 @@ impl ObservedMemberNode {
 }
 
 impl PreparedMemberNodeWalk {
+    /// Two paths at four map levels can contain six interior nodes in
+    /// addition to the root and two span leaves.
+    pub const MAX_PATH_LEVEL: u8 = 3;
+    pub const MAX_PATH_INTERIOR: usize = 2 * Self::MAX_PATH_LEVEL as usize;
+
     fn read_node(&self, birth: RawReceiptIdentity, digest: [u8; 32]) -> Result<Option<(ObservedMemberNode, Vec<u8>)>> {
         if birth.payload.payload_len > DETACHED_MEMBER_METADATA_LIMIT || birth.receipt.payload_len > 4096 {
             return Ok(None);
@@ -2374,25 +2379,25 @@ impl PreparedMemberNodeWalk {
         Some(children)
     }
 
-    /// Read two paths with at most two interior levels. At each level,
+    /// Read two paths with at most three interior levels. At each level,
     /// select children only from each path's verified parent.
     pub fn read_two_paths(
         self,
         level: u8,
         select: impl Fn(&[u8], u8, [bool; 2]) -> Option<[Option<(ObjectKey, [u8; 32])>; 2]>,
-    ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; 4], [Option<(ObservedMemberNode, Vec<u8>)>; 2])> {
-        if level > 2 { return None; }
+    ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; Self::MAX_PATH_INTERIOR], [Option<(ObservedMemberNode, Vec<u8>)>; 2])> {
+        if level > Self::MAX_PATH_LEVEL { return None; }
         let (root, bytes) = self.read_node(self.root, self.digest).ok()??;
         let mut selected = select(&bytes, level, [true; 2])?;
         drop(bytes);
-        let mut interior = [None, None, None, None];
+        let mut interior: [Option<ObservedMemberNode>; Self::MAX_PATH_INTERIOR] = std::array::from_fn(|_| None);
         let mut count = 0;
         for level in (0..level).rev() {
             let shared = selected[0].is_some() && selected[0] == selected[1];
             let mut next = [None, None];
             for (index, reference) in selected.into_iter().enumerate() {
                 let Some((key, digest)) = reference else { continue; };
-                if interior[..count].iter().flatten().any(|node: &ObservedMemberNode| node.birth.payload.key == key) {
+                if interior[..count].iter().flatten().any(|node| node.birth.payload.key == key) {
                     return None;
                 }
                 let (node, bytes) = self.read_edge(key, digest)?;

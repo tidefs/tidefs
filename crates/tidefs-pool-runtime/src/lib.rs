@@ -3880,7 +3880,7 @@ pub struct VerifiedLocalVolumeLeaves<'volume, 'data> {
 
 struct VerifiedVolumeEditPath<'data> {
     root: ObservedMemberNode,
-    branches: [Option<ObservedMemberNode>; 4],
+    branches: [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_PATH_INTERIOR],
     leaves: [Option<VerifiedVolumeLeaf<'data>>; 2],
 }
 
@@ -4052,7 +4052,7 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
     ) -> Result<LocalVolumeLeafAdmission<'volume, 'data>> {
         let plan = (|| -> Result<_> {
             let level = self.volume.root.geometry.map_level();
-            if level > if mounted { 2 } else { 0 } {
+            if level > if mounted { PreparedMemberNodeWalk::MAX_PATH_LEVEL } else { 0 } {
                 return Ok(None);
             }
             let mut fresh = self.fresh_leaf_ranges();
@@ -8089,7 +8089,7 @@ mod tests {
 
     #[test]
     fn planned_mounted_two_paths_reject_replaced_second_branch() {
-        for level in [1, 2] {
+        for level in 1..=PreparedMemberNodeWalk::MAX_PATH_LEVEL {
             check_replaced_second_branch(level);
         }
     }
@@ -8108,8 +8108,13 @@ mod tests {
         volume.write_blocks(&pool, start, &old).unwrap();
         volume.flush(&mut pool).unwrap();
         let map = volume.root.map_root.unwrap();
-        let root_bytes = load_immutable_ref(pool.pool(), map).unwrap();
-        let second = select_volume_map_child(&root_bytes, level, 1).unwrap().unwrap().object_key;
+        // Replace the deepest interior node on the right, not its leaf or root.
+        let mut second = map;
+        for parent_level in (1..=level).rev() {
+            let bytes = load_immutable_ref(pool.pool(), second).unwrap();
+            let digit = u8::from(parent_level == level);
+            second = select_volume_map_child(&bytes, parent_level, digit).unwrap().unwrap();
+        }
         let write = ClassifiedVolumeWrite::classify(&[2; 2 * BLOCK]);
         let LocalVolumeLeafAdmission::Pinned(pinned) = volume
             .plan_local_write(start, write).pin_fresh_leaves(&pool).unwrap()
@@ -8118,7 +8123,7 @@ mod tests {
         let path = read.verified.as_ref().unwrap();
         assert_eq!(path.branches.iter().flatten().count(), 2 * usize::from(level));
         assert!(path.leaves.iter().all(|leaf| leaf.as_ref().unwrap().birth.is_some()));
-        pool.pool_mut().put_with_receipt(DeviceIoClass::Data, second, b"other bytes").unwrap();
+        pool.pool_mut().put_with_receipt(DeviceIoClass::Data, second.object_key, b"other bytes").unwrap();
         let root = *pool.dataset_root(id).unwrap();
         let frontier = pool.pool().raw_member_next_records();
         let guarded = read.finish(&pool).unwrap();
