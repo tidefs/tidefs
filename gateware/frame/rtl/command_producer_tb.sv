@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+`timescale 1ns/1ps
 // Register-port checks. The integrated watermark test runs actual ring laps.
 module command_producer_test;
   reg clk=0, clear=1, open_session=1, addressed=1, producer_write=0;

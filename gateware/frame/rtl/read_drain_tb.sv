@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+`timescale 1ns/1ps
 // Exercise the two issued-read credits through the reader's public handshake.
 // Every operation reuses the same address. No timeout stands in for a return.
 module read_drain_test;

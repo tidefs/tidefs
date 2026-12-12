@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+`timescale 1ns/1ps
 // Drive operation IDs through the public slot. The final carry check seeds
 // only the ring positions; it advances the consumer through a real admission.
 module watermark_test;
@@ -212,11 +213,11 @@ module watermark_test;
     sideband[259]=1; tick; sideband=0; arm=1; tick; arm=0;
     word_write(12'h104,1,0); // cannot complete the pre-reset abort pair
     dut.command_consumer=64'h7fff_ffff_ffff_ffff;
-    dut.doorbell.published_position=64'h7fff_ffff_ffff_ffff;
+    dut.published_position=64'h7fff_ffff_ffff_ffff;
     // Last free completion position in an otherwise empty legal window.
     completion_position=64'hffff_ffff_ffff_fffe;
     dut.completion_producer=completion_position;
-    dut.completion_ack.published_position=completion_position;
+    dut.completion_consumer=completion_position;
     publish(64'h8000_0000_0000_0000,1);
     read_word(12'h059,0,0); read_word(12'h099,0,0); read_word(12'h098,1,0);
     reg_write=1; read_word(12'h058,0,0); reg_write=0;

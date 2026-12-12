@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+`timescale 1ns/1ps
 // Only the lifecycle upset is injected. Commands, reads, aborts, receipts,
 // completions and ring credits use their actual dispatch interfaces.
 module lifecycle_fault_test;

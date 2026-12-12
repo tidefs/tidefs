@@ -6,6 +6,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from build import build
+
 HERE = Path(__file__).resolve().parent
 
 
@@ -29,9 +31,10 @@ def run(trace):
                 if cmd >= 2**260 or out >= 2**259:
                     raise ValueError('pin value outside Exchange width')
                 print(f'{(cmd << 259) | out:0130x}', file=f)
+        build('frame_hash', work/'hash.v')
         subprocess.run(['iverilog', '-g2012', '-Wall', '-s', 'clock_test',
                         f'-Pclock_test.EDGES={len(rows)}', '-o', 'sim', str(HERE/'clock_tb.sv'),
-                        str(HERE/'tidefs_frame_hash.sv'), str(HERE/'tidefs_hash_round.sv')],
+                        'hash.v'],
                        cwd=work, check=True)
         sim = subprocess.run(['vvp', 'sim'], cwd=work, text=True, stdout=subprocess.PIPE)
         if sim.returncode or f'PASSED {len(rows)} clock edges and final idle' not in sim.stdout.splitlines():

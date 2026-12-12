@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+`timescale 1ns/1ps
 module clock_test #(parameter integer EDGES=1);
   reg clk=0;
   reg [259:0] command;

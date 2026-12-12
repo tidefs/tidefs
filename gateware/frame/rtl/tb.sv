@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+`timescale 1ns/1ps
 module checker_test;
   reg [255:0] beat, expected_hash, actual_hash;
   reg [6:0] beat_index;

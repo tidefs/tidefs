@@ -40808,11 +40808,19 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: cut the frame and Join path over to LiteX.**
-Replace the emitters and implementation in `gateware/frame` with one
-LiteX source. Move its actual callers and the checks in `proofs/frame-join`
-with it. Preserve the file-backed recovery, clock and mapped fault checks
-from `49db88baf`. Remove each superseded hardware path at cutover.
+**Taken — FPGA gateware maintainer: stage and verify a frame through LiteDRAM.**
+Wire the external memory port into the LiteX verifier in `gateware/frame`.
+Drive command and data stalls independently. Check the same accepted bytes
+against Rust and refuse damaged or incomplete data. Prove that abort and
+reset cannot let a late return supply a later frame in `proofs/frame-join`.
+
+LiteX now builds the [frame and Join hardware](../gateware/frame/README.md).
+The standalone RTL implementation and its emitters are gone. The circuit
+models remain independent references. SAT compared the new combinational
+checker and BLAKE3 round with their predecessors over all binary inputs.
+The clocked hash matched the previous implementation over 2,189 edges,
+including a reset during the final compression. This is not a proof of the
+whole sequential implementation.
 
 The device must own both virtqueue interfaces, use external DDR through
 LiteDRAM and talk to storage peers over SFP+ or faster links. Target a
@@ -40830,29 +40838,24 @@ completion test failed before the fix and passed afterward. `1acabd06d`
 checks the same five quarantine properties after coarse ECP5 synthesis
 and on both mapped cell models with unconstrained register state.
 
-The full file-backed `rtl_join` replay passed on both flattened cell
-models, including Pool recovery, namespace operations and guest I/O. An
-earlier simulation of the unflattened `xcup` cells refused a fresh head
-after a stale descriptor. Independent event simulation with unit delays
-matched the RTL on all 1,511 recorded edges, including that transfer.
-The compiled replay now cuts the lifecycle wires before flattening so the
-injected fault reaches the decoder, not a disconnected alias.
+The full file-backed `rtl_join` replay passed on the LiteX source and
+flattened Xilinx 7-series and ECP5 cells, including Pool recovery, namespace
+operations and guest I/O. The same five quarantine checks passed after coarse synthesis
+and on the 7-series and ECP5 cell models.
 
 [Single-slot synthesis](../gateware/frame/README.md#single-slot-fpga-synthesis)
-with Yosys 0.33 mapped 4,462 flip-flops on both targets. The `xcup` flow
-estimated 9,152 logic cells; it did not place or route an Alveo U250.
-The independent ECP5-85F speed-8 trial used 21,731 combinational sites.
-With seed 1, nextpnr-ecp5 0.6 routed the block out of context but **failed
-200 MHz**: estimated 28.17 MHz. The critical path from `mix_state` through
-the compression round to `cv` took 9.7 ns logic and 25.8 ns routing.
-These are not board measurements or throughput results.
+with Yosys 0.33 mapped 4,462 flip-flops on both targets and estimated
+9,005 logic cells for `xc7`. The independent ECP5-85F speed-8 trial used
+21,251 combinational sites. With seed 1, nextpnr-ecp5 0.6 routed the block
+out of context but **failed 200 MHz**: estimated 28.28 MHz versus 28.17 MHz
+before the port. These are not 7-series timing or board measurements.
 
 The [shared-lane trial](../openspec/changes/design-verified-tidefs/fpga-participant.md#choosing-the-compression-schedule)
 reached 36.40 MHz but made the same late-receipt transaction about 17%
 slower. Keep the original schedule. A new design must shorten both the
 hash path and the path from the verifier to the receipt consumer without
-weakening abort, credit or receipt ordering. U250 placement and routing,
-PCIe, DMA, reset isolation and board validation remain open.
+weakening abort, credit or receipt ordering. 7-series placement and routing,
+DMA, reset isolation and board validation remain open.
 
 ### M6: reject older Join sessions across clean slot handoffs
 

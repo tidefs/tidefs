@@ -5,17 +5,17 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd -P)
 work=$(mktemp -d "${TMPDIR:-/tmp}/tidefs-rtl-join.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-set -- "$here/tidefs_position_read.sv" "$here/tidefs_abort_registers.sv" "$here/tidefs_ring_cursor.sv" "$here/tidefs_read_credits.sv" "$here/tidefs_join_completion.sv" "$here/tidefs_stage_reader.sv" "$here/tidefs_join_dispatch.sv" \
-    "$here/tidefs_frame_verify.sv" "$here/tidefs_frame_check.sv" \
-    "$here/tidefs_frame_hash.sv" "$here/tidefs_hash_round.sv"
-iverilog -g2012 -Wall -s command_producer_test -o "$work/producer.vvp" "$here/command_producer_tb.sv" "$here/tidefs_ring_cursor.sv"
-vvp "$work/producer.vvp"
-iverilog -g2012 -Wall -s read_drain_test -o "$work/drain.vvp" "$here/read_drain_tb.sv" "$here/tidefs_stage_reader.sv" "$here/tidefs_read_credits.sv"
-vvp "$work/drain.vvp"
-iverilog -g2012 -Wall -s lifecycle_fault_test -o "$work/lifecycle.vvp" "$here/lifecycle_fault_tb.sv" "$@"
-vvp "$work/lifecycle.vvp"
-iverilog -g2012 -Wall -s watermark_test -o "$work/watermark.vvp" "$here/watermark_tb.sv" "$@"
-vvp "$work/watermark.vvp"
-iverilog -g2012 -Wall -s verify_io_test -o "$work/verify.vvp" "$here/verify_io_tb.sv" "$@"
+for top in ring_cursor stage_reader join_slot; do
+  python3 -B "$here/build.py" "$top" "$work/$top.v"
+done
+check() {
+  iverilog -g2012 -Wall -s "${1}_test" -o "$work/$1.vvp" "$work/$2.v" "$here/${1}_tb.sv"
+  vvp "$work/$1.vvp"
+}
+check command_producer ring_cursor
+check read_drain stage_reader
+check lifecycle_fault join_slot
+check watermark join_slot
+iverilog -g2012 -Wall -s verify_io_test -o "$work/verify.vvp" "$work/join_slot.v" "$here/verify_io_tb.sv"
 cd "$here/../../.."
 cargo run --quiet --locked -p tidefs-frame-rtl-replay --example rtl_join -- "$work/verify.vvp"

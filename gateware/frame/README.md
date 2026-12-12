@@ -1,5 +1,22 @@
 # Canonical frame checker
 
+LiteX is the only hardware source. [FrameHash, FrameCheck and FrameVerify](rtl/frame.py)
+feed the [Join slot](rtl/join.py), with [queue registers and tagged staging
+reads](rtl/ports.py). Generate Verilog into a scratch directory with
+[build.py](rtl/build.py). The SystemVerilog files are testbenches. The
+Rocq and Kôika definitions are independent specifications, not another
+way to build the device. Their proofs do not cover the Python implementation.
+
+From the repository root, install the pinned Python dependencies in a
+virtual environment outside the checkout. Use that environment for all
+commands below. For example, with Python 3.12:
+
+```sh
+python3 -m venv "$HOME/.venvs/tidefs-gateware"
+. "$HOME/.venvs/tidefs-gateware/bin/activate"
+python3 -m pip install -r gateware/requirements.txt
+```
+
 `FrameCheck.v` contains three combinational Kôika circuits: `header_error`,
 `padding_error` and `verdict`. On each accepted 256-bit beat, the caller feeds
 back the first two outputs as sticky errors. Byte 0 occupies bits 7:0. The
@@ -15,49 +32,34 @@ not completion descriptors. Code 0 does not certify storage or durability.
 
 ## Standalone frame-check RTL
 
-[`rtl/tidefs_frame_check.sv`](rtl/tidefs_frame_check.sv) implements the three
-combinational outputs above. It has no clock: the caller holds the beat
-index and sticky flags and supplies both digests. The hash engine, receipt
-latch, and storage adapter are **not** in this module.
-
-[`rtl/EmitFrameCheck.v`](rtl/EmitFrameCheck.v) walks the same three typed
-gate trees used by `FrameVerify`. Constants, slices, and additions retain
-their finite widths; an unsupported node fails generation. `check.sh` compares
-the generated source byte-for-byte with the checked-in module. To regenerate
-it alone, run `gateware/frame/rtl/emit.sh "$KOIKA_COQ_DIR"` and redirect
-stdout to a file in a private build directory.
-
-To simulate the checked-in RTL from the repository root, put Icarus Verilog
-(`iverilog` and `vvp`, tested with 13.0) on `PATH` and run:
+`FrameCheck` has no clock: the caller holds the beat index and sticky
+flags and supplies both digests. The hash engine, receipt latch and storage
+adapter are outside this module. To simulate it from the repository root,
+put Icarus Verilog (`iverilog` and `vvp`) on `PATH` and run:
 
 ```sh
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 cargo run --quiet --locked -p tidefs-canonical-frame --example circuit_vectors > "$scratch/vectors.v" &&
-  python3 gateware/frame/rtl/replay.py "$scratch/vectors.v"
+  python3 -B gateware/frame/rtl/replay.py "$scratch/vectors.v"
 ```
 
 The simulation compares terminal status with the production Rust verifier's
 replay vectors and checks both sticky outputs on each sampled beat. Separate
 pin tests cover all 32 padding boundaries and fault priority when several
 errors coexist. This tests the emitted block; it is not an equivalence proof
-for SystemVerilog, a synthesis result, or a board test.
+for the hardware, a synthesis result or a board test.
 
 ### BLAKE3 compression round
 
-[`rtl/tidefs_hash_round.sv`](rtl/tidefs_hash_round.sv) takes a 512-bit mix
-state and a 512-bit message. It returns the state after one column and one
-diagonal mixing step, and the permuted message for the next round. Word 0
-occupies bits 31:0 of each port. The module has no clock or command state.
-[`rtl/EmitHashRound.v`](rtl/EmitHashRound.v) emits the typed `one_round` and
-`permute` expressions that `FrameHash.mix` uses, retaining a wire for each
-local binding. To regenerate this module, use `rtl/emit.sh "$KOIKA_COQ_DIR" round`
-from the `gateware/frame` directory.
+`one_round` takes a 512-bit mix state and a 512-bit message. It returns
+the state after one column and one diagonal mixing step, and the permuted
+message for the next round. Word 0 occupies bits 31:0 of each port. The
+round has no clock or command state.
 
 ### Clocked frame hash engine
 
-[`rtl/tidefs_frame_hash.sv`](rtl/tidefs_frame_hash.sv) drives the emitted round
-with a handwritten controller. After synchronous reset, it accepts a start
+`FrameHash` drives the round. After synchronous reset, it accepts a start
 and 128 ordered 32-byte beats on the [Exchange port](#fixed-frame-hash-engine).
 It sequences the leaf blocks and three tree merges internally. It holds the
 256-bit digest until the caller takes it or resets the engine. Reset invalidates
@@ -78,7 +80,7 @@ traces. Neither the engine nor this test handles storage receipts or DMA.
 
 ### File-backed Join through clocked RTL
 
-[`rtl/tidefs_frame_verify.sv`](rtl/tidefs_frame_verify.sv) implements one
+`FrameVerify` implements one
 `VerifyIO` slot. It captures the manifest and command identity, then sends each
 accepted word both to the representation checks and to the clocked hash engine.
 A clean frame in Join mode stays pending until the receipt-valid bit is set
@@ -86,7 +88,7 @@ with the captured session, operation, ticket, binding handle **and** digest.
 An addressed abort suppresses a receipt on the same edge. An offered result
 stays unchanged until reset or take.
 
-[`rtl/tidefs_join_dispatch.sv`](rtl/tidefs_join_dispatch.sv) connects that
+`JoinSlot` connects that
 slot to the file transport's 128-byte Join descriptor. The file session uses
 the queue position to supply the canonical registration (expected descriptor,
 dataset and logical payload length). Separately, `stored_match` confirms that
@@ -103,7 +105,7 @@ are not interchangeable.
 
 To publish submitted records, the host snapshots the session and one-past
 producer with `ReceiptSession::command_publication`. It writes two full
-32-bit words to the [command producer port](rtl/tidefs_ring_cursor.sv):
+32-bit words to the [command producer port](rtl/ports.py):
 
 | Offset | Effect for the addressed open session |
 |---|---|
@@ -119,11 +121,11 @@ the next edge. These are synchronous write-port checks, not PCIe posting,
 DMA ordering, or a full MMIO register bank.
 
 The command and receipt producers and the completion consumer use the same
-[generated cursor](rtl/tidefs_ring_cursor.sv). Its [Rocq proof](../../proofs/frame-join/RingCursor.v)
+[LiteX cursor](rtl/ports.py). Its [Rocq proof](../../proofs/frame-join/RingCursor.v)
 compares every write acknowledgement and the final cursor state with a
 specification that remembers only the published position and an optional low
-word. Run `gateware/frame/rtl/check-ring-cursor.sh` to check the proof and
-compare freshly emitted RTL with the module used by the dispatcher.
+word. Run `gateware/frame/rtl/check-ports.sh` for the register proofs and
+`gateware/frame/rtl/check-join.sh` for the integrated hardware replay.
 
 Both positions start at zero in a fresh session. A valid admission advances
 the consumer on the start edge; a malformed stored head keeps its position
@@ -142,11 +144,12 @@ sample equals the full position at the middle read.
 A refused read is an error, not a cursor of zero. Reads are allowed for the
 addressed session while open or draining, but not after release or reset.
 
-The host's register offsets and the [read decoder](rtl/tidefs_position_read.sv)
-come from the same [word map](../../proofs/frame-join/PositionRead.v). An invalid
+The host's register offsets and the [read decoder](rtl/join.py)
+follow the same [word map](../../proofs/frame-join/PositionRead.v). An invalid
 address, reserved lifecycle value, or read coincident with arm, close, release,
 reset, or a register write returns no acknowledgement and zero data. Run
-`gateware/frame/rtl/check-position-read.sh` to check the decoder, host offsets, and generated sampling loop.
+`gateware/frame/rtl/check-position-read.sh` to check the model, host offsets and generated sampling loop.
+The dispatcher replay exercises all 4,096 addresses.
 
 The file adapter uses the sampled position to look up a descriptor. Reading
 it does not advance the file queue, authorize a staging read, or prove that
@@ -179,8 +182,8 @@ then `1` at `0x108`. A single control writer must serialize each sequence.
 A partial word, missing low/high pair, zero operation, or invalid trigger value
 cannot cancel a command. After a refused write, retry from the low word in
 the same live session. Reset and release discard staged aborts.
-`gateware/frame/rtl/check-abort-words.sh` checks the register history proof
-and compares its emitted module with the one wired into the Join dispatcher.
+`gateware/frame/rtl/check-ports.sh` checks the abort history proof. The
+file replay exercises the register through `JoinSlot`.
 
 A trigger is consumed once. It affects only a matching, already pending Join;
 a stale operation or a command with a held result gets no new completion.
@@ -243,7 +246,7 @@ Neither path accepts another command while busy. The file adapter supplies
 both the registration and `stored_match` for the current queue position;
 this port does not fetch queue entries or implement DMA.
 
-[`rtl/tidefs_stage_reader.sv`](rtl/tidefs_stage_reader.sv) issues one 32-byte
+`StageReader` issues one 32-byte
 read at a time for the active Join. The 193-bit offer consists
 of valid, the 128-bit operation/session tag, and the 64-bit byte address, high
 to low. A read issues on a valid/ready edge. A response on a later edge must
@@ -261,14 +264,12 @@ without producing a frame beat or a second completion. If a reply never
 arrives, clean release stays blocked. Reset discards the bookkeeping and
 requires quarantine; it is not evidence that the read returned.
 
-The stage reader instantiates [`tidefs_read_credits`](rtl/tidefs_read_credits.sv).
+The stage reader tracks two credits.
 Its [Rocq model](../../proofs/frame-join/ReadCredits.v) proves that the two
 entries contain exactly the issued reads still owed a response since reset,
 counting repetitions. A single reply cannot clear two entries, even if they
-hold the same token. To check the proof and compare the RTL with freshly generated
-output, run `gateware/frame/rtl/check-read-credits.sh` from the repository root.
-The proof covers the credit equations, not the surrounding reader, the
-SystemVerilog emitter or a physical DMA engine.
+hold the same token. Run `gateware/frame/rtl/check-ports.sh` from the repository
+root. The proof covers the model, not LiteX, synthesis or a physical DMA engine.
 
 The file adapter answers each request from the admitted operation's immutable
 staging image. It rejects reads before admission or after retirement, and
@@ -278,7 +279,7 @@ an aborted operation's first response arrives after the same page address has
 been issued for a new operation in the same session. Its old tag prevents that
 beat from reaching the verifier.
 
-[`rtl/tidefs_join_completion.sv`](rtl/tidefs_join_completion.sv) formats the
+`completion_record` formats the
 held Join result as the 64-byte v1 completion record. Bit 512 is valid; bits
 511:0 are the record, with byte 0 in the low bits. The verifier retains the
 record until the sink asserts `completion_ready` for the installed session and
@@ -678,15 +679,16 @@ one round before root completion, reuse with a different frame, an altered
 payload and nonzero padding. `HashCircuit.v` applies the pinned compiler
 theorem to this rule and the constant-propagated next-register circuits.
 It establishes one-step correspondence, not correctness of BLAKE3 for every
-input. The clocked SystemVerilog controller is checked by differential simulation,
+input. The LiteX controller is checked by differential simulation,
 not by this theorem. The multi-slot controller and board integration remain
 separate obligations.
 
 ## Single-slot FPGA synthesis
 
-The synthesis top is `tidefs_join_slot`, not just the hash unit. The wide
-registration, ring and trace ports are internal signals. Do not assign each
-bit to a package pin. These runs exclude a board shell, host DMA, clock
+The synthesis top is `tidefs_join_slot`, not just the hash unit. The
+Xilinx target is 7-series. Keep ECP5 as an independent comparison with the
+pre-cutover clock trial. The wide registration, ring and trace ports are
+internal signals. Do not assign each bit to a package pin. These runs exclude a board shell, host DMA, clock
 crossings and physical reset isolation.
 
 The `11` lifecycle word is a fault input even though software cannot request
@@ -710,12 +712,10 @@ set -eu
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
-(
-  cd gateware/frame/rtl
-  yosys -s ../../../proofs/frame-join/SlotQuarantine.ys
-  yosys -p "read_verilog -sv tidefs_*.sv; synth_ecp5 -top tidefs_join_slot -json $work/slot.json; check -assert; write_verilog -noattr -noexpr $work/ecp5.v"
-  yosys -p "read_verilog -sv tidefs_*.sv; synth_xilinx -top tidefs_join_slot -family xcup -flatten -noiopad -noclkbuf; check -assert; write_verilog -noattr -noexpr $work/xilinx.v"
-)
+python3 -B gateware/frame/rtl/build.py join_slot "$work/slot.v"
+yosys -p "read_verilog $work/slot.v; script proofs/frame-join/SlotQuarantine.ys"
+yosys -p "read_verilog $work/slot.v; synth_ecp5 -top tidefs_join_slot -json $work/slot.json; check -assert; write_verilog -noattr -noexpr $work/ecp5.v"
+yosys -p "read_verilog $work/slot.v; synth_xilinx -top tidefs_join_slot -family xc7 -flatten -noiopad -noclkbuf; check -assert; write_verilog -noattr -noexpr $work/xilinx.v"
 # Make changes made by $sscanf visible to the compiled testbench.
 cat >"$work/tb.vlt" <<'EOF'
 `verilator_config

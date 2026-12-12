@@ -46,7 +46,7 @@ Fixpoint select (sense:test->bool) t := match t with Act a=>a
   | If p y n=>if sense p then select sense y else select sense n end.
 Definition acknowledged a := match a with Stage|Load|Fire=>true|_=>false end.
 Definition triggers a := match a with Fire=>true|_=>false end.
-(* Shared with the emitter: determine next phase and both register sources. *)
+(* Determine the next phase and both register sources. *)
 Definition assignments {P W R:Type} (put:P->W->W->R) (old empty low armed:P)
     (l h d:W) a := match a with Keep=>put old l h | Forget|Fire=>put empty l h
       | Stage=>put low d h | Load=>put armed l d end.

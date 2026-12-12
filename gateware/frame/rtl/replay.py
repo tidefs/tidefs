@@ -7,6 +7,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from build import build
+
 HERE = Path(__file__).resolve().parent
 # Parse numeric inputs and verdict only; never splice external text into RTL.
 ROW = re.compile(r'Example (\w+) : replay \(Ref ([^)]+)\) (\d+) (0x[0-9a-f]+) (true|false) \[(.*?)\] = (\d+)%nat\.')
@@ -85,9 +87,10 @@ def run(vectors):
                 print(f'received={4096-size}; payload_len={4032+length}; kind_id={3 if kind else 2}; '
                       f'seen_header={header}; seen_padding={pad}; hash_done={1-pending}; '
                       f'expected_hash=0; actual_hash={mismatch}; finish_case({code});', file=out)
+        build('frame_hash', work/'hash.v')
+        build('frame_check', work/'check.v')
         subprocess.run(['iverilog','-g2012','-Wall','-s','checker_test','-o','sim',
-                        str(HERE/'tidefs_frame_check.sv'),str(HERE/'tidefs_hash_round.sv'),
-                        str(HERE/'tidefs_frame_hash.sv'),str(HERE/'tb.sv')], cwd=work, check=True)
+                        'check.v','hash.v',str(HERE/'tb.sv')], cwd=work, check=True)
         sim = subprocess.run(['vvp','sim'], cwd=work, text=True, stdout=subprocess.PIPE)
         output = sim.stdout
         if sim.returncode:

@@ -15,26 +15,21 @@ modules="FrameCheck FrameReplay FrameHash HashCircuit HashReplay ReceiptMatch Fr
 for m in $modules; do cp "$src/$m.v" "$build/"; done
 cp "$src/replay/clocked_assertions.ml" "$build/"
 cp "$2" "$build/FrameVectors.v"
-cp "$src/rtl/EmitFrameCheck.v" "$src/rtl/EmitHashRound.v" "$src/rtl/HashClockTrace.v" "$build/"
+cp "$src/rtl/HashClockTrace.v" "$build/"
 cd "$build"
 # Do not silently pass an empty or truncated vector stream.
 grep -qx 'Definition frame_vectors_complete := true.' FrameVectors.v
 grep -q '^Definition engine_payload_4032 ' FrameVectors.v
 grep -q '^Definition verify_wrong_digest_31 ' FrameVectors.v
-for m in $modules EmitFrameCheck EmitHashRound HashClockTrace FrameVectors; do coqc -q -R "$koika" Koika "$m.v"; done
+for m in $modules HashClockTrace FrameVectors; do coqc -q -R "$koika" Koika "$m.v"; done
 # Run the nine long scheduled histories using the extracted definitions. The
 # comparator examples and compiler theorems remain checked by Rocq/coqchk.
 ocamlopt -w -a -c scheduled_replays.mli
 ocamlopt -w -a -c scheduled_replays.ml
 ocamlopt -o scheduled_replays scheduled_replays.cmx clocked_assertions.ml
 ./scheduled_replays
-# The checked-in standalone RTL must be exactly what the current circuit emits.
-python3 "$src/rtl/unquote.py" frame_rtl.out > frame.sv
-cmp frame.sv "$src/rtl/tidefs_frame_check.sv"
-python3 "$src/rtl/unquote.py" round_rtl.out round > round.sv
-cmp round.sv "$src/rtl/tidefs_hash_round.sv"
-python3 "$src/rtl/replay.py" FrameVectors.v
-python3 "$src/rtl/clock_replay.py" clock_trace.out
+python3 -B "$src/rtl/replay.py" FrameVectors.v
+python3 -B "$src/rtl/clock_replay.py" clock_trace.out
 "$src/rtl/check-join.sh"
 # Keep the real file session in Rust while Coq reports sampled start pins.
 # Generate the receipt vectors only after the session has observed admission.

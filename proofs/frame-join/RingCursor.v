@@ -12,7 +12,7 @@ Definition pair32 hi lo := hi * 2^32 + lo.
 Record regs := R { published : N; shadow : N; valid : bool }.
 Definition view r := (published r, if valid r then Some (shadow r) else None).
 
-(* Decision tree consumed by both the evaluator and the RTL emitter. *)
+(* Decision tree for the evaluator. *)
 Inductive test := Clear | Open | AtLow | AtHigh | Whole | Valid | Forward | Window.
 Inductive action := Reset | Hold | Forget | Stage | Commit.
 Inductive tree := Act (a:action) | If (p:test) (yes no:tree).
@@ -21,8 +21,8 @@ Definition rule := If Clear Reset (If Open
   (If AtLow (If Whole Stage Forget)
    (If AtHigh (If Whole (If Valid (If Forward (If Window Commit Forget) Forget) Forget) Forget) Hold)) Forget).
 Definition candidate r e := pair32 (data e) (shadow r).
-(* The unsigned comparisons and the guarded subtraction are shared with the
-   printer; the independent spec below instead bounds c by unbounded d+64. *)
+(* The model uses unsigned comparisons and guarded subtraction. The
+   independent spec below instead bounds c by unbounded d+64. *)
 Definition window_expr {W B : Type} (mux : B->B->B->B) (both:B->B->B)
    (le:W->W->B) (sub:W->W->W) (limit:W) (consumer:B) (c d:W) :=
   mux consumer (le c d) (both (le d c) (le (sub c d) limit)).

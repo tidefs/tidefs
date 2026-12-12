@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-# Run from gateware/frame/rtl. Use the actual slot after FSM optimization:
+# Read the LiteX join_slot output first. Use the slot after FSM optimization:
 # checking before recoding would miss loss of the reserved state decoder.
-read_verilog -sv tidefs_*.sv
 synth_ecp5 -top tidefs_join_slot -run begin:map_ram
 
 # For a mapped netlist read the matching simulation cells and the slot,

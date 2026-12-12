@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+`timescale 1ns/1ps
 // One line from the live file adapter drives one rising edge. Command lines
 // carry the record and registration; I carries independent register-write and
 // receipt offers so the abort trigger can race a real FIFO head. Memory lines carry request-ready and a

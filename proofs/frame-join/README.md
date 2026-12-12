@@ -515,11 +515,10 @@ at most one pre-edge token; issuing a read on that edge adds a new one.
 checks capacity before issue, and `reset_clears_validity` explains why reset
 is not evidence that a read returned. None requires eventual responses.
 
-Run `gateware/frame/rtl/check-read-credits.sh` (Rocq, Python 3; no Kôika
-build required). The script checks the theorems and compares the module
-emitted from their expressions with the one instantiated by the reader.
+Run `gateware/frame/rtl/check-ports.sh` (Rocq, Python 3; no Kôika
+build required) to check the register models and their assumptions.
 Token equality is modeled over binary naturals; the port compares all 192
-bits of tag and address. The proof does not verify the printer, pin wiring,
+bits of tag and address. The proof does not verify LiteX, pin wiring,
 response source, four-state simulation or synthesis. The separate
 `gateware/frame/rtl/check-join.sh` exercises the wired module.
 
@@ -534,11 +533,10 @@ device producer. Neither can commit a smaller position. The upper bound in
 the spec uses unbounded addition. The implementation uses guarded subtraction
 so a window near the last 64-bit position does not wrap.
 
-`gateware/frame/rtl/check-ring-cursor.sh` checks the theorems and compares
-freshly emitted SystemVerilog with the register used by all three banks.
+`gateware/frame/rtl/check-ports.sh` checks the transition theorems.
 `gateware/frame/rtl/check-join.sh` exercises the wired register. The proof
 assumes binary inputs, the correct decoded address, and unsigned 32-bit words
-and 64-bit positions. It does not verify the printer, surrounding session and
+and 64-bit positions. It does not verify LiteX, surrounding session and
 readback logic, synthesis, or physical MMIO delivery.
 
 ### Position readback
@@ -559,7 +557,7 @@ shows that any returned position comes from a middle read within the attempt
 budget; it does not promise that a rapidly moving counter can be sampled.
 
 `gateware/frame/rtl/check-position-read.sh` checks both proofs and compares
-the emitted decoder, Rust offsets, and three-attempt sampler with the checked-in
+the generated Rust offsets and three-attempt sampler with the checked-in
 implementations. The dispatcher replay checks all 4,096 addresses with distinct
 data in the ten halves. These checks assume ordered reads from one incarnation
 and no counter wrap. They do not establish physical MMIO delivery or detect
@@ -575,9 +573,8 @@ an unrelated write leaves it alone. `clear_erases_prefix` shows that behavior
 after a clear is independent of every previously staged word, including a
 complete pair. This invalidates the register contents; it does not scrub them.
 
-`gateware/frame/rtl/check-abort-words.sh` compares the emitted register with
-the dispatcher implementation. The proof assumes binary pins, 32-bit data,
+`gateware/frame/rtl/check-ports.sh` checks the register model. The proof assumes binary pins, 32-bit data,
 and the correct address, write-enable and clear signals. It does not prove
-the SystemVerilog printer or delivery over a physical bus. The surrounding
+the LiteX implementation or delivery over a physical bus. The surrounding
 dispatcher, not the bank, decides whether the triggered ID owns a pending Join;
 `gateware/frame/rtl/check-join.sh` exercises that path in simulation.
