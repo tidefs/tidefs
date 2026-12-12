@@ -2885,6 +2885,7 @@ impl SharedPoolDatasetOwner {
     // Broader typed operations withdraw the selected dataset. File ingress,
     // flush and sync can name just the inode whose view is affected.
     // Alternate primary roots, global mutations and reclaim still revoke.
+    #[cfg(test)]
     fn scoped_file_change<T>(
         &self,
         synchronized_file: bool,
@@ -3111,8 +3112,32 @@ impl SharedPoolDatasetOwner {
         timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
     ) -> Result<()> {
         use tidefs_inode_attributes::timestamp::TimestampUpdate;
-        self.scoped_file_change(false, |owner| {
-            owner.punch_hole_by_inode(inode, offset, length)?;
+        let owner = self.lock_selected();
+        let read = (|| {
+            let grain = u64::from(content_chunk_size());
+            if !self.supports_open_read() || length == 0 || offset % grain != 0
+                || length % grain != 0 || owner.has_buffered_file_state(inode)
+                || owner.inode_has_pending_sync_work(inode)
+            {
+                return None;
+            }
+            let record = owner.inode(inode).ok()?;
+            if !Self::plain_member_file(&owner, &record) || record.nlink == 0
+                || length > record.size.saturating_sub(offset)
+            {
+                return None;
+            }
+            owner.mounted_content_reader().prepare_initial_patch_manifest(&record).ok().flatten()
+        })();
+        let (owner, retained) = if let Some(read) = read {
+            drop(owner);
+            let retained = read.read_for_direct_io().ok().flatten();
+            (self.lock_selected(), retained)
+        } else {
+            (owner, None)
+        };
+        self.scoped_file_change_locked(owner, None, false, false, |owner| {
+            owner.punch_hole_by_inode(inode, offset, length, retained.as_ref())?;
             if owner.apply_timestamp_update(inode, TimestampUpdate::Write, timestamp).is_err() {
                 // Preserve fallocate's best-effort timestamp update, but do
                 // not keep admissions after a failed secondary mutation.
@@ -13930,6 +13955,7 @@ impl PoolDatasetOwner {
             store: &mut content_store,
             inode_id,
             old_record: &record,
+            verified_layout: None,
             new_record: &updated,
             hole_offset: byte_offset,
             hole_length: effective_length,
@@ -13977,7 +14003,7 @@ impl PoolDatasetOwner {
         let path = path.as_ref();
         let parts = parse_absolute_path(path)?;
         let inode_id = self.resolve_parts(&parts, path)?;
-        self.punch_hole_by_inode_with_target(inode_id, path, offset, length)
+        self.punch_hole_by_inode_with_target(inode_id, path, offset, length, None)
     }
 
     pub(crate) fn punch_hole_by_inode(
@@ -13985,12 +14011,14 @@ impl PoolDatasetOwner {
         inode_id: InodeId,
         offset: u64,
         length: u64,
+        retained: Option<&RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
         self.punch_hole_by_inode_with_target(
             inode_id,
             &format!("inode:{}", inode_id.get()),
             offset,
             length,
+            retained,
         )
     }
 
@@ -14000,6 +14028,7 @@ impl PoolDatasetOwner {
         target: &str,
         offset: u64,
         length: u64,
+        retained: Option<&RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
         self.ensure_mutation_allowed("punch file hole by inode")?;
         let logical_size = self.effective_file_size(inode_id);
@@ -14025,6 +14054,10 @@ impl PoolDatasetOwner {
             return Ok(self.adjust_for_write_buffer(inode_id, record));
         }
         let effective_length = logical_size.saturating_sub(offset).min(length);
+        let retained = retained.filter(|_| {
+            !self.has_buffered_file_state(inode_id) && !self.inode_has_pending_sync_work(inode_id)
+                && record.nlink != 0 && SharedPoolDatasetOwner::plain_member_file(self, &record)
+        });
         // Hole punch is a new content-version boundary. Materialize the
         // complete accepted write epoch first so the punch cannot publish a
         // manifest from the Pool base while retaining a newer buffered inode
@@ -14076,6 +14109,9 @@ impl PoolDatasetOwner {
         updated.data_version = tick;
         updated.metadata_version = tick;
         Self::advance_subtree_revision(&mut updated);
+        let verified_layout = retained.and_then(|manifest| {
+            self.mounted_content_reader().current_aligned_punch_layout(&record, manifest, offset, effective_length)
+        });
         let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
         let pool_store = self.store.pool_mut().pool_store_mut();
         let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
@@ -14084,6 +14120,7 @@ impl PoolDatasetOwner {
             store: &mut content_store,
             inode_id,
             old_record: &record,
+            verified_layout,
             new_record: &updated,
             hole_offset: offset,
             hole_length: effective_length,
@@ -14402,6 +14439,7 @@ impl PoolDatasetOwner {
             store: &mut content_store,
             inode_id,
             old_record: &record,
+            verified_layout: None,
             new_record: &updated,
             hole_offset: offset,
             hole_length: effective_length,

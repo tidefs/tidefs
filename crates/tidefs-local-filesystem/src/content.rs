@@ -398,6 +398,7 @@ pub(crate) struct PunchHoleContent<'a, S: ContentWriteStore> {
     pub store: &'a mut S,
     pub inode_id: InodeId,
     pub old_record: &'a InodeRecord,
+    pub verified_layout: Option<&'a ContentLayout>,
     pub new_record: &'a InodeRecord,
     pub hole_offset: u64,
     pub hole_length: u64,
@@ -1122,6 +1123,19 @@ impl<'a> MountedContentReadAuthority<'a> {
             return None;
         }
         self.prepare_initial_patch_manifest(record).ok().flatten()
+    }
+
+    pub(crate) fn current_aligned_punch_layout<'manifest>(
+        &self,
+        record: &InodeRecord,
+        retained: &'manifest RetainedPatchManifest,
+        offset: u64,
+        length: u64,
+    ) -> Option<&'manifest ContentLayout> {
+        let layout = self.current_patch_layout(record.inode_id, record, retained)?;
+        let ContentLayout::Chunked(manifest) = layout else { return None; };
+        let grain = u64::from(manifest.chunk_size);
+        (length != 0 && offset % grain == 0 && length % grain == 0).then_some(layout)
     }
 
     pub(crate) fn current_confirmed_resize_layout<'manifest>(
@@ -4699,6 +4713,7 @@ pub(crate) fn punch_hole_content<S: ContentWriteStore>(
         store,
         inode_id,
         old_record,
+        verified_layout,
         new_record,
         hole_offset,
         hole_length,
@@ -4706,7 +4721,14 @@ pub(crate) fn punch_hole_content<S: ContentWriteStore>(
         mut quorum_store,
         compression_policy,
     } = request;
-    let old_layout = read_content_layout_from_write_store(store, inode_id, old_record)?;
+    let fresh;
+    let old_layout = match verified_layout {
+        Some(layout) => layout,
+        None => {
+            fresh = read_content_layout_from_write_store(store, inode_id, old_record)?;
+            &fresh
+        }
+    };
 
     // Handle inline content: zero the hole range in-place and re-encode.
     if let ContentLayout::Inline(ref content) = old_layout {
