@@ -161,6 +161,19 @@ Section Write.
       right; left; rewrite H; destruct left; reflexivity.
   Qed.
 
+  Theorem partial_zero_matches_guarded
+      {Outcome : Type} (apply_zero : Layout -> nat -> Outcome) live_extents
+      eligible parent left right verified loaded fresh :
+    (eligible = true -> parent = true -> left = true -> right = true ->
+      verified = true -> loaded = fresh) ->
+    apply_zero (punch_edge eligible parent (left && right)%bool verified loaded fresh) live_extents =
+    apply_zero fresh live_extents.
+  Proof.
+    unfold punch_edge, seal_predecessor.
+    destruct eligible, parent, left, right, verified; cbn; intros Same;
+      try reflexivity; now rewrite (Same eq_refl eq_refl eq_refl eq_refl eq_refl).
+  Qed.
+
   Definition effective_punch_length eof offset length := Nat.min (eof - offset) length.
 
   Theorem clipped_punch_reuses_only_current_range captured_eof live_eof offset length :
