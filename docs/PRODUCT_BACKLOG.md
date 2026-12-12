@@ -3792,6 +3792,12 @@ the owner is already read-only. The default package from
 `tidefs/tidefs@e0fe3089d` passed the [installed refusal and read-only
 reopen gate](../validation/mounted-volume-preparation/README.md#repeat-a-read-only-pool-import).
 
+**Taken — session six, stop advertising an admin listener during owner drain.**
+After the userspace owner stops accepting admin requests, close its listener
+before joining accepted clients. New probes must promptly report the owner
+unavailable, not hang while a FUSE alias or busy ublk disk retains custody.
+Keep accepted export replies and Pool ownership and label ordering unchanged.
+
 **Verified — local ublk stop does not wait for a detached FUSE alias.**
 On `SIGTERM`, the existing owner listener requests safe stop independently
 of the FUSE join. On the exact installed `tidefs/tidefs@242efb72c` package
