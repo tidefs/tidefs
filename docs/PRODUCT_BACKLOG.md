@@ -12719,6 +12719,11 @@ member I/O, and recovered the predecessor after injected staging failures.
 Keep the two-seal fixture on `master`. Do not infer foreground progress
 or enable mounted dispatch from the shorter total alone.
 
+**Taken — snajpagent, locate foreground wait during a mounted rebake barrier.**
+Use the saved private supervised FUSE fixture to hold an existing staging
+barrier and test a disjoint foreground read. No raw allocator, worker,
+release entry point, or authority change.
+
 **Data barriers dominate traced signed singleton staging I/O.**
 Seven untraced Linux loop runs took 2.96 ms and 1.98 ms at the median
 for the dependency and successor seals. In seven separate traced runs,
