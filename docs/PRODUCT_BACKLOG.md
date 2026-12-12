@@ -35106,10 +35106,11 @@ guarded map read. Both volumes reopened byte-for-byte, and the mirrored
 selector-failure control still fenced retries and preserved predecessors.
 Pair admission, pin limits and publication order are unchanged.
 
-**Taken — serial FLUSH packing beyond the map node budget (snajpagent):**
-keep the existing leaf budget, but allow private packing when the map
-rewrite needs more than eight nodes. Leave joint FLUSH and pin limits alone.
-Check sibling sync during packing and exact sparse reopen on Linux ublk.
+**Serial FLUSHes can pack bounded dirty leaves beyond the map-node budget.**
+On Linux a sibling write synced during packing for four sparse edits on
+both a singleton and a complete raw mirror; the singleton baseline waited.
+The guarded map read still blocked the sibling. Reopen verified the edits,
+neighboring data, and adjacent holes. Joint FLUSH and pin limits are unchanged.
 
 **Serial singleton FLUSHes keep bounded packing off-lock after a declined
 map read.** After a one-shot short read, a sibling write synced during

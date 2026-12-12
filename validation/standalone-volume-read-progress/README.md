@@ -131,6 +131,13 @@ Add `--require-overlap` only on the candidate. The fixture injects a short
 read at the exact predecessor map, confirms it happened before packing,
 and checks the original FLUSH and exact reopen after releasing the hold.
 
+For packing beyond the map-node budget, run `--hold-serial-pack
+--wide-flush-map --flush-map-level 4 --flush-primary --write-sibling`.
+The four edits touch separate 64 GiB branches of a five-level map. Add
+`--require-overlap` for the candidate, optionally with `--pair-mirror`.
+For the guarded singleton control, replace `--hold-serial-pack` with
+`--hold-volume-map` and omit `--require-overlap`.
+
 Add `--pair-mirror` to the serial packing comparison and the guarded map
 read control to run on two raw members. Omit `--require-overlap` for the
 guarded map read. Use `--flush-pair fault --pair-mirror` for the mirrored
