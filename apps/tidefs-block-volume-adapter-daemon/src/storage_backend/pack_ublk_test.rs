@@ -744,3 +744,84 @@ fn selected_local_pack_funds_a_new_write_on_original_named_ublk_fd() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires two disposable Linux block devices, native VFS and fs-verity ext4"]
+fn native_owner_refuses_selected_named_pack_root() {
+    use std::process::Command;
+
+    let mount = std::env::var_os("TIDEFS_TEST_NAMED_PACK_MOUNT").expect("fs-verity mount");
+    let cli = std::env::var_os("TIDEFS_TEST_NATIVE_PACK_CLI").expect("installed tidefsctl");
+    let raw = member(Path::new("/dev/null"), "TIDEFS_TEST_NAMED_PACK_CONTROL_MEMBER");
+    let packed = member(Path::new("/dev/null"), "TIDEFS_TEST_NAMED_PACK_MEMBER");
+    assert_ne!(raw, packed);
+    for (device, configure_pack) in [(&raw, false), (&packed, true)] {
+        assert!(device.metadata().unwrap().file_type().is_block_device());
+        // Use the ordinary creator's exported labels. The low-level Store
+        // bootstrap does not write the geometry used by native import.
+        let create = Command::new(&cli)
+            .args(["pool", "create", "trial", "--no-mount", "--devices"])
+            .arg(device)
+            .output().unwrap();
+        assert!(create.status.success(), "{create:?}");
+        let metadata = tempfile::tempdir_in(&mount).unwrap();
+        let packs = tempfile::tempdir_in(&mount).unwrap();
+        fs::set_permissions(packs.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let old = [0x21; 4096];
+        let live = [0x4e; 4096];
+        {
+            let mut owner = open(metadata.path(), device);
+            owner.create_volume(
+                "vol", DATASET, 8 * CHUNK, Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local,
+            ).unwrap();
+            let mut writer = owner.open_volume("vol").unwrap();
+            writer.write_blocks(&owner, 0, &old).unwrap();
+            writer.flush(&mut owner).unwrap();
+            drop(writer);
+            owner.create_volume_snapshot("vol@first").unwrap();
+            if configure_pack {
+                owner.configure_named_pack_directory(packs.path()).unwrap();
+            }
+            let mut writer = owner.open_volume("vol").unwrap();
+            writer.write_blocks(&owner, 0, &live).unwrap();
+            writer.flush(&mut owner).unwrap();
+            if configure_pack {
+                assert!(writer.move_named_pack(&mut owner, 0).unwrap());
+            }
+        }
+        let media_digest = || {
+            let output = Command::new("/bin/busybox").arg("sha256sum").arg(device).output().unwrap();
+            assert!(output.status.success(), "{:?}", output);
+            output.stdout
+        };
+        let before = media_digest();
+        let mut unexpected_accept = false;
+        for mode in ["--read-only", "--range-writes"] {
+            let result = Command::new(&cli)
+                .args(["pool", "import", "trial", "--owner", "kernel", "--no-mount", mode, "--devices"])
+                .arg(device).output().unwrap();
+            if result.status.success() {
+                let export = Command::new(&cli)
+                    .args(["pool", "export", "trial", "--owner", "kernel"]).output().unwrap();
+                assert!(export.status.success(), "{:?}", export);
+                if configure_pack {
+                    println!("NATIVE-PACK-SHOULD-REFUSE {mode}");
+                    unexpected_accept = true;
+                }
+            } else {
+                assert!(
+                    configure_pack && String::from_utf8_lossy(&result.stderr).contains("Structure needs cleaning"),
+                    "{mode}: {result:?}",
+                );
+                println!("NATIVE-PACK-REFUSED {mode}");
+            }
+        }
+        assert_eq!(media_digest(), before, "headless import changed the member");
+        assert!(!unexpected_accept, "native import accepted a pack-backed root");
+        let mut reopened = open(metadata.path(), device);
+        assert_eq!(reopened.open_volume("vol").unwrap().read_blocks(&reopened, 0, 1).unwrap(), live);
+        reopened.create_volume_clone("captured", "vol@first").unwrap();
+        assert_eq!(reopened.open_volume("captured").unwrap().read_blocks(&reopened, 0, 1).unwrap(), old);
+    }
+    println!("NATIVE-PACK-REFUSAL-PRESERVED-EXACT");
+}
