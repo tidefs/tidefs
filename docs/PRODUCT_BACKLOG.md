@@ -5949,6 +5949,16 @@ prepared graph. Scope: `kmod/src/ordinary/receipt.rs`, the native VFS VM
 fixture, and the prepared-checkpoint proof. Other carriers retain their
 current selection and write admission.
 
+**Taken — session b851, M3 native checkpoint at partial overwrite capacity.**
+After the verified 32-entry partial overwrite log fills on one existing,
+fully allocated inline file, a cold writable native mount must checkpoint the
+acknowledged bytes and allow a new write without handing the member to FUSE.
+Reuse the exact ordinary authenticated Pool publication and prepared recovery.
+Test overlapping and disjoint overwrites, a lower write failure, and native
+and FUSE cold reads of the successor. Leave shorter partial logs on their
+current replay path. Scope: the native VFS range fold, its proof and its
+ordinary VM fixture; no extent allocation, block writes, or FUSE changes.
+
 **Installed shared ordinary Pool publisher.** The offline package at
 `tidefs/tidefs@7578505efabf489768fd90407571131f5856b09c` passed the
 ordinary named filesystem and block trials in the Linux 7.0 KVM guest.
