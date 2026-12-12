@@ -10370,8 +10370,10 @@ preserved two extent bindings across reopen and refused stale identities.
 Bounded transfers stayed inside the two extents and fenced the owner
 on an injected short write or failed sync. The append-only trial ignored
 an unselected tail and refused selected corruption. One full log did not
-stop the other. No CLI enables the format or assigns extents. Qualify
-semantic replay, selected-root coverage, and retirement before reuse.
+stop the other. The bounded prefix reader refuses erased heads and
+returns no records if verification fails. No CLI enables the format or
+assigns extents. Qualify semantic replay, selected-root coverage, and
+retirement before reuse.
 
 **Open — synchronous metadata and data integration.** Map actual
 carrier policies to the dataset log. Start with file `fsync` and one

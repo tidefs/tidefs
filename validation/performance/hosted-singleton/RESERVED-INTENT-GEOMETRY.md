@@ -154,6 +154,23 @@ clears the two head sectors before use; no CLI formats or enables this
 layout. The prototype does not replay filesystem operations, retire
 records, or change `fsync`.
 
+### Verified prefix delivery
+
+The revised pilot returns an owned snapshot only after checking both heads
+and every record they select. It checks the full request against a caller
+budget, with a 4 MiB ceiling. Each record carries the exact selected
+filesystem root reference from append time. Recovery must still check
+that reference and the operation's dependencies before applying it.
+
+On disposable Linux media, the reader returned both records and their
+exact root references. A budget one byte too small refused the snapshot.
+Corrupting the second record after open refused delivery of the entire
+prefix; the previously verified snapshot stayed unchanged. The reader
+also refused two erased heads. The fixture writes two slot-specific
+sealed genesis heads to represent an empty log. There is still no
+production initialization or semantic replay path. All 111 Pool runtime
+regression tests passed.
+
 | Item | Revision or SHA-256 |
 | --- | --- |
 | Base revision | `0321be620371e7d402d06aaa4be95b918ff1908e` |
@@ -188,3 +205,7 @@ records, or change `fsync`.
 | Append-only head Linux CLI | `7ae86429f1f66238aa83127cc1c635cfe634fdac5396e19db27a19f4222abc4f` |
 | Append-only head cut and regression log | `334fc2ba5d1ed3b2ebb4471864b373090e3012dce12f34dbf8288660604e395b` |
 | Append-only head Rocq log | `f990327820c7e0de2c2185fa0c21ec662d961c689506a2b21b1afe9a2f285d04` |
+| Verified prefix and fixture tip | `5434d03449f4f9b2d100b0cb02f727f4e7ae1eb5` |
+| Verified prefix Linux CLI | `659c09b95334be13210c993d75d196a2eace3cf62c02cb6e2c9d11fe6fc17809` |
+| Verified prefix and regression log | `5832b2e5390c0282d6480cf62122ffd53e341f3c57ef1370c5a46a3fa8ea927d` |
+| Verified prefix Rocq log | `003974cb4fe114d51c7d2eed462e080514b2036c2028e95effd020fa8e9fb5fb` |
