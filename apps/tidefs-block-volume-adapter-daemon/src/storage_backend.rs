@@ -871,9 +871,8 @@ impl PoolVolumeBackend {
             (PoolVolumeOwner::Standalone(runtime), volume)
                 if self.clustered_authority.is_some() =>
             {
-                admit_standalone_volume_edit(runtime, |runtime| {
-                    volume.zero_blocks(runtime, start_block, block_count)
-                })
+                let mut zero = plan_zero(volume, start_block, block_count, preserve_mappings);
+                admit_standalone_volume_edit(runtime, |runtime| zero.stage_under_owner(runtime))
             }
             (PoolVolumeOwner::Standalone(runtime), volume) => {
                 let zero = plan_zero(volume, start_block, block_count, preserve_mappings);
@@ -1145,7 +1144,7 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
         block_count: usize,
         block_size_bytes: usize,
     ) -> Result<(), BackendError> {
-        self.zero_blocks(start_block, block_count, block_size_bytes, self.clustered_authority.is_none())
+        self.zero_blocks(start_block, block_count, block_size_bytes, true)
     }
 
     fn geometry(&self) -> BlockDeviceGeometry {

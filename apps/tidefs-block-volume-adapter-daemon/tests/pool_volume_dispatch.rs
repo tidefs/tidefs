@@ -453,6 +453,90 @@ fn mounted_pool_capacity_refusal_preserves_root_and_reservations() {
 }
 
 #[test]
+fn leased_pool_queue_zeroout_honors_nounmap_after_reopen() {
+    use tidefs_pool_runtime::PoolRuntimeError;
+    use tidefs_ublk_abi::{UBLK_IO_F_NOUNMAP, UBLK_IO_OP_WRITE_ZEROES};
+
+    const BLOCK: usize = 4096;
+    const CAPACITY: u64 = 4 * 1024 * 1024;
+    const TAIL: u64 = CAPACITY / BLOCK as u64 - 1;
+    for nounmap in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut owner, device) = runtime(&dir);
+        create_volume(&mut owner, "vol", 38);
+        let lease = clustered_lease(&owner, owner.pool().pool_guid());
+        let mut backend = PoolVolumeBackend::open_clustered(
+            owner,
+            "vol",
+            false,
+            lease,
+            Instant::now() + Duration::from_secs(60),
+        )
+        .unwrap();
+        backend
+            .write_blocks(TAIL as usize - 1, &[0x5a; 2 * BLOCK], BLOCK)
+            .unwrap();
+        backend.flush().unwrap();
+
+        let mut worker = DataQueueWorker::new(0, backend.geometry());
+        let mut zero = descriptor(UBLK_IO_OP_WRITE_ZEROES, TAIL * 8, 8, 0);
+        if nounmap {
+            zero.op_flags |= UBLK_IO_F_NOUNMAP;
+        }
+        assert_eq!(
+            worker
+                .process_one(&mut backend, 1, &zero)
+                .unwrap()
+                .io_cmd
+                .result,
+            0
+        );
+        assert_eq!(
+            worker
+                .process_one(&mut backend, 2, &descriptor(UBLK_IO_OP_FLUSH, 0, 0, 0))
+                .unwrap()
+                .io_cmd
+                .result,
+            0
+        );
+        drop(backend);
+
+        let mut owner = PoolRuntime::open_block_devices(
+            dir.path(),
+            &[device],
+            "tank",
+            PoolRedundancyPolicy::default(),
+            &StoreOptions::default(),
+        )
+        .unwrap();
+        let volume = owner.open_volume("vol").unwrap();
+        assert_eq!(
+            volume.read_blocks(&owner, TAIL - 1, 1).unwrap(),
+            [0x5a; BLOCK]
+        );
+        assert_eq!(volume.read_blocks(&owner, TAIL, 1).unwrap(), [0; BLOCK]);
+        // Both modes read as zero. Only the deallocating mode permits shrink.
+        let shrink = owner.resize_volume("vol", CAPACITY - BLOCK as u64);
+        if nounmap {
+            assert!(
+                matches!(
+                    shrink,
+                    Err(PoolRuntimeError::InvalidVolume(
+                        "shrink would remove mapped tail blocks; discard the tail first"
+                    ))
+                ),
+                "NOUNMAP released the tail mapping: {shrink:?}"
+            );
+        } else {
+            assert!(
+                shrink.is_ok(),
+                "ordinary zeroout kept the tail mapped: {shrink:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn clustered_pool_volume_backend_fences_every_io_operation() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (mut runtime, _device) = runtime(&dir);
@@ -493,6 +577,10 @@ fn clustered_pool_volume_backend_fences_every_io_operation() {
     ));
     assert!(matches!(
         backend.write_zeroes(0, 1, 4096),
+        Err(BackendError::ClusterAuthorityExpired)
+    ));
+    assert!(matches!(
+        backend.write_zeroes_no_unmap(0, 1, 4096),
         Err(BackendError::ClusterAuthorityExpired)
     ));
     let mut captured_renewal = lease;
