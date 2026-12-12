@@ -25,6 +25,7 @@ ALLOCATION = 64 << 10
 OFFSET = 2 * BLOCK
 ABSENT_LEAF = 1 << 20
 VOLUME_BYTES = 64 << 20
+EDIT_PAIR_BOUNDARIES = {'branch': 256 << 20, 'outer': 64 << 30}
 
 
 def payload(label):
@@ -158,12 +159,12 @@ def pool_root_generations(image):
         return found
 
 
-def direct_write(path, data):
+def direct_write(path, data, offset=0):
     fd = os.open(path, os.O_RDWR | os.O_DIRECT | os.O_CLOEXEC)
     try:
         with mmap.mmap(-1, len(data)) as buf:
             buf[:] = data
-            assert os.pwritev(fd, [buf], 0) == len(data)
+            assert os.pwritev(fd, [buf], offset) == len(data)
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -233,7 +234,7 @@ def check_range_fallback(member, disk, allocation, receipt, blocks):
     print('damaged allocation refused without a reply; restored range exact', flush=True)
 
 
-def map_positions(image, allocation, level=0):
+def map_positions(image, allocation, level=0, leaf_only=False):
     # Each node on this seeded path has one child at digit zero.
     # Walk back from the seeded allocation's key, not from either map's size
     # or append order. The sibling volume has a different allocation.
@@ -247,6 +248,8 @@ def map_positions(image, allocation, level=0):
         key = media[allocation - 40:allocation - 8]
         # One span at block zero, with all 16 blocks of the allocation.
         leaf_at, leaf = parent(b'TFSVSP01\x01\0\0\0\x10\0\0\0\x10\0' + key)
+        if leaf_only:
+            return None, leaf_at
         key = leaf
         for depth in range(level + 1):
             at, key = parent(b'TFSVMAP1\x01\0' + bytes([depth, 1, 0, 0]) + key)
@@ -297,7 +300,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -443,7 +446,17 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     if volume == 'primary' and edit_map_level else VOLUME_BYTES)
             ok("volume", "create", targets[volume], "--size", str(size), "--devices", *members)
         devices = attach(env, "seed")
+        primary_seed = payload('primary')
+        primary_seed_at = pair_boundary - ALLOCATION if pair_boundary else 0
+        if pair_boundary:
+            # Use two distinct allocations and hold the latter's span leaf.
+            direct_write(devices['primary'], primary_seed, primary_seed_at)
+            direct_write(devices['primary'], payload('primary-right'), pair_boundary)
+            primary_seed += payload('primary-right')
         for volume in volumes:
+            if volume == 'primary' and pair_boundary:
+                direct_check(devices[volume], primary_seed, primary_seed_at)
+                continue
             direct_write(devices[volume], payload(volume))
             direct_check(devices[volume], payload(volume))
         stop(devices)
@@ -582,7 +595,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             return
 
         if hold_receipt or check_receipt or hold_map or hold_leaf:
-            allocation, receipt = allocation_positions(image, payload('primary'))
+            allocation, receipt = allocation_positions(image, payload('primary-right' if pair_boundary else 'primary'))
         if hold_receipt:
             receipt_offset = row / 'receipt-offset'
             receipt_offset.write_text(str(receipt))
@@ -590,13 +603,13 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                               TIDEFS_TEST_STALL_RECEIPT_OFFSET=str(receipt_offset))
         held_read = 'allocation receipt' if hold_receipt else 'payload'
         if hold_map or hold_leaf:
-            map_at, leaf_at = map_positions(image, allocation, edit_map_level)
+            map_at, leaf_at = map_positions(image, allocation, edit_map_level, leaf_only=bool(pair_boundary))
             node = leaf_at if hold_leaf else map_at
             node_offset = row / 'node-offset'
             node_offset.write_text(str(node))
             probed_env.update(TIDEFS_TEST_STALL_MANIFEST='volume-leaf' if hold_leaf else 'volume-map',
                               TIDEFS_TEST_STALL_MAP_OFFSET=str(node_offset))
-            held_read = 'volume leaf' if hold_leaf else 'volume map'
+            held_read = 'second volume leaf' if pair_boundary else 'volume leaf' if hold_leaf else 'volume map'
         devices = attach(probed_env, "probe")
         primary_mode = 'flush-fault' if fault_flush_map else 'flush' if flush_primary else 'read'
         if edit_primary:
@@ -735,7 +748,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 assert os.pwrite(backing.fileno(), original, at) == 1
                 os.fsync(backing.fileno())
             if edit_primary:
-                direct_check(devices['primary'], payload('primary'))
+                direct_check(devices['primary'], primary_seed, primary_seed_at)
                 print('damaged leaf refused the write; restoring it exposed the unchanged predecessor', flush=True)
             first.stdin.write(b'g')
             first.stdin.flush()
@@ -755,11 +768,15 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         stop(devices)
 
         devices = attach(env, "reopen")
-        expected = bytearray(payload('primary'))
+        expected = bytearray(primary_seed)
         if flush_primary or edit_primary:
             length = primary_blocks * BLOCK
-            expected[offset:offset + length] = payload('primary-overwrite')[:length]
-        direct_check(devices['primary'], expected)
+            start = offset - primary_seed_at
+            expected[start:start + length] = payload('primary-overwrite')[:length]
+        direct_check(devices['primary'], expected, primary_seed_at)
+        if pair_boundary:
+            direct_check(devices['primary'], bytes(BLOCK), primary_seed_at - BLOCK)
+            direct_check(devices['primary'], bytes(BLOCK), pair_boundary + ALLOCATION)
         direct_check(devices['sibling'], payload('sibling'))
         if write_sibling:
             direct_check(devices["sibling"], payload("sibling-append")[:BLOCK], ALLOCATION)
@@ -835,7 +852,13 @@ if __name__ == "__main__":
                             help='hold a fresh overwrite during the committed leaf read')
         parser.add_argument('--edit-map-level', type=int, choices=range(1, 6), default=0,
                             help='set the primary edit map root level (zero-based)')
+        parser.add_argument('--edit-pair-boundary', choices=EDIT_PAIR_BOUNDARIES,
+                            help='hold the second leaf of a six-level edit across 256 MiB or 64 GiB')
         args = parser.parse_args()
+        pair_boundary = EDIT_PAIR_BOUNDARIES.get(args.edit_pair_boundary)
+        if pair_boundary and (not args.edit_primary or args.edit_map_level != 5
+                              or args.primary_blocks != 1 or args.check_range_fallback):
+            parser.error('--edit-pair-boundary needs --edit-primary --edit-map-level 5 and no read options')
         if args.edit_map_level and not args.edit_primary:
             parser.error('--edit-map-level requires --edit-primary')
         if args.edit_primary and (not args.hold_volume_leaf or not args.write_sibling
@@ -872,8 +895,11 @@ if __name__ == "__main__":
         if args.check_range_fallback and (args.absent_leaf or args.mapped_hole):
             parser.error('--check-range-fallback requires populated data')
         offset = ABSENT_LEAF if args.absent_leaf else ALLOCATION if args.mapped_hole else OFFSET
+        if pair_boundary:
+            offset = pair_boundary - BLOCK
         run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
-            args.require_overlap, args.primary_blocks, args.hold_allocation_receipt,
+            args.require_overlap, 2 if pair_boundary else args.primary_blocks, args.hold_allocation_receipt,
             args.check_range_fallback, args.hold_volume_map, args.hold_volume_leaf, offset, args.write_sibling,
             args.exhaust_while_pinned, args.resume_at, args.zeroout, args.flush_primary,
-            args.fault_flush_map, args.flush_pair, args.cold_receipts, args.edit_primary, args.edit_map_level, args.pair_mirror)
+            args.fault_flush_map, args.flush_pair, args.cold_receipts, args.edit_primary, args.edit_map_level,
+            args.pair_mirror, pair_boundary)
