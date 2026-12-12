@@ -5491,9 +5491,8 @@ impl PoolVolume {
             || !self.local_flush_map_fits(self.root.geometry.map_level())
             || !other.local_flush_map_fits(other.root.geometry.map_level())
             || runtime.root.replicated_volume.is_some()
-            || runtime.external_mutation_deadline.is_some()
             || runtime.standalone_checkpoint_closed()
-            || !runtime.pool.has_single_raw_checkpoint_inventory()
+            || !runtime.can_protect_coupled_raw_root()
         {
             return Ok(false);
         }
@@ -5558,7 +5557,8 @@ impl PoolVolume {
             len,
             &dependencies,
             protected,
-            false,
+            // The standalone owner already services named inventory retirement.
+            runtime.pool.has_complete_raw_protection_mirror(),
             &mut || {},
         ) {
             Ok(true) => runtime.finish_root_publication(next, len, true)?,

@@ -10599,8 +10599,8 @@ impl Pool {
         ObjectKey::from_bytes32(pool_keys_wire::canonical_root_key())
     }
 
-    /// Conservatively price a bounded combined checkpoint on the existing
-    /// raw singleton. The caller must retain this owner and publish the same
+    /// Conservatively price a bounded combined checkpoint on a raw singleton
+    /// or complete raw mirror. The caller must retain this owner and publish the same
     /// bytes with `protected_data` if admitted. A false result has not written
     /// a receipt, dependency, or selector.
     pub fn can_append_combined_raw_checkpoint(
@@ -10679,7 +10679,9 @@ impl Pool {
         const MAX_FRAMED_BYTES: u64 = 256 * 1024;
         let key = Self::canonical_root_key();
         let count = entries.len() + 1;
-        let roster: &[usize] = if entries.is_empty() && retirement.is_some()
+        let bounded_combined = retirement.is_none() && !allow_receipt_refill;
+        let empty_retirement = retirement.is_some() && entries.is_empty();
+        let roster: &[usize] = if (bounded_combined || empty_retirement)
             && self.has_complete_raw_protection_mirror()
         {
             &[0, 1]
