@@ -4576,6 +4576,26 @@ impl LocalVolumePublication {
 }
 
 impl PreparedLocalVolumeFlush<'_> {
+    /// Attempt the existing joint publication for two private first flushes.
+    /// An ordinary decline leaves both edits available for serial flush.
+    pub fn try_flush_first_standalone_pair(
+        self,
+        other: Self,
+        runtime: &mut PoolRuntime,
+    ) -> Result<bool> {
+        if !self.volume.can_prepare_first_local_flush()
+            || !other.volume.can_prepare_first_local_flush()
+            || !runtime.can_protect_ordinary_root()
+        {
+            return Ok(false);
+        }
+        self.volume.try_flush_standalone_pair_with(
+            other.volume,
+            runtime,
+            Some((self.prepared, other.prepared)),
+        )
+    }
+
     pub fn flush(self, runtime: &mut PoolRuntime) -> Result<()> {
         self.flush_with_withdrawal(runtime, false, &mut || {})
     }
@@ -5475,6 +5495,15 @@ impl PoolVolume {
         other: &mut Self,
         runtime: &mut PoolRuntime,
     ) -> Result<bool> {
+        self.try_flush_standalone_pair_with(other, runtime, None)
+    }
+
+    fn try_flush_standalone_pair_with(
+        &mut self,
+        other: &mut Self,
+        runtime: &mut PoolRuntime,
+        prepared: Option<(PreparedVolumeObjects, PreparedVolumeObjects)>,
+    ) -> Result<bool> {
         if self.dataset_id == other.dataset_id
             || self.export_pin.is_none()
             || other.export_pin.is_none()
@@ -5497,8 +5526,9 @@ impl PoolVolume {
                 volume.check_flush_predecessor(runtime, false)?;
                 volume.check_dirty_flush_capacity(runtime, false)?;
             }
-            let (left, left_objects) = self.prepare_dirty_successor(runtime, None)?;
-            let (right, right_objects) = other.prepare_dirty_successor(runtime, None)?;
+            let (left, right) = prepared.map_or((None, None), |(left, right)| (Some(left), Some(right)));
+            let (left, left_objects) = self.prepare_dirty_successor(runtime, left)?;
+            let (right, right_objects) = other.prepare_dirty_successor(runtime, right)?;
             let mut next = runtime.next_dataset_root(left.reference)?;
             next.dataset_roots
                 .insert(right.reference.dataset_id, right.reference);

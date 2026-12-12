@@ -1306,9 +1306,26 @@ fn flush_ready_volume(
                 return Err(error); // Dropping the parked export wakes the other queue.
             }
         };
-        match volume
-            .try_flush_standalone_pair(peer.volume.as_mut().expect("waiting export"), &mut guard)
+        let other = peer.volume.as_mut().expect("waiting export");
+        let result = if guard.can_protect_ordinary_root()
+            && !guard.standalone_checkpoint_closed()
+            && volume.can_prepare_first_local_flush()
+            && other.can_prepare_first_local_flush()
         {
+            // Both exports remain exclusive. Nothing is selected until the
+            // live owner checks both predecessors and their combined credit.
+            drop(guard);
+            let left = volume.prepare_local_flush();
+            let right = other.prepare_local_flush();
+            guard = lock_pool_runtime(runtime)?;
+            match (left, right) {
+                (Some(left), Some(right)) => left.try_flush_first_standalone_pair(right, &mut guard),
+                _ => Ok(false),
+            }
+        } else {
+            volume.try_flush_standalone_pair(other, &mut guard)
+        };
+        match result {
             Ok(false) => {
                 peer.complete(None);
                 return flush_standalone_volume(runtime, volume, guard);
