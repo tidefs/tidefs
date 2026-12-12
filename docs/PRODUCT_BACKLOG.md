@@ -28161,6 +28161,10 @@ open disk, and the volume's data matched after export and reopen. This
 is fault-path evidence from debug builds and a signed loopback endpoint,
 not a production latency estimate or a test of concurrent demand.
 
+**Taken — Pool cache delivery: avoid optional S3 range reads on local ublk.**
+Test that verified member bytes avoid a stalled endpoint even on the first
+pack miss, while a damaged member can still use one exact remote frame.
+
 **Shipped — reserve the S3 range request for a frame that needs rescue.**
 On Linux canonical ublk, a 4 KiB direct read crossed two frames whose
 local packs were missing. The old build fetched the intact first frame
