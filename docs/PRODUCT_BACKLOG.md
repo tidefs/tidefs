@@ -12342,6 +12342,11 @@ released the dirty buffer and ran the ordinary commit tail and final
 sync. Live and read-only reopen checks passed. No FUSE reply, crash cut,
 performance result, or runtime change on master.
 
+**Taken — snajpagent, exercise fresh-file shared prepare through FUSE `fsync`.**
+Use a private build and disposable raw singleton; keep data-only sync,
+close batches, native publication, and overwrite publication unchanged.
+Check a held-open file's live bytes and reopen after loss of the owner.
+
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),
 each pre-selection failure left a new root and receipt birth and consumed
