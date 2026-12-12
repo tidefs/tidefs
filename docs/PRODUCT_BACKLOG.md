@@ -32582,12 +32582,33 @@ selected root and retained usage. This is a deterministic overlap
 schedule at the Pool boundary, not a mounted traffic or timing test.
 Runtime policy is unchanged.
 
-**Taken — session six, detach standalone ublk edit reads.** Reuse the
-bounded published leaf pin from the mounted path for fresh standalone
-edits. Keep retirement and capacity retry under the Pool owner; check the
-predecessor and observed births again before reserving. On Linux, hold the
-exact leaf, sync a sibling, and verify both exports after reopen. Do not
-change mounted or clustered eligibility in this slice.
+**Installed — a fresh standalone ublk overwrite lets a sibling sync during its leaf read.**
+`tidefs/tidefs@9339fae9b` uses the existing bounded map-and-leaf pin for
+one fresh leaf of a flat volume map. The edit drops the pin before it
+waits for retirement to reopen admission. It checks the live predecessor
+and both observed births before reserving space. A capacity retry after
+retirement loads the guarded predecessor anew. Durability order is unchanged.
+
+The default Nix install from `tidefs/tidefs@9f7ee564a` passed the
+[held-leaf gate](../validation/standalone-volume-read-progress/README.md#hold-a-committed-leaf-during-a-fresh-overwrite)
+on Linux `7.0.0-44-generic`. A sibling wrote and synced during the held
+4 KiB overwrite; the installed `tidefs/tidefs@9507aab1d` control waited.
+A damaged leaf refused the write with `EIO`. The restored leaf exposed
+the unchanged predecessor, and the same descriptor retried and synced.
+Both volumes reopened byte-exact. At the append limit, `BLKZEROOUT`
+completed when the pin was released and returned `ENOSPC` when it stayed
+held; both cases reopened exact. The checked `DirtyVolumeMap` model covers
+waiting without a pin and guarded repricing after relocation. The Linux
+hold establishes sibling progress, not an uncontended speedup or a power cut.
+
+| Installed evidence | SHA-256 |
+| --- | --- |
+| CLI | `06d684f32306e470c5a7a4a7a040994ca97c53afdab010892faf6cf13128da10` |
+| Held leaf | `dfa51084b106d674f22bef3c2878265c33fe11b7c02042f03d278288a9c1c153` |
+| Guarded control | `2e13b9debd359a6a41cbaa215942292f6e95bd3bc14b3f77d648edd40f159250` |
+| Damaged leaf and retry | `f58d64ada47918774871fa0aa09d9fb62ffcb2ca8fa10515452bc7d00f9380de` |
+| Low-space completion | `5a6f000e1eb68342b93a07d832ed257761187ba841703f3a01bf9b5a6abde480` |
+| Low-space refusal | `0df9815ffb7dcede67f9a2fe363247b77264434e2194dba9268ffcb29de8e253` |
 
 **Installed — standalone dirty ublk FLUSH lets a sibling sync during a map read.**
 The [Linux ublk gate](../validation/standalone-volume-read-progress/README.md#hold-the-predecessor-map-during-a-dirty-flush)
