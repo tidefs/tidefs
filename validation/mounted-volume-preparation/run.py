@@ -48,13 +48,17 @@ SCAN_PAYLOAD = bytes(2 * BLOCK) + PAYLOAD + bytes(6 * BLOCK)
 SCAN_WIDE = SCAN_PAYLOAD + bytes(47 * BLOCK) + DIRTY_BLOCK
 PLAN_WIDE_START = BOUNDARY - 32 * BLOCK
 PLAN_WIDE_BRANCH_START = RADIX_BOUNDARY - 32 * BLOCK
+PLAN_WIDE_OUTER_START = OUTER_RADIX_BOUNDARY - 32 * BLOCK
 ZERO_CROSSING = {'mixed': (MIXED_ZERO_START, 2 * BLOCK),
                  'wide': (PLAN_WIDE_START, 64 * BLOCK),
                  'committed': (PLAN_WIDE_START, 64 * BLOCK),
                  'oversized': (PLAN_WIDE_START, 65 * BLOCK)}
 PLAN_WIDE_WRITES = {'plan-wide': SCAN_WIDE, 'plan-wide-fresh': SCAN_WIDE,
                     'plan-wide-branch-fresh': SCAN_WIDE,
+                    'plan-wide-outer-fresh': SCAN_WIDE,
                     'plan-wide-oversized': SCAN_WIDE + b'Y' * BLOCK}
+PLAN_WIDE_STARTS = {'plan-wide-branch-fresh': PLAN_WIDE_BRANCH_START,
+                    'plan-wide-outer-fresh': PLAN_WIDE_OUTER_START}
 SCAN_WRITES = {'scan': SCAN_PAYLOAD, 'scan-wide': SCAN_WIDE,
                'scan-oversized': SCAN_WIDE + b'Y' * BLOCK}
 SPAN = hashlib.shake_256(b'committed volume allocation').digest(8 * BLOCK)
@@ -368,7 +372,7 @@ def actor(kind, path):
             block_io(fd, CROSS_START, data, write=True)
         elif kind not in ('file', 'copy', *SCAN_WRITES, 'clean', 'clean-error',
                           'plan-fresh', 'plan-discard-fresh', 'plan-cross-clean', 'plan-wide-fresh',
-                          'plan-wide-branch-fresh'):
+                          *PLAN_WIDE_STARTS):
             block_io(fd, 2 * BLOCK, LARGE_PAYLOAD if kind == 'large' else BLOCK_PAYLOADS[kind], write=True)
         print('ready', flush=True)
         assert sys.stdin.buffer.read(1) == b'g'
@@ -384,7 +388,7 @@ def actor(kind, path):
             block_io(fd, CROSS_START - BLOCK, bytes(BLOCK) + PLAN_CROSS_PAYLOAD + bytes(BLOCK))
         elif kind in PLAN_WIDE_WRITES:
             data = PLAN_WIDE_WRITES[kind]
-            start = PLAN_WIDE_BRANCH_START if kind == 'plan-wide-branch-fresh' else PLAN_WIDE_START
+            start = PLAN_WIDE_STARTS.get(kind, PLAN_WIDE_START)
             block_io(fd, start, data, write=True)
             print('written', flush=True)
             block_io(fd, start - BLOCK, bytes(BLOCK) + data + bytes(BLOCK))
@@ -493,11 +497,13 @@ def scenario(cli, work, mode):
     plan_committed = mode.startswith('plan-committed-')
     plan_cross = mode.startswith('plan-cross-')
     plan_wide = mode.startswith('plan-wide-')
-    split_edit_branch = mode.startswith('plan-wide-committed-leaf-cross-branch-')
-    wide_start = PLAN_WIDE_BRANCH_START if split_edit_branch else PLAN_WIDE_START
-    wide_kind = ('plan-wide-branch-fresh' if split_edit_branch else
+    split_outer = mode.startswith('plan-wide-committed-leaf-cross-outer-')
+    split_edit_branch = split_outer or mode.startswith('plan-wide-committed-leaf-cross-branch-')
+    wide_kind = ('plan-wide-outer-fresh' if split_outer else
+                 'plan-wide-branch-fresh' if split_edit_branch else
                  'plan-wide-fresh' if mode.startswith('plan-wide-committed-') else
                  mode if mode in PLAN_WIDE_WRITES else 'plan-wide')
+    wide_start = PLAN_WIDE_STARTS.get(wide_kind, PLAN_WIDE_START)
     plan_zero = mode.startswith(('plan-discard-', 'plan-zeroout-'))
     zero_kind = mode.rsplit('-', 1)[0] if mode.endswith(('-serial', '-overlap', '-plain')) else mode
     zero_crossing = ZERO_CROSSING.get(zero_kind.rsplit('-', 1)[-1]) if plan_zero else None
@@ -1087,8 +1093,10 @@ def scenario(cli, work, mode):
                 size = RADIX_BOUNDARY + 2 * BLOCK if two_level_map or deep_edit else (12 if leaves > 8 else 8) << 20
                 if mode == 'plan-committed-leaf-three-level-serial':
                     size = OUTER_RADIX_BOUNDARY + 2 * BLOCK
+                if mode == 'plan-committed-leaf-four-level-serial':
+                    size = DEEP_RADIX_BOUNDARY + 2 * BLOCK
                 if split_edit_branch:
-                    size = RADIX_BOUNDARY + BOUNDARY
+                    size = wide_start + 32 * BLOCK + BOUNDARY
                 if branch_hold:
                     size = (2 if third_branch else 1) * RADIX_BOUNDARY + 3 * BLOCK
                 if two_level_rewrite or three_level_rewrite or four_level_map:
@@ -1641,6 +1649,7 @@ if __name__ == '__main__':
                                              'plan-committed-leaf-serial', 'plan-committed-leaf-overlap',
                                              'plan-committed-leaf-deep-serial', 'plan-committed-leaf-deep-overlap',
                                              'plan-committed-leaf-three-level-serial',
+                                             'plan-committed-leaf-four-level-serial',
                                              'plan-cross-serial', 'plan-cross-overlap',
                                              'plan-cross-fresh', 'plan-cross-plain',
                                              'plan-cross-fresh-overlap', 'plan-cross-fresh-plain',
@@ -1653,6 +1662,8 @@ if __name__ == '__main__':
                                              'plan-wide-committed-leaf-deep-serial', 'plan-wide-committed-leaf-deep-overlap',
                                              'plan-wide-committed-leaf-cross-branch-serial',
                                              'plan-wide-committed-leaf-cross-branch-overlap',
+                                             'plan-wide-committed-leaf-cross-outer-serial',
+                                             'plan-wide-committed-leaf-cross-outer-overlap',
                                              'plan-discard-serial', 'plan-discard-overlap',
                                              'plan-discard-fresh', 'plan-discard-plain',
                                              'plan-zeroout-serial', 'plan-zeroout-overlap',
