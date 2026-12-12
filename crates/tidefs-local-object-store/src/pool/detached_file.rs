@@ -27,7 +27,7 @@ impl DetachedBody {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct State {
     enabled: bool,
     selected: BTreeMap<ObjectKey, DetachedBody>,
