@@ -120,6 +120,28 @@ for the initrd. The QA host kernel and its OpenZFS install were unchanged.
 | Staged comparator checksum list | `385c3dd766217659f569f192826a4a0d978b269654521990afe28752b3596b92` |
 | Smoke console | `42d5ecc24c8eadca793e815c9f99015853223d1834ad82860d865a2855bcc5c9` |
 
+### Sustained stock Linux 7.0 result: excessive timing variation
+
+On the same offline-installed `tidefs/tidefs@39d5cac6` CLI and stock
+kernel, all six trials completed 12,288 separately synced 4 KiB writes
+before the whole-VM cut. Each cold boot verified all 16,384 pages, and
+the two TideFS selectors agreed after every cut.
+
+| Trial | TideFS writes/s / p95 ms | OpenZFS writes/s / p95 ms |
+| --- | ---: | ---: |
+| 1 | 96.631 / 13.483 | 167.877 / 8.211 |
+| 2 | 116.813 / 12.428 | 391.611 / 2.909 |
+| 3 | 189.107 / 5.759 | 379.936 / 2.975 |
+| Median | 116.813 / 12.428 | 379.936 / 2.975 |
+| Max deviation from median | 61.89% / 53.66% | 55.81% / 175.95% |
+
+**Timing was inconclusive.** Both arms exceeded the 5% noise limit. Do
+not use these medians to infer a change in performance. The prior
+[stable comparison](#offline-verified-0c350861) still shows a shortfall;
+no run on the packaged Linux `7.3.8` kernel is implied here.
+
+Six-trial console SHA-256: `b238a8d3da027b314647b20b61ce398f779b3748fee0c4983ab673d3fcde11d4`.
+
 ## Diagnose write and sync time
 
 Pass `--phase-breakdown` to time the application's `pwrite` and
