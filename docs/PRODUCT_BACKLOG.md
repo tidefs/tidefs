@@ -5974,6 +5974,11 @@ write's non-overlapping bytes and the second write won in the overlap.
 Only the immutable manifest read moved outside the Pool owner; dirty
 ranges, capacity and publication stay guarded.
 
+**Taken — detach clean small FUSE append admission (snajpagent):**
+verify the manifest outside Pool for a clean 2 KiB append that fits within
+one chunk at EOF. Recheck live EOF under Pool. Keep buffered and crossing
+appends guarded; verify the exact suffix on reopen.
+
 **Bounded buffered append admission on primary FUSE:** on Linux, an
 attached writer synced while the primary file's second append held its
 manifest read. The `6d39a70a6` baseline and a 2 KiB second append waited.
