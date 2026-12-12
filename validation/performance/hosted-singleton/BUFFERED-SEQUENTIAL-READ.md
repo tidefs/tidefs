@@ -144,3 +144,66 @@ scrub checks.
 | Control member trace | `03b8ff87298f28a877610317d5a6234f87fa605bbabd1042fe09355112b566aa` |
 | Retained member trace | `40aae7ffaeb1f3f3ee6221a8fe51e040c212276101fdb997e985ffe969becc31` |
 | Three mounted fault trials | `81dd92024ac12c46683a8f693d318dc73f406425f0c5d607225d853c42001beb` |
+
+## Where the remaining read time goes
+
+With the manifest retained, three integrity scopes occupied 71% of
+elapsed time. The raw trailer was the largest single scope. It computes
+both the payload and full-record digests. Positioned reads of chunk
+headers and tails took about 13–14 ms per 64 MiB pass; the trailer alone
+took about 100 ms.
+
+The diagnostic build adds disjoint elapsed scopes to the existing
+buffered route without changing any checks. Each of six fresh
+read-only imports completed a first and repeat pass. All twelve passes
+matched SHA-256, length, and EOF. Each pass joined exactly 512 chunk
+samples to the application read interval. Per chunk, the analyzer
+required two receipt observations, two positioned body reads, one
+measurement for each hash scope, one filesystem check and decode, and
+one copy into the FUSE reply buffer. The fixture stored the samples in
+memory and emitted them after the reads, when the mount thread exited.
+
+| Stage, summed per pass | First, median ms | Repeat, median ms |
+| --- | ---: | ---: |
+| Receipt before payload | 8.16 | 8.14 |
+| Receipt after payload | 5.42 | 5.28 |
+| Positioned chunk reads | 13.20 | 13.66 |
+| Raw payload checksum | 48.03 | 47.77 |
+| Raw trailer digests, both transcripts | 99.93 | 99.23 |
+| Placement digest | 50.82 | 51.04 |
+| Filesystem checksum comparison and decode | 5.86 | 5.51 |
+| Copy into reply buffer | 5.38 | 5.36 |
+| Other work inside chunk scopes | 12.44 | 12.49 |
+| Outside chunk scopes | 30.98 | 30.51 |
+| Application read interval | 281.73 | 281.03 |
+
+These are instrumented elapsed times, not CPU counters or cold-media
+latency. Receipt scopes include their own member I/O and checks; the
+positioned-read row excludes those calls. The filesystem reused a
+verified raw checksum witness on the measured plain chunks. The copy
+row does not include any transfer after the filesystem builds the reply
+buffer. Per-stage medians need not sum to the median read interval.
+The uninstrumented comparison above remains the throughput reference.
+
+With all else held constant, setting only the placement hash time to
+zero gives a 1.22× median speedup in these traces. Setting both trailer
+transcripts to zero gives 1.55–1.57×. Setting all three hash scopes to
+zero gives 3.44–3.45×. These counterfactuals are not proposed changes
+or guarantees about a redesigned read path. The raw checksum, trailer,
+and placement digests cover different transcripts or authority. Matching
+length and bytes alone does not make their evidence interchangeable.
+
+Keep the current checks. The measured gap calls for less work per
+foreground byte and fewer fixed costs per request. The next layout trial
+should test exact selected extent evidence, independent scrub detection,
+and a bounded read submission that can serve adjacent chunks without
+another per-chunk handoff. Compare it with the unchanged buffered route
+and OpenZFS before widening the carrier.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Experimental runtime before instrumentation | `650c7c5747d5603882fdb6cc9cba7292c19356fd` |
+| Instrumentation, fixture, and analyzer | `03699fad61e2c0aa503e7214df18a4097c608042` |
+| Diagnostic CLI | `7ace0d108a777ffcff96615255031fdbca133ae5da088d763d08c92d3fc54c00` |
+| Captured rows and phase archive manifest | `b1321bbf1052ce94228ce1f436c4dea52440b3baf925a86b4e2dabe2a7a1a961` |
+| Validated summary | `5237ca2566a7797d6a0d250306f20a172fb0f934d1e31934fab13ba4bc2e881b` |
