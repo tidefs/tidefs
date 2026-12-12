@@ -508,3 +508,9 @@ Proof.
   intros current stale.
   now apply split_branch_pair_requires_both_branches.
 Qed.
+
+(* In a five-level map the two paths need eight interior nodes before
+   counting shared prefixes. The six-slot budget requires two shared nodes. *)
+Theorem five_level_edit_pair_prefix_budget shared :
+  shared <= 4 -> (1 + (8 - shared) + 2 <= 9 <-> 2 <= shared).
+Proof. lia. Qed.
