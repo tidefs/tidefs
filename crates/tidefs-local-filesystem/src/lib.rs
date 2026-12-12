@@ -2727,14 +2727,23 @@ impl CapturedFileFlush {
 pub struct PendingFsyncManifest {
     frames: tidefs_local_object_store::host_manifest_read::PendingManifestFrames,
     read: InitialPatchManifestRead,
-    permit: PreparationPermit,
+    identity: FsyncManifestIdentity,
+    read_credit: PreparationPermit,
 }
 
 /// The verified manifest is speculative until the live owner selects the dirty extents.
 #[cfg(target_os = "linux")]
 pub struct FsyncManifest {
     initial: (RetainedPatchManifest, PlacementReceipt),
-    permit: PreparationPermit,
+    identity: FsyncManifestIdentity,
+    read_credit: PreparationPermit,
+}
+
+#[cfg(target_os = "linux")]
+struct FsyncManifestIdentity {
+    inode: InodeId,
+    dataset: [u8; 16],
+    mount: u64,
 }
 
 #[cfg(target_os = "linux")]
@@ -2755,7 +2764,7 @@ impl PendingFsyncManifest {
             return Ok(Err(self));
         };
         let initial = self.read.verify_hosted(&frames).map_err(|_| Errno::EIO)?;
-        Ok(Ok(FsyncManifest { initial, permit: self.permit }))
+        Ok(Ok(FsyncManifest { initial, identity: self.identity, read_credit: self.read_credit }))
     }
 }
 
@@ -2774,6 +2783,8 @@ pub struct SharedPoolDatasetOwner {
     worker_budget: WorkerBudget,
     open_file_reads: Arc<Mutex<OpenReadViews>>,
     file_preparation: [Arc<PreparationCredits>; 2],
+    #[cfg(target_os = "linux")]
+    fsync_manifest_reads: Arc<PreparationCredits>,
     volume_preparation: Arc<PreparationCredits>,
     attached: bool,
 }
@@ -2812,6 +2823,8 @@ impl SharedPoolDatasetOwner {
             member_read_workers: Arc::new(std::sync::OnceLock::new()),
             open_file_reads: Arc::default(),
             file_preparation: [Arc::new(PreparationCredits::new(1)), Arc::new(PreparationCredits::new(2))],
+            #[cfg(target_os = "linux")]
+            fsync_manifest_reads: Arc::new(PreparationCredits::new(1)),
             volume_preparation: Arc::new(PreparationCredits::new(2)),
             attached: false,
             dataset,
@@ -3258,16 +3271,20 @@ impl SharedPoolDatasetOwner {
         let Some(read) = owner.prepare_initial_detached_manifest(inode).map_err(|_| Errno::EIO)? else {
             return Ok(None);
         };
-        let Some(permit) = self.file_preparation[usize::from(self.attached)].try_reserve() else {
+        // This job holds raw frames and a generation pin, not a dirty
+        // image. In particular, a close on the dispatcher cannot wait
+        // for a write credit held by the completion it must dispatch.
+        let Some(read_credit) = self.fsync_manifest_reads.try_reserve() else {
             return Err(Errno::EAGAIN);
         };
+        let identity = FsyncManifestIdentity { inode, dataset: self.dataset, mount: owner.dataset_mount_id() };
         drop(owner);
         let frames = read.post_hosted(directory, fence).map_err(|error| match error {
             FileSystemError::Store(tidefs_local_object_store::StoreError::Io { source, .. })
                 if source.kind() == std::io::ErrorKind::WouldBlock => Errno::EAGAIN,
             _ => Errno::EIO,
         })?;
-        Ok(Some(PendingFsyncManifest { frames, read, permit }))
+        Ok(Some(PendingFsyncManifest { frames, read, identity, read_credit }))
     }
 
     /// Use the verified predecessor in the same live flush path as the local read.
@@ -3281,13 +3298,24 @@ impl SharedPoolDatasetOwner {
 
     #[cfg(target_os = "linux")]
     fn materialize_hosted_fsync_manifest(&self, inode: InodeId, manifest: FsyncManifest) -> Result<()> {
-        let lane = &self.file_preparation[usize::from(self.attached)];
-        if !Arc::ptr_eq(&manifest.permit.0, lane) {
-            return Err(FileSystemError::Unsupported {
-                operation: "flush with hosted manifest", reason: "manifest belongs to another preparation lane",
-            });
+        let FsyncManifest { initial, identity, read_credit } = manifest;
+        let wrong_mount = || FileSystemError::Unsupported {
+            operation: "flush with hosted manifest", reason: "manifest belongs to another inode or mount",
+        };
+        if !Arc::ptr_eq(&read_credit.0, &self.fsync_manifest_reads)
+            || identity.inode != inode || identity.dataset != self.dataset
+        {
+            return Err(wrong_mount());
         }
-        let capture = self.capture_file_flush_after_manifest(self.lock_selected(), inode, Some(manifest.initial), manifest.permit)?;
+        let lane = &self.file_preparation[usize::from(self.attached)];
+        let (ticket, ready) = lane.reserve();
+        let permit = ready.unwrap_or_else(|| lane.wait(ticket));
+        let owner = self.lock_selected();
+        if owner.mounted_dataset_id() != identity.dataset || owner.dataset_mount_id() != identity.mount {
+            return Err(wrong_mount());
+        }
+        let capture = self.capture_file_flush_after_manifest(owner, inode, Some(initial), permit)?;
+        drop(read_credit);
         match capture {
             FileFlush::Materialized(_) => Ok(()),
             FileFlush::Captured(capture) => self.materialize_file_flush(capture.encode()).map(|_| ()),
@@ -3524,6 +3552,8 @@ impl SharedPoolDatasetOwner {
             member_read_workers: Arc::clone(&self.member_read_workers),
             open_file_reads: Arc::clone(&self.open_file_reads),
             file_preparation: self.file_preparation.clone(),
+            #[cfg(target_os = "linux")]
+            fsync_manifest_reads: Arc::clone(&self.fsync_manifest_reads),
             volume_preparation: Arc::clone(&self.volume_preparation),
             attached: true,
             dataset,
