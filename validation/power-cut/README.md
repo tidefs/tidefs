@@ -419,6 +419,21 @@ the secondary close failure and leave the label `ACTIVE`. A fresh guest
 verifies the previously synced bytes from both filesystems and the volume,
 then exports cleanly.
 
+The FUSE abort fix changed the child-close diagnostic; the existing gate
+stopped even though `cbf740f1e` still reported the child sync error and the
+busy root. `0a7303ef7` restores the diagnostic without weakening the gate.
+The exact installed `0a7303ef7` package passed refusal, failed retry with
+`ACTIVE` labels, and exact recovery and export in a fresh Linux
+`7.0.0-44-generic` guest. The root and child FUSE abort and normal mixed
+export checks also passed on this package.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Landed source archive | `02b6282285d45ac99035654478ac20ff62206dc4909261cd0d17cdb712dfc959` |
+| Installed CLI | `6ef7e21e1d09511b877adff1156b201be64994361ee71aab59100ff69b756278` |
+| Failed export retry console | `0f0eb834c19405b6fb3bf91a29f60a6719028243e54d8141c08b7d93d0b8e559` |
+| Fresh guest recovery console | `b07cab2be4b6c75b063b0743d6ec2431bafd13509bf4ec3e3d7d8895d592cfc4` |
+
 ## FUSE-owned ublk: recover after the shared owner is killed
 
 ```sh
