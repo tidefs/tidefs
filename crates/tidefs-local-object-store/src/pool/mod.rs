@@ -14735,6 +14735,42 @@ impl Pool {
         Ok(survivor_durable_index)
     }
 
+    // The verified predecessor is still the survivor's physical allocation.
+    // Do not enqueue it for retirement or append its bytes to the full member.
+    fn copy_missing_replica(
+        &mut self,
+        predecessor: &PlacementReceipt,
+        payload: &[u8],
+        replacement: usize,
+        authority: &[usize],
+    ) -> Result<PlacementReceipt> {
+        let key = predecessor.object_key;
+        self.ensure_receipt_replay_authority(predecessor)?;
+        validate_strict_receipt_structure(predecessor)?;
+        let mut receipt = self.plan_pool_wide_placement(IoClass::Data, key, payload.len(), authority)?;
+        receipt.generation = self.allocate_placement_receipt_generation()?;
+        receipt.payload_digest = predecessor.payload_digest;
+        for target in &mut receipt.targets {
+            target.stored_digest = receipt.payload_digest;
+        }
+        self.persist_active_labels_if_needed()?;
+        match self.devices[replacement].get(key)? {
+            None => { self.devices[replacement].put(key, payload)?; }
+            Some(bytes) if bytes == payload => {} // Retry after prepare, before selection.
+            Some(_) => return Err(StoreError::InvalidOptions {
+                reason: "missing-member rebuild found conflicting candidate payload",
+            }),
+        }
+        self.devices[replacement].sync_strict_pool_authority()?;
+        if self.devices[replacement].get(key)?.as_deref() != Some(payload) {
+            return Err(StoreError::InvalidOptions {
+                reason: "missing-member rebuild candidate does not match the survivor",
+            });
+        }
+        self.write_placement_receipt(authority, &receipt)?;
+        Ok(receipt)
+    }
+
     fn rebuild_missing_member_receipts(
         &mut self,
         mut evidence: DeviceReplacementEvidenceMarker,
@@ -14988,14 +15024,10 @@ impl Pool {
                     continue;
                 }
             };
-            let replacement_receipt = match self.put_pool_wide(
-                IoClass::Data,
-                key,
-                &payload,
-                &authority_indices,
-                OldReceiptPolicy::KnownCurrent(&predecessor),
+            let replacement_receipt = match self.copy_missing_replica(
+                &predecessor, &payload, evidence.device_index, &authority_indices,
             ) {
-                Ok((_stored, receipt)) => receipt,
+                Ok(receipt) => receipt,
                 Err(_) => {
                     subjects_failed = subjects_failed.saturating_add(1);
                     continue;

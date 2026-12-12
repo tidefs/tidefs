@@ -68,3 +68,23 @@ Print Assumptions no_read_without_strict_authority_and_manifest.
 Print Assumptions ordinary_read_requires_exact_generation.
 Print Assumptions advanced_generation_requires_the_exact_same_payload_transition.
 Print Assumptions verified_rebuild_prefix_can_serve_the_manifest.
+
+(* The recovery-only owner retains the authenticated source allocation. A
+   prepared candidate alone is not a new selection; only an exact, durable
+   candidate and a committed pair of receipts can select the new roster. *)
+Inductive CopyStage := SourceOnly | CandidateSynced | PairSelected.
+Definition prepare_copy (s : CopyStage) (source_exact candidate_synced : bool) :=
+  match s with
+  | SourceOnly => if source_exact && candidate_synced then CandidateSynced else SourceOnly
+  | _ => s
+  end.
+Definition select_copy (s : CopyStage) (receipts_committed : bool) :=
+  match s with
+  | CandidateSynced => if receipts_committed then PairSelected else CandidateSynced
+  | _ => s
+  end.
+Theorem retaining_source_selects_only_a_verified_durable_pair : forall a b c,
+  select_copy (prepare_copy SourceOnly a b) c = PairSelected <->
+    a = true /\ b = true /\ c = true.
+Proof. intros [] [] []; simpl; intuition discriminate. Qed.
+Print Assumptions retaining_source_selects_only_a_verified_durable_pair.
