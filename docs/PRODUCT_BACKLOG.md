@@ -5036,6 +5036,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — detach FUSE punches clipped at a short final chunk (snajpagent):**
+use actual EOF to recognize a fully covered short tail, verify any partial
+start chunk off-owner and preserve exact bytes and size. Keep buffered
+files on the guarded path and test held member reads on real mounts.
+
 **FUSE punches clipped at a chunk-aligned EOF verify the manifest and
 any partial start chunk outside the Pool lock.** An unrelated writer
 synced during held manifest and chunk reads; both baselines waited.
