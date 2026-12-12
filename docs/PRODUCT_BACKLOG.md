@@ -4446,6 +4446,30 @@ mode and the enclosing directory mode. This reproduces the admission gap;
 it does not qualify native interoperability or physical power loss.
 Manifest SHA-256: `12350163ce013596c6f87253d338623c9f824a9ba04ac1307020019a542f96a4`.
 
+`tidefs/tidefs@0a3b1ab49c23ff5840adacc38aa4b1409507e27c` factors the
+existing keyed filesystem-root transcript without changing its bytes or
+its BLAKE3 provider. A fixed byte-layout test passed. The four closed
+`OrdinaryNativeReadonly.v` theorems model exact keyed-root admission and
+refusal; they assume an exclusive current-root witness and exact checked
+bytes, not a proof of the kernel implementation or of BLAKE3. In the exact
+installed KVM package, a wrong key failed the actual read-only FUSE mount
+at the root authenticator, left no mount and preserved the full member
+hash; a fresh owner with the correct key recovered the exact file and
+modes. Native refusal remained unchanged. Installed evidence SHA-256:
+`c8f051e1aced39fb86cab2ba3f4534d4451e45873ddc9f4ce33345609caaf0fe`.
+
+**Taken — session b851, M3 shared ordinary Pool-root reader.** Separate
+held-member root verification from volume admission in
+`crates/tidefs-block-kmod/src/ordinary_receipt.rs`. Keep the selected Store
+index, placement reservation and verified root bytes together; the
+existing block consumer must keep exact root and typed catalog selection.
+Use `proofs/local-root/NativeCheckpointRead.v` and
+`proofs/mount-admission/OrdinaryNativeReadonly.v` to check the selected-root
+boundary before the refactor. Repeat the real Linux named handoff and
+checkpoint with `validation/ublk-to-native/run.py` against the installed
+module. No external API or new authority in this cut. Native VFS must
+add filesystem authentication and graph checks separately; not M3 acceptance.
+
 **Open: independent native Pool ownership.** The current canonical kernel
 validation carrier owns a single mount, not an independently imported Pool.
 `pool import --owner kernel` refuses before opening members and never falls back
