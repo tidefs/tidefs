@@ -675,6 +675,13 @@ exact covered effects. Missing or uncertain evidence cannot turn into a
 weaker success. A preselection refusal leaves the prior live state intact;
 uncertain selection requires fencing and recovery, not a clean retry.
 
+The [mounted mirror synchronous-write check](../../validation/performance/hosted-singleton/MIRROR-DSYNC-FLOOR.md)
+exercises this distinction on an existing file. With both members online,
+the direct `O_DSYNC` overwrite survived owner loss without a later sync or
+close. With one member explicitly offlined, it returned `EIO` and reopen
+recovered the old bytes. A faster ingest path must preserve both results;
+this check does not qualify a replay-only acknowledgment.
+
 [ForegroundAcknowledgement.v](../../proofs/local-root/ForegroundAcknowledgement.v)
 checks the reply against exact evidence and the requested floor. It keeps
 close error checks separate from recovery, and requires both recovery and
