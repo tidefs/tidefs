@@ -10553,6 +10553,11 @@ error fenced the owner, and explicit replay refused restored heads that
 predated the selected coverage. Qualify selector-write failures, media
 power loss, and recovery admission before enabling this path.
 
+**Taken — foreground storage redesign agent:** exercise short and
+completed-but-errored writes to the first ordinary receipt selector
+while publishing a reserved-log rename. Scope: disposable singleton
+fixture only; no changes to the common publisher or live rename.
+
 **Open — synchronous metadata and data integration.** Map actual
 carrier policies to the dataset log. Start with file `fsync` and one
 synchronous namespace operation, then qualify operation families. Do
