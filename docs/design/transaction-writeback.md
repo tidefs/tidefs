@@ -241,7 +241,7 @@ Unpaused run log SHA-256:
 In three unpaused mixed count runs per mode, the instrumented build
 `tidefs/tidefs@43e190360` attributed 432–450 member sync calls to closes
 with grouping off, and 286–364 to closes and shared seals combined
-with grouping on. Checkpoints drove 75–79% of member sync calls across
+with grouping on. Checkpoints drove 74–79% of member sync calls across
 those runs, mostly under file sync and rename. No counted sync call
 was in a checkpoint triggered by a close. Even though the close path
 saved calls, the total still varied in both directions across pairs.
