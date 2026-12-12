@@ -364,6 +364,110 @@ fn full_bank_finishes_a_move_into_an_existing_group() {
     eprintln!("full bank: existing group released source {source}, reused after {last} writes, exact cold images at {tip}");
 }
 
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity and project quotas"]
+fn retire_then_allocate_at_authoritative_tier_limit() {
+    let quota_tool = std::env::var_os("TIDEFS_TEST_QUOTA_TOOL").unwrap();
+    let quota_device = std::env::var_os("TIDEFS_TEST_QUOTA_DEVICE").unwrap();
+    let (f, volume) = Fixture::with_slots(64, Some(2));
+    let attr = Command::new("chattr")
+        .args(["-p", "91", "+P"])
+        .arg(&f.tier)
+        .status()
+        .unwrap();
+    assert!(attr.success());
+    let quota = |limit: Option<String>| -> (u64, u64) {
+        let out = Command::new(&quota_tool)
+            .arg(&quota_device)
+            .arg("91")
+            .args(limit)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let s = String::from_utf8(out.stdout).unwrap();
+        let mut fields = s.split_whitespace().map(|n| n.parse().unwrap());
+        (fields.next().unwrap(), fields.next().unwrap())
+    };
+    let (mut owner, dev, fd) = f.attach(
+        volume["generation"].as_u64().unwrap(),
+        volume["root_digest"].as_str().unwrap(),
+    );
+    let caps = fs::read_to_string(format!("/proc/{}/status", owner.0.id())).unwrap();
+    let effective = u64::from_str_radix(
+        caps.lines().find_map(|s| s.strip_prefix("CapEff:\t")).unwrap(), 16,
+    ).unwrap();
+    assert_eq!(effective & (1 << 24), 0, "owner can bypass ext4 quotas");
+    let rdev = fd.metadata().unwrap().rdev();
+    let seq = format!("/sys/dev/block/{}:{}/diskseq", libc::major(rdev), libc::minor(rdev));
+    let diskseq = fs::read_to_string(&seq).unwrap();
+    let status = f.job("status", None);
+    let token = status["instance"].as_str().unwrap();
+    let job = |want| {
+        f.job("recycle-one", Some(token));
+        f.wait(want)["generation"].as_u64().unwrap()
+    };
+    let write = |v| fd.write_all_at(&Page([v; 4096]).0, 0).unwrap();
+    let old_name = f.tier.join("tidefs-bank-0.tpack");
+    let other_name = f.tier.join("tidefs-bank-1.tpack");
+    write(0x11);
+    let first = job("complete");
+    let old = File::open(&old_name).unwrap();
+    let sealed = fs::read(&old_name).unwrap();
+    let (_, charged) = quota(None);
+    assert_eq!(charged % 1024, 0);
+    let limit = charged / 1024;
+    assert_eq!(quota(Some(limit.to_string())), (limit, charged));
+
+    write(0x22);
+    assert_eq!(job("failed"), first + 1);
+    // The vacant slot gets a quota refusal, but the predecessor is still live.
+    assert_eq!(old.metadata().unwrap().nlink(), 1);
+    assert_eq!(quota(None), (limit, charged));
+    assert!(!other_name.exists());
+    f.snap(&"09".repeat(16), token, first + 1);
+    write(0x33);
+    let cut = first + 3;
+    let before = fs::read(&f.member).unwrap();
+    assert_eq!(job("failed"), cut);
+    assert_eq!(old.metadata().unwrap().nlink(), 0, "vacant slot hid a safely retireable pack");
+    let mut held = vec![0; sealed.len()];
+    old.read_exact_at(&mut held, 0).unwrap();
+    assert_eq!(held, sealed);
+    assert_eq!(quota(None), (limit, charged));
+    assert_eq!(fs::read(&f.member).unwrap(), before);
+    assert_eq!(fs::read_dir(&f.tier).unwrap().count(), 0);
+
+    drop(old);
+    let (_, released) = quota(None);
+    assert!(released < charged);
+    assert_eq!(job("complete"), cut + 1);
+    assert_eq!(quota(None), (limit, charged));
+    let names = fs::read_dir(&f.tier).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(names.len(), 1);
+    let new_pack = fs::read(names[0].path()).unwrap();
+    assert_ne!(new_pack, sealed);
+    assert_eq!(fs::read_to_string(seq).unwrap(), diskseq);
+    assert_eq!(f.job("status", None)["instance"], token);
+    fd.sync_all().unwrap();
+    let mut expected = vec![0; 20480];
+    expected[..4096].fill(0x33);
+    let mut live = vec![0; expected.len()];
+    dev.read_exact_at(&mut live, 0).unwrap();
+    assert_eq!(live, expected);
+
+    owner.0.kill().unwrap();
+    assert_eq!(owner.0.wait().unwrap().signal(), Some(9));
+    drop(fd);
+    drop(dev);
+    let reader = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+    let view = reader.recover_pool(cut + 1).unwrap();
+    assert_eq!(view.stamp().generation.get(), cut + 1);
+    assert_eq!(view.read_volume(VOL, 0, expected.len()).unwrap(), expected);
+    expected[..4096].fill(0x22);
+    assert_eq!(view.read_volume_snapshot(VOL, [9; 16], 0, expected.len()).unwrap(), expected);
+    eprintln!("same limit {limit} KiB: charged {charged}, after pin closed {released}, new pack and exact cold images at {}", cut + 1);
+}
+
 fn exercise_append_pressure(queued_pressure: bool) {
     use tidefs_canonical_frame::{leaf_wire::Tree, root_wire::{self, Decoded}, HEADER_BYTES};
 
