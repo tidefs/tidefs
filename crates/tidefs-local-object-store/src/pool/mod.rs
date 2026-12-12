@@ -2651,6 +2651,9 @@ pub struct Pool {
     placement_epoch: u64,
     /// Topology epoch currently reflected by durable pool labels.
     persisted_label_epoch: Option<u64>,
+    /// Persistent incompatibility flags from the selected label family.
+    /// Administrative offline is derived from current device state instead.
+    persistent_label_incompat: u64,
     /// Next monotonic receipt generation for distinguishing same-topology
     /// rewrites of the same logical object.
     next_placement_receipt_generation: u64,
@@ -4525,6 +4528,7 @@ impl Pool {
             device_label_indices,
             placement_epoch: 1,
             persisted_label_epoch: None,
+            persistent_label_incompat: features::POOL_LABEL_V1,
             next_placement_receipt_generation,
             reserved_placement_receipt_generation_through,
             receipt_generation_authority_state: ReceiptGenerationAuthorityState::Converged,
@@ -5003,6 +5007,12 @@ impl Pool {
                         reason: "pool GUID mismatch across devices",
                     });
                 }
+                Some(_) if (saved_features_incompat ^ label.features_incompat)
+                    & !features::DEVICE_ADMIN_OFFLINE_INCOMPAT != 0 => {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "persistent incompatibility flags differ across pool labels",
+                    });
+                }
                 Some(_) => {}
             }
             // Collect device health state for restoration after import.
@@ -5373,6 +5383,7 @@ impl Pool {
             device_label_indices,
             placement_epoch: selected_topology_generation,
             persisted_label_epoch: Some(selected_topology_generation),
+            persistent_label_incompat: saved_features_incompat & !features::DEVICE_ADMIN_OFFLINE_INCOMPAT,
             next_placement_receipt_generation,
             reserved_placement_receipt_generation_through,
             receipt_generation_authority_state: ReceiptGenerationAuthorityState::Converged,
@@ -5640,7 +5651,7 @@ impl Pool {
                 | features::DEVICE_LAYOUT_V1
                 | features::TOPOLOGY_ROSTER_V1,
             features_incompat: {
-                let mut flags = features::POOL_LABEL_V1;
+                let mut flags = self.persistent_label_incompat | features::POOL_LABEL_V1;
                 if self.devices.iter().any(|d| d.is_encrypted()) {
                     flags |= features::ENCRYPTION_INCOMPAT;
                 }
@@ -32417,6 +32428,12 @@ mod tests {
         assert!(
             imported.is_locked(),
             "pool opened without encryption key must be locked"
+        );
+        assert_ne!(
+            imported.build_label(0, &imported.devices[0]).features_incompat
+                & features::ENCRYPTION_INCOMPAT,
+            0,
+            "label construction must retain selected encryption without a live device wrapper",
         );
         assert_eq!(
             imported.next_placement_receipt_generation, 0,

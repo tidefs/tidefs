@@ -252,3 +252,19 @@ Proof. reflexivity. Qed.
 
 Print Assumptions first_debt_refuses_old_writer_after_either_copy_loss.
 Print Assumptions first_debt_requires_both_exactly_read_labels.
+
+(* Persistent refusal bits come from the selected owner, not from the
+   mutable state used to regenerate the administrative-offline bit. *)
+Definition rewrite_label_witness persistent_guard :=
+  if persistent_guard : bool then ProtectedLabel else LegacyLabel.
+
+Theorem rewriting_either_guarded_copy_preserves_refusal guard first_copy keep :
+  guard = true ->
+  let new := rewrite_label_witness guard in
+  let p := if first_copy : bool then new else ProtectedLabel in
+  let b := if first_copy then ProtectedLabel else new in
+  let '(primary, backup) := lose_one keep p b in
+  old_writer_may_open primary backup = false.
+Proof. intros ->. destruct first_copy, keep; reflexivity. Qed.
+
+Print Assumptions rewriting_either_guarded_copy_preserves_refusal.
