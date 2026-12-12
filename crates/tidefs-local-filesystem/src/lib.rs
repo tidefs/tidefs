@@ -3126,20 +3126,20 @@ impl SharedPoolDatasetOwner {
             }
             let grain = u64::from(content_chunk_size());
             let available = record.size.saturating_sub(offset);
-            if available == 0 || (length > available && record.size % grain != 0) {
+            if available == 0 {
                 return None;
             }
             let effective_length = length.min(available);
-            let aligned = offset % grain == 0 && effective_length % grain == 0;
+            let whole_chunks = punch_covers_whole_chunks(offset, effective_length, record.size, grain);
             let read = owner.mounted_content_reader().prepare_initial_patch_manifest(&record).ok().flatten()?;
-            Some((read, aligned))
+            Some((read, whole_chunks))
         })();
-        let (owner, retained, edges) = if let Some((read, aligned)) = read {
+        let (owner, retained, edges) = if let Some((read, whole_chunks)) = read {
             drop(owner);
             let confirmed = read.read_confirmed().ok().flatten();
             let owner = self.lock_selected();
             if let Some((retained, receipt)) = confirmed {
-                if aligned {
+                if whole_chunks {
                     (owner, Some(retained), None)
                 } else {
                     let plan = owner.inode(inode).ok().and_then(|record| {
@@ -14145,7 +14145,7 @@ impl PoolDatasetOwner {
                 return reader.current_punch_edges(&record, manifest, edges, offset, effective_length)
                     .map_or((None, [None, None]), |(layout, edges)| (Some(layout), edges));
             }
-            (reader.current_aligned_punch_layout(&record, manifest, offset, effective_length), [None, None])
+            (reader.current_whole_chunk_punch_layout(&record, manifest, offset, effective_length), [None, None])
         });
         let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
         let pool_store = self.store.pool_mut().pool_store_mut();

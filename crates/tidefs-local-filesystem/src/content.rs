@@ -1137,7 +1137,7 @@ impl<'a> MountedContentReadAuthority<'a> {
         self.prepare_initial_patch_manifest(record).ok().flatten()
     }
 
-    pub(crate) fn current_aligned_punch_layout<'manifest>(
+    pub(crate) fn current_whole_chunk_punch_layout<'manifest>(
         &self,
         record: &InodeRecord,
         retained: &'manifest RetainedPatchManifest,
@@ -1147,7 +1147,7 @@ impl<'a> MountedContentReadAuthority<'a> {
         let layout = self.current_patch_layout(record.inode_id, record, retained)?;
         let ContentLayout::Chunked(manifest) = layout else { return None; };
         let grain = u64::from(manifest.chunk_size);
-        (length != 0 && offset % grain == 0 && length % grain == 0).then_some(layout)
+        punch_covers_whole_chunks(offset, length, record.size, grain).then_some(layout)
     }
 
     pub(crate) fn current_confirmed_resize_layout<'manifest>(
@@ -1247,10 +1247,7 @@ impl<'a> MountedContentReadAuthority<'a> {
         };
         let grain = u64::from(layout.chunk_size);
         let available = record.size.saturating_sub(offset);
-        if length > available && record.size % grain != 0 {
-            return None;
-        }
-        let indices = punch_boundary_indices(offset, length.min(available), grain)?;
+        let indices = punch_boundary_indices(offset, length.min(available), record.size, grain)?;
         self.capture_confirmed_manifest_rows(layout, record, indices, receipt)
     }
 
@@ -1303,7 +1300,7 @@ impl<'a> MountedContentReadAuthority<'a> {
     ) -> Option<(&'edge ContentLayout, BorrowedBoundaryRows<'edge>)> {
         let layout = self.current_patch_layout(record.inode_id, record, retained)?;
         let ContentLayout::Chunked(manifest) = layout else { return None; };
-        let indices = punch_boundary_indices(offset, length, u64::from(manifest.chunk_size))?;
+        let indices = punch_boundary_indices(offset, length, record.size, u64::from(manifest.chunk_size))?;
         let mut verified = [None, None];
         for ((slot, expected), edge) in verified.iter_mut().zip(indices).zip(edges) {
             match (expected, edge) {
@@ -4775,20 +4772,20 @@ fn write_chunked_content_with_patch_batch_from_layout<S: ContentWriteStore>(
     })
 }
 
-fn punch_boundary_indices(offset: u64, length: u64, grain: u64) -> Option<[Option<u64>; 2]> {
+pub(crate) fn punch_covers_whole_chunks(offset: u64, length: u64, eof: u64, grain: u64) -> bool {
+    length != 0 && offset % grain == 0 && (length % grain == 0 || length == eof.saturating_sub(offset))
+}
+
+fn punch_boundary_indices(offset: u64, length: u64, eof: u64, grain: u64) -> Option<[Option<u64>; 2]> {
     if length == 0 {
         return None;
     }
     let end = offset.checked_add(length)?;
     let first = offset / grain;
     let last = (end - 1) / grain;
-    if first == last && length < grain {
-        return Some([Some(first), None]);
-    }
-    // Keep only partial boundaries in request order. Full chunks are
-    // dropped without reading their payload, including aligned edges.
-    match (offset % grain != 0, end % grain != 0) {
-        (true, true) => Some([Some(first), Some(last)]),
+    // EOF can complete a short final chunk without an aligned end.
+    match (offset % grain != 0, end != eof && end % grain != 0) {
+        (true, true) => Some([Some(first), (first != last).then_some(last)]),
         (true, false) => Some([Some(first), None]),
         (false, true) => Some([Some(last), None]),
         (false, false) => None,
