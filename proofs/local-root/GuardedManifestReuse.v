@@ -123,3 +123,24 @@ Section Write.
     manifest_fits body receipt limit = true -> body <= limit /\ receipt <= 4096.
   Proof. unfold manifest_fits. rewrite andb_true_iff, !Nat.leb_le. auto. Qed.
 End Write.
+
+Section ShrinkTail.
+  Context {Bytes : Type}.
+  Variable prefix : nat -> Bytes -> Bytes.
+
+  (* Detachment supplies one decoded row, not permission to change EOF.
+     Both the manifest's exact row and its physical birth must still match. *)
+  Definition shrink_tail same_row same_birth (verified : option Bytes) fresh len :=
+    prefix len (if (same_row && same_birth)%bool then
+                  match verified with Some bytes => bytes | None => fresh end
+                else fresh).
+
+  Theorem shrink_tail_matches_guarded row birth verified fresh len :
+    (forall bytes, row = true -> birth = true -> verified = Some bytes -> bytes = fresh) ->
+    shrink_tail row birth verified fresh len = prefix len fresh.
+  Proof. destruct row, birth, verified; cbn; auto. intros Equal. now rewrite (Equal b). Qed.
+
+  Theorem shrink_tail_replaced_birth row verified fresh len :
+    shrink_tail row false verified fresh len = prefix len fresh.
+  Proof. destruct row; reflexivity. Qed.
+End ShrinkTail.
