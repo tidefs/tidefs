@@ -4375,10 +4375,12 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — bounded cold allocation check for clean FUSE truncate (snajpagent):**
-move strict verification of up to seven committed chunk rows off-owner on
-the first truncate after reopen. Recheck all births before using the result;
-keep larger files, refusal, tail install, reclaim and selection guarded.
+**Bounded cold allocation check for clean FUSE truncate:** the first
+truncate after reopen verified seven committed chunk rows outside the Pool
+owner. An unrelated writer synced during a held read on both mounts, and
+also when the held row was beyond the new EOF. The `a32b6c4be` baselines
+and the larger cold-file control waited. Every row must still match its
+current birth. Reopen verified exact retained bytes and zero regrowth.
 
 **Leased tail read for a clean partial FUSE truncate:** on primary and
 attached mounts, an unrelated writer synced during the held payload read

@@ -89,7 +89,13 @@ Use `--overwrite-admission shrink-tail` to hold the actual chunk read
 instead of the manifest read. A synced write to an earlier chunk primes
 the allocation cache without replacing the tail. Run with `--expect-wait`
 on the baseline and `--require-overlap` on the candidate. The
-`shrink-tail-cold --expect-wait` control skips priming and still waits.
+`shrink-tail-cold --expect-wait` control skips priming and is too large
+for bounded verification.
+
+Use `--overwrite-admission shrink-cold-batch` for a cold file with seven
+committed chunks. Use `--expect-wait` on the baseline and `--require-overlap`
+on the candidate. `shrink-cold-removed` holds the read of a chunk beyond
+the new EOF instead; the allocation check must still verify that row.
 
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
