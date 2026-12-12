@@ -1237,6 +1237,8 @@ def main():
                    help='cut the mirror release after the first member syncs retirement')
     p.add_argument('--mixed-release-oversized', action='store_true',
                    help='with --mixed-release-cursor, release a volume larger than one worker scan')
+    p.add_argument('--mixed-release-seal-cut', choices=('before', 'first'),
+                   help='cut the singleton large release before or after its first serial selector sync')
     p.add_argument('--mixed-release-scrub', action='store_true',
                    help='with --mixed-release-cursor, hold a scrub pin on the earlier release')
     p.add_argument('--mixed-release-inventory-cut', action='store_true',
@@ -1406,6 +1408,8 @@ def main():
         p.error('--mixed-release-mirror-cut requires a plain mirror release cursor')
     if opts.mixed_release_oversized and not opts.mixed_release_cursor:
         p.error('--mixed-release-oversized requires --mixed-release-cursor')
+    if opts.mixed_release_seal_cut and (not opts.mixed_release_oversized or opts.mixed_release_mirror):
+        p.error('--mixed-release-seal-cut requires --mixed-release-cursor --mixed-release-oversized without a mirror')
     if opts.mixed_release_scrub and (not opts.mixed_release_cursor or opts.mixed_release_oversized):
         p.error('--mixed-release-scrub requires --mixed-release-cursor without --mixed-release-oversized')
     if opts.mixed_release_inventory_cut and not opts.mixed_release_reuse:
@@ -1537,6 +1541,27 @@ def main():
                  forbid=('M2:mixed-release-drained ', 'M2:volume-reclaim-debt-drained'))
             boot(opts, 'mixed-release-cold:volume-first', disk, members=peers,
                  extra_cmdline='tidefs_release_recovery=1',
+                 expect=('M2:mixed-release-cold-exact', 'M2:mixed-clean-export'))
+            return
+        if opts.mixed_release_seal_cut:
+            phase = opts.mixed_release_seal_cut
+            marker = 'M2:release-before-seal ' if phase == 'before' else 'M2:release-first-seal-synced '
+            boot(opts, 'mixed-release-live:volume-first', disk, extra_cmdline=f'{cmdline} tidefs_release_cut={phase}-seal',
+                 cut_when=(marker,), expect=('M2:mixed-release-held', 'M2:mixed-release-synced',
+                     'M2:mixed-release-oversized ', 'M2:volume-reclaim-debt-held '),
+                 forbid=('M2:volume-reclaim-debt-drained', 'M2:mixed-release-live-exact'))
+            with disk.open('rb') as member:
+                seats = []
+                for offset in (274432, 278528):
+                    member.seek(offset)
+                    magic, generation = struct.unpack('<8sQ', member.read(16))
+                    if magic != b'TFRAWSEL':
+                        raise RuntimeError(f'{phase}: missing serial selector')
+                    seats.append(generation)
+            if seats != ([2, 2] if phase == 'before' else [2, 3]):
+                raise RuntimeError(f'{phase}: unexpected serial selector pair {seats}')
+            boot(opts, 'mixed-release-cold:volume-first', disk,
+                 extra_cmdline=f'{cmdline} tidefs_release_recovery=1',
                  expect=('M2:mixed-release-cold-exact', 'M2:mixed-clean-export'))
             return
         boot(opts, 'mixed-release-live:volume-first', disk, members=peers, extra_cmdline=cmdline,

@@ -740,6 +740,10 @@ static _Thread_local int release_retire_fd = -1;
 static _Thread_local off64_t release_retire_offset;
 static _Thread_local unsigned char release_retire_header[96];
 
+static _Thread_local int release_seal_fd = -1;
+static _Thread_local off64_t release_seal_offset;
+static _Thread_local unsigned char release_seal_selector[88], release_seal_prior[88];
+
 static _Thread_local int mirror_inventory_fd = -1;
 static _Thread_local unsigned char mirror_inventory_selector[88];
 static _Thread_local off64_t mirror_inventory_offset;
@@ -772,6 +776,30 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
         release_inventory_offset = offset;
         memcpy(release_inventory_prior, other, sizeof other);
         memcpy(release_inventory_first, buf, count);
+    }
+    if (span && offset == 278528 && le64_at((const unsigned char *)buf + 8) == 3 &&
+        (!access("/cut-release-before-seal", F_OK) ||
+         !access("/cut-release-first-seal", F_OK))) {
+        struct stat target, opened;
+        if (stat("/dev/vda", &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode)) _exit(68);
+        if (target.st_rdev == opened.st_rdev) {
+            unsigned char prior[88], other[88], descriptor[80];
+            uint64_t tip = le64_at((const unsigned char *)buf + 16);
+            if (pread(fd, prior, sizeof prior, offset) != sizeof prior ||
+                pread(fd, other, sizeof other, 274432) != sizeof other ||
+                memcmp(prior, other, sizeof prior) || memcmp(prior, "TFRAWSEL", 8) ||
+                le64_at(prior + 8) != 2 || pread(fd, descriptor, sizeof descriptor, tip) != sizeof descriptor ||
+                memcmp(descriptor, "TFRAWDES", 8) || le64_at(descriptor + 8) != 3 ||
+                le64_at(descriptor + 72) != 0) _exit(68);
+            if (!access("/cut-release-before-seal", F_OK)) {
+                mark("release-before-seal", offset, 3);
+                for (;;) pause();
+            }
+            release_seal_fd = fd;
+            release_seal_offset = offset;
+            memcpy(release_seal_selector, buf, count);
+            memcpy(release_seal_prior, other, sizeof other);
+        }
     }
     if (span && !access("/mirror-inventory-cut-armed", F_OK)) {
         uint64_t generation = le64_at((const unsigned char *)buf + 8);
@@ -972,6 +1000,17 @@ int fdatasync(int fd)
             memcmp(first, release_inventory_first, sizeof first) ||
             memcmp(prior, release_inventory_prior, sizeof prior)) _exit(68);
         mark("release-first-inventory-synced", release_inventory_offset, 3);
+        for (;;) pause();
+    }
+    if (fd >= 0 && fd == release_seal_fd) {
+        unsigned char first[88], prior[88];
+        int rc = real(fd);
+        if (rc) return rc;
+        if (pread(fd, first, sizeof first, release_seal_offset) != sizeof first ||
+            pread(fd, prior, sizeof prior, 274432) != sizeof prior ||
+            memcmp(first, release_seal_selector, sizeof first) ||
+            memcmp(prior, release_seal_prior, sizeof prior)) _exit(68);
+        mark("release-first-seal-synced", release_seal_offset, 3);
         for (;;) pause();
     }
     if (fd >= 0 && fd == mirror_inventory_fd) {

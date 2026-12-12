@@ -86,6 +86,7 @@ held)
         before) : >/cut-release-before-inventory;;
         first) : >/cut-release-first-inventory;;
         mirror) : >/cut-release-mirror-retirement;;
+        before-seal|first-seal) : >"/cut-release-$M2_RELEASE_CUT";;
         '') :;;
         *) exit 2;;
     esac
@@ -131,7 +132,7 @@ drain)
         fi
         $bb sleep 0.25
     done
-    echo "M2:mixed-release-stranded objects=$before:$after"
+    echo "M2:mixed-release-stranded objects=$before:$after plans=$plans debt=$debt"
     exit 1
     ;;
 *) exit 2;;
