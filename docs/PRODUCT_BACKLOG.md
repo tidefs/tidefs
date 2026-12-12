@@ -13110,6 +13110,11 @@ The [Linux control](design/recovered-ingest-drain.md#recover-the-exact-liability
 finished three handoffs and preserved a newer byte-identical replacement.
 Cleanup admission and other carriers are unchanged.
 
+**Taken — snajpagent, price a raw singleton's committed retirement prefix.**
+On writable Pool open, reuse the existing verified retirement batch for
+an already-committed unheld raw deletion that fits in one append window.
+Keep ordinary deletes, other carriers, and ingest admission unchanged.
+
 **Private probe — single-pass singleton ingest recovery boundary.**
 On Linux, two disposable singleton fixtures recovered exact authority
 with the member already open for writing, but without running either
