@@ -268,6 +268,27 @@ changing the member image. The test does not qualify whole-root
 rollback, power loss, or log reuse. All 111 Pool runtime regression tests
 passed.
 
+### Older root selectors over a newer log
+
+The control restored only the three ordinary receipt selector rows from
+before activation. Those rows still named a root with the extent bound.
+The newer reserved-log heads and record stayed in place. The previous
+CLI mounted the old name with the original inode and payload.
+
+The candidate checks three sectors for a bound inactive extent: both
+heads must match zero or a prefix of their expected empty encoding, and
+the first record slot must be zero. The same three-sector check protects
+initialization. Read-only and writable imports refused the rolled-back
+selectors without writing. Restoring the successor selectors reproduced
+the original image digest and the mounted rename. Read-only import
+still admitted an empty reservation and interrupted empty-head staging.
+All 111 Pool runtime regression tests passed.
+
+A root from before the binding has no extent to check. Rolling back
+both the root and the log can also erase the evidence. Neither case is
+covered by this trial. The publisher and ordinary acknowledgment path
+are unchanged.
+
 | Item | Revision or SHA-256 |
 | --- | --- |
 | Base revision | `0321be620371e7d402d06aaa4be95b918ff1908e` |
@@ -327,3 +348,10 @@ passed.
 | Reserved log activation Linux CLI | `37ea0fe69f2360f4604d9483020209ef51b79bd3be586a11d13c5bc3dcc96029` |
 | Activation and Pool regression log | `e9472715253fbf748673da73888a9871fe1136c001033a240710a5181a973f51` |
 | Activation Rocq log | `81f586bfbd3f35f05ac2932a6cd4ef157b02ce0c30264f58f2f74067791cf9bf` |
+| Selector rollback control fixture | `409eee56a30233e87792d34a4c14b64c8104b754` |
+| Selector rollback control Linux CLI | `37ea0fe69f2360f4604d9483020209ef51b79bd3be586a11d13c5bc3dcc96029` |
+| Selector rollback control log | `056941228f4eb3628b9fd6cfa37fed7141a3a2793b9c8c028651e8ef9af5bbcb` |
+| Selector rollback refusal trial tip | `f7128ae1f5cf8c0d9eee8ce489117551dbd16b6c` |
+| Selector rollback refusal Linux CLI | `b3f2674ccee0b9e1ccf49fb26f7d2b818f0d44c4ad2c53c7ab8dd4d0a0b00350` |
+| Selector rollback refusal and Pool regression log | `f3d635e349c823b012951d91bef589244a645b83713d589c55094fd7a3c1c32e` |
+| Selector rollback admission Rocq log | `81f586bfbd3f35f05ac2932a6cd4ef157b02ce0c30264f58f2f74067791cf9bf` |

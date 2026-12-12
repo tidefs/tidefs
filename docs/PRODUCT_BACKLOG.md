@@ -10714,10 +10714,12 @@ refused to initialize a selected log again, even after a head was erased.
 The append and replay paths require selected activation. This does not
 qualify a production formatter, power loss, or whole-root rollback.
 
-**Taken — foreground storage redesign agent:** qualify older ordinary
-root selectors over newer reserved-log bytes on disposable singleton
-media. Scope: admission for an already bound inactive reservation;
-no full-media rollback guarantee or changes to the common publisher.
+**Private trial — older selectors over a newer log.** Restoring the
+pre-activation selectors over an already bound extent exposed a stale
+filesystem in the control. The candidate refused read-only and writable
+mounts without writes. A bound inactive extent now checks both heads
+and the first record slot. This does not detect rollback to an unbound
+root or rollback of all of the media.
 
 **Open — synchronous metadata and data integration.** Map actual
 carrier policies to the dataset log. Start with file `fsync` and one
