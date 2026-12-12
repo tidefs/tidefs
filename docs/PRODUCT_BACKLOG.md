@@ -1742,9 +1742,9 @@ Refill log SHA-256: `98799f99610cb16919af53b751df007f58bd7d92a3a9dcde49cce9f599a
 | Clustered mounted filesystem | [Installed four-carrier recovery](#installed-four-carrier-recovery-cases) on `b278c297` refused minority read, write, and sync, then recovered exact edits on all three original members after cold and warm lost-reply cuts. [Offline-verified `7254d247`](#clustered-recovery-with-an-offline-verified-cli) repeated minority refusal and exact overwrite recovery. [Capacity refusal and smaller-voter catch-up](#installed-selector-reader-and-capacity-cases) passed on their named builds. [Lost resize reply and second replay cut](#independent-offline-operator-recovery-e44f08ca) passed on `e44f08ca`. | Repeat capacity, replay, and fencing across the supported roster on the accepted build. The [overwrite diagnostic](#clustered-fuse-overwrite-openzfs-reference) missed the OpenZFS target and does not qualify performance at equivalent durability and topology. |
 | Clustered block volume | [Installed `b278c297`](#installed-four-carrier-recovery-cases) distinguished unconfirmed attachment from committed busy. [Offline-verified `7254d247`](#clustered-recovery-with-an-offline-verified-cli) repeated lone-voter refusal and recovered 1,024 blocks over RXE. [Drained voter replacement](#installed-voter-replacement-reads-and-auxiliary-quota-refusal) preserved exact warm and cold reads on `bcc94346`. [Fixed-geometry refusal](#clustered-block-volume-geometry-and-local-resize-admission) preserved the selected volume and allowed the next writer. | [First cold read during source Raft rejoin](#installed-first-cold-read-at-the-raft-rejoin-boundary) returned `EIO` in both rejoin trials on offline-verified `fc2b756d`; the held-cut control recovered exact bytes. No causal fix is verified. [Warm recovery](#installed-combined-recovery-and-refill-repeat) also returned intermittent `EIO` on an earlier build. Repeat sustained I/O and leader/route loss on a combined fix. The loopback/zvol comparison missed both performance measures and does not cover physical failure domains. |
 
-The local FUSE row also needs the [second-manifest receipt overlap
-check](#default-package-second-manifest-receipt) on an accepted default
-package. The [named virtiofs handoff](#ordinary-local-virtiofs-handoff)
+The default package passed the [bounded FUSE manifest receipt overlap
+check](#default-package-second-manifest-receipt) on `e05c7965`; repeat it
+on the accepted revision. The [named virtiofs handoff](#ordinary-local-virtiofs-handoff)
 covered clean handback, inherited read-only access, and VMM loss. Guest
 POSIX coverage and matched performance remain open.
 
@@ -7394,13 +7394,31 @@ checks passed. Chunk receipt selection and final publication remain guarded.
 
 <a id="default-package-second-manifest-receipt"></a>
 
-**Taken — session four, installed local FUSE verification.** Repeat the
-second-manifest receipt hold on the default package, with a disjoint root
-`fsync`, an ineligible guarded control, and exact file and sparse-hole
-verification after cold reopen. This checks the existing detached write
-path. It does not change fresh-file replay admission, physical space
-reuse, or the feature and durability defaults; it does not qualify
-sustained OpenZFS performance.
+**Installed — bounded FUSE writes leave the owner available during a predecessor read.**
+On default Nix `tidefs/tidefs@e05c7965` and stock Linux `7.0.0-44-generic`,
+a disjoint root file completed `fsync` while the second exact manifest
+receipt read for a two-chunk overwrite was held. It also completed while
+the second manifest-body read for a sparse-to-data overwrite was held
+and the child `fsync` was still pending. Both writes and the uninstrumented
+control reopened with exact contents. The root waited at the first receipt
+read for a three-partial overwrite, and at both first and second receipt
+reads for an over-budget manifest. Those controls reopened exactly too.
+A second-body hold missed the three-partial path; that run did not test
+serialization and was not counted as a pass.
+
+Rocq checked exact-stamp and retirement rules in
+[`DetachedWritePreparation.v`](../proofs/local-root/DetachedWritePreparation.v)
+and [`DetachedReceiptFrontier.v`](../proofs/local-root/DetachedReceiptFrontier.v).
+These rules do not prove scheduler progress or durability on physical media.
+The [mounted fixture](../validation/local-write-preparation/README.md)
+checked ordering and export/reopen, not elapsed-time parity, owner loss, or
+a new authenticated offline transfer. Repeat on the accepted revision.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Installed CLI | `0b757cd646107211c9da74b723f43d8073f089f3afae76a362b1cd5a62a7b90a` |
+| Mounted overlap and initial control | `66487f5a2473e497029e05ac63240630eee895a465c79d35605cdee75efe2aa9` |
+| Guarded receipt controls | `6cedc5c5d6ba83d29b8cfe1e98a7dfcc03667d6dbba18247e4f2243b391d57e5` |
 
 **Bounded empty-base FUSE preparation with policy observation:** in the
 Linux `tidefs-local-filesystem/full` build, the root `fsync` finished while
@@ -33748,6 +33766,16 @@ or admit incomplete rosters.
 
 CLI SHA-256: `0b757cd646107211c9da74b723f43d8073f089f3afae76a362b1cd5a62a7b90a`.
 NAR: `sha256-JOT0zn1d83N+uoovu7PocvS1HWRc33x1PYzJ0w7BezY=`.
+
+An independent stock-Linux run on default Nix `tidefs/tidefs@e05c7965`
+matched that CLI digest. The pre-fix `tidefs/tidefs@3f6081ae` refused
+without a disk. Both member images stayed byte-identical across the
+read-only attempt in both arms. The landed build served all 8 MiB,
+refused writes, exported, recovered after the repair cut, and reopened
+the next acknowledged write. This is separate from the
+[missing receipt copy after mirror rebuild](#offline-rebuilt-grants-missing-receipt).
+Independent run SHA-256:
+`9294080520551036642b49f8959303a6ad768299808467a899bf7080d5bba03e`.
 
 **Installed — a named ublk mirror reopens after a split receipt reservation.**
 On a complete, ordinary raw two-member mirror, the admitted import claim
