@@ -11022,9 +11022,10 @@ checks passed. Durable writes still took 322 ms versus 303 ms for the
 strict 1 MiB control; the small-read batch took 226 ms versus 2,645 ms.
 The prototype remains off master.
 
-**Taken — shared execution redesign:** inject a post-barrier readback
-failure in the one-seal content-unit pilot. Use the existing executable
-and a disposable mounted Pool; do not change production error paths.
+**Private mounted trial — failed readback.** After a successful member
+barrier, an injected readback `EIO` left the combined batch on the member
+without selecting the new file. The mounted retry failed until reopen.
+See the [readback failure fixture](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#failed-readback-after-the-member-barrier).
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

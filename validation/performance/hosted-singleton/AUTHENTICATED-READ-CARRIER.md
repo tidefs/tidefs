@@ -397,3 +397,31 @@ does not qualify OpenZFS throughput or general write-side use.
 | Cut and corruption log | `87649a921ac6dd9725c787b5938ee6bca7636e06221e07de99e9dcc54aedc825` |
 | Write trace | `8b61e5341dbece0ac7476f732cad60b532abc718e961635fa3be083982a66a85` |
 | 18 measured rows | `e0e3193eeff24173e90e0698c53199350b1428354c8135636f8ca6302d8141eb` |
+
+## Failed readback after the member barrier
+
+A successful member `fdatasync` did not authorize publication on its own.
+The fixture returned `EIO` once from the subsequent coalesced readback.
+It matched the owned member and the exact offset and length of the
+append containing the private mapping. The trace showed one complete
+member write and one data barrier before the injection. The owner thread
+issued no further writes or syncs before the fixture killed the owner.
+
+The initial `fsync`, a second `fsync` on the same descriptor, and
+`close` all returned `EIO`. The new payload and mapping bytes were on
+the member. Read-only import still returned the previous empty file
+and the exact synced guard. A fresh writable import accepted a retry;
+the next read-only import returned the exact 1 MiB file and guard.
+
+The fixture used the same executable as the one-seal trial. It added
+no runtime fault hook. Build `unit-readback-fault.c` as a shared library
+and pass it to `mounted-unit-cuts.py` with `--readback-fault` in the same
+private Linux mount namespace. This qualifies the post-barrier readback
+error for this singleton batch, not a power-loss event or other layout.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Trial branch with failure reproducer | `45d13a3345e652fc82287e6b3b718a4e302523bb` |
+| Executable | `1f2975ff69514fafeda803f81860a9de7b817e302867eedf6a210340739d4d0e` |
+| Mounted failure log | `15713c32f8f21dee21452d743c89df776e4071eac30e99bd8e0a0c313cf79885` |
+| Member and FUSE trace | `5d5e25eb62598bdfcb8011937c083bf543568f1882366898d1f987fb29c79160` |
