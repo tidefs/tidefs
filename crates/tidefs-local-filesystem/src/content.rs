@@ -790,7 +790,7 @@ impl RetainedPatchManifest {
         let shorter = size.min(layout.file_size);
         let tail = (shorter % grain != 0).then_some(shorter / grain);
         let ColdAllocationRead { rows, births, read } = plan;
-        let parent_confirmed = size > layout.file_size && layout.file_size % grain == 0;
+        let parent_confirmed = size > layout.file_size;
         let read = if parent_confirmed { read.with_metadata_confirmation()? } else { read };
         // The extra read is the manifest's exact receipt and payload, not a row.
         let checked = read.read_map(None, |index, bytes, _| {
