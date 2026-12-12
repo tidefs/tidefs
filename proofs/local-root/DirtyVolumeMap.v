@@ -615,3 +615,22 @@ Proof.
   intros Same. unfold first_flush_with_plan.
   destruct prepared as [p|]; [now rewrite (Same p eq_refl)|reflexivity].
 Qed.
+
+(* Reacquisition checks both exact predecessors and the joint credit.
+   A clean decline returns no pair, so the two serial requests remain live. *)
+Definition select_first_flush_pair {A : Type}
+    (left_live right_live joint_credit : bool) (left right : A) :=
+  if left_live && right_live && joint_credit then Some (left, right) else None.
+
+Theorem standalone_prepared_first_pair_matches_guarded {A : Type}
+    left_live right_live joint_credit (prepared_left prepared_right left right : A) :
+  prepared_left = left -> prepared_right = right ->
+  select_first_flush_pair left_live right_live joint_credit prepared_left prepared_right =
+  select_first_flush_pair left_live right_live joint_credit left right.
+Proof. now intros -> ->. Qed.
+
+Theorem standalone_prepared_first_pair_has_no_partial_selection {A : Type}
+    left_live right_live joint_credit (left right : A) :
+  select_first_flush_pair left_live right_live joint_credit left right = Some (left, right) ->
+  left_live = true /\ right_live = true /\ joint_credit = true.
+Proof. now destruct left_live, right_live, joint_credit; simpl; try discriminate. Qed.
