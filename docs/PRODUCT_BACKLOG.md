@@ -13040,6 +13040,10 @@ separate a reservation that unrelated edits can carry from an exact
 assignment that pins its predecessor. Release after completion requires
 selected retirement and ended custody. No runtime or wire change.
 
+**Taken — snajpagent, check required dependency refusal before Runtime reclaim.**
+Exercise the existing root dependency opener on a raw singleton. No
+change to Pool-root encoding or the protected import path.
+
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left
 261,427 bytes, too little for a 512 KiB modeled drain. Reserving the drain
