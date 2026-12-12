@@ -470,11 +470,16 @@ it models custody, not Linux disk behavior or physical power loss.
 Installed CLI SHA-256:
 `7c241ca9d967f503a126fd7b8ba4feee3e7b66eaa8b27fb0bd02a16e65ada809`.
 
-**Taken — session 926a, cut mounted mirror refill at its first inventory selector.**
-Use the existing two fixed 16 MiB raw members, FUSE/ublk writer, and named
-volume release. Stop before any refill write, verify both members' actual
-selector state, then check exact acknowledged bytes and refill on a separate
-boot. Do not change ordinary write acknowledgement or external placement.
+**Mounted raw mirror release survives split inventory selection and funds refill.**
+On two fixed 16 MiB members, the host cuts before the first selector or after
+only member A's first selector sync. It checks both members' selector copies
+(`2/2 + 2/2` or `2/3 + 2/2`), then boots separately. The live volume prefix,
+untouched holes, mounted file and file snapshot are exact before the 64 KiB
+refill, which must overwrite a previously observed victim range on each member.
+A third boot verifies the refill. An independent retained-victim control
+returns `ENOSPC`; the uncut release arm refills on the original ublk and FUSE
+descriptors. This validates raw space recovery under a whole-guest cut, not
+physical power loss, authoritative external packs, or write latency.
 
 **Retire an unmarked authoritative bank pack without moving data.**
 On a standalone canonical ublk writer with a pack bank, use `tidefsctl

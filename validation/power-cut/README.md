@@ -980,9 +980,8 @@ of fixed 16 MiB raw members. Require an `ENOSPC` refusal before admission
 with the victim retained. On a separate pair, require both inventories
 to advance without reopening, and check that the new 64 KiB payload
 physically overlaps a previously observed victim payload on each member.
-The cold guest checks the live volume, file and snapshot. The singleton
-inventory-cut option is not a two-member cut; use the separate mirror
-retirement cut above for the split deletion handoff.
+The cold guest checks the live volume, file and snapshot. Use the separate mirror
+retirement cut above to cut earlier, during the split deletion handoff.
 
 
 Run `--mixed-release-reuse` on a disposable 16 MiB singleton member. Both
@@ -1011,7 +1010,10 @@ The host checks the selector generations on the killed member (`2/2` and
 untouched holes, the live file and its snapshot before completing the
 allocation. The test checks the repaired or advanced selector pair and a
 third boot verifies the new bytes. The allocation after each cut uses a
-new attachment; the uncut release arm separately proves same-handle reuse.
+new attachment; the uncut release arm separately proves same-handle reuse. Add
+`--mixed-release-mirror` for the same two cuts on fixed 16 MiB members.
+The host requires member B to stay at `2/2` at both cuts. In each mode,
+the new payload has to overlap a pre-release victim birth on every member.
 
 ### Cut at the receipt decision
 
