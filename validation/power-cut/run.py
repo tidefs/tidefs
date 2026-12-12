@@ -174,7 +174,7 @@ def stage(opts, dst):
 
 def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_cmdline="", console=None, exit_status=0):
     dst = opts.artifacts
-    kvm = opts.ordinary_ublk_queue_loss or opts.ordinary_native_checkpoint or opts.ordinary_ublk_fence or opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or opts.clean_raw_root or bool(members) or opts.ordinary_fuse_snapshots or mixed_guest(opts) or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
+    kvm = opts.ordinary_ublk_queue_loss or opts.ordinary_native_checkpoint or opts.ordinary_ublk_fence or opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or opts.clean_raw_root or bool(members) or opts.ordinary_fuse_snapshots or opts.ordinary_fuse_mixed_io or mixed_guest(opts) or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
     machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
     argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
@@ -1349,6 +1349,8 @@ def main():
                    help='run the named Pool receipt interruption instead of explicit-member takeover')
     modes.add_argument('--ordinary-receipt-damage', action='store_true',
                        help='compare damaged selecting receipts before and after FUSE acknowledgement')
+    modes.add_argument('--ordinary-fuse-mixed-io', action='store_true',
+                       help='cut after synced mixed buffered, direct, and mapped file edits')
     modes.add_argument('--ordinary-fuse-snapshots', action='store_true',
                        help='cut after eight acknowledged mounted snapshots, then delete one and reopen')
     modes.add_argument('--ordinary-fuse-pressure', type=int, choices=(64, 96),
@@ -1467,7 +1469,8 @@ def main():
     opts.mixed_loss |= opts.mixed_retire
     receipt_damage = opts.ordinary_receipt_damage
     opts.ordinary_fuse |= (receipt_damage or opts.ordinary_first_publication or
-                           opts.ordinary_fuse_snapshots or bool(opts.ordinary_fuse_pressure))
+                           opts.ordinary_fuse_snapshots or opts.ordinary_fuse_mixed_io or
+                           bool(opts.ordinary_fuse_pressure))
     if opts.mirror_grant_rebuild and not opts.mirror_grant_cut:
         p.error('--mirror-grant-rebuild requires --mirror-grant-cut')
     if (opts.mirror_rebuild or opts.mirror_grant_rebuild) and opts.jq is None:
@@ -1648,6 +1651,14 @@ def main():
         return
     if opts.mirror_rebuild:
         mirror_rebuild(opts)
+        return
+    if opts.ordinary_fuse_mixed_io:
+        disk = dst / 'singleton.raw'
+        with disk.open('xb') as image:
+            image.truncate(128 << 20)
+        boot(opts, 'fuse-mixed-io-seed', disk,
+             cut_when=('M2:fuse-mixed-io-acked-with-mapping-held',))
+        boot(opts, 'fuse-mixed-io-cold', disk, expect=('M2:fuse-mixed-io-cold-exact',))
         return
     if opts.ordinary_fuse_snapshots:
         disk = dst / 'singleton.raw'

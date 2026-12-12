@@ -11241,6 +11241,16 @@ mod tests {
         assert_eq!(validate_fuse_write_flags(1_u32 << 31), Err(Errno::EINVAL));
     }
 
+    #[test]
+    fn fuse_write_cache_origin_overrides_direct_open_flags() {
+        let direct = libc::O_DIRECT as u32;
+        assert!(!write_request_uses_posix_direct_io(true, direct, 0));
+        assert!(!write_request_uses_posix_direct_io(true, 0, direct));
+        assert!(write_request_uses_posix_direct_io(false, direct, 0));
+        assert!(write_request_uses_posix_direct_io(false, 0, direct));
+        assert!(!write_request_uses_posix_direct_io(false, 0, 0));
+    }
+
     #[derive(Debug, Default)]
     struct RecordingPruneNotifySink {
         inodes: std::sync::Mutex<Vec<u64>>,

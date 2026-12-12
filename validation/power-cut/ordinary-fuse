@@ -44,6 +44,15 @@ check_snapshots() {
     $bb cmp /mnt/marker /expected
 }
 case "$1" in
+fuse-mixed-io-seed)
+    tidefsctl pool create "$pool" --no-mount --devices /dev/vda
+    mount_pool --coherency writeback --writeback-cache
+    m2-consumer "$1" /mnt;;
+fuse-mixed-io-cold)
+    mount_pool --read-only --coherency strict
+    m2-consumer "$1" /mnt
+    export_pool
+    echo M2:fuse-mixed-io-cold-exact;;
 fuse-snapshot-seed)
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda
     mount_pool
