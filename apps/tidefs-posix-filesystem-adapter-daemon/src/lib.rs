@@ -2041,6 +2041,15 @@ fn prepare_mount(
                 .set_timestamp_policy(tidefs_inode_attributes::timestamp::TimestampPolicy::Noatime)
                 .map_err(|e| format!("set read-only timestamp policy: {e}"))?;
             engine = engine.with_read_only();
+            #[cfg(target_os = "linux")]
+            if mount && managed_root && !snapshot_export && !config.rebuild_only
+                && !config.mount_authority.is_cluster_authorized()
+                && config.block_devices.as_ref().is_some_and(|members| members.len() == 1)
+                && std::env::var_os("TIDEFS_EXPERIMENT_RETAIN_BUFFERED_MANIFEST").as_deref()
+                    == Some(std::ffi::OsStr::new("1"))
+            {
+                engine = engine.with_retained_buffered_manifest();
+            }
         } else {
             let timestamp_policy = match config.runtime.mount_options.timestamp_policy {
                 mount_options::TimestampPolicy::StrictAtime => {
