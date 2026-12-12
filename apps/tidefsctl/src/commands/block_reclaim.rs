@@ -41,6 +41,8 @@ pub(super) enum Op {
     CompactOne,
     /// Allow one session-owned pack replacement in a private, unshared store.
     RecycleOne,
+    /// Merge two session-owned bank packs into one unused slot; requires --pack-frames.
+    Coalesce,
 }
 impl Op {
     fn code(self) -> u8 {
@@ -51,6 +53,7 @@ impl Op {
             Self::Cancel => 3,
             Self::CompactOne => 4,
             Self::RecycleOne => 5,
+            Self::Coalesce => 8,
         }
     }
 }
@@ -64,7 +67,7 @@ pub struct Args {
     /// Attachment ID returned by status. Required for every change.
     #[arg(long,value_parser=super::super::pool::canonical_id)]
     instance: Option<[u8; 16]>,
-    /// Maximum 4 KiB data frames in a new bank pack; only one placement is published per job.
+    /// Maximum 4 KiB data frames in a new bank pack. Only coalesce moves all selected frames.
     #[arg(long,value_parser=clap::value_parser!(u8).range(2..=17))]
     pack_frames: Option<u8>,
     /// Export the live job observation as JSON.
@@ -355,6 +358,7 @@ fn serve_one(
         5 => Some(Action::RecycleOne),
         6 if (2..=17).contains(&q[9]) => Some(Action::CompactOne),
         7 if (2..=17).contains(&q[9]) => Some(Action::RecycleOne),
+        8 if (2..=17).contains(&q[9]) => Some(Action::Coalesce),
         _ => None,
     };
     match op {
@@ -385,11 +389,11 @@ fn hex(b: &[u8]) -> String {
 }
 pub(super) fn client(args: Args) -> io::Result<()> {
     let mut code = args.action.code();
-    if args.pack_frames.is_some() {
-        if !matches!(code, 4 | 5) {
-            return Err(bad("--pack-frames requires compact-one or recycle-one"));
-        }
-        code += 2;
+    match (code, args.pack_frames) {
+        (4 | 5, Some(_)) => code += 2,
+        (8, None) => return Err(bad("coalesce requires --pack-frames")),
+        (8, Some(_)) | (_, None) => (),
+        (_, Some(_)) => return Err(bad("--pack-frames requires compact-one, recycle-one or coalesce")),
     }
     if (code != 0) != args.instance.is_some() {
         return Err(bad(

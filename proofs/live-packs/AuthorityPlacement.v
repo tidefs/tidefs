@@ -433,3 +433,36 @@ Proof. intros before F after i k edge;destruct (N.eq_dec slot i) as [->|D];simpl
    canonical key/payload verification at the selected physical offset. *)
 Redirect "authority_page" Eval vm_compute in "digests.position(|d| d == expected)".
 End Bank.
+
+(* Coalesce copies every selected live row to a newly sealed bank slot.
+   The same owner stages and selects one complete new map. A predecessor or
+   snapshot uses its own unchanged map. Reuse is a separate retained walk. *)
+Module Coalesce.
+Definition admitted cut external durable room := cut && external && durable && room.
+Redirect "authority_coalesce" Eval vm_compute in "same_cut && external_sources && durable && metadata_room".
+Definition relocate (dest:nat) (rows:list (nat*nat)) := map (fun r => (fst r, dest)) rows.
+Definition select cut external durable room dest rows :=
+  if admitted cut external durable room then relocate dest rows else rows.
+Theorem publish_requires_exact_guard c e d m :
+  admitted c e d m=true -> c=true /\ e=true /\ d=true /\ m=true.
+Proof. unfold admitted; rewrite !andb_true_iff; tauto. Qed.
+Theorem no_partial_selection c e d m dest rows :
+  select c e d m dest rows=rows \/ select c e d m dest rows=relocate dest rows.
+Proof. unfold select; destruct (admitted c e d m); auto. Qed.
+Theorem logical_rows_unchanged c e d m dest rows :
+  map fst (select c e d m dest rows)=map fst rows.
+Proof. unfold select; destruct (admitted c e d m); auto. induction rows; simpl; congruence. Qed.
+Definition holds (contents:nat->nat->bool) (r:nat*nat) := contents (snd r) (fst r)=true.
+Theorem verified_destination_supplies_every_row contents rows dest :
+  (forall value src, In (value,src) rows -> contents dest value=true) ->
+  forall r, In r (relocate dest rows) -> holds contents r.
+Proof. intros H r I. apply in_map_iff in I as [[v s] [<- F]]. now apply (H v s). Qed.
+Theorem still_selected_pack_not_retired old (rows:list (nat*nat)) :
+  (exists v, In (v,old) rows) -> existsb (fun r => Nat.eqb (snd r) old) rows=true.
+Proof. intros [v H]. apply existsb_exists. exists (v,old); split; auto. apply Nat.eqb_refl. Qed.
+Print Assumptions publish_requires_exact_guard.
+Print Assumptions no_partial_selection.
+Print Assumptions logical_rows_unchanged.
+Print Assumptions verified_destination_supplies_every_row.
+Print Assumptions still_selected_pack_not_retired.
+End Coalesce.

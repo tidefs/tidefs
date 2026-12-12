@@ -29,6 +29,12 @@ pub(super) struct AuthorityPack {
     writer: bool,
     id: MemberIdentity,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PackWrite {
+    Compact,
+    Recycle,
+    Coalesce,
+}
 #[derive(Default)]
 struct Slot {
     published: Option<Entry>,
@@ -226,10 +232,28 @@ impl AuthorityPack {
         }
         let slots = self.slots.lock().map_err(|_| Error::WriterFenced)?;
         let i = matching_slot(&slots, frame).ok_or(Error::InvalidPack)?;
-        self.confirm_entry(&slots, i, frame)
+        self.confirm_entry(&slots, i, [frame])
     }
 
-    fn confirm_entry(&self, slots: &[Slot], i: usize, r: &FrameRef) -> Result<u8, Error> {
+    // Only nomination: retirement still checks the current retained graph and
+    // exact named inode under exclusive directory custody.
+    pub(super) fn recyclable_slots(&self) -> Result<u16, Error> {
+        let slots = self.slots.lock().map_err(|_| Error::WriterFenced)?;
+        Ok(slots.iter().enumerate().fold(0, |mask, (i, slot)| {
+            if slot.published.as_ref().is_some_and(|e| e.may_retire && !e.unlinked) {
+                mask | (1 << i)
+            } else {
+                mask
+            }
+        }))
+    }
+
+    fn confirm_entry<'a>(
+        &self,
+        slots: &[Slot],
+        i: usize,
+        frames: impl IntoIterator<Item = &'a FrameRef>,
+    ) -> Result<u8, Error> {
         let entry = slots[i].published.as_ref().filter(|e| !e.unlinked).ok_or(Error::InvalidPack)?;
         let name = name(slots.len() as u8, i as u8);
         if !same_inode(&entry.inode, &Self::named(&self.dir, &name)?)? {
@@ -237,7 +261,9 @@ impl AuthorityPack {
         }
         entry.inode.sync_all()?;
         self.dir.sync_all()?;
-        Self::read_entry(entry, r)?;
+        for frame in frames {
+            Self::read_entry(entry, frame)?;
+        }
         Ok(i as u8)
     }
 
@@ -247,7 +273,7 @@ impl AuthorityPack {
         &self,
         p: &FramePlacement,
         frames: &[(FrameRef, [u8; FRAME_BYTES])],
-        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] recycle: bool,
+        mode: PackWrite,
         #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] marks: Option<u16>,
         #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] cut: RootStamp,
     ) -> Result<Option<u8>, Error> {
@@ -266,13 +292,16 @@ impl AuthorityPack {
         if count == 1 && frames.len() != 1 {
             return Err(Error::InvalidPackTarget);
         }
-        if let Some(i) = matching_slot(&slots, r) {
-            return self.confirm_entry(&slots, i, r).map(Some);
+        if mode != PackWrite::Coalesce {
+            if let Some(i) = matching_slot(&slots, r) {
+                return self.confirm_entry(&slots, i, [r]).map(Some);
+            }
         }
         #[cfg(not(target_os = "linux"))]
         return Err(Error::UnsupportedBacking);
         #[cfg(target_os = "linux")]
         {
+            let recycle = mode == PackWrite::Recycle;
             let header = crate::pack_header::encode(self.id.pool, self.id.member, frames)?;
             let install = |slot: &mut Slot, ordinal: u8| -> Result<(), Error> {
                 let name = name(count, ordinal);
@@ -370,7 +399,7 @@ impl AuthorityPack {
                     }
                 };
                 // An inherited stage can be promoted if verified, but not retired.
-                let may_retire = recycle && owned;
+                let may_retire = mode != PackWrite::Compact && owned;
                 slot.published = Some(Entry {
                     inode,
                     pages,
@@ -403,7 +432,14 @@ impl AuthorityPack {
                         continue;
                     }
                     match install(slot, ordinal) {
-                        Ok(()) => return self.confirm_entry(&slots, i, r).map(Some),
+                        Ok(()) => {
+                            return if mode == PackWrite::Coalesce {
+                                self.confirm_entry(&slots, i, frames.iter().map(|(r, _)| r))
+                            } else {
+                                self.confirm_entry(&slots, i, [r])
+                            }
+                            .map(Some);
+                        }
                         Err(error) => {
                             let anonymous_capacity = matches!(error, Error::AnonymousPackCapacity(_));
                             if include!("authority_capacity_retry.in") {

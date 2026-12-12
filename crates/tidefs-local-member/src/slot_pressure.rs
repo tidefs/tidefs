@@ -2,6 +2,7 @@
 //! Scan the retained graph captured by the transaction that refused space.
 //! No second verification path, member descriptor, foreground payload or I/O.
 use super::{volume_relocate::PackMove, *};
+use crate::authority_pack::PackWrite;
 use crate::MemberFormat;
 use std::{
     sync::{
@@ -144,6 +145,7 @@ pub enum NodeJobAction {
     Cancel,
     CompactOne,
     RecycleOne,
+    Coalesce,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum NodeReclaimState {
@@ -214,10 +216,11 @@ impl NodeJobControl {
             let p = &mut v.owner;
             if target == 0
                 || usize::from(target) > crate::pack_header::BANK_FRAMES
+                || (action == NodeJobAction::Coalesce && target < 2)
                 || (target > 1
                     && (!matches!(
                         action,
-                        NodeJobAction::CompactOne | NodeJobAction::RecycleOne
+                        NodeJobAction::CompactOne | NodeJobAction::RecycleOne | NodeJobAction::Coalesce
                     ) || p.format() != crate::MemberFormat::PackBank))
             {
                 return Err(Error::InvalidPackTarget);
@@ -239,14 +242,18 @@ impl NodeJobControl {
             }
             let cut = if matches!(
                 action,
-                NodeJobAction::CompactOne | NodeJobAction::RecycleOne
+                NodeJobAction::CompactOne | NodeJobAction::RecycleOne | NodeJobAction::Coalesce
             ) {
                 if p.member.member.authority.is_none() {
                     return Err(Error::UnsupportedBacking);
                 }
                 Some(PackJob {
                     cut: Cut::current(p)?,
-                    recycle: action == NodeJobAction::RecycleOne,
+                    mode: match action {
+                        NodeJobAction::Coalesce => PackWrite::Coalesce,
+                        NodeJobAction::RecycleOne => PackWrite::Recycle,
+                        _ => PackWrite::Compact,
+                    },
                     target,
                     metadata: None,
                 })
@@ -256,7 +263,7 @@ impl NodeJobControl {
             let progress = if let Some(link) = &mut p.pressure {
                 let wake = link.wake.upgrade().ok_or(Error::WriterFenced)?;
                 match action {
-                    NodeJobAction::CompactOne | NodeJobAction::RecycleOne => {
+                    NodeJobAction::CompactOne | NodeJobAction::RecycleOne | NodeJobAction::Coalesce => {
                         if link.pending.is_some() || link.compact.is_some() {
                             return Err(Error::MemberBusy);
                         }
@@ -325,7 +332,7 @@ pub(super) struct Pressure {
 }
 struct PackJob {
     cut: Cut,
-    recycle: bool,
+    mode: PackWrite,
     target: u8,
     metadata: Option<SlotScan>,
 }
@@ -504,7 +511,7 @@ impl Service {
                     link.last = None;
                 }
             }
-            v.compact_one(job.cut.root, job.recycle, job.target)
+            v.move_pack(job.cut.root, job.mode, job.target)
         })();
         let link = v.owner.pressure.as_mut().expect("same owner");
         link.progress.dispatches = link.progress.dispatches.saturating_add(1);
