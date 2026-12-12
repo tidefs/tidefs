@@ -3059,7 +3059,7 @@ impl SharedPoolDatasetOwner {
             } else {
                 let confirm = reader.capture_aligned_growth_confirmation(&record, size, &retained);
                 let tail = if confirm.is_none() {
-                    reader.capture_resize_tail(&record, size, &retained).ok().flatten()
+                    reader.capture_warm_resize_tail(&record, size, &retained, &receipt)
                 } else {
                     None
                 };
@@ -3074,7 +3074,7 @@ impl SharedPoolDatasetOwner {
         if let Some(plan) = cold {
             let _ = retained.read_cold_allocation(plan, size);
         } else if let Some(tail) = tail {
-            let _ = retained.read_resize_tail(tail, size);
+            let _ = retained.read_warm_resize_tail(tail, size);
         } else if let Some(read) = confirm {
             let _ = retained.confirm_resize_manifest(read, &receipt);
         }

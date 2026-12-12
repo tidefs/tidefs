@@ -764,6 +764,12 @@ struct VerifiedColdAllocation {
     entries: Option<BTreeMap<ObjectKey, u64>>,
 }
 
+pub(crate) struct WarmResizeTailRead {
+    row: ContentChunkRef,
+    birth: RawReceiptIdentity,
+    read: PreparedMemberReads,
+}
+
 struct VerifiedResizeTail {
     row: ContentChunkRef,
     birth: RawReceiptIdentity,
@@ -813,15 +819,26 @@ impl RetainedPatchManifest {
         Some(())
     }
 
-    pub(crate) fn read_resize_tail(&mut self, captured: CapturedChunkPredecessor, size: u64) -> Result<()> {
-        if let CapturedChunkPredecessor::Materialized { reference, birth, payload } = captured {
-            if let Some(mut bytes) = payload.decode(self.predecessor.inode_id, &reference)? {
-                let len = content_chunk_len(self.predecessor.layout.write_chunk_size(), size, reference.chunk_index)?;
-                bytes.resize(len as usize, 0);
-                self.resize_tail = Some(VerifiedResizeTail { row: reference, birth, bytes });
+    pub(crate) fn read_warm_resize_tail(&mut self, plan: WarmResizeTailRead, size: u64) -> Option<()> {
+        let WarmResizeTailRead { row, birth, read } = plan;
+        // The parent is appended to the one-row batch. Its exact first
+        // receipt binds the payload, and we compare it again after reading.
+        let checked = read.read_map(None, |index, bytes, _| {
+            if index != 0 {
+                return None;
             }
-        }
-        Ok(())
+            let (chunk, _) = try_validate_chunk_bytes_with_get(self.predecessor.inode_id, &row, &bytes, |_| Ok(None))
+                .ok().flatten()?;
+            Some(chunk.bytes)
+        })?;
+        let [tail, parent] = <[_; 2]>::try_from(checked).ok()?;
+        let mut bytes = tail.ok()??;
+        let _ = parent.ok()?;
+        let len = content_chunk_len(self.predecessor.layout.write_chunk_size(), size, row.chunk_index).ok()?;
+        bytes.resize(len as usize, 0);
+        self.resize_tail = Some(VerifiedResizeTail { row, birth, bytes });
+        self.resize_confirmed = true;
+        Some(())
     }
 }
 
@@ -1175,26 +1192,33 @@ impl<'a> MountedContentReadAuthority<'a> {
         })
     }
 
-    pub(crate) fn capture_resize_tail(
+    pub(crate) fn capture_warm_resize_tail(
         &self,
         record: &InodeRecord,
         size: u64,
         retained: &RetainedPatchManifest,
-    ) -> Result<Option<CapturedChunkPredecessor>> {
+        receipt: &PlacementReceipt,
+    ) -> Option<WarmResizeTailRead> {
         let inode = record.inode_id;
-        let Some(ContentLayout::Chunked(layout)) = self.current_patch_layout(inode, record, retained) else {
-            return Ok(None);
+        let ContentLayout::Chunked(layout) = self.current_patch_layout(inode, record, retained)? else {
+            return None;
         };
         let grain = u64::from(layout.chunk_size);
-        if grain != u64::from(content_chunk_size()) || size == record.size {
-            return Ok(None);
-        }
         let shorter = size.min(record.size);
-        if shorter % grain == 0 {
-            return Ok(None);
+        if grain != u64::from(content_chunk_size()) || size == record.size || shorter % grain == 0 {
+            return None;
         }
-        self.capture_chunk_from_layout(inode, layout, shorter / grain, true)
-            .map(|capture| capture.filter(|c| matches!(c, CapturedChunkPredecessor::Materialized { .. })))
+        let index = shorter / grain;
+        let row = find_chunk_in_manifest(layout, index).filter(|row| !row.is_hole())?;
+        if row.placement_receipt_generation == 0 || row.len != content_chunk_len(layout.chunk_size, record.size, index).ok()? {
+            return None;
+        }
+        let key = self.keyspace.content_chunk(inode, row.data_version, index);
+        let birth = self.pool.raw_receipt_identity(DeviceIoClass::Data, key)?;
+        let read = self.pool.prepare_member_reads_with_metadata(
+            &[(key, row.placement_receipt_generation, plain_content_frame_len(row))], receipt,
+        ).ok().flatten()?.with_metadata_confirmation()?;
+        Some(WarmResizeTailRead { row: row.clone(), birth, read })
     }
 
     pub(crate) fn current_resize_tail<'manifest>(
