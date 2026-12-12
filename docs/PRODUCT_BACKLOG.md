@@ -9725,7 +9725,9 @@ read. It drained after either success or failure of the first sync. The
 runtime stays off `master`. The [coalesced append trial](../validation/performance/hosted-singleton/HOST-COALESCED-APPEND.md)
 routed a mounted data transfer to a separate write worker without adding a
 member barrier. A partial transfer fenced the owner and recovered the exact
-predecessor. The trial still waits under the owner. Nonblocking write
+predecessor. Two mounted Pools shared the worker limit, and a killed owner's
+in-flight write prevented takeover until the worker released its claim.
+An unrelated direct read on the held mount still waited. Nonblocking write
 handoff, production backpressure, power-loss recovery and matched throughput
 remain open.
 
