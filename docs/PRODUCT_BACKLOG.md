@@ -11022,6 +11022,10 @@ checks passed. Durable writes still took 322 ms versus 303 ms for the
 strict 1 MiB control; the small-read batch took 226 ms versus 2,645 ms.
 The prototype remains off master.
 
+**Taken — shared execution redesign:** inject a post-barrier readback
+failure in the one-seal content-unit pilot. Use the existing executable
+and a disposable mounted Pool; do not change production error paths.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
