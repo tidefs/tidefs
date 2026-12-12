@@ -1816,11 +1816,13 @@ no history search is allowed. Final selection still repeats its own
 checks. If this path cannot bind a settled selection, it refuses rather
 than using ordinary recovery. The signed fixture now carries the bounded,
 authenticated predecessor rows and observed births from the worker. After
-sealing the chunk and layout, it rechecks the capture and signs the
-one-inode delta without member I/O. The snapshot records retain their
-exact bytes under new transaction keys. Vacancy checks and independent
-successor validation still run. The ordinary manifest encoder is
-unchanged; larger or paged manifests still need a separate design.
+sealing the chunk and layout, the same worker signs the one-inode delta
+without member I/O or an append reservation. The owner rechecks the
+original capture and the exact source and first-seal records before
+staging the signed result. The snapshot records retain their exact bytes
+under new transaction keys. Vacancy checks and independent successor
+validation still run. The ordinary manifest encoder is unchanged; larger
+or paged manifests still need a separate design.
 
 Use one reusable preparation lane, charged to the existing Pool and node
 extra-worker limits. `WorkerBudget::try_reserve_optional` checks the total

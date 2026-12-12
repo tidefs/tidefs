@@ -12124,10 +12124,14 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
-**Taken — snajpagent, sign the bounded rebake successor off-owner.**
-Use the existing signed acceptance worker, not a second writer. Recheck
-the source and staged dependency births before the second seal. Exercise
-foreground progress and stale evidence; keep mounted dispatch disabled.
+**The bounded signed rebake fixture signs the successor off-owner.**
+The existing worker signs without reserving the append frontier. On a
+Linux loop member, foreground append and sync completed while the signer
+was paused. The owner checks the original capture and exact source and
+first-seal records before staging. Reissuing the same layout bytes with a
+new receipt caused refusal with no member I/O in the refusal window; cold
+reopen retained the old file and snapshot. Tested at
+`tidefs/tidefs@a1e247a34`. Mounted rebake remains disabled.
 
 **Signed rebake returns displaced inode cache credit outside the Pool owner.**
 The Linux acceptance fixture unlinks only the old inode's cache entry
