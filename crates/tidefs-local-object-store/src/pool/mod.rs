@@ -2485,7 +2485,12 @@ impl PreparedMemberReads {
                 };
                 &decoded
             };
-            let Some(payload) = self.accounting.observe(self.lease.read(&plan.payload))? else {
+            let payload = if matches!(plan.receipt, PreparedReadReceipt::PublishedDigest { .. }) {
+                self.lease.read_published(&plan.payload)
+            } else {
+                self.lease.read(&plan.payload)
+            };
+            let Some(payload) = self.accounting.observe(payload)? else {
                 return Ok(None);
             };
             verify_detached_payload(&payload, receipt)?;

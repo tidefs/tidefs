@@ -978,14 +978,35 @@ impl RawReadLease {
     }
 
     pub(crate) fn read(&self, record: &LeasedRawRecord) -> Result<Option<Vec<u8>>> {
+        self.read_inner(record, false)
+    }
+
+    pub(crate) fn read_published(&self, record: &LeasedRawRecord) -> Result<Option<Vec<u8>>> {
+        self.read_inner(record, true)
+    }
+
+    fn read_inner(&self, record: &LeasedRawRecord, current_format: bool) -> Result<Option<Vec<u8>>> {
         assert!(self.held, "raw member read requires a held generation");
         let location = record.location;
+        #[cfg(target_os = "linux")]
+        if current_format && LocalObjectStore::small_raw_frame_len(location, self.data_end).is_none() {
+            let decoded = LocalObjectStore::read_current_frame_vectored(
+                &self.current_file, &self.path, self.data_end, location,
+            )?;
+            return Self::verify_plain_payload(record, decoded.payload, decoded.header.compression_algorithm);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = current_format;
         let (payload, compression) = LocalObjectStore::read_bound_raw_record(
             &self.current_file,
             &self.path,
             self.data_end,
             location,
         )?;
+        Self::verify_plain_payload(record, payload, compression)
+    }
+
+    fn verify_plain_payload(record: &LeasedRawRecord, payload: Vec<u8>, compression: u8) -> Result<Option<Vec<u8>>> {
         // Historical data can use a transform even after policy changes.
         // Do not run that decompressor within the plain-record budget.
         if compression != 0 {
@@ -12586,6 +12607,41 @@ impl LocalObjectStore {
             StoreError::Io { operation: "read_exact_at header" | "read_exact_at record", path, source }
                 if path == self.root() && source.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error())
         ) && self.pool_bound_block_member && self.location_of(key).is_some()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn read_current_frame_vectored(
+        file: &File,
+        path: &Path,
+        data_end: u64,
+        location: ObjectLocation,
+    ) -> Result<DecodedStoredRecord> {
+        Self::validate_indexed_payload_offset(location)?;
+        let invalid = |reason| StoreError::CorruptHeader {
+            segment_id: location.segment_id,
+            offset: location.record_offset,
+            reason,
+        };
+        let len = Self::checked_record_total_len_u64(location.payload_len);
+        if location.record_offset.checked_add(len).is_none_or(|end| end > data_end) {
+            return Err(invalid("record extends beyond the admitted data region"));
+        }
+        let len = usize::try_from(len).map_err(|_| invalid("current frame length does not fit memory"))?;
+        let mut header_bytes = [0; RECORD_HEADER_LEN];
+        let mut bytes = vec![0; len - RECORD_HEADER_LEN];
+        let mut buffers = [io::IoSliceMut::new(&mut header_bytes), io::IoSliceMut::new(&mut bytes)];
+        let n = rustix::io::preadv(file, &mut buffers, location.record_offset)
+            .map_err(|error| io_error("read indexed frame", path, error.into()))?;
+        if n != len {
+            return Err(io_error("read indexed frame", path, io::ErrorKind::UnexpectedEof.into()));
+        }
+        let header = decode_header(&header_bytes, location.segment_id, location.record_offset)?;
+        validate_location_header(location, header)?;
+        if header.format_version != RECORD_FORMAT_VERSION {
+            return Err(invalid("indexed frame is not in the current record format"));
+        }
+        let range = checked_record_range(header, location.segment_id, location.record_offset)?;
+        RawRecordTail { header, header_bytes, range, bytes }.into_verified_record(path, location)
     }
 
     fn read_raw_record_tail_with_read(
