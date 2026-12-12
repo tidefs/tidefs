@@ -65,3 +65,21 @@ Qed.
 
 Print Assumptions one_surviving_source_protects_birth.
 Print Assumptions tentative_release_cannot_supply_a_free_address.
+
+(* Durable release and terminal I/O release are different facts. A reader
+   can hold the slot of an old birth after no selected root names it. *)
+Definition may_issue r (pins : list body) offset :=
+  free_address r offset /\ forall b, In b pins -> address b <> offset.
+
+Theorem outstanding_read_excludes_slot r pins b :
+  In b pins -> ~ may_issue r pins (address b).
+Proof. intros H [_ P]. exact ((P b H) eq_refl). Qed.
+
+Theorem terminal_read_drops_only_its_pin r pins b :
+  free_address r (address b) ->
+  (forall other, In other pins -> address other <> address b) ->
+  may_issue r pins (address b).
+Proof. split; assumption. Qed.
+
+Print Assumptions outstanding_read_excludes_slot.
+Print Assumptions terminal_read_drops_only_its_pin.
