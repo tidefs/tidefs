@@ -98,7 +98,7 @@ if [ "$mode" = source ] || [ "$source" != 0 ]; then
     rdma link add rxe0 type rxe netdev "$iface" || fail 'enable private RXE'
     # The private switch has a fixed roster. Install only its configured
     # neighbor entries; queue setup must not depend on first-packet NDP timing.
-    if [ "$mode" = source ]; then remote=6; else remote=$source; fi
+    if [ "$mode" = source ]; then remote=$source_target; else remote=$source; fi
     if [ "$mode" = read-same-dataset-ram ]; then remote="$remote $second_source $successor_source"; fi
     for neighbor in $remote; do
         ip-full -6 neigh replace "fe80::ff:fe00:c0$neighbor" lladdr "02:00:00:00:0c:0$neighbor" nud permanent dev "$iface" || fail 'private IPv6 neighbor'
@@ -328,7 +328,7 @@ recover-return)
     echo 'CUT-RETURN-REPLAY-DONE'
     poweroff -f
     ;;
-write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-lost-reader|probe-maintenance|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|read-start-stop|read-host-refusal|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
+write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-lost-reader|probe-maintenance|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|read-start-stop|read-replacement|read-host-refusal|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
     insmod /ublk.ko || fail ublk
     socket=/state/private/block.sock
     writer() { exec tidefsctl block attach-writer --deployment /deployment.toml \
@@ -584,6 +584,22 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
     if ! { [ -b /dev/ublkb0 ] && [ "$(cat /sys/class/block/ublkb0/size)" = 131072 ]; }; then
         cat /holder.log
         fail 'wrong Linux disk size'
+    fi
+    if [ "$mode" = read-replacement ]; then
+        [ "$(cat /sys/class/block/ublkb0/ro)" = 1 ] || fail 'replacement reader is not read-only'
+        grep -Fxq 'cluster block attach-reader: cache host admission reserved' /holder.log || { cat /holder.log; fail 'no host RAM reservation'; }
+        consumer direct-one /dev/ublkb0 "$count" || { cat /holder.log; fail 'cold read after replacement'; }
+        echo 'CUT-REPLACEMENT-COLD'
+        IFS= read -r action </dev/ttyS0 && [ "$action" = READ-WARM ] || fail 'missing warm command'
+        consumer direct-one /dev/ublkb0 "$count" || { cat /holder.log; fail 'warm read after replacement'; }
+        echo 'CUT-REPLACEMENT-WARM'
+        kill -TERM "$pid" || fail 'signal replacement reader'
+        wait "$pid" || { cat /holder.log; fail 'replacement reader did not drain'; }
+        cat /holder.log
+        check_reader_return
+        [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'replacement reader left a socket or device'
+        echo 'CUT-REPLACEMENT-RETURNED'
+        poweroff -f
     fi
     if [ "$mode" = read-same-dataset-ram ]; then
         second_socket=/state/reader4/block.sock

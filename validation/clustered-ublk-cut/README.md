@@ -358,6 +358,12 @@ fresh status and resume. It then restores connectivity in both directions
 between the promoted voter and one surviving original voter. That pair must
 resume the exact hold and serve verified writes through ublk.
 
+Add `--replacement-reader` and `--rxe-root` to test the read path after
+that write. With only the promoted voter and one original voter online,
+a separate Linux ublk guest reads exact bytes, first over RXE and then
+from RAM. The warm read still contacts a voter. The reader drains its
+cache and returns its grant before the source returns.
+
 ## Rebuild a stopped voter's member disk
 
 Keep the original exported seed, its verification report, and each slot's
