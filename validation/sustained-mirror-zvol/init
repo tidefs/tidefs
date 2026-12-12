@@ -31,7 +31,7 @@ case "$action" in seed|write|reopen) ;; *) exit 2;; esac
 pool=tidebench
 case "$mode" in
     ublk-*)
-        insmod /ublk.ko
+        if [ -f /ublk.ko ]; then insmod /ublk.ko; fi
         [ -c /dev/ublk-control ]
         export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$(cat /test-key)"
         if [ "$action" = seed ]; then

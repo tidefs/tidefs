@@ -35,13 +35,22 @@ def stage(opts, power, dst):
         (root / 'bin/sh').symlink_to('busybox')
         (root / 'etc/mtab').symlink_to('/proc/self/mounts')
         files = {HERE / 'init': 'init', opts.cli: 'bin/tidefsctl', opts.busybox: 'bin/busybox',
-                 opts.ublk: 'ublk.ko', opts.spl: 'spl.ko', opts.zfs: 'zfs.ko',
+                 opts.spl: 'spl.ko', opts.zfs: 'zfs.ko',
                  opts.zpool_tool: 'bin/zpool', opts.zfs_tool: 'bin/zfs'}
+        if opts.ublk == 'builtin':
+            print('input builtin ublk', flush=True)
+        else:
+            files[opts.ublk] = 'ublk.ko'
         if opts.member_trace:
             files[HERE / 'member-trace'] = 'member-trace'
         for binary in (opts.cli, opts.zpool_tool, opts.zfs_tool, opts.busybox):
             for path in power['elf_runtime_paths'](binary):
-                files[path] = path.relative_to('/')
+                target = path.relative_to('/')
+                # /init mounts these filesystems before starting any carrier.
+                if target.parts[0] in ('dev', 'proc', 'sys'):
+                    raise RuntimeError(f'{binary}: runtime path {path} is hidden by a guest mount; '
+                                       'supply a build installed outside /dev, /proc and /sys')
+                files[path] = target
         for source, target in files.items():
             path = root / target
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -139,7 +148,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('revision')
     parser.add_argument('cli_sha256')
-    for name in ('cli', 'kernel', 'busybox', 'ublk', 'zfs', 'spl', 'zfs_tool', 'zpool_tool', 'artifacts'):
+    for name in ('cli', 'kernel', 'busybox'):
+        parser.add_argument(name, type=lambda s: Path(s).resolve())
+    parser.add_argument('ublk', type=lambda s: s if s == 'builtin' else Path(s).resolve(),
+                        help="matching ublk module, or 'builtin' when BLK_DEV_UBLK=y")
+    for name in ('zfs', 'spl', 'zfs_tool', 'zpool_tool', 'artifacts'):
         parser.add_argument(name, type=lambda s: Path(s).resolve())
     parser.add_argument('--profile', choices=('sustained', 'smoke'), default='sustained')
     parser.add_argument('--phase-breakdown', action='store_true',

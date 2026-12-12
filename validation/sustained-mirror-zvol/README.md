@@ -11,8 +11,12 @@ private scratch on a filesystem that supports direct I/O. Run with
 Python 3.11 or later, QEMU, `sfdisk`, `cpio`, `gzip`, `readelf`, and a C
 compiler with static libc. Pass the installed TideFS CLI, its full source
 revision and SHA-256, BusyBox, matching uncompressed Linux modules, and
-the installed OpenZFS tools with their libraries. The runner does not
-need access to host block devices or a host ZFS pool.
+the installed OpenZFS tools with their libraries. Pass `builtin` instead
+of `UBLK_KO` when the guest kernel has `CONFIG_BLK_DEV_UBLK=y`. Use ZFS and
+SPL modules built against that same kernel and matching OpenZFS user tools.
+Install the tools' runtime libraries outside `/dev`, `/proc` and `/sys`,
+which the guest mounts over the initrd at boot.
+The runner does not need access to host block devices or a host ZFS pool.
 
 ```sh
 python3 -IBu validation/sustained-mirror-zvol/run.py \
@@ -44,6 +48,31 @@ the 32 hot pages. It checks that untouched pages retain the seed. The
 proof does not establish that either implementation persisted the bytes;
 the post-cut checks test that. The workload covers a small circular working
 set and virtual machine loss, not physical power loss or clustered I/O.
+
+## Same-kernel recovery smoke on Linux 7.3.8
+
+Both arms booted the same x86-64 Linux 7.3.8 image with built-in ublk.
+The guest kernel used the repository's stable config fragment with the
+options needed by the reference modules, without TideFS native modules.
+OpenZFS 2.4.5 used SPL and ZFS modules built against that config and its
+matching symbol table. The user tools' library search paths were relocated
+out of `/dev` without changing the OpenZFS source. The original location
+lost access to `libzfs` when the guest mounted devtmpfs; the runner now
+rejects that input before starting a VM.
+
+Each carrier seeded 16,384 pages, acknowledged 64 `pwrite`/`fdatasync`
+pairs, and was cut while the device was still open. A separate boot
+checked all 16,384 pages byte for byte. The same runner and TideFS CLI
+also passed both arms on Linux 7.0.0-44-generic with matching external
+modules. These are smoke tests, not sustained timing or physical cuts.
+
+| Input or result | Revision or SHA-256 |
+| --- | --- |
+| TideFS CLI source | `0929e0fd7528224f9c85773a5779491428efce23` |
+| Installed TideFS CLI | `370a00749031cdc73befa5966144fe030a42b6910c9b93bedbeafbfe1a0284a5` |
+| Linux 7.3.8 guest image | `a2b9effcaf51c3d41466a1c57f9e5c48049e7ea1625c3aca7aac13e568c62e9f` |
+| Built-in ublk and shadowed-path refusal log | `c9b86dfcdd2b46e73cbc8d8e8e556cc3c0477d41c407e3e00d36f0d0c8806811` |
+| External ublk module control log | `f84a127e23906a0362c0c912020ccc59eefbc7a742a5ace841ebb675be64df5e` |
 
 ## Diagnose write and sync time
 
