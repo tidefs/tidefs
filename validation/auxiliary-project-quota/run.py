@@ -830,7 +830,11 @@ def live_hard_limits(left, right):
         check_refusal(log)
     attempts = [line for path in ROOT.glob(trace.name + '.*') for line in path.read_text().splitlines()
                 if 'O_TMPFILE' in line and str(left.directory) in line]
-    assert len(attempts) == (2 if control else 1), attempts
+    # The attach-only worker can retry after changing the live root.
+    if control:
+        assert len(attempts) >= 2, attempts
+    else:
+        assert len(attempts) == 1, attempts
     assert project_charge(21) == (16 if HARD_INODE_LIMITS else 28, BLOCK) and not left.packs()
     limit(initial)
     with left.attached('quota-restored', **policy) as (a, _):
