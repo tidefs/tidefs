@@ -37414,12 +37414,17 @@ and extended the volume. A compatible reader still returned an unused
 grant when its source was absent, and the warm-cache and minority tests
 passed. The serving loop and grant-return rules are unchanged.
 
-**Taken — session 6952, clustered FUSE follower replay capacity.**
-Reproduce the smaller append-only follower failure through mounted writes
-and cold failover. Specify and model admission that funds the committed
-suffix on each required member. Scope: cluster protocol design,
-`proofs/cluster-delegation` and `validation/clustered-filesystem/voter.py`.
-No change to the allocator, membership or block path in this step.
+**Open — clustered FUSE follower replay capacity.** The [skewed capacity
+test](../validation/clustered-filesystem/README.md#follower-replay-capacity)
+reproduced the failure twice on `54500f85d`. Write eight and `fsync`
+succeeded. All three journals committed index 12, but after stopping the
+voters and reopening only slots 2 and 3, slot 2 failed replay with
+`NoSpace`. This prevented majority service. With all three members small,
+the eighth write returned `ENOSPC` and handback passed. The reclaimable
+follower completed 96 writes including catch-up and leader loss. These are
+process cuts on one Linux host. The [admission design](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)
+and `FilesystemApply.v` cover cumulative charges against fixed limits.
+Durable reservations, renewal and enforcement are not implemented.
 
 **Clustered FUSE mount-wide sync.** The mount now requests `FUSE_HAS_SYNCFS`
 when Linux offers it. On `7.4.0-070400rc6-generic`, `76467a9a9` returned

@@ -291,6 +291,18 @@ same descriptor must get a fresh `ENOSPC` decision rather than `EIO`.
 The admission check uses the leader's verified append budget;
 it does not yet verify follower capacity before an edit is committed.
 
+### Follower replay capacity
+
+Add `--small-follower` to `--mounted --exhaust-overwrite` to make only
+voter 2 a 2.25 MiB append-only member. The two 8 MiB voters elect a leader
+first. After a definite refusal or eight synced writes, the test stops
+all voters and restarts only the small voter and the other large voter.
+The pair must read the last acknowledged bytes on the original descriptor
+and return the grant. After all voters restart, a new writer must read
+the same file. **Known failure:** the leader can acknowledge write eight
+and all three journals can commit it, but the small voter exits with
+`NoSpace` during replay. The test reports this as a failure, not a pass.
+
 `voter.py --mounted --reclaim-follower` uses a smaller reclaimable member
 for voter 2. A fixed-size overwrite workload fills that voter's append
 area, advances while it is stopped, and then checks catch-up with the same
