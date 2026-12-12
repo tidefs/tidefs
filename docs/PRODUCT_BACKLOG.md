@@ -13506,6 +13506,10 @@ write, and one barrier before the stronger check. Mounted dispatch
 remains disabled. Tested at `tidefs/tidefs@bc8ac5a66`; run log SHA-256:
 `3bcd53cdcd54ff29fea26f7d089d0d8aeb47b78b153d8e03564304d803c4a93e`.
 
+**Taken — snajpagent, exercise mounted reads with one free host slot.**
+Check the ordinary two-worker read path while a different holder owns
+one of two slots. No rebake admission or worker runtime change.
+
 **Optional workers leave headroom in the Pool and Linux host budgets.**
 Optional admission requires both limits. It leaves one Pool slot outside
 optional use and never locks the last host slot. On Linux, while one
