@@ -151,3 +151,34 @@ OpenZFS or Ceph comparison.
 | Matched timing and owner-cut log | `87a864d0070fc0ac6d96425f6a240f1bd0eed5b69bb1d8640eaff5ddf05` |
 | Matched writer and member syscall traces | `057018e101e26d8ba27ac4121bf5ec7fb218b49fb371f8f9c786e514281d86b3` |
 | Integrated candidate retest and fault log | `5514f2548a24a604730d8e127b9eadedcc9670064e0142eea3dd72d6c6a1bfee` |
+
+## Rerun the small archive after symlink batching
+
+The batch cut extraction through explicit sync by 11% on the same
+320-path archive. We ran three interleaved trials per build and reference
+on fresh two-member file-backed mirrors. The TideFS builds differ
+only by the symlink content batch. OpenZFS uses `sync=standard`.
+
+| Median | TideFS before | TideFS with batch | OpenZFS |
+| --- | ---: | ---: | ---: |
+| Extraction | 1.417 s | 1.217 s | 0.064 s |
+| Extraction through explicit sync | 1.667 s | 1.477 s | 0.100 s |
+
+Each run synced 256 files and 33 directories and verified all names,
+attributes covered by the oracle, file bytes, and link targets twice
+after clean read-only reopen. The application sync schedule matches;
+ordinary-close durability and error guarantees do not. This does not
+qualify the full source-tree workload or physical power-loss recovery.
+
+Separate traces still found one data barrier on each member in 191 of
+192 nonempty closes for each build. One member call fell outside the
+attribution window in each trace. Outside file close, member data syncs
+fell from 303 to 111 and full syncs from 148 to 20 across both members.
+The next target is time spent in regular-file write and close, not
+removing a duplicate close barrier the traces do not show.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Matched TideFS sources | `tidefs/tidefs@119d340e1`, `tidefs/tidefs@b76b61511` |
+| Timing and exact reopen log | `17843854c9bb956ad55db5b8bc6249b3f0bddda8dd36c0d03f4ecb177b195ffa` |
+| Tar and member syscall traces | `b9445e86efef59114b8b1593ddcba1317f26ebbe0341a17ca7127a37830f4a77` |

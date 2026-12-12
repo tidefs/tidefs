@@ -2784,7 +2784,10 @@ fixture on an exact offline-verified build, not a physical power cut.
 **Batch short symlink targets and manifests on complete local mirrors.**
 The [mounted trial](../validation/source-tree-slice/README.md#batch-the-target-and-manifest-on-a-local-mirror)
 cut median create latency from 9.12 ms to 2.74 ms without moving the
-directory-sync recovery boundary. The source-tree performance gate stays closed.
+directory-sync recovery boundary. On the [small archive rerun](../validation/source-tree-slice/README.md#rerun-the-small-archive-after-symlink-batching),
+extraction through explicit sync fell from 1.667 s to 1.477 s. OpenZFS
+took 0.100 s under the same application sync schedule, not the same
+ordinary-close contract. The source-tree performance gate stays closed.
 
 **The initial-attribute pilot did not reach ordinary mounted symlink creation.**
 The [FUSE trial](../validation/source-tree-slice/README.md#check-the-mounted-symlink-publication-boundary)
