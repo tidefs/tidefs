@@ -22642,6 +22642,10 @@ first pack's header. The fixed CLI left both inodes named and charged,
 flushed the member, and reopened both volumes with exact bytes. Retryable
 header I/O and directory sync failures still permit retirement to resume.
 
+**Taken — Pool cache delivery: retain unchanged auxiliary packs when a
+write into an earlier hole reaches the hard quota.** Scope: local Linux
+ublk follow without S3; preserve verified placement and exact retirement.
+
 **A stale pack allocation refusal cannot withdraw a live placement.**
 The [Linux ublk regression](../validation/auxiliary-project-quota/README.md#keep-a-verified-pack-when-growth-reaches-quota)
 held a real ext4 `EDQUOT` across a synced write to the appended range.
