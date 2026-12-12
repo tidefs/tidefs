@@ -28767,6 +28767,28 @@ also needs an admission quote that covers that same exact work before
 accepting it. Evidence archive SHA-256:
 `8acf7d533b7da390d9b76206f333e4ad427ba9fff7e637e6191b3a3cb66a3feb`.
 
+**Measured — detached bodies sustain the full mounted refill.**
+The private Store layout writes an already authenticated detached body
+without its serial record envelope. The selected placement still binds the
+member, key, birth, location, length, and full digest. The canonical root and
+selecting receipt keep their frames, and the recovery reserve stays at
+8,380,416 bytes. A framed-only receipt scanner initially rejected the cold
+import; routing those selected receipts through the ordinary exact Store
+read fixed it.
+
+On Linux 7.0.0-44, the [256 MiB loop gate](../validation/fuse-full-copy-reuse/README.md)
+passed six passes in Strict and Writeback. The first fill stayed at
+256,770,048 bytes and 61 full files; the next five each reached 257,687,552
+bytes and 61 full files. Every copy still reached `ENOSPC`. The cold writable
+mount after owner `SIGKILL` recovered exact contents, metadata, ACLs and the
+unrelated guard. A synced xattr replacement survived export and a second,
+read-only reopen. The harness added only selector and log capture to the
+same workload and assertions. This qualifies the private FUSE trial, not
+the ordinary on-disk format, native VFS, named ublk, whole-guest loss, or
+OpenZFS performance. Keep the trial off `master` and converge on the shared
+allocation design before enabling a format. Evidence and source archive
+SHA-256: `cb7e0c93cce10838cc2d3335a0a34ea8ee14b7b87dfec1de858da83957f7c92f`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
