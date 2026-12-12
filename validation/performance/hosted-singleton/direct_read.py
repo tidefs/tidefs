@@ -4,11 +4,13 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import errno
 import hashlib
 import json
 from math import ceil
 import mmap
 import os
+import re
 from pathlib import Path
 import secrets
 import signal
@@ -19,6 +21,7 @@ import time
 
 CHUNK = 128 << 10
 ROWS = 16
+MIB = 1 << 20
 
 
 def command(*argv, env=None):
@@ -56,7 +59,7 @@ def direct_counters(pool):
             if (row := line.split()) and row[0] in ('direct_read_count', 'direct_read_bytes')}
 
 
-def timed(rows, clients):
+def timed(rows, clients, trace=False):
     gate = Barrier(clients + 1)
 
     def read_batch(batch):
@@ -70,10 +73,15 @@ def timed(rows, clients):
                 try:
                     assert os.preadv(fd, [buf], 0) == CHUNK
                     read = time.monotonic_ns()
-                    assert buf[:] == data, path
+                    assert buf[:] == data[:CHUNK], path
+                    exact = True
+                except BlockingIOError as error:
+                    if not trace or error.errno != errno.EAGAIN:
+                        raise
+                    exact = False
                 finally:
                     os.close(fd)
-                phases.append((time.monotonic_ns() - start, opened - start, read - opened))
+                phases.append((time.monotonic_ns() - start, opened - start, read - opened) if exact else None)
         return phases
 
     with ThreadPoolExecutor(clients) as pool:
@@ -84,6 +92,9 @@ def timed(rows, clients):
         samples = [sample for job in jobs for sample in job.result(timeout=30)]
         elapsed = (time.monotonic_ns() - start) / 1e9
         ticks = [a - b for a, b in zip(cpu_ticks(), before)]
+    if trace:
+        return {'exact_reads': sum(x is not None for x in samples),
+                'eagain_reads': sum(x is None for x in samples)}
     return {'MiB_s': CHUNK * len(rows) / (1 << 20) / elapsed,
             'p95_ms': {key: sorted(point[i] for point in samples)[ceil(.95 * len(samples)) - 1] / 1e6
                        for i, key in enumerate(('file', 'open', 'pread'))},
@@ -93,11 +104,16 @@ def timed(rows, clients):
 def run(args):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     assert not list(Path('/sys/fs/fuse/connections').iterdir()), 'expected a disposable host'
+    assert command('findmnt', '-rn', '-M', '/run/tidefs', '-o', 'FSTYPE') == 'tmpfs'
+    assert not any(Path('/run/tidefs').iterdir())
     assert not command('zpool', 'list', '-Ho', 'name'), 'expected no imported ZFS pools'
     assert Path('/sys/module/zfs/parameters/zfs_nocacheflush').read_text().strip() == '0'
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '42' * 32
-    env['TIDEFS_CONTENT_CHUNK_SIZE'] = str(CHUNK)
+    use_units = args.mode == 'hosted-unit'
+    env['TIDEFS_CONTENT_CHUNK_SIZE'] = str(MIB if use_units or args.mode == 'native-large' else CHUNK)
+    if use_units:
+        env['TIDEFS_EXPERIMENT_CONTENT_UNITS'] = '1'
     with tempfile.TemporaryDirectory(prefix='direct-read-', dir=args.scratch) as root:
         root = Path(root)
         member, point, runtime = [root / part for part in ('member', 'mount', 'run')]
@@ -106,7 +122,7 @@ def run(args):
         with member.open('xb') as image:
             os.posix_fallocate(image.fileno(), 0, 512 << 20)
         name = 'qadirect' + secrets.token_hex(5)
-        rows = [(point / f'entry-{i:02}', hashlib.shake_256(f'direct-read:{i}'.encode()).digest(CHUNK))
+        rows = [(point / f'entry-{i:02}', hashlib.shake_256(f'direct-read:{i}'.encode()).digest(MIB))
                 for i in range(ROWS)]
         owner = provider = None
         imported = False
@@ -149,7 +165,7 @@ def run(args):
                     owner = mount()
                 for path, data in rows:
                     with path.open('xb', buffering=0) as writer:
-                        assert writer.write(data) == CHUNK
+                        assert writer.write(data) == len(data)
                         os.fsync(writer.fileno())
                 fd = os.open(point, os.O_RDONLY | os.O_DIRECTORY)
                 try:
@@ -166,15 +182,15 @@ def run(args):
                     provider_cmd = [args.provider, runtime, '2']
                     if args.trace:
                         assert not args.trace.exists()
-                        provider_cmd = ['strace', '-f', '-qq', '-e', 'splice,fcntl', '-o', args.trace, *provider_cmd]
+                        provider_cmd = ['strace', '-f', '-qq', '-xx', '-e', 'recvmsg,splice,fcntl', '-o', args.trace, *provider_cmd]
                     provider = sp.Popen(provider_cmd, env=env, stdout=log, stderr=sp.STDOUT, start_new_session=True)
                     ready((runtime / 'manifest-read').is_socket, provider)
-                    owner = mount(hosted=args.mode == 'hosted')
+                    owner = mount(hosted=args.mode in ('hosted', 'hosted-unit'))
                 assert os.path.ismount(point)
                 before = direct_counters(name) if imported else None
                 log.flush()
                 start = log.tell()
-                result['first_read'] = timed(rows, args.clients)
+                result['first_read'] = timed(rows, args.clients, trace=args.trace is not None)
                 if args.phases:
                     log.flush()
                     with (root / 'mount.log').open('rb') as markers:
@@ -196,10 +212,18 @@ def run(args):
                 assert 'ro' in command('findmnt', '-rn', '-M', point, '-o', 'OPTIONS').split(',')
                 for path, data in rows:
                     assert path.read_bytes() == data, path
-                result['verified_bytes'] = CHUNK * len(rows)
+                result['verified_bytes'] = MIB * len(rows)
                 result['data_sha256'] = hashlib.sha256(b''.join(data for _, data in rows)).hexdigest()
                 if args.mode != 'zfs':
                     export_tide()
+                    with member.open('rb') as image:
+                        visible = image.read(32 * MIB)
+                    witnesses = 0
+                    at = -1
+                    while (at := visible.find(b'VFSCMAN2', at + 1)) != -1:
+                        witnesses += visible[at + 40:at + 44] == b'NIT2'
+                    assert witnesses == (ROWS if use_units else 0), witnesses
+                    result['witnesses'] = witnesses
             except BaseException:
                 print((root / 'mount.log').read_text(), flush=True)
                 raise
@@ -211,7 +235,21 @@ def run(args):
                 if os.path.ismount(point):
                     command('umount', '--no-canonicalize', point)
         if args.trace:
-            result['worker_frames'] = args.trace.read_text().count('F_ADD_SEALS')
+            trace = args.trace.read_text()
+            result['worker_frames'] = sum(bool(re.search(r'\bF_ADD_SEALS,.*?\)\s+= 0$', line))
+                                          for line in trace.splitlines())
+            magics = {'strict': rb'TFR1', 'unit': rb'TUR1', 'manifest': rb'TMR1'}
+            result['worker_requests'] = {
+                label: trace.count('iov_base="' + ''.join(f'\\x{byte:02x}' for byte in magic))
+                for label, magic in magics.items()
+            }
+            expected = 'unit' if use_units else 'strict' if args.mode == 'hosted' else None
+            assert all(n == 0 for key, n in result['worker_requests'].items() if key != expected), result
+            assert result['worker_frames'] == sum(result['worker_requests'].values()), result
+            if expected and args.clients == 1:
+                assert result['worker_frames'] == ROWS, result
+            elif expected:
+                assert 0 < result['worker_frames'] <= ROWS, result
         print(json.dumps(result), flush=True)
 
 
@@ -219,7 +257,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('cli', 'provider', 'scratch'):
         parser.add_argument(arg, type=lambda s: Path(s).resolve(strict=True))
-    parser.add_argument('mode', choices=('native', 'hosted', 'zfs'))
+    parser.add_argument('mode', choices=('native', 'native-large', 'hosted', 'hosted-unit', 'zfs'))
     parser.add_argument('clients', type=int, choices=(1, 2))
     parser.add_argument('--trace', type=lambda s: Path(s).resolve())
     parser.add_argument('--phases', type=lambda s: Path(s).resolve(),
