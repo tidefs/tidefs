@@ -729,6 +729,9 @@ qualification programs. Extend the linked fixtures where a case is missing.
   Check normal drain, busy refusal, failed barriers, loss after success,
   reopen, status, scrub and clean export. Repeat through native and guest
   handoff when those readers change. Never infer one carrier from another.
+  **Taken — session six, design only:** trace what the shared Pool owner
+  must retain across export retries and late worker completions. No claim
+  on the FUSE, ublk or runtime implementation or validation runs.
   For a shared-path speedup, extend the mixed consumer and matched zvol
   guests with [two writers on the same mirror](design/adaptive-storage.md#compare-file-and-volume-sync-on-the-same-mirror).
   Check each writer's throughput and p95. Run the pre-readback guest cut
