@@ -22675,13 +22675,20 @@ mod orphan_index_integration_tests {
 
     #[test]
     fn mounted_idle_paged_cleanup_refusal_retains_the_exact_replay_queue() {
+        check_paged_cleanup_refusal(1);
+        check_paged_cleanup_refusal(2);
+    }
+
+    fn check_paged_cleanup_refusal(copies: u8) {
         let root = tempfile::tempdir().unwrap();
-        let member = root.path().join("member.img");
-        std::fs::File::create(&member).unwrap().set_len(16 << 20).unwrap();
+        let members: Vec<_> = (0..copies).map(|i| root.path().join(format!("member-{i}"))).collect();
+        for member in &members {
+            std::fs::File::create(member).unwrap().set_len(16 << 20).unwrap();
+        }
         let open = || {
-            let mut fs = LocalFileSystem::open_with_block_devices(
-                root.path(), std::slice::from_ref(&member), StoreOptions::default(),
-                RootAuthenticationKey::demo_key(),
+            let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                root.path(), &members, "tidefs", PoolRedundancyPolicy::Replicated { copies }, StoreOptions::default(),
+                RootAuthenticationKey::demo_key(), RecoveryPolicy::default(),
             ).unwrap();
             fs.stop_background_scheduler();
             fs
@@ -22689,9 +22696,15 @@ mod orphan_index_integration_tests {
         let mut fs = open();
         fs.create_file("/keep", 0o640).unwrap();
         fs.write_file("/keep", 0, &[0x35; 4096]).unwrap();
+        const GRANT: u64 = 1 << 20;
+        if copies == 2 {
+            fs.create_file("/promise", 0o640).unwrap();
+            fs.fallocate_file("/promise", 0, GRANT).unwrap();
+        }
         fs.sync_all().unwrap();
         let keyspace = fs.object_keyspace();
-        assert!(fs.store.pool().has_single_raw_checkpoint_inventory());
+        assert_eq!(fs.store.pool().has_single_raw_checkpoint_inventory(), copies == 1);
+        assert_eq!(fs.store.pool().has_complete_raw_protection_mirror(), copies == 2);
         let already_absent = ReclaimObjectKey([0xc3; 32]);
         {
             let mut queue = fs.filesystem.reclaim_queue.lock().unwrap();
@@ -22716,19 +22729,25 @@ mod orphan_index_integration_tests {
         let done = BTreeSet::from([already_absent]);
         let exact = reclaim_persistence::load(&fs.store, keyspace).unwrap().entries();
         assert!(exact.iter().any(|(key, _)| *key == already_absent));
-        let mut i = 0_u32;
-        for size in [1 << 20, 128 << 10, 4 << 10, 256] {
-            let bytes = vec![0x51; size];
-            loop {
-                let mut refused = false;
-                match fs.store.pool_mut().put_metadata_with_preflight(
-                    ObjectKey::from_name(i.to_le_bytes()), &bytes, &mut refused,
-                ) {
-                    Ok(()) => i += 1,
-                    Err(tidefs_local_object_store::StoreError::NoSpace) if refused => break,
-                    result => panic!("cannot set up exact physical append refusal: {result:?}"),
+        if copies == 2 {
+            assert_eq!(fs.store.filesystem_reserved_bytes(keyspace.dataset_id()), GRANT);
+            let free = fs.store.pool().pool_stats().available_bytes;
+            fs.store.pool_mut().set_low_watermark_bytes(free - GRANT);
+        } else {
+            let mut i = 0_u32;
+            for size in [1 << 20, 128 << 10, 4 << 10, 256] {
+                let bytes = vec![0x51; size];
+                loop {
+                    let mut refused = false;
+                    match fs.store.pool_mut().put_metadata_with_preflight(
+                        ObjectKey::from_name(i.to_le_bytes()), &bytes, &mut refused,
+                    ) {
+                        Ok(()) => i += 1,
+                        Err(tidefs_local_object_store::StoreError::NoSpace) if refused => break,
+                        result => panic!("cannot set up exact physical append refusal: {result:?}"),
+                    }
+                    assert!(i < 1024, "append pressure should be bounded by member size");
                 }
-                assert!(i < 1024, "append pressure should be bounded by member size");
             }
         }
         let birth = fs.store.pool().raw_member_next_records();
@@ -22741,9 +22760,11 @@ mod orphan_index_integration_tests {
         assert_eq!(reclaim_persistence::load(&fs.store, keyspace).unwrap().entries(), exact);
         fs.ensure_mutation_allowed("another mounted mutation").unwrap();
         assert_eq!(fs.read_file("/keep").unwrap(), &[0x35; 4096]);
+        fs.store.pool_mut().set_low_watermark_bytes(0);
         fs.recovery_policy = RecoveryPolicy::ReadOnly;
         drop(fs);
         let mut fs = open();
+        assert_eq!(fs.store.filesystem_reserved_bytes(keyspace.dataset_id()), if copies == 2 { GRANT } else { 0 });
         assert_eq!(reclaim_persistence::load(&fs.store, keyspace).unwrap().entries(), exact);
         assert_eq!(fs.read_file("/keep").unwrap(), &[0x35; 4096]);
         fs.recovery_policy = RecoveryPolicy::ReadOnly;
