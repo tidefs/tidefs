@@ -10816,10 +10816,10 @@ or receipt prevents parent construction; the predecessor stays selected.
 The reader checks the selected receipt generation and accepts a short
 final unit after reopen. No ordinary manifest or FUSE change.
 
-**Taken — shared execution redesign:** derive authenticated plain-unit
-witnesses from the existing dependency seal's verified readback, before
-it is cleared. Private Linux singleton fixture only. No ordinary
-filesystem manifest, seal policy, or FUSE change in this slice.
+**Private trial — reuse verified seal bytes.** The Linux singleton
+[fixture](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#reuse-the-dependency-seal-readback)
+builds the same witness without a second member read. A failed seal gives
+no witness and fences retry. No change to ordinary mounted reads or writes.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

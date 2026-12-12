@@ -70,3 +70,35 @@ work, and include the default layout as a control.
 | Focused Linux test log | `11a5e9947d94b1fc0be5012de13d6cd3aab6a06d00465eeab37ee6197ba1facd` |
 | Preceding library-suite tip | `70bc99c2fbea5431875e51acb8d9f26898b6c1c2` |
 | Library-suite log | `b084e38c85738445872ed00c6b92d55993aa255dc52dbc11a54f72422e5c9177` |
+
+## Reuse the dependency seal readback
+
+For one newly staged plain object on a raw singleton, the fixture now
+derives the witness from the verified bytes the seal already loaded. The
+existing path still verifies the full payload, frame, and exact receipt.
+The fixture derives the envelope and unit digests before clearing that
+buffer. It returns the witness only after the existing dependency finish
+succeeds. It retains no reference to the buffer and adds no device read or
+barrier. The extra hashing remains a cost. Reused objects have no fresh
+batch witness and take no fallback in this trial.
+
+The seal-derived witness matched the independent strict reread byte for
+byte for both a full-sized group and a group with a short final unit. The
+reread is a test oracle, not the witness source. A failed batch readback
+returned no witness; the Pool refused a same-owner retry without moving
+the member frontier. Reopen recovered the last selected root and its
+exact bytes. The three focused Linux tests passed, and the existing Coq
+models for readback scratch, recovery fencing, and authenticated extent
+geometry and binding compiled unchanged.
+
+These are fixture results, not production admission or speedup. Compare
+the cost of hashing and publishing the witness against the read savings
+on a disposable Linux mount. Use the same larger plain allocation with
+strict full-object reads as one control and the default 128 KiB layout
+as another. Include cold reopen and strict scrub in the correctness checks.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Focused Linux trial | `1c40e4375ef77ad3a3bc874cd2ad5881898b5d53` |
+| Focused Linux log | `43940a84c2ded2117eb99159e869ff78a4ed293c8f7a7c7098c271cb165e012c` |
+| Coq log | `99a6704258822ca71cbc86001bd22c279bfa19b98dd2513510b2a59528c8e97f` |
