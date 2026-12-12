@@ -22374,6 +22374,87 @@ mod orphan_index_integration_tests {
     }
 
     #[test]
+    fn mounted_commit_group_retries_after_checkpoint_space_refusal() {
+        let root = tempfile::tempdir().unwrap();
+        let member = root.path().join("member.img");
+        std::fs::File::create(&member)
+            .unwrap()
+            .set_len(64 << 20)
+            .unwrap();
+        let open = |policy| {
+            let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                root.path(),
+                std::slice::from_ref(&member),
+                "tidefs",
+                PoolRedundancyPolicy::default(),
+                StoreOptions::default(),
+                RootAuthenticationKey::demo_key(),
+                policy,
+            )
+            .unwrap();
+            fs.stop_background_scheduler();
+            fs
+        };
+        let mut fs = open(RecoveryPolicy::default());
+        fs.create_file("/keep", 0o640).unwrap();
+        fs.write_file("/keep", 0, &[0x35; 4096]).unwrap();
+        fs.sync_all().unwrap();
+        let prior_root = fs.selected_current_root_summary().unwrap();
+
+        fs.set_auto_commit(false).unwrap();
+        let accepted = fs.create_file("/accepted", 0o600).unwrap();
+        let group = &fs.filesystem.commit_group;
+        let group_id = group.current_commit_group;
+        let pending = (group.dirty_bytes, group.dirty_ops);
+        let durable = fs.filesystem.sync_gate.durable_commit_group();
+        let mut sibling = fs.store.payload_claim();
+        let free = fs.store.physical_capacity().unwrap().available_bytes;
+        assert!(free > 0);
+        sibling.replace(&fs.store, free, free).unwrap();
+
+        let error = fs.sync_all().unwrap_err();
+        assert!(
+            matches!(
+                error,
+                FileSystemError::Store(StoreError::NoSpace)
+                    | FileSystemError::PoolRuntime(tidefs_pool_runtime::PoolRuntimeError::Store(
+                        StoreError::NoSpace
+                    ))
+                    | FileSystemError::PoolRuntime(
+                        tidefs_pool_runtime::PoolRuntimeError::PhysicalNoSpace { .. }
+                    )
+            ),
+            "expected checkpoint space refusal, got {error:?}"
+        );
+        assert_eq!(fs.selected_committed_root_summary().unwrap(), prior_root);
+        assert!(!fs.mutation_requires_reopen());
+        let group = &fs.filesystem.commit_group;
+        assert_eq!(group.current_commit_group, group_id);
+        assert_eq!(fs.filesystem.sync_gate.durable_commit_group(), durable);
+        assert_eq!(group.phase, CommitGroupPhase::Open);
+        assert_eq!((group.dirty_bytes, group.dirty_ops), pending);
+        let live = fs.stat("/accepted").unwrap();
+        assert_eq!(live.inode_id, accepted.inode_id);
+        assert_eq!(live.mode & 0o777, 0o600);
+        assert_eq!(sibling.reserved_bytes(), free);
+
+        drop(sibling);
+        fs.sync_all().unwrap();
+        assert_ne!(fs.selected_current_root_summary().unwrap(), prior_root);
+        assert_eq!(
+            fs.filesystem.sync_gate.durable_commit_group(),
+            CommitGroupId(group_id.0)
+        );
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
+        drop(fs);
+        let fs = open(RecoveryPolicy::ReadOnly);
+        let recovered = fs.stat("/accepted").unwrap();
+        assert_eq!(recovered.inode_id, accepted.inode_id);
+        assert_eq!(recovered.mode & 0o777, 0o600);
+        assert_eq!(fs.read_file("/keep").unwrap(), [0x35; 4096]);
+    }
+
+    #[test]
     fn truncate_selects_old_chunk_reclaim_debt_with_new_eof() {
         check_selected_rewrite_debt(None);
     }
@@ -22456,6 +22537,11 @@ mod orphan_index_integration_tests {
         );
         assert_eq!(fs.selected_current_root_summary().unwrap(), predecessor);
         assert_eq!(fs.read_file("/cut").unwrap(), old_bytes);
+        assert_eq!(
+            fs.filesystem.commit_group.phase,
+            CommitGroupPhase::Open,
+            "a refusal before root selection must not leave the sole owner in Sync"
+        );
         let queued = fs.reclaim_queue.lock().unwrap().entries();
         assert!(
             queued.iter().all(|(key, _)| !chunk_keys.contains(key)),
