@@ -311,7 +311,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -457,7 +457,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     if volume == 'primary' and edit_map_level else VOLUME_BYTES)
             ok("volume", "create", targets[volume], "--size", str(size), "--devices", *members)
         devices = attach(env, "seed")
-        primary_seed = payload('primary')
+        primary_seed = bytes(ALLOCATION) if unseeded_primary else payload('primary')
         primary_seed_at = pair_boundary - ALLOCATION if pair_boundary else 0
         if pair_boundary:
             # Use two distinct allocations and hold the latter's span leaf.
@@ -465,6 +465,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             direct_write(devices['primary'], payload('primary-right'), pair_boundary)
             primary_seed += payload('primary-right')
         for volume in volumes:
+            if volume == 'primary' and unseeded_primary:
+                direct_check(devices[volume], primary_seed)
+                continue
             if volume == 'primary' and pair_boundary:
                 direct_check(devices[volume], primary_seed, primary_seed_at)
                 continue
@@ -557,7 +560,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             arm.unlink()
             stop(devices, status=int(fault))
             devices = attach(env, 'reopen')
-            expected = bytearray(payload('primary'))
+            expected = bytearray(primary_seed)
             if not fault:
                 expected[OFFSET:OFFSET + BLOCK] = payload('primary-overwrite')[:BLOCK]
             direct_check(devices['primary'], expected)
@@ -661,10 +664,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                               TIDEFS_TEST_STALL_MAP_OFFSET=str(node_offset))
             held_read = ('second volume leaf' if pair_boundary and hold_leaf else 'volume leaf' if hold_leaf
                          else 'bottom volume map' if flush_primary and edit_map_level else 'volume map')
-        if hold_edit_copy:
-            # Use only the private-copy gate, not the member syscall interposer.
+        if hold_edit_copy or unseeded_primary:
+            # Use only the private-preparation gate, not the member interposer.
             probed_env = dict(env, TIDEFS_QA_VOLUME_PREPARE=str(row))
-            held_read = 'admitted edit copy'
+            held_read = 'admitted edit copy' if hold_edit_copy else 'first volume-root encoding'
         devices = attach(probed_env, "probe")
         primary_mode = 'flush-fault' if fault_flush_map else 'flush' if flush_primary else 'read'
         if edit_primary:
@@ -917,7 +920,13 @@ if __name__ == "__main__":
                             help='hold the second bottom map of a FLUSH across 256 MiB or 64 GiB')
         parser.add_argument('--pending-read', choices=('full', 'partial'),
                             help='read staged primary blocks while holding a sibling member sync')
+        parser.add_argument('--unseeded-primary', action='store_true',
+                            help='start with no volume map; hold first FLUSH encoding or probe receipt failure')
         args = parser.parse_args()
+        if args.unseeded_primary and not (args.cold_receipts or (args.flush_primary and args.write_sibling
+                and not (args.hold_volume_map or args.hold_volume_leaf or args.hold_allocation_receipt
+                         or args.hold_edit_copy or args.flush_map_level or args.flush_pair_boundary))):
+            parser.error('--unseeded-primary needs --cold-receipts or --flush-primary --write-sibling without other holds')
         if args.hold_edit_copy and (args.edit_primary != 'write' or args.edit_pair_boundary
                                    or args.check_range_fallback):
             parser.error('--hold-edit-copy needs --edit-primary write without pair or read probes')
@@ -967,7 +976,7 @@ if __name__ == "__main__":
             parser.error('--mapped-hole requires a map or leaf hold')
         if args.fault_flush_map and (not args.flush_primary or args.write_sibling):
             parser.error('--fault-flush-map requires --flush-primary and a sibling read')
-        if args.flush_primary and (not args.hold_volume_map or args.absent_leaf
+        if args.flush_primary and (not (args.hold_volume_map or args.unseeded_primary) or args.absent_leaf
                 or args.mapped_hole or args.check_range_fallback):
             parser.error('--flush-primary requires --hold-volume-map with populated data')
         if args.check_range_fallback and (args.absent_leaf or args.mapped_hole):
@@ -981,4 +990,4 @@ if __name__ == "__main__":
             args.exhaust_while_pinned, args.resume_at, args.zeroout, args.flush_primary,
             args.fault_flush_map, args.flush_pair, args.cold_receipts, args.edit_primary,
             args.edit_map_level or args.flush_map_level,
-            args.pair_mirror, pair_boundary, args.pending_read, args.hold_edit_copy)
+            args.pair_mirror, pair_boundary, args.pending_read, args.hold_edit_copy, args.unseeded_primary)
