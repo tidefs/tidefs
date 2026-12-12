@@ -470,7 +470,7 @@ def scenario(cli, work, mode):
                         OUTER_RADIX_BOUNDARY if three_level_rewrite else RADIX_BOUNDARY)
     deep_extra = RADIX_BOUNDARY if mode.endswith('-over-budget') else BOUNDARY
     first_map = mode.startswith('flush-map-') and not (branch_hold or mode.endswith('-existing') or '-rewrite-' in mode)
-    two_level_map = mode.startswith('flush-map-two-') or mode == 'plan-committed-leaf-deep-serial'
+    two_level_map = mode.startswith('flush-map-two-')
     fragmented = mode == 'leaves-eight-fragmented'
     # Together with PREFIX, the first leaf has 65 committed spans.
     fragment_start = 16 * BLOCK
@@ -1075,7 +1075,8 @@ def scenario(cli, work, mode):
                 print('offline inspection left the member unchanged; mounted reopen exact', flush=True)
                 return
             for volume in volumes:
-                size = RADIX_BOUNDARY + 2 * BLOCK if two_level_map else (12 if leaves > 8 else 8) << 20
+                deep_edit = mode == 'plan-committed-leaf-deep-serial'
+                size = RADIX_BOUNDARY + 2 * BLOCK if two_level_map or deep_edit else (12 if leaves > 8 else 8) << 20
                 if branch_hold:
                     size = (2 if third_branch else 1) * RADIX_BOUNDARY + 3 * BLOCK
                 if two_level_rewrite or three_level_rewrite or four_level_map:
