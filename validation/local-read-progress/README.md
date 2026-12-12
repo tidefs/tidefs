@@ -195,6 +195,14 @@ the baseline and `--require-overlap` on the candidate. The buffered case,
 `punch-clipped-buffered-short-tail --expect-wait`, also verifies the staged
 write outside the punched range.
 
+`punch-conflicting-rewrite --expect-wait` holds the partial chunk read and
+tries to overwrite that chunk through another handle on the same inode.
+Linux FUSE serializes the rewrite after the punch, so reopen shows the
+rewrite. This does not exercise rejection of a stale read in TideFS. The
+raw-member test `punch_hole_rejects_a_pinned_boundary_after_same_chunk_rewrite`
+syncs a replacement before completing the old leased read, then checks
+that the punch zeroes only its range in the replacement bytes after reopen.
+
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
 the primary append and check the attached writer's progress. The handle
