@@ -29,6 +29,9 @@ with tempfile.TemporaryDirectory(prefix='tidefs-import-scan-') as tmp:
               'ImportExtent.hard_error_refuses', 'ImportExtent.data_position_refines',
               'ImportExtent.hole_position_refines', 'ImportExtent.import_on_file', 'ImportExtent.torn_byte_preserved',
               'VoterAppendWindow.recovered_owner_never_reenters_spent_prefix',
+              'VoterAppendWindow.completed_cursor_covers_submissions',
+              'VoterAppendWindow.restart_never_reenters_submitted_frames',
+              'VoterAppendWindow.interrupted_edit_discards_credit',
               'VoterAppendWindow.permission_is_a_half_open_interval')
     (work / 'Audit.v').write_text('Require Import Abandoned ImportScan ImportExtent VoterAppendWindow.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in claims))

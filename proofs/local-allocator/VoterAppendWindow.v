@@ -43,7 +43,7 @@ Proof.
 Qed.
 
 
-(* Recovery discards unused credit. It never writes at an address for which a
+(* Recovery with an unfinished edit discards unused credit. It never writes at an address for which a
    prior incarnation could have submitted I/O, even after another failed seal
    update. The two comparisons also cover cuts during takeover publication. *)
 Inductive event : copies -> nat -> copies -> nat -> Prop :=
@@ -89,3 +89,48 @@ Definition permitted (start limit offset : nat) := (start <=? offset) && (offset
 Theorem permission_is_a_half_open_interval start limit offset :
   permitted start limit offset = true <-> start <= offset < limit.
 Proof. unfold permitted; now rewrite Bool.andb_true_iff, Nat.leb_le, Nat.ltb_lt. Qed.
+
+
+(* The durable journal counts successful first decisions, not Raft indices.
+   Every submission, including the takeover allocator, is for an edit that
+   is already durable and not yet selected. Publication covers all submissions
+   in its allocator and advances the edit cursor atomically. Cuts and control
+   records change neither count. No rollback of a stable journal or root. *)
+Inductive voter_history : nat -> nat -> nat -> nat -> Prop :=
+| enrolled start : voter_history 0 0 start start
+| log_success durable selected frontier high :
+    voter_history durable selected frontier high ->
+    voter_history (S durable) selected frontier high
+| submit_frame durable selected frontier high at_frame :
+    voter_history durable selected frontier high -> selected < durable ->
+    high <= at_frame ->
+    voter_history durable selected frontier (S at_frame)
+| select_edit durable selected frontier high next :
+    voter_history durable selected frontier high -> selected < durable ->
+    high <= next ->
+    voter_history durable (S selected) next high.
+
+Theorem completed_cursor_covers_submissions durable selected frontier high :
+  voter_history durable selected frontier high ->
+  selected <= durable /\ (selected = durable -> high <= frontier).
+Proof. induction 1; lia. Qed.
+
+Definition recover_start (complete mirrored : bool) (frontier top : nat) :=
+  if complete && mirrored then frontier else top.
+
+Theorem restart_never_reenters_submitted_frames durable selected frontier high
+    complete mirrored top :
+  voter_history durable selected frontier high -> high <= top ->
+  (complete = true -> selected = durable) ->
+  high <= recover_start complete mirrored frontier top.
+Proof.
+  intros H bound exact_cursor. apply completed_cursor_covers_submissions in H.
+  destruct complete, mirrored; simpl; try assumption. apply (proj2 H). now apply exact_cursor.
+Qed.
+
+Theorem interrupted_edit_discards_credit durable selected frontier high
+    complete mirrored top :
+  voter_history durable selected frontier high -> selected < durable ->
+  (complete = true -> selected = durable) ->
+  recover_start complete mirrored frontier top = top.
+Proof. intros H gap equal. destruct complete; [specialize (equal eq_refl); lia|reflexivity]. Qed.

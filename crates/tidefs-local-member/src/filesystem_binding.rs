@@ -478,9 +478,9 @@ impl FilesystemVoterMember {
         Ok((self.selected.binding.journal, limit))
     }
 
-    /// Before listening, repair an incomplete selected publication only after
-    /// proving that the exact selected cursor is the final replay result.
-    /// A sound cold open without a pending rename does not rotate a root.
+    /// Call once before listening, with the cursor projected through the
+    /// entire durable committed journal. A prefix ending at the member's
+    /// selected edit alone cannot establish that the window is unspent.
     pub fn finish_replay(&mut self, expected: FilesystemApplyCursor) -> Result<(), Error> {
         if self.cursor() != expected {
             return Err(Error::FilesystemBindingMismatch);
@@ -490,6 +490,18 @@ impl FilesystemVoterMember {
         {
             if pending.scanned.missing_copies() != Some(0) {
                 pending.repair_filesystem_replay(self.selected)?;
+            } else if pending.member.format() == crate::MemberFormat::AppendOnly
+                && expected.count() != 0
+            {
+                // The voter persists commit before apply. A cut with any
+                // outstanding frame submissions would have left an edit to
+                // replay. Applying it would already have taken this owner
+                // at the conservative limit, not left it Pending.
+                pending
+                    .filesystem_window
+                    .as_mut()
+                    .ok_or(Error::InvalidAllocation)?
+                    .resume_completed(pending.first_free);
             }
         }
         Ok(())

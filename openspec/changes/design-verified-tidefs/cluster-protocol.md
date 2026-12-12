@@ -76,6 +76,30 @@ that cost before publication. This lets a new leader recover the charge
 without reopening old namespace trees or polling an offline voter. A
 refusal records the exact request and consumes no member space.
 
+**Stop between edits.** A verified append-only voter can keep unused
+credit across a stop between completed edits. The [store](../../../crates/tidefs-pool-log/src/disk.rs)
+persists the committed index before OpenRaft dispatches apply. Only a
+first successful edit in that prefix can start a member append, including
+the allocator write during takeover. The member selects the cursor and
+the frontier beyond every submitted frame together. A stop before that
+selection therefore leaves a successful edit in the durable suffix.
+Control records, refused edits and retries cannot hide that edit.
+
+At the end of local replay, before Raft starts, check that the original
+selection already covered every successful edit. Require the exact cursor,
+a nonempty history, both root copies and two matching limits. Only this
+case may start at the selected frontier inside the window. An edit that
+arrives later from another voter cannot have issued local I/O before the
+stop. Use the same start for the admission quote and the eventual takeover.
+No seal moves backward. Do not infer completion from an unchanged namespace
+root, a zero sector, or the cursor of a partially replayed log.
+
+This relies on exclusive custody, durable commit before apply, and no
+rollback of the journal or both stable copies. If a member must replay
+an edit locally, it starts beyond the greatest intact seal as before.
+One damaged seal or a root needing repair also precludes resuming credit
+on that open. No media scan or per-edit round trip is required.
+
 **Remaining recovery requirement.** An initial limit is an upper bound,
 not a reservation. Restart can discard part of a sealed window and charge
 an allocator frame. Reclaimable voters check local allocation but publish

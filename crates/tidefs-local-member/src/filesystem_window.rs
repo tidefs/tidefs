@@ -13,6 +13,8 @@ const CREDIT: u64 = 32 * BLOCK;
 pub(super) struct Window {
     scope: [u8; 32],
     limits: [Option<u64>; 2],
+    // Only the pending owner uses this. It never changes the durable seals.
+    takeover_start: u64,
 }
 
 fn scope(member: &MemberReader, binding: FilesystemBinding) -> [u8; 32] {
@@ -68,6 +70,7 @@ impl Window {
         Self {
             scope: scope(member, binding),
             limits: [None; 2],
+            takeover_start: base,
         }
         .seal(member, base)
     }
@@ -84,33 +87,42 @@ impl Window {
             member.file.read_exact_at(&mut sector, offset)?;
             limits[i] = decode(&sector, scope, member.layout.backup())?;
         }
-        let value = Self { scope, limits };
-        if value
-            .limits
+        let takeover_start = limits
             .into_iter()
             .flatten()
             .max()
-            .is_none_or(|limit| limit < frontier)
-        {
-            return Err(Error::InvalidAllocation);
-        }
-        Ok(value)
+            .filter(|&limit| limit >= frontier)
+            .ok_or(Error::InvalidAllocation)?;
+        Ok(Self {
+            scope,
+            limits,
+            takeover_start,
+        })
     }
 
     pub(super) fn cold_start(&self) -> u64 {
-        self.limits
-            .into_iter()
-            .flatten()
-            .max()
-            .expect("verified append window")
+        self.takeover_start
+    }
+
+    pub(super) fn resume_completed(&mut self, frontier: u64) {
+        if self.limits[0] == self.limits[1] {
+            self.takeover_start = frontier;
+        }
     }
 
     pub(super) fn admit(&mut self, member: &MemberReader, offset: u64) -> Result<(), Error> {
         if self.limits[0] != self.limits[1] || self.limits[0].is_none_or(|limit| offset >= limit) {
             let end = member.layout.backup();
-            // A cold writer starts at the old upper bound (not at the
-            // committed frontier). A hot writer keeps its unspent credit.
-            if offset < self.cold_start() || offset >= end || offset % BLOCK != 0 {
+            // A refill must never move either seal backward, even when
+            // takeover could resume inside the previous reservation.
+            if self
+                .limits
+                .into_iter()
+                .flatten()
+                .any(|limit| offset < limit)
+                || offset >= end
+                || offset % BLOCK != 0
+            {
                 return Err(Error::InvalidAllocation);
             }
             self.seal(member, offset.saturating_add(CREDIT).min(end))?;

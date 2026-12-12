@@ -58,3 +58,23 @@ Proof.
   unfold repaired_may_serve. intros H. apply andb_true_iff in H as [ready ->].
   apply windowed_serve_requires_seal_and_exact_replay in ready. tauto.
 Qed.
+
+(* Only a pending owner at the end of replay still holds the original
+   selected cursor. A replayed mutation already took the conservative path. *)
+Definition may_resume_window verified mode journal replayed pending nonempty
+    append_only mirrored_before_repair matching_seals :=
+  windowed_may_serve verified mode journal replayed matching_seals && pending &&
+    nonempty && append_only && mirrored_before_repair.
+
+Theorem resume_requires_complete_original_selection verified mode journal replayed
+    pending nonempty append_only mirrored_before_repair matching_seals :
+  may_resume_window verified mode journal replayed pending nonempty append_only
+    mirrored_before_repair matching_seals = true ->
+  pending = true /\ nonempty = true /\ append_only = true /\
+  mirrored_before_repair = true /\ matching_seals = true /\ replayed = true /\
+  verified = true /\ exists e, mode = Bound e /\ journal = Some e.
+Proof.
+  unfold may_resume_window. repeat rewrite andb_true_iff.
+  intros [[[[ready ->] ->] ->] ->].
+  apply windowed_serve_requires_seal_and_exact_replay in ready. tauto.
+Qed.
