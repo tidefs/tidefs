@@ -19405,9 +19405,14 @@ improved read service p95 in none of the pairs and combined wait in only
 one. Guest CPU steal remained 20–24%. Do not extend admission
 from these results. No runtime policy changed.
 
-**Taken — Pool cache delivery:** account for the retained-root allocation
-cache in the mounted dataset's inode RAM allowance. Test denied retention
-without changing the snapshot-aware content-capacity decision.
+**Experimental — account for retained-root allocation summaries in mounted inode RAM.**
+`tidefs/tidefs@e3dc6e5f9` on `experiment/retained-root-allocation-ram`
+charges the snapshot root list and allocation rows to the mounted dataset.
+With no room to retain them, Linux FUSE still refused a symlink that would
+exceed the content limit. No link appeared, and the live file reopened
+with exact bytes. A focused test also checked the same capacity decision
+with and without retention, and confirmed rollback released the charge.
+No runtime change on `master`; matched performance is not yet qualified.
 
 **Shipped — release cached allocation maps when mounted inodes are removed.**
 The Pool-backed filesystem used to retain the authenticated allocation
