@@ -992,14 +992,42 @@ not recovery under an identical crash. The trial used Linux
 
 Keep shared prepare private. The gain against ordinary TideFS is not
 enough to justify this per-file root fold as the foreground design.
-Attribute the remaining sync time before choosing another fast path.
-Test whether an authenticated, recoverable file update could preserve
-the same acknowledged cut without building and selecting a full
-filesystem transaction on every sync. A durable payload alone is not
-enough: read-only recovery must resolve the exact file length, inode
-version, extent map, and accounting, and a later fold must not replay
-or retire the update twice. Reuse the common authority with the
-overwrite work rather than creating a second replay policy.
+
+Four alternating pairs on the same Linux carrier compared clocks off and
+on in private build `tidefs/tidefs@9ab10aa94`. Each run synced 24 warm
+4 KiB files; all 192 files and eight guards matched after export and
+read-only import. The median paired `fsync` ratio with tracing on was
+1.00×. The 96 traced callbacks gave these median elapsed times:
+
+| Interval | Time |
+| --- | ---: |
+| Filesystem owner entry through complete closure | 1.35 ms |
+| Of that, signed metadata through reclaim and closure assembly | 1.03 ms |
+| Complete closure through Pool completion | 4.11 ms |
+| Of that, prepare barrier and its checks | 1.73 ms |
+| Of that, selector publication and verification | 1.37 ms |
+| Pool completion through FUSE reply | 1.35 ms |
+| Of that, final carrier sync | 1.18 ms |
+| FUSE callback through reply | 6.90 ms |
+
+The prepare barrier, selector sequence, and final carrier sync together
+took a median 4.32 ms per call (65% of callback time). The selector
+interval includes both serialized selector syncs and their checks; the
+other sync intervals are also wall time, not device-only service times.
+The reclaim interval includes rereading the currently selected reclaim
+pages as well as building their successor. The run did not time those
+parts separately. Log SHA-256:
+`07125e67b142334529af83215be939761d1748bcc75dc46b7b6204c1da5fa59e`.
+
+Improving the encoder alone cannot close this gap. Do not remove the
+final sync or combine selector writes merely because they cost time:
+the current acknowledgement depends on them. Test whether an
+authenticated, recoverable file update can replace the per-file root
+fold on the foreground path. A durable payload alone is not enough:
+read-only recovery must resolve the exact file length, inode version,
+extent map, and accounting, and a later fold must not replay or retire
+the update twice. Reuse the common authority with the overwrite work
+rather than creating a second replay policy.
 
 #### Make large scratch retention optional
 
