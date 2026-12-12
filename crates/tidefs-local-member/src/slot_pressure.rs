@@ -517,7 +517,14 @@ impl Service {
                 link.compact = Some(job);
                 NodeReclaimState::Running
             }
-            Ok(PackMove::Complete) => NodeReclaimState::Complete,
+            Ok(PackMove::Complete) => {
+                // Publication advanced the root under this owner lock. A
+                // pressure walk queued before it cannot grant at the new cut.
+                // Drop it here so it cannot overwrite the completed result.
+                link.pending = None;
+                link.last = None;
+                NodeReclaimState::Complete
+            }
             Ok(PackMove::Blocked) => NodeReclaimState::Blocked,
             Err(_) => NodeReclaimState::Failed,
         };

@@ -45,6 +45,24 @@ Print Assumptions pack_metadata_grant_funds_successor.
 Print Assumptions pack_metadata_no_partial_grant.
 Redirect "pack_metadata_grant" Eval vm_compute in (concat " && " ["valid"; "full"]).
 
+(* A pack dispatch holds the owner lock. On success it has advanced the
+   root, so a queued pressure walk was captured against an earlier root.
+   A blocked or failed dispatch alone does not imply this. *)
+Definition after_pack {A} (published : bool) (pending : option A) :=
+  if published then None else pending.
+
+Theorem publication_retires_stale_walk (queued before after : nat) :
+  queued <= before -> before < after ->
+  queued <> after /\ after_pack true (Some queued) = None.
+Proof. split; [lia | reflexivity]. Qed.
+
+Theorem no_publication_keeps_walk {A} (pending : option A) :
+  after_pack false pending = pending.
+Proof. reflexivity. Qed.
+
+Print Assumptions publication_retires_stale_walk.
+Print Assumptions no_publication_keeps_walk.
+
 (* Below the guest ABI, only exact whole-operation NoSpace may offer a mark.
    IOERR alone loses the distinction between space and integrity failure;
    a pressure signal never changes the guest reply or replays its request. *)
