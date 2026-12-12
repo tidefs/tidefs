@@ -57,10 +57,14 @@ if mode:
     end = hook.index('    let named', start)
     hook = hook[:start] + '    let suffix = "";\n' + hook[end:]
 if mode == ['flush-pack-overflow']:
-    # Match the serial export's exact overwrite, not either member of the pair.
+    # Match the exact serial writes, never either member of the pair.
     import hashlib
-    prefix = list(hashlib.shake_256(b"standalone sibling serial-overwrite").digest(8))
-    hook = f'if payload.starts_with(&{prefix}) {{\n' + hook + '}\n'
+    def prefix(label):
+        return list(hashlib.shake_256(f"standalone sibling {label}-overwrite".encode()).digest(8))
+
+    serial = f'if payload.starts_with(&{prefix("serial")}) {{\n' + hook + '}\n'
+    queued = hook.replace('let suffix = "";', 'let suffix = ".queued";')
+    hook = serial + f'if payload.starts_with(&{prefix("queued")}) {{\n' + queued + '}\n'
 map_gate_level = {'flush-map-top': 1, 'flush-map-level-two': 2, 'flush-map-level-three': 3}
 if mode and mode[0] in map_gate_level:
     level = map_gate_level[mode[0]]
