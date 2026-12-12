@@ -28180,9 +28180,15 @@ open disk, and the volume's data matched after export and reopen. This
 is fault-path evidence from debug builds and a signed loopback endpoint,
 not a production latency estimate or a test of concurrent demand.
 
-**Taken — Pool cache delivery: avoid optional S3 range reads on local ublk.**
-Test that verified member bytes avoid a stalled endpoint even on the first
-pack miss, while a damaged member can still use one exact remote frame.
+**Local ublk consults S3 only when neither local copy can serve the frame.**
+With a missing pack and a signed loopback endpoint withholding its reply,
+four exact direct reads made one range GET on the old build and none on
+the new build. The first read went from 2.06 s to 1.15 ms in that fault
+test. The new build still fetched the one frame needed to rescue a damaged
+member read; a wrong frame returned `EIO`. A late response could not supply
+bytes after the root changed. The VersityGW outage test verified same-device
+reads and exact live and snapshot recovery. This removes an optional wait
+on the local carrier; a necessary remote rescue can still delay its queue.
 
 **Shipped — reserve the S3 range request for a frame that needs rescue.**
 On Linux canonical ublk, a 4 KiB direct read crossed two frames whose
