@@ -15562,6 +15562,12 @@ data without retention. After the source returned, quorum still reported
 the exact lost reader grant and refused a distinct writer. The clean-return
 control also passed. No runtime, cluster budget, or fencing policy changed.
 
+**Taken — Pool cache delivery:** apply the configured host RAM budget to
+local Linux rebuild-only FUSE mounts. Check exact reads with cache
+retention denied and preserve the degraded read-only and device-rebuild
+path on the same owner. No change to quorum, rebuild custody, or other
+carriers.
+
 **Local Linux FUSE snapshot exports share the host RAM budget.**
 With one configured 40 MiB slot, the old snapshot export left the slot
 free for a live mount. The new export reserves it when available and
