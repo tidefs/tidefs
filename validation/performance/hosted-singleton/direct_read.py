@@ -189,7 +189,7 @@ def run(args):
                   'phases': args.phases is not None, 'request_views': args.request_views,
                   'published_views': args.published_views, 'hold_owner': args.hold_owner,
                   'mapped': args.mapped,
-                  'preopen': args.preopen, 'read_slots': args.read_slots if args.mode in ('hosted', 'hosted-unit') else 0}
+                  'preopen': args.preopen, 'workers': args.workers if args.mode != 'zfs' else 0, 'read_slots': args.read_slots if args.mode in ('hosted', 'hosted-unit') else 0}
         with (root / 'mount.log').open('wb') as log:
             def mount(*, hosted=False, readonly=False):
                 options = ['--read-only'] if readonly else []
@@ -255,7 +255,7 @@ def run(args):
                     imported = True
                 else:
                     export_tide()
-                    provider_cmd = [args.provider, runtime, '2']
+                    provider_cmd = [args.provider, runtime, str(args.workers)]
                     if args.trace:
                         assert not args.trace.exists()
                         provider_cmd = ['strace', '-f', '-qq', '-xx', '-e', 'recvmsg,splice,fcntl', '-o', args.trace, *provider_cmd]
@@ -349,13 +349,14 @@ if __name__ == '__main__':
     for arg in ('cli', 'provider', 'scratch'):
         parser.add_argument(arg, type=lambda s: Path(s).resolve(strict=True))
     parser.add_argument('mode', choices=('native', 'native-large', 'hosted', 'hosted-unit', 'zfs'))
-    parser.add_argument('clients', type=int, choices=(1, 2))
+    parser.add_argument('clients', type=int, choices=(1, 2, 4))
     parser.add_argument('--preopen', action='store_true', help='exclude all opens and closes from timed reads')
     parser.add_argument('--request-views', action='store_true')
     parser.add_argument('--published-views', action='store_true')
     parser.add_argument('--mapped', action='store_true', help='map the sealed first-unit worker output')
     parser.add_argument('--hold-owner', action='store_true')
-    parser.add_argument('--read-slots', type=int, choices=(1, 2), default=1)
+    parser.add_argument('--read-slots', type=int, choices=(1, 2, 4), default=1)
+    parser.add_argument('--workers', type=int, choices=(1, 2, 4), default=2)
     parser.add_argument('--trace', type=lambda s: Path(s).resolve())
     parser.add_argument('--phases', type=lambda s: Path(s).resolve(),
                         help='collect private in-process markers, separately from benchmark runs')
@@ -366,8 +367,10 @@ if __name__ == '__main__':
         parser.error('published views require request views')
     if args.hold_owner and not (args.request_views and args.preopen and args.phases):
         parser.error('owner hold requires a preopened request-view diagnostic')
-    if args.request_views and (args.mode != 'hosted-unit' or args.read_slots != 2):
-        parser.error('request views require hosted-unit and two completion slots')
+    if args.request_views and (args.mode != 'hosted-unit' or args.read_slots < 2):
+        parser.error('request views require hosted-unit and at least two completion slots')
+    if args.read_slots == 4 and not args.published_views:
+        parser.error('four read slots require published views')
     if args.phases and args.mode == 'zfs':
         parser.error('internal phase markers require a diagnostic TideFS build')
     if args.preopen and args.mode not in ('native', 'hosted-unit', 'zfs'):
