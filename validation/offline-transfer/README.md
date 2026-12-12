@@ -63,6 +63,24 @@ not distribution of an official release or a physical power-loss check.
 | Identical producer and receiver closure manifests | `8383e4b1a53e6ca5afb0ef37c6a264bd39a123cc637a99700cf3018cdd8616cc` |
 | Receiver runtime hash list | `d8a85252fcf527e297ac55c1c84125a70893f3123e856cba98fa1c84d538cd1c` |
 
+The empty receiver repeated the gate on
+`tidefs/tidefs@7254d2479204fe43524be61258365136d7fa2777` on December 12, 2026.
+It rejected the six invalid inputs before import and verified all 28 store
+paths. The installed package recovered the acknowledged FUSE rename and
+ublk flush after two guest cuts, and refused corrupted payloads. The
+FUSE-to-native fixture reopened the selected root read-only and handed back
+exact file bytes and a hard link. The native block fixture recovered a
+pending index-growth edit and verified all 2,048 blocks through ublk. These
+checks used the test key and did not exercise ordinary native namespace
+admission, clustered I/O, or physical power loss.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Gate log | `34516a546904f0f5b67e07870456e8e3793b69c6a3927367131e0b60c4c3a958` |
+| Transferred archive (70,863,060 bytes) | `c323199caf8db8ad209cf30a0175d937c59f976dee46bdf4c879aa322eeb6649` |
+| Identical producer and receiver closure manifests | `35949fe78b63b443cb353d2780968af38e0510797068f31efe06c22848d3b733` |
+| Receiver runtime hash list | `a10826e5a63621fb797dea3862b5de1ffe61ee95e38d7e24a49b4344a5d4a15b` |
+
 ## Verify a transferred bundle
 
 Before receiving a bundle, obtain the full expected Git revision and the
