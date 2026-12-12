@@ -200,7 +200,7 @@ def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_
         if opts.mixed_export or opts.mixed_shutdown or opts.volume_snapshot_scrub:
             seconds = 220
         if mode.startswith('mixed-release-'):
-            seconds = 90
+            seconds = 220 if opts.mixed_release_oversized else 90
         if mode == "rebuild-grants" or mode.startswith(("mixed-sustained-write:", "mixed-grant-")):
             seconds = 1200
         deadline = time.monotonic() + seconds
@@ -1236,7 +1236,7 @@ def main():
     p.add_argument('--mixed-release-mirror-cut', action='store_true',
                    help='cut the mirror release after the first member syncs retirement')
     p.add_argument('--mixed-release-oversized', action='store_true',
-                   help='with --mixed-release-cursor, queue an oversized plan before the victim')
+                   help='with --mixed-release-cursor, release a volume larger than one worker scan')
     p.add_argument('--mixed-release-scrub', action='store_true',
                    help='with --mixed-release-cursor, hold a scrub pin on the earlier release')
     p.add_argument('--mixed-release-inventory-cut', action='store_true',
@@ -1523,7 +1523,9 @@ def main():
             with member.open('xb') as image:
                 image.truncate(128 << 20)
         cmdline = 'tidefs_release_oversized=1' if opts.mixed_release_oversized else ''
-        extra = ('M2:mixed-release-oversized ',) if opts.mixed_release_oversized else ('M2:volume-reclaim-debt-drained',)
+        extra = ('M2:volume-reclaim-debt-drained',)
+        if opts.mixed_release_oversized:
+            extra += ('M2:mixed-release-oversized ',)
         if opts.mixed_release_scrub:
             cmdline = 'tidefs_release_scrub=1'
             extra = ('M2:mixed-release-scrub-paused ', 'M2:mixed-release-scrub-exact')

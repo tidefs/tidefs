@@ -58,10 +58,12 @@ held)
     if [ "${M2_RELEASE_OVERSIZED:-}" = 1 ]; then
         tidefsctl volume destroy "$pool/oversized" > /destroy-large.log
         $bb cat /destroy-large.log
-        expected=$($bb sed -n 's/.*candidates=\([0-9][0-9]*\) handed_off=0 pending_objects=\1 pending_plans=1 secure_erasure=false$/\1/p' /destroy-large.log)
+        expected=$($bb sed -n 's/.*candidates=\([0-9][0-9]*\) handed_off=0 pending_objects=\1 pending_plans=[0-9][0-9]* secure_erasure=false$/\1/p' /destroy-large.log)
         [ "$expected" -gt 1024 ]
-        echo "M2:mixed-release-oversized candidates=$expected"
-        plans=2
+        plans=$(((expected + 1023) / 1024))
+        $bb grep -Fq "candidates=$expected handed_off=0 pending_objects=$expected pending_plans=$plans secure_erasure=false" /destroy-large.log
+        echo "M2:mixed-release-oversized candidates=$expected plans=$plans"
+        plans=$((plans + 1))
     elif [ "${M2_RELEASE_SCRUB:-}" = 1 ]; then
         tidefsctl volume destroy "$pool/pinned" > /destroy-pinned.log
         $bb cat /destroy-pinned.log
@@ -107,12 +109,14 @@ refill)
     ;;
 drain)
     before=$($bb cat /release-before)
-    for i in $($bb seq 1 36); do
+    polls=36
+    [ "${M2_RELEASE_OVERSIZED:-}" != 1 ] || polls=600
+    for i in $($bb seq 1 "$polls"); do
         after=$(object_count)
         plans=$(status_number pending_plans)
         debt=$(status_number pending_objects)
         if [ "$after" -le "$((before-8))" ]; then
-            if [ "${M2_RELEASE_OVERSIZED:-}${M2_RELEASE_SCRUB:-}" = '' ]; then
+            if [ "${M2_RELEASE_SCRUB:-}" != 1 ]; then
                 if [ "$plans:$debt" != 0:0 ]; then
                     $bb sleep 0.25
                     continue
