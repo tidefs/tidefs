@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+import hashlib
+import mmap
+import os
+from pathlib import Path
+import secrets
+import struct
+import subprocess as sp
+import sys
+import time
+
+cli, scratch = map(Path, sys.argv[1:])
+root = scratch / ('filesystem-' + secrets.token_hex(4))
+root.mkdir()
+point = root / 'mount'
+point.mkdir()
+member = root / 'member'
+with member.open('xb') as f:
+    f.truncate(128 << 20)
+name = 'qadetached' + secrets.token_hex(4)
+env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
+env.update(TIDEFS_CONTENT_CHUNK_SIZE=str(128 << 10), TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='14' * 32)
+owner = None
+
+def ctl(*args):
+    p = sp.run([cli, *args], env=env, stdin=sp.DEVNULL, capture_output=True, timeout=15)
+    if p.returncode:
+        raise RuntimeError(f'{args}: {p.stderr.decode()}\n{p.stdout.decode(errors="replace")}')
+    return p.stdout
+
+def mounted():
+    return any(s.split()[4] == str(point) for s in Path('/proc/self/mountinfo').read_text().splitlines())
+
+def mount(phase, *options):
+    global owner
+    assert not mounted() and owner is None
+    log = root / (phase + '.log')
+    with log.open('xb') as out:
+        owner = sp.Popen([cli, 'pool', 'import', name, '--foreground', '--mountpoint', point,
+                          '-o', 'noatime', *options, '--devices', member], env=env,
+                         stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT)
+    end = time.monotonic() + 15
+    while owner.poll() is None and time.monotonic() < end:
+        if mounted():
+            ctl('pool', 'status', name)
+            print('mounted', phase, 'pid', owner.pid, Path(f'/proc/{owner.pid}/cmdline').read_bytes().split(b'\0')[0], flush=True)
+            return
+        time.sleep(.025)
+    raise AssertionError(log.read_text())
+
+def export():
+    global owner
+    ctl('pool', 'export', name)
+    assert owner.wait(timeout=12) == 0 and not mounted()
+    owner = None
+
+def write(path, data):
+    with (point / path).open('wb') as f:
+        assert f.write(data) == len(data)
+        f.flush()
+        os.fsync(f.fileno())
+
+def locations(data):
+    # The body frame has no append-window epoch. Match the entire 128 KiB
+    # payload, not a filename/length or an offset printed by the writer.
+    candidates = []
+    with member.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        offset = 0
+        while (at := media.find(data, offset)) >= 0:
+            offset = at + len(data)
+            start = at - 44 - 96
+            header = media[start:start + 96]
+            if header.startswith(b'VLOSREC1') and media[at-44:at-36] == b'VFSCHNK1':
+                birth, length = struct.unpack_from('<QQ', header, 16)
+                epoch = struct.unpack_from('<Q', header, 88)[0]
+                if epoch == 0 and length == 44 + len(data):
+                    candidates.append((start, birth))
+    return candidates
+
+A, B, C = [hashlib.shake_256(tag).digest(128 << 10) for tag in (b'a', b'b', b'c')]
+print('fixture', root, name, flush=True)
+try:
+    ctl('pool', 'create', name, '--file-devices', '--no-mount', '--devices', member)
+    env['TIDEFS_QA_DETACHED_FILE_ROOT'] = '1'
+    mount('write')
+    write('file', A)
+    result = locations(A)
+    assert len(result) == 1, (result, (root / 'write.log').read_text())
+    first, first_birth = result[0]
+    print('first', first, first_birth, flush=True)
+    assert (point / 'file').read_bytes() == A
+    ctl('snapshot', 'create', name + '@hold')
+    write('file', b'')
+    write('other', B)
+    assert locations(A) == result
+    held = locations(B)
+    assert len(held) == 1 and held[0][0] == first + 132 * 1024, held
+    assert ctl('snapshot', 'extract', name + '@hold', '/file') == A
+    export()
+    # After remount the surviving typed snapshot must still own the slot.
+    mount('retained-reopen')
+    assert ctl('snapshot', 'extract', name + '@hold', '/file') == A
+    assert (point / 'other').read_bytes() == B
+    ctl('snapshot', 'destroy', name + '@hold')
+    write('file', C)
+    [(now, birth)] = locations(C)
+    assert now == first and birth > first_birth, (now, birth, first, first_birth)
+    print('reused', now, birth, 'retained sibling', held[0], flush=True)
+    export()
+    mount('released-reopen')
+    assert (point / 'file').read_bytes() == C and (point / 'other').read_bytes() == B
+    assert locations(A) == []
+    export()
+    print('ordinary FUSE fsync, snapshot, exact slot turnover, and clean reopen verified', flush=True)
+finally:
+    if owner is not None:
+        if mounted():
+            try:
+                ctl('pool', 'export', name)
+            except Exception:
+                sp.run(['umount', '-l', point], timeout=10, check=False)
+        if owner.poll() is None:
+            owner.terminate()
+            try:
+                owner.wait(timeout=8)
+            except sp.TimeoutExpired:
+                owner.kill()
+                owner.wait(timeout=8)
+        if (root / 'write.log').exists():
+            for log in sorted(root.glob('*.log')):
+                print(log.name, log.read_text(errors='replace')[-6000:], flush=True)
+    assert not mounted()
