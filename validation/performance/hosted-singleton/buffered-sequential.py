@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import struct
 import subprocess as sp
 import tempfile
 import time
@@ -75,6 +76,50 @@ def trace_passes(trace, runs):
                    repeated_ranges=[(o, s, n) for (o, s), n in counts.most_common(12) if n > 1])
 
 
+def fuse_windows(trace, runs, inode):
+    seen = [[], []]
+    init = None
+    for line in trace.read_text().splitlines():
+        match = re.match(r'^\d+ (\d+)\.(\d+) read\([^,]+, "((?:\\x[0-9a-f]{2})+)"', line)
+        if not match:
+            continue
+        sec, micros, wire = match.groups()
+        duration = re.search(r' = (\d+) <(\d+)\.(\d+)>$', line)
+        assert duration, line
+        received, seconds, fractional = map(int, duration.groups())
+        raw = bytes.fromhex(wire.replace(r'\x', ''))
+        assert len(raw) >= 8
+        length, opcode = struct.unpack_from('<II', raw)
+        assert length == received
+        if opcode == 26:
+            assert init is None
+            major, minor, ra, flags = struct.unpack_from('<IIII', raw, 40)
+            init = dict(major=major, minor=minor, readahead=ra, flags=flags)
+        if opcode != 15:
+            continue
+        assert length == 80 and len(raw) >= 60
+        unique, node = struct.unpack_from('<QQ', raw, 8)
+        if node != inode:
+            continue
+        offset, size = struct.unpack_from('<QI', raw, 48)
+        t = (int(sec) + seconds) * 10**9 + (int(micros) + fractional) * 1000
+        for i, run in enumerate(runs):
+            if run['start_ns'] <= t < run['end_ns']:
+                seen[i].append((offset, size, unique))
+    assert init and seen[0]
+    for run, rows in zip(runs, seen):
+        assert len({unique for _, _, unique in rows}) == len(rows)
+        cursor = 0
+        for offset, size, _ in sorted(rows):
+            assert offset == cursor and size > 0
+            cursor += size
+        assert cursor in (SIZE, 0) and (cursor or run is runs[1])
+        run.pop('MiB_s')
+        run.pop('p95_ms')
+        run.update(requests=len(rows), sizes=sorted(Counter(size for _, size, _ in rows).items()))
+    return init
+
+
 def run(args):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     assert not list(Path('/sys/fs/fuse/connections').iterdir())
@@ -108,6 +153,9 @@ def run(args):
                 if args.digest_phases:
                     config['TIDEFS_QA_BUFFERED_DIGEST'] = '1'
                 argv += ['--read-only']
+                if args.fuse_trace:
+                    argv = ['strace', '-f', '-qq', '-ttt', '-T', '-xx', '-s', '128', '-e', 'read',
+                            '-P', '/dev/fuse', '-o', args.fuse_trace, *argv]
                 if args.trace:
                     argv = ['strace', '-f', '-qq', '-ttt', '-s', '0', '-e', 'pread64', '-P', disk,
                             '-o', args.trace, *argv]
@@ -158,9 +206,23 @@ def run(args):
             else:
                 owner = mount('reopened', readonly=True)
             assert 'ro' in command('findmnt', '-rn', '-M', mountpoint, '-o', 'OPTIONS').split(',')
-            passes = [read_pass(path, digest), read_pass(path, digest)]
+            bdi = current_ra = None
+            inode = path.stat().st_ino
+            if args.fuse_trace or args.readahead_kib is not None:
+                device = mountpoint.stat().st_dev
+                bdi = Path(f'/sys/class/bdi/{os.major(device)}:{os.minor(device)}/read_ahead_kb')
+                current_ra = int(bdi.read_text())
+                if args.readahead_kib is not None:
+                    bdi.write_text(f'{args.readahead_kib}\n')
+                    assert int(bdi.read_text()) == args.readahead_kib
+            try:
+                passes = [read_pass(path, digest), read_pass(path, digest)]
+            finally:
+                if bdi and args.readahead_kib is not None:
+                    bdi.write_text(f'{current_ra}\n')
             export()
             owner, imported = None, False
+            fuse = fuse_windows(args.fuse_trace, passes, inode) if args.fuse_trace else None
             if args.trace:
                 trace_passes(args.trace, passes)
             if args.digest_phases:
@@ -171,7 +233,9 @@ def run(args):
                     read.pop('p95_ms')
             print(json.dumps({'arm': args.arm, 'round': args.round, 'trace': bool(args.trace),
                               'sha256': digest, 'size': SIZE, 'passes': passes,
-                              'digest_phases': bool(args.digest_phases)}, sort_keys=True))
+                              'digest_phases': bool(args.digest_phases), 'fuse_trace': bool(args.fuse_trace),
+                              'fuse_init': fuse,
+                              'default_readahead_kib': current_ra, 'set_readahead_kib': args.readahead_kib}, sort_keys=True))
         finally:
             if imported:
                 command('zpool', 'export', name)
@@ -188,7 +252,13 @@ if __name__ == '__main__':
     parser.add_argument('round', type=int)
     parser.add_argument('--trace', type=lambda s: Path(s).resolve())
     parser.add_argument('--digest-phases', type=lambda s: Path(s).resolve())
+    parser.add_argument('--fuse-trace', type=lambda s: Path(s).resolve())
+    parser.add_argument('--readahead-kib', type=int, choices=(512, 1024))
     options = parser.parse_args()
+    if options.fuse_trace and (options.arm == 'zfs' or options.trace or options.digest_phases or options.fuse_trace.exists()):
+        parser.error('FUSE trace needs a TideFS arm and an unused trace path')
+    if options.readahead_kib is not None and (options.arm != 'retained' or options.trace or options.digest_phases):
+        parser.error('read-ahead override requires the isolated retained-manifest FUSE arm')
     if options.digest_phases and (options.arm != 'retained' or options.trace or options.digest_phases.exists()):
         parser.error('digest phases need retained metadata, no syscall tracer, and an unused output path')
     if options.trace and (options.arm == 'zfs' or options.trace.exists()):
