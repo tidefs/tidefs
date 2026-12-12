@@ -10977,10 +10977,12 @@ new file after acknowledged `fsync`. Scrub found damage outside the
 requested unit. The trial added one member data barrier; untraced
 write and mixed-workload timing remain open.
 
-**Taken — shared execution redesign:** time the authenticated range
-trial against both strict mounted controls on disposable Linux. Keep one
-executable, charge file and directory sync, and include exact reimport
-and whole-file reads. No production path change.
+**Private mounted trial — read savings versus write cost.** In six
+[untraced Linux rounds](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#durable-write-cost-and-read-payback),
+the authenticated range trial beat both strict controls on the small-read
+batch and lost both on durable writes. The read-heavy sequence recovered
+the extra write cost; the whole-file phase did not. No OpenZFS gate or
+production change.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

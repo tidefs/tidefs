@@ -301,3 +301,44 @@ physical relocation, admission under pressure, and power-loss recovery.
 | Repeat log | `2817c41f03658939b8c897748ae34b0002b0afaf9632ebb8c48840155a775207` |
 | First trace | `e63fd767e7d253267279ee4b5b3709610ec29ae2ec475812787196cc9c09b09c` |
 | Repeat trace | `72c65fd07564601036800d4fe29245b4849d25af7121cd72ce148bfdadd2f29d` |
+
+## Durable write cost and read payback
+
+The unit trial paid back its slower writes in the read-heavy sequence.
+It beat both strict controls on small reads in all six rounds. Durable
+writes lost to both controls in all six rounds. The whole-file phase
+showed no improvement over the 1 MiB strict control.
+
+| Phase, median ms per run | Strict 128 KiB | Strict 1 MiB | Unit 1 MiB |
+| --- | ---: | ---: | ---: |
+| Write 12 files, sync each file and the directory | 298.1 | 299.8 | 377.2 |
+| Read-only import through owner readiness | 117.5 | 122.9 | 131.7 |
+| First 12 small reads after import | 7.5 | 43.4 | 3.4 |
+| 768 small reads, including 192 crossing unit boundaries | 538.9 | 2,644.4 | 223.7 |
+| Read 12 whole files | 43.4 | 56.2 | 57.8 |
+| Sum of timed phases, calculated per run | 1,013.7 | 3,179.5 | 808.3 |
+
+Each mode used the same executable on disposable Linux pools. The
+fixture ran all six mode orders with one issuing client and no syscall
+tracer. It wrote the same 12 unique 1 MiB files, exported, reimported
+read-only, and checked every `O_DIRECT` reply byte for byte. It checked
+that the pilot wrote 12 witnesses and the strict modes wrote none. Read
+times sum application read calls; they exclude application verification,
+open, and close. The timed sum excludes setup and export. The first-read
+phase follows a fresh import without clearing the backing file's Linux
+page cache; it is not a cold-media result.
+
+Compared with strict 128 KiB, the pilot took 79 ms longer to write and
+315 ms less for the 768 small reads. The total is specific to this
+read-heavy mix. Before widening use, remove or justify the extra seal,
+then measure write-heavy and concurrent workloads. These runs do not
+qualify matched OpenZFS performance, host-wide scheduling, or a release.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `7e62121f33c1c40aa58314a94d652e7d2a909387` |
+| Trial branch with timing reproducer | `acfac1d0cb077721d60ada4e871fe16e01496646` |
+| Executable | `cc7c44f29c34a44b7e6b892adefe670d142e38d27db0046810b670f1ee076a93` |
+| `validation/performance/hosted-singleton/mounted-unit-timing.py` | `a1c1b71703bd64abe85f028863a098b9166f8808763a89cd1d4c98dc5fb69cd7` |
+| 18 measured rows | `02b2c4a327d4b013ccf0ce8369d5800ae8ef0b9daa3075bc19428522451aade1` |
+| Environment log | `7ce2de344b0973378b93595d8e32cdb0413a11fc17d45024505c7a323bf568a0` |
