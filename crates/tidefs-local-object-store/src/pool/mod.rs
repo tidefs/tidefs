@@ -2356,17 +2356,42 @@ impl PreparedMemberNodeWalk {
         let (root, bytes) = self.read_node(self.root, self.digest).ok()??;
         let mut children = [None, None];
         for (result, reference) in children.iter_mut().zip(select_children(&bytes)?) {
-            let Some((key, digest)) = reference else { continue; };
-            if key == Pool::canonical_root_key() || crate::is_pool_placement_scan_internal_key(key)
-                || crate::store::is_strict_pool_authority_key(key) || key == self.root.payload.key
-            {
-                return None;
+            if let Some((key, digest)) = reference {
+                *result = Some(self.read_edge(key, digest)?);
             }
-            let (payload, receipt) = self.raw.receipt_pair(key, placement_receipt_object_key(key))?;
-            let birth = RawReceiptIdentity { payload, receipt, ..self.root };
-            *result = Some(self.read_node(birth, digest).ok()??);
         }
         Some((root, children))
+    }
+
+    /// Walk at most two edges, selecting each from its verified parent.
+    pub fn read_grandchild(
+        self,
+        select_branch: impl FnOnce(&[u8]) -> Option<Option<(ObjectKey, [u8; 32])>>,
+        select_leaf: impl FnOnce(&[u8]) -> Option<Option<(ObjectKey, [u8; 32])>>,
+    ) -> Option<(ObservedMemberNode, Option<ObservedMemberNode>, Option<(ObservedMemberNode, Vec<u8>)>)> {
+        let (root, bytes) = self.read_node(self.root, self.digest).ok()??;
+        let Some((branch_key, digest)) = select_branch(&bytes)? else {
+            return Some((root, None, None));
+        };
+        let (branch, bytes) = self.read_edge(branch_key, digest)?;
+        let Some((leaf_key, digest)) = select_leaf(&bytes)? else {
+            return Some((root, Some(branch), None));
+        };
+        if leaf_key == branch_key {
+            return None;
+        }
+        Some((root, Some(branch), Some(self.read_edge(leaf_key, digest)?)))
+    }
+
+    fn read_edge(&self, key: ObjectKey, digest: [u8; 32]) -> Option<(ObservedMemberNode, Vec<u8>)> {
+        if key == Pool::canonical_root_key() || crate::is_pool_placement_scan_internal_key(key)
+            || crate::store::is_strict_pool_authority_key(key) || key == self.root.payload.key
+        {
+            return None;
+        }
+        let (payload, receipt) = self.raw.receipt_pair(key, placement_receipt_object_key(key))?;
+        let birth = RawReceiptIdentity { payload, receipt, ..self.root };
+        self.read_node(birth, digest).ok()?
     }
 }
 
