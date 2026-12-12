@@ -2077,6 +2077,8 @@ fn prepare_mount(
         .with_coherency_profile(config.coherency_profile);
 
     #[cfg(target_os = "linux")]
+    let mut hosted_write_fence = None;
+    #[cfg(target_os = "linux")]
     if mount && !snapshot_export && !effective_mode.read_only
         && !config.rebuild_only && !config.mount_authority.is_cluster_authorized()
         && !effective_mode.writeback_cache
@@ -2086,6 +2088,16 @@ fn prepare_mount(
             let owner = import_owner.as_deref().ok_or("host manifest read needs a live import record")?;
             let fence = owner.retain_member_io().map_err(|error| format!("retain exact host manifest import record: {error}"))?;
             adapter = adapter.with_hosted_fsync(shared_pool_owner.clone(), directory.into(), fence);
+        }
+        if let Some(directory) = std::env::var_os("TIDEFS_EXPERIMENT_HOST_APPEND_WRITE") {
+            let owner = import_owner.as_deref().ok_or("host append write needs a live import record")?;
+            let fence = Arc::new(owner.retain_member_io()
+                .map_err(|error| format!("retain exact host write import record: {error}"))?);
+            shared_pool_owner.borrow_mut().pool_runtime_mut("configure host append writer")
+                .map_err(|error| format!("configure host append writer: {error}"))?
+                .pool_mut().enable_hosted_batch_writer(directory.into(), &fence)
+                .map_err(|error| format!("configure host append writer: {error}"))?;
+            hosted_write_fence = Some(fence);
         }
     }
 
@@ -2724,6 +2736,8 @@ fn run_existing_mount(
         .map_err(|error| {
             format!("close mounted Pool/filesystem owner before label export: {error}")
         });
+    #[cfg(target_os = "linux")]
+    drop(hosted_write_fence);
     let artifact_result = match config.runtime.queue_depth_artifact.as_deref() {
         Some(path) => write_queue_depth_runtime_artifact(&queue_depth_engine, path),
         None => Ok(()),

@@ -1192,6 +1192,8 @@ pub struct LocalObjectStore {
     /// scan-bounded batch before the final tail rewrite and readback.
     prepublication_append_start: Option<u64>,
     prepublication_append_bytes: Vec<u8>,
+    #[cfg(target_os = "linux")]
+    hosted_batch_writer: Option<crate::host_manifest_read::AppendWriter>,
     /// Exact block range installed by the current prepublication batch.
     /// After the Pool barrier, one positioned read loads this range so the
     /// existing strict per-object verifier can decode every record from the
@@ -3311,6 +3313,8 @@ impl LocalObjectStore {
             prepublication_checksums_dirty: false,
             prepublication_append_start: None,
             prepublication_append_bytes: Vec::new(),
+            #[cfg(target_os = "linux")]
+            hosted_batch_writer: None,
             prepublication_readback_range: None,
             prepublication_readback_bytes: Vec::new(),
             prepublication_readback_records: Vec::new(),
@@ -3682,6 +3686,8 @@ impl LocalObjectStore {
             prepublication_checksums_dirty: false,
             prepublication_append_start: None,
             prepublication_append_bytes: Vec::new(),
+            #[cfg(target_os = "linux")]
+            hosted_batch_writer: None,
             prepublication_readback_range: None,
             prepublication_readback_bytes: Vec::new(),
             prepublication_readback_records: Vec::new(),
@@ -7509,6 +7515,44 @@ impl LocalObjectStore {
             self.write_block_device_tail_terminator(self.current_offset)?;
         }
         self.verify_block_device_tail_terminator(self.current_offset)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_hosted_batch_writer(&mut self, writer: crate::host_manifest_read::AppendWriter) {
+        self.hosted_batch_writer = Some(writer);
+    }
+
+    /// Transfer the existing staged data prefix before its original barrier.
+    /// A possibly posted transfer must not be reissued on this incarnation.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn finish_hosted_data_append(&mut self) -> Result<()> {
+        use crate::host_manifest_read::{AppendTransfer, MAX_APPEND};
+        let len = self.prepublication_append_bytes.len();
+        if self.prepublication_tail_verification_deferred && (16 * 1024..=MAX_APPEND).contains(&len) {
+            if let (Some(writer), Some(start)) = (&self.hosted_batch_writer, self.prepublication_append_start) {
+                if self.prepublication_tail_offset(start) == Some(self.current_offset) {
+                    self.ensure_writable("transfer staged append")?;
+                    self.ensure_pool_raw_mutation_allowed()?;
+                    match writer.transfer(&self.current_file, start, &self.prepublication_append_bytes) {
+                        AppendTransfer::NotSent => (),
+                        AppendTransfer::Posted(outcome) => {
+                            let result = outcome.map_err(|error| io_error("hosted coalesced append", &self.root, error))
+                                .and_then(|()| self.verify_block_device_tail_terminator(self.current_offset));
+                            if let Err(error) = result {
+                                self.fence_raw_checkpoint_predecessor();
+                                return Err(error);
+                            }
+                            self.prepublication_readback_range = Some((start, len));
+                            self.prepublication_append_bytes.clear();
+                            self.prepublication_append_start = None;
+                            self.prepublication_tail_verification_deferred = false;
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        }
+        self.finish_prepublication_append_batch()
     }
 
     /// End a Pool-owned prepublication append batch by installing all staged

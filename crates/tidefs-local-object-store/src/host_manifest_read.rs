@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Bounded host read workers. Members and import claims are lent, never
+//! Bounded host foreground workers. Members and import claims are lent, never
 //! opened by path in the worker. The caller retains all selection authority.
 
 use std::fs::{File, Permissions};
@@ -21,6 +21,9 @@ const MAGIC: [u8; 4] = *b"TMR1";
 const MAX_FRAME: usize = 9 * 1024;
 const REQUEST_BYTES: usize = 4 + 2 * 12;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
+const APPEND_MAGIC: [u8; 4] = *b"TAW1";
+const APPEND_REQUEST_BYTES: usize = 16;
+pub(crate) const MAX_APPEND: usize = 512 * 1024;
 
 fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
@@ -30,7 +33,7 @@ fn root_peer(stream: &UnixStream) -> io::Result<()> {
     if rustix::net::sockopt::socket_peercred(stream)?.uid.as_raw() == 0 {
         return Ok(());
     }
-    Err(io::Error::new(io::ErrorKind::PermissionDenied, "host read requires a root peer"))
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, "host I/O requires a root peer"))
 }
 
 fn private_directory(path: &Path) -> io::Result<()> {
@@ -38,10 +41,10 @@ fn private_directory(path: &Path) -> io::Result<()> {
     if meta.is_dir() && meta.uid() == 0 && meta.mode() & 0o077 == 0 {
         return Ok(());
     }
-    Err(invalid("host read directory must be private and root-owned"))
+    Err(invalid("host I/O directory must be private and root-owned"))
 }
 
-fn output_seals() -> SealFlags {
+fn immutable_seals() -> SealFlags {
     SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL
 }
 
@@ -106,7 +109,7 @@ impl PendingManifestFrames {
             errno if errno > 0 => return Err(io::Error::from_raw_os_error(errno)),
             _ => return Err(invalid("invalid host manifest status")),
         }
-        if !fcntl_get_seals(&self.output)?.contains(output_seals()) || self.output.metadata()?.len() != self.len as u64 {
+        if !fcntl_get_seals(&self.output)?.contains(immutable_seals()) || self.output.metadata()?.len() != self.len as u64 {
             return Err(invalid("host manifest output is not sealed at the exact size"));
         }
         let mut frames = vec![0; self.len];
@@ -121,10 +124,7 @@ pub fn post(directory: &Path, member: &File, import_fence: &File, ranges: [(u64,
     -> io::Result<PendingManifestFrames>
 {
     let len = check_ranges(ranges)?;
-    let fd = socket_with(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None)?;
-    connect(&fd, &SocketAddrUnix::new(directory.join("manifest-read"))?)?;
-    let stream = UnixStream::from(fd);
-    root_peer(&stream)?;
+    let stream = connect_lane(directory, "manifest-read")?;
     let output: File = memfd_create("tidefs-manifest-output", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?.into();
     let mut request = [0; REQUEST_BYTES];
     request[..4].copy_from_slice(&MAGIC);
@@ -132,15 +132,7 @@ pub fn post(directory: &Path, member: &File, import_fence: &File, ranges: [(u64,
         row[..8].copy_from_slice(&offset.to_le_bytes());
         row[8..].copy_from_slice(&(len as u32).to_le_bytes());
     }
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
-    let mut ancillary = SendAncillaryBuffer::new(&mut space);
-    let files = [member.as_fd(), import_fence.as_fd(), output.as_fd()];
-    if !ancillary.push(SendAncillaryMessage::ScmRights(&files)) {
-        return Err(invalid("host manifest descriptors do not fit"));
-    }
-    if sendmsg(&stream, &[IoSlice::new(&request)], &mut ancillary, SendFlags::NOSIGNAL)? != request.len() {
-        // Never finish a partial request. Closing before a complete frame
-        // makes the server discard the descriptors without issuing media I/O.
+    if send_request(&stream, &request, [member.as_fd(), import_fence.as_fd(), output.as_fd()])? != request.len() {
         return Err(invalid("partial host manifest request"));
     }
     Ok(PendingManifestFrames { stream, output, len, status: [0; 4], received: 0 })
@@ -166,14 +158,12 @@ fn copy_frames(member: &File, output: &File, ranges: [(u64, usize); 2]) -> io::R
             left -= count;
         }
     }
-    fcntl_add_seals(output, output_seals())?;
+    fcntl_add_seals(output, immutable_seals())?;
     Ok(())
 }
 
-fn serve_request(stream: &mut UnixStream) -> io::Result<()> {
-    root_peer(stream)?;
-    stream.set_read_timeout(Some(FRAME_TIMEOUT))?;
-    let mut request = [0; REQUEST_BYTES];
+fn receive_request<const SIZE: usize>(stream: &mut UnixStream) -> io::Result<([u8; SIZE], [File; 3])> {
+    let mut request = [0; SIZE];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
     let mut ancillary = RecvAncillaryBuffer::new(&mut space);
     let rx = recvmsg(&*stream, &mut [IoSliceMut::new(&mut request)], &mut ancillary, RecvFlags::CMSG_CLOEXEC)?;
@@ -181,12 +171,17 @@ fn serve_request(stream: &mut UnixStream) -> io::Result<()> {
         RecvAncillaryMessage::ScmRights(files) => Some(files),
         _ => None,
     }).flatten().map(File::from);
-    let [member, _fence, output] = [files.next(), files.next(), files.next()].map(|file| file.ok_or_else(|| invalid("missing host manifest descriptor")));
-    let (member, _fence, output) = (member?, _fence?, output?);
+    let mut next = || files.next().ok_or_else(|| invalid("missing host I/O descriptor"));
+    let rights = [next()?, next()?, next()?];
     if files.next().is_some() || rx.bytes == 0 || rx.flags.intersects(ReturnFlags::CTRUNC | ReturnFlags::TRUNC) {
-        return Err(invalid("truncated host manifest request"));
+        return Err(invalid("truncated host I/O request"));
     }
     stream.read_exact(&mut request[rx.bytes..])?;
+    Ok((request, rights))
+}
+
+fn serve_request(stream: &mut UnixStream) -> io::Result<()> {
+    let (request, [member, _fence, output]) = receive_request::<REQUEST_BYTES>(stream)?;
     if request[..4] != MAGIC {
         return Err(invalid("unknown host manifest request"));
     }
@@ -209,11 +204,21 @@ fn serve_request(stream: &mut UnixStream) -> io::Result<()> {
 /// Serve a single host endpoint, shared by every Pool process that connects.
 /// The kernel backlog and this fixed worker count bound unconsumed requests.
 pub fn run(directory: &Path, workers: usize) -> io::Result<()> {
+    run_lane(directory, "manifest-read", workers, serve_request)
+}
+
+/// The append transfer has its own listener and workers, never the manifest read queue.
+pub fn run_append(directory: &Path, workers: usize) -> io::Result<()> {
+    run_lane(directory, "append-write", workers, serve_append)
+}
+
+fn run_lane(directory: &Path, lane: &str, workers: usize,
+            serve: fn(&mut UnixStream) -> io::Result<()>) -> io::Result<()> {
     private_directory(directory)?;
     if !(1..=16).contains(&workers) || rustix::process::geteuid().as_raw() != 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "host manifest read needs root and 1..=16 workers"));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "host I/O needs root and 1..=16 workers"));
     }
-    let path = directory.join("manifest-read");
+    let path = directory.join(lane);
     let listener = UnixListener::bind(&path)?;
     std::fs::set_permissions(path, Permissions::from_mode(0o600))?;
     std::thread::scope(|scope| {
@@ -225,11 +230,14 @@ pub fn run(directory: &Path, workers: usize) -> io::Result<()> {
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                         accepted => accepted?,
                     };
-                    if stream.set_write_timeout(Some(FRAME_TIMEOUT)).is_err() {
+                    if root_peer(&stream).is_err()
+                        || stream.set_read_timeout(Some(FRAME_TIMEOUT)).is_err()
+                        || stream.set_write_timeout(Some(FRAME_TIMEOUT)).is_err()
+                    {
                         continue;
                     }
-                    // serve_request drops all received descriptors before this reply.
-                    let status = match serve_request(&mut stream) {
+                    // The lane's handler drops all received descriptors before its reply.
+                    let status = match serve(&mut stream) {
                         Ok(()) => 0,
                         Err(error) => error.raw_os_error().unwrap_or(rustix::io::Errno::IO.raw_os_error()),
                     };
@@ -238,8 +246,104 @@ pub fn run(directory: &Path, workers: usize) -> io::Result<()> {
             }));
         }
         for lane in lanes {
-            lane.join().map_err(|_| io::Error::other("host manifest read worker panicked"))??;
+            lane.join().map_err(|_| io::Error::other("host I/O worker panicked"))??;
         }
         Ok(())
     })
+}
+
+fn connect_lane(directory: &Path, lane: &str) -> io::Result<UnixStream> {
+    let fd = socket_with(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None)?;
+    connect(&fd, &SocketAddrUnix::new(directory.join(lane))?)?;
+    let stream = UnixStream::from(fd);
+    root_peer(&stream)?;
+    Ok(stream)
+}
+
+fn send_request(stream: &UnixStream, request: &[u8], files: [BorrowedFd<'_>; 3]) -> io::Result<usize> {
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
+    let mut ancillary = SendAncillaryBuffer::new(&mut space);
+    if !ancillary.push(SendAncillaryMessage::ScmRights(&files)) {
+        return Err(invalid("host I/O descriptors do not fit"));
+    }
+    Ok(sendmsg(stream, &[IoSlice::new(request)], &mut ancillary, SendFlags::NOSIGNAL)?)
+}
+
+#[derive(Debug)]
+pub(crate) struct AppendWriter {
+    pub(crate) directory: std::path::PathBuf,
+    pub(crate) import_fence: std::sync::Weak<File>,
+}
+
+pub(crate) enum AppendTransfer {
+    NotSent,
+    Posted(io::Result<()>),
+}
+
+impl AppendWriter {
+    // The existing owner still owns this whole write boundary; no raw table
+    // or selector authority crosses the socket. Only bounded sealed input does.
+    pub(crate) fn transfer(&self, member: &File, offset: u64, bytes: &[u8]) -> AppendTransfer {
+        let Some(fence) = self.import_fence.upgrade() else { return AppendTransfer::NotSent; };
+        let staged = (|| -> io::Result<_> {
+            let stream = connect_lane(&self.directory, "append-write")?;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let input: File = memfd_create("tidefs-append-input", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?.into();
+            input.write_all_at(bytes, 0)?;
+            fcntl_add_seals(&input, immutable_seals())?;
+            Ok((stream, input))
+        })();
+        let Ok((mut stream, input)) = staged else { return AppendTransfer::NotSent; };
+        let mut request = [0; APPEND_REQUEST_BYTES];
+        request[..4].copy_from_slice(&APPEND_MAGIC);
+        request[4..12].copy_from_slice(&offset.to_le_bytes());
+        request[12..].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+        // Any partial or unobserved request is conservatively ambiguous.
+        // Never repeat this member write once descriptor transfer was tried.
+        let result = (|| {
+            if send_request(&stream, &request, [member.as_fd(), fence.as_fd(), input.as_fd()])? != request.len() {
+                return Err(invalid("partial host append request"));
+            }
+            stream.set_nonblocking(false)?;
+            let mut status = [0; 4];
+            stream.read_exact(&mut status)?;
+            match i32::from_le_bytes(status) {
+                0 => Ok(()),
+                errno if errno > 0 => Err(io::Error::from_raw_os_error(errno)),
+                _ => Err(invalid("invalid host append status")),
+            }
+        })();
+        AppendTransfer::Posted(result)
+    }
+}
+
+fn serve_append(stream: &mut UnixStream) -> io::Result<()> {
+    let (request, [member, _fence, input]) = receive_request::<APPEND_REQUEST_BYTES>(stream)?;
+    let mut offset = u64::from_le_bytes(request[4..12].try_into().unwrap());
+    let mut remaining = u32::from_le_bytes(request[12..].try_into().unwrap()) as usize;
+    let meta = member.metadata()?;
+    let flags = fcntl_getfl(&member)?;
+    if request[..4] != APPEND_MAGIC || !(1..=MAX_APPEND).contains(&remaining)
+        || !meta.is_file() || offset.checked_add(remaining as u64).is_none_or(|end| end > meta.len())
+        || !flags.intersects(OFlags::WRONLY | OFlags::RDWR)
+        || flags.intersects(OFlags::APPEND | OFlags::PATH | OFlags::DIRECT)
+        || !fcntl_get_seals(&input)?.contains(immutable_seals()) || input.metadata()?.len() != remaining as u64
+    {
+        return Err(invalid("host append requires a bounded sealed input and plain file member"));
+    }
+    let (pipe_in, pipe_out) = pipe_with(PipeFlags::CLOEXEC)?;
+    let mut from = 0;
+    while remaining > 0 {
+        let count = splice(&input, Some(&mut from), &pipe_out, None, remaining, SpliceFlags::empty())?;
+        if count == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        if splice(&pipe_in, None, &member, Some(&mut offset), count, SpliceFlags::empty())? != count {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        remaining -= count;
+    }
+    // Transfer only. The Pool's original tail check, barrier and stable
+    // readback are still required before the new root may be selected.
+    Ok(())
 }

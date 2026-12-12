@@ -9813,6 +9813,23 @@ impl Pool {
                     }
                     let mut tail_error = None;
                     for &idx in &authority_indices {
+                        #[cfg(target_os = "linux")]
+                        if stage_error.is_none() && !publishing_root && !serial_replacement
+                            && staging.is_none() && protected_staging.is_none()
+                            && class == IoClass::Data && authority_indices == [0]
+                            && self.devices[idx].is_online_direct_member()
+                            && self.has_single_raw_checkpoint_inventory()
+                        {
+                            let result = self.devices[idx].store_mut().finish_hosted_data_append();
+                            if let Err(error) = result {
+                                if self.raw_store_mutation_allowed.transition_requires_reopen() {
+                                    // A posted append cannot be retried by the old local drain.
+                                    return Err(error);
+                                }
+                                tail_error.get_or_insert(error);
+                            }
+                            continue;
+                        }
                         if let Err(error) = self.devices[idx].finish_prepublication_append_batch() {
                             tail_error.get_or_insert(error);
                         }
@@ -16797,6 +16814,23 @@ impl Pool {
     pub fn file_conversion_workspace(&self, unwritten: u64) -> u64 {
         if unwritten == 0 || !(self.has_raw_grant_layout(&[0]) || self.has_raw_grant_layout(&[0, 1])) { return 0; }
         unwritten.min(crate::store::RAW_RELOCATION_COPY_LIMIT)
+    }
+
+    /// Configure the private host write lane for one plain development member.
+    #[cfg(target_os = "linux")]
+    pub fn enable_hosted_batch_writer(&mut self, directory: std::path::PathBuf, import_fence: &Arc<fs::File>)
+        -> Result<()> {
+        self.ensure_writable("enable hosted data append")?;
+        if !self.has_single_raw_checkpoint_inventory()
+            || !self.devices[0].is_online_direct_member()
+            || self.config.devices[0].backing != DeviceBacking::RegularFileDev
+        {
+            return Err(StoreError::InvalidOptions { reason: "hosted data append requires one plain online file member" });
+        }
+        self.devices[0].store_mut().set_hosted_batch_writer(crate::host_manifest_read::AppendWriter {
+            directory, import_fence: Arc::downgrade(import_fence),
+        });
+        Ok(())
     }
 
     /// Whether this Pool may combine exact object retirement with a raw checkpoint.
