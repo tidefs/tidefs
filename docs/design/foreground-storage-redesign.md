@@ -847,13 +847,20 @@ dirty overlay and runs the existing preflush and sync in order.
    If two ready requests conflict on the append frontier, do not park
    under the owner or wait to fill a batch.
 
-The existing [receipt ceiling](../../proofs/local-root/ReceiptCeiling.v),
-[prepare and selection](../../proofs/local-root/ReceiptedCheckpoint.v),
-and [frontier custody](../../proofs/local-root/SharedAppendFrontier.v)
-models provide the starting invariants. Before implementation, connect
-the exact leaf-to-manifest quote and the adapter's clean fallback to
-those invariants. Then test a real mounted admitted sync against the
-current path, an exact-fit and one-short refusal, a stale generation
+The [fresh-file model](../../proofs/local-root/FreshFileSharedPrepare.v)
+connects the leaf and manifest generation order to the live receipt
+ceiling. It permits ordinary preflush only after a typed clean decline
+with the accepted overlay untouched. A preflight I/O error is not a
+clean decline. The model requires exact ordered readback before
+selection and verified selection, final sync, and view installation
+before a reply. It assumes the Pool can check those inputs. The existing
+shared publisher takes a list of encoded dependencies, not this quote;
+its ordinary key ordering cannot stand in for the order the manifest
+uses. Implementation must preserve the quoted order rather than infer
+it separately in the filesystem.
+
+Test a real mounted admitted sync against the current path, an
+exact-fit and one-short refusal, a stale generation
 with the same root, and short append, failed barrier, and damaged
 readback. Cut before and during selection; check the predecessor or
 exact successor on cold reopen and require no successful reply on an
