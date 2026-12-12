@@ -193,6 +193,34 @@ boot. The cold test checks the recovered root, exact live and snapshot bytes,
 and the absence of the retired raw birth. These tests cut the guest, not
 physical power to the backing media.
 
+### Cut pack publication at the raw selector
+
+Use `TIDEFS_TEST_NAMED_PACK_CUT=selector` on the same guest fixture, with the
+pack arm on `/dev/vdc`. Preload the shared library built from
+`validation/power-cut/checkpoint-cut.c` only on the writer boot. Create
+`/named-pack-selector` and `/cut-selector` before starting the fixture;
+the Pool creates `/arm` after syncing pack custody. Use a fresh disk set per
+arm. In the first arm, also create `/cut-before-selection`. Kill the guest at
+`M2:named-pack-before-first-selector`. In the second arm, leave that marker
+file absent and kill at the first durable selector marker. Do not preload
+on the cold boot.
+
+Use the acknowledged count and raw birth from `NAMED-PACK-BASE` in the cold
+witness. Use the root from that marker before selection, or the root from
+`NAMED-PACK-SUCCESSOR` after selection. Pass the pack key from
+`NAMED-PACK-SUCCESSOR` as `TIDEFS_TEST_STAGED_PACK` in both cold boots;
+set `TIDEFS_TEST_NAMED_PACK_EXPECT_PREDECESSOR=1` only in the first arm.
+
+On Linux `7.0.0-44-generic` at `04eff7363a7c1130e6850429d4959c834062b937`,
+the cut before selector generation 69 recovered the predecessor and read
+without the new pack. The cut after the first selector sync recovered the
+successor. Withholding its selected pack failed the read even though the
+old raw birth still existed. Restoring the pack returned the exact live
+bytes. Both cold boots verified all 64 acknowledged chunks and the snapshot.
+Run log SHA-256: `d75a842ed1c4e6fe192d7ee760eb49820b5d74cea663837ab2f106c4652d04f6`.
+This verifies root selection around publication, not raw retirement or
+physical power loss.
+
 The Pool links the held, sealed inode into its private `.selected` directory,
 syncs the inode and both directories, and checks cold reachability and inode
 identity before publishing the root. Selected reads never fall back to the
