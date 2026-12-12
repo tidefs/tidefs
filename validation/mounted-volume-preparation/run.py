@@ -501,8 +501,11 @@ def scenario(cli, work, mode):
     plan_committed = mode.startswith('plan-committed-')
     plan_cross = mode.startswith('plan-cross-')
     plan_wide = mode.startswith('plan-wide-')
-    split_outer = mode.startswith('plan-wide-committed-leaf-cross-outer-')
-    split_deep = mode.startswith('plan-wide-committed-leaf-cross-deep-')
+    five_level_edit = mode.startswith('plan-wide-committed-leaf-five-level-')
+    split_outer = mode.startswith(('plan-wide-committed-leaf-cross-outer-',
+                                   'plan-wide-committed-leaf-five-level-shared-'))
+    split_deep = mode.startswith(('plan-wide-committed-leaf-cross-deep-',
+                                  'plan-wide-committed-leaf-five-level-over-budget-'))
     split_edit_branch = split_deep or split_outer or mode.startswith('plan-wide-committed-leaf-cross-branch-')
     wide_kind = ('plan-wide-deep-fresh' if split_deep else
                  'plan-wide-outer-fresh' if split_outer else
@@ -1104,7 +1107,8 @@ def scenario(cli, work, mode):
                 if mode == 'plan-committed-leaf-five-level-serial':
                     size = FIFTH_LEVEL_BOUNDARY + 2 * BLOCK
                 if split_edit_branch:
-                    size = wide_start + 32 * BLOCK + BOUNDARY
+                    size = (FIFTH_LEVEL_BOUNDARY + BOUNDARY if five_level_edit
+                            else wide_start + 32 * BLOCK + BOUNDARY)
                 if branch_hold:
                     size = (2 if third_branch else 1) * RADIX_BOUNDARY + 3 * BLOCK
                 if two_level_rewrite or three_level_rewrite or four_level_map:
@@ -1675,6 +1679,9 @@ if __name__ == '__main__':
                                              'plan-wide-committed-leaf-cross-outer-overlap',
                                              'plan-wide-committed-leaf-cross-deep-serial',
                                              'plan-wide-committed-leaf-cross-deep-overlap',
+                                             'plan-wide-committed-leaf-five-level-shared-serial',
+                                             'plan-wide-committed-leaf-five-level-shared-overlap',
+                                             'plan-wide-committed-leaf-five-level-over-budget-serial',
                                              'plan-discard-serial', 'plan-discard-overlap',
                                              'plan-discard-fresh', 'plan-discard-plain',
                                              'plan-zeroout-serial', 'plan-zeroout-overlap',
