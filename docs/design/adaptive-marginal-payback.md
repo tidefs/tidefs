@@ -1,0 +1,101 @@
+# Measure adaptive payback against the policy already in use
+
+An optional action must pay for its **incremental** effect. Two actions
+that each beat the ordinary route in isolation need not improve it when
+run together. They might eliminate the same origin read, displace the
+same cache space, or compete for a queue while each still fits its byte
+budget. A service debit limits harm; it is not evidence of benefit.
+
+This design extends the [serving payback and freshness rules](foreground-storage-redesign.md#measure-payback-before-changing-the-serving-path).
+It changes no cache, grant, scheduler, or durable placement policy. The
+[auxiliary-pack trial](../../validation/auxiliary-pack-zvol/README.md#measure-fresh-pack-payback-from-attachment)
+and [FUSE payload-retention trial](../../validation/mounted-ram-admission/README.md#isolate-payload-retention)
+show why fewer member reads do not suffice. Neither trial measures the
+incremental benefit of adding an action alongside another.
+
+## Compare the active policy with one change
+
+Use the best eligible cheaper route for the candidate while keeping the
+other active actions fixed in both arms. If `A` is already active, compare
+`A` with `A + B`, not the ordinary route with `B`. Use the same offered
+requests, start conditions, competing work, and guarantees. Count the new
+fill, grant, or move and all of the work it displaces. If it changes
+shared cache residency, include the affected readers' misses and wait. If
+it changes shared service, include the affected writes, control, and repair.
+Do not add savings claimed by separate trials against an empty baseline.
+If the change replaces `A` rather than adding to it, compare `A` with
+`B` and include the cost of withdrawing `A` and draining any overlap.
+
+For example, suppose a clean copy lowers total offered-request wait from
+100 to 60 units. A grant might also lower it from 100 to 60 by avoiding
+the same work. If adding the grant to the clean copy lowers wait from 60
+to 58 and adds five units of cost not already measured, the grant does
+not pay back. Check the p95 and durable-drain floors separately even if
+the aggregate wait improves. Neither aggregate benefit nor spare credit
+waives recall, exact view checks, or Pool selection.
+
+## Bind the comparison to what can change its outcome
+
+Record the candidate, direction, exact source and current policy with
+the two observation windows. Add a bounded list of affected demand
+cohorts and resource domains. A domain is the actual place where work
+competes: for example, a host retention budget, shared device queue, or
+link direction. Include a shared uplink or CPU when it can affect the
+result. Different Pools, mountpoints, or files do not establish
+independence. Include a common set of benefiting reads even if the two
+actions use different devices. If the owner cannot establish a complete
+bounded list, keep the current route.
+
+Bind each listed entry to its active optional-policy generation. Advance
+that generation when an admitted fill, retention policy change, delegation,
+move, or their drain changes the comparison conditions for that entry.
+Ordinary accesses and cache hits do not advance it; represent that variation
+with the declared load and validity limits. An incumbent or budget change
+between arms invalidates the comparison if it affects the measured scope.
+Missing, saturated, or uncertain state supplies no positive evidence.
+The candidate trial itself is charged and compared as the one intentional
+change; it is not an incumbent. Include its terminal cleanup in the trial.
+
+At acceptance, check the exact context again with the two-window freshness
+and service gates. Consume the windows and mark the new action in flight
+in the same admission decision that invalidates conflicting comparisons.
+Use one optional evaluation per shared domain in the first version. Across
+owners, use the existing bounded resource owner if it can serialize this
+check; otherwise don't admit a competing optional action on that domain.
+Keep accepted work charged through terminal collection even if its context
+is superseded. These generations invalidate evidence, not resource debits.
+Do not hold a lock through a trial or add a global lock on each read. A
+non-overlapping context need not restart observation if all of its recorded
+entries and load limits remain valid. A declined or stale proposal does
+not revoke an already authorized hit or release any future work from a grant.
+
+[AdaptiveMarginalPayback.v](../../proofs/local-root/AdaptiveMarginalPayback.v)
+uses the existing matched-demand gate to check current context and marginal
+payback. It proves that a changed entry invalidates its evidence without
+invalidating unrelated entries. The model assumes a complete footprint,
+correct local generations, and a valid comparison. It cannot infer shared
+queues or prove independence from topology labels.
+
+## Reject the design if the comparison costs more than it saves
+
+Start with a bounded offline comparison of the existing carrier controls.
+Select an incumbent and a reversible addition that exercise the same
+offered demand and a known shared resource. Run ordinary vs. each alone
+as diagnostic arms, then incumbent vs. incumbent plus addition as the
+admission comparison. Use the same scheduled offers and include setup,
+fallback, and cleanup. Inspect per-class p95, missed offers, full drain,
+and total charged wait. Keep exact reads and the current sync guarantees.
+Change the incumbent while a sample is outstanding and verify refusal on
+that scope. A separately verified independent route is the control for
+not discarding all observations. Do not enable a new cache, grant, or
+move just to produce a comparison.
+
+**Is this good enough?** On cheap hardware, default to the direct route
+and one measured change at a time; don't pay for continuous factorial
+trials or add hot-path bookkeeping for an unearned win. On wide systems,
+keep evidence with the resource owner and let genuinely independent paths
+advance without global serialization. Include common links and checkpoint
+traffic so local wins cannot conceal a stalled drain. Compare the chosen
+combined policy with matched OpenZFS or Ceph at equal guarantees on the
+same offered workload. Better hit rates, a solo win, or an unfinished
+trace does not establish parity or scale.

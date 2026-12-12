@@ -15469,9 +15469,11 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
-**Taken — snajpagent, compose adaptive serving evidence across shared routes.**
-Specify when evidence from one optional action can justify another action
-on the same budget. No cache, delegation, placement or scheduling change.
+**Designed — measure an added serving action against the active policy.**
+The [marginal payback design](design/adaptive-marginal-payback.md) prevents
+solo wins from being added when actions share demand or a bottleneck.
+Keep incumbents fixed in the two comparison arms and reject evidence when
+a recorded context changes. No runtime or joint carrier result.
 
 The [adaptive serving payback design](design/foreground-storage-redesign.md#measure-payback-before-changing-the-serving-path)
 uses matched, completed demand and a positive margin before proposing

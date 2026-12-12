@@ -4041,7 +4041,9 @@ route using the same offered request list, starting cache state, competing
 I/O, protection, and deadline. Include fallback in the original request's
 wait. Report refusals and unfinished requests. Stop the trial on any
 correctness failure; incomplete or unmatched windows cannot justify
-escalation. Do not count speculative fills as demand.
+escalation. Do not count speculative fills as demand. When options share demand or resources, use
+[the marginal comparison](adaptive-marginal-payback.md) against the active
+policy. Do not add savings from separate solo trials.
 
 Require a lower bound on caller wait saved to exceed an upper bound on
 induced wait plus a positive margin. Count setup, verification, fallback,
