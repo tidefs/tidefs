@@ -181,8 +181,13 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
         assert sha() == exported
         with image.open('rb') as media:
             media.seek(start)
-            assert media.read(end - start) == b'\xa7' * (end - start)
-        print(f'current: exact predecessor and synced successor; reserved bytes unchanged [{start}, {end})', flush=True)
+            expected = bytearray(b'\xa7' * (end - start))
+            if args.bindings:
+                half = len(expected) // 2
+                expected[half - 4096:half] = b'\x53' * 4096
+                expected[half:half + 4096] = b'\x9c' * 4096
+            assert media.read(end - start) == expected
+        print(f'current: exact predecessor and synced successor; exact reserved bytes [{start}, {end})', flush=True)
     except BaseException:
         if log.exists():
             print(log.read_text(), flush=True)

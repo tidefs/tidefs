@@ -251,6 +251,33 @@ mod tests {
             assert_eq!(fs::read(&member).unwrap(), image);
         }
         let two = owner.bind_reserved_intent_extent(b, birth_b, half, half).unwrap();
+        let marker_a = [0x53; ALIGN as usize];
+        let marker_b = [0x9c; ALIGN as usize];
+        let before = fs::read(&member).unwrap();
+        let rejected = |result| assert!(matches!(result, Err(PoolRuntimeError::InvalidFilesystem(_))));
+        rejected(owner.write_sync_reserved_intent(a, birth_a, half - 1, &marker_a));
+        rejected(owner.write_sync_reserved_intent(a, birth_a + 1, 0, &marker_a));
+        rejected(owner.write_sync_reserved_intent(b, birth_b, u64::MAX, &marker_b));
+        rejected(owner.write_sync_reserved_intent(c, birth_c, 0, &marker_a));
+        let mut readback = [0; ALIGN as usize];
+        rejected(owner.read_reserved_intent(a, birth_a, half - 1, &mut readback));
+        assert_eq!(fs::read(&member).unwrap(), before);
+        assert!(!owner.publication_requires_reopen());
+
+        let held = root.join("held-member.img");
+        fs::rename(&member, &held).unwrap();
+        fs::copy(&held, &member).unwrap();
+        let mut changed = before.clone();
+        let arena = before.len() - (256 << 10) - capacity as usize;
+        let join = arena + half as usize;
+        changed[join - ALIGN as usize..join].copy_from_slice(&marker_a);
+        changed[join..join + ALIGN as usize].copy_from_slice(&marker_b);
+        owner.write_sync_reserved_intent(a, birth_a, half - ALIGN, &marker_a).unwrap();
+        owner.write_sync_reserved_intent(b, birth_b, 0, &marker_b).unwrap();
+        assert_eq!(fs::read(&held).unwrap(), changed);
+        assert_eq!(fs::read(&member).unwrap(), before);
+        fs::rename(&held, &member).unwrap();
+        drop((before, changed));
         let v4 = encode_pool_root(&owner.root);
         assert_eq!(pool_root_wire::Root::decode(&v4).err(), Some("unsupported Pool-root version"));
         let image = fs::read(&member).unwrap();
@@ -267,12 +294,19 @@ mod tests {
         let renamed = paths[0].strip_suffix("alpha").unwrap().to_string() + "renamed";
         assert_eq!(owner.rename_dataset(&paths[0], &renamed).unwrap(), a);
         drop(owner);
-        let owner = PoolRuntime::open_block_devices_read_only(&metadata, devices, &name, policy, &opts).unwrap();
+        let mut owner = PoolRuntime::open_block_devices_read_only(&metadata, devices, &name, policy, &opts).unwrap();
+        owner.read_reserved_intent(a, birth_a, half - ALIGN, &mut readback).unwrap();
+        assert_eq!(readback, marker_a);
+        owner.read_reserved_intent(b, birth_b, 0, &mut readback).unwrap();
+        assert_eq!(readback, marker_b);
+        assert!(matches!(owner.write_sync_reserved_intent(a, birth_a, 0, &marker_a),
+            Err(PoolRuntimeError::Store(tidefs_local_object_store::StoreError::ReadOnly { .. }))));
         assert_eq!(identity(&owner, &renamed), (a, birth_a));
         assert_eq!(owner.reserved_intent_extent(a, birth_a), Some(one));
         assert_eq!(owner.reserved_intent_extent(b, birth_b), Some(two));
         assert!(owner.reserved_intent_extent(a, birth_a + 1).is_none());
         assert!(owner.reserved_intent_extent(c, birth_c).is_none());
         println!("selected two exact dataset bindings; rejected stale, overlap, full and destroy before writes");
+        println!("extent I/O used retained inode; only two adjacent sectors changed and reopened exactly");
     }
 }
