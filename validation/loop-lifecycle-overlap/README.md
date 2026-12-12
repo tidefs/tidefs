@@ -17,8 +17,11 @@ trailing label starts at the retained member's primary label even though the
 candidate's Store data range is blank. Mounted replacement must refuse overlap
 with either the predecessor or survivor. Rebuild under a read-only,
 rebuild-only FUSE owner must refuse overlap with its survivor. The test
-compares the whole images and checks the same roster, no replacement evidence,
-and the exact acknowledged bytes live and on a fresh read-only mount.
+takes two identical whole-image scans before each refusal check, then
+compares the first scan after the reply. Setup can leave owner maintenance
+writes in flight; this check does not stop that maintenance or retry a changed
+postimage. It also checks the same roster, no replacement evidence, and the
+exact acknowledged bytes live and on a fresh read-only mount.
 Adjacent mappings must still support replacement and rebuild, with the exact
 successor roster and payload. The adjacent replacement must refuse with the
 root unmounted, read-only, or covered by a different kernel mount. It then

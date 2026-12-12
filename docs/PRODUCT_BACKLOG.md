@@ -1244,7 +1244,7 @@ Refill log SHA-256: `98799f99610cb16919af53b751df007f58bd7d92a3a9dcde49cce9f599a
 
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
-| Installation and administration | [Empty offline receiver and three installed recovery histories on `d63a3f7a`](../validation/offline-transfer/README.md#installed-receiver-result). | [Replacement refusal media check remains inconclusive](#installed-combined-recovery-and-refill-repeat). Repeat on the accepted revision and authenticate the actual distributed artifact. |
+| Installation and administration | [Empty offline receiver and three installed recovery histories on `d63a3f7a`](../validation/offline-transfer/README.md#installed-receiver-result). [All six local device lifecycle cases on `c89211e6`](#installed-loop-replacement-refusal-and-recovery). | Repeat on the accepted revision and authenticate the actual distributed artifact. |
 | Local mounted filesystem | [Combined quota recovery on `bad2b54e`](#installed-local-quota-readonly-and-release). [Headless import and named remount](#installed-named-filesystem-lifecycle), [sparse reopen after owner loss and offline snapshot rollback](#combined-installed-sparse-restore), one-member corruption repair on a mirror, [mounted quota refusal](#installed-filesystem-quota-and-nonvoting-block-learner), and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. [Secondary mount read-only checks on `b278c297`](#installed-four-carrier-recovery-cases). [Installed `5f11be9f`: named remount and quota refusal](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). | [Combined `c89211e6` failed both singleton refill profiles and took 7.02× the ext4 RAID1 time on `generic/001`](#installed-combined-recovery-and-refill-repeat). Close the matched FUSE performance gaps. Recheck [second-manifest-receipt overlap](#default-package-second-manifest-receipt) in the installed default package. On [`87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c), `generic/001` took 7.84× as long as ext4 RAID1 (limit 1.25×), and the [fixed source-tree slice on `bad2b54e`](#mirrored-archive-after-selected-filesystem-accounting) took 101.40× as long as OpenZFS at the median. Run spread exceeded the noise allowance, so that comparison does not isolate a regression. The [installed near-full refill](#installed-near-full-refill-boundary) accepts the first aligned 128 KiB replacement with exact cold recovery, but both profiles stop after 3 MiB on the second full copy. The post-refusal `fsync` and owner-cut test recovered the accepted prefix, not sustained reuse. [Ordinary named virtiofs handoff](#ordinary-local-virtiofs-handoff) is unimplemented on the tested install; the passing pinned-worker reset is not a substitute. |
 | Local block volume | [Combined read-only and deferred retirement checks on `bad2b54e`](#installed-local-quota-readonly-and-release). Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. [Read-only standalone attach leaves both members unchanged](#read-only-standalone-ublk-preserves-both-mirror-members). [Invalid queues leave Pool ownership unchanged](#invalid-named-ublk-queues-leave-pool-ownership-unchanged). [A removed queue mismatch allows mounted Pool export](#refusing-a-kernel-queue-mismatch-no-longer-blocks-mounted-pool-export) and [fresh standalone release for FUSE import](#fresh-standalone-queue-refusal-releases-the-pool-for-fuse-import). [An exiting owner leaves the successor reachable](#old-local-owners-leave-the-successors-control-endpoint-intact). [Failed export restores a short-written label](#failed-local-export-restores-an-attempted-label-copy). [An uncertain resize fences mutation and reopens exactly](#recover-an-uncertain-local-volume-resize-on-fuse-and-ublk). [Combined queue refusal and physical reuse on `2fd09178`](#installed-queue-refusal-and-named-volume-space-reuse). [Read-only authority, cold span repair and mapped recovery](#local-and-clustered-recovery-on-the-same-installed-package) passed together on `eb03515e`. [Recreated clones, direct cross-leaf edits, and damaged-copy scrub](#one-installed-package-for-named-volumes-fuse-and-mirror-readmission) passed on `58c3fd46`. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). [Guest handback and late receipt loss on `b278c297`](#installed-four-carrier-recovery-cases). [Selector-loss recovery and optional directory contention](#installed-selector-reader-and-capacity-cases). [Installed `5f11be9f`: selector and live/snapshot recovery](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). [Installed `ea8bb283`: index growth and checkpoint retry](#installed-index-growth-checkpoint-retry-and-edit-reply-cuts). [Two guest cuts, sustained mirror recovery after readmission, and six quota and signed-S3 checks on `634bdb3d`](#local-block-volume-and-shared-transaction-owner). | The [matched ublk run on `87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c) reopened exactly but reached 39.79% of zvol throughput at 1.86× its p95 latency. [Shared prepare on `9c7a236f5`](#shared-prepare-for-mirrored-ublk) passed clean, crash, error and mixed FUSE/ublk recovery and cut backing flushes from 2,560 to 1,920 per 160 overwrites versus `da3fdeb72`. In the exact matched run it reached 50.42 vs 283.88 ops/s at 25.86 vs 5.93 ms p95. A [later two-member loop comparison](#shared-prepare-for-mirrored-ublk) at `cfa6b9f0` cut backing flushes from 1,920 to 1,600 but reached only 19.78% of zvol throughput at 3.98× its p95 latency. In a [later nine-arm run](#matched-ublk-mirror-prefix-comparison), the unchanged parent reached 141.688 writes/s and 9.991 ms p95 against OpenZFS at 294.970 writes/s and 5.137 ms. All arms reopened exactly, but the readback trial did not improve either median and did not land. These are separate comparisons on different builds and host loads. |
 | Clustered mounted filesystem | [Repeated minority and warm-reply recovery on `681b215b`](#installed-cluster-minority-warm-and-rxe). [Installed `b278c297`](#installed-four-carrier-recovery-cases) refused minority read, write, and sync, and recovered the exact selected edits on all three original members after cold and warm lost-reply cuts. [Mounted capacity refusal and smaller-voter catch-up](#installed-selector-reader-and-capacity-cases). [Installed `5f11be9f`: warm reply withheld on the original connection](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). | Repeat capacity, replay, and fencing across the supported roster on the accepted build. The [revised warm-cut fixture](#integrated-recovery-pass-and-open-transport-cases) verified the same connection across three runs on two installed builds; repeat on the accepted revision. The [overwrite diagnostic](#clustered-fuse-overwrite-openzfs-reference) is well below its OpenZFS reference; repeat with equivalent durability and topology for acceptance. |
@@ -1360,13 +1360,38 @@ same mount and after reimport.
 | Matched xfstests row (six runs) | `c929e9759cd5c81603ce3813d8334ae6dfb1214e5fe743ee6812bdc7f2b458f3` |
 | Stock copy and rename trace analysis | `503d74a004d09f2e1f04a62b9f432d627e62802c793c8f1165a8f5fcca7cd195` |
 
-A separate Linux replacement repeat using installed `0b79bdad` returned the
-expected overlapping-member refusal without committing topology. One live
-image hash changed in the refusal interval while background services ran.
-This run cannot distinguish an owner background write from a command write;
-it does not establish unchanged media or the later ublk sibling cases.
-The operation log SHA-256 is
-`02ac12e3fb7a1f58accc79fa517f0d8fdda510b54ee2bd33e89b7f21ed0abcc6`.
+### Installed loop replacement refusal and recovery
+
+The installed `tidefs/tidefs@c89211e6` passed all six real-loop lifecycle
+cases on Linux `7.0.0-44-generic`. Root, child FUSE, and attached ublk
+refusals preserved both complete image hashes. With the child unmounted and
+ublk detached, replacement accepted the disjoint member. A fresh owner
+read the exact FUSE and ublk bytes. An interrupted replacement retained its
+recorded identity, refused an overlapping remapping, and completed after
+the disjoint mapping was restored.
+
+An earlier `tidefs/tidefs@0b79bdad` run refused overlap without committing
+topology, but a live backing image hash changed across the check. Four
+lossless stock-kernel traces (two per build) reproduced one changed hash:
+16 data writes from the owner's background scheduler occurred during the
+baseline scan, before the request. No data writes were submitted to the
+three loops between request and reply in any of the four traces. The fixture
+now requires two consecutive identical whole-image scans before issuing a
+refusal check. It still compares the first postimage, and does not retry the
+replacement or rebuild. Only a typed refusal of the read-only status call
+can be retried; a busy reply supplies no status facts.
+
+Rocq 9.1.1 rechecked `LoopCreateRanges.v` and reported
+`overlapping_candidate_cannot_drain_mounted_owner` closed under the global
+context. The theorem orders the command's effects under stable geometry; it
+does not exclude unrelated live-owner writes or model physical failure.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Initial mismatched-hash run | `02ac12e3fb7a1f58accc79fa517f0d8fdda510b54ee2bd33e89b7f21ed0abcc6` |
+| Trace with the changed hash | `bb2223ef9cfac76e8269e48a175a5a06776868ab77a0ba1d2e216f394e1b0a27` |
+| Four-arm trace analysis | `729dff1ada61e9f2ee29026e6a319ee3ecd9f739e0dc35990cbfa894d3f8b2b1` |
+| Six-case installed lifecycle log | `1e212cab5e3420cb29676635433c38a4f86d94d59344541c541c46f951ccf413` |
 
 ### Installed four carriers, refill, and mirror rebuild
 

@@ -76,8 +76,8 @@ def test(kind, alias):
         print(f'{dev}: backing={st.st_dev}:{st.st_ino} offset={offset} length={MEMBER}', flush=True)
         return dev
 
-    def ctl(*a, success=True):
-        p = sp.run([cli, *map(str, a)], text=True, capture_output=True, env=env, timeout=60)
+    def ctl(*a, success=True, timeout=60):
+        p = sp.run([cli, *map(str, a)], text=True, capture_output=True, env=env, timeout=timeout)
         print('CTL', a[:3], p.returncode, p.stdout.strip(), p.stderr.strip(), flush=True)
         if success is not None:
             assert (p.returncode == 0) == success, p
@@ -109,6 +109,29 @@ def test(kind, alias):
         members = {d['runtime_locator']: d['device_guid'] for d in data['members'] if d['present']}
         return members, data['replacement']
 
+    def live_status(timeout):
+        reply = ctl('pool', 'status', pool, '--json', success=None, timeout=timeout)
+        status = json.loads(reply.stdout)
+        assert status.get('source_classification') == 'source:live-owner', reply
+        if reply.returncode == 0:
+            return status
+        # Busy is a refusal, not a status snapshot. Never use its contents as facts.
+        assert (reply.returncode == 1 and status.get('kind') == 'owner_busy'
+                and status.get('retryable') is True
+                and status.get('owner_required') is True
+                and status.get('owner_response') == 'refused'
+                and status.get('status_facts_accepted') is False), reply
+        return None
+
+    def wait_live_status():
+        stop = time.monotonic() + 10
+        while owner.poll() is None and (remaining := stop - time.monotonic()) > 0:
+            status = live_status(remaining)
+            if status is not None:
+                return status
+            time.sleep(.05)
+        raise AssertionError('live Pool owner did not serve status within ten seconds')
+
     def check_ublk(create, action):
         volume = f'{pool}/volume'
         if create:
@@ -120,12 +143,13 @@ def test(kind, alias):
         try:
             disk = None
             stop = time.monotonic() + 10
-            while client.poll() is None and time.monotonic() < stop:
-                status = json.loads(ctl('pool', 'status', pool, '--json').stdout)
-                disk = next((Path(a['device']) for a in status['block_attachments']
-                             if a['volume'] == 'volume' and a['device']), None)
-                if disk is not None and disk.is_block_device():
-                    break
+            while client.poll() is None and (remaining := stop - time.monotonic()) > 0:
+                status = live_status(remaining)
+                if status is not None:
+                    disk = next((Path(a['device']) for a in status['block_attachments']
+                                 if a['volume'] == 'volume' and a['device']), None)
+                    if disk is not None and disk.is_block_device():
+                        break
                 time.sleep(.05)
             else:
                 raise AssertionError(f'vol attach did not serve a real block device: {log.read_text()}')
@@ -143,6 +167,21 @@ def test(kind, alias):
     def digest(path):
         with path.open('rb') as f:
             return hashlib.file_digest(f, 'sha256').hexdigest()
+
+    def member_digests():
+        return digest(separate), digest(shared)
+
+    def refusal_baseline():
+        # Startup or setup can leave background writes in flight. Compare
+        # complete scans before the request, never retry a changed postimage.
+        deadline = time.monotonic() + 10
+        previous = member_digests()
+        while owner.poll() is None and time.monotonic() < deadline:
+            current = member_digests()
+            if current == previous and owner.poll() is None:
+                return current
+            previous = current
+        raise AssertionError('live member images did not settle before the refusal check')
 
     def detach(dev):
         sp.run(['losetup', '--detach', dev], check=True, timeout=20)
@@ -250,14 +289,14 @@ def test(kind, alias):
         if adjacent and kind == 'replace':
             pid = owner.pid
             def refuse_without_writable_root():
-                before = (digest(separate), digest(shared))
+                before = refusal_baseline()
                 refused = ctl('device', kind, pool, target, candidate, '--json', success=False)
                 report = json.loads(refused.stdout)
                 assert report.get('owner_required') is True, report
                 assert 'replacement needs the live writable root' in report.get('error', ''), report
-                assert (digest(separate), digest(shared)) == before
+                assert member_digests() == before
                 assert roster() == (present_before, evidence)
-                status = json.loads(ctl('pool', 'status', pool, '--json').stdout)
+                status = wait_live_status()
                 assert owner.poll() is None and status['pid'] == pid, status
 
             ctl('filesystem', 'umount', pool)
@@ -298,13 +337,13 @@ def test(kind, alias):
                 os.fsync(with_dir)
             finally:
                 os.close(with_dir)
-            before = (digest(separate), digest(shared))
+            before = refusal_baseline()
             try:
                 refused = ctl('device', kind, pool, target, candidate, '--json', success=False)
                 report = json.loads(refused.stdout)
                 assert report.get('owner_required') is True, report
                 assert 'require a single filesystem mount' in report.get('error', ''), report
-                after = (digest(separate), digest(shared))
+                after = member_digests()
                 assert before == after, (before, after)
                 assert roster() == (present_before, evidence)
                 assert path.read_bytes() == payload and guard.read_bytes() == guard_bytes
@@ -312,7 +351,7 @@ def test(kind, alias):
             finally:
                 ctl('filesystem', 'umount', child)
             assert not os.path.ismount(child_mnt) and os.path.ismount(mnt)
-            status = json.loads(ctl('pool', 'status', pool, '--json').stdout)
+            status = wait_live_status()
             assert owner.poll() is None and status['pid'] == pid, status
             assert roster() == (present_before, evidence)
             print('LOOP-LIFECYCLE-SIBLING-REFUSED-UNCHANGED', flush=True)
@@ -323,12 +362,12 @@ def test(kind, alias):
                     with disk.open('r+b', buffering=0) as f:
                         assert f.write(block_bytes) == len(block_bytes)
                         os.fsync(f.fileno())
-                        before = (digest(separate), digest(shared))
+                        before = refusal_baseline()
                         refused = ctl('device', kind, pool, target, candidate, '--json', success=False)
                         report = json.loads(refused.stdout)
                         assert report.get('owner_required') is True, report
                         assert 'requires all block attachments to be closed cleanly' in report.get('error', ''), report
-                        assert (digest(separate), digest(shared)) == before
+                        assert member_digests() == before
                         assert roster() == (present_before, evidence)
                         assert path.read_bytes() == payload
                         f.seek(0)
@@ -336,9 +375,9 @@ def test(kind, alias):
 
                 check_ublk(True, refuse_with_block)
                 print('LOOP-LIFECYCLE-UBLK-REFUSED-UNCHANGED', flush=True)
-        before = (digest(separate), digest(shared))
+        before = member_digests() if adjacent else refusal_baseline()
         p = ctl('device', kind, pool, target, candidate, '--json', success=None)
-        after = (digest(separate), digest(shared))
+        after = member_digests()
         print(f'{case} exit={p.returncode} sha256_before={before} sha256_after={after}', flush=True)
         if adjacent:
             assert p.returncode == 0, p
