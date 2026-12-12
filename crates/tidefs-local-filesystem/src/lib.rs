@@ -3008,13 +3008,26 @@ impl SharedPoolDatasetOwner {
         inode: InodeId,
         size: u64,
     ) -> (SharedPoolOwnerGuard<'_>, Option<RetainedPatchManifest>) {
+        // Zero truncate may have to drain an earlier acknowledged prefix.
+        // It must not carry a speculative read through that drain.
+        let warm_zero = |owner: &PoolDatasetOwner, record: &InodeRecord| {
+            !owner.filesystem.in_transaction
+                && owner.filesystem.mutation_delta.is_none()
+                && !owner.has_buffered_file_state(inode)
+                && !owner.inode_has_pending_sync_work(inode)
+                && record.nlink != 0
+                && owner.filesystem.allocator_policy.content_capacity_bytes == u64::MAX
+                && owner.filesystem.authenticated_content_allocation_cache.live_entries(record).is_some()
+        };
         let owner = self.borrow_mut();
         let prepared = (|| {
-            if !self.supports_open_read() || size == 0 {
+            if !self.supports_open_read() {
                 return None;
             }
             let record = owner.inode(inode).ok()?;
-            if !Self::plain_member_file(&owner, &record) || size == record.size {
+            if !Self::plain_member_file(&owner, &record) || size == record.size
+                || (size == 0 && !warm_zero(&owner, &record))
+            {
                 return None;
             }
             let base = if owner.has_buffered_file_state(inode) {
@@ -3042,6 +3055,9 @@ impl SharedPoolDatasetOwner {
             return (self.borrow_mut(), None);
         };
         let owner = self.borrow_mut();
+        if size == 0 && !owner.inode(inode).is_ok_and(|record| warm_zero(&owner, &record)) {
+            return (owner, None);
+        }
         let (cold, tail, confirm) = (|| {
             let record = owner.inode(inode).ok()?;
             if owner.has_buffered_file_state(inode)
@@ -3078,7 +3094,11 @@ impl SharedPoolDatasetOwner {
         } else if let Some(read) = confirm {
             let _ = retained.confirm_resize_manifest(read, &receipt);
         }
-        (self.borrow_mut(), Some(retained))
+        let owner = self.borrow_mut();
+        if size == 0 && !owner.inode(inode).is_ok_and(|record| warm_zero(&owner, &record)) {
+            return (owner, None);
+        }
+        (owner, Some(retained))
     }
 
     fn punch_open_handle(

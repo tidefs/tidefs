@@ -1118,7 +1118,7 @@ impl<'a> MountedContentReadAuthority<'a> {
             return None;
         };
         // The smaller endpoint determines whether a boundary chunk changes length.
-        if size == 0 || size == record.size || size.min(record.size) % u64::from(layout.chunk_size) != 0 {
+        if size == record.size || size.min(record.size) % u64::from(layout.chunk_size) != 0 {
             return None;
         }
         self.prepare_initial_patch_manifest(record).ok().flatten()
