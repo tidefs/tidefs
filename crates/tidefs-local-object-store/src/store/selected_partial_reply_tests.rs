@@ -139,9 +139,17 @@ fn encode_sealed_dependency(
         return Err(invalid());
     }
     let witness = lease.observe_sealed_plain_units(&record, submitted)?;
+    Ok(encode_witness(pool, receipt, witness))
+}
+
+fn encode_witness(
+    pool: &Pool,
+    receipt: PlacementReceipt,
+    witness: super::authenticated_plain_units::SealedPlainUnits,
+) -> Vec<u8> {
     let mut root = TAG.to_vec();
     root.extend_from_slice(&pool.pool_guid());
-    root.extend_from_slice(key.as_bytes());
+    root.extend_from_slice(receipt.object_key.as_bytes());
     root.extend_from_slice(&witness.location.record_offset.to_le_bytes());
     root.extend_from_slice(&witness.location.sequence.to_le_bytes());
     root.extend_from_slice(&witness.location.payload_offset.to_le_bytes());
@@ -152,14 +160,17 @@ fn encode_sealed_dependency(
         root.extend_from_slice(unit.as_bytes());
     }
     root.resize(ROOT_LEN, 0);
-    Ok(root)
+    root
 }
 
 fn stage(pool: &mut Pool, key: ObjectKey, data: &[u8]) -> Vec<u8> {
-    pool.prepare_canonical_root_dependencies(&[(key, data)])
-        .unwrap();
-    pool.sync_all().unwrap();
-    encode_sealed_dependency(pool, key, data).unwrap()
+    let (receipt, witness) = pool.seal_plain_unit_dependency(key, data).unwrap().unwrap();
+    let encoded = encode_witness(pool, receipt, witness);
+    // Independent strict reread is a test oracle only, not the witness source.
+    assert_eq!(encoded, encode_sealed_dependency(pool, key, data).unwrap());
+    assert!(pool.raw_primary_store().plain_units_from_verified_batch(key).unwrap().is_none());
+    assert!(pool.seal_plain_unit_dependency(key, data).unwrap().is_none());
+    encoded
 }
 
 #[test]
@@ -298,6 +309,14 @@ fn held_plain_unit_cannot_reply_after_its_pool_root_is_superseded() {
     assert!(!inflight.finish(&pool, |_| panic!("a stale read must not reply")));
     let fresh = AdmittedUnit::admit(&pool).unwrap();
     assert!(fresh.finish(&pool, |unit| assert_eq!(unit, new_data[UNIT..2 * UNIT])));
+    let fault_key = ObjectKey::from_name(b"unverified plain unit");
+    super::FAIL_BATCH_READBACK.with(|armed| armed.set(true));
+    assert!(matches!(pool.seal_plain_unit_dependency(fault_key, &old_data),
+        Err(StoreError::Io { source, .. }) if source.to_string() == "injected batch readback failure"));
+    assert!(!super::FAIL_BATCH_READBACK.with(|armed| armed.get()));
+    assert!(pool.mutation_requires_reopen());
+    assert!(pool.raw_primary_store().plain_units_from_verified_batch(fault_key).unwrap().is_none());
+    assert!(pool.seal_plain_unit_dependency(fault_key, &old_data).is_err());
     drop(pool);
     let pool = Pool::open_read_only_existing(config, properties, &options).unwrap();
     let reopened = AdmittedUnit::admit(&pool).unwrap();
