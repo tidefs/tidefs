@@ -11,6 +11,12 @@ pub use worker::FileQueueEvents;
 #[cfg(target_os = "linux")]
 pub(crate) use worker::WorkerLane;
 
+#[cfg(target_os = "linux")]
+#[path = "file_dispatch.rs"]
+mod dispatch;
+#[cfg(target_os = "linux")]
+pub(crate) use dispatch::FramedFileExport;
+
 #[path = "file_init.rs"]
 mod init;
 
@@ -325,12 +331,12 @@ impl<N: FileNamespace> FileExport<N> {
     }
 }
 
-fn visit(
-    live: &mut Option<(MmapRegion<()>, lookup::Ledger)>,
+fn visit<C>(
+    live: &mut Option<(MmapRegion<()>, C)>,
     guest_base: u64,
     ring: &mut FileRing,
     peer: &[Range<usize>],
-    serve: impl FnOnce(&Bound, u16, &mut lookup::Ledger, &[Range<usize>]) -> Result<()>,
+    serve: impl FnOnce(&Bound, u16, &mut C, &[Range<usize>]) -> Result<()>,
 ) -> Result<u16> {
     with_saved_cursor(&mut ring.base, |base| {
         let (mem, _) = live.as_ref().ok_or_else(lookup::closed)?;

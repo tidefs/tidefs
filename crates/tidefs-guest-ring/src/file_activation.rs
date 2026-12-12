@@ -399,11 +399,39 @@ impl BoundFilePeer {
         abi: crate::GuestOpenAbi,
         stop: &File,
     ) -> Result<FileQueueBases> {
+        self.check_stop(stop)?;
         let Self {
             memory,
             hiprio,
             requests,
             socket,
+        } = self;
+        FileExport::from_namespace(view, guest_owner, grants, max_nodes, memory)
+            .with_guest_open_abi(abi)
+            .run_on_control(hiprio, requests, &socket, Some(stop))
+    }
+
+    /// Run one synchronous FUSE dispatcher over the authorized memory.
+    /// The callback owns packet bytes only. Return drops all mappings.
+    pub fn serve_frames(
+        self,
+        dispatch: impl FnMut(&[u8], bool, usize) -> Result<Vec<u8>>,
+        stop: &File,
+    ) -> Result<FileQueueBases> {
+        self.check_stop(stop)?;
+        let Self {
+            memory,
+            hiprio,
+            requests,
+            socket,
+        } = self;
+        crate::lookup_reply::FramedFileExport::new(memory, dispatch)
+            .run_on_control(hiprio, requests, &socket, stop)
+    }
+
+    fn check_stop(&self, stop: &File) -> Result<()> {
+        let Self {
+            hiprio, requests, ..
         } = self;
         let id = event_id(stop)?;
         for fd in [&hiprio.kick, &hiprio.call, &requests.kick, &requests.call]
@@ -415,9 +443,7 @@ impl BoundFilePeer {
                 return Err(invalid("stop event aliases a guest notifier"));
             }
         }
-        FileExport::from_namespace(view, guest_owner, grants, max_nodes, memory)
-            .with_guest_open_abi(abi)
-            .run_on_control(hiprio, requests, &socket, Some(stop))
+        Ok(())
     }
 }
 

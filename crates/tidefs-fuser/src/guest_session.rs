@@ -1,5 +1,6 @@
 //! Synchronous FUSE dispatch without a host mount or a guest memory handle.
 
+use std::convert::TryInto;
 use std::io;
 
 use crate::request::{Request, RequestSender};

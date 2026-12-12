@@ -81,7 +81,7 @@ fn next(stop: bool, again: bool, high: bool, normal: bool) -> Next {
     include!("file-wake.inc")
 }
 
-enum Source<'a> {
+pub(super) enum Source<'a> {
     Stop(&'a File),
     Control(&'a UnixStream),
 }
@@ -124,6 +124,21 @@ impl<N: FileNamespace> FileExport<N> {
     ) -> Result<FileQueueBases> {
         self.drive(hiprio, requests, Source::Control(socket), recall)
     }
+}
+
+/// Shared split-ring lifecycle. The storage dispatch may differ, but its RAM
+/// borrow begins and ends inside a visit and cannot cross a stop reply.
+pub(super) trait FileWorker: Sized {
+    fn live_memory(&self) -> Result<&MmapRegion<()>>;
+    fn rings(&self) -> [&FileRing; 2];
+    fn step_forget(&mut self) -> Result<u16>;
+    fn step_lookup(&mut self) -> Result<u16>;
+    fn destroyed(&self) -> bool;
+
+    fn service_turn(&mut self) -> Result<FileTurn> {
+        include!("file-service-turn.inc")
+    }
+
     fn drive(
         mut self,
         hiprio: WorkerLane,
@@ -131,10 +146,10 @@ impl<N: FileNamespace> FileExport<N> {
         source: Source<'_>,
         recall: Option<&File>,
     ) -> Result<FileQueueBases> {
-        let (map, _) = self.live.as_ref().ok_or_else(lookup::closed)?;
+        let map = self.live_memory()?;
         // Split rings without EVENT_IDX: the device owns used.flags. Never
         // wait on a kick that a preexisting NO_NOTIFY flag tells the guest to omit.
-        for ring in [&self.hiprio, &self.requests] {
+        for ring in self.rings() {
             if index(map, ring.layout.used)? != 0 {
                 return Err(invalid("file worker requires unsuppressed kicks"));
             }
@@ -177,8 +192,8 @@ impl<N: FileNamespace> FileExport<N> {
             };
             if recall_index.is_some_and(|i| !fds[i].revents().is_empty()) {
                 return Ok(FileQueueBases {
-                    hiprio: self.hiprio.base,
-                    requests: self.requests.base,
+                    hiprio: self.rings()[0].base,
+                    requests: self.rings()[1].base,
                 });
             }
             let s = fds[0].revents();
@@ -188,8 +203,8 @@ impl<N: FileNamespace> FileExport<N> {
             let action = next(s.contains(PollFlags::IN), again, high, normal);
             if matches!(action, Next::Stop) {
                 let bases = FileQueueBases {
-                    hiprio: self.hiprio.base,
-                    requests: self.requests.base,
+                    hiprio: self.rings()[0].base,
+                    requests: self.rings()[1].base,
                 };
                 let Source::Control(socket) = source else {
                     return Ok(bases);
@@ -231,8 +246,8 @@ impl<N: FileNamespace> FileExport<N> {
                     observed(e.kick.read_exact(&mut tick), e.error.as_mut())?;
                 }
             }
-            let old_h = self.hiprio.base;
-            let old_r = self.requests.base;
+            let old_h = self.rings()[0].base;
+            let old_r = self.rings()[1].base;
             let visit = (|| -> Result<FileTurn> { Ok(include!("stop-visits.inc")) })();
             // A failed high-priority visit short-circuits the ordinary queue;
             // its error is the outer result. Ordinary errors live in FileTurn.
@@ -260,5 +275,30 @@ impl<N: FileNamespace> FileExport<N> {
             requests?;
             again = moved_h || moved_r;
         }
+    }
+}
+
+impl<N: FileNamespace> FileWorker for FileExport<N> {
+    fn live_memory(&self) -> Result<&MmapRegion<()>> {
+        self.live
+            .as_ref()
+            .map(|(m, _)| m)
+            .ok_or_else(lookup::closed)
+    }
+
+    fn rings(&self) -> [&FileRing; 2] {
+        [&self.hiprio, &self.requests]
+    }
+
+    fn step_forget(&mut self) -> Result<u16> {
+        FileExport::step_forget(self)
+    }
+
+    fn step_lookup(&mut self) -> Result<u16> {
+        FileExport::step_lookup(self)
+    }
+
+    fn destroyed(&self) -> bool {
+        self.phase == SessionPhase::Destroyed
     }
 }
