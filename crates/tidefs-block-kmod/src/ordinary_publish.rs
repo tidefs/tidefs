@@ -195,8 +195,9 @@ pub(super) fn write_copy(
 
 use super::{
     blake3,
-    ordinary_receipt::WriteBase,
-    ordinary_volume::{Index, Object, Objects, Verified, MAX_RECORDS},
+    ordinary_object::{Index, Object, Objects, MAX_RECORDS},
+    ordinary_volume::Verified,
+    ordinary_volume_admission::WriteBase,
     ordinary_write_graph::{overwrite, NewObject},
     pool_root_wire::{self, Dataset},
     raw_receipt_wire::{ReceiptBirth, WITNESS},
@@ -432,7 +433,11 @@ pub(super) fn advance(
     let data_object = objects.first().ok_or(code::EINVAL)?;
     let page = RBTreeNode::new(
         at,
-        Object::from_frame(data_frame, data_object.reference.digest),
+        Object::from_checked_frame(
+            data_frame.header,
+            data_frame.range,
+            data_object.reference.digest,
+        ),
         GFP_KERNEL,
     )?;
     let mut reserve = [0; 64 + wire::RECORD_OVERHEAD_BYTES as usize + wire::RECORD_HEADER_LEN];

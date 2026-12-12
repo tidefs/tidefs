@@ -4,9 +4,10 @@
 //! both the live graph and its retained predecessor exclude it.
 use super::{
     blake3, dirty,
-    ordinary_receipt::{read_plain, WriteBase},
+    ordinary_receipt::read_plain,
     ordinary_rollover::row_header,
     ordinary_root,
+    ordinary_volume_admission::WriteBase,
     placement_receipt_wire::ReceiptCursor,
     pool_keys_wire as keys,
     pool_root_wire::Root,

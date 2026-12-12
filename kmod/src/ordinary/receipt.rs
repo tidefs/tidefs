@@ -3,9 +3,9 @@
 //! No repair, selector rewrite or append-history fallback.
 
 use super::{
-    blake3, dirty, ordinary_catalog, ordinary_checkpoint, ordinary_root,
-    ordinary_volume::{Index, Verified, MAX_RECORDS},
-    pool_keys_wire,
+    blake3, checkpoint, dirty,
+    object::{Index, Objects, MAX_RECORDS},
+    placement, pool_keys_wire,
     raw_receipt_wire::{self, BlockStoreIdentity, Choice, ReceiptBirth},
     raw_span_wire,
     record_wire::{
@@ -18,7 +18,7 @@ use kernel::prelude::*;
 
 const MAX_RECEIPT_BYTES: usize = 64 * 1024;
 
-pub(super) fn corrupt(at: u64, reason: &str) -> Error {
+pub(crate) fn corrupt(at: u64, reason: &str) -> Error {
     pr_err!("ordinary member: {} at {}\n", reason, at);
     dirty()
 }
@@ -27,7 +27,7 @@ pub(super) fn corrupt(at: u64, reason: &str) -> Error {
 // ordinary admission cannot afford a nested prefix clone in its deepest scan
 // frame. These sequential passes produce the same wire digest.
 #[inline(never)]
-pub(super) fn production_payload_digest(record: Header, payload: &[u8]) -> [u8; 32] {
+pub(crate) fn production_payload_digest(record: Header, payload: &[u8]) -> [u8; 32] {
     let context = match record.kind {
         RecordKind::Put => record_wire::DOMAIN_CONTEXT_PUT_RECORD,
         RecordKind::Delete | RecordKind::Retire => record_wire::DOMAIN_CONTEXT_DELETE_RECORD,
@@ -39,7 +39,7 @@ pub(super) fn production_payload_digest(record: Header, payload: &[u8]) -> [u8; 
 }
 
 #[inline(never)]
-pub(super) fn production_record_digest(
+pub(crate) fn production_record_digest(
     record: Header,
     payload_digest: [u8; 32],
     header: &[u8; RECORD_HEADER_LEN],
@@ -58,7 +58,7 @@ pub(super) fn production_record_digest(
 
 // The caller reads these bytes from the checked offsets on the held member.
 #[inline(never)]
-pub(super) fn verify_record(
+pub(crate) fn verify_record(
     member: &Member,
     record: Header,
     header: &[u8; RECORD_HEADER_LEN],
@@ -113,50 +113,25 @@ fn read_receipt_choice(member: &Member, id: BlockStoreIdentity, write: bool) -> 
     Ok(choice)
 }
 
-// Keep the exhaustive raw scan and proof separate from the graph walk:
-// kernel stacks must not hold both passes' scratch at once.
-pub(super) struct WriteBase {
-    pub(super) id: BlockStoreIdentity,
-    pub(super) placement_epoch: u64,
-    pub(super) window_epoch: u64,
-    pub(super) span: raw_span_wire::Selector,
-    pub(super) stop: u64,
-    pub(super) append_end: u64,
-    pub(super) member_end: u64,
-    pub(super) space_end: u64,
-    pub(super) next: u64,
-    pub(super) records: usize,
-    pub(super) choice: Choice,
-    pub(super) reference: super::pool_root_wire::Dataset,
-    pub(super) row: usize,
-    pub(super) frontier: usize,
-    pub(super) pool_root: KVVec<u8>,
-    pub(super) index: Index,
-    pub(super) reserved: u64,
-    // Volatile within exclusive custody. On admission, skip every value
-    // covered by the last authenticated on-media high-water mark.
-    pub(super) last_used_generation: u64,
-}
-
 // Authority and inventory come from the same held member and selected
 // birth. Keep them together; a dataset decoder must not reopen by path or
 // combine this root with the index of another selection.
-struct VerifiedPoolRoot<'a> {
-    member: &'a Member,
-    id: BlockStoreIdentity,
-    epoch: u64,
-    index: Index,
-    end: u64,
-    canonical_receipt_key: [u8; 32],
-    reserved: u64,
-    next: u64,
-    bytes: KVVec<u8>,
-    write: Option<WriteCursor>,
+pub(crate) struct VerifiedPoolRoot<'a> {
+    pub(crate) member: &'a Member,
+    pub(crate) id: BlockStoreIdentity,
+    pub(crate) epoch: u64,
+    pub(crate) index: Index,
+    pub(crate) end: u64,
+    pub(crate) canonical_receipt_key: [u8; 32],
+    pub(crate) reserved: u64,
+    pub(crate) next: u64,
+    pub(crate) bytes: KVVec<u8>,
+    pub(crate) write: Option<WriteCursor>,
 }
 
 impl VerifiedPoolRoot<'_> {
-    fn objects(&self) -> super::ordinary_volume::Objects<'_> {
-        super::ordinary_volume::Objects {
+    pub(crate) fn objects(&self) -> Objects<'_> {
+        Objects {
             index: &self.index,
             member: self.member,
             end: self.end,
@@ -168,103 +143,18 @@ impl VerifiedPoolRoot<'_> {
     }
 }
 
-struct WriteCursor {
-    choice: Choice,
-    window_epoch: u64,
-    span: raw_span_wire::Selector,
-    stop: u64,
-    append_end: u64,
-    space_end: u64,
-    records: usize,
+pub(crate) struct WriteCursor {
+    pub(crate) choice: Choice,
+    pub(crate) window_epoch: u64,
+    pub(crate) span: raw_span_wire::Selector,
+    pub(crate) stop: u64,
+    pub(crate) append_end: u64,
+    pub(crate) space_end: u64,
+    pub(crate) records: usize,
 }
 
 #[inline(never)]
-pub(super) fn check(
-    member: &Member,
-    limit: u64,
-    id: BlockStoreIdentity,
-    epoch: u64,
-    name: &str,
-    write: bool,
-) -> Result<(Verified, Option<WriteBase>)> {
-    let admitted = admit_pool_root(member, limit, id, epoch, write)?;
-    let (index_in_catalog, reference) = ordinary_catalog::resolve(
-        admitted.bytes.as_slice(),
-        name,
-        id.device_guid,
-        admitted.next,
-        write,
-    )?;
-    let authority = admitted.objects();
-    let named = super::volume_map_wire::Reference {
-        key: reference.key,
-        digest: reference.digest,
-    };
-    let object = authority.locate(named, true)?;
-    let payload = object.read(admitted.member, super::volume_root_wire::LEN)?;
-    let volume = super::volume_root_wire::Volume::decode(payload.as_slice()).map_err(|why| {
-        pr_err!("ordinary member: {}\n", why);
-        dirty()
-    })?;
-    if volume.generation != reference.generation {
-        return Err(dirty());
-    }
-    let publication = match admitted.write.as_ref() {
-        Some(_) if write => Some(volume_publication_offsets(
-            admitted.bytes.as_slice(),
-            index_in_catalog,
-        )?),
-        None if !write => None,
-        _ => return Err(dirty()),
-    };
-    let (extents, usage) = super::ordinary_volume::inspect(&authority, &volume)?;
-    pr_info!(
-        "ordinary named volume map verified: generation={} bytes={} extents={}\n",
-        volume.generation,
-        volume.capacity,
-        extents.len()
-    );
-    let base = admitted
-        .write
-        .zip(publication)
-        .map(|(w, (row, frontier))| WriteBase {
-            id: admitted.id,
-            placement_epoch: admitted.epoch,
-            window_epoch: w.window_epoch,
-            span: w.span,
-            stop: w.stop,
-            append_end: w.append_end,
-            space_end: w.space_end,
-            member_end: admitted.end,
-            next: admitted.next,
-            records: w.records,
-            choice: w.choice,
-            reference,
-            row,
-            frontier,
-            pool_root: admitted.bytes,
-            index: admitted.index,
-            reserved: admitted.reserved,
-            last_used_generation: admitted.reserved,
-        });
-    Ok((
-        Verified {
-            volume,
-            extents,
-            usage,
-        },
-        base,
-    ))
-}
-
-#[inline(never)]
-fn volume_publication_offsets(bytes: &[u8], index: usize) -> Result<(usize, usize)> {
-    let root = super::pool_root_wire::Root::decode(bytes).map_err(|_| dirty())?;
-    root.singleton_volume_offsets(index).ok_or_else(unsupported)
-}
-
-#[inline(never)]
-pub(super) fn read_selected_receipt(
+pub(crate) fn read_selected_receipt(
     member: &Member,
     birth: ReceiptBirth,
     key: [u8; 32],
@@ -295,13 +185,12 @@ pub(super) fn read_selected_receipt(
 // Read both inventory-backed and post-checkpoint references from the held
 // member. Only the exact selected append range may extend the inventory.
 #[inline(never)]
-fn admit_pool_root(
-    member: &Member,
-    limit: u64,
-    id: BlockStoreIdentity,
-    epoch: u64,
+pub(crate) fn admit_pool_root<'a>(
+    member: &'a Member,
+    pool: &str,
     write: bool,
-) -> Result<VerifiedPoolRoot<'_>> {
+) -> Result<VerifiedPoolRoot<'a>> {
+    let (id, epoch, limit) = member.clean_identity(pool)?;
     let choice = read_receipt_choice(member, id, write)?;
     let birth = choice
         .receipt
@@ -310,7 +199,7 @@ fn admit_pool_root(
     let key = pool_keys_wire::placement_receipt_key(root_key);
     let reservation_key = pool_keys_wire::generation_high_water_key();
     let mut index = Index::new();
-    let scan = ordinary_checkpoint::select(
+    let scan = checkpoint::select(
         member,
         limit,
         id,
@@ -415,7 +304,7 @@ fn admit_pool_root(
                 "invalid Pool placement generation high-water",
             )
         })?;
-    let authority = ordinary_root::decode(
+    let authority = placement::decode(
         receipt.as_slice(),
         root_key,
         id.device_guid,
@@ -437,7 +326,7 @@ fn admit_pool_root(
             "Pool root length disagrees with selected receipt",
         ));
     }
-    let bytes = read_plain(member, record, range, ordinary_root::MAX_ROOT_BYTES)?;
+    let bytes = read_plain(member, record, range, placement::MAX_ROOT_BYTES)?;
     if *blake3::hash(bytes.as_slice()).as_bytes() != authority.digest {
         return Err(corrupt(
             range.payload_offset,
@@ -480,7 +369,7 @@ fn admit_pool_root(
 }
 
 #[inline(never)]
-pub(super) fn read_plain(
+pub(crate) fn read_plain(
     member: &Member,
     record: Header,
     range: CheckedRecordRange,

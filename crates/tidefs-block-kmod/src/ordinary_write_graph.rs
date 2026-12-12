@@ -2,7 +2,8 @@
 //! Prepared immutable graph of a single aligned overwrite. No persistent I/O.
 use super::{
     blake3, dirty,
-    ordinary_volume::{Objects, Usage},
+    ordinary_object::Objects,
+    ordinary_volume::Usage,
     record_wire::name_key,
     volume_keys_wire as keys,
     volume_map_wire::{self as map, Leaf, Node, Reference, Span},
@@ -37,7 +38,7 @@ fn remember(
 
 fn load(objects: &Objects<'_>, reference: Reference, max: u64) -> Result<KVVec<u8>> {
     objects
-        .locate(reference, false)?
+        .locate(reference.key, reference.digest, false)?
         .read(objects.member, max as usize)
 }
 

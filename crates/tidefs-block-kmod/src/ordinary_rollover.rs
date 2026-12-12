@@ -2,10 +2,11 @@
 //! Bounded direct Store checkpoint under continuous exclusive custody.
 use super::{
     dirty, ordinary_checkpoint,
+    ordinary_object::{sort, Index, MAX_RECORDS},
     ordinary_publish::verify_copy,
-    ordinary_receipt::{read_selected_receipt, verify_record, WriteBase},
+    ordinary_receipt::{read_selected_receipt, verify_record},
     ordinary_retirement,
-    ordinary_volume::{sort, Index, MAX_RECORDS},
+    ordinary_volume_admission::WriteBase,
     pool_keys_wire,
     raw_inventory_wire::{Inventory, Kind, Layout, Row, HEADER},
     raw_receipt_wire::{self, ALIGN, DATA_START, SPAN_SELECTOR},

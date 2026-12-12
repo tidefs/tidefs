@@ -8,12 +8,19 @@ use super::{
 };
 use kernel::{error::code, prelude::*};
 
+#[derive(Clone, Copy)]
+pub(crate) enum TargetKind {
+    Filesystem = 1,
+    Volume = 2,
+}
+
 #[inline(never)]
-pub(super) fn resolve(
+pub(crate) fn resolve(
     bytes: &[u8],
     name: &str,
     device: [u8; 16],
     frontier: u64,
+    kind: TargetKind,
     write: bool,
 ) -> Result<(usize, Dataset)> {
     let root = Root::decode(bytes).map_err(|reason| {
@@ -79,8 +86,15 @@ pub(super) fn resolve(
         // [published] is a lineage-validation bit for snapshots/clones,
         // not visibility of a typed live root in this committed Pool root.
         if row.path == name {
-            result = Some(if row.kind != 2 || row.lifecycle != 0 {
-                pr_info!("ordinary member: selected catalog entry is not an active volume\n");
+            result = Some(if row.kind != kind as u8 || row.lifecycle != 0 {
+                match kind {
+                    TargetKind::Volume => pr_info!(
+                        "ordinary member: selected catalog entry is not an active volume\n"
+                    ),
+                    TargetKind::Filesystem => pr_info!(
+                        "ordinary member: selected catalog entry is not an active filesystem\n"
+                    ),
+                }
                 Err(unsupported())
             } else {
                 Ok((index, typed))
@@ -91,7 +105,14 @@ pub(super) fn resolve(
         return Err(dirty());
     }
     result.ok_or_else(|| {
-        pr_info!("ordinary member: volume path is absent from the committed catalog\n");
+        match kind {
+            TargetKind::Volume => {
+                pr_info!("ordinary member: volume path is absent from the committed catalog\n")
+            }
+            TargetKind::Filesystem => {
+                pr_info!("ordinary member: filesystem path is absent from the committed catalog\n")
+            }
+        }
         code::ENOENT
     })?
 }

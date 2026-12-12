@@ -2,11 +2,11 @@
 //! Select the Store's exact inventory and its bounded append window.
 use super::{
     blake3, dirty,
-    ordinary_receipt::corrupt,
-    ordinary_volume::{sort, Index, MAX_RECORDS},
+    object::{sort, Index, MAX_RECORDS},
     raw_inventory_wire::{Inventory, Kind, Row},
     raw_receipt_wire::{self, BlockStoreIdentity},
     raw_span_wire::{self, Chain, Selector, Step},
+    receipt::corrupt,
     record_wire::{record_overhead_for_format, RECORD_FORMAT_VERSION},
     unsupported, Member,
 };
@@ -16,20 +16,20 @@ use kernel::prelude::*;
 // larger allocations even when the descriptor has a matching digest.
 const MAX_INVENTORY_BYTES: usize = 5 * 1024 * 1024;
 
-pub(super) struct Scan {
-    pub(super) start: u64,
-    pub(super) end: u64,
-    pub(super) epoch: u64,
-    pub(super) next: u64,
-    pub(super) rows: usize,
-    pub(super) receipt: Option<Row>,
-    pub(super) settled: bool,
-    pub(super) selection: Selector,
-    pub(super) metadata_end: u64,
+pub(crate) struct Scan {
+    pub(crate) start: u64,
+    pub(crate) end: u64,
+    pub(crate) epoch: u64,
+    pub(crate) next: u64,
+    pub(crate) rows: usize,
+    pub(crate) receipt: Option<Row>,
+    pub(crate) settled: bool,
+    pub(crate) selection: Selector,
+    pub(crate) metadata_end: u64,
 }
 
 #[inline(never)]
-pub(super) fn select(
+pub(crate) fn select(
     member: &Member,
     limit: u64,
     id: BlockStoreIdentity,

@@ -3,20 +3,20 @@
 use super::{placement_receipt_wire::ReceiptCursor, pool_keys_wire, replay_seal_wire::Seal};
 
 // Prefix, target, replay scalars, policy, replay target, seal.
-pub(super) const SINGLETON_V3_BYTES: usize = 106 + 55 + 54 + 21 + 32 + 1;
+pub(crate) const SINGLETON_V3_BYTES: usize = 106 + 55 + 54 + 21 + 32 + 1;
 
-pub(super) const MAX_ROOT_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_ROOT_BYTES: usize = 1024 * 1024;
 
-pub(super) struct RootAuthority {
-    pub(super) len: u64,
-    pub(super) digest: [u8; 32],
+pub(crate) struct RootAuthority {
+    pub(crate) len: u64,
+    pub(crate) digest: [u8; 32],
 }
 
 // The full receipt, including replay seal, must authorize exactly one
 // replica in the epoch of the held export. No index hint can replace the
 // full persistent GUID. This reader does not interpret the Pool root yet.
 #[inline(never)]
-pub(super) fn decode(
+pub(crate) fn decode(
     raw: &[u8],
     key: [u8; 32],
     device: [u8; 16],

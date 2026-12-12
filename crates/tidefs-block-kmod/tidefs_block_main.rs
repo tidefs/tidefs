@@ -133,6 +133,8 @@ mod pack_pages;
 mod pack_move;
 #[path = "src/canonical_volume.rs"]
 mod canonical_volume;
+#[path = "../../kmod/src/ordinary/mod.rs"]
+mod ordinary;
 #[path = "src/ordinary_member.rs"]
 mod ordinary_member;
 enum Image {
