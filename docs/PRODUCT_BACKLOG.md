@@ -18691,11 +18691,12 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
-**Taken — session 1550, measure live mounted read-cache payback.**
-Expose whole-file cache hits, misses, bytes served, admissions and removals
-in the FUSE owner's `pool status` text and JSON. Check cold, warm, invalidated
-and capacity-limited reads through the mount. Excludes kernel page hits,
-inode retention, block and peer caches, and changes to admission policy.
+**Mounted read-cache activity is visible per Pool.** `pool status`
+reports whole-file probes, bytes served, fills, refusals and removals in
+text and JSON. Mounted reads checked eviction, overwrite, cold reopen,
+two refused 64 KiB fills and totals across a sibling unmount. Counters
+exclude Linux page hits. Samples span mounts, not a single instant;
+use matched timings before inferring any speedup.
 
 **Resident Linux pages left no FUSE READs for the daemon cache to save.**
 In the [mounted comparison](../validation/mounted-ram-admission/README.md#measure-retention-with-resident-linux-file-pages),
