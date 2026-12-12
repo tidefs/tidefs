@@ -4548,6 +4548,40 @@ pub struct PreparedLocalVolumeFlush<'a> {
     map_predecessor: Option<PinnedFlushPredecessor>,
 }
 
+/// Custody of the follower's export while a standalone pair is ready.
+/// Packed bytes move with the export, so no edit can invalidate them.
+pub struct ParkedLocalVolumeFlush {
+    volume: PoolVolume,
+    packed: Option<PreparedVolumeObjects>,
+}
+
+impl ParkedLocalVolumeFlush {
+    pub fn volume(&self) -> &PoolVolume {
+        &self.volume
+    }
+
+    pub fn into_volume(self) -> PoolVolume {
+        self.volume
+    }
+
+    pub fn guarded_volume(&mut self) -> &mut PoolVolume {
+        self.packed = None;
+        &mut self.volume
+    }
+
+    pub fn prepare(&mut self, map: Option<ReadLocalFlushMap>) -> Option<PreparedLocalVolumeFlush<'_>> {
+        if let Some(prepared) = self.packed.take() {
+            return Some(PreparedLocalVolumeFlush {
+                volume: &mut self.volume, prepared, map_predecessor: None,
+            });
+        }
+        match map {
+            Some(map) => map.prepare(&mut self.volume).ok(),
+            None => self.volume.prepare_local_flush(),
+        }
+    }
+}
+
 /// A committed map root and at most four touched descendants, pinned for reads only.
 #[must_use]
 pub struct PinnedLocalFlushMap {
@@ -5862,6 +5896,16 @@ impl PoolVolume {
     /// within the node budget and its semantic object can both be encoded here.
     /// No append space, receipts, or root are selected here.
     pub fn prepare_local_flush(&mut self) -> Option<PreparedLocalVolumeFlush<'_>> {
+        let prepared = self.pack_local_flush()?;
+        Some(PreparedLocalVolumeFlush { volume: self, prepared, map_predecessor: None })
+    }
+
+    pub fn park_standalone_flush(self, pack: bool) -> ParkedLocalVolumeFlush {
+        let packed = if pack { self.pack_local_flush() } else { None };
+        ParkedLocalVolumeFlush { volume: self, packed }
+    }
+
+    fn pack_local_flush(&self) -> Option<PreparedVolumeObjects> {
         if !self.can_prepare_local_flush() {
             return None;
         }
@@ -5879,11 +5923,7 @@ impl PoolVolume {
         } else {
             PreparedVolumeSuccessor::Leaves(edits)
         };
-        Some(PreparedLocalVolumeFlush {
-            volume: self,
-            prepared: PreparedVolumeObjects { successor, objects },
-            map_predecessor: None,
-        })
+        Some(PreparedVolumeObjects { successor, objects })
     }
 
     fn check_flush_predecessor(&self, runtime: &PoolRuntime, replicated: bool) -> Result<()> {

@@ -756,3 +756,21 @@ Theorem taking_pair_does_not_readmit :
   pair_offer (pair_take PairJoined) = (PairPublishing, false) /\
   pair_offer (pair_take PairOpen) = (PairPublishing, false).
 Proof. now split. Qed.
+
+(* The follower's exclusive export remains parked while it packs. If its
+   leader arrives before handoff, the owner must be dropped before joining. *)
+Definition pair_join_owner (owner follower_ready : bool) : bool :=
+  owner && follower_ready.
+
+Theorem joining_unfinished_follower_does_not_hold_owner owner :
+  pair_join_owner owner false = false.
+Proof. now destruct owner. Qed.
+
+Theorem early_pair_follower_has_same_selection
+    {Image Packed Successor : Type} (pack : Image -> Packed)
+    (finish_left finish_right : Packed -> option Successor)
+    credit left right :
+  let prepared_follower := pack right in
+  finish_packed_pair finish_left finish_right credit (pack left) prepared_follower =
+  finish_packed_pair finish_left finish_right credit (pack left) (pack right).
+Proof. reflexivity. Qed.
