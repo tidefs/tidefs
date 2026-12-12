@@ -31973,6 +31973,14 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
+**Taken — session six, one publication for two ready standalone ublk FLUSHes.**
+Try disjoint named volumes over one raw standalone owner. Share the existing
+ordered publication only when both bounded dirty requests are already ready.
+Do not wait to assemble a group, acknowledge before the final barrier, or
+spend a third volume's claim. Keep the singleton and mirror QD1 parity gate
+open. This does not claim FUSE, log design, shared host workers, retirement,
+pack placement, or clustered carriers.
+
 **Not shipped — compact local placement replay encoding.**
 The `tidefs/tidefs@df2a27f61` development trial reduced a two-member receipt
 from 345 to 281 bytes by deriving repeated planner fields before checking the
