@@ -232,6 +232,45 @@ on `session6/mounted-ublk-exact-frame`. No read contract changed on `master`.
 | Established timing log | `2eb83d8b4669f63fa47375c2dfa19fde7fe11f5bc376e3cea503ddd620593712` |
 | Same-allocation timing log | `b6784708d8c92b1e9471296bb955746ef72d4e1fc759c538ad8f52c3f19f941f` |
 
+### Read the header and tail together
+
+The installed `0664855cf` trial changed only the exact published allocation
+reader. It issued one positioned vectored read into the existing header
+and tail buffers, then verified the same frame and Pool receipt. For 16
+ordinary mounted reads, the allocation trace changed from 32 `pread64`
+calls on installed `006747a3f` to 16 `preadv` calls. Both rejected warm
+body, header, and trailer damage with a valid receipt and left the
+caller buffer unchanged. Both also passed the held-receipt overlap with
+FUSE sync and recovered exact file and block bytes after reopen.
+
+Two series rotated the three arms through the established 4 KiB and
+32 KiB mounted volume workload. All 18 runs checked 64 MiB after reopen;
+the TideFS runs also checked the synced FUSE guard. OpenZFS exceeded the
+5% noise allowance in both series. These are medians, not parity results:
+
+| Series | Arm | 4 KiB IOPS / p95 | 32 KiB IOPS / p95 |
+| --- | --- | ---: | ---: |
+| First | Control | 1,481 / 0.953 ms | 1,581 / 0.941 ms |
+| First | Trial | 610 / 1.181 ms | 1,500 / 0.969 ms |
+| First | OpenZFS | 7,628 / 0.224 ms | 7,103 / 0.252 ms |
+| Repeat | Control | 1,697 / 0.808 ms | 1,706 / 0.792 ms |
+| Repeat | Trial | 1,805 / 0.687 ms | 1,783 / 0.695 ms |
+| Repeat | OpenZFS | 8,288 / 0.181 ms | 7,132 / 0.215 ms |
+
+Do not ship the trial on this evidence. Fewer member calls did not produce
+a qualified gain. The runtime patch and trace fixture are retained at
+`25ef8e1556c8808955e2bb1c99fe6319fa3eba80` on
+`session6/mounted-raw-scatter`. Allocation and copy totals were not measured.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Installed control CLI | `1828fcc4d168f6f5b99453c82dc9b78df3d8d5e2d963898be6c80a396b0de147` |
+| Installed trial CLI | `aba765332497b5e37ce213999687f15cb75b7650a35b552185bbb9ef034f67ec` |
+| Control trace and recovery | `f9ad60f655f235061e093dffc50b8f12a2c8a8d61748e5e91f1f281ae744ce17` |
+| Trial trace and recovery | `58eaa84de1069ceb1d3098b5c1b669cced44f724d1b8ee22b794eecb468ca9d3` |
+| First timing series | `1317743b08c0c545dcf1b57ea9bb741eaf50539e7d7d4dd011a18658c1f2ceb0` |
+| Repeat timing series | `0f61ea8ab4445cf790257550dc80e36968329bfac8fff87836c05b5de364d28b` |
+
 ### Matched mounted map and leaf reads
 
 On Linux `7.0.0-44-generic`, the installed `1ecea5f9b` control waited
