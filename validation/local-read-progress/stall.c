@@ -86,6 +86,19 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
     if (!real) _exit(199);
     int probe = before_member_write(fd, buf, count);
     ssize_t result = real(fd, buf, count, offset);
+    /* Fault after the first normal selector write, not the prepare witness. */
+    const char *fault = getenv("TIDEFS_TEST_SELECTOR_WRITE_ERROR_MARKER");
+    const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
+    const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
+    static atomic_flag selector_fault = ATOMIC_FLAG_INIT;
+    if (fault && member && arm && count == 80 && result == 80 &&
+        (offset == 282624 || offset == 286720) && !access(arm, F_OK) &&
+        exact_member(fd, member) && !atomic_flag_test_and_set(&selector_fault)) {
+        int marker = open(fault, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (marker < 0 || close(marker)) _exit(191);
+        errno = EIO;
+        return -1;
+    }
     if (probe && result > 0 && (size_t)result == count) after_member_write(buf, result);
     return result;
 }

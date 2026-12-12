@@ -3335,6 +3335,71 @@ mod prior_manifest_tests {
             let pin = view.read.source.pin().expect("admit the sibling read before selection");
             (sibling, pin, view.read.record.clone())
         });
+        let write_fault = std::env::var_os("TIDEFS_TEST_SELECTOR_WRITE_ERROR_MARKER");
+        let runtime_fault = std::env::var_os("TIDEFS_TEST_SELECTOR_RUNTIME_ERROR").is_some();
+        if case == RebakeCase::Select && (write_fault.is_some() || runtime_fault) {
+            assert!(!hold_final_read && !(write_fault.is_some() && runtime_fault));
+            let (sibling, pin, _) = sibling_view.expect("sibling view before selection");
+            let arm = write_fault.as_ref().map(|marker| {
+                assert!(!std::path::Path::new(marker).exists());
+                let arm = std::env::var_os("TIDEFS_TEST_STALL_ARM").unwrap();
+                std::fs::File::create_new(&arm).unwrap();
+                arm
+            });
+            if runtime_fault {
+                child.borrow_mut().pool_runtime_mut("arm Runtime-only root failure").unwrap()
+                    .fail_next_root_sync_for_test(std::io::Error::from_raw_os_error(5));
+                // The broad mutating borrow dropped both views. Rebind the
+                // exact old inodes while the owner is still healthy.
+                child.publish_open_read(inode, 9, 1);
+                primary.publish_open_read(sibling, 10, 1);
+                assert_eq!(child.open_file_reads.lock().unwrap().iter().flatten().count(), 2);
+            }
+            eprintln!("signed-rebake-selector: fault begin runtime_only={runtime_fault}");
+            let result = try_select_and_install_file(&child, &mut validated, old_reference, inode, &demand);
+            let Err(FileSystemError::PublishOutcomeUncertain {
+                source: StoreError::Io { source: error, .. }, ..
+            }) = result else {
+                panic!("expected uncertain selector publication");
+            };
+            assert_eq!(error.raw_os_error(), Some(5));
+            if let Some((marker, arm)) = write_fault.zip(arm) {
+                assert!(std::path::Path::new(&marker).exists());
+                std::fs::remove_file(arm).unwrap();
+            }
+            {
+                let owner = child.borrow();
+                let runtime = owner.pool_runtime();
+                assert!(runtime.publication_requires_reopen());
+                if runtime_fault {
+                    assert!(!runtime.pool().mutation_requires_reopen());
+                    assert!(runtime.pool().detached_member_source().unwrap().is_some());
+                }
+                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            }
+            assert!(!has_view());
+            // A fresh handle must not recreate either withdrawn view in the old owner.
+            child.publish_open_read(inode, 19, 1);
+            primary.publish_open_read(sibling, 20, 1);
+            assert!(!has_view(), "fenced owner republished a detached view");
+            assert!(child.read_open_range(inode, 19, 1, offset, len).unwrap().is_none());
+            assert!(primary.read_open_range(sibling, 20, 1, 0, len).unwrap().is_none());
+            eprintln!("signed-rebake-selector: fault end; both new views refused");
+            drop(pin);
+            drop(old_read);
+            // Do not sync or clean-close this owner. Resolve authority on reopen.
+            drop(child);
+            drop(primary);
+            let fs = open_child_read_only().unwrap();
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&staged));
+            assert_eq!(fs.stat("/data").unwrap(), new_inode);
+            assert_eq!(fs.read_file("/data").unwrap(), expected);
+            assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
+            drop(fs);
+            assert_eq!(open(RecoveryPolicy::ReadOnly).read_file("/selector-guard").unwrap(), selector_guard);
+            eprintln!("signed-rebake-selector: read-only successor and guard verified");
+            return;
+        }
         let mut select = || try_select_and_install_file(&child, &mut validated, old_reference, inode, &demand)
             .unwrap().expect("quiet signed install");
         eprintln!("signed-funded-rebake: commit begin");
