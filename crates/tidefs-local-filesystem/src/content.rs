@@ -1609,8 +1609,8 @@ impl PendingChunkRead {
         Ok(self.pending.poll_retired()?)
     }
 
-    pub(crate) fn poll(&mut self) -> Result<Option<Vec<u8>>> {
-        let Some(mut bytes) = self.pending.poll()? else { return Ok(None); };
+    pub(crate) fn poll(&mut self) -> Result<Option<crate::HostedReadBytes>> {
+        let Some(bytes) = self.pending.poll()? else { return Ok(None); };
         if self.pending.is_first_unit() {
             let [row] = self.manifest.chunks.as_slice() else { unreachable!("qualified first unit") };
             let mut prefix = [0; 44];
@@ -1620,15 +1620,13 @@ impl PendingChunkRead {
             prefix[20..28].copy_from_slice(&row.data_version.to_le_bytes());
             prefix[28..36].copy_from_slice(&row.chunk_index.to_le_bytes());
             prefix[36..44].copy_from_slice(&u64::from(row.len).to_le_bytes());
-            if !bytes.starts_with(&prefix) {
-                return Err(FileSystemError::CorruptState { reason: "host unit prefix differs from selected row" });
-            }
-            bytes.drain(..prefix.len());
-            return Ok(Some(bytes));
+            return bytes.strip_prefix(&prefix).map(Some).ok_or(FileSystemError::CorruptState {
+                reason: "host unit prefix differs from selected row",
+            });
         }
-        MemberReadPlan::decode_window(&self.manifest, self.offset, self.len, [Ok(bytes)])?
+        MemberReadPlan::decode_window(&self.manifest, self.offset, self.len, [Ok(bytes.into_vec())])?
             .ok_or(FileSystemError::CorruptState { reason: "host file read is not a plain leaf" })
-            .map(Some)
+            .map(|bytes| Some(bytes.into()))
     }
 }
 

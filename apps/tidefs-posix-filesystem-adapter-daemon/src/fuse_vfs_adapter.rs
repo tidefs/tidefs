@@ -3298,7 +3298,7 @@ struct HostedRead {
 
 #[cfg(target_os = "linux")]
 struct HostedReadReply {
-    verified: Option<Vec<u8>>,
+    verified: Option<tidefs_local_filesystem::HostedReadBytes>,
     read: tidefs_local_filesystem::PendingOpenFileRead,
     handle: EngineFileHandle,
     ino: u64,
@@ -4072,7 +4072,7 @@ impl FuseVfsAdapter {
             reply.reply_errno(Errno::EBADF);
         } else {
             match result {
-                Ok(bytes) if current => reply.data(&bytes),
+                Ok(bytes) if current => reply.data(bytes.as_slice()),
                 Ok(_) => reply.reply_errno(Errno::EAGAIN),
                 Err(error) => reply.reply_errno(error),
             }

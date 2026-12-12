@@ -2485,6 +2485,9 @@ impl Drop for RequestReadView {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub use tidefs_local_object_store::pool::HostedReadBytes;
+
 /// Clean direct I/O admitted through one exact engine handle and raw pin.
 #[cfg(target_os = "linux")]
 pub struct PendingOpenFileRead {
@@ -2511,7 +2514,7 @@ impl PendingOpenFileRead {
         self.pending.poll_retired().map_err(|error| vfs_engine_impl::map_errno(&error))
     }
 
-    pub fn poll(&mut self) -> std::result::Result<Option<Vec<u8>>, tidefs_types_vfs_core::Errno> {
+    pub fn poll(&mut self) -> std::result::Result<Option<HostedReadBytes>, tidefs_types_vfs_core::Errno> {
         self.pending.poll().map_err(|error| vfs_engine_impl::map_errno(&error))
     }
 }

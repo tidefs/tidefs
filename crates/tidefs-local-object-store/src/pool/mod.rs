@@ -2467,6 +2467,43 @@ pub struct PreparedMemberReads {
     plans: Vec<PreparedMemberRead>,
 }
 
+/// Reply bytes backed by the original read buffer. Only the checked window
+/// is visible to the caller; removing a prefix does not move bytes.
+#[cfg(target_os = "linux")]
+pub struct HostedReadBytes {
+    buffer: Vec<u8>,
+    window: std::ops::Range<usize>,
+}
+
+#[cfg(target_os = "linux")]
+impl HostedReadBytes {
+    pub fn as_slice(&self) -> &[u8] {
+        &self.buffer[self.window.clone()]
+    }
+
+    pub fn strip_prefix(mut self, prefix: &[u8]) -> Option<Self> {
+        self.as_slice().strip_prefix(prefix)?;
+        self.window.start += prefix.len();
+        Some(self)
+    }
+
+    pub fn into_vec(mut self) -> Vec<u8> {
+        let len = self.window.len();
+        if self.window.start != 0 {
+            self.buffer.copy_within(self.window, 0);
+        }
+        self.buffer.truncate(len);
+        self.buffer
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl From<Vec<u8>> for HostedReadBytes {
+    fn from(buffer: Vec<u8>) -> Self {
+        Self { window: 0..buffer.len(), buffer }
+    }
+}
+
 /// One submitted read of a pinned plain file record and its exact receipt.
 #[must_use = "collect the read before releasing its raw generation"]
 #[cfg(target_os = "linux")]
@@ -2493,8 +2530,8 @@ impl PendingMemberFileRead {
 
     /// The worker transfers bytes only. Verify the raw frames and the same
     /// receipt observed during selection before returning the encoded leaf.
-    pub fn poll(&mut self) -> Result<Option<Vec<u8>>> {
-        let Some(mut frames) = self.frames.poll().map_err(|error| {
+    pub fn poll(&mut self) -> Result<Option<HostedReadBytes>> {
+        let Some(frames) = self.frames.poll().map_err(|error| {
             crate::store::io_error("collect hosted file read", "host read lane", error)
         })? else { return Ok(None); };
         let plan = &self.plan.plans[0];
@@ -2514,9 +2551,7 @@ impl PendingMemberFileRead {
         };
         let payload_len = payload.len();
         let start = len + crate::RECORD_HEADER_LEN;
-        frames.copy_within(start..start + payload_len, 0);
-        frames.truncate(payload_len);
-        Ok(Some(frames))
+        Ok(Some(HostedReadBytes { buffer: frames, window: start..start + payload_len }))
     }
 }
 
