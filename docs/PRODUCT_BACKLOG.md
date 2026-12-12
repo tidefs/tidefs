@@ -793,6 +793,11 @@ published for both singleton and grouped packs. Cut log SHA-256
 These are local canonical block results, not physical power-cut, named Pool,
 native, S3, or cluster qualification.
 
+**Taken — snajpagent, choose a reclaimable source before a snapshot-pinned bank row.**
+Use the continuously open Linux ublk bank to check whether choosing the
+highest local row misses an available release. Preserve snapshots and the
+explicit compact/permanent policy; verify exact source reuse and cold bytes.
+
 **A live bank move enables an otherwise impossible ublk allocation.** Two
 byte-identical 36-frame members started with the same live image and
 snapshot. The control published a zero write to a hole (metadata only);
