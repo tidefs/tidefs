@@ -31569,6 +31569,12 @@ CLI SHA-256: `f01a7b08151c30294ca561cbcc607550025a8de2c6fad1e4f10ca6a16cea99e5`.
 `--mixed-release-reuse`: `f2705b85e69bc5172682215f7982b4f840fe7131319bda953ca2b564d6ae46fa`.
 `--mixed-release-cursor`: `5c8f924354a60c6ac9325a1d012b886f2234268c00c09c2e39cb6dd708bb8abf`.
 
+**Taken — snajpagent, mounted two-member mirror release cursor.**
+Test explicit named-volume destruction while the original ublk write holds
+credit. Verify automatic bounded cursor progress and cold live and snapshot
+reads through the existing Pool owner. Separate this from ordinary mirror
+overwrite retirement and the flush latency work.
+
 **Mounted local singleton resumes a deferred named-volume release.** The
 existing mounted idle service now gives a bounded turn to a selected release
 cursor after foreground payload claims clear. The Pool authenticates current
