@@ -445,11 +445,33 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
-**Taken — session 926a, resume an unselected authoritative coalesce.**
-Fault the final directory sync after rename, then retry with no vacant bank
-slot. The existing Pool owner must confirm the exact whole destination before
-selection and preserve both source inodes and the snapshot. No new format,
-foreground write barrier, standalone map-verification or remote claim.
+**A live coalesce can retry after its final directory sync fails.**
+The old ublk writer had no vacant slot after a failed sync of the renamed
+pack and reported `blocked` on retry. The Pool now checks whether the
+current retained roots leave that exact session-owned slot unmarked. It
+requires the whole ordered digest list, confirms the exact named inode,
+repeats the inode and directory syncs, then verifies every frame before
+selection. This does not allow republishing an inherited pack or bypassing
+the retained-root checks.
+
+On Linux `7.0.0-44-generic`, a fault returned `EIO` at the final directory
+sync without advancing generation 10. The new build refused a substitute
+inode without changing the member. Restoring the original name allowed a
+retry with all three slots occupied. Under the same 56 KiB ext4 quota,
+closing the independently held retired inode released 16 KiB, and the same
+ublk attachment synced a new allocation. Independent recovery after owner
+kill matched the full live image and snapshot. All 27 Linux ublk pack
+cases and 10 separate whole-guest cut/cold-boot pairs passed. Rocq checked
+`AuthorityPlacement.Coalesce.retry_requires_whole_group` and the Rust
+nomination guard under the existing custody and barrier assumptions.
+No format, foreground durability, S3, or shared named Pool change.
+
+| Tested evidence | SHA-256 |
+| --- | --- |
+| Source archive, `26e691814d1b` | `0dff2f457620fb8a1649aeb9e46222c30e4b602a56818d1e7c14e1cfced4f715` |
+| Optimized CLI | `08a374fcaef202418b80d59e18afc21e3cf4f05b49d20d2ce79737346cde0aca` |
+| Old and fixed carrier logs | `bbef59c3d75177dd736c325d018f6887ee3f579e668191cbc65510c7c3805c3b`, `67b039291362ce98749c05bf4843c1d539d73c20013c667384c7a43c84041678` |
+| 20-console manifest | `f58b51679433c8495012780ca88e2271ef684342dd7baecf3ecfb7982aed1927` |
 
 **Coalesce live authoritative packs on a standalone canonical ublk writer.**
 With at least three bank slots, run `tidefsctl block reclaim coalesce
