@@ -2368,8 +2368,14 @@ mod prior_manifest_tests {
         // The setup can reserve an inode and change the canonical Pool
         // root. Finish it before admitting the move on this live owner.
         drop(fs);
+        let selector_guard = vec![0x95; 256 * 1024];
         let sibling_root = {
             let mut owner = primary.borrow_mut();
+            if case == RebakeCase::Select {
+                owner.create_file("/selector-guard", 0o600).unwrap();
+                owner.write_file("/selector-guard", 0, &selector_guard).unwrap();
+                owner.sync_all().unwrap();
+            }
             if case != RebakeCase::ForegroundFsync {
                 owner.begin_transaction().unwrap();
                 owner.create_file("/pending", 0o600).unwrap();
@@ -2471,7 +2477,9 @@ mod prior_manifest_tests {
             reads: move_credit, staging, commit: funded_commit,
         }).unwrap();
         let budget = runtime.pool().worker_budget().clone();
-        let hold = if matches!(case, RebakeCase::Select | RebakeCase::SourceReborn) {
+        let hold_final_read = case == RebakeCase::Select
+            && std::env::var_os("TIDEFS_TEST_SIGNED_REBAKE_HOLD_FINAL_READ").is_some();
+        let hold = if !hold_final_read && matches!(case, RebakeCase::Select | RebakeCase::SourceReborn) {
             std::env::var_os("TIDEFS_TEST_STALL_EXACT_READ_OFFSET").map(|offset| {
                 std::fs::write(offset, source_location.record_offset.to_string()).unwrap();
                 let gate = std::fs::OpenOptions::new().read(true).write(true)
@@ -3231,6 +3239,8 @@ mod prior_manifest_tests {
         ).used;
         let baseline = inode_bytes(partition);
         let sibling_partition = primary.read_cache_budget().1;
+        let sibling_inode = (case == RebakeCase::Select)
+            .then(|| primary.borrow().stat("/selector-guard").unwrap().inode_id);
         let sibling_credit = inode_bytes(sibling_partition);
         let shared_inodes = {
             let owner = child.borrow();
@@ -3317,9 +3327,55 @@ mod prior_manifest_tests {
         } else {
             None
         };
-        eprintln!("signed-funded-rebake: commit begin");
-        let (outcome, displaced) = try_select_and_install_file(&child, &mut validated, old_reference, inode, &demand)
+        let sibling_view = sibling_inode.map(|sibling| {
+            primary.publish_open_read(sibling, 10, 1);
+            let views = primary.open_file_reads.lock().unwrap();
+            let view = views.iter().flatten().find(|view| view.dataset == *ROOT_DATASET_ID.as_bytes()
+                && view.read.record.inode_id == sibling).expect("sibling detached view");
+            let pin = view.read.source.pin().expect("admit the sibling read before selection");
+            (sibling, pin, view.read.record.clone())
+        });
+        let mut select = || try_select_and_install_file(&child, &mut validated, old_reference, inode, &demand)
             .unwrap().expect("quiet signed install");
+        eprintln!("signed-funded-rebake: commit begin");
+        let (outcome, displaced) = if hold_final_read {
+            let (sibling, pin, record) = sibling_view.expect("selector hold uses a pre-admitted sibling");
+            let root_frame = child.borrow().pool_runtime().pool().raw_primary_store()
+                .location_of(staged.object_key).unwrap().record_offset;
+            std::fs::write(std::env::var_os("TIDEFS_TEST_STALL_EXACT_READ_OFFSET").unwrap(), root_frame.to_string()).unwrap();
+            let gate = std::fs::OpenOptions::new().read(true).write(true)
+                .open(std::env::var_os("TIDEFS_TEST_STALL_RELEASE").unwrap()).unwrap();
+            let held = std::path::PathBuf::from(std::env::var_os("TIDEFS_TEST_STALL_READY").unwrap());
+            assert!(!held.exists());
+            std::fs::File::create_new(std::env::var_os("TIDEFS_TEST_STALL_ARM").unwrap()).unwrap();
+            std::thread::scope(|scope| {
+                let check = scope.spawn(|| {
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+                    while !held.exists() {
+                        assert!(std::time::Instant::now() < deadline, "selector did not reach typed-root read");
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    let observed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        assert!(child.read_open_range(inode, 9, 1, offset, len).unwrap().is_none());
+                        assert!(primary.read_open_range(sibling, 10, 1, 0, len).unwrap().is_none());
+                        let plan = MemberReadPlan::prepare_detached(pin,
+                            FilesystemObjectKeyspace::new(ROOT_DATASET_ID), sibling, &record, 0, len)
+                            .unwrap().expect("pre-admitted sibling read");
+                        assert_eq!(plan.read(None).unwrap().unwrap(), selector_guard);
+                        eprintln!("signed-funded-rebake: held selector refused new pins; existing sibling pin read exact bytes");
+                    }));
+                    std::io::Write::write_all(&mut &gate, b"g").unwrap();
+                    observed.unwrap();
+                });
+                let outcome = select();
+                check.join().unwrap();
+                outcome
+            })
+        } else {
+            drop(sibling_view);
+            select()
+        };
+        assert!(!has_view(), "selection cannot retain a Pool-wide detached view");
         let commit = validated.remaining_commit();
         eprintln!("signed-funded-rebake: commit end {commit:?}");
         assert_eq!(outcome, FilesystemReplacementOutcome::Selected);
@@ -3417,6 +3473,7 @@ mod prior_manifest_tests {
         }
         if case == RebakeCase::Select {
             assert_eq!(runtime.pool().get(DeviceIoClass::Data, sign_guard).unwrap().as_deref(), Some(&b"signing guard"[..]));
+            assert_eq!(open(RecoveryPolicy::ReadOnly).read_file("/selector-guard").unwrap(), selector_guard);
         }
         assert_eq!(runtime.pool().get(DeviceIoClass::Data, foreground_key).unwrap().as_deref(), Some(&b"foreground guard"[..]));
         assert_eq!(runtime.dataset_root(id), Some(&staged));
