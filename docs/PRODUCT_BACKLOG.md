@@ -32877,6 +32877,10 @@ counts and a Linux fault test, not sustained timing or a physical power cut.
 | Three control runs (identical logs) | `d043f4fba0bdabafeecb15475c194ed2d42be4ad506544859f304ae5720e0f6e` |
 | Reservation sync fault | `3cbc80d90f24021348517101c514a7f88825dba80663b07f24f23b8060f839fd` |
 
+**Taken — session six, whole-guest cut after the paired mirror FLUSH replies.**
+Extend the singleton grouped-cut gate to the direct two-member rosters;
+inspect both members after the cut and recover all three named volumes.
+
 **Installed — two ready standalone mirrored ublk FLUSHes share one checkpoint.**
 `tidefs/tidefs@fea4f9cf8` extends the existing no-delay pair to a complete
 raw mirror. Each member must fund the checkpoint and leave other claims
