@@ -149,6 +149,16 @@ Section Write.
       live_eof live_unwritten live_quota = reserve fresh live_eof live_unwritten live_quota.
   Proof. intros Same. now rewrite (retained_write_layout_matches_a_fresh_read _ _ _ _ _ _ Same). Qed.
 
+  (* Detaching the growth read does not detach the following zero-range step.
+     In particular, a failed growth must not start reserving the range. *)
+  Theorem zero_after_growth_uses_the_guarded_result
+      {State Outcome : Type} (grow : Layout -> option State) (zero : State -> Outcome)
+      eligible version birth checked loaded fresh :
+    (eligible = true -> version = true -> birth = true -> checked = true -> loaded = fresh) ->
+    option_map zero (grow (seal_predecessor eligible version birth checked loaded fresh)) =
+    option_map zero (grow fresh).
+  Proof. intros Same. now rewrite (retained_write_layout_matches_a_fresh_read _ _ _ _ _ _ Same). Qed.
+
   (* A punch needing no old chunk bytes may use the checked layout. The guarded
      writer still determines the effective range from the current file. *)
   Definition punch_layout aligned image version birth checked loaded fresh :=
