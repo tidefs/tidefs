@@ -1036,3 +1036,48 @@ compiled. They do not model the mounted transport.
 | Diagnostic CLI | `d1150df3334d34d8ec68627625895e8917185636775f3f8ddf301e80aa1a286d` |
 | Read worker hold probe | `2d29baa99c512c24385c3e334918ae555b55b3ec063750a7245780c15f73e05d` |
 | Three mounted trials | `fa69888f18350875bdb268e647e8d6595d7b199adbe77a2c12e5a0156b868934` |
+
+## Matched performance with published descriptors
+
+The published descriptors fixed worker coverage for held-open files.
+They did not close the throughput gap to OpenZFS. With two clients,
+the prototype reached 61% of OpenZFS in the open/read/close test
+and 69% with all files held open. The ordinary two-client result
+remained close to the old hosted admission path.
+
+Each batch read the first aligned 128 KiB from each of sixteen distinct
+1 MiB files, without cache eviction. Six rounds rotated the test order
+on the same guest and backing storage. The held-open bracket started
+with all sixteen descriptors open and stopped before the clients
+closed them. Timing used release binaries without diagnostic markers,
+tracing, or artificial holds. Each batch returned sixteen exact reads
+without `EAGAIN` and verified all 16 MiB after read-only reopen.
+OpenZFS counted sixteen direct reads totaling 2 MiB per batch.
+
+Median batch throughput in MiB/s:
+
+| Admission path | 1 client, open/read/close | 2 clients, open/read/close | 1 client, held open | 2 clients, held open |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS native | 115.20 | 111.81 | 165.24 | 202.23 |
+| TideFS old hosted path | 126.33 | 204.49 | 37.67 | 40.14 |
+| TideFS published descriptors | 133.27 | 197.59 | 188.33 | 285.55 |
+| OpenZFS | 212.40 | 325.16 | 242.71 | 414.08 |
+
+Separate trace runs observed sixteen sealed worker replies in each of
+twelve published batches. The old hosted path gave sixteen in each
+open/read/close control but only two in each held-open control. The
+old held-open timings therefore mix hosted and native reads. In the
+clean held-open test with two clients, the median batch mean `pread`
+was 768 µs for the published prototype and 494 µs for OpenZFS.
+The gap remains without handle setup and teardown; this test does not
+attribute it to any one dispatch or worker stage.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `58a5ba8eddc07fedee3ffebcb4a66b0fcc646531` |
+| Benchmark fixture | `bf2f6c529f5f79a2991f9b9d25ba39161a7bff22` |
+| Clean TideFS CLI | `2d661f8a3900fdfeb7349f411ab1992c880d4a963b80eb2cc9b33300000e07d3` |
+| Clean read worker | `f7ab59a2b81fd321b61b5cd43f5865a1e32e62d0b52978818d856630297c3345` |
+| 96 timing batches | `49ec128d2c5f2a4fe5edb0f5437e1f5039cf935cc59834e9c7573890b3349467` |
+| 16 separate routing batches | `d21c048fde84ccace8fc366c4cb1e65655e2f999d0bc26ab4a7abfd1306bc994` |
+| Linux / OpenZFS | `7.0.0-44-generic` / `2.2.2-0ubuntu9.5` tools, `2.4.1-1ubuntu5.1` module |

@@ -11539,9 +11539,11 @@ both reads retained their slots until reclaim settled. Their original
 handles reached the same worker frames afterward. This covers the
 successful protected-file turn only.
 
-**Taken — shared execution redesign:** compare published read descriptors
-against the old admission path and matched OpenZFS. Check ordinary reads
-and sixteen held-open files, with exact routing measured separately.
+**Private matched trial — published read descriptors.** All sixteen
+held-open files reached host workers in the separate routing check.
+The [clean timing bracket](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#matched-performance-with-published-descriptors)
+remained below OpenZFS with one or two clients, with or without opens
+and closes in the measured interval.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
