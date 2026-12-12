@@ -4994,6 +4994,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — detach FUSE punches clipped at a chunk-aligned EOF (snajpagent):**
+use the clamped range for detached verification and recheck the live EOF,
+manifest and any partial start chunk before reuse. Keep clipped short-tail
+and buffered cases guarded. Verify real member holds and exact reopen.
+
 **Mixed-alignment FUSE punches verify their sole partial chunk outside the
 Pool lock.** An unrelated writer synced during the held chunk read with
 either an aligned start or an aligned end. Both baselines and the past-EOF
