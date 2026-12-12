@@ -536,9 +536,14 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 busybox mount --bind "$source_dir" "$covered" || fail 'install disposable bind mount';;
         esac
         if [ "$mode" = read-cluster-ram ]; then
-            (exec 4<>/run/tidefs/cache-ram/slot-0; consumer hold-cache-slot) || fail 'local cache slot not free before cluster acquisition'
-            echo 'CUT-CLUSTER-HOST-FREE'
-            reader "$cluster_reader" "$cluster_reader_key" /state/private "$source" >/holder.log 2>&1 &
+            if [ "$host_ram" = full ]; then
+                (exec 4<>/run/tidefs/cache-ram/slot-0; consumer check-cache-slot-held) || fail 'local cache slot not occupied'
+                echo 'CUT-CLUSTER-HOST-FULL'
+            else
+                (exec 4<>/run/tidefs/cache-ram/slot-0; consumer hold-cache-slot) || fail 'local cache slot not free before cluster acquisition'
+                echo 'CUT-CLUSTER-HOST-FREE'
+            fi
+            reader "$cluster_reader" "$cluster_reader_key" /state/private "$source" 4<&- >/holder.log 2>&1 &
         else
             reader "$reader_2_holder" 2 /state/private "$source" 4<&- >/holder.log 2>&1 &
         fi
@@ -615,7 +620,17 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         ram=/run/tidefs/cache-ram/slot-0
         bypass_slot=7
         if [ "$replacement_ram" = 1 ] || [ "$cluster_ram_owner_loss" = 1 ]; then bypass_slot=8; fi
-        if [ "$peer_cache_slots" = 1 ] && [ "$slot" = "$bypass_slot" ]; then
+        if [ "$cluster_ram_host_full" = host-first ]; then bypass_slot=0; fi
+        if [ "$host_ram" = full ]; then
+            disposition=bypassed
+            if [ "$cluster_ram_host_full" = control ]; then
+                grep -Fxq 'cluster block attach-reader: cache cluster admission allowed' /holder.log &&
+                    grep -Fxq 'cluster block attach-reader: cache host admission bypassed' /holder.log || fail 'control did not strand the charge'
+            else
+                grep -Fxq 'cluster block attach-reader: cache cluster admission bypassed' /holder.log &&
+                    grep -Fxq 'cluster block attach-reader: cache host preflight bypassed' /holder.log || fail 'host-full reader did not bypass the charge'
+            fi
+        elif [ "$peer_cache_slots" = 1 ] && [ "$slot" = "$bypass_slot" ]; then
             disposition=bypassed
             grep -Fxq 'cluster block attach-reader: cache cluster admission bypassed' /holder.log || fail 'missing cluster budget refusal'
             ! grep -Fq 'cache host admission' /holder.log || fail 'contender used host admission'
@@ -633,11 +648,16 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         echo "CUT-CLUSTER-READY $disposition"
         while IFS= read -r action </dev/ttyS0; do
             case "$action" in
-                READ-COLD|READ-WARM|READ-ELECTED|READ-AFTER-RETURN|READ-AFTER-REUSE)
+                READ-COLD|READ-WARM|READ-ELECTED|READ-AFTER-RETURN|READ-AFTER-REUSE|READ-AFTER-LOCAL-RELEASE)
                     consumer direct-one /dev/ublkb0 "$count" || { cat /holder.log; fail "exact $action"; }
                     kill -0 "$pid" && [ "$(busybox stat -Lc '%d:%i:%t:%T' /dev/ublkb0)" = "$disk" ] &&
                         [ "$(busybox stat -Lc '%d:%i' "$socket")" = "$endpoint" ] || fail 'attachment changed'
                     echo "CUT-CLUSTER-EXACT $action";;
+                FREE-LOCAL-SLOT)
+                    [ "$host_ram" = full ] || fail 'unexpected local slot release'
+                    exec 4<&-
+                    (exec 4<>"$ram"; consumer hold-cache-slot) || fail 'fixture left its host slot locked'
+                    echo 'CUT-CLUSTER-HOST-RELEASED';;
                 LOSE-READER)
                     [ "$cluster_ram_owner_loss" = 1 ] && [ "$slot" = 6 ] || fail 'unexpected reader kill'
                     grant_view

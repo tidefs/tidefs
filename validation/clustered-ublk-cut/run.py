@@ -267,6 +267,10 @@ def stage(opts, report, tmp):
                     stage_key('ls1', role / 'cert/ls1.key')
             if slot == 6:
                 (role / 'seed-report.json').write_text(json.dumps(report))
+        host_ram = opts.reader_host_ram if slot == 6 or (
+            (opts.cluster_ram_contention or opts.replacement_ram) and slot in (7, 8)) else 'none'
+        if opts.cluster_ram_host_full and slot == 6:
+            host_ram = 'full'
         (role / 'role.env').write_text(f'slot={slot}\npool={pool}\ndataset={dataset}\ncount={opts.blocks}\n'
                                       f'writer_holder={WRITERS[slot - 4] if slot > 3 else ""}\n'
                                       f'rxe={int(bool(opts.rxe_root))}\n'
@@ -277,7 +281,8 @@ def stage(opts, report, tmp):
                                       f'cluster_ram_owner_loss={int(opts.cluster_ram_owner_loss)}\n'
                                       f'replacement_ram={int(opts.replacement_ram)}\n'
                                       f'peer_cache_slots={"none" if opts.peer_cache_slots is None else opts.peer_cache_slots}\n'
-                                      f'host_ram={opts.reader_host_ram if slot == 6 or ((opts.cluster_ram_contention or opts.replacement_ram) and slot in (7, 8)) else "none"}\n'
+                                      f'host_ram={host_ram}\n'
+                                      f'cluster_ram_host_full={opts.cluster_ram_host_full or "none"}\n'
                                       f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_start_stop or opts.same_dataset_peer_ram or opts.cluster_ram_contention or opts.replacement_ram or opts.reader_host_ram.startswith(("fuse-", "peer-")))}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n' + readers)
         with (role / 'role.env').open('a') as role_env:
@@ -1247,6 +1252,8 @@ def cluster_ram_contention(lab):
     owner, contender, successor = (7, 8, None) if replaced else (6, 7, 8)
     votes = (1, 2, 6) if replaced else (1, 2, 3)
     capped = lab.opts.peer_cache_slots == 1
+    full = lab.opts.cluster_ram_host_full
+    contender_hits = not capped or full == 'host-first'
     heard = lambda s: lab.has(s, 'confirmed a fresh majority')
 
     def send(slot, action):
@@ -1259,7 +1266,8 @@ def cluster_ram_contention(lab):
         lab.spawn(dst, 'read-cluster-ram', src)
         mode = 'retained' if retained else 'bypassed'
         lab.wait(f'reader {dst} {mode}', lambda: lab.has(dst, f'CUT-CLUSTER-READY {mode}'), 90)
-        require(lab.has(dst, 'CUT-CLUSTER-HOST-FREE'), f'reader {dst} started without free host RAM')
+        condition = 'FULL' if full and dst == owner else 'FREE'
+        require(lab.has(dst, f'CUT-CLUSTER-HOST-{condition}'), f'reader {dst} started without {condition} host RAM')
 
     def observe(label):
         marker = f'CUT-CACHE-GRANTS {label} '
@@ -1366,7 +1374,7 @@ def cluster_ram_contention(lab):
         print(f"HOST: retry recovered {lost_offer['holder']} incarnation {lost_offer['incarnation']} "
               f"serial {lost_offer['serial']}; dropped acquisition replies: {dict(lab.dropped_reader_acquire)}", flush=True)
     else:
-        start(SOURCE_SLOT, owner, True)
+        start(SOURCE_SLOT, owner, not full)
     probe(SOURCE_SLOT, owner, 'COLD', False)
     if lab.opts.cluster_ram_owner_loss:
         probe(SOURCE_SLOT, owner, 'WARM', True)
@@ -1402,31 +1410,39 @@ def cluster_ram_contention(lab):
                 grant_view(contender) == grants, 'replayed authority did not keep exactly the lost grant')
         print(f'PASS: {"one-slot" if capped else "uncapped"} cluster RAM after owner loss and all-voter replay', flush=True)
         return
-    start(SECOND_SOURCE, contender, not capped)
+    start(SECOND_SOURCE, contender, contender_hits)
     probe(SECOND_SOURCE, contender, 'COLD', False)
-    probe(SOURCE_SLOT, owner, 'WARM', True)
-    probe(SECOND_SOURCE, contender, 'WARM', not capped)
+    probe(SOURCE_SLOT, owner, 'WARM', not full)
+    probe(SECOND_SOURCE, contender, 'WARM', contender_hits)
     require({s for s in votes if heard(s)} == {SUCCESSOR_SOURCE}, 'the elected voter is not independent of both sources')
     lab.take_down(SUCCESSOR_SOURCE, cut=True)
     lab.lines[SUCCESSOR_SOURCE] = []
     lab.wait('new leader while both readers remain live', lambda: heard(SOURCE_SLOT) or heard(SECOND_SOURCE), 90)
-    probe(SOURCE_SLOT, owner, 'ELECTED', True)
-    probe(SECOND_SOURCE, contender, 'ELECTED', not capped)
+    probe(SOURCE_SLOT, owner, 'ELECTED', not full)
+    probe(SECOND_SOURCE, contender, 'ELECTED', contender_hits)
     if lost_offer:
         require(exact_grant(observe('ELECTED'), READERS[1]) == lost_offer,
                 'election changed the unreturned offer')
+    if full:
+        send(owner, 'FREE-LOCAL-SLOT')
+        lab.wait('fixture releases local slot without remount', lambda: lab.has(owner, 'CUT-CLUSTER-HOST-RELEASED'), 30)
+        probe(SOURCE_SLOT, owner, 'AFTER-LOCAL-RELEASE', False)
     finish(owner)
     if lost_offer:
         require(all(g['holder'] != READERS[1] for g in observe('RETURNED')['grants']),
                 'the original offer remains after committed return')
-    probe(SECOND_SOURCE, contender, 'AFTER-RETURN', not capped)
+    probe(SECOND_SOURCE, contender, 'AFTER-RETURN', contender_hits)
+    if full:
+        finish(contender)
     lab.spawn(SUCCESSOR_SOURCE, 'source', log_label='source-after-election')
     start(SUCCESSOR_SOURCE, successor, True)
     probe(SUCCESSOR_SOURCE, successor, 'COLD', False)
     probe(SUCCESSOR_SOURCE, successor, 'WARM', True)
-    probe(SECOND_SOURCE, contender, 'AFTER-REUSE', not capped)
+    if not full:
+        probe(SECOND_SOURCE, contender, 'AFTER-REUSE', contender_hits)
     finish(successor)
-    finish(contender)
+    if not full:
+        finish(contender)
     for i, src in enumerate((SUCCESSOR_SOURCE, SOURCE_SLOT, SECOND_SOURCE)):
         stop_source(src, i < 2)
     if lost_offer:
@@ -1441,6 +1457,8 @@ def cluster_ram_contention(lab):
         lab.wait('independent observer stopped', lambda: 5 not in lab.vm, 30, holders=(5,))
         require(lab.has(5, 'CUT-CACHE-OBSERVER-DONE'), 'no clean observer stop')
         print(f'PASS: {"one-slot" if capped else "uncapped"} cluster RAM after lost acquisition reply', flush=True)
+    if full:
+        print(f'PASS: {full}, full host stays uncached; exact returns and successor reuse', flush=True)
     print(f'PASS: {"one-slot" if capped else "uncapped"} cluster RAM, three independent readers, election and exact returns', flush=True)
 
 
@@ -2471,6 +2489,8 @@ def main():
                         help='probe exact reads with a zero-, one-, or two-frame cache')
     parser.add_argument('--cluster-ram-acquire-cut', action='store_true',
                         help='withhold the first acquisition replies and compare the exact committed reader grant')
+    parser.add_argument('--cluster-ram-host-full', choices=('control', 'host-first'),
+                        help='occupy the first reader node before it requests the only cluster cache slot')
     parser.add_argument('--cluster-ram-owner-loss', action='store_true',
                         help='lose the admitted reader before replaying all voter journals')
     parser.add_argument('--cluster-ram-contention', action='store_true',
@@ -2640,6 +2660,9 @@ def main():
             '--cluster-ram-owner-loss requires --cluster-ram-contention')
     require(not opts.cluster_ram_acquire_cut or (opts.cluster_ram_contention and not opts.cluster_ram_owner_loss),
             '--cluster-ram-acquire-cut requires --cluster-ram-contention without owner loss')
+    require(not opts.cluster_ram_host_full or (opts.cluster_ram_contention and opts.peer_cache_slots == 1 and
+            not opts.cluster_ram_owner_loss and not opts.cluster_ram_acquire_cut),
+            '--cluster-ram-host-full requires standalone one-slot cluster RAM contention')
     if opts.cluster_ram_contention:
         conflicts = {name for name, value in vars(opts).items()
                      if type(value) is bool and value and name not in ('cluster_ram_contention', 'cluster_ram_owner_loss', 'cluster_ram_acquire_cut')}
