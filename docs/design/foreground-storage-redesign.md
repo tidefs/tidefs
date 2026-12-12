@@ -930,11 +930,22 @@ samples. Linux log SHA-256:
 `5b2a28a6f5c8df9d9e81e75b5b91c3673b2fc01a2ac3c379947328a630f2be92`.
 This is a reason to keep testing the warm, bounded case, not to widen the
 serial owner hold. It does not show a win over OpenZFS or Ceph, or predict
-cheap-device or supercomputer performance. Before enabling the path,
-test exact-fit and one-short admission, short append, failed barrier,
-and damaged readback. Cut before and during selection and verify the
-predecessor or exact successor on reopen. Process loss is not a power
-cut. Keep default runtime and rebake unchanged.
+cheap-device or supercomputer performance.
+
+A private Linux build (`tidefs/tidefs@4c75c9db2`) held a full FUSE
+`fsync` at three points in the existing singleton selector sequence.
+Killing the owner before the first normal selector write recovered the
+empty predecessor. Killing it after syncing and verifying one normal
+copy, or after the second selector barrier, recovered the exact 4 KiB
+successor. Both repetitions at each point returned `ECONNABORTED` to the
+caller, with no successful `fsync`. All 18 imports (read-only, writable,
+then read-only for each cut) matched the expected file and guard. Log
+SHA-256: `64da58490eb9749744931ebfbbacb0e23468c5e8f0f346b1671fb393c5192052`.
+
+Before enabling the path, test exact-fit and one-short admission, short
+append, failed barrier, and damaged readback. These cuts did not
+interrupt a device write or simulate power loss. Keep default runtime
+and rebake unchanged.
 
 #### Make large scratch retention optional
 

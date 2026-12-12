@@ -12411,10 +12411,11 @@ median paired `fsync` time fell 20.1% and time through export fell 13.6%.
 All 144 candidate syncs used shared prepare; all 288 files matched on
 reopen. The fault gate, OpenZFS comparison, and default runtime are unchanged.
 
-**Taken — snajpagent, cut fresh-file FUSE `fsync` at root selection.**
-Exercise the private warm singleton path immediately before and after the
-selecting barrier, without changing ordinary raw staging or other carriers.
-Require no successful syscall reply and exact predecessor or successor on reopen.
+**Private FUSE trial — recover across fresh-file selector cuts.**
+Six [process cuts](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits)
+returned no successful `fsync`. Reopen recovered the predecessor before
+the first normal selector write and the exact successor after one or
+both selector barriers. No device fault or runtime change on master.
 
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),
