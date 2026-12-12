@@ -449,6 +449,11 @@ member-sync release. While the second serial FLUSH is held in packing, a
 clean FLUSH must wait for the owner. Use `--credit-miss-pack detached` on
 the baseline that limits only packing before the first owner acquisition.
 
+Also add `--late-serial` to issue the second serial FLUSH after the pair
+has published and released the owner. The first serial request still
+holds the packing permit. The clean FLUSH must wait during the late
+request's packing on the candidate and pass it on the baseline.
+
 ### Hold encoding for two first FLUSHes
 
 Build both revisions with the `flush-semantic` instrumentation in disposable
