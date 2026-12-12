@@ -1986,7 +1986,11 @@ impl PoolRuntime {
         next.generation = next_generation(next.generation)?;
         let mut entries = Vec::with_capacity(update.pages.len() + 1);
         append_reclaim_update(&mut next, update, &mut entries)?;
-        self.publish_with_dependencies(next, &entries, true)
+        if let Some(held) = self.protected_coupled_raw_root_bytes()? {
+            self.publish_root_with_required_dependencies(next, &entries, Some(held))
+        } else {
+            self.publish_with_dependencies(next, &entries, true)
+        }
     }
 
     /// Complete one exact plain-object retirement set and select the queue

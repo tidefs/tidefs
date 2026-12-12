@@ -8566,7 +8566,7 @@ impl PoolDatasetOwner {
             reclaim_persistence::pending(&self.store, keyspace, candidate)?
         {
             let result = pending.persist(&mut self.store, keyspace);
-            if mounted && self.store.pool().has_single_raw_checkpoint_inventory()
+            if mounted && self.store.can_protect_coupled_raw_root()
                 && matches!(pending, reclaim_persistence::PendingQueue::Paged { .. })
                 && matches!(&result, Err(FileSystemError::PoolRuntime(
                     tidefs_pool_runtime::PoolRuntimeError::Store(StoreError::NoSpace)
