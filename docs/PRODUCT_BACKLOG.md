@@ -39719,6 +39719,14 @@ of existing behavior, not a product-code change or physical power-loss
 result. M2 still needs the approved scratch NVMe, independent console and
 controller that can cut power to both the test machine and the device.
 
+### M6: synthesize the complete Join slot
+
+**Taken — FPGA gateware maintainer.** Map `tidefs_join_slot` in
+`gateware/frame/rtl` to FPGA logic and check the resulting netlist against
+the clocked Join protocol, including refusal and clean handoff. Fix any
+simulation versus synthesis discrepancy in this path. Keep resource and
+timing results separate from PCIe, DMA and on-board validation.
+
 ### M6: reject older Join sessions across clean slot handoffs
 
 **Landed in the synchronous RTL path.** A clean release preserves the last
