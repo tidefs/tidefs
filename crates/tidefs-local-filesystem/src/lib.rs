@@ -3808,6 +3808,7 @@ impl SharedPoolDatasetOwner {
             return Err(wrong_mount());
         }
         owner.select_attached_filesystem(dataset);
+        let owner = PoolOwnerTurn { owner, published: &self.published_dataset_space, changed: false };
         let _permit = permit;
         self.scoped_file_change_locked(owner, Some(inode), false, false, |owner| {
             // Errors from an obsolete image are obsolete too. Materialize
