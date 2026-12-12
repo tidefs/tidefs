@@ -18768,6 +18768,11 @@ device read exact bytes and committed a synced write on its virtio member.
 A fresh boot without NVMe reopened the exact root read-only. No runtime
 changed. This does not qualify physical flash performance or power loss.
 
+**Taken — Pool cache delivery:** check auxiliary directory owner identity
+before retiring a pack. Exercise Linux ublk detach after an owner-marker
+change; keep the exact pack and quota charge without crossing into the
+replacement directory owner's cache state.
+
 **Shipped — recheck the admitted auxiliary quota owner before create and link.**
 On Linux ublk with ext4 quotas, changing the owner marker after anonymous
 sync left the pack unnamed and released its charge. Removing the marker
