@@ -12212,6 +12212,10 @@ intervals keep the direct content path. A candidate must bind the exact
 generation quote, verify the persisted batch, and prove clean fallback
 before it can replace the existing preflush. No runtime change.
 
+**Taken — snajpagent, check fresh-file receipt quotes and clean fallback.**
+Model the generation order and the full `fsync` adapter decision before
+the preflush. No native, overwrite, ready-close, or runtime changes.
+
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),
 each pre-selection failure left a new root and receipt birth and consumed
