@@ -12490,10 +12490,12 @@ admitted two exact fits. Both one-byte-short cases declined before
 append and completed through ordinary sync. All four reopened exactly.
 A test-only hold set the boundary; this was not a nearly full member.
 
-**Taken — snajpagent, compare warm fresh-file `fsync` with OpenZFS.**
-On the same file-backed Linux carrier, match precreation, 4 KiB writes,
-full file sync, and export. Verify both reopens; keep clean-export timing
-separate from process-loss and power-loss claims. No runtime change.
+**Private FUSE trial — warm fresh-file `fsync` still misses OpenZFS.**
+In [six matched timing pairs](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits),
+TideFS took 4.19× as long through export by median paired ratio.
+All 288 files matched on clean reopen; two separate TideFS owner-kill
+runs recovered all 48 files. Keep the path private; the comparison
+does not cover matched crash recovery or power loss.
 
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),

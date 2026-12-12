@@ -967,6 +967,40 @@ exhaustion or a real competing writer. The 256 KiB cap and existing
 holds stayed in force. Neither the prepare faults nor the selector
 cuts simulate power loss. Keep default runtime and rebake unchanged.
 
+The warm 4 KiB path still missed OpenZFS in all six alternating-order
+pairs. Each run used a fresh 512 MiB file-backed singleton on the same
+Linux host, precreated and synced the namespace, then wrote and fully
+synced 24 files serially. OpenZFS used `sync=standard`, one copy, and
+no atime updates, compression, or deduplication. Both sides exported
+and then imported read-only; all 288 files and 12 guards matched.
+
+| Metric | TideFS shared prepare | OpenZFS | Median paired TideFS/OpenZFS ratio |
+| --- | ---: | ---: | ---: |
+| File `fsync` median | 6.88 ms | 1.70 ms | 3.99× |
+| Workload through last close | 174.51 ms | 37.68 ms | 4.63× |
+| Workload through export | 294.08 ms | 70.44 ms | 4.19× |
+
+The table gives medians of the six run summaries. TideFS admitted all
+144 timed syncs. Two separate TideFS owner-kill runs, excluded from
+timing, recovered all 48 files and both guards without a clean export.
+OpenZFS ran in the kernel; there was no matched kernel loss or power
+cut. This compares the explicit local sync contract and clean import,
+not recovery under an identical crash. The trial used Linux
+`7.0.0-44-generic`, ZFS userspace `2.2.2-0ubuntu9.5`, and module
+`2.4.1-1ubuntu5.1`. Log SHA-256:
+`6df345aac43d553df90293acd823ec2667a8a8161a4c95c9725b56ef474367c1`.
+
+Keep shared prepare private. The gain against ordinary TideFS is not
+enough to justify this per-file root fold as the foreground design.
+Attribute the remaining sync time before choosing another fast path.
+Test whether an authenticated, recoverable file update could preserve
+the same acknowledged cut without building and selecting a full
+filesystem transaction on every sync. A durable payload alone is not
+enough: read-only recovery must resolve the exact file length, inode
+version, extent map, and accounting, and a later fold must not replay
+or retire the update twice. Reuse the common authority with the
+overwrite work rather than creating a second replay policy.
+
 #### Make large scratch retention optional
 
 Lend the empty append allocation only to a fresh read of the completed
