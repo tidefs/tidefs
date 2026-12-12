@@ -5702,6 +5702,26 @@ check both sides of publication with a VM cut or lower I/O failure.
 No alternate format, userspace writer, or raw window reclamation in
 this slice. Coordinate before changing the native block publisher.
 
+**Native read-only admission after an interrupted Pool prepare.**
+The offline-installed package at `tidefs/tidefs@a219c0c1fe508adecb47efdb8de1219032ccb347`
+passed on Linux 7.0 in nested KVM. A native block overwrite on a member
+shared with a named filesystem hit a lower write error. QEMU was then
+killed. The new root and its authenticated witness were on disk (receipt
+birth 177); both normal selectors still named birth 161. Both native
+carriers read the selected predecessor exactly and left the member digest
+unchanged. Writable import refused the unsettled selectors. Separate
+fresh boots ignored damage to the unselected root, but both carriers
+refused damage to the selected root or a newer append without its witness.
+The baseline rejected the valid predecessor with `EUCLEAN`.
+
+The [selection model](../proofs/mount-admission/OrdinarySelectedPoolRoot.v)
+was checked with `coqc` and `coqchk` without assumptions. The installed
+run includes the native VFS/FUSE range recovery regression. It does not
+establish native filesystem fold, writable selector repair, inventory-backed
+prepare-cut coverage, or physical power-loss acceptance. Run
+`m3-native-selector-master.vROFKH`, `verified.sha256` SHA-256
+`2e094e54de864d740a2a4270668e222cbb8e2ed837d34920d93a6181521de4d3`.
+
 **Mounted status during a held owner:** on ordinary FUSE, `pool status`
 returns a retryable `owner_busy` refusal when it cannot acquire the live
 owner. It does not report cached counters or use offline labels. The
