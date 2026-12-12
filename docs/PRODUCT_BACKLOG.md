@@ -12339,10 +12339,13 @@ after reopen. A separate trace reread the same manifest frame 512 times
 on each 64 MiB pass. Test bounded reuse under the exact selected view
 before moving more work to a shared read lane.
 
-**Taken — Pool cache delivery:** charge the shipped read-only FUSE manifest
-entry to its mounted Pool and dataset budget. Check that host bypass keeps
-reads exact without retaining the entry, and that admitted reads still
-verify chunk data.
+**Shipped — charge the read-only FUSE manifest to the mounted RAM budget.**
+The manifest uses the existing Pool and dataset limits. In a Linux FUSE
+fault test, the old build reported zero retained bytes under host bypass
+but still reused its manifest. The fixed build retained nothing and refused
+damaged metadata. An admitted mount charged 648 bytes for the test entry,
+returned the charge on eviction, and still refused a damaged chunk. Both
+paths reopened with exact file bytes.
 
 **Shipped — reuse one verified manifest on read-only singleton FUSE.** The
 [delivery comparison](../validation/performance/hosted-singleton/BUFFERED-SEQUENTIAL-READ.md#default-path-fix)
