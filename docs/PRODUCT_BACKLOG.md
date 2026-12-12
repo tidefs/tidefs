@@ -11771,11 +11771,14 @@ failure tests at depth four remain open.
 [failure trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#deadline-and-worker-loss-at-depth-four)
 confirmed that expired replies retain their slots until transfer
 retirement. Replacing a lost worker process did not restore the old
-mount's raw pin capacity. Protected reclaim at depth four remains open.
+mount's raw pin capacity.
 
-**Taken — shared execution redesign:** test scheduled protected-file
-reclaim with four hosted reads in flight. Check each parked reply,
-refusal of the fifth read, and recovery of the original handles.
+**Private trial — four-request protected reclaim.** During [scheduled
+reclaim](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#protected-reclaim-at-depth-four),
+four replies stayed parked after the worker transfers finished. A fifth
+read was refused. The original handles returned exact bytes after
+reclaim settled. Matched performance and checkpoint interference at
+this depth remain open.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

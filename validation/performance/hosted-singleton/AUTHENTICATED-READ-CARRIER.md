@@ -1367,7 +1367,7 @@ Pools in each case.
 The fixture extended the worker hold so it could outlast the unchanged
 caller deadline. It also marked terminal retirement so a successful
 new reply could be tied to a freed slot. No runtime source changed.
-Four-request protected reclaim and matched performance remain open.
+The next trial covered protected reclaim; matched performance remains open.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -1376,3 +1376,30 @@ Four-request protected reclaim and matched performance remain open.
 | Diagnostic CLI | `63d6b5678f8b432d8f1ac3df3ca5c3d9d819a19138b947a2e1f777b8fdc41604` |
 | Diagnostic worker | `86b91185f7c107f0a3f1dd4a3f32f099ea383d9b6feee699eeeb80bf22bd99e6` |
 | Six failure trials | `07db8d3ebdeeedda6495f9c095858b4b3ae5919b2cc1311075950e6b93c474c0` |
+
+## Protected reclaim at depth four
+
+In six disposable Linux trials, the Pool owner joined four hosted reads
+to scheduled protected-file reclaim. The workers sealed all four transfers.
+The owner parked the verified bytes and refused a fifth read with `EAGAIN`
+before worker admission. That fifth caller kept its file descriptor open
+until the fixture released reclaim, so closing the file could not affect
+the test of read admission.
+
+Each trial drained four reclaim entries and wrote zero checkpoint bytes.
+The fixture matched each original FUSE request ID to a parked transfer
+before settlement and one exact reply afterward. All four original
+handles then read the same physical frames again. Both Pools in each
+trial reopened and the fixture verified the retained files byte-for-byte.
+
+The fixture exercised scheduled reclaim without a whole checkpoint. It
+used diagnostic gates to order the events, not to measure throughput.
+Runtime source did not change.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `132901f3e0f574cb76093c9aec542b9b8106d13a` |
+| Mounted reclaim fixture | `a0058168342505749ff9f67f7c0f8a9ad3a499ec` |
+| Diagnostic CLI | `63d6b5678f8b432d8f1ac3df3ca5c3d9d819a19138b947a2e1f777b8fdc41604` |
+| Diagnostic worker | `86b91185f7c107f0a3f1dd4a3f32f099ea383d9b6feee699eeeb80bf22bd99e6` |
+| Six protected-reclaim trials | `1cbefa333c92d49439d13bdd5ad45ff91b02bb2c3ebcf9918d65c24963acd7ba` |
