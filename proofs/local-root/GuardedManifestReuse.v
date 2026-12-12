@@ -127,6 +127,14 @@ Section Write.
     punch_layout aligned image version birth checked loaded fresh = fresh.
   Proof. destruct aligned, image, version, birth, checked; cbn; auto. Qed.
 
+  Definition punch_edge single current_parent current_row verified loaded fresh :=
+    seal_predecessor single current_parent current_row verified loaded fresh.
+
+  Theorem punch_edge_requires_live_parent_and_row single parent row verified loaded fresh :
+    (parent = false \/ row = false \/ verified = false) ->
+    punch_edge single parent row verified loaded fresh = fresh.
+  Proof. destruct single, parent, row, verified; cbn; intuition discriminate. Qed.
+
   Theorem missing_empty_manifest_uses_guarded_lookup image version (fresh : Layout) :
     select_write_base version false None = @None Layout /\
     seal_predecessor image version false false fresh fresh = fresh.
