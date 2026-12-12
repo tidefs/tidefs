@@ -84,9 +84,14 @@ byte and retry on the same descriptor without restaging the write. Reopen
 must return the exact overwrite and both sets of unchanged bytes.
 
 Add `--flush-map-level 2` to either case to hold the bottom predecessor
-node in a three-level map. For the write-and-sync case, use
-`--flush-map-level 3` without `--require-overlap` for the four-level guarded
-control. `--flush-map-level 1` checks the existing two-level overlap.
+node in a three-level map. `--flush-map-level 1` checks the existing
+two-level overlap.
+
+For a four-level map, combine `--flush-map-level 3` with
+`--flush-pair-boundary branch` to stage an 8 KiB overwrite across 256 MiB
+and hold its second bottom map node. The two paths share two nodes below
+the root and fit the five-object cap. Use `--flush-pair-boundary outer`
+without `--require-overlap` for the six-object control across 64 GiB.
 
 ## Hold an interior map node
 
