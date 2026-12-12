@@ -99,9 +99,14 @@ fn flush_release_duplicate_fd_stays_live_until_last_close() {
 #[test]
 fn flush_release_unlinked_open_file_survives_until_close() {
     let _guard = serial_test_guard();
-    let mnt = MountedVfs::new(FS_NAME, &[], &[]);
+    let mut mnt = MountedVfs::new(FS_NAME, &[], &[]);
     let path = mnt.path("/unlink-open.txt");
-    let payload = b"open file remains readable after unlink";
+    let payload = vec![0x51; 128 * 1024];
+    let sibling = mnt.path("/sibling");
+    let mut kept = File::create(&sibling).unwrap();
+    kept.write_all(b"durable sibling").unwrap();
+    kept.sync_all().unwrap();
+    drop(kept);
 
     let mut file = OpenOptions::new()
         .read(true)
@@ -109,7 +114,7 @@ fn flush_release_unlinked_open_file_survives_until_close() {
         .create_new(true)
         .open(&path)
         .expect("create mounted VFS file");
-    file.write_all(payload)
+    file.write_all(&payload)
         .expect("write mounted VFS payload before unlink");
     file.seek(SeekFrom::Start(0))
         .expect("seek before unlink read");
@@ -131,6 +136,9 @@ fn flush_release_unlinked_open_file_survives_until_close() {
         !path.exists(),
         "path should stay absent after final release"
     );
+    mnt.remount();
+    assert!(!path.exists(), "unlinked inode reappeared after reopen");
+    assert_eq!(read_file(&sibling), b"durable sibling");
 }
 
 #[test]

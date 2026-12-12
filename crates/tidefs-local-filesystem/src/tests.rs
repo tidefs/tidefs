@@ -3566,10 +3566,9 @@ fn overwrites_do_not_grow_committed_logical_space() {
 #[test]
 fn allocation_maps_follow_inode_lifetime_on_pool_backed_filesystem() {
     let root = temp_root("allocation-map-final-release");
-    let mut fs = LocalFileSystem::open_with_allocator_policy(
-        &root, options(), LocalStorageAllocatorPolicy::pool_backed(),
-    ).unwrap();
+    let mut fs = LocalFileSystem::open_with_options(&root, options()).unwrap();
     fs.stop_background_scheduler();
+    fs.update_allocator_policy(LocalStorageAllocatorPolicy::pool_backed()).unwrap();
     let payload = vec![0x51; 2 * content_chunk_size() as usize];
     let sibling = fs.create_file("/sibling", 0o600).unwrap().inode_id;
     let closed = fs.create_file("/closed", 0o600).unwrap().inode_id;
