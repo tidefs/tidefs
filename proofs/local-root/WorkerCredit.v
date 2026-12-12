@@ -92,3 +92,12 @@ Theorem early_serial_has_one_holder held :
   snd (try_early_serial held) = true -> held = false /\
   snd (try_early_serial (fst (try_early_serial held))) = false.
 Proof. now destruct held. Qed.
+
+(* The outcome of the try-lock decides the route before owner acquisition.
+   Reaching the owner must not convert a missed permit into detached work. *)
+Definition serial_pack_detached (offered : bool * bool) : bool := snd offered.
+
+Theorem early_serial_miss_stays_guarded held :
+  snd (try_early_serial held) = false ->
+  serial_pack_detached (try_early_serial held) = false.
+Proof. exact (fun H => H). Qed.

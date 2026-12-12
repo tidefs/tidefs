@@ -1416,23 +1416,25 @@ fn flush_unpaired_volume(runtime: &SharedPoolRuntime, volume: &mut PoolVolume) -
     if runtime.pack_before_wait && volume.can_prepare_local_flush()
         && (runtime.pack_populated_before_wait || !volume.can_capture_local_flush_map())
     {
+        // A miss must stay guarded even after it obtains the owner.
+        // Do not wait for scratch space or touch the ready slot.
+        let Ok(_permit) = runtime.early_serial.try_lock() else {
+            let mut guard = lock_pool_runtime(runtime)?;
+            return volume.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+        };
         match runtime.try_lock() {
             Ok(guard) => return flush_standalone_volume(runtime, volume, guard),
             Err(TryLockError::Poisoned(_)) => return Err(poisoned_pool_owner()),
             Err(TryLockError::WouldBlock) => {}
         }
-        // A miss goes straight to owner admission; never wait for scratch
-        // space or hold the ready slot while preparing an unpaired request.
-        if let Ok(_permit) = runtime.early_serial.try_lock() {
-            if let Some(prepared) = volume.prepare_local_flush() {
-                let mut guard = lock_pool_runtime(runtime)?;
-                if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
-                    return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
-                }
-                // A closed turn or changed roster keeps the guarded path.
-                drop(prepared);
-                return volume.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+        if let Some(prepared) = volume.prepare_local_flush() {
+            let mut guard = lock_pool_runtime(runtime)?;
+            if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
+                return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
             }
+            // A closed turn or changed roster keeps the guarded path.
+            drop(prepared);
+            return volume.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
         }
     }
     flush_standalone_volume(runtime, volume, lock_pool_runtime(runtime)?)
