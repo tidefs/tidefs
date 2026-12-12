@@ -197,6 +197,15 @@ struct CheckedPack<'a> {
     count: u32,
 }
 impl<'a> PackRead<'a> {
+    fn read_header(&mut self, p: &'a PackedFrame, file: &File, bytes: &mut [u8]) -> Result<(), Error> {
+        // A failed exact header transfer leaves no verified header for any
+        // frame in this pack. Neither a wide read nor a body read can set it.
+        file.read_exact_at(bytes, 0).inspect_err(|_| {
+            self.rejected_header = Some((p.id, p.pin.as_ref()));
+        })?;
+        Ok(())
+    }
+
     fn check_header(&mut self, p: &'a PackedFrame, bytes: &[u8], len: u64) -> Result<u32, Error> {
         PackDirectory::check_header(bytes, len, p.id).inspect_err(|_| {
             self.rejected_header = Some((p.id, p.pin.as_ref()));
@@ -240,23 +249,24 @@ impl<'a> PackRead<'a> {
                 if !paired {
                     // Retry the exact sectors on the same pinned inode. A
                     // failed pair supplies no bytes to either check.
-                    file.read_exact_at(header, 0)?;
+                    self.read_header(p, &file, header)?;
                 }
                 let count = self.check_header(p, header, len)?;
-                if !paired {
-                    file.read_exact_at(bytes, BLOCK)?;
-                }
                 self.opened = Some(CheckedPack {
                     pin: &p.pin,
                     id: p.id,
                     file,
                     count,
                 });
+                if !paired {
+                    let opened = self.opened.as_ref().unwrap();
+                    opened.file.read_exact_at(bytes, BLOCK)?;
+                }
                 // A checked header does not authenticate even the adjacent frame.
                 return Ok(consume(verify(&p.frame, bytes)?));
             }
             let mut header = [0; FRAME_BYTES];
-            file.read_exact_at(&mut header, 0)?;
+            self.read_header(p, &file, &mut header)?;
             let count = self.check_header(p, &header, len)?;
             self.opened = Some(CheckedPack {
                 pin: &p.pin,
