@@ -159,3 +159,57 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
         result => result,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fresh_startup_ignores_only_the_name_of_an_unclaimed_pending_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = StandaloneBlockOwner::acquire(dir.path(), [7; 16], "missing").unwrap();
+        let boot = boot_id().unwrap();
+        old.write(&boot, PENDING, 42).unwrap();
+        let path = old.path.clone();
+        let pending = fs::read(&path).unwrap();
+        drop(old);
+        let new = StandaloneBlockOwner::acquire(dir.path(), [7; 16], "live").unwrap();
+        assert!(new.require_no_published_record().is_ok());
+        assert!(new.read().is_err());
+
+        let mut published = pending.clone();
+        published[52..56].copy_from_slice(&0u32.to_le_bytes());
+        fs::write(&path, &published).unwrap();
+        assert!(new
+            .require_no_published_record()
+            .unwrap_err()
+            .to_string()
+            .contains("same-boot recovery"));
+
+        let mut other_pool = pending.clone();
+        other_pool[0] ^= 1;
+        let mut other_boot = pending.clone();
+        other_boot[16] = if pending[16] == b'0' { b'1' } else { b'0' };
+        let mut bad_token = pending.clone();
+        bad_token[56..64].fill(0);
+        let mut oversized = pending.clone();
+        oversized.resize(HEADER + MAX_DATASET_PATH_LEN + 1, b'x');
+        let mut bad_name = pending.clone();
+        bad_name[HEADER] = b'/';
+        for refused in [
+            other_pool.as_slice(),
+            &other_boot,
+            &bad_token,
+            &oversized,
+            &bad_name,
+            &pending[..HEADER],
+        ] {
+            fs::write(&path, refused).unwrap();
+            assert!(new.require_no_published_record().is_err());
+            assert_eq!(fs::read(&path).unwrap(), refused);
+        }
+        fs::write(&path, pending).unwrap();
+        let new_token = new.arm_allocation().unwrap();
+        assert!(matches!(new.read().unwrap(), DiskRecord::Pending(token) if token == new_token));
+    }
+}

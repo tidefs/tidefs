@@ -802,6 +802,14 @@ export cleanly. After the second kill the new disk must have a different
 Linux disk sequence. This test leaves the guest running; it does not cut
 power or qualify a partially acknowledged I/O request.
 
+The recovery gate also refuses a different name without changing either
+boot-local record, before letting the original volume recover.
+
+Use `--ordinary-ublk-startup cross-name` to cut the VM after a standalone
+volume sync. On the next boot the Pool is ACTIVE but has no claim. Attach a
+missing name and check that no disk, claim, or media change survives refusal.
+The correct name then reopens every volume byte and exports cleanly.
+
 Use `--ordinary-ublk-startup host-refused` to hide the real control node
 in the guest. Two attaches must refuse without creating an import claim,
 startup record, or disk, and the member hash must stay unchanged. Restore

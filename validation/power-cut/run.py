@@ -1335,7 +1335,7 @@ def main():
     modes.add_argument('--ordinary-ublk-queue-loss',
                        choices=('check', 'baseline', 'stop-baseline', 'stop-check'),
                        help='test a fatal mounted data-queue poll with the original named ublk descriptor open')
-    modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked', 'host-refused', 'queue-refused', 'queue-open-refused', 'allocation-refused', 'no-safe-stop'),
+    modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked', 'cross-name', 'host-refused', 'queue-refused', 'queue-open-refused', 'allocation-refused', 'no-safe-stop'),
                        help='check standalone ublk startup admission and interrupted publication')
     modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error', 'space'),
                        help='check standalone sibling recovery, close error, or sparse write admission')
@@ -2046,6 +2046,13 @@ def main():
         disk = dst / 'singleton.raw'
         with disk.open('xb') as image:
             image.truncate(128 << 20)
+        if opts.ordinary_ublk_startup == 'cross-name':
+            boot(opts, 'volume-fence-startup-cross-name-cut', disk,
+                 cut_when=('M2:ublk-cross-name-seed-acked',))
+            boot(opts, 'volume-fence-startup-cross-name-reopen', disk,
+                 expect=('M2:ublk-cross-name-refused-no-media-change',
+                         'M2:ublk-cross-name-reopened-exact'))
+            return
         if opts.ordinary_ublk_startup == 'no-safe-stop':
             boot(opts, 'volume-fence-startup-no-safe-stop', disk,
                  expect=('M2:ublk-standalone-no-safe-stop', 'M2:ublk-mounted-no-safe-stop'),
@@ -2078,8 +2085,10 @@ def main():
         if opts.ordinary_ublk_startup == 'blocked':
             markers.append('M2:ublk-startup-old-retry-blocked')
         else:
-            markers.extend(('M2:ublk-startup-recovered-before-slot',
+            markers.extend(('M2:ublk-startup-wrong-name-preserved-before-slot',
+                            'M2:ublk-startup-recovered-before-slot',
                             'M2:ublk-startup-owner-killed-after-start',
+                            'M2:ublk-startup-wrong-name-preserved-after-start',
                             'M2:ublk-startup-recovered-after-start'))
         boot(opts, f'volume-fence-startup-{opts.ordinary_ublk_startup}', disk, expect=markers)
         return
