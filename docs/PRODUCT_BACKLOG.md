@@ -3097,6 +3097,14 @@ failed. About 95% of the diagnostic's extra TideFS time was inside
 barrier order or the acknowledgment floor. Session six owns publisher
 changes. Reuse the sustained fixture to qualify a fix.
 
+**Taken — session 926a, timed ext4 recovery rows over ordinary mirrored ublk.**
+Run pinned `generic/047` (fsync and filesystem shutdown) and `generic/057`
+(fsync and dm-flakey replay) on ext4 over an ordinary named ublk volume and
+ext4 over a matched OpenZFS zvol. Require all iterations and exact upstream
+row output on both arms before comparing per-row and total medians, including
+the final drain. This is separate from the FUSE rows, the formal row
+inventory, whole-guest crash cuts, and the foreground publisher change.
+
 **Measured — member I/O during mirrored `fdatasync`.** Three
 [matched guest smoke pairs](../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-member-io)
 on offline-verified `b9c0b688` recovered all bytes. Issued backing-member
