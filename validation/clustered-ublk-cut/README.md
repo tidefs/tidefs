@@ -636,6 +636,23 @@ comparison, a physical-network test, or a voter replacement test.
 | One-slot run | `0711a955541d6bc318ab23057948ffa981e04121bc57009f82c36dfba815e093` |
 | Uncapped control | `7809d832ed115b24726df4679c7eb6f362bfa0fb8cc8194cf6597472ea704a95` |
 
+### Check cluster peer RAM after a lost acquisition reply
+
+On the `experiment/capped-peer-ram-acquire-reply` branch, add
+`--cluster-ram-acquire-cut` to both arms of the cross-node test. The
+private switch withholds the first acquisition responses, but not the
+requests or a separate observer's traffic. The observer reads the
+committed grant while the original reader is still waiting. The reader
+must not expose its device or fetch peer frames at that point. On retry,
+the observer checks the same holder, incarnation, and grant serial.
+
+With the one-slot cap, a second reader with free local RAM must fetch on
+repeat reads. After the first reader drains and returns its grant, a third
+reader can retain a block. The second reader stays uncached. Without the
+cap, both readers can retain blocks. The test checks exact direct reads,
+an election, committed returns, and an empty grant set confirmed by a
+fresh majority. It does not qualify performance or publish the cap.
+
 ### Check cluster peer RAM after reader loss and voter replay
 
 On the `experiment/ordered-peer-ram-replay-loss` branch, add
