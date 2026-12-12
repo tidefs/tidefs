@@ -5417,6 +5417,14 @@ The current `--range-writes` mode remains bounded to 32 overwrites of up
 to 4 KiB within existing extents. Native replay and fold, durable file
 metadata, full POSIX mutation, and performance parity remain open.
 
+**Taken — session b851, M3 native VFS cold read of the pending range prefix.**
+After a native write and VM kill, mount the same singleton read-only
+through the kernel Pool owner and read the selected acknowledged data
+without FUSE or a media change. Reject corrupt selected dependencies
+and unsupported pending record shapes before publishing the mount.
+Constrain work to the common range wire validator and the native VFS
+read overlay; native fold and raw reclamation remain separate.
+
 **Mounted status during a held owner:** on ordinary FUSE, `pool status`
 returns a retryable `owner_busy` refusal when it cannot acquire the live
 owner. It does not report cached counters or use offline labels. The
