@@ -12171,11 +12171,11 @@ checkpoint publication, other commit work, and final sync cost about
 spent 145 of 174 ms in the content batch. All eight runs reopened exactly.
 The timed intervals do not justify skipping any check. No runtime change.
 
-**Taken — snajpagent, bound receipt digest preparation for fresh streams.**
-Try moving only the unkeyed payload digest for large ordinary raw
-singleton batches to the existing Store checksum lane. Keep placement,
-record framing, authority and readback unchanged. Compare the mounted
-stream against the inline path before accepting any runtime change.
+**Not shipped — prepare fresh-stream receipt digests on Store workers.**
+Six [alternating mounted pairs](../validation/performance/hosted-singleton/DIRECT-INGEST.md#try-the-existing-worker-lane-for-receipt-digests)
+were 2.6% faster at the median through the final `fsync`, but the gain
+disappeared through export. All twelve runs reopened exactly. Keep the
+inline path and all persisted verification. No runtime change.
 
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),

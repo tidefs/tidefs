@@ -129,6 +129,35 @@ verified content, a selected root, and the final acknowledgement boundary.
 Private probe `14e532b8d` on Linux `7.0.0-44-generic`. Trial log SHA-256:
 `80b22c3d158816b4087d6d6338765d68ef66ffebe518c9df5b657e667a83fe7f`.
 
+### Try the existing worker lane for receipt digests
+
+Moving only the unkeyed receipt digest to Store workers did not produce
+a repeatable end-to-end gain. Six alternating pairs wrote a fresh 16 MiB
+stream and synced once. Both arms used the same private build. The worker
+arm borrowed the planned payloads in place and used the existing Pool and
+host worker limits. All six worker runs prepared 129 digests covering
+16,788,020 bytes in 3.7–5.7 ms. The owner still assigned generations and
+appended in order. Record digests, the barrier, persisted readback, and
+root selection were unchanged.
+
+| Median elapsed time (ms) | Inline | Workers |
+| --- | ---: | ---: |
+| Inside `fsync` | 177.2 | 170.2 |
+| Through final `fsync` | 259.4 | 252.7 |
+| Through export | 373.9 | 373.7 |
+
+The worker arm took 2.6% less time through `fsync`, but lost one pair at
+that boundary and showed no median gain through export. All twelve runs
+reopened the file and guard byte-for-byte. These were clean reopen tests,
+not fault or power cuts. Rocq checked that the ordered digest map gives
+the inline result for each input; it did not verify Rust or BLAKE3.
+Keep the inline path. One digest pass does not justify competing with
+readback for workers on small hosts or under concurrent checkpoints.
+
+Private probe `tidefs/tidefs@d0759c520`, Linux `7.0.0-44-generic`, six
+logical CPUs. Run log SHA-256:
+`06cd64695b4c5224b33f7a40f6d62a434e8b14375a0ab9a90a8018fc571cdf76`.
+
 ## Where the owner spends time
 
 Three separate runs instrumented the same 16 MiB workload without syscall
