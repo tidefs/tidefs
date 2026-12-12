@@ -36,3 +36,33 @@ Proof. intro H. now inversion H. Qed.
 Print Assumptions old_unlink_requires_claim.
 Print Assumptions retirement_is_terminal_for_old_path_access.
 Print Assumptions successor_publication_has_no_old_unlink_step.
+
+(* The listener is not an accepted stream. Dropping it stops new admission
+   without releasing the Pool, retiring its paths, or consuming accepted
+   replies. The transport must give new connects and unaccepted peers a
+   terminal error once its last listening descriptor closes. *)
+Record AdminTransport := {
+  listening : bool;
+  accepted : nat;
+  handoff : Handoff
+}.
+
+Definition close_listener (s : AdminTransport) :=
+  {| listening := false; accepted := accepted s; handoff := handoff s |}.
+
+Definition admit_client (s : AdminTransport) : option AdminTransport :=
+  if listening s then Some {| listening := true;
+                              accepted := S (accepted s); handoff := handoff s |}
+  else None.
+
+Theorem no_new_client_after_listener_close s :
+  admit_client (close_listener s) = None.
+Proof. reflexivity. Qed.
+
+Theorem listener_close_preserves_replies_and_claim s :
+  accepted (close_listener s) = accepted s /\
+  old_holds_claim (handoff (close_listener s)) = old_holds_claim (handoff s).
+Proof. split; reflexivity. Qed.
+
+Print Assumptions no_new_client_after_listener_close.
+Print Assumptions listener_close_preserves_replies_and_claim.

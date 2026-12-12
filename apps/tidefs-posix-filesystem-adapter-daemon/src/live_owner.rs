@@ -1152,6 +1152,9 @@ fn start_owner(
                 }
             }
         }
+        // A connected client owns its stream. Close only the listener so
+        // later connections cannot queue while admitted clients drain.
+        drop(listener);
         #[cfg(feature = "block-volume")]
         stop_active_block_exports(&thread_block_export);
         for client in clients.drain(..) {
