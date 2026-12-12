@@ -9739,6 +9739,65 @@ mod tests {
     }
 
     #[test]
+    fn invalid_selected_dependency_refuses_runtime_open_before_reclaim() {
+        const ROOT: &[u8] = b"selected filesystem dependency";
+        const CASES: [(Option<&[u8]>, &str); 2] = [
+            (None, "referenced immutable object is missing"),
+            (Some(b"valid object with the wrong payload"), "referenced immutable-object digest differs"),
+        ];
+        for (replacement, reason) in CASES {
+            let dir = tempfile::tempdir().unwrap();
+            let mut owner = runtime(dir.path());
+            owner.create_dataset_with_root(
+                "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+                DatasetFlags::NONE, SyncGuarantee::Local, 1, ROOT,
+            ).unwrap();
+            let reference = *owner.dataset_root(ROOT_DATASET_ID).unwrap();
+            create_volume(&mut owner, "released", 43);
+            let mut volume = owner.open_volume("released").unwrap();
+            volume.write_blocks(&owner, 0, &[0x43; 4096]).unwrap();
+            volume.flush(&mut owner).unwrap();
+            let candidates = publish_volume_destroy_with_pending_reclaim(&mut owner, "released");
+            assert!(!candidates.is_empty());
+            let pending_generation = owner.generation();
+            let config = owner.pool().config().clone();
+            let mut pool = owner.pool;
+            // Change the dependency, not the selected canonical descriptor.
+            match replacement {
+                None => assert!(pool.delete(DeviceIoClass::Data, reference.object_key).unwrap()),
+                Some(bytes) => { pool.put(DeviceIoClass::Data, reference.object_key, bytes).unwrap(); }
+            }
+            pool.sync_all().unwrap();
+            let open = || Pool::open(config.clone(), PoolProperties::default(), &StoreOptions::default()).unwrap();
+            let frontier = pool.raw_member_next_records();
+            drop(pool);
+
+            let pool = open();
+            assert_eq!(pool.raw_member_next_records(), frontier);
+            let (selected, pending) = pool.read_canonical_root_for_open().unwrap();
+            assert!(pending.is_none());
+            assert_eq!(decode_pool_root(selected.as_deref().unwrap()).unwrap().generation, pending_generation);
+            assert!(matches!(PoolRuntime::open(pool), Err(PoolRuntimeError::CorruptRoot(message)) if message == reason));
+
+            let mut pool = open();
+            assert_eq!(pool.raw_member_next_records(), frontier);
+            assert_eq!(pool.read_canonical_root_for_open().unwrap().0, selected);
+            for key in &candidates {
+                assert!(pool.get(DeviceIoClass::Data, *key).unwrap().is_some());
+            }
+            // Positive control: this test repairs the current payload digest,
+            // not an exact ingest birth. The original reclaim can now finish.
+            pool.put(DeviceIoClass::Data, reference.object_key, ROOT).unwrap();
+            pool.sync_all().unwrap();
+            drop(pool);
+            let owner = PoolRuntime::open(open()).unwrap();
+            assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), ROOT);
+            assert_eq!(owner.last_volume_reclaim_outcome().handed_off_objects, candidates.len() as u64);
+            assert_eq!(owner.pending_volume_reclaim_objects(), 0);
+        }
+    }
+
+    #[test]
     fn volume_reclaim_corrupt_plan_fails_closed_on_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());

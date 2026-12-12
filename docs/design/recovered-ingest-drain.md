@@ -188,6 +188,17 @@ and the retirement reference in reachability and reclaim decisions as
 long as an admissible root still needs them. This is a placement and
 ownership decision, not a byte layout for the shared root wire.
 
+The current Runtime open path checks required dataset-root objects before
+resuming its volume reclaim queue. A Linux regression on a 64 MiB
+file-backed singleton removed one selected filesystem root body or
+replaced it with a valid object of the wrong digest. Both cases refused
+Runtime open without changing the selected Pool root, the raw record
+frontier, or the objects awaiting reclaim. Restoring the exact payload
+let the same cursor finish. This control verifies payload identity under
+the existing opener, not an exact ingest birth or protection from earlier
+`Pool::open` cleanup. Linux log SHA-256:
+`ded3d7bdc47a421df9b1da38e355208923df3f368cabccf92fef5a321186b6cb`.
+
 | State in the selected root | What an unrelated edit may do |
 | --- | --- |
 | Reservation, no completion assigned | Carry the exact descriptor and coverage unchanged. It cannot convert or release the hold. |

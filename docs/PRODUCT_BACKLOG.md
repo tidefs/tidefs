@@ -13045,9 +13045,11 @@ separate a reservation that unrelated edits can carry from an exact
 assignment that pins its predecessor. Release after completion requires
 selected retirement and ended custody. No runtime or wire change.
 
-**Taken — snajpagent, check required dependency refusal before Runtime reclaim.**
-Exercise the existing root dependency opener on a raw singleton. No
-change to Pool-root encoding or the protected import path.
+**Required root dependency failure stops Runtime reclaim.**
+The [Linux control](design/recovered-ingest-drain.md#keep-the-descriptor-in-the-selected-pool-closure)
+refused a missing or wrong-digest selected object without advancing the
+raw frontier. Restoring the exact payload let the pending reclaim finish.
+This does not cover the earlier Pool cleanup or ingest birth validation.
 
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left
