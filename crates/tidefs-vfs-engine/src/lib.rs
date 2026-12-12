@@ -1932,6 +1932,13 @@ pub trait VfsEngineStatFs: VfsEngine {
     /// namespace mutation.
     fn statfs(&self, ctx: &RequestCtx) -> Result<StatFs, Errno>;
 
+    /// Identify an exact engine-owned clean direct-read handle for the
+    /// local completion carrier, or continue through ordinary read dispatch.
+    #[cfg(target_os = "linux")]
+    fn detached_direct_handle_generation(&self, _handle: &EngineFileHandle) -> Result<Option<u64>, Errno> {
+        Ok(None)
+    }
+
     /// Handle an imported-pool admin request owned by this live engine.
     ///
     /// Live-owner control records are typed and versioned here so adapters do

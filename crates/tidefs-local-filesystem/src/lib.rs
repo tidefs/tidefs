@@ -2456,6 +2456,26 @@ struct OpenReadView {
     read: Arc<OpenFileRead>,
 }
 
+/// Clean direct I/O admitted through one exact engine handle and raw pin.
+#[cfg(target_os = "linux")]
+pub struct PendingOpenFileRead {
+    view: Arc<OpenFileRead>,
+    pending: content::PendingChunkRead,
+    binding: (u64, u64),
+    dataset: [u8; 16],
+}
+
+#[cfg(target_os = "linux")]
+impl PendingOpenFileRead {
+    pub fn readiness(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.pending.readiness()
+    }
+
+    pub fn poll(&mut self) -> std::result::Result<Option<Vec<u8>>, tidefs_types_vfs_core::Errno> {
+        self.pending.poll().map_err(|error| vfs_engine_impl::map_errno(&error))
+    }
+}
+
 const ATTACHED_READ_VIEWS: usize = 3;
 const OPEN_READ_VIEWS_PER_DATASET: usize = 2;
 const OPEN_READ_VIEWS: usize = ATTACHED_READ_VIEWS + OPEN_READ_VIEWS_PER_DATASET;
@@ -2963,13 +2983,15 @@ impl SharedPoolDatasetOwner {
     }
 
     fn read_open_range(
-        &self,
-        inode: InodeId,
-        handle: u64,
-        generation: u64,
-        offset: u64,
-        len: usize,
+        &self, inode: InodeId, handle: u64, generation: u64, offset: u64, len: usize,
     ) -> Result<Option<Vec<u8>>> {
+        let Some((_, plan)) = self.prepare_open_range(inode, handle, generation, offset, len)? else { return Ok(None); };
+        self.read_admitted_member_plan(plan)
+    }
+
+    fn prepare_open_range(
+        &self, inode: InodeId, handle: u64, generation: u64, offset: u64, len: usize,
+    ) -> Result<Option<(Arc<OpenFileRead>, MemberReadPlan)>> {
         if !self.supports_open_read() || !MemberReadPlan::detached_request_size(len) {
             return Ok(None);
         }
@@ -2989,7 +3011,30 @@ impl SharedPoolDatasetOwner {
         let Some(plan) = MemberReadPlan::prepare_detached(reader, keyspace, inode, &view.record, offset, len)? else {
             return Ok(None);
         };
-        self.read_admitted_member_plan(plan)
+        Ok(Some((view, plan)))
+    }
+
+    /// Post a clean leaf from the same authorized open view used by native direct I/O.
+    #[cfg(target_os = "linux")]
+    pub fn post_open_file_read(
+        &self, inode: InodeId, handle: u64, generation: u64, offset: u64, len: usize,
+        directory: &std::path::Path, fence: &std::fs::File,
+    ) -> std::result::Result<Option<PendingOpenFileRead>, tidefs_types_vfs_core::Errno> {
+        if len != MemberReadPlan::MIN_DETACHED_BYTES { return Ok(None); }
+        let map = |error| vfs_engine_impl::map_errno(&error);
+        let Some((view, plan)) = self.prepare_open_range(inode, handle, generation, offset, len).map_err(map)? else {
+            return Ok(None);
+        };
+        let Some(pending) = plan.post_single_chunk(directory, fence).map_err(map)? else { return Ok(None); };
+        Ok(Some(PendingOpenFileRead { view, pending, binding: (handle, generation), dataset: self.dataset }))
+    }
+
+    /// Recheck that no write, close or topology change withdrew this exact view.
+    #[cfg(target_os = "linux")]
+    pub fn open_file_read_is_current(&self, read: &PendingOpenFileRead) -> bool {
+        read.dataset == self.dataset && self.open_file_reads.lock().unwrap()[self.open_read_slots()]
+            .iter().flatten().any(|view| view.dataset == self.dataset
+                && Arc::ptr_eq(&view.read, &read.view) && view.bindings.contains(&Some(read.binding)))
     }
 
     // Broader typed operations withdraw the selected dataset. File ingress,

@@ -1574,6 +1574,29 @@ pub(crate) struct MemberReadPlan {
     len: usize,
 }
 
+/// A detached plain-leaf read; the host worker does not decode content.
+#[cfg(target_os = "linux")]
+pub(crate) struct PendingChunkRead {
+    manifest: ContentManifestObject,
+    offset: u64,
+    len: usize,
+    pending: tidefs_local_object_store::pool::PendingMemberFileRead,
+}
+
+#[cfg(target_os = "linux")]
+impl PendingChunkRead {
+    pub(crate) fn readiness(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.pending.readiness()
+    }
+
+    pub(crate) fn poll(&mut self) -> Result<Option<Vec<u8>>> {
+        let Some(bytes) = self.pending.poll()? else { return Ok(None); };
+        MemberReadPlan::decode_window(&self.manifest, self.offset, self.len, [Ok(bytes)])?
+            .ok_or(FileSystemError::CorruptState { reason: "host file read is not a plain leaf" })
+            .map(Some)
+    }
+}
+
 impl MemberReadPlan {
     pub(crate) const MIN_DETACHED_BYTES: usize = 128 * 1024;
 
@@ -1700,20 +1723,34 @@ impl MemberReadPlan {
         let Some(output) = read.read(workers) else {
             return Ok(None);
         };
+        Self::decode_window(&manifest, offset, len, output)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn post_single_chunk(self, directory: &std::path::Path, fence: &std::fs::File) -> Result<Option<PendingChunkRead>> {
+        let Self { manifest, offset, len, read } = self;
+        let Some(read) = read else { return Ok(None); };
+        let Some(pending) = read.post_single_file(directory, fence)? else { return Ok(None); };
+        Ok(Some(PendingChunkRead { manifest, offset, len, pending }))
+    }
+
+    fn decode_window(
+        manifest: &ContentManifestObject, offset: u64, len: usize,
+        output: impl IntoIterator<Item = tidefs_local_object_store::Result<Vec<u8>>> + AsRef<[tidefs_local_object_store::Result<Vec<u8>>]>,
+    ) -> Result<Option<Vec<u8>>> {
         // Policy may have changed since the chunk was written. Redirects
         // and compressed chunks must use the existing read path.
         let algorithm = CONTENT_CHUNK_MAGIC.len() + 2;
-        if output.iter().any(|result| {
+        let plain = |result: &tidefs_local_object_store::Result<Vec<u8>>| {
             result.as_ref().is_ok_and(|bytes| {
                 is_dedup_redirect(bytes)
                     || (bytes.starts_with(&CONTENT_CHUNK_MAGIC)
                         && bytes.get(algorithm..algorithm + 2).is_some_and(|tag| tag != [0, 0]))
             })
-        }) {
-            return Ok(None);
-        }
+        };
+        if output.as_ref().iter().any(plain) { return Ok(None); }
         let mut output = output.into_iter();
-        read_content_range_with(&ContentLayout::Chunked(manifest), offset, len, |inode_id, chunk_ref| {
+        read_manifest_range(manifest, offset, len, |inode_id, chunk_ref| {
             let raw = output.next().ok_or(FileSystemError::CorruptState {
                 reason: "leased read is missing an exact chunk result",
             })??;
