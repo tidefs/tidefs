@@ -82,3 +82,13 @@ Proof. reflexivity. Qed.
 Print Assumptions take_preserves_credit.
 Print Assumptions release_or_trim.
 Print Assumptions stranded_credit.
+
+(* One Pool-local permit for serial work before owner admission. A miss
+   does not reserve anything; the request continues on the owner path. *)
+Definition try_early_serial (held : bool) : bool * bool :=
+  if held then (true, false) else (true, true).
+
+Theorem early_serial_has_one_holder held :
+  snd (try_early_serial held) = true -> held = false /\
+  snd (try_early_serial (fst (try_early_serial held))) = false.
+Proof. now destruct held. Qed.

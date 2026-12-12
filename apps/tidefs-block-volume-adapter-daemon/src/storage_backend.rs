@@ -433,6 +433,7 @@ pub type SharedPoolRuntime = Arc<StandalonePoolRuntime>;
 pub struct StandalonePoolRuntime {
     owner: Mutex<PoolRuntime>,
     ready: Mutex<ReadyVolumeFlush>,
+    early_serial: Mutex<()>,
     pack_before_wait: bool,
     pack_populated_before_wait: bool,
 }
@@ -446,6 +447,7 @@ impl StandalonePoolRuntime {
         Self {
             owner: Mutex::new(runtime),
             ready: Mutex::new(ReadyVolumeFlush::Idle),
+            early_serial: Mutex::new(()),
             pack_before_wait,
             pack_populated_before_wait,
         }
@@ -1419,14 +1421,18 @@ fn flush_unpaired_volume(runtime: &SharedPoolRuntime, volume: &mut PoolVolume) -
             Err(TryLockError::Poisoned(_)) => return Err(poisoned_pool_owner()),
             Err(TryLockError::WouldBlock) => {}
         }
-        if let Some(prepared) = volume.prepare_local_flush() {
-            let mut guard = lock_pool_runtime(runtime)?;
-            if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
-                return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+        // A miss goes straight to owner admission; never wait for scratch
+        // space or hold the ready slot while preparing an unpaired request.
+        if let Ok(_permit) = runtime.early_serial.try_lock() {
+            if let Some(prepared) = volume.prepare_local_flush() {
+                let mut guard = lock_pool_runtime(runtime)?;
+                if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
+                    return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+                }
+                // A closed turn or changed roster keeps the guarded path.
+                drop(prepared);
+                return volume.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
             }
-            // A closed turn or changed roster keeps the guarded path.
-            drop(prepared);
-            return volume.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
         }
     }
     flush_standalone_volume(runtime, volume, lock_pool_runtime(runtime)?)
