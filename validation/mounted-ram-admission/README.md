@@ -158,6 +158,13 @@ The control must miss all 256 timed reads. The new build must hit all
 256, then discard only the modified file's window after a write. Both
 must return all four files' exact bytes after read-only reimport.
 
+Use `--replacement one-bit` on the single-chance build and
+`--replacement frequent` with two chances. Fill all 256 entries and
+force a hit on each, with one extra hit on the oldest, shortest file.
+Insert another file. The control must evict the 4 KiB file. The new
+build must evict an 8 KiB file and hit on the short file. Check the
+victim by bytes before the next read can refill the cache.
+
 Add `--replacement protect` to the Python command to test the clean
 payload policy. The runner fills all 256 entries, drops a reused file's
 clean Linux pages while keeping its descriptor open, then reads one more

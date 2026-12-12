@@ -1,27 +1,30 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Coq Require Import List Arith Lia.
+From Stdlib Require Import List Arith Lia.
 Import ListNotations.
 
 (* Queue order is oldest first. An entry models one retained, charged
-   copy. Reference bits never select bytes or substitute for validation. *)
-Definition entry := (nat * bool)%type. (* weight, referenced *)
+   copy. Chances never select bytes or substitute for validation. *)
+Definition entry := (nat * nat)%type. (* weight, chances *)
+Definition hit (chances : nat) := Nat.min 2 (S chances).
+Theorem repeated_hits_are_bounded : forall c, hit (hit c) = 2.
+Proof. unfold hit. intros. lia. Qed.
 Definition weight (xs : list entry) := fold_right (fun x n => fst x + n) 0 xs.
 
-Lemma rotate_weight : forall xs n, weight (xs ++ [(n, false)]) = n + weight xs.
+Lemma rotate_weight : forall xs n c, weight (xs ++ [(n, c)]) = n + weight xs.
 Proof.
-  induction xs as [|[a used] xs IH]; intros n; simpl in *; [lia|].
-  change (a + weight (xs ++ [(n, false)]) = n + (a + weight xs)).
+  induction xs as [|[a used] xs IH]; intros n c; simpl in *; [lia|].
+  change (a + weight (xs ++ [(n, c)]) = n + (a + weight xs)).
   rewrite IH. lia.
 Qed.
 
-(* Examine at most one revolution, then remove the head of the rotated
-   queue. A referenced head moves to the back with its bit cleared. *)
+(* With fuel twice the queue length, each retained entry can move to
+   the back at most twice. Each move consumes one chance. *)
 Fixpoint victim (fuel : nat) (xs : list entry) : option (nat * list entry) :=
   match xs with
   | [] => None
   | (n, used) :: tail =>
     match fuel, used with
-    | S fuel', true => victim fuel' (tail ++ [(n, false)])
+    | S fuel', S rest => victim fuel' (tail ++ [(n, rest)])
     | _, _ => Some (n, tail)
     end
   end.
@@ -32,13 +35,13 @@ Proof.
   induction fuel as [|fuel IH]; intros [|[a used] xs] n tail H; simpl in H;
     try discriminate; try (inversion H; reflexivity).
   destruct used.
-  - specialize (IH _ _ _ H). rewrite rotate_weight in IH. exact IH.
   - inversion H; reflexivity.
+  - specialize (IH _ _ _ H). rewrite rotate_weight in IH. exact IH.
 Qed.
 
 Theorem referenced_head_yields_to_unreferenced_successor : forall a b xs,
-  victim (S (S (length xs))) ((a, true) :: (b, false) :: xs) =
-  Some (b, xs ++ [(a, false)]).
+  victim (S (S (length xs))) ((a, 1) :: (b, 0) :: xs) =
+  Some (b, xs ++ [(a, 0)]).
 Proof. reflexivity. Qed.
 
 Theorem nonempty_queue_can_evict : forall fuel x xs,
@@ -46,9 +49,37 @@ Theorem nonempty_queue_can_evict : forall fuel x xs,
 Proof.
   induction fuel; intros [a used] xs; simpl.
   - eauto.
-  - destruct used; [destruct xs; apply IHfuel | eauto].
+  - destruct used; [eauto | destruct xs; apply IHfuel].
 Qed.
 
 Print Assumptions second_chance_preserves_other_charge.
 Print Assumptions referenced_head_yields_to_unreferenced_successor.
 Print Assumptions nonempty_queue_can_evict.
+
+Fixpoint chances (xs : list entry) :=
+  match xs with [] => 0 | (_, c) :: tail => c + chances tail end.
+
+Lemma spend_one_chance a c xs :
+  S (chances (xs ++ [(a, c)])) = chances ((a, S c) :: xs).
+Proof. induction xs as [|[b d] xs IH]; simpl in *; lia. Qed.
+
+Theorem no_fuel_fallback_needed fuel xs :
+  chances xs <= fuel -> victim fuel xs = victim (S fuel) xs.
+Proof.
+  revert xs. induction fuel; intros [|[a [|c]] xs] Remaining; try reflexivity.
+  - simpl in Remaining. lia.
+  - change (victim fuel (xs ++ [(a,c)]) = victim (S fuel) (xs ++ [(a,c)])).
+    apply IHfuel. rewrite <- spend_one_chance in Remaining. now apply Nat.succ_le_mono.
+Qed.
+
+Theorem two_turns_cover_all_chances xs :
+  Forall (fun e : entry => snd e <= 2) xs -> chances xs <= 2 * length xs.
+Proof. intro H. induction H as [|[a c] xs Bound _ IH]; simpl in *; lia. Qed.
+
+Theorem frequent_survives_once_then_ages a b :
+  victim 4 [(a, 2); (b, 1)] = Some (b, [(a, 0)]).
+Proof. reflexivity. Qed.
+Print Assumptions repeated_hits_are_bounded.
+Print Assumptions no_fuel_fallback_needed.
+Print Assumptions two_turns_cover_all_chances.
+Print Assumptions frequent_survives_once_then_ages.

@@ -179,6 +179,24 @@ Check the two block rules separately and compare live ARC hits on sparse
 files with and without large attributes. A kernel or adapter reply hit
 that skips the inode cache does not measure this change.
 
+### Distinguish repeated hits from a single pass
+
+At `tidefs/tidefs@d808772d6`, reading every resident entry once makes
+all the reference bits equal. Inserting a file then evicts the oldest
+entry even if that file just served a hundred extra reads. Keep two
+chances in the byte that held the reference bit. Each nonempty hit adds
+one up to two. On replacement the queue spends one chance each time it
+passes the entry. At most two full turns precede a victim. The sibling
+walk can take only entries with no chances left.
+
+Price the refill before changing the queue. With no intervening hits,
+entries leave in their initial chance order, oldest first among ties.
+Use that order to sum victim bytes without moving the queue. A denied
+refill must spend no chances. The extra pass can increase work when all
+entries are hot. Compare the plan and the queue for mixed sizes, verify
+that old protection expires under continued pressure, and test a mounted
+scan of the full queue with one frequently reused file.
+
 ### Reuse a verified read window without claiming EOF
 
 At `tidefs/tidefs@72910b120`, `dispatch_read` sent all 256 repeated

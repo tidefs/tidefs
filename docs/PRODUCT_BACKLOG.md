@@ -19294,10 +19294,12 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, preserve repeated payload hits across a scan.**
-Give a file or window reused more than once a second turn in the mounted
-replacement queue. Keep the existing Pool limits and check that unfunded
-refills preserve the queue and that idle entries lose protection.
+**Frequent payload hits survive a pass over the mounted cache.**
+After a scan of all 256 entries, the [mounted check](../validation/mounted-ram-admission/README.md)
+saw `tidefs/tidefs@d808772d6` evict the oldest file despite its extra
+hit. With two chances the next read of that file hit. A queue test checks
+that protection expires without further hits. Pool and dataset limits
+and the table charge stayed the same.
 
 **Mounted FUSE can retain a header and one disjoint range together.**
 The [alternating read check](../validation/mounted-ram-admission/README.md)

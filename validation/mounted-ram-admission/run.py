@@ -371,6 +371,7 @@ def replacement(cli, scratch, expected):
     # before the byte bound. The total distinguishes the actual victim without
     # probing (and potentially refilling) either of the eviction candidates.
     short, regular, bound = 4096, 8192, 256
+    scan = expected in ('frequent', 'one-bit')
     pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-replacement-', dir=scratch)) / 'pool', b'x')
     print('fixture:', pool.row, flush=True)
     with ExitStack() as stack:
@@ -409,9 +410,8 @@ def replacement(cli, scratch, expected):
                 assert f.read(len(want)) == want, i
                 return f
 
-            hot = read_file(0)
-            for i in range(1, bound):
-                read_file(i)
+            handles = [read_file(i) for i in range(bound)]
+            hot = handles[0]
             before = short + (bound - 1) * regular
             table = retained(before)
             if expected == 'protect':
@@ -421,9 +421,23 @@ def replacement(cli, scratch, expected):
             # drop this file's clean Linux page before the reuse read.
             os.posix_fadvise(hot.fileno(), 0, short, os.POSIX_FADV_DONTNEED)
             assert os.pread(hot.fileno(), short, 0) == contents(0)
+            if scan:
+                # Give each resident one hit, but the short oldest file two.
+                for i, handle in enumerate(handles):
+                    want = contents(i)
+                    os.posix_fadvise(handle.fileno(), 0, len(want), os.POSIX_FADV_DONTNEED)
+                    assert os.pread(handle.fileno(), len(want), 0) == want
+                pool.activity(hits=bound + 1, misses=bound, hit_bytes=before + short)
             retained(before, table)
             read_file(bound)
-            retained(before if expected == 'protect' else bound * regular, table)
+            protected = expected in ('protect', 'frequent')
+            retained(before if protected else bound * regular, table)
+            if scan:
+                pool.activity(evictions=1, evicted_bytes=regular if protected else short,
+                              fills=bound + 1, refused_fills=0)
+                os.posix_fadvise(hot.fileno(), 0, short, os.POSIX_FADV_DONTNEED)
+                assert os.pread(hot.fileno(), short, 0) == contents(0)
+                pool.activity(hits=bound + 1 + int(protected), misses=bound + 2 - int(protected))
             if expected == 'protect':
                 counters = pool.activity(hits=1, misses=bound + 1, hit_bytes=short,
                                          fills=bound + 1, fill_bytes=before + regular,
@@ -1831,7 +1845,7 @@ if __name__ == '__main__':
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--replacement', choices=['protect', 'insertion-order'],
+    mode.add_argument('--replacement', choices=['protect', 'insertion-order', 'frequent', 'one-bit'],
                         help='test for the selected eviction victim on a live mount')
     mode.add_argument('--attributes', action='store_true',
                       help='verify that expiring attribute replies releases their inode weight')

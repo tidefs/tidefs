@@ -320,6 +320,11 @@ starts at zero but cannot establish the file size. Requests that extend
 beyond a cached window go back to the filesystem. Windows and whole
 files share the payload budget.
 
+Under pressure, a nonempty payload hit lets that entry skip one turn
+in the eviction queue. An entry can earn up to two turns. A file that
+serves frequent reads can survive a scan that touches the other entries
+once. Without more hits, the file loses that protection.
+
 When a managed mount cannot fund a copy, the first refusal leaves all
 datasets untouched. A repeat for the same inode, generation and range
 can take one unreferenced entry from a larger sibling. The entry must

@@ -34,8 +34,9 @@ struct WindowMiss {
 }
 
 const WINDOW_HINTS: usize = 4;
+const MAX_CHANCES: u8 = 2;
 
-/// Bounded non-authoritative second-chance read cache keyed by inode ID.
+/// Bounded non-authoritative clock cache keyed by inode ID.
 ///
 /// Each inode holds a whole file, a window, or a header and one body window.
 /// Writes, truncates, and other content-modifying operations invalidate
@@ -199,12 +200,18 @@ struct ReadCacheEntry {
     bytes: Box<[u8]>,
     generation: u64,
     // A header also starts at page zero. Only complete files prove EOF.
-    // A pair stores [header | body] in equal halves. All three flags fit
-    // beside the compact body index on 64-bit hosts.
+    // A pair stores [header | body] in equal halves. The flags and
+    // chance count fit beside the compact body index on 64-bit hosts.
     page: u32,
     complete: bool,
     paired: bool,
-    referenced: bool,
+    chances: u8,
+}
+
+impl ReadCacheEntry {
+    fn record_hit(&mut self) {
+        self.chances = (self.chances + 1).min(MAX_CHANCES);
+    }
 }
 
 impl ReadCache {
@@ -265,7 +272,7 @@ impl ReadCache {
             let index = self.next_candidate % len;
             self.next_candidate = index + 1;
             let entry = &self.data[&self.order[index]];
-            (!entry.referenced && (growth..=max_victim).contains(&entry.bytes.len())).then_some(index)
+            (entry.chances == 0 && (growth..=max_victim).contains(&entry.bytes.len())).then_some(index)
         }) else {
             return false;
         };
@@ -363,7 +370,9 @@ impl ReadCache {
         if !entry.complete {
             return None;
         }
-        entry.referenced = true;
+        if !entry.bytes.is_empty() {
+            entry.record_hit();
+        }
         Some(entry.bytes.as_ref())
     }
 
@@ -427,7 +436,10 @@ impl ReadCache {
                 end
             };
             let bytes = source.get(start..end)?;
-            entry.referenced |= !bytes.is_empty();
+            let bytes = bytes.to_vec();
+            if !bytes.is_empty() {
+                entry.record_hit();
+            }
             let served = bytes.len() as u64;
             self.stats.hits = self.stats.hits.saturating_add(1);
             self.stats.hit_bytes = self.stats.hit_bytes.saturating_add(served);
@@ -435,7 +447,7 @@ impl ReadCache {
                 self.stats.window_hits = self.stats.window_hits.saturating_add(1);
                 self.stats.window_hit_bytes = self.stats.window_hit_bytes.saturating_add(served);
             }
-            Some(bytes.to_vec())
+            Some(bytes)
         });
         if reply.is_none() {
             self.stats.misses = self.stats.misses.saturating_add(1);
@@ -648,7 +660,7 @@ impl ReadCache {
                 complete: window.is_none(),
                 paired: false,
                 generation,
-                referenced: false,
+                chances: 0,
             },
         );
         self.current_bytes += entry_len;
@@ -668,13 +680,19 @@ impl ReadCache {
         if !need_victim(count, removed) {
             return removed;
         }
-        // Second chance first visits every unreferenced entry in queue
-        // order. Once they are exhausted, the older deferred entries are
-        // first in line. Ignore the entry being replaced in both passes.
-        let entries = || {
-            self.order.iter().filter(|&&id| id != ino).map(|id| &self.data[id])
-        };
-        for entry in entries().filter(|e| !e.referenced).chain(entries().filter(|e| e.referenced)) {
+        // A complete pass removes the zero-chance entries and ages the
+        // rest by one. Price those passes without mutating an unfunded
+        // queue. Ignore the entry being replaced on every pass.
+        let entries = (0..=MAX_CHANCES).flat_map(|chances| {
+            self.order.iter().filter_map(move |id| {
+                if *id == ino {
+                    return None;
+                }
+                let entry = &self.data[id];
+                (entry.chances == chances).then_some(entry)
+            })
+        });
+        for entry in entries {
             count -= 1;
             removed += entry.bytes.len();
             if !need_victim(count, removed) {
@@ -685,17 +703,18 @@ impl ReadCache {
     }
 
     fn evict(&mut self) -> usize {
-        // Hits only set a bit. The eviction path examines at most one full
-        // revolution, without allocating or moving the retained payloads.
-        for _ in 0..self.order.len() {
+        // Each pass spends one chance per survivor. Even a completely
+        // hot queue has an evictable head after two passes.
+        for _ in 0..self.order.len() * usize::from(MAX_CHANCES) {
             let oldest = self.order.pop_front().expect("occupied cache has a victim");
             let entry = self
                 .data
                 .get_mut(&oldest)
                 .expect("queue tracks resident entries");
-            if !std::mem::take(&mut entry.referenced) {
+            if entry.chances == 0 {
                 return self.discard(oldest).expect("queue tracks resident entries");
             }
+            entry.chances -= 1;
             self.order.push_back(oldest);
         }
         let oldest = self.order.pop_front().expect("occupied cache has a victim");
@@ -813,9 +832,9 @@ mod tests {
 
         cache.insert(4, b"4444", 2);
         assert_eq!(cache.order, [1, 2, 3]);
-        assert!(cache.data[&1].referenced);
-        assert!(!cache.data[&2].referenced);
-        assert!(cache.data[&3].referenced);
+        assert_eq!(cache.data[&1].chances, 1);
+        assert_eq!(cache.data[&2].chances, 0);
+        assert_eq!(cache.data[&3].chances, 1);
         assert!(!cache.data.contains_key(&4));
         assert_eq!(cache.used_bytes(), 6);
         assert_eq!(governor.total_used(), 2 * home);
@@ -1235,6 +1254,51 @@ mod tests {
         cache.insert(5, b"tail", 4);
         assert_eq!(cache.get_range(2, 0, 4, 4), None);
         assert_eq!(cache.used_bytes(), 8);
+    }
+
+    #[test]
+    fn repeated_payload_hits_outlast_a_pass_but_age_under_pressure() {
+        let mut cache = ReadCache::new(2);
+        cache.fill(1, Some(0), b"head", 3);
+        cache.insert(2, b"second", 3);
+        for _ in 0..8 {
+            assert_eq!(cache.get_through_eof(1, 0, 4, 3), Some(b"head".to_vec()));
+        }
+        assert_eq!(cache.get_range(2, 0, 6, 3), Some(b"second".to_vec()));
+        assert_eq!(cache.data[&1].chances, MAX_CHANCES);
+        cache.insert(3, b"third", 3);
+        assert_eq!(cache.order, [1, 3]);
+        assert_eq!(cache.data[&1].chances, 0);
+        cache.insert(4, b"fourth", 3);
+        assert_eq!(cache.order, [3, 4]);
+        assert_eq!(cache.stats.evicted_bytes, 10);
+    }
+
+    #[test]
+    fn planned_victim_bytes_match_clock_with_mixed_weights_and_replacement() {
+        // Distinct powers of two identify the exact set, not just its size.
+        for pattern in 0..81 {
+            for replace in 0..=4 {
+                let mut cache = ReadCache::new(4);
+                let mut code = pattern;
+                for id in 0..4 {
+                    cache.insert(id, vec![1; 1 << id], 1);
+                    cache.data.get_mut(&id).unwrap().chances = code % 3;
+                    code /= 3;
+                }
+                let planned: Vec<_> = (0..=15)
+                    .map(|limit| cache.refill_victim_bytes(replace, limit))
+                    .collect();
+                let mut removed = cache.discard(replace).unwrap_or(0);
+                cache.order.retain(|&id| id != replace);
+                for limit in (0..=15).rev() {
+                    while cache.data.len() >= cache.bound || cache.current_bytes > limit {
+                        removed += cache.evict();
+                    }
+                    assert_eq!(planned[limit], removed, "{pattern} {replace} {limit}");
+                }
+            }
+        }
     }
 
     #[test]
