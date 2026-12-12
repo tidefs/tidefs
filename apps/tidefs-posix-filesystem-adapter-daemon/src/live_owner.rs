@@ -4196,6 +4196,11 @@ mod tests {
             ("vol", 2, 128, 45)
         );
         assert!(block_attach_request_args(&LivePoolAdminArgs::default()).is_err());
+        let mut args = args;
+        for deadline in [0, 301, u64::MAX] {
+            args.0.insert("drain_deadline_secs".into(), LivePoolAdminArg::U64(deadline));
+            assert!(block_attach_request_args(&args).is_err());
+        }
     }
 
     #[cfg(feature = "block-volume")]

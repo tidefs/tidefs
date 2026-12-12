@@ -533,7 +533,7 @@ def scenario(cli, work, mode):
                 time.sleep(.025)
             raise AssertionError('carrier deadline expired')
 
-        def mount(phase, instrument=False, attach=True, read_only=False):
+        def mount(phase, instrument=False, attach=True, read_only=False, drain_deadline=30):
             nonlocal owner
             path = row / (phase + '.owner.log')
             mounted_env = env
@@ -576,7 +576,8 @@ def scenario(cli, work, mode):
             for volume in volumes:
                 previous = set(disks.values())
                 with (row / f'{phase}.{volume}.client.log').open('xb') as log:
-                    client = sp.Popen([cli, 'block', 'attach', pool + '/' + volume, '--queue-depth', '8'],
+                    client = sp.Popen([cli, 'block', 'attach', pool + '/' + volume, '--queue-depth', '8',
+                                       '--drain-deadline-secs', str(drain_deadline)],
                                       env=env, stdout=log, stderr=sp.STDOUT)
                 clients[volume] = client
 
@@ -639,6 +640,61 @@ def scenario(cli, work, mode):
                 sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-o', interposer, Path(__file__).with_name('fail-fuse-destroy.c'), '-ldl'],
                        check=True, timeout=30)
+            if mode == 'named-ublk-drain-deadline':
+                target = pool + '/volume'
+                ok('volume', 'create', target, '--size', str(8 << 20), '--devices', member)
+                mount('invalid', attach=False)
+                # The old binary may serve with 301s. Use a graceful client
+                # stop on that control before testing an overflowing value.
+                with (row / 'invalid-attach.log').open('xb') as log:
+                    client = sp.Popen([cli, 'block', 'attach', target, '--drain-deadline-secs', '301'],
+                                      env=env, stdout=log, stderr=sp.STDOUT)
+                try:
+                    wait_until(lambda: client.poll() is not None or any(Path('/sys/class/ublk-char').iterdir()),
+                               [owner])
+                    assert client.poll() == 1, 'mounted attach admitted a 301-second drain deadline'
+                    assert 'drain deadline must be 1..=300 seconds' in (row / 'invalid-attach.log').read_text()
+                finally:
+                    if client.poll() is None:
+                        client.terminate()
+                        client.wait(timeout=10)
+                        wait_until(lambda: not any(Path('/sys/class/ublk-char').iterdir()), [owner])
+                for seconds in ('0', str((1 << 64) - 1)):
+                    result = ctl('block', 'attach', target, '--drain-deadline-secs', seconds)
+                    assert result.returncode == 1 and 'drain deadline must be 1..=300 seconds' in result.stderr, result
+                assert not list(Path('/sys/class/ublk-char').iterdir())
+                export()
+                before = hashlib.file_digest(image.open('rb'), 'sha256').digest()
+                for seconds in ('0', '301', str((1 << 64) - 1)):
+                    result = ctl('block', 'attach', target, '--devices', member, '--drain-deadline-secs', seconds)
+                    assert result.returncode == 1 and 'drain deadline must be 1..=300 seconds' in result.stderr, result
+                    assert not list(Path('/sys/class/ublk-char').iterdir())
+                assert hashlib.file_digest(image.open('rb'), 'sha256').digest() == before
+                backing = row / 'direct-image'
+                daemon = cli.with_name('tidefs-block-volume-adapter-daemon')
+                result = sp.run([daemon, 'ublk-serve', '--backing-file', backing, '--create',
+                                 '--drain-deadline', str((1 << 64) - 1)],
+                                text=True, capture_output=True, timeout=10)
+                assert result.returncode != 0 and 'drain deadline must be 1..=300 seconds' in result.stderr, result
+                assert not backing.exists() and not list(Path('/sys/class/ublk-char').iterdir())
+                mount('seed', drain_deadline=1)
+                fd = os.open(disks['volume'], os.O_RDWR | os.O_DIRECT)
+                try:
+                    block_io(fd, 0, PREFIX, write=True)
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                export()
+                mount('reopen', drain_deadline=300)
+                fd = os.open(disks['volume'], os.O_RDONLY | os.O_DIRECT)
+                try:
+                    block_io(fd, 0, PREFIX)
+                finally:
+                    os.close(fd)
+                export()
+                print('invalid ublk deadlines left no disk or backing changes; both bounds served and reopened exact bytes',
+                      flush=True)
+                return
             if mode == 'fuse-bind-export':
                 alias = row / 'alias space'
                 child = row / 'child'
@@ -1279,7 +1335,7 @@ if __name__ == '__main__':
         parser.add_argument('scratch', type=Path)
         parser.add_argument('mode', choices=('fuse-root-remount', 'fuse-root-exit-on-unmount',
                                              'fuse-child-remount', 'fuse-bind-export',
-                                             'pool-read-only-reimport',
+                                             'pool-read-only-reimport', 'named-ublk-drain-deadline',
                                              'pool-integrity-limits', 'fuse-destroy-sync-error',
                                              'fuse-abort-root', 'fuse-abort-child',
                                              'plain', 'serial', 'overlap', 'dual-serial', 'dual-overlap',
