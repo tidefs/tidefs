@@ -216,6 +216,12 @@ chunk past an aligned EOF. Use `--expect-wait` on the baseline and
 starts with a file 4 KiB shorter. Reopen checks the original prefix, zero
 extension, and a block-count increase for only the allocated chunk.
 
+`seek-data` and `seek-hole` hold the manifest read for a sparse seek. Use
+`--expect-wait` on the baseline and `--require-overlap` on the candidate.
+`seek-data-buffered --expect-wait` stages a write in an earlier hole and
+checks that the seek finds it before sync. All three check exact bytes
+after reopen.
+
 `punch-conflicting-rewrite --expect-wait` holds the partial chunk read and
 tries to overwrite that chunk through another handle on the same inode.
 Linux FUSE serializes the rewrite after the punch, so reopen shows the
