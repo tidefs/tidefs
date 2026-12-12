@@ -22883,6 +22883,27 @@ mod orphan_index_integration_tests {
         assert_eq!(reclaim_persistence::load(&fs.store, keyspace).unwrap().entries(), exact);
         fs.ensure_mutation_allowed("another mounted mutation").unwrap();
         assert_eq!(fs.read_file("/keep").unwrap(), &[0x35; 4096]);
+        if copies == 2 {
+            // A checkpoint can finish a file entry on both members before
+            // the next idle turn publishes the smaller replay queue.
+            fs.enable_idle_reclaim();
+            fs.filesystem.idle_reclaim_turn_owed = true;
+            assert_eq!(fs.filesystem.reclaim_queue.lock().unwrap().delete_batch(&done).unwrap(), 1);
+            let pending = fs.filesystem.reclaim_queue.lock().unwrap().entries();
+            prepared_idle_reclaim_keys(&mut fs);
+            assert!(fs.has_idle_reclaim_work());
+            assert!(fs.pending_reclaim_queue_publication().unwrap().is_some());
+            assert_eq!(fs.drain_idle_reclaim(1).unwrap(), 0);
+            assert!(!fs.filesystem.idle_reclaim_turn_owed);
+            // The same preflight remains a real refusal for a required drain.
+            assert!(matches!(fs.drain_local_reclaim_queue_into_store(),
+                Err(FileSystemError::PoolRuntime(PoolRuntimeError::Store(StoreError::NoSpace)))));
+            assert_eq!(fs.store.pool().raw_member_next_records(), birth);
+            assert_eq!(fs.store.generation(), selector);
+            assert_eq!(fs.filesystem.reclaim_queue.lock().unwrap().entries(), pending);
+            assert_eq!(reclaim_persistence::load(&fs.store, keyspace).unwrap().entries(), exact);
+            fs.ensure_mutation_allowed("spend file reservation").unwrap();
+        }
         fs.store.pool_mut().set_low_watermark_bytes(0);
         fs.recovery_policy = RecoveryPolicy::ReadOnly;
         drop(fs);
