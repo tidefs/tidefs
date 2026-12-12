@@ -13365,13 +13365,34 @@ impl Pool {
             && self.devices[0].store().full_sync_only_barriers_raw_member()
     }
 
-    /// Recheck selectors and the exact selected record on each required
-    /// member after a clean volume barrier. Do not repair or adopt a choice.
+    /// Recheck the selected receipt on each required raw member after a clean
+    /// volume barrier, and authenticate the singleton root it names. Do not
+    /// repair, try other roots after damage, or adopt a choice.
     pub fn verify_clean_raw_volume_receipts(&mut self) -> Result<()> {
         if self.has_single_raw_checkpoint_inventory() {
-            self.devices[0].store_mut().verify_live_clean_receipt()?;
+            let wire = self.devices[0].store_mut().read_live_clean_receipt()?;
+            let result = (|| {
+                let receipt = decode_strict_receipt(&wire, Self::canonical_root_key())?;
+                if !self.raw_replacement_predecessor_matches_roster(&receipt) {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "selected raw Pool root receipt differs from the held roster",
+                    });
+                }
+                let root = self.devices[0].store().read_live_clean_root()?;
+                if root.len() as u64 != receipt.payload_len || digest32(&root) != receipt.payload_digest {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "selected raw Pool root disagrees with its receipt",
+                    });
+                }
+                Ok(())
+            })();
+            result.inspect_err(|error| {
+                if !matches!(error, StoreError::Io { .. }) {
+                    self.devices[0].store_mut().fence_raw_checkpoint_predecessor();
+                }
+            })?;
         } else if self.has_complete_raw_protection_mirror() {
-            self.verify_held_raw_receipts(LocalObjectStore::verify_live_clean_receipt)?;
+            self.verify_held_raw_receipts(|store| store.read_live_clean_receipt().map(drop))?;
         }
         Ok(())
     }

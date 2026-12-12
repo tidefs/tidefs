@@ -2023,28 +2023,30 @@ impl LocalObjectStore {
                 RawReceiptLocationCheck::Recover(_) => RawPositionedIo::Recovery,
                 RawReceiptLocationCheck::Expect(..) => RawPositionedIo::SingleAttempt,
             };
-            Self::verify_selected_raw_receipt_frame(file, path, end, location, birth, read)?;
+            Self::read_selected_raw_receipt_frame(file, path, end, location, birth, read)?;
             index.insert(key, location);
         }
         Ok(())
     }
 
-    fn verify_selected_raw_receipt_frame(
+    fn read_selected_raw_receipt_frame(
         file: &File,
         path: &Path,
         end: u64,
         location: ObjectLocation,
         birth: raw_receipt_selection::ReceiptBirth,
         read: RawPositionedIo,
-    ) -> Result<()> {
-        let frame = Self::read_raw_record_tail_with_read(file, path, end, location, read)?;
+    ) -> Result<Vec<u8>> {
+        let mut frame = Self::read_raw_record_tail_with_read(file, path, end, location, read)?;
         let (payload, _) = frame.verify(path, location)?;
         if Self::verified_raw_receipt_birth(frame.header, payload)? != birth {
             return Err(StoreError::InvalidOptions {
                 reason: "selected raw canonical receipt digest differs",
             });
         }
-        Ok(())
+        let len = payload.len();
+        frame.bytes.truncate(len);
+        Ok(frame.bytes)
     }
 
     // The Pool frontier tracks a continuous, framed record stream, not byte
@@ -10809,7 +10811,7 @@ impl LocalObjectStore {
 
     // The fixed selectors alone do not authenticate the bytes they select.
     // This is a read of the held birth, not replay or selector repair.
-    pub(crate) fn verify_live_clean_receipt(&mut self) -> Result<()> {
+    pub(crate) fn read_live_clean_receipt(&mut self) -> Result<Vec<u8>> {
         self.verify_live_checkpoint_receipt_selector()?;
         let result = (|| {
             let birth = self.raw_receipt_selection.and_then(|choice| choice.receipt())
@@ -10817,7 +10819,7 @@ impl LocalObjectStore {
             let location = self.index_location(&crate::pool::canonical_root_receipt_key())
                 .filter(|location| location.sequence == birth.sequence && !self.retired_raw_births.contains(&birth.sequence))
                 .ok_or(StoreError::InvalidOptions { reason: "selected raw canonical receipt birth is not live" })?;
-            Self::verify_selected_raw_receipt_frame(
+            Self::read_selected_raw_receipt_frame(
                 &self.current_file, &self.root, self.capacity_bytes(), location, birth,
                 RawPositionedIo::SingleAttempt,
             )
@@ -10829,7 +10831,37 @@ impl LocalObjectStore {
         })
     }
 
-    fn fence_raw_checkpoint_predecessor(&mut self) {
+    /// Read the framed root from media. Only a strictly newer, unselected
+    /// append may hide the exact root birth immediately preceding the receipt.
+    pub(crate) fn read_live_clean_root(&self) -> Result<Vec<u8>> {
+        let key = crate::pool::Pool::canonical_root_key();
+        let invalid = || StoreError::InvalidOptions { reason: "selected raw Pool root is not live" };
+        let current = self.location_of(key).ok_or_else(invalid)?;
+        let receipt = self.location_of(crate::pool::canonical_root_receipt_key()).ok_or_else(invalid)?;
+        let root = if current.sequence < receipt.sequence {
+            current
+        } else if current.sequence > receipt.sequence {
+            let birth = receipt.sequence.checked_sub(1).ok_or_else(invalid)?;
+            let history = self.version_locations(key);
+            let i = history.binary_search_by_key(&birth, |root| root.sequence).map_err(|_| invalid())?;
+            let root = history[i];
+            if root.record_offset.checked_add(Self::checked_record_total_len_u64(root.payload_len))
+                != Some(receipt.record_offset)
+            {
+                return Err(invalid());
+            }
+            root
+        } else {
+            return Err(invalid());
+        };
+        if self.retired_raw_births.contains(&root.sequence) {
+            return Err(invalid());
+        }
+        let frame = self.read_indexed_raw_frame_once(root)?;
+        Self::decode_location_payload(root, frame.payload, frame.header.compression_algorithm)
+    }
+
+    pub(crate) fn fence_raw_checkpoint_predecessor(&mut self) {
         self.raw_span_transition_uncertain = true;
         if let Some(gate) = &self.pool_raw_mutation_allowed {
             gate.fence_transition();

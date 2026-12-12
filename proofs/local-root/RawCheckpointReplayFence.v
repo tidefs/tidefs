@@ -191,6 +191,31 @@ Print Assumptions clean_singleton_ack_requires_selected_frame.
 Print Assumptions clean_singleton_bad_selected_frame_fences.
 Print Assumptions clean_singleton_unread_selected_frame_refuses.
 
+(* On the ordinary raw singleton the selected receipt authenticates the
+   indexed Pool root. A clean barrier reads that root only after both prior
+   checks succeed, and never uses an older receipt or root as a fallback. *)
+Definition clean_singleton_choice selectors receipt root :=
+  exact_selected_receipt (exact_selected_receipt selectors receipt) root.
+
+Theorem clean_singleton_ack_requires_selected_root barrier selectors receipt root :
+  clean_volume_ack barrier (clean_singleton_choice selectors receipt root) = true <->
+  barrier = true /\ selectors = Exact /\ receipt = Exact /\ root = Exact.
+Proof. destruct barrier, selectors, receipt, root; simpl; intuition discriminate. Qed.
+
+Theorem clean_singleton_bad_selected_root_fences was_open :
+  clean_volume_ack true (clean_singleton_choice Exact Exact Diverged) = false /\
+  writer_open was_open (inspect (clean_singleton_choice Exact Exact Diverged)) = false.
+Proof. now split. Qed.
+
+Theorem clean_singleton_unread_selected_root_refuses was_open :
+  clean_volume_ack true (clean_singleton_choice Exact Exact ReadFailed) = false /\
+  writer_open was_open (inspect (clean_singleton_choice Exact Exact ReadFailed)) = was_open.
+Proof. now split. Qed.
+
+Print Assumptions clean_singleton_ack_requires_selected_root.
+Print Assumptions clean_singleton_bad_selected_root_fences.
+Print Assumptions clean_singleton_unread_selected_root_refuses.
+
 (* Each held member supplies its own identity-bound comparison result.
    An unreadable member cannot hide divergence on the other member. *)
 Definition mirror_choice (a b : replay) : replay :=
