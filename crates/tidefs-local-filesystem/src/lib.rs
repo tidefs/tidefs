@@ -3035,8 +3035,29 @@ impl SharedPoolDatasetOwner {
         })();
         let Some(read) = prepared else { return (owner, None); };
         drop(owner);
-        let retained = read.read_for_direct_io().ok().flatten();
-        (self.borrow_mut(), retained)
+        let Some(mut retained) = read.read_for_direct_io().ok().flatten() else {
+            return (self.borrow_mut(), None);
+        };
+        let owner = self.borrow_mut();
+        let tail = (|| {
+            let record = owner.inode(inode).ok()?;
+            if owner.has_buffered_file_state(inode)
+                || owner.inode_has_pending_sync_work(inode)
+                || !Self::plain_member_file(&owner, &record)
+                || record.nlink == 0
+                || owner.filesystem.allocator_policy.content_capacity_bytes != u64::MAX
+                || owner.filesystem.authenticated_content_allocation_cache.live_entries(&record).is_none()
+            {
+                // A cold capacity check must still authenticate all old rows.
+                return None;
+            }
+            owner.mounted_content_reader().capture_shrink_tail(&record, size, &retained).ok().flatten()
+        })();
+        let Some(tail) = tail else { return (owner, Some(retained)); };
+        drop(owner);
+        // Failure leaves the original guarded read authoritative.
+        let _ = retained.read_shrink_tail(tail);
+        (self.borrow_mut(), Some(retained))
     }
 
     fn punch_open_handle(
@@ -16323,6 +16344,9 @@ impl PoolDatasetOwner {
         record.data_version = tick;
         record.metadata_version = tick;
         Self::advance_subtree_revision(&mut record);
+        let shrink_tail = retained.and_then(|m| {
+            self.mounted_content_reader().current_shrink_tail(&old_record, m)
+        });
         let result = {
             let mut dedup = self.filesystem.dedup_index.borrow_mut();
             let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
@@ -16337,6 +16361,7 @@ impl PoolDatasetOwner {
                 overlay_offset,
                 overlay_bytes,
                 allow_holes,
+                shrink_tail,
                 dedup_index: &mut dedup,
                 #[cfg(feature = "quorum-write")]
                 quorum_store: self.filesystem.quorum_store.as_mut(),

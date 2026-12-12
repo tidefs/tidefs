@@ -365,6 +365,7 @@ pub(crate) struct WriteChunkedContentOverlay<'a, S: ContentWriteStore> {
     pub overlay_offset: u64,
     pub overlay_bytes: &'a [u8],
     pub allow_holes: bool,
+    pub shrink_tail: Option<(&'a ContentChunkRef, &'a [u8])>,
     pub dedup_index: &'a mut DedupIndex,
     #[cfg(feature = "quorum-write")]
     pub quorum_store: Option<&'a mut tidefs_quorum_write_runtime::QuorumObjectStore>,
@@ -746,6 +747,24 @@ pub(crate) struct MountedPatchPredecessor {
 pub(crate) struct RetainedPatchManifest {
     predecessor: MountedPatchPredecessor,
     birth: RawReceiptIdentity,
+    shrink_tail: Option<VerifiedShrinkTail>,
+}
+
+struct VerifiedShrinkTail {
+    row: ContentChunkRef,
+    birth: RawReceiptIdentity,
+    bytes: Vec<u8>,
+}
+
+impl RetainedPatchManifest {
+    pub(crate) fn read_shrink_tail(&mut self, captured: CapturedChunkPredecessor) -> Result<()> {
+        if let CapturedChunkPredecessor::Materialized { reference, birth, payload } = captured {
+            if let Some(bytes) = payload.decode(self.predecessor.inode_id, &reference)? {
+                self.shrink_tail = Some(VerifiedShrinkTail { row: reference, birth, bytes });
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct PatchManifestRead {
@@ -789,6 +808,7 @@ impl PatchManifestRead {
                 implicit_empty: false,
             },
             birth: self.birth,
+            shrink_tail: None,
         })
     }
 }
@@ -1020,6 +1040,36 @@ impl<'a> MountedContentReadAuthority<'a> {
             manifest: PatchManifestRead { birth, keyspace: self.keyspace, record: base.clone() },
             read,
         }))
+    }
+
+    pub(crate) fn capture_shrink_tail(
+        &self,
+        record: &InodeRecord,
+        size: u64,
+        retained: &RetainedPatchManifest,
+    ) -> Result<Option<CapturedChunkPredecessor>> {
+        let inode = record.inode_id;
+        let Some(ContentLayout::Chunked(layout)) = self.current_patch_layout(inode, record, retained) else {
+            return Ok(None);
+        };
+        let grain = u64::from(layout.chunk_size);
+        if grain != u64::from(content_chunk_size()) || size >= record.size || size % grain == 0 {
+            return Ok(None);
+        }
+        self.capture_chunk_from_layout(inode, layout, size / grain, true)
+            .map(|capture| capture.filter(|c| matches!(c, CapturedChunkPredecessor::Materialized { .. })))
+    }
+
+    pub(crate) fn current_shrink_tail<'manifest>(
+        &self,
+        record: &InodeRecord,
+        retained: &'manifest RetainedPatchManifest,
+    ) -> Option<(&'manifest ContentChunkRef, &'manifest [u8])> {
+        self.current_patch_layout(record.inode_id, record, retained)?;
+        let tail = retained.shrink_tail.as_ref()?;
+        let key = self.keyspace.content_chunk(record.inode_id, tail.row.data_version, tail.row.chunk_index);
+        (self.pool.raw_receipt_identity(DeviceIoClass::Data, key) == Some(tail.birth))
+            .then_some((&tail.row, tail.bytes.as_slice()))
     }
 
     pub(crate) fn capture_chunk_predecessors(
@@ -3540,6 +3590,7 @@ fn write_sparse_size_change<S: ContentWriteStore>(
         &mut tidefs_quorum_write_runtime::QuorumObjectStore,
     >,
     compression_policy: &ContentCompressionPolicy,
+    shrink_tail: Option<(&ContentChunkRef, &[u8])>,
 ) -> Result<ContentWriteOutcome> {
     let new_chunk_count = content_chunk_count(old_manifest.chunk_size, new_record.size)?;
     let max_retained_chunks = usize::try_from(new_chunk_count).unwrap_or(usize::MAX);
@@ -3559,9 +3610,18 @@ fn write_sparse_size_change<S: ContentWriteStore>(
             continue;
         }
 
-        let old_chunk = read_content_chunk_from_write_store(store, new_record.inode_id, old_ref)?;
-        let mut chunk_bytes = old_chunk.bytes.to_vec();
-        chunk_bytes.resize(expected_len as usize, 0);
+        let fresh;
+        let chunk_bytes = match shrink_tail {
+            Some((row, bytes)) if row == old_ref && expected_len < old_ref.len => {
+                &bytes[..expected_len as usize]
+            }
+            _ => {
+                let mut bytes = read_content_chunk_from_write_store(store, new_record.inode_id, old_ref)?.bytes;
+                bytes.resize(expected_len as usize, 0);
+                fresh = bytes;
+                &fresh
+            }
+        };
 
         let per_inode_key = content_chunk_object_key_for_version(
             new_record.inode_id,
@@ -3573,7 +3633,7 @@ fn write_sparse_size_change<S: ContentWriteStore>(
             store,
             new_record,
             old_ref.chunk_index,
-            &chunk_bytes,
+            chunk_bytes,
             dedup_index,
             #[cfg(feature = "quorum-write")]
             &mut quorum_store,
@@ -3798,6 +3858,7 @@ pub(crate) fn write_chunked_content_with_overlay<S: ContentWriteStore>(
         overlay_offset,
         overlay_bytes,
         allow_holes,
+        shrink_tail,
         dedup_index,
         #[cfg(feature = "quorum-write")]
         mut quorum_store,
@@ -3815,6 +3876,7 @@ pub(crate) fn write_chunked_content_with_overlay<S: ContentWriteStore>(
                 #[cfg(feature = "quorum-write")]
                 quorum_store,
                 compression_policy,
+                shrink_tail,
             );
         }
     }
@@ -6390,6 +6452,7 @@ mod tests {
             overlay_offset,
             overlay_bytes: overlay,
             allow_holes: true,
+            shrink_tail: None,
             dedup_index: &mut dedup_index,
             #[cfg(feature = "quorum-write")]
             quorum_store: None,
@@ -6427,6 +6490,7 @@ mod tests {
             overlay_offset,
             overlay_bytes: &payload,
             allow_holes: true,
+            shrink_tail: None,
             dedup_index: &mut dedup_index,
             #[cfg(feature = "quorum-write")]
             quorum_store: None,
