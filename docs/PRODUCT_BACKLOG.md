@@ -10971,6 +10971,11 @@ new file after acknowledged `fsync`. Scrub found damage outside the
 requested unit. The trial added one member data barrier; untraced
 write and mixed-workload timing remain open.
 
+**Taken — shared execution redesign:** time the authenticated range
+trial against both strict mounted controls on disposable Linux. Keep one
+executable, charge file and directory sync, and include exact reimport
+and whole-file reads. No production path change.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
