@@ -237,7 +237,7 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
 def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit,
              offset, status_mode, sibling_writer, observe_capacity, second_child, append_writer,
              directory_sync, file_sync, expect_wait, catalog_mode, punch_mode, second_file, placement, sparse,
-             short_read, second_handle, primary_reader, writer_manifest, reader_manifest, overwrite_admission, manifest_provider, manifest_error, manifest_close):
+             short_read, second_handle, primary_reader, writer_manifest, reader_manifest, overwrite_admission, manifest_provider, manifest_error, manifest_close, manifest_death):
     clean_env = dict(os.environ)
     if overwrite_admission in ("overwrite-eof", "overwrite-eof-gap"):
         # Leave committed bytes on both sides of the last chunk boundary.
@@ -411,14 +411,23 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if manifest_provider:
             sockets = row / "io"
             sockets.mkdir(mode=0o700)
-            with (row / "provider.log").open("xb") as log:
-                provider = sp.Popen([manifest_provider, sockets, "1"], env=child_env,
-                                    stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
-            deadline = time.monotonic() + 5
-            while not (sockets / "manifest-read").is_socket() and provider.poll() is None:
-                assert time.monotonic() < deadline, "provider socket absent"
-                time.sleep(.025)
-            assert provider.poll() is None, (row / "provider.log").read_text()
+            provider_env = child_env
+
+            def start_provider(phase):
+                with (row / f"provider-{phase}.log").open("xb") as log:
+                    process = sp.Popen([manifest_provider, sockets, "1"], env=provider_env,
+                                       stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
+                deadline = time.monotonic() + 5
+                while not (sockets / "manifest-read").is_socket() and process.poll() is None:
+                    if time.monotonic() >= deadline:
+                        process.kill()
+                        process.wait(timeout=5)
+                        raise AssertionError("provider socket absent")
+                    time.sleep(.025)
+                assert process.poll() is None, (row / f"provider-{phase}.log").read_text()
+                return process
+
+            provider = start_provider("initial")
             child_env = dict(env, TIDEFS_EXPERIMENT_HOST_MANIFEST_READ=str(sockets))
         owner = mount("cold", child_env)
         wait_ready(owner)
@@ -442,7 +451,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if placement:
             writer = start("write-A", writer_path)
         elif writer_manifest:
-            writer = start("manifest-writer-eio" if manifest_error else "manifest-writer", writer_path)
+            writer = start("manifest-writer-eio" if manifest_error or manifest_death else "manifest-writer", writer_path)
             if manifest_blocker:
                 blocker = start("write", blocker_path)
                 assert select([blocker.stdout], [], [], 5)[0]
@@ -692,13 +701,21 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             print("candidate: dirty close returned while original fsync was held", flush=True)
         if hold_sync:
             os.write(sync_gate, b"g")
-        os.write(gate, b"e" if manifest_error else b"g")
-        if manifest_error:
+        if manifest_death:
+            provider.kill()
+            assert provider.wait(timeout=5) == -signal.SIGKILL
+        else:
+            os.write(gate, b"e" if manifest_error else b"g")
+        if manifest_error or manifest_death:
             assert select([writer.stdout], [], [], 5)[0] and writer.stdout.readline() == b"EIO\n"
             arm.unlink()
+            if manifest_death:
+                (sockets / "manifest-read").unlink()
+                provider = start_provider("replacement")
             writer.stdin.write(b"g")
             writer.stdin.flush()
-            print("host failure reached fsync as EIO; retrying on the same handle", flush=True)
+            fault = "worker death" if manifest_death else "host read failure"
+            print(f"{fault} reached fsync as EIO; retrying on the same handle", flush=True)
         if pressure:
             assert select([reader.stdout], [], [], 10)[0], "append did not return after manifest release"
             assert reader.stdout.readline() == b"ENOSPC\n"
@@ -961,7 +978,10 @@ if __name__ == "__main__":
         parser.add_argument("--manifest-error", action="store_true", help="fail the held provider read and retry fsync")
         parser.add_argument("--manifest-close", choices=("overlap", "blocked"),
                             help="close a different dirty file while hosted fsync waits for its manifest")
+        parser.add_argument("--manifest-death", action="store_true", help="kill the held host worker process and retry fsync")
         args = parser.parse_args()
+        if args.manifest_death and (not args.manifest_provider or args.manifest_error or args.manifest_close):
+            parser.error("--manifest-death requires --manifest-provider without other manifest faults")
         if args.manifest_close and (not args.manifest_provider or args.manifest_error):
             parser.error("--manifest-close requires --manifest-provider without --manifest-error")
         if args.manifest_error and not args.manifest_provider:
@@ -1070,4 +1090,4 @@ if __name__ == "__main__":
                  args.short_read, args.second_handle, args.primary_reader, args.writer_manifest,
                  args.reader_manifest, args.overwrite_admission,
                  args.manifest_provider.resolve(strict=True) if args.manifest_provider else None,
-                 args.manifest_error, args.manifest_close)
+                 args.manifest_error, args.manifest_close, args.manifest_death)
