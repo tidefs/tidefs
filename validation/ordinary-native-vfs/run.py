@@ -64,6 +64,8 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra=""):
               'repairseal': 'M3:ordinary-repairseal-cut',
               'partfault': 'M3:ordinary-partfault-cut',
               'partnext': 'M3:ordinary-partnext-cut',
+              'live': 'M3:ordinary-live-cut',
+              'livefault': 'M3:ordinary-livefault-cut',
               'foldretirefault': 'M3:ordinary-foldretirefault-cut',
               'resumezero': 'M3:ordinary-native-resume-ack',
               'resumeone': 'M3:ordinary-native-resume-ack',
@@ -257,6 +259,44 @@ def selected_payload_damage(disk):
         os.fsync(fh.fileno())
     output = boot(arm, 'inline', 'pendingbad')
     assert f'ordinary member: payload checksum mismatch at {payload}' in output, output[-6000:]
+
+
+def native_live_fold(seed):
+    slots = (282624, 286720, 290816)
+    def selected(path):
+        with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+            return [media[o:o + 80] for o in slots]
+    original = selected(seed)
+    assert original == [original[0]] * 3
+    generation, birth = struct.unpack_from('<QQ', original[0])
+    conf = evidence / 'native-live-fold-fault.conf'
+    # Match the first normal's sector. The lower request may combine
+    # both normals and report the earlier sector as its starting offset.
+    first_sector = slots[(generation + 1) & 1] // 512
+    conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                    f'sector = "{first_sector}"\n')
+    for armed in (True, False):
+        image = work / ('live-fold-fault.raw' if armed else 'live-fold-clean.raw')
+        sp.run(['cp', '--sparse=always', seed, image], check=True)
+        suffix = 'prepared' if armed else 'clean'
+        if armed:
+            output = boot(image, 'inline', 'livefault', fault=f'blkdebug:{conf}:{image}')
+            assert 'I/O error, dev vda' in output and 'Structure needs cleaning' in output
+            staged = selected(image)
+            assert staged[:2] == original[:2]
+            assert u64(staged[2], 0) == generation + 1 and u64(staged[2], 8) > birth
+            boot(image, 'inline', 'pending', 'livefold-fault-pending')
+            boot(image, 'inline', 'partnext', 'livefold-prepared-continue')
+            assert selected(image) == [staged[2]] * 3
+        else:
+            boot(image, 'inline', 'live')
+        final = selected(image)
+        assert final == [final[0]] * 3 and u64(final[0], 0) == generation + 1
+        assert u64(final[0], 8) > birth
+        boot(image, 'inline', 'partcheck', f'livefold-{suffix}-reopen')
+        (evidence / f'native-live-fold-{suffix}.txt').write_text(
+            f'old-birth={birth} new-birth={u64(final[0], 8)} repaired-witness={armed}\n')
+        image.unlink()
 
 
 def native_partial_fold(full):
@@ -601,6 +641,7 @@ for shape in ('inline', 'indexed', 'sparse'):
 
     if shape == 'inline':
         native_whole_fold(disk)
+        native_live_fold(disk)
         fault_arms(disk)
         for phase in ('write', 'cut'):
             changed = work / f'{phase}.raw'

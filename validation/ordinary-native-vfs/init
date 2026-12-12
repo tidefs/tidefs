@@ -317,6 +317,19 @@ foldcut)
     tidefsctl filesystem mount "$target" /child
     $bb cat /owner.log
     exit 18;;
+live|livefault)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
+    /bin/check-write "$phase" /native/subdir/ordinary
+    if [ "$phase" = livefault ]; then
+        $bb umount /native
+        if tidefsctl filesystem mount "$target" /native --owner kernel --range-writes >/refusal 2>&1; then exit 33; fi
+        $bb grep -F 'Structure needs cleaning' /refusal
+    fi
+    echo "M3:ordinary-$phase-cut"
+    while :; do $bb sleep 1; done;;
 partfault|partnext)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb insmod /vfs.ko

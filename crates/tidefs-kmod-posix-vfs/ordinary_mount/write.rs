@@ -72,6 +72,28 @@ impl Writer {
         self.fenced
     }
 
+    pub(super) fn fence(&mut self) {
+        self.fenced = true;
+    }
+
+    pub(super) fn at_checkpoint_limit(
+        &self,
+        ns: &Namespace,
+        inode: u64,
+        start: u64,
+        len: usize,
+    ) -> Result<bool> {
+        self.check()?;
+        if self.covered_head != 0 || self.next_entry_id != MAX_RANGES as u64 {
+            return Ok(false);
+        }
+        if len == 0 || len > MAX_BYTES {
+            return Err(unsupported());
+        }
+        ns.overwrite_base(inode, start, len)?;
+        Ok(self.ranges.0.iter().all(|row| row.inode == inode))
+    }
+
     fn check(&self) -> Result<()> {
         if self.fenced {
             return Err(code::EIO);

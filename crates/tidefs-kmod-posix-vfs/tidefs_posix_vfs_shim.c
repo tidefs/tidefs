@@ -7572,6 +7572,13 @@ out_free:
 #include "ordinary_owner.h"
 
 #define TIDEFS_ORDINARY_KEY_BYTES 32
+void tidefs_ordinary_clear_mount_key(u8 *key);
+
+void tidefs_ordinary_clear_mount_key(u8 *key)
+{
+	memzero_explicit(key, TIDEFS_ORDINARY_KEY_BYTES);
+}
+
 bool tidefs_ordinary_mac_matches(const u8 *expected, const u8 *recorded);
 
 bool tidefs_ordinary_mac_matches(const u8 *expected, const u8 *recorded)

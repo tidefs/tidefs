@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define REQUIRE(expr) do { \
@@ -151,7 +152,9 @@ int main(int argc, char **argv)
         REQUIRE(close(fd) == 0 && close(buffered) == 0);
         return 0;
     }
-    REQUIRE(!strcmp(argv[1], "write"));
+    const int live = !strcmp(argv[1], "live");
+    const int livefault = !strcmp(argv[1], "livefault");
+    REQUIRE(!strcmp(argv[1], "write") || live || livefault);
     content(buffered, old);
     fd = open(argv[2], O_RDWR | O_CLOEXEC);
     REQUIRE(fd >= 0);
@@ -173,9 +176,26 @@ int main(int argc, char **argv)
         REQUIRE(pwrite(fd, i & 1 ? "O" : "o", 1, 0) == 1);
     REQUIRE(fdatasync(fd) == 0);
     content(buffered, new);
-    REQUIRE(pwrite(fd, "bad", 3, 0) == -1 && errno == ENOSPC);
     REQUIRE(fsync(fd) == -1 && errno == EOPNOTSUPP);
-    content(buffered, new);
+    if (live) {
+        struct stat before, after, observer;
+        REQUIRE(fstat(fd, &before) == 0);
+        REQUIRE(pwrite(fd, "!", 1, 24) == 1);
+        REQUIRE(fdatasync(fd) == 0);
+        content(buffered, "Ordinary frZYh FSlesyste!\n");
+        REQUIRE(fstat(fd, &after) == 0 && fstat(buffered, &observer) == 0);
+        REQUIRE(before.st_dev == after.st_dev && before.st_ino == after.st_ino);
+        REQUIRE(after.st_dev == observer.st_dev && after.st_ino == observer.st_ino);
+        REQUIRE(after.st_nlink == before.st_nlink && after.st_size == before.st_size);
+    } else if (livefault) {
+        char byte;
+        REQUIRE(pwrite(fd, "!", 1, 24) == -1 && errno == EIO);
+        REQUIRE(pread(buffered, &byte, 1, 0) == -1 && errno == EIO);
+        REQUIRE(pwrite(fd, "!", 1, 24) == -1 && errno == EIO);
+        REQUIRE(fdatasync(fd) == -1 && errno == EIO);
+    } else {
+        content(buffered, new);
+    }
     REQUIRE(close(fd) == 0 && close(buffered) == 0);
     return 0;
 }

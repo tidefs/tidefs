@@ -21,6 +21,7 @@ use core::{cell::UnsafeCell, ffi::c_void, slice, str};
 use kernel::{alloc::KBox, error::code, prelude::*};
 
 unsafe extern "C" {
+    fn tidefs_ordinary_clear_mount_key(key: *mut u8);
     fn tidefs_ordinary_mac_matches(expected: *const u8, recorded: *const u8) -> bool;
 }
 
@@ -204,19 +205,73 @@ struct Mount {
     // writable view uses it for I/O after verification; the C mutex orders
     // all access to writer, including reads of its published data.
     borrowed: *const Member,
-    writer: UnsafeCell<Option<write::Writer>>,
+    live: UnsafeCell<Option<Live>>,
     _member: Option<Member>,
     _owned: Option<OwnedMount>,
+}
+
+/// The C I/O mutex protects this state including the lifetime of borrowed
+/// data slices. Namespace lookups never refer to it; they use the original
+/// mounted namespace, which a bounded data-only checkpoint cannot change.
+struct Live {
+    current: Option<namespace::Namespace>,
+    writer: write::Writer,
+    target: KVVec<u8>,
+    key: [u8; 32],
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        // SAFETY: this is the unique owned 32-byte mount key.
+        unsafe { tidefs_ordinary_clear_mount_key(self.key.as_mut_ptr()) };
+    }
+}
+
+impl Live {
+    fn for_mount(writer: write::Writer, target: &str) -> Result<Self> {
+        let mut name = KVVec::new();
+        name.extend_from_slice(target.as_bytes(), GFP_KERNEL)?;
+        Ok(Self {
+            current: None,
+            writer,
+            target: name,
+            key: [0; 32],
+        })
+    }
+
+    #[inline(never)]
+    fn checkpoint(&mut self, member: &Member) -> Result<()> {
+        let target = str::from_utf8(&self.target).map_err(|_| ordinary::dirty())?;
+        let mut started = false;
+        let selected = verify_root(member, target, &self.key, true, true, &mut started);
+        if !started {
+            return selected.and(Err(code::ENOSPC));
+        }
+        match selected {
+            Ok((ns, _, Some(writer))) => {
+                self.current = Some(ns);
+                self.writer = writer;
+                Ok(())
+            }
+            result => {
+                // The old append cursor can no longer be trusted after any
+                // publication write. Keep it fenced even if re-admission
+                // could not allocate or did not return writable custody.
+                self.writer.fence();
+                result.and(Err(ordinary::dirty()))
+            }
+        }
+    }
 }
 
 impl Drop for Mount {
     fn drop(&mut self) {
         if let Some(owner) = &self._owned {
             if self
-                .writer
+                .live
                 .get_mut()
                 .as_ref()
-                .is_some_and(write::Writer::is_fenced)
+                .is_some_and(|live| live.writer.is_fenced())
             {
                 // SAFETY: this mount still owns the reservation. Record the
                 // fence before its destructor releases the final borrow.
@@ -285,18 +340,24 @@ unsafe extern "C" fn tidefs_ordinary_open_owned(
                         }
                     },
                 )?;
-            *out = KBox::into_raw(KBox::new(
+            let live = writer
+                .map(|writer| Live::for_mount(writer, name))
+                .transpose()?;
+            let mut mount = KBox::new(
                 Mount {
                     namespace,
                     ranges,
                     borrowed,
-                    writer: UnsafeCell::new(writer),
+                    live: UnsafeCell::new(live),
                     _member: None,
                     _owned: Some(owned),
                 },
                 GFP_KERNEL,
-            )?)
-            .cast();
+            )?;
+            if let Some(live) = mount.live.get_mut() {
+                live.key.copy_from_slice(&*key);
+            }
+            *out = KBox::into_raw(mount).cast();
             Ok(())
         })()
     };
@@ -317,14 +378,14 @@ unsafe extern "C" fn tidefs_ordinary_open(
             let name =
                 str::from_utf8(slice::from_raw_parts(name, len)).map_err(|_| code::EINVAL)?;
             let member = Member::claim_file(input, false)?;
-            let (namespace, ranges, writer) =
+            let (namespace, ranges, _) =
                 verify_root(&member, name, &*key, false, false, &mut false)?;
             *out = KBox::into_raw(KBox::new(
                 Mount {
                     namespace,
                     ranges,
                     borrowed: core::ptr::null(),
-                    writer: UnsafeCell::new(writer),
+                    live: UnsafeCell::new(None),
                     _member: Some(member),
                     _owned: None,
                 },
@@ -418,8 +479,13 @@ unsafe extern "C" fn tidefs_ordinary_segment(
     // SAFETY: C pins the superblock and holds its ordinary writable I/O
     // lock when there is a writer. Published bytes are never changed.
     let state = unsafe { &*mount.cast::<Mount>() };
-    let result = match unsafe { &*state.writer.get() } {
-        Some(writer) => writer.segment(&state.namespace, n, offset, len),
+    let result = match unsafe { &*state.live.get() } {
+        Some(live) => live.writer.segment(
+            live.current.as_ref().unwrap_or(&state.namespace),
+            n,
+            offset,
+            len,
+        ),
         None => state.ranges.segment(&state.namespace, n, offset, len),
     };
     match result {
@@ -443,18 +509,26 @@ unsafe extern "C" fn tidefs_ordinary_write(
     // SAFETY: the C caller pins the bounded buffer and the exclusive mount
     // reservation, and orders every writer access under its I/O mutex.
     let result = unsafe {
-        let state = &*mount.cast::<Mount>();
-        match &mut *state.writer.get() {
-            Some(writer) => writer.overwrite(
-                &*state.borrowed,
-                &state.namespace,
+        (|| {
+            let state = &*mount.cast::<Mount>();
+            let live = (&mut *state.live.get()).as_mut().ok_or(code::EROFS)?;
+            let member = &*state.borrowed;
+            let before = live.current.as_ref().unwrap_or(&state.namespace);
+            if live
+                .writer
+                .at_checkpoint_limit(before, inode, offset, len)?
+            {
+                live.checkpoint(member)?;
+            }
+            live.writer.overwrite(
+                member,
+                live.current.as_ref().unwrap_or(&state.namespace),
                 inode,
                 offset,
                 slice::from_raw_parts(bytes, len),
                 timestamp,
-            ),
-            None => Err(code::EROFS),
-        }
+            )
+        })()
     };
     result.map_or_else(|e| e.to_errno(), |()| 0)
 }
@@ -462,9 +536,8 @@ unsafe extern "C" fn tidefs_ordinary_write(
 #[no_mangle]
 unsafe extern "C" fn tidefs_ordinary_check(mount: *const c_void, datasync: bool) -> i32 {
     // SAFETY: C pins the superblock and orders access under the I/O mutex.
-    let writer = unsafe { &*(*mount.cast::<Mount>()).writer.get() };
-    writer
-        .as_ref()
-        .map_or(Ok(()), |writer| writer.sync(datasync))
+    let live = unsafe { &*(*mount.cast::<Mount>()).live.get() };
+    live.as_ref()
+        .map_or(Ok(()), |live| live.writer.sync(datasync))
         .map_or_else(|e| e.to_errno(), |()| 0)
 }
