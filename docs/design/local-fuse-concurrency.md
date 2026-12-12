@@ -360,6 +360,10 @@ On a small host, reserve only as much as the useful concurrency warrants.
 On a wide host, make the reservation local to the backing queue rather
 than introducing one host-wide lock on every I/O.
 
+Slot and byte reservations do not fund service on a shared backing queue.
+The [deferred service budget](deferred-service-budget.md) keeps foreground,
+control, and durable drain capacity separate before admitting optional work.
+
 ### Linux backend drain probe
 
 Three diagnostic runs on Linux `7.0.0-44-generic` used one `io_uring`

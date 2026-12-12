@@ -15146,10 +15146,13 @@ all three mounts. This checks residency isolation and read correctness, not
 tail-latency isolation: the rereads may have hit the Linux page cache. It
 does not qualify mounted performance or a node-wide or cluster-wide limit.
 
-**Taken — snajpagent, reserve directional service for rebake and ingest drain.**
-Specify what one bounded step must reserve on a shared bottleneck and
-what admission does when foreground and durable progress do not fit.
-Design and model only; no worker, mounted carrier, or Store change.
+**Designed — reserve directional service for rebake and ingest drain.**
+The [deferred service budget](design/deferred-service-budget.md) reserves
+foreground, control and durable drain service before allowing an optional
+step on a shared bottleneck. Missing bounds or excessive blocking refuse
+before issue. An outstanding step carries its charge into the next
+window. The mounted service bound and performance comparison remain open;
+no worker, carrier or Store behavior changed.
 
 **With a busy peer, CPU locality traded aggregate bandwidth for foreground tail.**
 The [paced-reader comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-under-independent-read-load)
