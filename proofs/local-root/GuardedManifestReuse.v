@@ -145,6 +145,23 @@ Section ShrinkTail.
   Proof. destruct row; reflexivity. Qed.
 End ShrinkTail.
 
+Section GrowTail.
+  Variable zero_extend : nat -> nat -> list nat -> list nat.
+
+  (* Reuse the same decoded row only at its current birth. The requested
+     length and original encoded length still govern zero padding. *)
+  Definition grow_tail same_row same_birth (verified : option (list nat)) fresh old_len new_len :=
+    zero_extend old_len new_len
+      (if (same_row && same_birth)%bool then
+         match verified with Some bytes => bytes | None => fresh end
+       else fresh).
+
+  Theorem grow_tail_matches_guarded row birth verified fresh old_len new_len :
+    (forall bytes, row = true -> birth = true -> verified = Some bytes -> bytes = fresh) ->
+    grow_tail row birth verified fresh old_len new_len = zero_extend old_len new_len fresh.
+  Proof. destruct row, birth, verified; cbn; auto. intros Equal. now rewrite (Equal l). Qed.
+End GrowTail.
+
 Section ColdAllocation.
   Context {Allocation : Type}.
 
