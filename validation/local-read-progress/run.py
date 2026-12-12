@@ -55,7 +55,9 @@ SHRINK_COLD_BATCH = ("shrink-cold-batch", "shrink-cold-removed", SHRINK_OWNER_LO
 SHRINK_COLD_SEAL = "shrink-cold-seal"
 SHRINK_WARM_SEAL = "shrink-warm-seal"
 SHRINK_ALIGNED_MANIFEST = ("shrink-aligned-warm-seal", "shrink-aligned-cold-seal")
+SHRINK_ZERO_MANIFEST = ("shrink-zero-warm-seal", "shrink-zero-cold-seal")
 SHRINK = {**BUFFERED_SHRINK, "shrink-clean": 2 * CHUNK + 4096,
+          **dict.fromkeys(SHRINK_ZERO_MANIFEST, 0),
           **dict.fromkeys(SHRINK_ALIGNED_MANIFEST, 2 * CHUNK),
           **dict.fromkeys((*SHRINK_TAIL, *SHRINK_COLD_BATCH, SHRINK_COLD_SEAL, SHRINK_WARM_SEAL), 2 * CHUNK + 4096)}
 GROW_TAIL = ("grow-tail", "grow-tail-cold")
@@ -94,6 +96,10 @@ def punch(fd, offset, length):
     if fallocate(fd, 0x03, offset, length) != 0:  # KEEP_SIZE | PUNCH_HOLE
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error))
+
+
+def resize_size(kind, offset):
+    return 0 if kind in SHRINK_ZERO_MANIFEST else offset + RESIZE[kind]
 
 
 def actor(kind, path, offset, keep_open, read_len, second_handle):
@@ -172,7 +178,7 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
                 print("staged", flush=True)
             assert sys.stdin.buffer.read(1) == b"g"
             if kind in RESIZE:
-                os.ftruncate(f.fileno(), offset + RESIZE[kind])
+                os.ftruncate(f.fileno(), resize_size(kind, offset))
                 print("truncated", flush=True)
                 os.fsync(f.fileno())
                 print("verified", flush=True)
@@ -416,7 +422,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                                    *GROW_ALIGNED_ROWS, *GROW_WITHIN_TAIL):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "shrink-tail"
         elif overwrite_admission in (*GROW_SECOND_MANIFEST, *COUNTED_MANIFEST, *WARM_TAIL_SEAL,
-                                     *SHRINK_ALIGNED_MANIFEST):
+                                     *SHRINK_ALIGNED_MANIFEST, *SHRINK_ZERO_MANIFEST):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "second"
         elif reader_manifest or overwrite_admission:
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "first"
@@ -508,7 +514,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             writer.stdin.flush()
             assert select([writer.stdout], [], [], 5)[0] and writer.stdout.readline() == b"staged\n"
         if overwrite_admission in ("shrink-tail", "grow-tail", "grow-within-tail-warm", "grow-second-manifest",
-                                   *WARM_TAIL_SEAL, "shrink-aligned-warm-seal"):
+                                   *WARM_TAIL_SEAL, "shrink-aligned-warm-seal", "shrink-zero-warm-seal"):
             # Populate the exact allocation cache through a real write and
             # sync, without replacing the selected tail chunk.
             with second_path.open("r+b", buffering=0) as f:
@@ -813,7 +819,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                     untouched = expected_read[:offset].ljust(offset, b"\0")
                     expected_read = untouched + patch + expected_read[offset + len(patch):]
                 if overwrite_admission in SHRINK:
-                    cut = offset + SHRINK[overwrite_admission]
+                    cut = resize_size(overwrite_admission, offset)
                     expected_read = readable[:cut]
                     if overwrite_admission in BUFFERED_SHRINK:
                         expected_read = readable[:offset] + UPDATE[:CHUNK] + readable[offset + CHUNK:cut]
