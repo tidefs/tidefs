@@ -49,7 +49,7 @@ def ublk_devices():
 
 @contextlib.contextmanager
 def attach(args, log, packs=None, trace=None, short_root=None, *, expect_fenced=False, with_pid=False,
-           existing=(), trace_opens=False):
+           existing=(), trace_opens=False, trace_calls=None):
     existing = {p.name for p in existing}
     assert ublk_devices() == existing
     if packs is not None:
@@ -57,7 +57,7 @@ def attach(args, log, packs=None, trace=None, short_root=None, *, expect_fenced=
     if trace is not None:
         # Attaching to a live ublk process can interrupt its io_uring wait.
         # Start tracing before launch; -D keeps the CLI our direct child.
-        calls = 'pread64,openat' if trace_opens else 'pread64'
+        calls = trace_calls or ('pread64,openat' if trace_opens else 'pread64')
         args = ['strace', '-D', '-f', '-qq', '-ttt', '-yy', '-s', '256' if trace_opens else '0',
                 '-e', f'trace={calls}', '-e', 'signal=none', '-o', trace, *(short_root or ()), '--', *args]
     with log.open('xb') as fd:

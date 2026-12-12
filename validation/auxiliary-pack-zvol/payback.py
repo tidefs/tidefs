@@ -19,7 +19,7 @@ WINDOW = 1024
 PERIOD_NS = 1_500_000
 
 
-def reads(disk, data, offsets):
+def reads(disk, data, offsets, *, intervals=None):
     with fixture.direct(disk, os.O_RDONLY) as fd, mmap.mmap(-1, SIZE) as page:
         start = time.monotonic_ns()
         rows = []
@@ -29,7 +29,10 @@ def reads(disk, data, offsets):
             if remaining > 0:
                 time.sleep(remaining / 1e9)
             dispatched = time.monotonic_ns()
+            trace_start = time.time_ns() if intervals is not None else None
             count = os.preadv(fd, [page], at)
+            if intervals is not None:
+                intervals.append((trace_start, time.time_ns()))
             finished = time.monotonic_ns()
             assert count == SIZE and page[:] == data[at:at + SIZE], (disk, at, count)
             rows.append((finished - offered, finished - dispatched))
