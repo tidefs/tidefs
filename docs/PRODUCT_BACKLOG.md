@@ -533,6 +533,9 @@ evidence that it used combined file preparation.
      without a second decrement. Contrast a cut before the handoff sync
      and a missing receipt on the rebuilt pair. Neither permits treating
      the queue as clean. Compare the quote with physical writes and reuse.
+  5. **Taken — session six, design and model only:** specify recurrence
+     of an immutable page after a split retirement. Session two retains
+     mirror recovery, joint installation and the mixed-grant runs.
 - **Share preparation without sharing replies.** Extend the existing
   [transaction buffer work](design/transaction-writeback.md#implementation-pieces-contributors-can-take).
   Move physical batch eligibility out of file and volume branches into
