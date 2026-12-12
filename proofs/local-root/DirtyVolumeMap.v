@@ -396,3 +396,11 @@ Theorem flush_branch_matches_guarded
   publish (if flush_branch_current parent child then loaded else fresh) capacity =
   publish fresh capacity.
 Proof. destruct (flush_branch_current parent child); [intros Same; now rewrite (Same eq_refl)|easy]. Qed.
+
+Definition flush_branches_current parent left right :=
+  flush_branch_current (flush_branch_current parent left) right.
+
+Theorem flush_branches_require_every_observation parent left right :
+  flush_branches_current parent left right = true ->
+  parent = true /\ left <> Some false /\ right <> Some false.
+Proof. destruct parent, left as [[]|], right as [[]|]; cbn; intuition discriminate. Qed.
