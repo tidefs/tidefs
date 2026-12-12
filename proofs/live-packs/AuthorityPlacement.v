@@ -112,6 +112,14 @@ Theorem no_partial_name n : named (cut None n)=None \/ named (cut None n)=Some t
 Proof. destruct n as [|[|[|[|[|n]]]]];cbn;auto. Qed.
 Theorem no_replacement valid n : named (cut (Some valid) n)=Some valid.
 Proof. destruct n as [|[|[|[|[|n]]]]];reflexivity. Qed.
+(* Body, header and sync failures can drop the unnamed attempt without
+   acquiring a name or changing a preexisting name. The next attempt
+   starts from an empty inode, regardless of partial completion. *)
+Theorem failed_before_link_preserves_name initial n : n <= 3 ->
+  named (cut initial n) = initial.
+Proof. destruct n as [|[|[|[|n]]]]; try reflexivity; lia. Qed.
+Print Assumptions failed_before_link_preserves_name.
+
 Theorem all_steps_expose_stable : named (cut None 4)=Some true.
 Proof. reflexivity. Qed.
 Definition spelling op := match op with Body=>"Part::Body"|Header=>"Part::Header"

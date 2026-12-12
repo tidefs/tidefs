@@ -72,6 +72,7 @@ LIVE_QUOTA_OWNER = sys.argv[4:] == ['live-quota-owner'] or UNMARKED_QUOTA_OWNER
 PAYLOAD_FAULT = sys.argv[4:] == ['payload-fault']
 BUSY = sys.argv[4:] == ['busy-directory']
 ANONYMOUS = sys.argv[4:] == ['anonymous-stage']
+STAGE_EIO = sys.argv[4:] in (['anonymous-write-eio'], ['anonymous-sync-eio'], ['anonymous-sync-eio-control'])
 READONLY_S3 = sys.argv[4:] == ['readonly-tier-s3']
 READONLY_TIER = sys.argv[4:] == ['readonly-tier'] or READONLY_S3
 PREFIX_STALE = sys.argv[4:] == ['readonly-prefix-stale-s3']
@@ -84,7 +85,7 @@ INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
 assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, BUSY,
-                               ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP))
+                               ANONYMOUS, STAGE_EIO, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -146,7 +147,7 @@ class Volume:
                  mirror=(), retire_gate=None, pack_dir=None, stage_gate=None, create_trace=None,
                  link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False, mirror_read_gate=None, link_readback=False, stop_timeout=20,
                  quota_identity=None, stage_release=None, quota_max_kib=None, require_quota_owner=False,
-                 pack_trace=None, alloc_probe=None, quota_max_inodes=None):
+                 pack_trace=None, alloc_probe=None, quota_max_inodes=None, stage_fail=None):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -189,6 +190,8 @@ class Volume:
                        TIDEFS_TEST_STAGE_GATE=str(stage_gate))
             if stage_release is not None:
                 env['TIDEFS_TEST_STAGE_RELEASE'] = str(stage_release)
+            if stage_fail is not None:
+                env['TIDEFS_TEST_STAGE_FAIL'] = stage_fail
         if link_sync_gate is not None:
             assert env is None
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-link-sync.so'),
@@ -1641,6 +1644,63 @@ def readonly_tier(left, right):
         print('PASS: local follow recovered from EROFS on the same ublk; strict copy did not retry', flush=True)
 
 
+def anonymous_io_failure(left, right):
+    phase = 'write' if sys.argv[4] == 'anonymous-write-eio' else 'sync'
+    control = sys.argv[4].endswith('-control')
+    gate, faults = ROOT / 'stage-fault', ROOT / 'stage-fault.failed'
+    tail = 2 * BLOCK
+
+    def observed_faults():
+        return faults.read_text().splitlines() if faults.exists() else []
+
+    with left.attached('stage-io', follow=True, stage_gate=gate, stage_fail=phase) as (a, alog), \
+            right.attached('stage-io', follow=True) as (b, blog):
+        head = installed(left, a, 0x21)
+        sibling = installed(right, b, 0x32)
+        old = head.stat().st_ino, sibling.stat().st_ino
+        seq = left.diskseq, right.diskseq
+        worker = Path(f'/proc/{left.pid}/task', pack_thread(left.pid))
+        gate.touch()
+        write(a, 0x42, tail)
+        try:
+            count = 1 if control else 2
+            until(lambda: len(observed_faults()) >= count, alog.read_text)
+            row = f'{phase} {0 if phase == "write" else 3 * BLOCK}'
+            assert observed_faults() == [row] * count, observed_faults()
+            assert left.packs() == {head} and quota(21) == 4 * BLOCK
+            assert_pack_reads(head, a, 0x21)
+            exact(a, 0x42, tail)
+            exact(a, 0, BLOCK)
+            assert_pack_reads(sibling, b, 0x32)
+        finally:
+            gate.unlink()
+        if control:
+            until(lambda: not worker.exists(), alog.read_text)
+            assert left.packs() == {head} and observed_faults() == [row]
+        else:
+            new, = until(lambda: left.packs() - {head}, alog.read_text)
+            assert_pack_reads(new, a, 0x42, tail)
+            assert quota(21) == 7 * BLOCK
+        assert_pack_reads(head, a, 0x21)
+        assert_pack_reads(sibling, b, 0x32)
+        assert (head.stat().st_ino, sibling.stat().st_ino) == old
+        assert (left.diskseq, right.diskseq) == seq
+    assert not left.packs() and not right.packs() and (quota(21), quota(22)) == (BLOCK, BLOCK)
+    stats = alog.read_text()
+    if control:
+        assert 'error=Some' in stats and 'Input/output error' in stats, stats
+    else:
+        assert f'auxiliary pack unnamed write or sync failures: {count}' in stats and ' error=None' in stats, stats
+    for volume, initial in ((left, 0x21), (right, 0x32)):
+        with volume.attached('stage-io-cold', readonly=True) as (disk, _):
+            exact(disk, initial)
+            exact(disk, 0, BLOCK)
+            exact(disk, 0x42 if volume is left else 0, tail)
+    print(stats, blog.read_text(), sep='', end='', flush=True)
+    print(f'PASS: {phase} EIO x{count}; {"control worker stopped" if control else "same attachment recovered"}; '
+          'kept original packs, quota and exact cold bytes', flush=True)
+
+
 def anonymous_stage(left, right):
     project = left.project
     assert right.project == project and quota(project) == 2 * BLOCK
@@ -2993,6 +3053,10 @@ if SLOT_REUSE:
 
 if READONLY_TIER:
     readonly_tier(left, right)
+    sys.exit(0)
+
+if STAGE_EIO:
+    anonymous_io_failure(left, right)
     sys.exit(0)
 
 if ANONYMOUS:
