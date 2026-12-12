@@ -4368,6 +4368,12 @@ impl LocalObjectStore {
             .map(|capacity| (&self.current_file, capacity))
     }
 
+    pub(crate) fn has_reserved_intent_arena(&self) -> bool {
+        self.block_device_capacity.is_some_and(|capacity| {
+            self.block_data_end < capacity.saturating_sub(POOL_LABEL_SIZE as u64)
+        })
+    }
+
     /// Total raw storage capacity in bytes (segment_count * max_segment_bytes).
     ///
     /// This is the configured capacity ceiling, not the current live-byte

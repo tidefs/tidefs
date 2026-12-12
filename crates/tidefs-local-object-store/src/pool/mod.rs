@@ -5321,6 +5321,10 @@ impl Pool {
                 .ok_or(StoreError::InvalidOptions {
                     reason: "pool export missing device config",
                 })?;
+            if device.store().has_reserved_intent_arena() {
+                export_reserved_member_label(device, &config.path)?;
+                continue;
+            }
             let label = self.build_label(i, device);
             write_pool_label_with_lifecycle(
                 config,
@@ -5330,6 +5334,22 @@ impl Pool {
                 self.label_lifecycle.as_ref(),
                 "pool_export_write_label",
             )?;
+        }
+        Ok(())
+    }
+
+    fn has_reserved_intent_arena(&self) -> bool {
+        // Admission limits the reserved layout to a singleton.
+        self.devices.len() == 1 && self.devices[0].store().has_reserved_intent_arena()
+    }
+
+    /// Check before a mounted caller drains or changes the member topology.
+    #[doc(hidden)]
+    pub fn ensure_topology_change_supported(&self) -> Result<()> {
+        if self.has_reserved_intent_arena() {
+            return Err(StoreError::InvalidOptions {
+                reason: "reserved intent arena does not support member topology changes",
+            });
         }
         Ok(())
     }
@@ -5549,6 +5569,7 @@ impl Pool {
         payload: Vec<u8>,
         operation: &'static str,
     ) -> Result<()> {
+        self.ensure_topology_change_supported()?;
         let next = self.next_lifecycle_record(kind, payload)?;
         for (device_index, device) in self.devices.iter().enumerate() {
             let label = self.build_label_with_state(device_index, device, PoolState::Active);
@@ -13511,6 +13532,7 @@ impl Pool {
     /// Add a device to the running pool.
     pub fn add_device(&mut self, config: DeviceConfig, options: &StoreOptions) -> Result<()> {
         self.ensure_writable("pool add device")?;
+        self.ensure_topology_change_supported()?;
         self.validate_receipt_generation_high_water()?;
         let config_for_record = config.clone();
         let mut dev_opts = options.clone();
@@ -13599,6 +13621,7 @@ impl Pool {
         options: &StoreOptions,
     ) -> Result<()> {
         self.ensure_writable("pool activate spare")?;
+        self.ensure_topology_change_supported()?;
         self.validate_receipt_generation_high_water()?;
         // Find the faulted device's index.
         let faulted_index = self
@@ -13700,6 +13723,7 @@ impl Pool {
         _spare_guid: [u8; 16],
     ) -> Result<()> {
         self.ensure_writable("pool register spare")?;
+        self.ensure_topology_change_supported()?;
         // Spare registration deferred to pool-label wire-up.
         // Currently the caller passes the spare config directly to
         // activate_spare(); this method exists as the future registration
@@ -13938,6 +13962,7 @@ impl Pool {
         use crate::device_removal::EvacuationResult;
 
         self.ensure_writable("pool remove device")?;
+        self.ensure_topology_change_supported()?;
         if self.locked {
             return Err(StoreError::InvalidOptions {
                 reason: "pool is locked: encryption key required for I/O",
@@ -14382,6 +14407,7 @@ impl Pool {
         &mut self,
         path: &Path,
     ) -> Result<crate::device_removal::EvacuationResult> {
+        self.ensure_topology_change_supported()?;
         let result = match self.pending_device_removal_result(path)? {
             Some(result) => result,
             None => self.prepare_safe_remove_device(path)?,
@@ -15170,6 +15196,7 @@ impl Pool {
         old_path: &Path,
         config: &DeviceConfig,
     ) -> Result<Option<OpenReplacementCandidate>> {
+        self.ensure_topology_change_supported()?;
         if !matches!(config.kind, DeviceKind::Block { .. }) {
             return Ok(None);
         }
@@ -15505,6 +15532,7 @@ impl Pool {
         opened: Option<OpenReplacementCandidate>,
     ) -> Result<DeviceReplacementResult> {
         self.ensure_writable("pool replace device")?;
+        self.ensure_topology_change_supported()?;
         if self.locked {
             return Err(StoreError::InvalidOptions {
                 reason: "pool is locked: encryption key required for I/O",
@@ -15922,6 +15950,7 @@ impl Pool {
         old_path: &Path,
     ) -> Result<DeviceReplacementResult> {
         self.ensure_writable("pool finish device replacement")?;
+        self.ensure_topology_change_supported()?;
         let mut evidence =
             self.replacement_evidence
                 .as_ref()
@@ -16289,6 +16318,7 @@ impl Pool {
 
     fn administrative_device_index(&self, device_guid: [u8; 16]) -> Result<usize> {
         self.ensure_writable("administrative device state transition")?;
+        self.ensure_topology_change_supported()?;
         if self.missing_member_rebuild_only
             || self.devices.len() != self.expected_device_count as usize
             || self.device_guids != self.durable_device_guids
@@ -17783,7 +17813,9 @@ impl Pool {
     /// Returns the total number of bytes accepted by discard-capable devices.
     /// A return value of 0 can mean no discard-capable devices exist.
     pub fn discard_ranges(&mut self, ranges: &[(u64, u64)]) -> u64 {
-        if self.read_only || self.validate_receipt_generation_high_water().is_err() {
+        if self.read_only || self.has_reserved_intent_arena()
+            || self.validate_receipt_generation_high_water().is_err()
+        {
             return 0;
         }
         let mut total = 0u64;
@@ -19198,6 +19230,9 @@ fn write_pool_label_copies_with_lifecycle(
                 path: device_root.clone(),
                 source: e,
             })?;
+        LocalObjectStore::validate_open_reserved_intent_geometry(
+            &mut file, &device_root, false, false,
+        )?;
         let size = file.seek(SeekFrom::End(0)).map_err(|e| StoreError::Io {
             operation,
             path: device_root.clone(),
@@ -19228,6 +19263,41 @@ fn write_pool_label_copies_with_lifecycle(
         path: label_path,
         source: e,
     })?;
+    Ok(())
+}
+
+fn export_reserved_member_label(device: &Device, path: &Path) -> Result<()> {
+    let (held, capacity) = retained_byte_member(device)?;
+    let mut file = held.try_clone().map_err(|source| StoreError::Io {
+        operation: "retain reserved member for export",
+        path: path.to_path_buf(),
+        source,
+    })?;
+    LocalObjectStore::validate_open_reserved_intent_geometry(&mut file, path, true, true)?;
+    let copies = read_open_pool_label_copies(&file, capacity);
+    if copies.len() != 2 {
+        return Err(StoreError::InvalidOptions {
+            reason: "reserved intent arena export requires both admitted labels",
+        });
+    }
+    let mut updates = Vec::with_capacity(2);
+    for mut copy in copies {
+        let layout = pool_label::decode_device_layout_v1_bytes(&copy.bytes)
+            .ok().flatten().and_then(|bytes| decode_device_layout_v1(&bytes).ok())
+            .ok_or(StoreError::InvalidOptions { reason: "invalid reserved member layout at export" })?;
+        let roster = copy.topology_roster.as_deref().ok_or(StoreError::InvalidOptions {
+            reason: "reserved intent arena export requires its durable member roster",
+        })?;
+        copy.label.pool_state = PoolState::Exported;
+        updates.push(encode_pool_label_with_lifecycle(
+            copy.label, Some(&layout), roster, copy.lifecycle.as_ref(),
+        )?);
+    }
+    // These are preflighted copies of existing authority, not a topology
+    // rewrite or an opportunity to derive geometry from the Store arena.
+    for (bytes, target) in updates.iter().zip([PoolLabelCopyTarget::Primary, PoolLabelCopyTarget::Backup]).rev() {
+        write_open_pool_label_copies(&file, capacity, path, bytes, target, "export reserved member label")?;
+    }
     Ok(())
 }
 

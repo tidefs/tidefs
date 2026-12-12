@@ -21,6 +21,9 @@ pub(super) fn evidence(
     let Some(backup) = offsets.backup else {
         return Ok(None);
     };
+    LocalObjectStore::validate_open_reserved_intent_geometry(
+        &mut handle.file, &handle.device_path, false, false,
+    ).map_err(|error| invalid(&error.to_string()))?;
     LocalObjectStore::read_open_destroy_evidence(&mut handle.file, &handle.device_path, backup)
         .map_err(|error| invalid(&format!("{}: {error}", handle.device_path.display())))
 }

@@ -1355,7 +1355,12 @@ fn destroy_pool_labels(
     if zero_superblock && destroy_zeroing::resume(device_paths, pool_uuid, pool_name)? {
         return Ok(());
     }
-    let admitted = open_label_admin_devices(device_paths, pool_uuid, true)?;
+    let mut admitted = open_label_admin_devices(device_paths, pool_uuid, true)?;
+    for member in &mut admitted {
+        tidefs_local_object_store::LocalObjectStore::validate_open_reserved_intent_geometry(
+            &mut member.handle.file, &member.handle.device_path, false, false,
+        ).map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
+    }
     let first = admitted.first().ok_or_else(|| ImportError::Assembly {
         msg: "destroy requires every current Pool member".into(),
     })?;

@@ -4149,6 +4149,9 @@ impl SharedPoolDatasetOwner {
         }
 
         let mut fs = self.borrow_mut();
+        if let Err(error) = fs.store.pool().ensure_topology_change_supported() {
+            return live_admin_error(1, format!("device {operation}: {error}"));
+        }
         if offline {
             if let Err(error) = fs.sync_all() {
                 return live_admin_error(
@@ -4742,6 +4745,7 @@ impl PoolDatasetOwner {
         &mut self,
         device_path: &std::path::Path,
     ) -> crate::Result<tidefs_local_object_store::device_removal::EvacuationResult> {
+        self.store.pool().ensure_topology_change_supported()?;
         let mut root_authority =
             self.ensure_device_lifecycle_root_authority("remove device from mounted pool")?;
         let preparation = self
@@ -4804,6 +4808,7 @@ impl PoolDatasetOwner {
         old_device_path: &std::path::Path,
         new_device_path: &std::path::Path,
     ) -> crate::Result<tidefs_local_object_store::pool::DeviceReplacementResult> {
+        self.store.pool().ensure_topology_change_supported()?;
         let old_config = self
             .store
             .pool()
