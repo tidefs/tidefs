@@ -34565,6 +34565,11 @@ receipt sync failure returned `EIO`, fenced retries, and reopened the
 unwritten predecessor. Grouped singleton and mirror FLUSHes still selected
 one successor generation. Live authority and capacity checks are unchanged.
 
+**Taken — standalone checkpoint wake before fresh-leaf decoding (snajpagent):**
+notify a waiting append-limit checkpoint when the detached read drops its
+pin, not after decoding and planning. Check the original sibling request
+resumes during a held decode, with exact reopen and no early primary reply.
+
 **Standalone ublk stages admitted edits outside the Pool owner.** The
 reservation stays charged, and the export stays exclusively borrowed
 through the copy. In the matched Linux copy hold, a sibling wrote and synced
