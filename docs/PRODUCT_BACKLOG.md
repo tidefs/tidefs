@@ -6085,10 +6085,17 @@ reopen. A funded retry and `KEEP_SIZE` reopened with exact block charges.
 This covers pre-publication I/O refusal and orderly reopen, not physical
 power loss.
 
-**Taken — session six, reserve beyond EOF for FUSE ZERO_RANGE with KEEP_SIZE.**
-The installed FUSE path returns success without reserving the part past EOF,
-even when that part cannot fit. Charge the whole request without extending
-EOF, and verify funded ranges and clean refusal after reopen.
+**Installed — FUSE ZERO_RANGE with KEEP_SIZE reserves past EOF.**
+The installed `tidefs/tidefs@5a30527c4` control reported success for an
+unfunded request and skipped allocation past EOF. `tidefs/tidefs@1ccc391e7`
+admits the complete requested range without extending EOF. The exact
+`tidefs/tidefs@1bb0fdafb` package passed the
+[FUSE range gate](../validation/fuse-zero-range-growth/) on Linux
+`7.0.0-44-generic`: funded crossing and beyond-EOF cases charged exactly
+once and reopened with the same EOF, bytes, and block counts. Unfunded
+cases returned `ENOSPC` and left the prior files and sibling write intact.
+The ordinary allocation `EIO` and extending zero-range arms also passed.
+This verifies orderly reopen, not physical power loss.
 
 **Installed — refused FUSE ZERO_RANGE growth preserves EOF.**
 `tidefs/tidefs@bac65af25` admits the range and stages its content before
