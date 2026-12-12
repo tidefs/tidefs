@@ -33363,6 +33363,10 @@ hold establishes sibling progress, not an uncontended speedup or a power cut.
 | Low-space completion | `5a6f000e1eb68342b93a07d832ed257761187ba841703f3a01bf9b5a6abde480` |
 | Low-space refusal | `0df9815ffb7dcede67f9a2fe363247b77264434e2194dba9268ffcb29de8e253` |
 
+**Taken — single-path five-level standalone ublk FLUSH (snajpagent):**
+keep the five-map-object cap. Check a held bottom node, fault and retry,
+and a same-depth two-path guarded control.
+
 **Standalone ublk FLUSH can read four-level maps within the same five-object
 cap.** Count shared prefixes before pinning. On Linux, a sibling wrote and
 synced during the second bottom-node read for the five-object rewrite. The
