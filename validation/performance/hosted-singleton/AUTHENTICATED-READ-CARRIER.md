@@ -1081,3 +1081,49 @@ attribute it to any one dispatch or worker stage.
 | 96 timing batches | `49ec128d2c5f2a4fe5edb0f5437e1f5039cf935cc59834e9c7573890b3349467` |
 | 16 separate routing batches | `d21c048fde84ccace8fc366c4cb1e65655e2f999d0bc26ab4a7abfd1306bc994` |
 | Linux / OpenZFS | `7.0.0-44-generic` / `2.2.2-0ubuntu9.5` tools, `2.4.1-1ubuntu5.1` module |
+
+## Dispatcher and completion spans
+
+For two clients with held-open files, the dispatcher spent about 34 µs
+per read on manifest and receipt preparation. Submission took 59 µs,
+and completion collection and verification took 151 µs. Moving only
+the manifest and receipt work has limited room to recover the gap in
+the clean bracket. Test transport setup and completion copies before
+changing metadata ownership.
+
+The published view pins a raw generation before lookup. The dispatcher
+selects the manifest by its strict receipt, reads and verifies the
+manifest bytes, decodes the first-unit witness, and selects the data
+chunk by a second receipt. It submits the exact receipt and unit ranges
+to the shared read worker. On completion, the dispatcher reads the
+sealed output and verifies the receipt and unit before applying the
+existing reply-authority check. The worker transfers the bytes; its
+reply does not grant visibility.
+
+Each cell is the median of 96 diagnostic read spans, in µs. The posted
+to poll column includes worker progress and time waiting for the
+dispatcher to run its successful poll. It is not a worker service time.
+Prequeue total is the per-read sum of the first four measured spans,
+excluding ingress and pin acquisition. Do not add independent medians
+or subtract these diagnostic spans from clean benchmark timings.
+
+| Clients | Handles | Read manifest and verify | Decode manifest and witness | Select chunk receipt | Submit | Prequeue total | Posted to successful poll | Collect and verify |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Open/read/close | 21.8 | 3.6 | 10.7 | 57.1 | 95.7 | 184.0 | 147.5 |
+| 1 | Held open | 21.0 | 3.4 | 10.5 | 63.4 | 98.4 | 178.8 | 143.8 |
+| 2 | Open/read/close | 21.9 | 3.5 | 10.6 | 61.3 | 98.7 | 268.1 | 142.2 |
+| 2 | Held open | 20.0 | 3.3 | 10.4 | 58.6 | 94.3 | 262.0 | 151.1 |
+
+All 24 mounted batches returned sixteen exact hosted replies, with a
+separate worker seal for every request. All files passed exact read-only
+reopen. The instrumentation did not change placement, scheduling, or
+reply semantics. It supplies no clean throughput result.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `58a5ba8eddc07fedee3ffebcb4a66b0fcc646531` |
+| Diagnostic instrumentation | `d8cfc51bec253d8ed9621d34130bf23dfff6aee8` |
+| Diagnostic CLI | `1cd50c7ec97f9d67ec2c73b73b2b8eac9336d893b61168d12cbc3c7647d5c0d4` |
+| Diagnostic read worker | `3c2c08e628f488ce1515bd01ba345242ed1a9c6e7f13f9583c4496b913ddce0a` |
+| Batch results | `64634f9ae23372daa6cd61cb568478149ec18ae0c6025548e50bc38778ec2fc6` |
+| Batch and span checksum manifest | `a21612f250aefc7f71291f8d7336e18b10726eb5d5daa389b63ca1fddfa1b221` |

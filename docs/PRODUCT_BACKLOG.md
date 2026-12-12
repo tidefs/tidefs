@@ -11581,9 +11581,11 @@ The [clean timing bracket](../validation/performance/hosted-singleton/AUTHENTICA
 remained below OpenZFS with one or two clients, with or without opens
 and closes in the measured interval.
 
-**Taken — shared execution redesign:** measure prequeue FUSE read work
-for the published first-unit carrier. Separate manifest and receipt lookup,
-worker wait, and owner-side verification before changing the carrier.
+**Private diagnostic — published read dispatch.** The [dispatcher span
+trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#dispatcher-and-completion-spans)
+measured about 34 µs for manifest and receipt preparation with two
+clients and held-open files. Submission and completion cost more.
+Test those boundaries before expanding the worker's metadata role.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
