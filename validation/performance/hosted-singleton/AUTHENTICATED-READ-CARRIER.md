@@ -886,10 +886,9 @@ All trials reopened byte-exact. The successes do not cancel the
 observed contention failures, and these are not throughput numbers.
 
 Do not turn the try-lock into a blocking wait in the FUSE dispatcher.
-The next candidate needs a read view that the publisher makes available
-without this contested lock. It must keep the original bounds and
-revalidate identity on completion. Qualify it with a held Pool owner as
-well as the sixteen-file read bracket.
+The [published descriptor trial](#published-descriptors-under-a-held-owner)
+checks admission without the contested lock. It does not qualify
+mutation or performance.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -899,3 +898,39 @@ well as the sixteen-file read bracket.
 | First diagnostic bracket | `edef2166097b6fcb37b923aa8f32d76dae50ef1b46d26bb0a03ddd764c1ca300` |
 | Second diagnostic bracket | `f8ad3e148cffe74c36771e75ab89c25b89fdecffa715d837971e62cdb01669d6` |
 | Final diagnostic bracket | `2bbb6e23c4b4de1ccbabc1a5d46cfc1cd60de809d8bef7879651dfd94e3669e2` |
+
+## Published descriptors under a held owner
+
+All sixteen held-open files returned exact bytes through the host read
+service while a test probe held the Pool owner lock. The old try-lock
+route refused all sixteen with `EAGAIN` before a worker saw a request.
+The comparison used the same binary and ran three times at each of
+one and two clients. The fixture released the lock after the batch's
+read replies and before closing its handles. All twelve Pools reopened
+with the exact file bytes.
+
+The prototype publishes owner-validated descriptors at open for a
+qualified clean inode and its exact handle generation. It keeps at
+most sixteen inode descriptors and rejects records with inline extended
+attributes in this trial. Idle descriptors hold no raw generation pin.
+A read takes a pin and a unique registration in one of the existing
+two request slots **before** it selects the manifest and receipt. It
+looks up the descriptor under the existing withdrawal mutex without
+acquiring the Pool owner lock. Final reply validation still checks the
+exact request registration and handle.
+
+The probe holds the owner without modifying the Pool or running normal
+reclaim. The result does not cover descriptor withdrawal during real
+mutation or recovery, descriptor renewal after withdrawal, or workloads
+that exceed the descriptor cap. The FUSE dispatcher still reads the
+manifest and receipt. No throughput was measured. Keep this prototype
+off master until those boundaries have been tested.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `78d32465ec30b04b7b419b0de929e42117e65a86` |
+| Trial fixture | `cf8a7d2ad448ea66fe17a1a6ecbc391a6f498da5` |
+| Diagnostic CLI | `6b154abfc6c8306f16799040f860ec17a81b04975507df1d1030c201d7ce0c45` |
+| Diagnostic worker | `3c2c08e628f488ce1515bd01ba345242ed1a9c6e7f13f9583c4496b913ddce0a` |
+| Twelve result rows | `a83fde0635d552f723c77ab4ec75f96fc7de0b8c348869b021c348340defa56c` |
+| Owner and worker markers | `cb71b7dbb45610be4fc7eb4f62cf44a629f421fc2cc2cc2229c228e0103e3602` |
