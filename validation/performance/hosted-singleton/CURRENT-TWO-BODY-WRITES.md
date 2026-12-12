@@ -138,3 +138,42 @@ reuse must be driven by the allocation state selected with the Pool root.
 | Linux candidate CLI | `6788aab94927af9f9b1f71c28c5ad3254bd2e9684c5dc6f2b6778c3d55694a72` |
 | First run's stopped-image observations | `b41d801c9883ec5978c065a1ce2bbe103504c481d3a1f606c72d407917e2e7ff` |
 | Final mounted refusal to qualify | `40478d1dfc6f2138b5ffa43d54eaa20d927cfcdce1ba586797446afa11be3ce9` |
+
+
+## Pool root selects mapping and reuse together
+
+A separate trial reserved one arena on a file-backed Linux singleton. The
+raw span selector excluded that arena from ordinary records. The canonical
+Pool receipt selected one bounded page that described the logical blocks,
+the retained view, and the occupied slots. Only the initial reservation
+changed the raw span selectors. Later writes could not find a body by
+looking for its key in the append stream.
+
+While the selected retained view named slot 0, the runtime placed the
+next body in slot 1. After releasing the view, it used slot 0 at four new
+births. Cold read-only open recovered the surviving logical blocks. When
+the test corrupted a selected body, both writable and read-only open
+refused the damaged view instead of choosing its predecessor.
+
+Two process cuts exercised the actual canonical receipt selector writes.
+Before the first normal copy, cold open chose generation 5. The next
+writer still could not use slot 0. Before the second normal copy, cold
+open chose generation 6 and the next writer could reuse slot 0 at a later
+birth. The first run exposed a missing step on writable reopen: settle
+the selector copies before reissuing space. The rerun verified that step
+and checked both raw span selector copies stayed byte-for-byte unchanged.
+These are process cuts on a file-backed member, not power-loss tests.
+
+The trial calls the Pool runtime directly. Its retained view is not a FUSE
+snapshot, and the writer does not delegate member custody. It does not
+qualify an on-disk format, mounted allocation, execution pools, or any
+performance claim. The next test must drive the same selection from a file
+commit and keep mounted snapshots and readers on their exact births.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime and tests | `8bcd57c89ae7792c3eaaec724866db66a2209728` |
+| Rocq selection model | `909820f3becd3702ca4719ab3529b0b8f5e308ad` |
+| Linux test executable | `686ecbb0ae73c86cda1352b65d412b90f001713a98778eeb26a88df0bff93a56` |
+| Linux selector-cut log | `2f474964269ef8592371442cea44362885ccb986ae56b91fe7cd025dfaa11619` |
+| Pool runtime suite, 133 passed and 3 ignored | `1643b38912f0023c21d6262e571cf5b7cbc4fe4b3677ea27b88ca618de1e207c` |

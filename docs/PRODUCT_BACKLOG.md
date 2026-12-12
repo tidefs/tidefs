@@ -12506,10 +12506,13 @@ B synced while A was held. Three fresh owners reused A's unselected range
 at new births, and snapshot rollback recovered the exact original B.
 The [follow-up](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#previously-selected-range-was-not-reused)
 protected a snapshot-owned range, but did not retire it through the old
-raw inventory. Keep that prototype off `master`. Select changed mapping
-and allocation pages with the canonical Pool root, then prove committed
-range reuse without requiring a raw append rollover. Existing carrier,
-allocator, repair and membership claims keep their current owners.
+raw inventory. A separate [Pool-runtime trial](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#pool-root-selects-mapping-and-reuse-together)
+then reused an exact committed slot at four new births without moving
+that inventory. Process cuts at the canonical selector distinguished
+which ranges recovery could reissue. Connect this design to an ordinary
+mounted file transaction, with real snapshot and read protection, before
+widening the workload. Keep both prototype formats off `master`. Existing
+carrier, allocator, repair and membership claims keep their current owners.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
