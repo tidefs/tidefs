@@ -3044,7 +3044,7 @@ impl SharedPoolDatasetOwner {
             return (self.borrow_mut(), None);
         };
         let owner = self.borrow_mut();
-        let (cold, tail) = (|| {
+        let (cold, tail, confirm) = (|| {
             let record = owner.inode(inode).ok()?;
             if owner.has_buffered_file_state(inode)
                 || owner.inode_has_pending_sync_work(inode)
@@ -3057,12 +3057,18 @@ impl SharedPoolDatasetOwner {
             }
             let reader = owner.mounted_content_reader();
             if owner.filesystem.authenticated_content_allocation_cache.live_entries(&record).is_none() {
-                Some((reader.capture_cold_allocation(&record, &retained, &receipt), None))
+                Some((reader.capture_cold_allocation(&record, &retained, &receipt), None, None))
             } else {
-                Some((None, reader.capture_resize_tail(&record, size, &retained).ok().flatten()))
+                let confirm = reader.capture_aligned_growth_confirmation(&record, size, &retained);
+                let tail = if confirm.is_none() {
+                    reader.capture_resize_tail(&record, size, &retained).ok().flatten()
+                } else {
+                    None
+                };
+                Some((None, tail, confirm))
             }
         })().unwrap_or_default();
-        if cold.is_none() && tail.is_none() {
+        if cold.is_none() && tail.is_none() && confirm.is_none() {
             return (owner, Some(retained));
         }
         drop(owner);
@@ -3071,6 +3077,8 @@ impl SharedPoolDatasetOwner {
             let _ = retained.read_cold_allocation(plan, size);
         } else if let Some(tail) = tail {
             let _ = retained.read_resize_tail(tail, size);
+        } else if let Some(read) = confirm {
+            let _ = retained.confirm_resize_manifest(read, &receipt);
         }
         (self.borrow_mut(), Some(retained))
     }
@@ -16314,8 +16322,8 @@ impl PoolDatasetOwner {
         planned_record.size = new_size;
         planned_record.data_version = planned_tick;
         planned_record.metadata_version = planned_tick;
-        // The detached layout is only a planning input. The writer still
-        // checks its predecessor while it owns the Pool.
+        // The first detached observation is only a planning input. The
+        // writer admits a separately confirmed layout against the live birth.
         let fresh;
         let old_layout = match retained.as_deref().and_then(|m| {
             self.mounted_content_reader().current_patch_layout(inode_id, &old_record, m)
@@ -16369,9 +16377,10 @@ impl PoolDatasetOwner {
         record.data_version = tick;
         record.metadata_version = tick;
         Self::advance_subtree_revision(&mut record);
-        let resize_tail = retained.as_deref().and_then(|m| {
-            self.mounted_content_reader().current_resize_tail(&old_record, m)
-        });
+        let reader = self.mounted_content_reader();
+        let resize_tail = retained.as_deref().and_then(|m| reader.current_resize_tail(&old_record, m));
+        let confirmed_resize_layout = retained.as_deref()
+            .and_then(|m| reader.current_confirmed_resize_layout(&old_record, m));
         let result = {
             let mut dedup = self.filesystem.dedup_index.borrow_mut();
             let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
@@ -16386,6 +16395,7 @@ impl PoolDatasetOwner {
                 overlay_offset,
                 overlay_bytes,
                 allow_holes,
+                confirmed_resize_layout,
                 resize_tail,
                 dedup_index: &mut dedup,
                 #[cfg(feature = "quorum-write")]

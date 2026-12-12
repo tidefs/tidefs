@@ -365,6 +365,7 @@ pub(crate) struct WriteChunkedContentOverlay<'a, S: ContentWriteStore> {
     pub overlay_offset: u64,
     pub overlay_bytes: &'a [u8],
     pub allow_holes: bool,
+    pub confirmed_resize_layout: Option<&'a ContentLayout>,
     pub resize_tail: Option<(&'a ContentChunkRef, &'a [u8])>,
     pub dedup_index: &'a mut DedupIndex,
     #[cfg(feature = "quorum-write")]
@@ -747,6 +748,7 @@ pub(crate) struct MountedPatchPredecessor {
 pub(crate) struct RetainedPatchManifest {
     predecessor: MountedPatchPredecessor,
     birth: RawReceiptIdentity,
+    resize_confirmed: bool,
     resize_tail: Option<VerifiedResizeTail>,
     cold_allocation: Option<VerifiedColdAllocation>,
 }
@@ -769,6 +771,16 @@ struct VerifiedResizeTail {
 }
 
 impl RetainedPatchManifest {
+    pub(crate) fn confirm_resize_manifest(
+        &mut self, read: InitialPatchManifestRead, first_receipt: &PlacementReceipt,
+    ) -> Result<()> {
+        self.resize_confirmed = read.read_confirmed()?.is_some_and(|(observed, receipt)| {
+            observed.birth == self.birth && &receipt == first_receipt
+                && observed.predecessor.layout == self.predecessor.layout
+        });
+        Ok(())
+    }
+
     pub(crate) fn read_cold_allocation(&mut self, plan: ColdAllocationRead, size: u64) -> Option<()> {
         let ContentLayout::Chunked(layout) = &self.predecessor.layout else { return None; };
         let inode = self.predecessor.inode_id;
@@ -857,6 +869,7 @@ impl PatchManifestRead {
                 implicit_empty: false,
             },
             birth: self.birth,
+            resize_confirmed: false,
             resize_tail: None,
             cold_allocation: None,
         })
@@ -1078,6 +1091,27 @@ impl<'a> MountedContentReadAuthority<'a> {
         let key = self.keyspace.scope(content_object_key_for_version(inode, record.data_version));
         (self.pool.raw_receipt_identity(DeviceIoClass::Data, key) == Some(retained.birth))
             .then_some(&predecessor.layout)
+    }
+
+    pub(crate) fn capture_aligned_growth_confirmation(
+        &self, record: &InodeRecord, size: u64, retained: &RetainedPatchManifest,
+    ) -> Option<InitialPatchManifestRead> {
+        let ContentLayout::Chunked(layout) = self.current_patch_layout(record.inode_id, record, retained)? else {
+            return None;
+        };
+        if size <= record.size || record.size % u64::from(layout.chunk_size) != 0 {
+            return None;
+        }
+        self.prepare_initial_patch_manifest(record).ok().flatten()
+    }
+
+    pub(crate) fn current_confirmed_resize_layout<'manifest>(
+        &self, record: &InodeRecord, retained: &'manifest RetainedPatchManifest,
+    ) -> Option<&'manifest ContentLayout> {
+        if !retained.resize_confirmed {
+            return None;
+        }
+        self.current_patch_layout(record.inode_id, record, retained)
     }
 
     pub(crate) fn prepare_initial_patch_manifest(
@@ -3948,15 +3982,23 @@ pub(crate) fn write_chunked_content_with_overlay<S: ContentWriteStore>(
         overlay_offset,
         overlay_bytes,
         allow_holes,
+        confirmed_resize_layout,
         resize_tail,
         dedup_index,
         #[cfg(feature = "quorum-write")]
         mut quorum_store,
         compression_policy,
     } = request;
-    let old_layout = read_content_layout_from_write_store(store, inode_id, old_record)?;
+    let fresh;
+    let old_layout = match confirmed_resize_layout {
+        Some(layout) if allow_holes && overlay_bytes.is_empty() => layout,
+        _ => {
+            fresh = read_content_layout_from_write_store(store, inode_id, old_record)?;
+            &fresh
+        }
+    };
     if allow_holes && overlay_bytes.is_empty() {
-        if let ContentLayout::Chunked(ref old_manifest) = old_layout {
+        if let ContentLayout::Chunked(old_manifest) = old_layout {
             return write_sparse_size_change(
                 dedup_enabled,
                 store,
@@ -3971,11 +4013,11 @@ pub(crate) fn write_chunked_content_with_overlay<S: ContentWriteStore>(
         }
     }
     if allow_holes && old_record.size == new_record.size && !overlay_bytes.is_empty() {
-        if let ContentLayout::Chunked(ref old_manifest) = old_layout {
+        if let ContentLayout::Chunked(old_manifest) = old_layout {
             return write_same_size_sparse_overlay(
                 dedup_enabled,
                 store,
-                &old_layout,
+                old_layout,
                 old_manifest,
                 old_record,
                 new_record,
@@ -3989,11 +4031,11 @@ pub(crate) fn write_chunked_content_with_overlay<S: ContentWriteStore>(
         }
     }
     if allow_holes && old_record.size != new_record.size && !overlay_bytes.is_empty() {
-        if let ContentLayout::Chunked(ref old_manifest) = old_layout {
+        if let ContentLayout::Chunked(old_manifest) = old_layout {
             return write_sparse_size_changing_overlay(
                 dedup_enabled,
                 store,
-                &old_layout,
+                old_layout,
                 old_manifest,
                 old_record,
                 new_record,
@@ -4010,7 +4052,7 @@ pub(crate) fn write_chunked_content_with_overlay<S: ContentWriteStore>(
     let mut chunks = Vec::new();
     for chunk_index in 0..chunk_count {
         if let Some(retained) = retained_content_chunk_ref(
-            &old_layout,
+            old_layout,
             old_record.size,
             new_record.size,
             overlay_offset,
@@ -4033,7 +4075,7 @@ pub(crate) fn write_chunked_content_with_overlay<S: ContentWriteStore>(
                 })?;
             if !range_intersects_overlay(cstart, cend, overlay_offset, overlay_bytes)? {
                 let can_skip_hole = match old_layout {
-                    ContentLayout::Chunked(ref manifest) => {
+                    ContentLayout::Chunked(manifest) => {
                         find_chunk_in_manifest(manifest, chunk_index).is_none()
                             || cstart >= old_record.size
                     }
@@ -4049,7 +4091,7 @@ pub(crate) fn write_chunked_content_with_overlay<S: ContentWriteStore>(
         let mut chunk_bytes = vec![0_u8; chunk_len];
         copy_old_content_into_chunk(
             store,
-            &old_layout,
+            old_layout,
             old_record.size,
             chunk_index,
             &mut chunk_bytes,
@@ -6542,6 +6584,7 @@ mod tests {
             overlay_offset,
             overlay_bytes: overlay,
             allow_holes: true,
+            confirmed_resize_layout: None,
             resize_tail: None,
             dedup_index: &mut dedup_index,
             #[cfg(feature = "quorum-write")]
@@ -6580,6 +6623,7 @@ mod tests {
             overlay_offset,
             overlay_bytes: &payload,
             allow_holes: true,
+            confirmed_resize_layout: None,
             resize_tail: None,
             dedup_index: &mut dedup_index,
             #[cfg(feature = "quorum-write")]
