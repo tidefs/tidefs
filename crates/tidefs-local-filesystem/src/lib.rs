@@ -3452,6 +3452,32 @@ impl SharedPoolDatasetOwner {
         plan.read(workers.as_ref())
     }
 
+    // Select under the owner, perform positioned I/O without it, then
+    // reconcile against the current inode and overlay. This does not move
+    // the FUSE dispatcher to a host-wide execution lane.
+    #[cfg(feature = "root-bound-allocation-trial")]
+    pub(crate) fn read_trial_chunk(
+        &self, inode: InodeId, offset: u64, len: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        let (plan, record) = {
+            let owner = self.borrow();
+            let Some(record) = Self::member_read_record(&owner, inode)? else { return Ok(None); };
+            if owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode) {
+                return Ok(None);
+            }
+            let Some(plan) = owner.mounted_content_reader().prepare_trial_chunk(&record, offset, len)? else { return Ok(None); };
+            (plan, record)
+        };
+        let bytes = plan.read();
+        let owner = self.borrow();
+        if !owner.has_buffered_file_state(inode) && !owner.inode_has_pending_sync_work(inode)
+            && owner.inode(inode).is_ok_and(|current| current == record)
+        {
+            return bytes.map(Some);
+        }
+        owner.read_file_range_by_inode(inode, offset, len).map(Some)
+    }
+
     pub(crate) fn direct_member_read(
         &self,
         inode_id: InodeId,

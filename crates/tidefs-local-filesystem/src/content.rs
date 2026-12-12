@@ -1208,6 +1208,26 @@ impl<'a> MountedContentReadAuthority<'a> {
         read_content_layout_from_pool_in_keyspace(self.pool, inode_id, record, self.keyspace)
     }
 
+    #[cfg(feature = "root-bound-allocation-trial")]
+    pub(crate) fn prepare_trial_chunk(&self, record: &InodeRecord, offset: u64,
+                                      len: usize) -> Result<Option<DetachedChunkRead>> {
+        if !self.pool.trial_detached_file_enabled() || len != 128 * 1024
+            || offset % len as u64 != 0 || record.size.saturating_sub(offset) < len as u64
+        {
+            return Ok(None);
+        }
+        let ContentLayout::Chunked(layout) = self.read_layout(record.inode_id, record)? else { return Ok(None); };
+        if layout.chunk_size as usize != len { return Ok(None); }
+        let index = offset / layout.chunk_size as u64;
+        let Ok(at) = layout.chunks.binary_search_by_key(&index, |row| row.chunk_index) else { return Ok(None); };
+        let chunk = &layout.chunks[at];
+        if chunk.placement_receipt_generation & DETACHED_FILE_BIRTH == 0 { return Ok(None); }
+        let key = self.keyspace.content_chunk(record.inode_id, chunk.data_version, index);
+        let expected = PrepublicationLeaf { generation: chunk.placement_receipt_generation, checksum: chunk.checksum };
+        Ok(self.pool.trial_prepare_file_read(key, expected, plain_content_frame_len(chunk))?
+            .map(|read| DetachedChunkRead { inode: record.inode_id, chunk: chunk.clone(), read }))
+    }
+
     pub(crate) fn read_patch_predecessor(
         &self,
         inode_id: InodeId,
@@ -1850,6 +1870,23 @@ impl<'a> MountedContentReadAuthority<'a> {
 
 fn plain_content_frame_len(chunk: &ContentChunkRef) -> u64 {
     CONTENT_CHUNK_MAGIC.len() as u64 + 2 * 2 + 4 * 8 + u64::from(chunk.len)
+}
+
+#[cfg(feature = "root-bound-allocation-trial")]
+pub(crate) struct DetachedChunkRead {
+    inode: InodeId,
+    chunk: ContentChunkRef,
+    read: tidefs_local_object_store::pool::DetachedFileRead,
+}
+
+#[cfg(feature = "root-bound-allocation-trial")]
+impl DetachedChunkRead {
+    pub(crate) fn read(self) -> Result<Vec<u8>> {
+        let bytes = self.read.read()?;
+        let (chunk, _) = try_validate_chunk_bytes_with_get(self.inode, &self.chunk, &bytes, |_| Ok(None))?
+            .ok_or(FileSystemError::CorruptState { reason: "leased detached chunk mismatch" })?;
+        Ok(chunk.bytes)
+    }
 }
 
 pub(crate) struct MemberReadPlan {

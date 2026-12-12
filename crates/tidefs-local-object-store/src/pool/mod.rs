@@ -18,7 +18,7 @@ pub mod commit_group;
 #[cfg(feature = "root-bound-allocation-trial")]
 mod detached_file;
 #[cfg(feature = "root-bound-allocation-trial")]
-pub use detached_file::{DetachedBody, DETACHED_FILE_BIRTH, MAX_DETACHED_BODY, DETACHED_SLOT_BYTES};
+pub use detached_file::{DetachedBody, DetachedFileRead, DETACHED_FILE_BIRTH, MAX_DETACHED_BODY, DETACHED_SLOT_BYTES};
 pub mod transform_pipeline;
 #[cfg(target_os = "linux")]
 mod sealed_pack;

@@ -3,6 +3,8 @@
 //! staged body is readable by commit validation but occupies space until a
 //! canonical selection resolves it. Raw append sees neither its birth nor key.
 use super::*;
+use crate::store::raw_allocation_group::DetachedReadFrame;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 pub const DETACHED_FILE_BIRTH: u64 = 1 << 63;
 pub const MAX_DETACHED_BODY: usize = crate::store::raw_allocation_group::MAX_BODY;
@@ -32,6 +34,36 @@ pub(super) struct State {
     enabled: bool,
     selected: BTreeMap<ObjectKey, DetachedBody>,
     pending: BTreeMap<ObjectKey, DetachedBody>,
+    pins: Arc<AtomicU32>,
+}
+
+/// A live position is admitted while holding the Pool owner. A slot enters
+/// reuse only after the synchronous operation or its abandoned plan drops
+/// this pin. Readers never change the selected map.
+pub struct DetachedFileRead {
+    frame: DetachedReadFrame,
+    digest: [u8; 32],
+    pin: SlotRead,
+}
+
+struct SlotRead {
+    slots: Arc<AtomicU32>,
+    bit: u32,
+}
+
+impl Drop for SlotRead {
+    fn drop(&mut self) {
+        self.slots.fetch_and(!self.bit, Ordering::Release);
+    }
+}
+
+impl DetachedFileRead {
+    pub fn read(self) -> Result<Vec<u8>> {
+        let Self { frame, digest, pin } = self;
+        let bytes = frame.read(&digest);
+        drop(pin);
+        bytes
+    }
 }
 
 fn invalid() -> StoreError {
@@ -70,6 +102,26 @@ impl Pool {
 
     pub fn trial_file_bodies(&self) -> impl Iterator<Item = DetachedBody> + '_ {
         self.detached_file.selected.values().chain(self.detached_file.pending.values()).copied()
+    }
+
+    pub fn trial_prepare_file_read(&self, key: ObjectKey, expected: PrepublicationLeaf,
+                                   len: u64) -> Result<Option<DetachedFileRead>> {
+        let body = self.detached_file.selected.get(&key).ok_or_else(invalid)?;
+        if body.file_leaf() != expected || body.birth > self.reserved_placement_receipt_generation_through {
+            return Err(invalid());
+        }
+        if body.len != len {
+            return Ok(None);
+        }
+        self.trial_body_group()?;
+        let bit = 1 << body.slot;
+        let slots = &self.detached_file.pins;
+        if slots.fetch_or(bit, Ordering::AcqRel) & bit != 0 {
+            return Ok(None);
+        }
+        let pin = SlotRead { slots: Arc::clone(slots), bit };
+        let frame = self.devices[0].store().trial_prepare_body(body.slot, body.birth, key, len, body.sum)?;
+        Ok(Some(DetachedFileRead { frame, digest: body.digest, pin }))
     }
 
     pub fn trial_read_file_body(&self, key: ObjectKey, generation: u64) -> Result<Vec<u8>> {
@@ -115,7 +167,8 @@ impl PoolStoreMut<'_> {
                 return Err(StoreError::ImmutableKeyOccupied { key: *key });
             }
         }
-        let used = pool.trial_file_bodies().fold(0_u32, |bits, row| bits | (1 << row.slot));
+        let used = pool.trial_file_bodies().fold(pool.detached_file.pins.load(Ordering::Acquire),
+            |bits, row| bits | (1 << row.slot));
         let slots: Vec<_> = (0_u8..32).filter(|&slot| used & (1 << slot) == 0).take(rows.len()).collect();
         if slots.len() != rows.len() {
             return Err(StoreError::NoSpace);

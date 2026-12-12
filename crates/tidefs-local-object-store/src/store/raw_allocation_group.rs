@@ -12,6 +12,29 @@ fn invalid() -> StoreError {
     StoreError::InvalidOptions { reason: "invalid detached allocation group or frame" }
 }
 
+pub(crate) struct DetachedReadFrame {
+    file: File,
+    path: PathBuf,
+    location: ObjectLocation,
+}
+
+impl DetachedReadFrame {
+    pub(crate) fn read(&self, digest: &[u8; 32]) -> Result<Vec<u8>> {
+        read_body(&self.file, &self.path, self.location, digest)
+    }
+}
+
+fn read_body(file: &File, path: &Path, at: ObjectLocation, digest: &[u8; 32]) -> Result<Vec<u8>> {
+    let record = LocalObjectStore::read_indexed_frame_once(file, path, at.record_offset + SLOT_BYTES, at)?;
+    if record.header.compression_algorithm != 0 || record.header.raw_window_epoch != 0
+        || record.header.raw_receipt_parent.is_some() || record.header.raw_receipt_prepared
+        || blake3::hash(&record.payload).as_bytes() != digest
+    {
+        return Err(invalid());
+    }
+    Ok(record.payload)
+}
+
 impl LocalObjectStore {
     pub(crate) fn trial_body_group(&self) -> Option<([u8; 16], Range<u64>)> {
         Some((self.raw_span?.identity().device_guid, self.raw_allocation_group.clone()?))
@@ -106,13 +129,14 @@ impl LocalObjectStore {
     pub(crate) fn trial_read_body(&self, slot: u8, birth: u64, key: ObjectKey,
                                   len: u64, sum: u64, digest: &[u8; 32]) -> Result<Vec<u8>> {
         let at = self.trial_body_location(slot, birth, key, len, sum)?;
-        let record = Self::read_indexed_frame_once(&self.current_file, &self.root,
-            at.record_offset + SLOT_BYTES, at)?;
-        if record.header.compression_algorithm != 0 || record.header.raw_window_epoch != 0
-            || record.header.raw_receipt_parent.is_some() || record.header.raw_receipt_prepared
-            || blake3::hash(&record.payload).as_bytes() != digest {
-            return Err(invalid());
-        }
-        Ok(record.payload)
+        read_body(&self.current_file, &self.root, at, digest)
+    }
+
+    pub(crate) fn trial_prepare_body(&self, slot: u8, birth: u64, key: ObjectKey,
+                                     len: u64, sum: u64) -> Result<DetachedReadFrame> {
+        let location = self.trial_body_location(slot, birth, key, len, sum)?;
+        let file = self.current_file.try_clone()
+            .map_err(|error| io_error("retain detached body file", &self.root, error))?;
+        Ok(DetachedReadFrame { file, path: self.root.clone(), location })
     }
 }

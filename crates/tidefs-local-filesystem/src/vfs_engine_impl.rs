@@ -6873,6 +6873,16 @@ impl VfsLocalFileSystem {
         if live.enforce_access_mode && !open_flags_allow_read(live.open_flags) {
             return Err(Errno::EBADF);
         }
+        #[cfg(feature = "root-bound-allocation-trial")]
+        if self.timestamp_policy == TimestampPolicy::Noatime && size == 128 * 1024 {
+            if let Some(bytes) = self.fs.read_trial_chunk(fh.inode_id, offset, size as usize)
+                .map_err(|error| map_errno(&error))?
+            {
+                let current = self.validate_file_handle(fh)?;
+                if current.generation != live.generation { return Err(Errno::EBADF); }
+                return Ok(bytes);
+            }
+        }
         let direct = live.open_flags & tidefs_posix_semantics::O_DIRECT != 0;
         if direct && self.timestamp_policy == TimestampPolicy::Noatime {
             if let Some(bytes) = self.fs.read_open_range(
