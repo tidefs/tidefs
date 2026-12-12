@@ -4827,6 +4827,26 @@ back to FUSE. Also reject damage to the selected namespace without opening
 a canonical mount or repairing on read. Writable and headless ownership
 are separate.
 
+**Native named filesystem namespace checks.**
+`tidefs/tidefs@1217eca8697f3b67ca6b0ce2f3c7289c40d87bb9` verifies checked
+inode records and inline directories against the allocation bitmap and
+requires the allocated graph to be reachable from the root. The exact
+installed KVM package refused damage to the selected inode and directory
+in separate fresh boots. It left the whole member unchanged in both cases;
+a fresh FUSE owner reopened the original file and verified its bytes and
+modes. This is metadata admission only. It covers inline directories, not
+indexed directories or Linux file reads. Evidence manifest SHA-256:
+`eb07328ce1af2cebae02e621df0cf7284bc999167c4827f351d7c7776c27bc98`.
+
+**Taken — session b851, M3 native named filesystem content and mount.**
+Bind each file layout and referenced chunk to the selected signed manifest
+and current placement authority. Refuse unrepresentable layouts, an
+invalid present chunk, or an unfinished intent log; synthesize zeros only
+for authenticated holes. Keep the whole member claimed until the final
+native unmount. Exercise lookup, listing, metadata and real reads across
+FUSE, native VFS and FUSE on the same member, with no format conversion.
+Do not treat the first bounded read-only mount as the full M3 gate.
+
 **Open: independent native Pool ownership.** The current canonical kernel
 validation carrier owns a single mount, not an independently imported Pool.
 `pool import --owner kernel` refuses before opening members and never falls back
