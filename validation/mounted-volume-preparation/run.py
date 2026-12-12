@@ -158,6 +158,43 @@ def allocation_positions(image):
         return allocation, receipt
 
 
+def member_duplications(owner, member, disk, row):
+    owner_proc = Path(f'/proc/{owner}')
+    source_fds = []
+    for link in (owner_proc / 'fd').iterdir():
+        try:
+            if link.readlink() == Path(member):
+                source_fds.append(int(link.name))
+        except FileNotFoundError:
+            continue
+    assert source_fds, member
+    instance = Path('/sys/kernel/tracing/instances') / ('tidefs-member-fd-' + str(os.getpid()))
+    instance.mkdir()
+    try:
+        event = instance / 'events/syscalls/sys_enter_fcntl'
+        filt = ' || '.join(f'fd == {fd}' for fd in source_fds)
+        (instance / 'tracing_on').write_text('0')
+        (event / 'filter').write_text(f'cmd == {fcntl.F_DUPFD_CLOEXEC} && ({filt})')
+        (event / 'enable').write_text('1')
+        fd = os.open(disk, os.O_RDONLY | os.O_DIRECT)
+        try:
+            (instance / 'tracing_on').write_text('1')
+            for _ in range(16):
+                block_io(fd, 3 * BLOCK, SPAN[BLOCK:5 * BLOCK])
+        finally:
+            (instance / 'tracing_on').write_text('0')
+            os.close(fd)
+        trace = (instance / 'trace').read_text()
+        (row / 'member-fd.trace').write_text(trace)
+        tids = {entry.name for entry in (owner_proc / 'task').iterdir()}
+        calls = [tid for tid in re.findall(r'\S+-(\d+) +\[.*?sys_fcntl\(', trace) if tid in tids]
+        print(f'16 exact reads: {len(calls)} member descriptor duplications', flush=True)
+        if os.environ.get('TIDEFS_TEST_NO_MEMBER_DUPLICATION'):
+            assert not calls, trace
+    finally:
+        instance.rmdir()
+
+
 def check_allocation_damage(member, disk, allocation, receipt):
     expected = SPAN[BLOCK:5 * BLOCK]
     fd = os.open(disk, os.O_RDONLY | os.O_DIRECT)
@@ -950,6 +987,8 @@ def scenario(cli, work, mode):
                 check_volume_node(member, disks['volume'], at, node_hold)
             if receipt_hold:
                 check_allocation_damage(member, disks['volume'], allocation, receipt)
+                (row / 'arm').unlink()
+                member_duplications(owner.pid, member, disks['volume'], row)
             export()
             mount('reopen')
             for volume, disk in disks.items():
