@@ -88,6 +88,33 @@ These are not physical power-cut or performance results.
 | Normal mixed export and reopen | `6dff94ee3105843382ae4ff1f135aac45522b368fb40bff792727a005cd7a9bb` |
 | Allocation-receipt overlap | `a8ad16f7f712345eabdc5ee5895b2e5718ba1a0b0c5572fe5c7e780b387f5cda` |
 
+### FUSE teardown sync error
+
+Run `fuse-destroy-sync-error` on a disposable Linux host in a private mount
+namespace. The gate syncs a file through an ordinary FUSE mount. During
+`pool export`, it returns `EIO` on the first member sync in the FUSE
+teardown, not in the later Pool close. It checks that both the owner and
+export caller report the original error, the label remains `ACTIVE`, and
+reimport reads the exact acknowledged bytes before a clean export.
+
+The installed `0a7303ef7` control preserved the recovery fence but failed
+this gate: the original `EIO` was only in the owner log. The exact default
+Nix install from `9d90dab31c4bac1207ed6b91420b446dd79d8a46` passed on Linux
+`7.0.0-44-generic`. Root and child abort, normal mixed export and reopen,
+and the KVM secondary-close retry and fresh-guest recovery also passed.
+`MixedCarrierExport.v` checks that the first teardown result survives a
+normal disconnect; the supported carrier supplies the actual result.
+This does not test physical power loss or performance.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `1638c498c6e1af0132cc52c3ece86a7c4385171f91b6d14264300737ddd68c6c` |
+| Installed CLI | `d637693de9cd3f0d704fc7ed565ffac4631acb10b4566f2de21e399b531be694` |
+| Installed package NAR | `sha256-nJze0AlQbGTbcrn/2Aoo6TBWK1NNQBqkqJbzuKWFwgo=` |
+| Control missing the original error | `52b06ea1de0b98ef9ab697fe15a15ae56874191279e0ef05080eec5fdf8e7838` |
+| Teardown error and recovery | `13f388dafe372749b4e9655c5e1ee55fdd38defb51460ddd18f191b999742834` |
+| Secondary-close retry and fresh guest recovery | `6421fe8eb92fe2e4102e898368b62cd1aba735e9beeda3535f10f1b156e971e8`, `2af6e13bafb4e69464d6406528059402e781921da1fe20e61a94bd1b095eb910` |
+
 ### Hold the allocation receipt
 
 Run `block-read-allocation-receipt-serial` on the `d63a3f7a8` control and
