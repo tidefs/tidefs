@@ -1885,9 +1885,11 @@ fn prepare_mount(
         let existing_catalog_carrier = config
             .block_devices
             .as_deref()
-            .is_some_and(|devices| !devices.is_empty())
-            || PoolDatasetOwner::default_development_device_path(&config.backing_dir).exists();
-        if !effective_mode.read_only && existing_catalog_carrier {
+            .is_some_and(|devices| !devices.is_empty());
+        let existing_catalog_carrier = existing_catalog_carrier
+            || (!effective_mode.read_only
+                && PoolDatasetOwner::default_development_device_path(&config.backing_dir).exists());
+        if existing_catalog_carrier {
             let property_read_only_mode = effective_mount_mode(config, true);
             let probe = PoolDatasetOwner::probe_named_pool_filesystem_dataset_access_readonly(
                 &config.backing_dir,
@@ -1895,7 +1897,8 @@ fn prepare_mount(
                 config.pool_redundancy_policy,
                 selected_dataset_path,
                 MountedAccessReadonlyProbeConfig {
-                    pending_removal_recovery_key: (!config.rebuild_only).then_some(root_auth_key),
+                    pending_removal_recovery_key: (!effective_mode.read_only && !config.rebuild_only).then_some(root_auth_key),
+                    require_reserved_intent_coverage: true,
                     options: store_options_for_mode(property_read_only_mode),
                     allocator_policy,
                     encryption: config.encryption.clone(),
@@ -1925,6 +1928,8 @@ fn prepare_mount(
             }
         }
         let mut lfs = open_owner(effective_mode, open_recovery_policy)?;
+        lfs.require_mounted_reserved_intent_coverage()
+            .map_err(|e| format!("admit mounted filesystem: {e}"))?;
         lfs.configure_write_workers(config.runtime.node_write_workers);
         lfs.configure_parity_workers(config.runtime.node_parity_workers);
 

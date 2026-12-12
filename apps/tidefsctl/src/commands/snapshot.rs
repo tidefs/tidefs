@@ -1682,6 +1682,7 @@ fn rollback_offline_filesystem(
         source,
         MountedAccessReadonlyProbeConfig {
             pending_removal_recovery_key: None,
+            require_reserved_intent_coverage: true,
             options: options.clone(),
             allocator_policy: LocalStorageAllocatorPolicy::default(),
             encryption: None,

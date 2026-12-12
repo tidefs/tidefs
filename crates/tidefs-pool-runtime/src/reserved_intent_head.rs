@@ -92,16 +92,40 @@ impl PoolRuntime {
         Ok(log)
     }
 
+    /// Admit a mounted filesystem only when the exact active log is covered.
+    /// A geometry reservation alone neither authorizes replay nor needs a scan.
+    pub fn require_reserved_intent_covered_for_mount(&mut self, id: DatasetId) -> Result<()> {
+        let Some(extent) = self.root.intent_extents.get(&id).copied() else { return Ok(()); };
+        let Some(covered) = extent.covered else { return Ok(()); };
+        let log = self.open_reserved_intent_log(id, extent.creation_txg)?;
+        if log.selected.seq != covered.sequence {
+            return Err(PoolRuntimeError::InvalidFilesystem("reserved intent log requires explicit replay before mount"));
+        }
+        Ok(())
+    }
+
     /// QA fixture only. Do not initialize a previously used extent this way.
     #[cfg(feature = "root-sync-fault")]
     #[doc(hidden)]
-    pub fn stamp_reserved_intent_genesis_for_test(&mut self, id: DatasetId, birth: u64) -> Result<()> {
+    pub fn activate_reserved_intent_for_test(&mut self, id: DatasetId, birth: u64) -> Result<()> {
         let extent = self.reserved_intent_extent(id, birth).ok_or(corrupt("test has no intent extent"))?;
+        if extent.covered.is_some() || self.pending_metadata.is_some() {
+            return Err(corrupt("test activation requires an inactive reserved extent"));
+        }
         let binding = binding(self.pool.pool_guid(), extent);
         for offset in [0, SECTOR as u64] {
-            self.write_sync_reserved_intent(id, birth, offset, &encode_head(&binding, offset, Head::default()))?;
+            let genesis = encode_head(&binding, offset, Head::default());
+            self.write_sync_reserved_intent(id, birth, offset, &genesis)?;
+            let mut observed = [0; SECTOR];
+            self.read_reserved_intent(id, birth, offset, &mut observed)?;
+            if observed != genesis { return Err(corrupt("test activation genesis readback changed")); }
         }
-        Ok(())
+        let mut next = self.root.clone();
+        next.generation = crate::next_generation(next.generation)?;
+        Arc::make_mut(&mut next.intent_extents).insert(id, ReservedIntentExtent {
+            covered: Some(CoveredPrefix { sequence: 0, chain: [0; 32] }), ..extent
+        });
+        self.publish_administrative_root(next)
     }
 
     /// Select the replayed semantic root and coverage in the same publication.

@@ -9,6 +9,8 @@ use tidefs_dataset_catalog::{DatasetCatalog, DatasetId, DatasetType, LifecycleSt
 const ALIGN: u64 = 4096;
 // Leave sectors for two future head copies and at least one record sector.
 const MIN_EXTENT: u64 = 3 * ALIGN;
+// Encode selected activation without colliding with an inactive (zero) row.
+const ACTIVATED_EMPTY: u64 = u64::MAX;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct CoveredPrefix {
@@ -166,9 +168,13 @@ pub(super) fn encode(extents: &Extents, has_coverage: bool, bytes: &mut Vec<u8>)
         bytes.extend_from_slice(&extent.offset.to_le_bytes());
         bytes.extend_from_slice(&extent.length.to_le_bytes());
         if has_coverage {
-            let cut = extent.covered.unwrap_or(CoveredPrefix { sequence: 0, chain: [0; 32] });
-            bytes.extend_from_slice(&cut.sequence.to_le_bytes());
-            bytes.extend_from_slice(&cut.chain);
+            let (wire_sequence, chain) = match extent.covered {
+                None => (0, [0; 32]),
+                Some(CoveredPrefix { sequence: 0, chain }) => (ACTIVATED_EMPTY, chain),
+                Some(cut) => (cut.sequence, cut.chain),
+            };
+            bytes.extend_from_slice(&wire_sequence.to_le_bytes());
+            bytes.extend_from_slice(&chain);
         }
     }
 }
@@ -187,11 +193,14 @@ pub(super) fn decode(bytes: &[u8], has_coverage: bool) -> Result<Extents> {
         if has_coverage {
             let sequence = u64::from_le_bytes(row[56..64].try_into().unwrap());
             let chain = row[64..96].try_into().unwrap();
-            if sequence != 0 {
-                covered = Some(CoveredPrefix { sequence, chain });
-            } else if chain != [0; 32] {
+            if matches!(sequence, 0 | ACTIVATED_EMPTY) && chain != [0; 32] {
                 return Err(PoolRuntimeError::CorruptRoot("empty covered intent cut has a checksum"));
             }
+            covered = match sequence {
+                0 => None,
+                ACTIVATED_EMPTY => Some(CoveredPrefix { sequence: 0, chain }),
+                _ => Some(CoveredPrefix { sequence, chain }),
+            };
         }
         extents.insert(id, ReservedIntentExtent {
             dataset_id: id,

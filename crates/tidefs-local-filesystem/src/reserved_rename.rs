@@ -153,7 +153,7 @@ pub(super) mod tests {
             "stage" | "mismatch" => {
                 let (_, extent_len) = fs.store.pool().reserved_intent_member().unwrap();
                 fs.store.bind_reserved_intent_extent(id, birth, 0, extent_len).unwrap();
-                fs.store.stamp_reserved_intent_genesis_for_test(id, birth).unwrap();
+                fs.store.activate_reserved_intent_for_test(id, birth).unwrap();
                 let mut genesis = [0; 4096];
                 fs.store.read_reserved_intent(id, birth, 0, &mut genesis).unwrap();
                 std::fs::write(root.join("genesis-head"), genesis).unwrap();

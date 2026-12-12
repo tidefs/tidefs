@@ -3534,6 +3534,8 @@ pub struct MountedAccessReadonlyProbeConfig<'a> {
     /// Supplies filesystem root authentication for writable mount recovery
     /// preflight. Offline policy inspection leaves this unset.
     pub pending_removal_recovery_key: Option<RootAuthenticationKey>,
+    /// Refuse live mount before writing labels or opening a mutable owner.
+    pub require_reserved_intent_coverage: bool,
     /// Read-only object-store options used during canonical catalog loading.
     pub options: StoreOptions,
     /// Capacity geometry needed to locate a development Pool image.
@@ -4338,6 +4340,7 @@ impl PoolDatasetOwner {
         let key = self.filesystem.root_authentication_key;
         let allocator_policy = self.filesystem.allocator_policy;
         let pool_path = self.store.pool().root_path().to_path_buf();
+        self.store.require_reserved_intent_covered_for_mount(dataset)?;
         let (state, _) = recovery::recover_canonical_committed_state_for_dataset(
             &mut self.store,
             dataset,
@@ -4388,6 +4391,12 @@ impl PoolDatasetOwner {
             self.dataset_catalog(),
             &self.filesystem.mounted_dataset_path,
         )
+    }
+
+    /// Check the selected extent under the exact opened mount owner.
+    pub fn require_mounted_reserved_intent_coverage(&mut self) -> Result<()> {
+        let id = self.filesystem.state.dataset_id();
+        Ok(self.store.require_reserved_intent_covered_for_mount(id)?)
     }
 
     fn refresh_mounted_space_quota_from_catalog(&mut self) -> Result<()> {
@@ -6072,6 +6081,7 @@ impl PoolDatasetOwner {
     ) -> Result<MountedAccessReadonlyProbe> {
         let MountedAccessReadonlyProbeConfig {
             pending_removal_recovery_key,
+            require_reserved_intent_coverage,
             options,
             allocator_policy,
             encryption,
@@ -6113,7 +6123,7 @@ impl PoolDatasetOwner {
             });
         }
         let pending_removal = pool.pending_device_removal_path()?.is_some();
-        let runtime = PoolRuntime::open(pool)?;
+        let mut runtime = PoolRuntime::open(pool)?;
         if pending_removal && (runtime.is_unpublished() || !runtime.dataset_catalog().contains("root")) {
             return Err(FileSystemError::CorruptState {
                 reason: "pending device removal requires an existing canonical filesystem root",
@@ -6147,6 +6157,9 @@ impl PoolDatasetOwner {
             return Err(FileSystemError::CorruptState {
                 reason: "mounted filesystem dataset is not active",
             });
+        }
+        if require_reserved_intent_coverage {
+            runtime.require_reserved_intent_covered_for_mount(dataset_id)?;
         }
         if pending_removal {
             let key = pending_removal_recovery_key.ok_or(FileSystemError::CorruptState {
