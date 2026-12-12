@@ -15008,10 +15008,19 @@ sources returned their grants. This validates the fixed-slot handoff in
 this fixture, not latency isolation, a package release, or parity. No
 runtime changes landed.
 
-**Taken — Pool cache delivery: test the experimental peer RAM limit after
-a drained voter replacement.** Run the managed Linux ublk reader against
-the successor quorum. Preserve the existing maintenance and grant rules.
-This does not qualify performance or put the experimental cap on `master`.
+The drained voter replacement test found that pair lookup rejected the
+promoted service slot before the reader could serve its device, even
+though the successor quorum had already granted the read. The fix admits
+the promoted slot to the pair wire format without changing the pinned TLS
+leaf or fresh quorum checks.
+
+On the experimental budget build (`tidefs/tidefs@51bcd2440`), the first
+reader retained its exact block with only the promoted voter and one
+original voter online. A second reader with a free host slot fetched on
+both reads with a one-slot cluster cap, but hit on its repeat in the
+uncapped control. Both readers drained and returned before their sources
+returned. Replacement still requires a drained maintenance hold. The cap
+remains experimental; these runs did not measure comparative performance.
 
 The ordered peer RAM experiment kept its one 128 KiB allowance charged
 after losing the admitted reader in two Linux ublk/RXE runs. The reader
