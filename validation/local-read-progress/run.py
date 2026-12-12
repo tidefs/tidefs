@@ -81,8 +81,11 @@ GROW = {**dict.fromkeys(("grow-clean", "grow-aligned", "grow-aligned-large", *GR
         "grow-within-tail-warm": len(PAYLOAD) + 8192}
 RESIZE = {**SHRINK, **GROW}
 PUNCH_SINGLE_EDGE = "punch-single-edge"
+PUNCH_PAIR_EDGES = ("punch-pair-left", "punch-pair-right")
 PUNCH_ADMISSION = {"punch-aligned": (0, CHUNK), "punch-partial": (4096, CHUNK),
-                   PUNCH_SINGLE_EDGE: (4096, 4096)}
+                   PUNCH_SINGLE_EDGE: (4096, 4096),
+                   **dict.fromkeys(PUNCH_PAIR_EDGES, (4096, 2 * CHUNK)),
+                   "punch-one-aligned-edge": (0, CHUNK + 4096)}
 SHRINK_TAIL_WITNESS = b"tidefs:truncate:retained-tail"
 SPARSE_START = 3 * CHUNK
 SPARSE_PAYLOAD = HOLE[:SPARSE_START] + PAYLOAD[:CHUNK] + HOLE[SPARSE_START + CHUNK:]
@@ -357,9 +360,10 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                   else {"one": SPARSE_PAYLOAD, "empty": HOLE}.get(sparse, PAYLOAD))
         prefix = PREFIX[:offset] + PREFIX[:max(0, offset - len(PREFIX))]
         readable = prefix + window
-        if overwrite_admission == PUNCH_SINGLE_EDGE:
-            end = offset + len(SHRINK_TAIL_WITNESS)
-            readable = readable[:offset] + SHRINK_TAIL_WITNESS + readable[end:]
+        if overwrite_admission in (PUNCH_SINGLE_EDGE, *PUNCH_PAIR_EDGES):
+            witness_offset = offset + (2 * CHUNK if overwrite_admission == "punch-pair-right" else 0)
+            witness_end = witness_offset + len(SHRINK_TAIL_WITNESS)
+            readable = readable[:witness_offset] + SHRINK_TAIL_WITNESS + readable[witness_end:]
         if overwrite_admission in (*SHRINK_COLD_BATCH, SHRINK_COLD_SEAL, SHRINK_ZERO_BATCH):
             readable = readable[:7 * CHUNK]
         if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH):
@@ -430,7 +434,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if placement:
             child_env["TIDEFS_TEST_PLACED_B"] = str(placed_b)
         if overwrite_admission in (*SHRINK_TAIL, *SHRINK_COLD_BATCH, *GROW_TAIL, *GROW_COLD_BATCH,
-                                   *GROW_ALIGNED_ROWS, *GROW_WITHIN_TAIL, PUNCH_SINGLE_EDGE):
+                                   *GROW_ALIGNED_ROWS, *GROW_WITHIN_TAIL, PUNCH_SINGLE_EDGE, *PUNCH_PAIR_EDGES):
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "shrink-tail"
         elif overwrite_admission in (*GROW_SECOND_MANIFEST, *COUNTED_MANIFEST, *WARM_TAIL_SEAL,
                                      *SHRINK_ALIGNED_MANIFEST, *SHRINK_ZERO_MANIFEST):
