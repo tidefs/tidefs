@@ -18,6 +18,8 @@ after = '''    if matches!(kind, FrameReadKind::File) {
         if marker("QA_READ_MEMBER").as_ref() == Some(&path) {
             std::fs::write(marker("QA_READ_HELD").expect("held marker"), ranges[1].0.to_string())?;
             File::open(marker("QA_READ_RELEASE").expect("release gate"))?.read_exact(&mut [0])?;
+        } else if marker("QA_READ_PEER_MEMBER").as_ref() == Some(&path) {
+            File::create(marker("QA_READ_PEER").expect("peer marker"))?;
         }
     }
 '''

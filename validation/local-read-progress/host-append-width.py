@@ -25,7 +25,7 @@ def until(predicate, witness, timeout=5):
         time.sleep(.01)
 
 
-def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed_out, interrupt, read_provider_bin):
+def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed_out, interrupt, read_provider_bin, read_width):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '42' * 32
@@ -43,6 +43,7 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
         provider = reader = None
         read_held = row / 'read-held'
         read_release = row / 'read-release'
+        read_peer = row / 'read-peer'
         read_gate = None
         if read_provider_bin:
             os.mkfifo(read_release, 0o600)
@@ -118,9 +119,10 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
             until((sockets / 'append-write').is_socket, provider)
             if read_provider_bin:
                 read_marks = dict(QA_READ_MEMBER=str(members[0]), QA_READ_HELD=str(read_held),
-                                  QA_READ_RELEASE=str(read_release))
+                                  QA_READ_RELEASE=str(read_release), QA_READ_PEER_MEMBER=str(members[1]),
+                                  QA_READ_PEER=str(read_peer))
                 with (row / 'reader.log').open('xb') as log:
-                    reader = sp.Popen([read_provider_bin, sockets, '2'], env=dict(env, **read_marks),
+                    reader = sp.Popen([read_provider_bin, sockets, str(read_width)], env=dict(env, **read_marks),
                                       stdout=log, stderr=sp.STDOUT)
                 until((sockets / 'manifest-read').is_socket, reader)
             assert active[0].pid != active[1].pid
@@ -136,6 +138,7 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
                 process.stdin.flush()
                 expect(process, b'staged\n')
             guard = (request(0, 'read-loss') if read_progress else None) if owner_loss else request(0, 'read')
+            peer_guard = request(1, 'read') if read_provider_bin else None
             begun = time.monotonic()
             start(a)
             until(held.is_file, a)
@@ -148,7 +151,19 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
                         until(read_held.is_file, guard, timeout=1.5)
                         assert not select([guard.stdout], [], [], .1)[0]
                         assert a.poll() is None
+                        start(peer_guard)
+                        if read_width == 1:
+                            until(lambda: int(waiting[1].read_text()) > 0, peer_guard, timeout=.5)
+                            assert not select([peer_guard.stdout], [], [], .15)[0] and not read_peer.exists()
+                        else:
+                            until(read_peer.is_file, peer_guard, timeout=.5)
+                            expect(peer_guard, b'exact\n')
+                        assert a.poll() is None and not select([guard.stdout], [], [], 0)[0]
                         os.write(read_gate, b'g')
+                        if read_width == 1:
+                            expect(peer_guard, b'exact\n')
+                        assert peer_guard.wait(timeout=3) == 0 and read_peer.is_file()
+                        print(f'read width={read_width}: B {"waited for A" if read_width == 1 else "read before A release"}', flush=True)
                     expect(guard, b'exact\n')
                     if read_provider_bin:
                         print('exact hosted file worker served A guard before A write release', flush=True)
@@ -370,6 +385,7 @@ if __name__ == '__main__':
     parser.add_argument('--deadline', action='store_true')
     parser.add_argument('--interrupt', action='store_true')
     parser.add_argument('--host-read-provider', type=Path)
+    parser.add_argument('--read-width', type=int, default=2, choices=(1, 2))
     args = parser.parse_args()
     if args.host_read_provider and not args.read_progress:
         parser.error('the hosted read needs --read-progress')
@@ -381,4 +397,4 @@ if __name__ == '__main__':
         parser.error('the owner-loss row needs B to sync before A is released')
     scenario(args.cli.resolve(strict=True), args.provider.resolve(strict=True),
              args.scratch.resolve(strict=True), args.width, args.owner_loss, args.read_progress, args.deadline, args.interrupt,
-             args.host_read_provider.resolve(strict=True) if args.host_read_provider else None)
+             args.host_read_provider.resolve(strict=True) if args.host_read_provider else None, args.read_width)
