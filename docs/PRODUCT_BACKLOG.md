@@ -19343,6 +19343,10 @@ improved read service p95 in none of the pairs and combined wait in only
 one. Guest CPU steal remained 20–24%. Do not extend admission
 from these results. No runtime policy changed.
 
+**Taken — Pool cache delivery:** account for the retained-root allocation
+cache in the mounted dataset's inode RAM allowance. Test denied retention
+without changing the snapshot-aware content-capacity decision.
+
 **Shipped — release cached allocation maps when mounted inodes are removed.**
 The Pool-backed filesystem used to retain the authenticated allocation
 map after a closed inode's last unlink. It now drops only the removed
