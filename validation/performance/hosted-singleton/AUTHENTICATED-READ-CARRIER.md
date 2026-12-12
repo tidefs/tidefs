@@ -1283,3 +1283,31 @@ failure recurs, capture those markers before changing the renewal rules.
 | Batch results | `58435a8ce59fd3c04fd57b5e44416a1d69d9313bb2a6043713aebd2e1bcef7cc` |
 | Batch and marker checksum manifest | `4f91c264390aa023d93976e493bf5799de8faa9ddb76c592845d7ead4461a02e` |
 | Mounted truncate controls | `0edf87bf9a259d6a7bbb6afd4856f2f05ffa26b1fcdcbb02dac30673bee898ea` |
+
+## Worker capacity across Pool processes
+
+Two independently mounted Pools used the same host read service.
+With two workers held on Pool A, Pool B's read posted but did not enter
+a worker. When one worker finished its Pool A transfer, the same
+thread took Pool B's request. Pool B read exact bytes while Pool A's
+other read stayed held. No worker was reserved for either mount.
+
+The fixture traced separate owner process IDs and matched worker
+thread IDs against raw member inode and frame offset. It paired each
+original FUSE request with its exact reply. Three two-worker trials
+reproduced the handoff. In three one-worker controls, Pool B could not
+enter the worker until Pool A's transfer finished. All twelve Pools
+reopened byte-for-byte on the disposable Linux guest.
+
+This test covers the published, mapped, first-unit read path. It held
+transfers after descriptor checks and before copying frames. It does
+not establish general queue fairness, larger admission limits, or
+throughput. No runtime source changed.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `6dba0ffc87950365e20256b3d5888bb59ef5c0b2` |
+| Mounted fixture and instrumentation | `bf0353a76f4bf61d247cc6e9f45d0c8857a98f07` |
+| Diagnostic CLI | `296cbf1ba0d21fb7daa7746b03ed7f8dc283642b8a8abeb6e54e654955113d08` |
+| Diagnostic worker | `fe1bd70df5d3aede166ffe598bed4d0c37a26f36de2d59087006b783363da8f5` |
+| Six mounted trials | `8279c4ec07f0ef974e4923938c357f913f9607f75afc991594a05343df156fcd` |
