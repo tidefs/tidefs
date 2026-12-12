@@ -522,3 +522,36 @@ reads bounded admission without relying on strict fallback for progress.
 | 50 untraced rows | `8878adeaed876257dc0d698ae1e21fc60700c513c11f798e2d9d193d2a04ed45` |
 | Eight routing rows | `fab46ece6b3acf188defead47574dbd8c61cedddd9d4b4deb47744c70f87a1af` |
 | Aborted untraced repeat log | `6cab4ac305301ae54224aff54b05564b50472b2006fb77a887bcfe58ab5b0f2f` |
+
+## Why a completed read can return EAGAIN
+
+A real scheduled reclaim turn drained four entries and withdrew the
+open view of an unchanged file. The held worker then returned a verified
+128 KiB result. The owner refused that exact FUSE request with `EAGAIN`
+because the view no longer matched. The file stayed exact before and
+after reopen. This trace identifies one cause of the refused reply;
+it does not attribute every error from the timing runs.
+
+| Control | Result of the same original hosted read | Reopened file |
+| --- | --- | --- |
+| Maintenance held at the fixture gate | Exact first 128 KiB | Exact original 1 MiB |
+| Release scheduled reclaim with the worker held | `EAGAIN` after view withdrawal and a completed turn | Exact original 1 MiB |
+| Truncate while the worker is held | `EAGAIN` after view withdrawal | Exact truncated file |
+
+The fixture joined the FUSE request ID to the verified reply and matched
+its inode and handle to the reclaim withdrawal. The scheduled turn reported
+four drained entries and zero checkpoint bytes. This shows progress on
+reclaim debt, not a physical checkpoint or reuse of the held extent.
+There was no runtime behavior change outside the disposable instrumentation.
+
+Use a separate admission decision and reply check for reclaim that can
+prove the selected logical file has not changed. Keep terminal custody
+and physical pin rules intact. Re-run this positive-work fixture and the
+truncate control before changing same-mount worker admission.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Trial branch with instrumentation and fixture | `5cf38e7d902ccef7b524649e42d71d4328f56e32` |
+| Instrumented CLI | `38c33709199980cc01a4b9f1e771ed628fe7aae77c28aeeae328350467b6da36` |
+| Host read worker probe | `34f0c39b6e115658eaef1ad6005e337ebe1c9ad21f5946e6ad4f534abeba2f07` |
+| Mounted Linux log | `b0761270f7439dd282b68f2baac362e106cd68f0e30517d7c7c3fef27156a109` |

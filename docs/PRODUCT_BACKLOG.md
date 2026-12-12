@@ -11152,9 +11152,11 @@ found a one-client TideFS win and a two-client regression. The trace
 showed mixed native and hosted service with two clients. An untraced
 repeat returned `EAGAIN` with one client. Keep the route off master.
 
-**Taken — shared execution redesign:** trace refused mounted first-unit
-replies to the exact open-view withdrawal. Compare a scheduled reclaim
-turn with a same-inode mutation; no runtime behavior or publisher change.
+**Private mounted trial — first-unit reply withdrawal.** A scheduled
+[reclaim turn](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#why-a-completed-read-can-return-eagain)
+drained four entries and caused `EAGAIN` for an unchanged file. Truncate
+still refused the old reply. Preserve this distinction before widening
+same-mount admission.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
