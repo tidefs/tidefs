@@ -119,6 +119,16 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
         ssize_t result = real(fd, buf, count, offset);
         const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
         const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
+        if (!strcmp(manifest, "shrink-tail")) {
+            static const char witness[] = "tidefs:truncate:retained-tail";
+            const char *bytes = buf;
+            size_t start = result >= 104 && !memcmp(bytes + 96, "VFSCHNK1", 8) ? 96 : 0;
+            if (result >= (ssize_t)(start + 44 + sizeof witness - 1)
+                && !memcmp(bytes + start, "VFSCHNK1", 8)
+                && !memcmp(bytes + start + 44, witness, sizeof witness - 1)
+                && stall_member(fd, 0)) _exit(196);
+            return result;
+        }
         int second_receipt = !strcmp(manifest, "receipt-second");
         int map = !strcmp(manifest, "volume-map");
         int leaf = !strcmp(manifest, "volume-leaf");

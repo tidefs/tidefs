@@ -48,7 +48,10 @@ APPEND_ADMISSION = {
 BUFFERED_APPEND = ("append-buffered", "append-buffered-small")
 FIRST_APPEND = PREFIX[:4096]
 BUFFERED_SHRINK = {"shrink-aligned": 2 * CHUNK, "shrink-partial": 2 * CHUNK + 4096}
-SHRINK = {**BUFFERED_SHRINK, "shrink-clean": 2 * CHUNK + 4096}
+SHRINK_TAIL = ("shrink-tail", "shrink-tail-cold")
+SHRINK = {**BUFFERED_SHRINK, "shrink-clean": 2 * CHUNK + 4096,
+          **dict.fromkeys(SHRINK_TAIL, 2 * CHUNK + 4096)}
+SHRINK_TAIL_WITNESS = b"tidefs:truncate:retained-tail"
 SPARSE_START = 3 * CHUNK
 SPARSE_PAYLOAD = HOLE[:SPARSE_START] + PAYLOAD[:CHUNK] + HOLE[SPARSE_START + CHUNK:]
 
@@ -280,6 +283,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                   else {"one": SPARSE_PAYLOAD, "empty": HOLE}.get(sparse, PAYLOAD))
         prefix = PREFIX + PREFIX[:offset - len(PREFIX)] if offset else b""
         readable = prefix + window
+        if overwrite_admission in SHRINK_TAIL:
+            tail_start = offset + 2 * CHUNK
+            readable = readable[:tail_start] + SHRINK_TAIL_WITNESS + readable[tail_start + len(SHRINK_TAIL_WITNESS):]
         if overwrite_admission == "overwrite-eof":
             readable = readable[:offset + 4096]
         elif overwrite_admission == "overwrite-eof-gap":
@@ -323,7 +329,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                          TIDEFS_TEST_STALL_RELEASE=str(release))
         if placement:
             child_env["TIDEFS_TEST_PLACED_B"] = str(placed_b)
-        if reader_manifest or overwrite_admission:
+        if overwrite_admission in SHRINK_TAIL:
+            child_env["TIDEFS_TEST_STALL_MANIFEST"] = "shrink-tail"
+        elif reader_manifest or overwrite_admission:
             child_env["TIDEFS_TEST_STALL_MANIFEST"] = "first"
         elif read_first:
             child_env["TIDEFS_TEST_STALL_READ"] = "1"
@@ -409,6 +417,13 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             writer.stdin.write(b"g")
             writer.stdin.flush()
             assert select([writer.stdout], [], [], 5)[0] and writer.stdout.readline() == b"staged\n"
+        if overwrite_admission == "shrink-tail":
+            # Populate the exact allocation cache through a real write and
+            # sync, without replacing the selected tail chunk.
+            with second_path.open("r+b", buffering=0) as f:
+                assert os.pwrite(f.fileno(), UPDATE[:CHUNK], offset) == CHUNK
+                os.fsync(f.fileno())
+            readable = readable[:offset] + UPDATE[:CHUNK] + readable[offset + CHUNK:]
         if overwrite_admission in (*BUFFERED_APPEND, *BUFFERED_OVERWRITE, *BUFFERED_SHRINK):
             reader.stdin.write(b"g")
             reader.stdin.flush()
@@ -751,7 +766,7 @@ if __name__ == "__main__":
         parser.add_argument("--reader-manifest", action="store_true",
                             help="hold the writable reader's manifest instead of its payload")
         parser.add_argument("--overwrite-admission", choices=(*OVERWRITE_ADMISSION, *APPEND_ADMISSION, *SHRINK),
-                            help="hold a write or truncate at its initial manifest read")
+                            help="hold a write or truncate at its manifest or retained tail read")
         parser.add_argument("--writer-manifest", choices=("first", "second"),
                             help="hold the root writer's predecessor manifest and a sibling's member sync")
         parser.add_argument("--replace-child-before-write", action="store_true", help="rewrite the opened child inode before stalling the writer")
