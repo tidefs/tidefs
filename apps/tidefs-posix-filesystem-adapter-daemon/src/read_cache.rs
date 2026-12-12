@@ -55,7 +55,7 @@ pub struct ReadCache {
     max_bytes: usize,
     current_bytes: usize,
     pressure: Option<Weak<Mutex<dyn PoolVictims + Send>>>,
-    denied: Option<(u64, u64)>,
+    denied: Option<RefusedFill>,
     window_misses: [Option<WindowMiss>; WINDOW_HINTS],
     next_candidate: usize,
     budget: Option<ReadCacheBudget>,
@@ -152,9 +152,25 @@ struct TableRefill {
 
 struct ReadCacheBudget(Governor, BudgetPartitionKey);
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct RefusedFill {
+    ino: u64,
+    generation: u64,
+    window: Option<u32>,
+    bytes: usize,
+}
+
+/// The requesting mount has already priced its local replacements and tables.
+#[derive(Clone, Copy)]
+pub(crate) struct FundingRequest {
+    recipient: BudgetPartitionKey,
+    growth: usize,
+    max_victim: usize,
+}
+
 /// The owner's live mount inventory. A miss may ask for credit, never data.
 pub(crate) trait PoolVictims {
-    fn try_fund(&mut self, recipient: BudgetPartitionKey, growth: usize) -> bool;
+    fn try_fund(&mut self, request: FundingRequest) -> bool;
 }
 
 impl fmt::Debug for ReadCacheBudget {
@@ -217,7 +233,8 @@ impl ReadCache {
 
     // Called with both cache locks. Don't disturb referenced entries or
     // grow this mount's tables. One cold victim must fund the entire fill.
-    pub(crate) fn donate(&mut self, recipient: BudgetPartitionKey, growth: usize) -> bool {
+    pub(crate) fn donate(&mut self, request: FundingRequest) -> bool {
+        let FundingRequest { recipient, growth, max_victim } = request;
         let Some(ReadCacheBudget(governor, donor)) = &self.budget else {
             return false;
         };
@@ -231,7 +248,7 @@ impl ReadCache {
             let index = self.next_candidate % len;
             self.next_candidate = index + 1;
             let entry = &self.data[&self.order[index]];
-            (!entry.referenced && entry.bytes.len() >= growth).then_some(index)
+            (!entry.referenced && (growth..=max_victim).contains(&entry.bytes.len())).then_some(index)
         }) else {
             return false;
         };
@@ -482,24 +499,25 @@ impl ReadCache {
                     .admit_for_partition(*dataset, BudgetCategory::DataCache, growth as u64)
                     .is_err()
                 {
-                    // A scan of previously unseen files cannot displace a
-                    // sibling. Only a repeated, still-current whole-file
-                    // fill may consult this Pool's inventory. Never wait for
-                    // the mount lock: detach can be joining this callback.
-                    if window.is_some() {
-                        return false;
-                    }
-                    let key = (ino, generation);
+                    // A header at page zero is not a whole file. Different
+                    // ranges cannot combine their refusals to evict a sibling.
+                    let key = RefusedFill { ino, generation, window, bytes: entry_len };
                     if self.denied.replace(key) != Some(key) {
                         return false;
                     }
                     let Some(pool) = self.pressure.as_ref().and_then(Weak::upgrade) else {
                         return false;
                     };
+                    // Detach may be joining this callback. Never wait here.
                     let Ok(mut mounts) = pool.try_lock() else {
                         return false;
                     };
-                    if !mounts.try_fund(*dataset, growth) {
+                    let max_victim = if window.is_some() {
+                        growth.saturating_mul(2)
+                    } else {
+                        usize::MAX
+                    };
+                    if !mounts.try_fund(FundingRequest { recipient: *dataset, growth, max_victim }) {
                         return false;
                     }
                 }
@@ -602,7 +620,7 @@ impl ReadCache {
             self.window_misses.copy_within(index + 1.., index);
             self.window_misses[WINDOW_HINTS - 1] = None;
         }
-        if self.denied.is_some_and(|(id, _)| id == ino) {
+        if self.denied.is_some_and(|fill| fill.ino == ino) {
             self.denied = None;
         }
         if let Some(bytes) = self.discard(ino) {

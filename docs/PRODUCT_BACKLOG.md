@@ -19213,10 +19213,13 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, fund a repeated window under Pool pressure.**
-Use the mounted owner's cold sibling exchange for the same refused
-read range. Limit the victim size and check exact bytes, first refusal,
-unchanged charges for a different range and reuse after unmount.
+**A repeated read window can use cold sibling space within one Pool.**
+The [mounted pressure check](../validation/mounted-ram-admission/README.md)
+saw 17 further refusals on `tidefs/tidefs@740f3fe61`. The new owner
+traded one cold 96 KiB entry for a 64 KiB window, then served 17 hits
+across a sibling unmount. The 32 KiB request could not displace a 96 KiB
+entry. Changing the length or offset required fresh refusal evidence.
+The Pool and dataset limits stayed the same.
 
 **Mounted FUSE remembers interleaved reads of four files.** In four
 alternating debug pairs against `tidefs/tidefs@5608fdf1f`, the

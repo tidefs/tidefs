@@ -807,14 +807,14 @@ struct SecondaryFilesystemMounts {
 
 #[cfg(target_os = "linux")]
 impl crate::read_cache::PoolVictims for SecondaryFilesystemMounts {
-    fn try_fund(&mut self, recipient: tidefs_cache_core::BudgetPartitionKey, growth: usize) -> bool {
+    fn try_fund(&mut self, request: crate::read_cache::FundingRequest) -> bool {
         // Bound work even on an owner serving thousands of datasets. The
         // requesting cache is locked, so its own slot is naturally skipped.
         for _ in 0..self.mounts.len().min(4) {
             let index = self.next_donor % self.mounts.len();
             self.next_donor = index + 1;
             let mount = &self.mounts[index];
-            if mount.dataset_replacement.try_donate(recipient, growth) {
+            if mount.dataset_replacement.try_donate(request) {
                 return true;
             }
         }

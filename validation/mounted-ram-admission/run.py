@@ -866,17 +866,22 @@ def table_charge(cli, scratch, control):
         pool.export()
 
 
-def pool_payload_budget(cli, scratch, refill=False):
+def pool_payload_budget(cli, scratch, refill=False, window=None):
     pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-payload-cap-', dir=scratch)) / 'pool', b'c')
     print('fixture:', pool.row, flush=True)
     full, waiting = pool.mnt / 'full', pool.mnt / 'waiting'
     full_target, waiting_target = pool.name + '/full', pool.name + '/waiting'
+    # The import's noatime policy belongs to the root, not its children.
+    # Place the partial reader there and fill both child caches first.
+    bulk, reader = (waiting, pool.mnt) if window else (pool.mnt, waiting)
     size, request = 96 << 10, 64 << 10
     small = 4 << 10
     resident = 256 * small if refill else 0
     limit = PAYLOAD_LIMIT // 2
     headroom = 24 << 10  # Leave room for each full dataset's retained tables.
     waiting_data = b'w' * request
+    if window:
+        waiting_data += b'x' * request + b'y' * request
 
     def batch(directory, seed):
         weight = limit - headroom - (resident if directory == full else 0)
@@ -907,14 +912,15 @@ def pool_payload_budget(cli, scratch, refill=False):
             created = json.loads(pool.ctl('dataset', 'create', 'filesystem', target, '--json'))
             assert created['mountpoint'] == str(path) and mounted(path), created
             ids.append(UUID(created['id']).hex)
-        full_id, waiting_id = ids
-        assert len({ROOT, full_id, waiting_id}) == 3
-        for directory, seed in ((pool.mnt, 1), (full, 75)):
+        full_id, child_id = ids
+        assert len({ROOT, full_id, child_id}) == 3
+        bulk_id, waiting_id = (child_id, ROOT) if window else (ROOT, child_id)
+        for directory, seed in ((bulk, 1), (full, 75)):
             for path, data in batch(directory, seed):
                 assert path.write_bytes(data) == len(data)
         for path, data in working_set():
             assert path.write_bytes(data) == len(data)
-        assert (waiting / 'keep').write_bytes(waiting_data) == len(waiting_data)
+        assert (reader / 'keep').write_bytes(waiting_data) == len(waiting_data)
         sp.run(['sync', '-f', pool.mnt], check=True, timeout=120)
         pool.export()
 
@@ -925,7 +931,7 @@ def pool_payload_budget(cli, scratch, refill=False):
         # Keep the read handles until the pressure phase is observed.
         with ExitStack() as full_reads, ExitStack() as other_reads:
             charges = {}
-            for directory, seed, dataset, reads in ((pool.mnt, 1, ROOT, other_reads),
+            for directory, seed, dataset, reads in ((bulk, 1, bulk_id, other_reads),
                                                      (full, 75, full_id, full_reads)):
                 for path, data in batch(directory, seed):
                     fd = reads.enter_context(path.open('rb', buffering=0))
@@ -942,31 +948,60 @@ def pool_payload_budget(cli, scratch, refill=False):
 
             before = retained(charges)
             assert PAYLOAD_LIMIT - sum(before.values()) < request - (small if refill else 0), before
-            pending = other_reads.enter_context((waiting / 'keep').open('rb', buffering=0))
-            assert pending.read(request) == waiting_data
-            # No displacement on first touch, not even a local victim.
-            assert retained(charges) == before
-            pool.activity(hits=0, refused_fills=1, sibling_evictions=0)
+            pending = other_reads.enter_context((reader / 'keep').open('rb', buffering=0))
+            def probe(start=0, length=request):
+                os.posix_fadvise(pending.fileno(), start, length, os.POSIX_FADV_DONTNEED)
+                assert os.pread(pending.fileno(), length, start) == waiting_data[start:start+length]
+
+            pool.activity(hits=0, refused_fills=0, sibling_evictions=0)
+            if window:
+                os.posix_fadvise(pending.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
+                # A 96 KiB victim is too large for 32 KiB of growth.
+                for _ in range(3):
+                    probe(0, request // 2)
+                pool.activity(hits=0, refused_fills=2, sibling_evictions=0)
+                assert retained(charges) == before
+                # The same page with a different length must qualify again.
+                # So must a new page at the same length and generation.
+                for index, start in enumerate((0, request), 3):
+                    probe(start)
+                    probe(start)
+                    pool.activity(hits=0, refused_fills=index, sibling_evictions=0)
+                    assert retained(charges) == before
+                refused = 4
+            else:
+                assert pending.read(request) == waiting_data
+                assert retained(charges) == before
+                pool.activity(hits=0, refused_fills=1, sibling_evictions=0)
+                refused = 1
 
             def reread():
-                os.posix_fadvise(pending.fileno(), 0, request, os.POSIX_FADV_DONTNEED)
-                assert os.pread(pending.fileno(), request, 0) == waiting_data
+                probe(request if window else 0)
 
             reread()
+            if window == 'control':
+                for _ in range(16):
+                    reread()
+                pool.activity(hits=0, refused_fills=refused + 17, sibling_evictions=0)
+                assert retained(charges) == before
+                print('control: 17 further refusals, no displacement', flush=True)
+                return
             # The donor retains its tables; the receiver may also replace
             # one 4 KiB entry at the entry-count limit.
             after = retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT)
-            donors = [key for key in (ROOT, full_id) if before[key] - after[key] == size]
+            donors = [key for key in (bulk_id, full_id) if before[key] - after[key] == size]
             assert len(donors) == 1, (before, after)
             donor = donors[0]
-            assert all(before[key] == after[key] for key in (ROOT, full_id) if key != donor)
+            assert all(before[key] == after[key] for key in (bulk_id, full_id) if key != donor)
             retained_waiting = request + (resident - small if refill else 0)
             assert retained_waiting <= after[waiting_id] <= retained_waiting + (32 << 10)
-            filled = pool.activity(hits=0, refused_fills=1, sibling_evictions=1,
+            filled = pool.activity(hits=0, refused_fills=refused, sibling_evictions=1,
                                    evictions=1 + int(refill),
                                    evicted_bytes=size + (small if refill else 0))
-            reread()
-            pool.activity(hits=1, hit_bytes=request, fills=filled['fills'],
+            probes = 16 if window else 1
+            for _ in range(probes):
+                reread()
+            pool.activity(hits=probes, hit_bytes=probes * request, fills=filled['fills'],
                           misses=filled['misses'], sibling_evictions=1)
             assert retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT) == after
             full_reads.close()
@@ -976,23 +1011,23 @@ def pool_payload_budget(cli, scratch, refill=False):
             assert retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT) == {
                 k: v for k, v in after.items() if k != full_id}
             reread()
-            pool.activity(hits=2, hit_bytes=2 * request, sibling_evictions=1)
+            pool.activity(hits=probes + 1, hit_bytes=(probes + 1) * request, sibling_evictions=1)
         pool.export()
         assert_locked(policy / 'slot-0', False)
 
         pool.mount('reopen', '--read-only')
         assert mounted(waiting)
-        assert (waiting / 'keep').read_bytes() == waiting_data
+        assert (reader / 'keep').read_bytes() == waiting_data
         if not mounted(full):
             pool.ctl('fs', 'mount', full_target, full, '--read-only')
         assert mounted(full)
-        for directory, seed in ((pool.mnt, 1), (full, 75)):
+        for directory, seed in ((bulk, 1), (full, 75)):
             path, data = next(batch(directory, seed))
             assert path.read_bytes() == data, path
         pool.export()
         assert_locked(policy / 'slot-0', False)
-    print('PASS: first miss preserved every charge; repeat took one cold sibling entry; '
-          'two exact hits across unmount, all three datasets reopened', flush=True)
+    print(f'PASS: {refused} refusals preserved all charges; repeat took one cold sibling entry; '
+          f'{probes + 1} exact hits across unmount, all three datasets reopened', flush=True)
 
 
 def sibling_inode_budget(cli, scratch, control, balance):
@@ -1502,7 +1537,7 @@ def strict_root_remount(cli, scratch, control):
 def main(cli, scratch, replacement_expected, attributes=False, names=False, siblings=False,
          sibling_inodes=False, pool_payload=False, refused_refill=False, expired_names=False,
          strict_negative=False, rollback_observations=None, inode_refill=None, snapshot_ram=None,
-         root_remount=None, rebuild_ram=None, charge=None, balance=None, window=None):
+         root_remount=None, rebuild_ram=None, charge=None, balance=None, window=None, pressure=None):
     require_private_runtime()
     if window:
         if window.startswith('interleave'):
@@ -1528,8 +1563,8 @@ def main(cli, scratch, replacement_expected, attributes=False, names=False, sibl
     if rollback_observations:
         rollback_observation_limit(cli, scratch, rollback_observations)
         return
-    if pool_payload or refused_refill:
-        pool_payload_budget(cli, scratch, refused_refill)
+    if pool_payload or refused_refill or pressure:
+        pool_payload_budget(cli, scratch, refused_refill, pressure)
         return
     if sibling_inodes or balance:
         sibling_inode_budget(cli, scratch, sibling_inodes == 'control', balance)
@@ -1733,6 +1768,8 @@ if __name__ == '__main__':
                       help='measure retained table charge and release on a mounted dataset')
     mode.add_argument('--pool-payload', action='store_true',
                       help='verify the aggregate payload ceiling across three mounted datasets')
+    mode.add_argument('--window-pressure', choices=('control', 'funded'),
+                      help='check repeated partial reads at the mounted Pool payload limit')
     mode.add_argument('--refused-refill', action='store_true',
                       help='keep an occupied working set when a refill would exceed the Pool ceiling')
     mode.add_argument('--inode-refill', choices=('protected', 'control'),
@@ -1750,4 +1787,5 @@ if __name__ == '__main__':
          args.replacement, args.attributes, args.names, args.siblings, args.sibling_inodes,
          args.pool_payload, args.refused_refill, args.expired_names, args.strict_negative,
          args.rollback_observations, args.inode_refill, args.snapshot_ram,
-         args.strict_root_remount, args.rebuild_ram, args.table_charge, args.inode_balance, args.read_window)
+         args.strict_root_remount, args.rebuild_ram, args.table_charge, args.inode_balance, args.read_window,
+         args.window_pressure)

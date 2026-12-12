@@ -305,16 +305,16 @@ Each mount remembers one such miss per file for up to four files. A
 fifth file can displace the oldest hint without evicting any payload.
 The start must be 4 KiB aligned and below 16 TiB. A cached header
 starts at zero but cannot establish the file size. Requests that extend
-beyond a cached window go back to the filesystem. Windows share the
-payload budget and cannot take memory from another dataset on a refused
-fill.
+beyond a cached window go back to the filesystem. Windows and whole
+files share the payload budget.
 
-When a managed mount cannot fund a whole-file copy, the first refused
-fill leaves all datasets untouched. A repeat for the same inode and
-generation can take one unreferenced entry from a larger sibling. The
-victim must cover all extra bytes and leave the donor at least as large
-as the recipient. Busy mounts and unsuitable victims are skipped. The
-read still returns the verified data even when no copy can be retained.
+When a managed mount cannot fund a copy, the first refusal leaves all
+datasets untouched. A repeat for the same inode, generation and range
+can take one unreferenced entry from a larger sibling. The entry must
+cover all extra bytes and leave the donor at least as large as the
+recipient. For a window, the entry must also fit within twice the
+additional charge. Busy mounts and unsuitable entries are skipped.
+The read still returns the verified data even when no copy fits.
 
 `mounted_inode_cache.activity` reports inode lookups across the Pool's
 filesystems. `t1_hits` (recent) and `t2_hits` (frequent) count resident

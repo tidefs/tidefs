@@ -196,7 +196,7 @@ heap allocation or extra work on a hit. The fifth distinct miss drops
 the oldest hint. A new range on the same inode replaces its old hint.
 Only a repeat can fill a window. Require a full reply, check the generation
 again, and use the same charged table, queue and copy as a whole file.
-Each inode can hold one entry. A denied window never reclaims a sibling.
+Each inode can hold one entry. A first refusal leaves siblings untouched.
 Direct I/O, block-volume reads and write-only kernel fills cannot seed it.
 
 A window starts at its original offset. Check subtraction and require full
@@ -211,6 +211,16 @@ replace the hint before a repeat. Alternating windows may miss on every
 request. Compare with the parent after dropping clean Linux pages
 before each probe. Check exact
 bytes across a boundary, a write, truncation, sparse extension and reopen.
+
+At `tidefs/tidefs@740f3fe61` a refused window could miss for as long
+as a sibling held cold payloads. Keep the existing single refusal hint
+per mount, but distinguish a complete file from a window by page and
+length. Only the same refused copy at the same inode generation can ask
+for a transfer. For a window, skip cold victims larger than twice the
+net growth, including table charges and local replacement credit. The
+owner still tries at most four mounts and eight entries per mount.
+A scan, a busy donor or a failed exchange leaves resident copies intact.
+No capacity is reserved between misses.
 
 A header starts on page zero, just like a complete file. Keep a separate
 completeness bit beside the index. The existing offset-zero size check

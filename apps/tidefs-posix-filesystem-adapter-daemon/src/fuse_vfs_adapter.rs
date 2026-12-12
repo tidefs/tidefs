@@ -925,10 +925,10 @@ impl DatasetReplacementHandle {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn try_donate(&self, recipient: BudgetPartitionKey, growth: usize) -> bool {
+    pub(crate) fn try_donate(&self, request: crate::read_cache::FundingRequest) -> bool {
         self.page_cache
             .try_lock()
-            .is_ok_and(|mut cache| cache.donate(recipient, growth))
+            .is_ok_and(|mut cache| cache.donate(request))
     }
 
     pub(crate) fn read_cache_stats(&self) -> Option<crate::read_cache::ReadCacheSample> {

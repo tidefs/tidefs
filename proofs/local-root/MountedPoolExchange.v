@@ -38,3 +38,31 @@ Qed.
 
 Print Assumptions one_donor_preserves_limits.
 Print Assumptions transferred_credit_stays_funded.
+
+(* The adapter compares the previous refusal with the request before
+   consulting the owner. A window is not a whole file, even at page zero. *)
+Record window := Window { ino : nat; version : nat; page : nat; span : nat }.
+Definition same_window left right :=
+  (ino left =? ino right) && (version left =? version right) &&
+  (page left =? page right) && (span left =? span right).
+Definition fund_window c growth victim limit previous request cold :=
+  if victim <=? 2 * growth
+  then exchange c growth victim limit (same_window previous request) cold
+  else None.
+
+Theorem only_same_refused_window_reclaims c growth victim limit previous request cold c' :
+  fund_window c growth victim limit previous request cold = Some c' ->
+  previous = request /\ cold = true /\ growth <= victim /\ victim <= 2 * growth /\
+  requester c' <= donor c' /\ used c' <= used c /\ other c' = other c.
+Proof.
+  unfold fund_window. destruct (_ <=? _) eqn:bound; [|discriminate].
+  apply Nat.leb_le in bound. intro Admit.
+  pose proof (one_donor_preserves_limits _ _ _ _ _ _ _ Admit) as Limits.
+  assert (Same : same_window previous request = true) by tauto.
+  assert (Equal : previous = request).
+  { destruct previous, request. unfold same_window in Same. simpl in Same.
+    repeat rewrite andb_true_iff in Same. repeat rewrite Nat.eqb_eq in Same.
+    intuition congruence. }
+  unfold used in *. intuition lia.
+Qed.
+Print Assumptions only_same_refused_window_reclaims.

@@ -224,6 +224,15 @@ Use `--refused-refill` to repeat with 256 small files resident in the
 third dataset. The first refusal must not drop a local victim. On repeat
 the child also replaces one 4 KiB entry to stay within the entry bound.
 
+Use `--window-pressure control` before window exchange and
+`--window-pressure funded` with exchange enabled. Both fill the child
+caches first and read a larger file on the `noatime` root. Repeating a
+32 KiB read must not evict a 96 KiB entry. Changing the length to 64 KiB,
+then changing the offset, must leave the charges unchanged on each first
+refusal. The control must refuse 17 further attempts. With exchange
+enabled, the next repeat can take one cold entry. Check 16 hits before
+unmounting a sibling and one after, then reopen all three datasets.
+
 Add `--sibling-inodes` to test the 4 MiB inode allowance on the same
 pair of mounts. The runner reads 93 distinct 48 KiB extended attributes
 from the root dataset, checking the per-dataset charges after every
