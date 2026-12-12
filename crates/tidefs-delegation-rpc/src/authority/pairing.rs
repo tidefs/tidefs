@@ -73,7 +73,10 @@ impl Lookup {
     fn call(self, t: Target) -> io::Result<[u8; REQUEST]> {
         let o = self.own;
         let s = o.scope;
-        if !(1..=3).contains(&t.slot)
+        // The committed block replacement can route to service slot 4.
+        // The pinned service leaf and its fresh read barrier still authorize
+        // the reply; the slot number only bounds the wire address.
+        if !(1..=4).contains(&t.slot)
             || o.mode != Access::Read
             || s.pool != self.other.pool
             || s.dataset != self.other.dataset
