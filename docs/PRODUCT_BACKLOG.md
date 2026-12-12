@@ -12687,11 +12687,12 @@ and the [older hosted trace](../validation/performance/hosted-singleton/HOSTED-A
 Qualify the final sync against the exact current Store frontier before
 changing it; the current hosted path remains unmeasured.
 
-**Taken — retest the current singleton file-sync tail.** Compare a
-fresh selector seal to the original final Store barrier in sustained
-ordinary mounted writes. Require a live exact receipt and frontier,
-keep dirty authority on the original path, and test both failure cuts
-and paired latency before promoting the runtime.
+**Shipped — reuse the final selector seal for quiet local file sync.**
+The [current mounted comparison](../validation/performance/hosted-singleton/NATIVE-SCOPED-FILE-SYNC.md#shipped-retest)
+removed the final Store `fsync` on qualified singleton commits. Paired
+throughput rose by 11% with one client and 6% with four. A failed final
+selector reread still fences the owner. Dirty Store work keeps the
+full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
 **Final scoped sync on the current raw singleton, private:** a fresh,
 unchanged selector covered the clean file-sync tail in both mounted
