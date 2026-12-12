@@ -19217,6 +19217,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, cache alternating header and body reads.**
+Retain two equal, disjoint ranges at one generation in one mounted read
+cache slot. Check demand, coverage, invalidation, refusal, retained bytes
+and actual alternating reads against the one-window owner.
+
 **Pool status counts window hits, bytes, fills and refusals.** The
 `window_` fields in `mounted_read_cache.activity` are subsets of the
 existing totals. In the [two-owner check](../validation/mounted-ram-admission/README.md),
