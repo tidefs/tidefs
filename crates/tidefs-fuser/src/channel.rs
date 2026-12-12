@@ -40,15 +40,22 @@ impl Channel {
         &self,
         completion: std::os::fd::BorrowedFd<'_>,
         prefer_kernel: bool,
+        accept_kernel: bool,
+        deadline: Option<std::time::Instant>,
     ) -> io::Result<bool> {
         let mut fds = [
-            libc::pollfd { fd: self.0.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: self.0.as_raw_fd(), events: if accept_kernel { libc::POLLIN } else { 0 }, revents: 0 },
             libc::pollfd { fd: completion.as_raw_fd(), events: libc::POLLIN, revents: 0 },
         ];
         loop {
             // SAFETY: poll writes only within this array. The channel and the
             // borrowed completion descriptor both outlive the call.
-            let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
+            let timeout = deadline.map_or(-1, |deadline| {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                left.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32
+            });
+            let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+            if rc == 0 { return Ok(false); }
             if rc > 0 {
                 // Let receive report the kernel's actual teardown errno
                 // before completing any operation on a dead connection.

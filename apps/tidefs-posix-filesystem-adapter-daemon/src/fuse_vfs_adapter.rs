@@ -3290,14 +3290,19 @@ type FsyncManifest = std::convert::Infallible;
 #[cfg(target_os = "linux")]
 struct HostedFsync {
     owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
-    directory: std::path::PathBuf,
-    fence: std::fs::File,
-    pending: Option<(HostedFsyncRequest, tidefs_local_filesystem::PendingFsyncManifest)>,
+    manifest_lane: Option<(std::path::PathBuf, std::fs::File)>,
+    append_lane: bool,
+    pending: Option<(HostedFsyncRequest, HostedFsyncIo)>,
     waiting: std::collections::VecDeque<HostedFsyncRequest>,
 }
 
-// The current host carrier has one pending read slot. Keep reply/identity
-// metadata only in the FIFO; its entries do not hold raw pins or dirty images.
+#[cfg(target_os = "linux")]
+enum HostedFsyncIo {
+    Manifest(tidefs_local_filesystem::PendingFsyncManifest),
+    Append(tidefs_local_filesystem::PendingFsyncAppend),
+}
+
+// One external transfer per mount; queued file syncs hold only request state.
 #[cfg(target_os = "linux")]
 const HOSTED_FSYNC_WAIT_LIMIT: usize = 32;
 
@@ -3939,9 +3944,17 @@ impl FuseVfsAdapter {
         mut self, owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
         directory: std::path::PathBuf, fence: std::fs::File,
     ) -> Self {
-        self.hosted_fsync = Some(HostedFsync {
-            owner, directory, fence, pending: None, waiting: std::collections::VecDeque::new(),
-        });
+        self.hosted_fsync.get_or_insert_with(|| HostedFsync {
+            owner, manifest_lane: None, append_lane: false, pending: None, waiting: Default::default(),
+        }).manifest_lane = Some((directory, fence));
+        self
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_hosted_append(mut self, owner: tidefs_local_filesystem::SharedPoolDatasetOwner) -> Self {
+        self.hosted_fsync.get_or_insert_with(|| HostedFsync {
+            owner, manifest_lane: None, append_lane: false, pending: None, waiting: Default::default(),
+        }).append_lane = true;
         self
     }
 
@@ -7485,8 +7498,21 @@ impl FuseVfsAdapter {
         };
         let hosted = self.hosted_fsync.as_mut().expect("enabled hosted fsync");
         debug_assert!(hosted.pending.is_none());
-        match hosted.owner.post_fsync_manifest(current.inode_id, &hosted.directory, &hosted.fence) {
-            Ok(Some(pending)) => hosted.pending = Some((request, pending)),
+        if hosted.append_lane {
+            match hosted.owner.post_fsync_append(current.inode_id) {
+                Ok(Some(pending)) => {
+                    hosted.pending = Some((request, HostedFsyncIo::Append(pending)));
+                    return;
+                }
+                Ok(None) => (),
+                Err(error) => return request.finish(Err(error)),
+            }
+        }
+        let manifest = hosted.manifest_lane.as_ref().map_or(Ok(None), |(directory, fence)| {
+            hosted.owner.post_fsync_manifest(current.inode_id, directory, fence)
+        });
+        match manifest {
+            Ok(Some(pending)) => hosted.pending = Some((request, HostedFsyncIo::Manifest(pending))),
             Ok(None) => {
                 // Not eligible (or an earlier sync already materialized it).
                 // Use the ordinary live path without treating it as hosted I/O.
@@ -9833,25 +9859,54 @@ impl Filesystem for FuseVfsAdapter {
 
     #[cfg(target_os = "linux")]
     fn pending_completion(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
-        Some(self.hosted_fsync.as_ref()?.pending.as_ref()?.1.readiness())
+        Some(match &self.hosted_fsync.as_ref()?.pending.as_ref()?.1 {
+            HostedFsyncIo::Manifest(pending) => pending.readiness(),
+            HostedFsyncIo::Append(pending) => pending.readiness(),
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn holds_mutations_for_completion(&self) -> bool {
+        self.hosted_fsync.as_ref().is_some_and(|hosted| matches!(hosted.pending, Some((_, HostedFsyncIo::Append(_)))))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn pending_completion_timeout(&self) -> Option<Duration> {
+        match &self.hosted_fsync.as_ref()?.pending.as_ref()?.1 {
+            HostedFsyncIo::Append(append) => Some(append.remaining()),
+            HostedFsyncIo::Manifest(_) => None,
+        }
     }
 
     #[cfg(target_os = "linux")]
     fn complete_pending(&mut self) {
         let Some(hosted) = self.hosted_fsync.as_mut() else { return; };
         let Some((request, pending)) = hosted.pending.take() else { return; };
-        let manifest = match pending.take_ready() {
-            Ok(Ok(manifest)) => Ok(manifest),
-            Ok(Err(pending)) => {
-                hosted.pending = Some((request, pending));
-                return;
+        let owner = hosted.owner.clone();
+        let current = request.checked_handle(self);
+        let result = match pending {
+            HostedFsyncIo::Manifest(pending) => {
+                let manifest = match pending.take_ready() {
+                    Ok(Ok(manifest)) => Ok(manifest),
+                    Ok(Err(pending)) => {
+                        self.hosted_fsync.as_mut().unwrap().pending = Some((request, HostedFsyncIo::Manifest(pending)));
+                        return;
+                    }
+                    Err(error) => Err(error),
+                };
+                current.and_then(|current| self.dispatch_fsync_file_handle_with_manifest(&request.ctx, request.ino,
+                    &current, request.datasync, Some(manifest?)))
             }
-            Err(error) => Err(error),
+            HostedFsyncIo::Append(pending) => match owner.collect_fsync_append(pending, current.is_ok()) {
+                Ok(Some(pending)) => {
+                    self.hosted_fsync.as_mut().unwrap().pending = Some((request, HostedFsyncIo::Append(pending)));
+                    return;
+                }
+                Ok(None) => current.and_then(|current| self.dispatch_fsync_file_handle(&request.ctx, request.ino,
+                    &current, request.datasync)),
+                Err(error) => Err(error),
+            },
         };
-        let result = request.checked_handle(self).and_then(|current| {
-            self.dispatch_fsync_file_handle_with_manifest(&request.ctx, request.ino, &current,
-                request.datasync, Some(manifest?))
-        });
         request.finish(result);
         self.resume_hosted_fsync_queue();
     }
@@ -9931,9 +9986,18 @@ impl Filesystem for FuseVfsAdapter {
             for request in hosted.waiting.drain(..) {
                 request.finish(Err(Errno::EINTR));
             }
-            if let Some((request, mut pending)) = hosted.pending.take() {
+            if let Some((request, pending)) = hosted.pending.take() {
                 request.finish(Err(Errno::EINTR));
-                if !pending.drain(Duration::from_secs(2)) {
+                let drained = match pending {
+                    HostedFsyncIo::Manifest(mut pending) => pending.drain(Duration::from_secs(2)),
+                    HostedFsyncIo::Append(pending) => {
+                        // Drop fences all raw mutation, while the service
+                        // keeps the exact import record until it stops writing.
+                        drop(pending);
+                        false
+                    }
+                };
+                if !drained {
                     // The worker still has the import record lock. Refuse
                     // mutation, including teardown writeback, on this owner.
                     hosted.owner.borrow_mut().fence_external_mutation_authority();

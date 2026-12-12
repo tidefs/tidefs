@@ -3242,6 +3242,13 @@ impl PredecessorChunkPayload {
 }
 
 impl PreparedFileChunks {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn single_new_leaf(&self) -> Option<(ObjectKey, &[u8])> {
+        let [chunk] = self.batch.as_slice() else { return None; };
+        (chunk.index == 0 && self.zero_chunks.is_empty() && self.predecessors.is_none())
+            .then_some((chunk.key, chunk.encoded.as_slice()))
+    }
+
     pub(crate) fn encode<'a>(
         record: &InodeRecord,
         extents: impl Iterator<Item = (u64, &'a [u8])> + Clone,

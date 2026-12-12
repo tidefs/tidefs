@@ -2101,6 +2101,7 @@ fn prepare_mount(
                 .map_err(|error| format!("configure host append writer: {error}"))?
                 .pool_mut().enable_hosted_batch_writer(directory.into(), &fence)
                 .map_err(|error| format!("configure host append writer: {error}"))?;
+            adapter = adapter.with_hosted_append(shared_pool_owner.clone());
             hosted_write_fence = Some(fence);
         }
     }

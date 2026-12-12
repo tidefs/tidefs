@@ -359,6 +359,14 @@ impl<'a> Request<'a> {
         })
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn may_pass_parked_mutations(&self) -> bool {
+        matches!(self.request.operation(), Ok(
+            ll::Operation::Read(_) | ll::Operation::GetAttr(_) | ll::Operation::StatFs(_)
+                | ll::Operation::Interrupt(_) | ll::Operation::Destroy(_)
+        ))
+    }
+
     /// Dispatch request to the given filesystem.
     /// This calls the appropriate filesystem operation method for the
     /// request and sends back the returned reply to the kernel

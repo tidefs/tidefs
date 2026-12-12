@@ -2722,6 +2722,28 @@ impl CapturedFileFlush {
     }
 }
 
+/// A live dirty image whose immutable leaf is being transferred. The buffer
+/// stays visible to reads and the leaf is not a filesystem commit.
+#[cfg(target_os = "linux")]
+pub struct PendingFsyncAppend {
+    identity: FsyncManifestIdentity,
+    image: DetachedFileImage,
+    prepared: PreparedFileChunks,
+    pending: tidefs_local_object_store::pool::PendingDataAppend,
+    deadline: Instant,
+}
+
+#[cfg(target_os = "linux")]
+impl PendingFsyncAppend {
+    pub fn readiness(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.pending.readiness()
+    }
+
+    pub fn remaining(&self) -> std::time::Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+}
+
 /// One outstanding host manifest fetch, holding its exact raw generation.
 #[cfg(target_os = "linux")]
 pub struct PendingFsyncManifest {
@@ -3259,6 +3281,93 @@ impl SharedPoolDatasetOwner {
         let mount = owner.dataset_mount_id();
         drop(owner);
         Ok(FileFlush::Captured(CapturedFileFlush { inode, dataset: self.dataset, mount, image, permit }))
+    }
+
+    /// Submit one complete, untransformed leaf of a new buffered file.
+    /// A miss does not move bytes out of the dirty overlay or publish a root.
+    #[cfg(target_os = "linux")]
+    pub fn post_fsync_append(&self, inode: InodeId)
+        -> std::result::Result<Option<PendingFsyncAppend>, tidefs_types_vfs_core::Errno>
+    {
+        use tidefs_types_vfs_core::Errno;
+        if self.attached || cfg!(feature = "policy-observation") {
+            return Ok(None);
+        }
+        let capture = {
+            let mut owner = self.try_borrow_checked()?;
+            if !owner.allows_detached_file_encoding()
+                || owner.filesystem.allocator_policy.content_capacity_bytes != u64::MAX
+                || owner.filesystem.content_compression_policy.algorithm != ContentCompressionAlgorithm::None
+            {
+                return Ok(None);
+            }
+            let fs = &mut owner.filesystem;
+            let (Some(base), Some(record), Some(buffer)) = (
+                fs.buffered_write_base_records.get(&inode), fs.state.inodes.get(&inode),
+                fs.write_buffers.get_mut(&inode),
+            ) else { return Ok(None); };
+            if base.size != 0 || !matches!(record.kind(), NodeKind::File)
+                || base.data_version == record.data_version
+                || !(16 * 1024..=u64::from(content_chunk_size()).min(128 * 1024)).contains(&record.size)
+            {
+                return Ok(None);
+            }
+            let mut segments = buffer.segments();
+            let complete = matches!(segments.next(), Some((0, data)) if data.len() as u64 == record.size)
+                && segments.next().is_none();
+            if !complete { return Ok(None); }
+            let Some(extents) = buffer.pin_write_extents() else { return Ok(None); };
+            DetachedFileImage { base_version: base.data_version, base_size: 0, record: record.clone(),
+                extents, policy: fs.content_compression_policy.clone(), predecessors: None,
+                replacement_manifest: None }
+        };
+        let mut image = capture;
+        let Some(prepared) = image.encode().map_err(|error| vfs_engine_impl::map_errno(&error))? else {
+            return Ok(None);
+        };
+        let Some((leaf, bytes)) = prepared.single_new_leaf() else { return Ok(None); };
+        let mut owner = self.try_borrow_checked()?;
+        if !owner.detached_file_image_is_current(inode, &image) { return Ok(None); }
+        owner.ensure_mutation_allowed("post file sync append")
+            .map_err(|error| vfs_engine_impl::map_errno(&error))?;
+        let base = &owner.filesystem.buffered_write_base_records[&inode];
+        let predecessor = owner.mounted_content_reader().read_patch_predecessor(inode, base)
+            .map_err(|error| vfs_engine_impl::map_errno(&error))?;
+        if !matches!(predecessor.layout(), ContentLayout::Chunked(manifest)
+            if manifest.chunks.is_empty() && manifest.chunk_size == content_chunk_size()) {
+            return Ok(None);
+        }
+        let leaf = owner.object_keyspace().scope(leaf);
+        let identity = FsyncManifestIdentity { inode, dataset: self.dataset, mount: owner.dataset_mount_id() };
+        let pending = owner.store.pool_mut().post_private_data_append(leaf, bytes)
+            .map_err(|error| vfs_engine_impl::map_errno(&error.into()))?;
+        Ok(pending.map(|pending| PendingFsyncAppend {
+            identity, image, prepared, pending, deadline: Instant::now() + std::time::Duration::from_secs(5),
+        }))
+    }
+
+    /// Join the posted work even after the caller was interrupted. In that
+    /// case collect the private prefix without materializing the file.
+    #[cfg(target_os = "linux")]
+    pub fn collect_fsync_append(&self, append: PendingFsyncAppend, materialize: bool)
+        -> std::result::Result<Option<PendingFsyncAppend>, tidefs_types_vfs_core::Errno>
+    {
+        use tidefs_types_vfs_core::Errno;
+        let expired = append.remaining().is_zero();
+        let PendingFsyncAppend { identity, image, prepared, pending, deadline } = append;
+        if expired || identity.dataset != self.dataset { return Err(Errno::EIO); }
+        let mut owner = self.lock_selected();
+        if owner.dataset_mount_id() != identity.mount { return Err(Errno::EIO); }
+        owner.store.ensure_external_mutation_authority("collect file sync append").map_err(|_| Errno::EIO)?;
+        match owner.store.pool_mut().collect_private_data_append(pending)
+            .map_err(|error| vfs_engine_impl::map_errno(&error.into()))? {
+            Err(pending) => Ok(Some(PendingFsyncAppend { identity, image, prepared, pending, deadline })),
+            Ok(_) if !materialize => Ok(None),
+            Ok(_) => self.scoped_file_change_locked(owner, Some(identity.inode), false, false, |owner| {
+                let prepared = owner.detached_file_image_is_current(identity.inode, &image).then_some(prepared);
+                owner.flush_write_buffer_with_prepared(identity.inode, prepared)
+            }).map(|_| None).map_err(|error| vfs_engine_impl::map_errno(&error)),
+        }
     }
 
     /// Submit only the bounded initial predecessor read of a qualified file flush.
@@ -18564,6 +18673,11 @@ impl PoolDatasetOwner {
     pub fn ensure_mutation_allowed(&self, operation: &'static str) -> Result<()> {
         if self.mutation_requires_reopen() {
             return Err(FileSystemError::MutationRequiresReopen { operation });
+        }
+        #[cfg(target_os = "linux")]
+        if self.store.pool().private_append_pending() {
+            return Err(StoreError::Io { operation, path: self.store.pool().config().root_path.clone(),
+                source: std::io::ErrorKind::WouldBlock.into() }.into());
         }
         if self.filesystem.replicated_repair_retry_only
             && operation != "repair mounted pool replica"

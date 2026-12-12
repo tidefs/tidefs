@@ -293,11 +293,29 @@ impl<FS: Filesystem> Session<FS> {
         );
         #[cfg(target_os = "linux")]
         let mut prefer_kernel = true;
+        // A bounded FIFO keeps exact kernel requests and preserves mutation
+        // order. If full, leave ingress in the kernel until completion.
+        #[cfg(target_os = "linux")]
+        let mut parked = std::collections::VecDeque::<Vec<u8>>::new();
+        #[cfg(target_os = "linux")]
+        const PARKED_LIMIT: usize = 4;
         loop {
             #[cfg(target_os = "linux")]
             if self.dispatch.destroy_result.is_none() {
+                let parked_for_write = self.dispatch.filesystem.holds_mutations_for_completion();
+                if !parked_for_write {
+                    if let Some(data) = parked.pop_front() {
+                        let req = Request::new(self.ch.sender(), &data)
+                            .expect("parked request was already parsed");
+                        let _demand = demand.as_deref().map(DispatchDemand::enter);
+                        req.dispatch(&mut self.dispatch);
+                        continue;
+                    }
+                }
                 if let Some(completion) = self.dispatch.filesystem.pending_completion() {
-                    if !self.ch.wait_for_kernel(completion, prefer_kernel)? {
+                    let timeout = self.dispatch.filesystem.pending_completion_timeout()
+                        .map(|left| std::time::Instant::now() + left);
+                    if !self.ch.wait_for_kernel(completion, prefer_kernel, parked.len() < PARKED_LIMIT, timeout)? {
                         prefer_kernel = true;
                         let _demand = demand.as_deref().map(DispatchDemand::enter);
                         self.dispatch.filesystem.complete_pending();
@@ -318,6 +336,12 @@ impl<FS: Filesystem> Session<FS> {
                 Ok(size) => match Request::new(self.ch.sender(), &buf[..size]) {
                     // Dispatch request
                     Some(req) => {
+                        #[cfg(target_os = "linux")]
+                        if self.dispatch.filesystem.holds_mutations_for_completion() && !req.may_pass_parked_mutations() {
+                            debug_assert!(parked.len() < PARKED_LIMIT);
+                            parked.push_back(buf[..size].to_vec());
+                            continue;
+                        }
                         let _demand = demand.as_deref().map(DispatchDemand::enter);
                         req.dispatch(&mut self.dispatch);
                     }

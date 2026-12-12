@@ -21,6 +21,11 @@ impl PendingDataAppend {
 }
 
 impl Pool {
+    /// One posted foreground prefix temporarily excludes live mutation.
+    pub fn private_append_pending(&self) -> bool {
+        self.raw_store_mutation_allowed.append_pending()
+    }
+
     /// Post one fresh immutable payload on an opted-in plain singleton.
     /// The caller can release its borrow while this ticket owns the prefix.
     /// This does not change the live index or select a filesystem root.

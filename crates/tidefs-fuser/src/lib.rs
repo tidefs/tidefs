@@ -420,6 +420,15 @@ pub trait Filesystem {
         None
     }
 
+    /// While a private write owns raw space, retain mutation requests in
+    /// order in the local session. Reads and interrupts can pass them.
+    #[cfg(target_os = "linux")]
+    fn holds_mutations_for_completion(&self) -> bool { false }
+
+    /// Upper bound on the next wait for a completion that has a deadline.
+    #[cfg(target_os = "linux")]
+    fn pending_completion_timeout(&self) -> Option<std::time::Duration> { None }
+
     /// Drain ready completions without waiting for another result.
     /// A filesystem must cancel or retire its outstanding replies on destroy.
     #[cfg(target_os = "linux")]
