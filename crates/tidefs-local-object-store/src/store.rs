@@ -17012,6 +17012,69 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_checkpoint_ordinary_turn_survives_a_grant_refusal() {
+        let dir = tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        #[cfg(target_os = "linux")]
+        let image = match std::env::var_os("TIDEFS_TEST_GRANT_CHECKPOINT_MEMBER") {
+            Some(path) => {
+                use std::os::unix::fs::FileTypeExt;
+                let path = PathBuf::from(path);
+                assert!(path.metadata().unwrap().file_type().is_block_device());
+                path
+            }
+            None => image,
+        };
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let options = block_options(48 << 20);
+        let mut store = LocalObjectStore::open_block_device_writable_existing(
+            &image, options.clone(), id,
+        ).unwrap();
+        let discarded = ObjectKey::from_name(b"released before a grant refusal");
+        let guard = ObjectKey::from_name(b"retained through the ordinary checkpoint");
+        store.put(discarded, &vec![0xb2; 40 << 20]).unwrap();
+        store.put(guard, b"retained bytes").unwrap();
+        store.delete_and_retire_raw_current(discarded).unwrap();
+        store.sync_strict_pool_authority().unwrap();
+        let birth = store.next_sequence;
+        let epoch = store.raw_span.unwrap().epoch();
+        let impossible = store.capacity_bytes();
+        let request = [7; 32];
+        let digest = || {
+            let mut reader = File::open(&image).unwrap().take(64 << 20);
+            let mut hasher = blake3::Hasher::new();
+            io::copy(&mut reader, &mut hasher).unwrap();
+            hasher.finalize()
+        };
+        let before = digest();
+        assert!(store.begin_raw_grant_checkpoint(request, impossible).is_some());
+        assert!(store.plan_raw_checkpoint_with_omissions(&[], true, &[], &[], None, false,
+            BTreeMap::new(), &BTreeMap::new(), Some(impossible)).unwrap().is_none());
+        assert!(store.begin_raw_grant_checkpoint(request, impossible).is_none());
+        assert_eq!(digest(), before);
+        assert!(store.raw_online_checkpoint_needed(), "the failed grant did not price ordinary turnover");
+
+        let interrupted = store.begin_raw_online_checkpoint(None).unwrap();
+        store.refund_raw_checkpoint_attempt(interrupted);
+        assert!(store.begin_raw_grant_checkpoint(request, impossible).is_none());
+        assert!(store.checkpoint_raw_online().unwrap() > 0);
+        assert_eq!(store.next_sequence, birth);
+        assert!(store.raw_span.unwrap().epoch() > epoch);
+        let new = ObjectKey::from_name(b"ordinary write after a grant refusal");
+        store.put(new, b"newly durable bytes").unwrap();
+        store.sync_strict_pool_authority().unwrap();
+        drop(store);
+        let cold = LocalObjectStore::open_block_device_read_only_existing(
+            &image, options, id.pool_guid, id.device_guid,
+        ).unwrap();
+        assert!(cold.version_locations_of(discarded).is_empty());
+        assert_eq!(cold.get(guard).unwrap().as_deref(), Some(&b"retained bytes"[..]));
+        assert_eq!(cold.get(new).unwrap().as_deref(), Some(&b"newly durable bytes"[..]));
+    }
+
+    #[test]
     fn raw_checkpoint_incomplete_read_keeps_prior_attempts_at_the_same_frontier() {
         let dir = tempdir().unwrap();
         let image = dir.path().join("member.img");

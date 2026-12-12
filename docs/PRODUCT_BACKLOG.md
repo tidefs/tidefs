@@ -27862,6 +27862,19 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
+**Landed — an oversized raw grant does not suppress ordinary cleanup.**
+An exact grant that cannot reopen enough append space still consumes one
+of the bounded request slots, but no longer spends the ordinary checkpoint
+attempt. On a 64 MiB Linux loop member the declined request left every byte
+unchanged and stayed suppressed. The ordinary checkpoint selected a new
+window at the same next record birth; read-only reopen verified the retained
+and new bytes and the discarded record's absence. The old suppression rule
+failed the same loop test. All 46 focused raw checkpoint tests passed.
+`RawCheckpointRetry.v` checks attempt accounting, not Rust or device I/O.
+This does not change the reserve or qualify sustained mounted refill.
+QA archive SHA-256:
+`b1b87707813f3a6733ba5f5c7e30b5e74b24b0216378d94c8b5b647dc042e1b7`.
+
 **Landed — keep whole-record copy lanes free for a raw checkpoint.**
 After the existing bounded search misses, try the smallest staging gap
 that can hold the descriptor and inventory. On a 64 MiB Linux loop member,
