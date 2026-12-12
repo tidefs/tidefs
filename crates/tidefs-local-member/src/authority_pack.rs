@@ -128,33 +128,26 @@ impl AuthorityPack {
         Ok(())
     }
     #[cfg(target_os = "linux")]
-    fn vacant_slot(
+    fn stage_available(
         &self,
-        slots: &[Slot],
+        slot: &Slot,
         count: u8,
+        ordinal: u8,
         header: &[u8; FRAME_BYTES],
         frames: &[(FrameRef, [u8; FRAME_BYTES])],
-    ) -> Result<(Option<usize>, bool), Error> {
-        let mut obstructed = false;
-        for (i, slot) in slots.iter().enumerate().filter(|(_, s)| s.published.is_none()) {
-            let owned = slot.staged.is_some();
-            // Owned stages must use their exact-inode retry path, even if an
-            // unexpected name would make a different slot look easier.
-            let (absent, exact_stage) = if owned {
-                (false, false)
-            } else {
-                match Self::named(&self.dir, &stage_name(count, i as u8)) {
-                    Ok(file) => (false, crate::pack_prepare::matches_stage(&file, header, frames)?),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => (true, false),
-                    Err(e) => return Err(e.into()),
-                }
-            };
-            if include!("authority_stage_candidate.in") {
-                return Ok((Some(i), false));
+    ) -> Result<bool, Error> {
+        let owned = slot.staged.is_some();
+        // An owned stage must still pass the exact-inode retry path.
+        let (absent, exact_stage) = if owned {
+            (false, false)
+        } else {
+            match Self::named(&self.dir, &stage_name(count, ordinal)) {
+                Ok(file) => (false, crate::pack_prepare::matches_stage(&file, header, frames)?),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (true, false),
+                Err(e) => return Err(e.into()),
             }
-            obstructed = true;
-        }
-        Ok((None, obstructed))
+        };
+        Ok(include!("authority_stage_candidate.in"))
     }
     fn inspect_pages(inode: &File, id: MemberIdentity, slots: u8) -> Result<Vec<[u8; 32]>, Error> {
         let m = inode.metadata()?;
@@ -248,22 +241,40 @@ impl AuthorityPack {
         let header = matching.is_none().then(|| {
             crate::pack_header::encode(self.id.pool, self.id.member, frames)
         }).transpose()?;
-        #[cfg(target_os = "linux")]
-        let (vacant, obstructed) = match header.as_ref() {
-            Some(header) => self.vacant_slot(&slots, count, header, frames)?,
-            None => (None, false),
-        };
-        #[cfg(not(target_os = "linux"))]
-        let (vacant, obstructed) = (slots.iter().position(|s| s.published.is_none()), false);
-        // A mismatched stage does not grant custody of either slot. Consider
-        // an already eligible recycle; preserve refusal if none is available.
-        let chosen = matching.or(vacant).or_else(|| {
-            slots.iter().enumerate().position(|(i, s)| {
-                let clear = unmarked(marks, i as u8);
-                let may_retire = s.published.as_ref().is_some_and(|e| e.may_retire);
-                include!("authority_recycle_candidate.in")
-            })
-        });
+        let mut chosen = matching;
+        let mut obstructed = false;
+        if chosen.is_none() {
+            // Prefer a new slot. Before touching any occupied one, require
+            // its own stage to be usable just as for a vacant slot.
+            'select: for replacing in [false, true] {
+                for (i, slot) in slots.iter().enumerate() {
+                    let ordinal = i as u8;
+                    let candidate = match &slot.published {
+                        None => !replacing,
+                        Some(e) => {
+                            let clear = unmarked(marks, ordinal);
+                            let may_retire = e.may_retire;
+                            replacing && include!("authority_recycle_candidate.in")
+                        }
+                    };
+                    if !candidate {
+                        continue;
+                    }
+                    #[cfg(target_os = "linux")]
+                    let stage_available = self.stage_available(
+                        slot, count, ordinal, header.as_ref().expect("no matching pack"), frames,
+                    )?;
+                    #[cfg(not(target_os = "linux"))]
+                    let stage_available = true;
+                    if !stage_available {
+                        obstructed = true;
+                        continue;
+                    }
+                    chosen = Some(i);
+                    break 'select;
+                }
+            }
+        }
         let Some(i) = chosen else {
             return if obstructed { Err(Error::InvalidPack) } else { Ok(None) };
         };

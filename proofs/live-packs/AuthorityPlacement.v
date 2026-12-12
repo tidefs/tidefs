@@ -244,8 +244,32 @@ Theorem reuse_prefers_matching_then_vacant A (slot : A) vacant recycled :
   choose_slot None (Some slot) recycled = Some slot.
 Proof. split; reflexivity. Qed.
 
+(* The owner filters each occupied slot by custody and marks, then probes
+   that slot's stage. Incompatible stages skip the slot; observation errors
+   abort before mutating anything. A positive probe only nominates a slot:
+   the existing exact-inode unlink and sealed prepare checks still apply.
+   This assumes the held directory's exclusive custody and truthful reads. *)
+Definition recycle_ready recycle unmarked may_retire owned absent exact_stage :=
+  recycle_candidate recycle unmarked may_retire && stage_candidate owned absent exact_stage.
+
+Theorem obstructed_destination_never_nominated recycle unmarked may_retire :
+  recycle_ready recycle unmarked may_retire false false false = false.
+Proof. unfold recycle_ready, stage_candidate; apply andb_false_r. Qed.
+
+Theorem admitted_recycle_keeps_custody_and_stage_checks recycle unmarked may_retire owned absent exact_stage :
+  recycle_ready recycle unmarked may_retire owned absent exact_stage = true ->
+  recycle = true /\ unmarked = true /\ may_retire = true /\
+  (owned = true \/ absent = true \/ exact_stage = true).
+Proof.
+  unfold recycle_ready; rewrite andb_true_iff.
+  intros [R S]; apply recycle_candidate_requires_all in R.
+  destruct owned, absent, exact_stage; cbn in S; intuition discriminate.
+Qed.
+
 Print Assumptions obstructed_stage_does_not_hide_recyclable_slot.
 Print Assumptions recycle_candidate_requires_all.
+Print Assumptions obstructed_destination_never_nominated.
+Print Assumptions admitted_recycle_keeps_custody_and_stage_checks.
 
 (* A stage is not a placement. Failed promotion or preparation retains
    cleanup custody only for an inode created by
