@@ -3253,15 +3253,17 @@ impl SharedPoolDatasetOwner {
         timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
     ) -> Result<()> {
         let (owner, retained, edges) = self.prepare_keep_size_range_edit(inode, offset, length, true);
-        // Keep the existing Pool-wide withdrawal on mutable access.
-        let mut owner = SharedPoolOwnerGuard { owner, open_reads: &self.open_file_reads };
-        owner.zero_range_by_inode(
-            inode, offset, length, retained.as_ref().map(|manifest| (manifest, edges.as_ref())),
-        )?;
-        let _ = owner.apply_timestamp_update(
-            inode, tidefs_inode_attributes::timestamp::TimestampUpdate::Write, timestamp,
-        );
-        Ok(())
+        self.scoped_file_change_locked(owner, Some(inode), false, false, |owner| {
+            owner.zero_range_by_inode(
+                inode, offset, length, retained.as_ref().map(|manifest| (manifest, edges.as_ref())),
+            )?;
+            if owner.apply_timestamp_update(
+                inode, tidefs_inode_attributes::timestamp::TimestampUpdate::Write, timestamp,
+            ).is_err() {
+                self.open_file_reads.lock().unwrap().fill(None);
+            }
+            Ok(())
+        })
     }
 
     fn sync_open_handle(&self, inode: InodeId, datasync: bool) -> Result<()> {
