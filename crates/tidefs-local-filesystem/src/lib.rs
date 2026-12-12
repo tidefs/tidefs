@@ -3057,7 +3057,7 @@ impl SharedPoolDatasetOwner {
             if owner.filesystem.authenticated_content_allocation_cache.live_entries(&record).is_none() {
                 Some((reader.capture_cold_allocation(&record, &retained, &receipt), None, None))
             } else {
-                let confirm = reader.capture_aligned_growth_confirmation(&record, size, &retained);
+                let confirm = reader.capture_aligned_resize_confirmation(&record, size, &retained);
                 let tail = if confirm.is_none() {
                     reader.capture_warm_resize_tail(&record, size, &retained, &receipt)
                 } else {

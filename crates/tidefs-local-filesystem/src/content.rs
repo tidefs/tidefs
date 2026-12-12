@@ -1111,13 +1111,14 @@ impl<'a> MountedContentReadAuthority<'a> {
             .then_some(&predecessor.layout)
     }
 
-    pub(crate) fn capture_aligned_growth_confirmation(
+    pub(crate) fn capture_aligned_resize_confirmation(
         &self, record: &InodeRecord, size: u64, retained: &RetainedPatchManifest,
     ) -> Option<InitialPatchManifestRead> {
         let ContentLayout::Chunked(layout) = self.current_patch_layout(record.inode_id, record, retained)? else {
             return None;
         };
-        if size <= record.size || record.size % u64::from(layout.chunk_size) != 0 {
+        // The smaller endpoint determines whether a boundary chunk changes length.
+        if size == 0 || size == record.size || size.min(record.size) % u64::from(layout.chunk_size) != 0 {
             return None;
         }
         self.prepare_initial_patch_manifest(record).ok().flatten()
