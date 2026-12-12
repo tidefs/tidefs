@@ -35029,6 +35029,14 @@ The candidate stays off `master`.
 | Offline install and carrier checks | `6858894f06b74f19df95d613e551ab6e9a15117efed00c804d2394cfd3a80e02` |
 | Repeated OpenZFS comparison | `59c6e5b7e87b201fe4c21ee27ce50c66ad682041b310a0a82934e6bf1713a7ac` |
 
+**Taken — session b851, M3 ordinary native block preparation I/O.**
+Use the installed QD1 durable 4 KiB workload to separate the cost of the
+prepared append and witness from their stabilization and publication.
+Look for avoidable lower I/O or cache work in the ordinary native
+singleton writer, not the pinned or clustered paths. Preserve both
+durability barriers and refusal of uncertain writes. Any candidate must
+repeat cold native and ublk recovery and the matched OpenZFS comparison.
+
 **M3 ordinary native foreground write timing.**
 The diagnostic build from `tidefs/tidefs@716d46a7d` acknowledged 12,288
 4 KiB synchronized overwrites on the 64 MiB member, then cold native and
