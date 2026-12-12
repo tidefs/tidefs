@@ -384,6 +384,8 @@ class Lab:
         self.cut_candidate_service = False
         self.dropped_candidate_service = 0
         self.isolated_voters = set()
+        self.split_raft_source = None
+        self.source_raft_drops = 0
         self.dropped_isolated = Counter()
         self.disks = {p: p.stat().st_ino for p in opts.out.glob('*.raw')}
 
@@ -654,6 +656,14 @@ class Lab:
                         if ((self.opts.block_learner or self.opts.block_replace) and dest == 6 and slot <= 3 and
                                 segment and segment[1] == 19201 and segment[2] == 2):
                             self.learner_dials[slot] += 1
+                        # Leave holder RPC and the frame source reachable. Only
+                        # voter-to-voter TCP on the Raft port crosses this cut.
+                        if (self.split_raft_source in (slot, dest) and slot <= 3 and dest <= 3
+                                and segment and 19201 in segment[:2]):
+                            self.source_raft_drops += 1
+                            if trace:
+                                self.trace_forward(slot, dest, segment, frame, 'source-raft-split')
+                            continue
                         if self.cut_candidate_service and dest == 6 and slot <= 3 and tcp and tcp[1] == 19202:
                             self.dropped_candidate_service += 1
                             continue
@@ -2033,20 +2043,48 @@ def run(opts, tmp):
                     lab.traffic[6, source] > controls[6, source] and
                     lab.traffic[source, 6] > controls[source, 6], 'no live minority refusal before peer I/O')
             require(not lab.has(source, 'grant returned at committed index'), 'lone source committed return')
-            for s in peers:
-                lab.spawn(s, 'reopen-minority')
-            lab.wait('fresh majority and reopened holder listeners', lambda: leader() and
-                     all(lab.has(s, 'holder service on') for s in peers), 90)
-            commands.write(b'READ-AFTER-MAJORITY\n')
-            commands.flush()
-            lab.wait('warm data and hole on the original direct reader', lambda: lab.has(6, 'CUT-MINORITY-WARM-EXACT'), 60)
-            require(lab.roce == before and lab.frame_connects == connects, 'the restored warm read fetched payload')
-            with commands:
-                commands.write(b'READ-COLD-AGAIN\n')
-            lab.wait('exact restored cold read on the original direct reader',
-                     lambda: lab.has(6, 'CUT-MINORITY-COLD-EXACT'), 60)
-            require(lab.roce[source, 6] > before[source, 6] and lab.roce[6, source] > before[6, source],
-                    'the restored cold block did not use cross-kernel RXE')
+            split = opts.source_raft_split
+            if split:
+                lab.split_raft_source = source
+            try:
+                for s in peers:
+                    lab.spawn(s, 'reopen-minority')
+                lab.wait('fresh majority and reopened holder listeners', lambda: leader() and
+                         all(lab.has(s, 'holder service on') for s in peers), 90)
+                if split:
+                    require(leader() in peers, 'no non-source voter reported a fresh majority')
+                    print(f'SOURCE-RAFT WARM BEGIN {time.monotonic_ns()} source={source}', flush=True)
+                commands.write(b'READ-AFTER-MAJORITY\n')
+                commands.flush()
+                lab.wait('warm data and hole on the original direct reader',
+                         lambda: lab.has(6, 'CUT-MINORITY-WARM-EXACT'), 60)
+                require(lab.roce == before and lab.frame_connects == connects,
+                        'the restored warm read fetched payload')
+                dropped_before_cold = lab.source_raft_drops
+                if split:
+                    require(dropped_before_cold and not lab.has(source, 'confirmed a fresh majority'),
+                            'no observed source Raft cut through the warm read')
+                    if split == 'until-warm':
+                        lab.split_raft_source = None
+                    print(f'SOURCE-RAFT COLD BEGIN {time.monotonic_ns()} cut={split} '
+                          f'dropped={dropped_before_cold}', flush=True)
+                try:
+                    with commands:
+                        commands.write(b'READ-COLD-AGAIN\n')
+                    lab.wait('exact restored cold read on the original direct reader',
+                             lambda: lab.has(6, 'CUT-MINORITY-COLD-EXACT'), 60)
+                    require(lab.roce[source, 6] > before[source, 6] and lab.roce[6, source] > before[6, source],
+                            'the restored cold block did not use cross-kernel RXE')
+                finally:
+                    if split:
+                        dropped = lab.source_raft_drops - dropped_before_cold
+                        exact = lab.has(6, 'CUT-MINORITY-COLD-EXACT')
+                        print(f'SOURCE-RAFT COLD END {time.monotonic_ns()} dropped={dropped} exact={exact}', flush=True)
+                if split == 'until-cold':
+                    require(dropped > 0 and not lab.has(source, 'confirmed a fresh majority'),
+                            'no observed source Raft cut during the cold read')
+            finally:
+                lab.split_raft_source = None
         if opts.warm_minority_read:
             for s in votes:
                 if s != source:
@@ -2352,6 +2390,8 @@ def main():
     parser.add_argument('--rxe-source-kill', action='store_true',
                         help='with --rxe-cut, kill the source kernel at its first blocked SEND')
     parser.add_argument('--minority-read', action='store_true', help='cut both non-source voters before a cold read on the live RXE device')
+    parser.add_argument('--source-raft-split', choices=('until-warm', 'until-cold'),
+                        help='restore the source voter Raft link after the first warm or cold recovery read')
     parser.add_argument('--minority-write', action='store_true', help='isolate two live voters before a direct write on the live ublk device')
     parser.add_argument('--writer-leader-cut', action='store_true', help='kill the elected voter between flushed writes on one open direct Linux descriptor')
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
@@ -2521,6 +2561,9 @@ def main():
     require(not opts.minority_read or (opts.rxe_root and opts.blocks >= 2 and
                                       not (opts.rxe_cut or opts.handoff or opts.leader_cut or opts.failed_drain or opts.warm_minority_read)),
             '--minority-read requires RXE, at least two blocks and no other fault or handoff option')
+    require(not opts.source_raft_split or (opts.minority_read and opts.blocks == 2 and
+            opts.mixed_zero_head == 'local' and opts.switch_trace),
+            '--source-raft-split requires --minority-read --blocks 2 --mixed-zero-head local and --switch-trace')
     require(not opts.warm_minority_read or (opts.rxe_root and opts.blocks <= 16 and
                                            not (opts.rxe_cut or opts.leader_cut or opts.handoff or opts.failed_drain)),
             '--warm-minority-read requires RXE, at most 16 blocks and no other fault or handoff option')

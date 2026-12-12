@@ -915,6 +915,23 @@ reader verifies the warm block and hole without new payload traffic, then
 recovers the cold block over RXE on the same descriptor. A queued writer
 verifies the old data and writes a new block after both reader grants return.
 
+For the first cold read during Raft rejoin, add `--mixed-zero-head local`,
+`--source-raft-split until-warm`, and `--switch-trace NEW_FILE` to the
+`--minority-read --blocks 2` run. The switch leaves holder RPC and the
+frame source reachable while it cuts voter-to-voter Raft traffic to the
+source. The other two voters must recover a fresh majority. After the
+warm data and hole read, the switch restores the source's Raft link and
+immediately requests the cold block on the same descriptor. The first
+attempt must return exact bytes over RXE. The runner does not retry it.
+
+For the matched control, use `--source-raft-split until-cold` and a fresh
+trace path. The source remains cut from Raft through the first cold read;
+the trace must show dropped Raft packets in that interval. Both runs still
+require genuine minority refusal with an unchanged buffer and no peer fetch,
+then exact grant return and writer handoff after recovery. Keep the two
+results separate. A passing `until-cold` run does not pass the rejoin gate.
+The switch trace shows packets, not which authenticated decision was made.
+
 Use `--warm-minority-read --blocks 8` with `--rxe-root` to read the same
 blocks twice over one managed ublk attachment. The cold pass must exchange
 RoCEv2 traffic; the warm pass must return exact bytes without any new

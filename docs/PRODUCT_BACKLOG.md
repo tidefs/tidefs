@@ -1608,6 +1608,22 @@ fixture retry or relax the quorum check.
 | Rejoin trace, frame connection | `885ff3740a95a153f03d8e588d105fbec22d617062ae24bff276d63a54a13c62` |
 | Retained cut trace, exact RXE | `d2fcce9eb03cc4d99e8c0bdfd02b4c1f5621529365a00691b4b65dfbc35b0525` |
 
+Use the [checked-in source Raft split](../validation/clustered-ublk-cut/README.md)
+to repeat this boundary. On the default `tidefs/tidefs@485bfa56` package, both
+rejoin runs in the diagnostic returned `EIO` on the first cold read after
+forwarded Raft traffic resumed; neither opened a frame-source connection
+in that interval. Holding the cut through the read recovered exact bytes
+and dropped 24 Raft packets in the cold window. The checked-in runner
+reproduced the rejoin error on the same package and passed the held-cut
+and ordinary recovery controls. This is still a failing release gate,
+not a routing fix or an identified authority error.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `f6dcf212bba14b070a149371061796ed5549375d0d15a007636128aa876ccb2e` |
+| Installed rejoin diagnostic | `067b889584155f9fac71ac40e4391d64def3dba8a964be9a6b470514b8684859` |
+| Checked-in fixture, three arms | `2448161576aa4b0d98ed3ae4088197aa329b025d57e2d989f9ee07bc7c2c8deb` |
+
 ### Installed voter replacement reads and auxiliary quota refusal
 
 The default Nix package from `tidefs/tidefs@bcc94346c0dd81be3d10ae56359a04ef2cfc1d11`
