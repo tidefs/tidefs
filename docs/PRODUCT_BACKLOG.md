@@ -2052,6 +2052,17 @@ Both unchanged 256 MiB Strict and Writeback refill runs on that install
 still stopped in pass two at 3,145,728 bytes with no complete file.
 Refill log SHA-256: `98799f99610cb16919af53b751df007f58bd7d92a3a9dcde49cce9f599a3b727`.
 
+The December 12, 2026 [offline install on Linux 7.3.8](../validation/offline-transfer/README.md#install-a-transferred-pilot-bundle)
+used one exact published package, `tidefs/tidefs@6af5a2d98`. It passed
+all eight install refusals and the local FUSE, local ublk, and both native
+recovery cases. The same bytes passed [clustered FUSE minority recovery and
+clustered ublk over TCP](#clustered-ublk-with-the-packaged-kernel).
+Both [96 MiB mixed mirror arms](#mixed-file-grants-after-mirror-rebuild)
+still failed to spend recovered reservations. The TCP pass does not close
+cold RXE rejoin. There is no sustained performance verdict for this revision
+or an official distribution signature. The table includes earlier evidence;
+it does not combine partial passes into release acceptance.
+
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
 | Installation and administration | An [empty offline receiver](../validation/offline-transfer/README.md#installed-receiver-result) authenticated the [exact `d18cfa27` test bundle](#repeat-local-recovery-and-performance-on-d18cfa27), refused six invalid bundles before import, and ran three recovery histories. [Local device lifecycle](#installed-loop-replacement-refusal-and-recovery) passed on `c89211e6`. The [read-only import refusal and fresh reopen](../validation/mounted-volume-preparation/README.md#repeat-a-read-only-pool-import) passed on `e0fe3089`. [Offline-verified export during a held volume scrub](#independent-offline-operator-recovery-e44f08ca) retained the claim until the scrub stopped. | Repeat on the accepted revision and authenticate the distributed artifact. The offline exercise used a disposable key. |
