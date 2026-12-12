@@ -159,6 +159,15 @@ Proof. reflexivity. Qed.
 Print Assumptions cold_marker_leaves_room.
 Print Assumptions cold_marker_preserves_selection.
 Print Assumptions unverified_cold_marker_fences.
+
+(* The quote assumes both leaves and every successor object are new.
+   Reused records can reduce consumption, never the final receipt. *)
+Theorem cold_move_quote_includes_final_receipt successor leaf_used successor_used :
+  leaf_used <= 2 -> successor_used <= successor ->
+  leaf_used + successor_used + 1 <= 2 + successor + 1.
+Proof. lia. Qed.
+
+Print Assumptions cold_move_quote_includes_final_receipt.
 Print Assumptions not_enough_device_credit.
 Print Assumptions reservation_requires_live_selector.
 Print Assumptions reservation_preserves_protected_credit.

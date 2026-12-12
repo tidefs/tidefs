@@ -2174,6 +2174,12 @@ mod prior_manifest_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn signed_serial_rebake_cold_quote_funds_both_seals_and_selection() {
+        signed_serial_rebake_cold_open(RebakeCase::ColdQuote);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn signed_serial_rebake_cold_open_refuses_late_inherited_damage() {
         signed_serial_rebake_cold_open(RebakeCase::LateDamage);
     }
@@ -2255,6 +2261,7 @@ mod prior_manifest_tests {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum RebakeCase {
         Select,
+        ColdQuote,
         LateDamage,
         ForegroundFsync,
         Cancel,
@@ -2386,6 +2393,71 @@ mod prior_manifest_tests {
         let mut expected = vec![0; chunk_size];
         expected.extend_from_slice(&payload);
         assert_eq!(fs.read_file("/data").unwrap(), expected);
+        if case == RebakeCase::ColdQuote {
+            use std::sync::atomic::AtomicBool;
+
+            let inode_key = fs.filesystem.state.committed_inode_keys[&inode];
+            let pool = fs.pool_runtime().pool();
+            let config = pool.config().clone();
+            let properties = pool.properties().clone();
+            drop(fs);
+            primary.detach_filesystem(child).unwrap();
+            primary.into_inner().close_mounted().unwrap();
+
+            let mut runtime = PoolRuntime::open(Pool::open(config, properties, &StoreOptions::default()).unwrap()).unwrap();
+            assert!(!runtime.pool().has_reserved_replacement_generation());
+            let captured = Arc::new(runtime.capture_filesystem_root_replacement(id).unwrap());
+            let credit = MoveCredit {
+                reads: Grant {
+                    metadata: ReplacementReadCredit { reads: 64, bytes: 2 << 20 },
+                    content: ReplacementReadCredit { reads: 32, bytes: 4 << 20 },
+                    control: ReplacementReadCredit { reads: 256, bytes: 2 << 20 },
+                    final_read: ReplacementReadCredit { reads: 6, bytes: 64 << 10 },
+                },
+                staging: ReplacementCommitCredit {
+                    read: ReplacementReadCredit { reads: 512, bytes: 16 << 20 },
+                    writes: 4, write_bytes: 8 << 20, data_barriers: 4,
+                },
+                commit: ReplacementCommitCredit {
+                    read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
+                    writes: 4, write_bytes: 128 << 10, data_barriers: 2,
+                },
+            };
+            let cancelled = AtomicBool::new(false);
+            let prepared = ExactChunkSource::capture(&runtime, &captured, credit).unwrap()
+                .prepare(auth, (&old_inode, inode_key), 1, &cancelled).unwrap();
+            let mut marker = ReplacementCommitCredit {
+                read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
+                writes: 1, write_bytes: 4096, data_barriers: 1,
+            };
+            let frontier = runtime.pool().raw_member_next_records();
+            assert!(!prepared.reserve_cold_receipts(&mut runtime, &mut ReplacementCommitCredit {
+                data_barriers: 0, ..marker
+            }).unwrap());
+            assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+            assert!(!runtime.pool().has_reserved_replacement_generation());
+            assert!(prepared.reserve_cold_receipts(&mut runtime, &mut marker).unwrap());
+            assert_eq!((marker.writes, marker.data_barriers), (0, 0));
+            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+
+            let staged = prepared.seal(&mut runtime).unwrap();
+            let tx = staged.first_transaction().unwrap();
+            let signed = staged.sign(tx).unwrap();
+            let root = signed.stage(&mut runtime).unwrap();
+            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            let (validated, _) = root.prepare_validation(&runtime).unwrap().run(&cancelled, || {});
+            assert_eq!(validated.unwrap().select(&mut runtime).unwrap(), FilesystemReplacementOutcome::Selected);
+            assert!(!runtime.pool().has_reserved_replacement_generation(), "all quoted receipts were used");
+            let successor = *runtime.dataset_root(id).unwrap();
+            assert_ne!(successor, old_reference);
+            drop(runtime);
+
+            let fs = open_child_read_only().unwrap();
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&successor));
+            assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
+            assert_eq!(fs.read_file("/data").unwrap(), expected);
+            return;
+        }
         // The setup can reserve an inode and change the canonical Pool
         // root. Finish it before admitting the move on this live owner.
         drop(fs);

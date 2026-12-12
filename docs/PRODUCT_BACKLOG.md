@@ -19214,9 +19214,13 @@ generation without a foreground write. A post-barrier readback fault fenced
 the writer; cold recovery still selected the predecessor. No command calls
 this operation yet. Mounted staging and checkpoint refill are unchanged.
 
-**Taken — snajpagent, price both signed rebake seals before reserving receipts.**
-Derive the append bound from the prepared move and its canonical successor.
-Exercise it through the signed filesystem fixture, not mounted dispatch.
+**The signed cold move funds both seals and root selection.**
+The prepared move quotes the leaf, layout, successor metadata, typed root,
+and final canonical root and receipt before reserving generations. The
+Linux file and loop-backed tests refused a missing marker barrier without
+an append, then used the last reserved receipt to select the successor.
+Cold read-only recovery found the same file bytes, hole, and snapshot.
+The fixture does not yet run under the exported Pool's import claim.
 
 **With a busy peer, CPU locality traded aggregate bandwidth for foreground tail.**
 The [paced-reader comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-under-independent-read-load)

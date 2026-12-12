@@ -228,6 +228,33 @@ impl PreparedChunkMove {
         self.credit.reads
     }
 
+    /// Price the exact encodings on the authenticated predecessor before
+    /// either stage can append. Replacing the chunk/layout rows changes
+    /// only fixed-width fields in the manifest and signed root.
+    pub(crate) fn reserve_cold_receipts(
+        &self,
+        runtime: &mut PoolRuntime,
+        marker_credit: &mut ReplacementCommitCredit,
+    ) -> Result<bool> {
+        if runtime.filesystem_replacement_source(&self.captured) != Some(self.source)
+            || !exact_births_current(runtime.pool(), &self.evidence)
+        {
+            return Ok(false);
+        }
+        let prior = &self.predecessor;
+        let generation = prior.successor_generation()?;
+        let tx = prior.first_transaction()?;
+        let (root, metadata) = prior.encode_successor(&self.inode, tx, generation, self.source.dataset_id)?;
+        let mut lengths: Vec<_> = metadata.iter().map(|(_, bytes)| bytes.len()).collect();
+        lengths.push(encode_root_commit(&root).len());
+        runtime.reserve_cold_filesystem_replacement(
+            &self.captured,
+            [self.encoded.len(), encode_content_manifest_sparse(&self.layout).len()],
+            &lengths,
+            marker_credit,
+        ).map_err(Into::into)
+    }
+
     pub(crate) fn seal(self, runtime: &mut PoolRuntime) -> Result<StagedChunkMove> {
         let Self { mut credit, captured, source, evidence, mut predecessor, mut layout, old_key, old_receipt, encoded,
             inode, chunk_index } = self;
@@ -280,12 +307,7 @@ impl StagedChunkMove {
     }
 
     pub(crate) fn first_transaction(&self) -> Result<u64> {
-        next_mounted_commit_transaction_id(self.successor_generation()?, &self.predecessor.root.summary())
-    }
-
-    fn successor_generation(&self) -> Result<u64> {
-        self.predecessor.root.generation.checked_add(1)
-            .ok_or_else(|| refuse("rebake filesystem generation exhausted"))
+        self.predecessor.first_transaction()
     }
 
     pub(crate) fn encode_successor(
@@ -295,9 +317,40 @@ impl StagedChunkMove {
         if transaction_id < first || root_slot_for_transaction(transaction_id) != root_slot_for_transaction(first) {
             return Err(refuse("rebake successor does not advance the exact transaction slot"));
         }
-        let generation = self.successor_generation()?;
-        let keyspace = FilesystemObjectKeyspace::new(self.source.dataset_id);
-        let prior = &self.predecessor;
+        self.predecessor.encode_successor(
+            &self.inode, transaction_id, self.predecessor.successor_generation()?, self.source.dataset_id,
+        )
+    }
+
+    pub(crate) fn sign(self, transaction_id: u64) -> Result<SignedSuccessor> {
+        let (root, pending) = self.encode_successor(transaction_id)?;
+        let Self { captured, source, predecessor, credit, evidence, sealed_births, .. } = self;
+        Ok(SignedSuccessor {
+            captured, source, credit, evidence, sealed_births, auth: predecessor.auth,
+            generation: root.generation, bytes: encode_root_commit(&root), pending,
+        })
+    }
+}
+
+impl PredecessorRows {
+    fn first_transaction(&self) -> Result<u64> {
+        next_mounted_commit_transaction_id(self.successor_generation()?, &self.root.summary())
+    }
+
+    fn successor_generation(&self) -> Result<u64> {
+        self.root.generation.checked_add(1)
+            .ok_or_else(|| refuse("rebake filesystem generation exhausted"))
+    }
+
+    fn encode_successor(
+        &self,
+        inode: &InodeRecord,
+        transaction_id: u64,
+        generation: u64,
+        dataset: DatasetId,
+    ) -> Result<(RootCommitRecord, Vec<(ObjectKey, Vec<u8>)>)> {
+        let keyspace = FilesystemObjectKeyspace::new(dataset);
+        let prior = self;
         let mut entries = prior.entries.clone();
         let mut superblock = prior.superblock.clone();
         superblock.generation = generation;
@@ -308,8 +361,8 @@ impl StagedChunkMove {
             .expect("authenticated superblock row");
         superblock_row.object_key = superblock_key;
         superblock_row.checksum = superblock_checksum;
-        let inode_key = keyspace.transaction_inode(transaction_id, self.inode.inode_id);
-        let inode_bytes = try_encode_inode(&self.inode)?;
+        let inode_key = keyspace.transaction_inode(transaction_id, inode.inode_id);
+        let inode_bytes = try_encode_inode(inode)?;
         let inode_row = &mut entries[prior.file_span.end - 1];
         inode_row.object_key = inode_key;
         inode_row.checksum = checksum64(&inode_bytes);
@@ -332,14 +385,6 @@ impl StagedChunkMove {
         Ok((root, pending))
     }
 
-    pub(crate) fn sign(self, transaction_id: u64) -> Result<SignedSuccessor> {
-        let (root, pending) = self.encode_successor(transaction_id)?;
-        let Self { captured, source, predecessor, credit, evidence, sealed_births, .. } = self;
-        Ok(SignedSuccessor {
-            captured, source, credit, evidence, sealed_births, auth: predecessor.auth,
-            generation: root.generation, bytes: encode_root_commit(&root), pending,
-        })
-    }
 }
 
 /// The signer never borrows the Pool. Its bytes do not authorize an append.

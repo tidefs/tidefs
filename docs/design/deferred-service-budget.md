@@ -268,8 +268,12 @@ selector, predecessor receipt and payload, and old marker before issuing
 one framed write, one data barrier, and exact readback. It extends the
 ceiling only through the requested final receipt. The Linux carrier tests
 verify marker admission and fencing, not the authenticated offline move.
-The caller still has to derive the remaining append bound from the signed
-move and retain exported Pool custody through selection and release.
+The signed fixture now derives the bound from the prepared encodings and
+the Runtime's canonical successor size. It reserves a receipt for every
+potentially new object, including both roots. A cold test used the whole
+reservation without a priming write. This test opens the fixture directly;
+the operator path still needs exported Pool custody through selection and
+release. Each stage still checks its own I/O grant before it writes.
 
 Test this path through the real import owner on a disposable Linux
 member. Try it while another owner holds the Pool, and replace the

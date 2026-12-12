@@ -1424,6 +1424,33 @@ impl PoolRuntime {
         self.is_current_filesystem_replacement(captured).then_some(captured.source)
     }
 
+    /// Price and reserve both immutable seals and the final root on the same
+    /// capture. The successor lengths include the typed filesystem root.
+    /// This does not stage bytes or authorize selecting the successor.
+    pub fn reserve_cold_filesystem_replacement(
+        &mut self,
+        captured: &FilesystemRootReplacement,
+        leaf_and_layout: [usize; 2],
+        successor: &[usize],
+        marker_credit: &mut ReplacementCommitCredit,
+    ) -> Result<bool> {
+        self.ensure_publishable()?;
+        if !self.is_current_filesystem_replacement(captured) || self.pending_metadata.is_some() {
+            return Ok(false);
+        }
+        let Some(protected) = self.protected_ordinary_root_bytes()? else { return Ok(false); };
+        // The replacement changes one existing fixed-width dataset row;
+        // its values do not change the canonical encoding length.
+        let mut next = self.next_dataset_root(captured.source)?;
+        let canonical = self.quote_dataset_root_replacement(&mut next);
+        let Some((receipts, bytes)) = self.pool.quote_cold_replacement_append(
+            leaf_and_layout, successor, canonical,
+        )? else { return Ok(false); };
+        Ok(self.pool.reserve_cold_replacement_receipts(
+            captured.selection, receipts, bytes, protected, marker_credit,
+        )?)
+    }
+
     /// Seal immutable dependencies using ordinary Data credit, while leaving
     /// foreground claims and selected file reservations untouched. `None`
     /// defers stale captures, unready authority, or an unfunded stage.

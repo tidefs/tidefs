@@ -11572,6 +11572,36 @@ impl Pool {
         self.replacement_generations_fit(1)
     }
 
+    /// Full new-record quote for the two staging batches and canonical root.
+    /// Exact reuse can only reduce the subsequent append demand.
+    pub fn quote_cold_replacement_append(
+        &self,
+        leaf_and_layout: [usize; 2],
+        successor: &[usize],
+        canonical: usize,
+    ) -> Result<Option<(usize, u64)>> {
+        let stage_fits = |sizes: &[usize]| {
+            !sizes.is_empty()
+                && sizes.len() <= Self::MAX_REPLACEMENT_STAGING_OBJECTS
+                && sizes.iter().fold(0usize, |n, &size| n.saturating_add(size))
+                    <= Self::MAX_REPLACEMENT_STAGING_PAYLOAD_BYTES
+        };
+        if !self.has_single_raw_checkpoint_inventory()
+            || !stage_fits(&leaf_and_layout)
+            || !stage_fits(successor)
+            || canonical == 0 || canonical > 64 * 1024
+        {
+            return Ok(None);
+        }
+        let receipt = self.placement_receipt_record_bytes()?;
+        let count = leaf_and_layout.len() + successor.len() + 1;
+        let framed = leaf_and_layout.into_iter().chain(successor.iter().copied())
+            .chain([canonical])
+            .map(|size| LocalObjectStore::checked_record_total_len_u64(size as u64) + receipt)
+            .sum();
+        Ok(Some((count, framed)))
+    }
+
     /// Fund the receipt ceiling for one serial replacement before staging.
     /// The caller holds exclusive member custody and supplies an upper bound
     /// on the remaining framed appends, including the final selector's root
