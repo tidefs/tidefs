@@ -153,21 +153,36 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
         .map_err(io::Error::other)?;
     let result = (|| {
         rt.block_on(owner.discover());
+        let scope = owner.scope;
         let (client, holder) = owner.start()?;
         let budget = client.peer_cache_slots();
-        let wants_cache = budget.is_some_and(|n| n != 0) && config.cache_frames != Some(0);
-        let (first, offer, charged) = rt.block_on(acquire_managed_reader(&client, &holder, &stop, wants_cache))?;
+        // A capped reader requests a cache charge only if it can host the
+        // cache. Keep that reservation through all retries of this attempt.
+        // A host miss is an ordinary read attempt, not a second cache attempt.
+        let mut reservation = if budget.is_some_and(|n| n != 0) && config.cache_frames != Some(0) {
+            let local = PeerReadReservation::on_host(scope.pool, scope.dataset);
+            eprintln!("cluster block attach-reader: cache host preflight {}", local.status());
+            local.is_reserved().then_some(local)
+        } else {
+            None
+        };
+        let (first, offer, charged) = rt.block_on(acquire_managed_reader(
+            &client, &holder, &stop, reservation.is_some(),
+        ))?;
         if budget.is_some() {
             eprintln!("cluster block attach-reader: cache cluster admission {}", if charged { "allowed" } else { "bypassed" });
+        }
+        if !charged {
+            // No resident payload exists yet. Do not retain local space on
+            // behalf of an uncharged grant while checking the source.
+            reservation = None;
         }
         // The device pin can retire after kernel and provider drain, but a
         // return must not let another holder spend this cache allowance yet.
         let (residency, _) = holder
             .begin_read_view(offer.serial)
             .map_err(|error| io::Error::other(format!("reader cache pin: {error:?}")))?;
-        // Declare the reservation before the cache in this scope so implicit
-        // drop on an error also discards resident frames before unlocking.
-        let reservation;
+        // Drop the cache before the earlier reservation, including on error.
         let cache = cache;
         let mut sink = client.canonical_frame_sink(
             first,
@@ -193,13 +208,12 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
             }
         });
         if admission.is_ok() {
-            // The cluster allowance is conservative: this grant stays charged
-            // until committed return even if the host cannot retain anything.
-            reservation = (config.cache_frames != Some(0) && (budget.is_none() || charged))
-                .then(|| PeerReadReservation::on_host(offer.scope.pool, offer.scope.dataset));
-            let retain = reservation.as_ref().is_some_and(|admission| {
-                if budget.is_some() { admission.is_reserved() } else { admission.permits_retention() }
-            });
+            // The unconfigured path still waits for the source before
+            // reserving host RAM and still allows owner-local retention.
+            if budget.is_none() && config.cache_frames != Some(0) {
+                reservation = Some(PeerReadReservation::on_host(scope.pool, scope.dataset));
+            }
+            let retain = reservation.as_ref().is_some_and(PeerReadReservation::permits_retention);
             if !retain {
                 cache.set_frame_limit(0).map_err(|error| {
                     io::Error::other(format!("cache admission: {error:?}"))
@@ -224,7 +238,6 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
         } else {
             // No device or receive has been admitted. Return the idle
             // grant even if the source is unavailable or shutdown was requested.
-            reservation = None;
             drop(sink);
         }
         drop(cache);
