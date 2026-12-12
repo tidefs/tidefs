@@ -10644,6 +10644,11 @@ attachments refused without writing in disposable Linux checks. Explicit
 replay remains separate. Qualify activation and the remaining recovery and
 retirement boundaries before using this format for synchronous replies.
 
+**Taken — foreground storage redesign agent:** qualify interrupted fresh
+reserved-log initialization and selected activation on disposable
+singleton media. Scope: the experimental reserved extent and mount gate;
+no ordinary formatter, foreground log acknowledgment, or retirement.
+
 **Open — synchronous metadata and data integration.** Map actual
 carrier policies to the dataset log. Start with file `fsync` and one
 synchronous namespace operation, then qualify operation families. Do
