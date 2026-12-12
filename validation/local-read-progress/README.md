@@ -491,11 +491,10 @@ verified each read and all 16 MiB after clean export and read-only reopen.
 
 The candidate reduced read p95 in every pair, but did not sustain the
 two-client offered load. One candidate run missed 33 single-client
-starts; two missed none. Export took longer in every pair; this test
-does not attribute the added wait. Keep the candidate private. Before
-promotion, compare a realistic offered load through export, separate
-work and queue wait, and verify fault and stale-view behavior. This is
-not a rebake, physical-media, OpenZFS, or Ceph comparison.
+starts; two missed none. Export took longer in every pair under overload.
+The [fixed-rate repeat](#match-the-export-phase-at-a-sustainable-read-rate)
+separates that observation from the ordinary shutdown wait. This is not
+a rebake, physical-media, OpenZFS, or Ceph comparison.
 
 | Artifact | Revision or SHA-256 |
 | --- | --- |
@@ -503,6 +502,40 @@ not a rebake, physical-media, OpenZFS, or Ceph comparison.
 | Candidate diff | `f636e8fec7e81b18917687147920e4f5f40b117f1661ccab2872292910393c27` |
 | Optimized CLI | `039023b8888a56054e633547554ed34250cd5d70779401486fee846c885bc5fc` |
 | Four custody runs and six load runs | `f7be95c2b2d34815146ae3b872314546ece1b49d8b30a82fc988d05a69e96241` |
+
+#### Match the export phase at a sustainable read rate
+
+Using the same optimized CLI, two clients each offered 48 direct 1 MiB
+reads at 30 ms intervals, staggered by 15 ms. The fixture still held one
+of two host slots. Each pair used the same delay after the reads before
+requesting export: 0, 125, 250, or 375 ms. The four untraced pairs
+alternated variant order. Two separate pairs traced owner shutdown
+after the reads. Every run issued all reads within their scheduled
+interval and verified the exact 16 MiB after read-only reopen.
+
+| Median of four untraced runs | Inline | Caller and one worker |
+| --- | ---: | ---: |
+| Read p95 from issue | 6.11 ms | 3.28 ms |
+| Read p95 from offer | 6.22 ms | 3.42 ms |
+| Export after the matched delay | 1,042 ms | 1,042 ms |
+| First scheduled offer through export | 2,664 ms | 2,664 ms |
+
+No untraced pair differed by more than 5 ms in export duration. In all
+four traced exports, the owner joined one thread for 931–939 ms while
+that thread finished a one-second sleep. The longest observed member
+sync was under 2 ms. The matching source path is `close_mounted` →
+`stop_background_scheduler`: stop sets the cancellation flag and joins
+without waking the idle tick thread. The traces establish the shared
+wait, not the cause of the earlier overloaded pair difference. Test an
+idle wake separately without cutting short a cycle already in progress.
+
+The read pilot remains private: this load did not reproduce an export
+penalty, but it does not qualify overload, read faults, or stale views.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Twelve-run log | `2ff773e13309d47b3a0ec6884d9b10354f9c31a1e4c4dca84538cd4d302c9c1c` |
+| Four owner shutdown traces | `7f9679df12b79d25d98cea6dd409bcd7b824e6b512ff9170c47b1184f732c48a` |
 
 
 ## Cancel a signed rebake at the member read boundary

@@ -13832,9 +13832,12 @@ write, and one barrier before the stronger check. Mounted dispatch
 remains disabled. Tested at `tidefs/tidefs@bc8ac5a66`; run log SHA-256:
 `3bcd53cdcd54ff29fea26f7d089d0d8aeb47b78b153d8e03564304d803c4a93e`.
 
-**Taken — snajpagent, attribute the one-worker pilot’s export time.**
-Use the pinned private build at fixed sustainable load. Do not change
-export, shutdown, or mounted rebake behavior.
+**The one-worker pilot kept its read gain without a matched export penalty.**
+At a [fixed two-client rate](../validation/local-read-progress/README.md#match-the-export-phase-at-a-sustainable-read-rate),
+both modes made every scheduled interval. Traces in both modes placed
+about 0.94 seconds of export in a join on a sleeping thread, not in
+member sync. Qualify an idle scheduler wake separately; it must still
+join work already in progress. The read pilot remains private.
 
 **One extra worker reduced read wait but did not meet the two-client load.**
 In [three matched Linux pairs](../validation/local-read-progress/README.md#split-a-mounted-read-between-the-caller-and-one-worker),
