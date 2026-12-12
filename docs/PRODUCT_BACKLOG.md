@@ -10891,6 +10891,11 @@ authenticates the 44-byte content header and verifies file-aligned units
 inside a 1 MiB allocation. It uses the existing seal readback. There is
 no mounted consumer or ordinary manifest change.
 
+**Taken — shared execution redesign:** private mounted plain-range read
+trial. One bounded witness in the versioned file-content mapping, not
+filesystem transaction/inode/namespace publication. Keep the existing
+FUSE owner, full reads, recovery and scrub. Do not ship the trial format.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
