@@ -18471,7 +18471,18 @@ both 8 MiB files, the 63 MiB volume prefix and zero balances. A fresh
 rebuild with the same binary recovered the first cut but returned `EIO`
 on a resumed `fsync`. The survivor recorded 2,705 omissions and the
 replacement none. That difference does not identify which read failed.
-Repeat both runs with the two-plan check before claiming recovery.
+
+With both plans required, a fresh 96 MiB mirror and a fresh replacement
+run each passed both whole-guest cuts on Linux 7.0.0-44. Both reopened
+with two exact 8 MiB files, zero remaining reservations and the 63 MiB
+volume prefix. The replacement run first verified the survivor read-only
+and rebuilt onto a blank device. Replaying a saved rebuilt pair with the
+same binary instead returned `ENOSPC` on file 0 at byte 5,836,800. The
+first successful replacement run does not establish reliable recovery.
+
+These runs used a release build from `tidefs/tidefs@ebe67ff1a` with the
+changes in `d170d9bbb` and `30f067513`, before the idle drain fix. They
+did not use the disconnected installer.
 
 A survivor that retires verified old and current receipts can now move a
 live record to join two holes when a direct checkpoint would shrink the
