@@ -2374,19 +2374,31 @@ impl PreparedMemberNodeWalk {
         Some(children)
     }
 
-    /// Read one branch and at most two leaves selected from that branch.
+    /// Read at most two branch-to-leaf paths. Read a shared branch only once.
     pub fn read_grandchildren(
         self,
-        select_branch: impl FnOnce(&[u8]) -> Option<Option<(ObjectKey, [u8; 32])>>,
-        select_leaves: impl FnOnce(&[u8]) -> Option<[Option<(ObjectKey, [u8; 32])>; 2]>,
-    ) -> Option<(ObservedMemberNode, Option<ObservedMemberNode>, [Option<(ObservedMemberNode, Vec<u8>)>; 2])> {
+        select_branches: impl FnOnce(&[u8]) -> Option<[Option<(ObjectKey, [u8; 32])>; 2]>,
+        select_leaves: impl Fn(&[u8], [bool; 2]) -> Option<[Option<(ObjectKey, [u8; 32])>; 2]>,
+    ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; 2], [Option<(ObservedMemberNode, Vec<u8>)>; 2])> {
         let (root, bytes) = self.read_node(self.root, self.digest).ok()??;
-        let Some((branch_key, digest)) = select_branch(&bytes)? else {
-            return Some((root, None, [None, None]));
-        };
-        let (branch, bytes) = self.read_edge(branch_key, digest)?;
-        let leaves = self.read_selected_children(select_leaves(&bytes)?, Some(branch_key))?;
-        Some((root, Some(branch), leaves))
+        let selected = select_branches(&bytes)?;
+        let shared = selected[0].is_some() && selected[0] == selected[1];
+        let mut branches = [None, None];
+        let mut leaves = [None, None];
+        for (index, reference) in selected.into_iter().enumerate() {
+            let Some((branch_key, digest)) = reference else { continue; };
+            let (branch, bytes) = self.read_edge(branch_key, digest)?;
+            branches[index] = Some(branch);
+            let slots = [index == 0, shared || index == 1];
+            let mut selected = select_leaves(&bytes, slots)?;
+            for (slot, active) in selected.iter_mut().zip(slots) {
+                if !active { *slot = None; }
+            }
+            let children = self.read_selected_children(selected, Some(branch_key))?;
+            if shared { return Some((root, branches, children)); }
+            leaves[index] = children.into_iter().nth(index).flatten();
+        }
+        Some((root, branches, leaves))
     }
 
     fn read_edge(&self, key: ObjectKey, digest: [u8; 32]) -> Option<(ObservedMemberNode, Vec<u8>)> {
