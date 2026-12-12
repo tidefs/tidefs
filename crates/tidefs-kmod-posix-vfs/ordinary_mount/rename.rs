@@ -32,7 +32,7 @@ pub(super) struct Rename<'a> {
     pub(super) stamp: i64,
 }
 
-fn valid(name: &[u8]) -> bool {
+pub(super) fn valid(name: &[u8]) -> bool {
     !name.is_empty()
         && name.len() <= 255
         && name != b"."

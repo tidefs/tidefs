@@ -303,7 +303,7 @@ def create_pages(path, selector):
 
 
 def native_create(seed, kind, fill=0):
-    prefix = {'regular': 'create', 'directory': 'mkdir', 'rename': 'moved'}[kind]
+    prefix = {'regular': 'create', 'directory': 'mkdir', 'rename': 'moved', 'unlink': 'unlinked'}[kind]
 
     label_base = f'{prefix}-fill{fill}' if fill else prefix
 
@@ -329,7 +329,7 @@ def native_create(seed, kind, fill=0):
     assert original == [original[0]] * 3
     generation, birth = struct.unpack_from('<QQ', original[0])
     first = (generation + 1) & 1
-    old_pages = create_pages(seed, original[0]) if fill >= 16 and kind != 'rename' else None
+    old_pages = create_pages(seed, original[0]) if fill >= 16 and kind not in ('rename', 'unlink') else None
     for label, fail in [('acknowledged', None), ('before-first-normal', first)]:
         path = work / f'{label_base}-{label}.raw'
         sp.run(['cp', '--sparse=always', seed, path], check=True)
@@ -371,8 +371,12 @@ def native_create(seed, kind, fill=0):
             sp.run(['cp', '--sparse=always', path, damaged], check=True)
             with damaged.open('r+b') as f, mmap.mmap(f.fileno(), 0) as media:
                 # Damage a name in the staged parent table, not a selector.
-                edge = media.rfind(f'{prefix}-new'.encode())
-                delta, magic = (37, b'VFSDPAGE') if fill else (40, b'VFSDIRS1')
+                if kind == 'unlink':
+                    edge = media.rfind(b'VFSDIRS1') + 28
+                    delta, magic = 28, b'VFSDIRS1'
+                else:
+                    edge = media.rfind(f'{prefix}-new'.encode())
+                    delta, magic = (37, b'VFSDPAGE') if fill else (40, b'VFSDIRS1')
                 assert edge >= delta and media[edge - delta:edge - delta + 8] == magic
                 media[edge] ^= 0x80
                 media.flush()
@@ -401,7 +405,7 @@ def native_create(seed, kind, fill=0):
             partial.unlink()
             expected = inode(run(path, 'dirrepair', f'repair-{label}'))
         assert len(expected) == 1
-        if kind == 'rename' and fault is not None:
+        if kind in ('rename', 'unlink') and fault is not None:
             assert re.findall(r'^M3:ordinary-old-inode=(\d+)$', old_log, re.MULTILINE) == expected
         assert selectors(path) == [new] * 3
         assert inode(run(path, 'dirhandoff', f'handoff-{label}')) == expected * 2
@@ -1006,6 +1010,8 @@ for shape in ('inline', 'indexed', 'sparse'):
         native_create(disk, 'directory', fill=36)
         native_create(disk, 'rename')
         native_create(disk, 'rename', fill=20)
+        native_create(disk, 'unlink')
+        native_create(disk, 'unlink', fill=20)
         native_growth(disk)
         fault_arms(disk)
         for phase in ('write', 'cut'):

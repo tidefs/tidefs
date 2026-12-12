@@ -109,6 +109,55 @@ static int check_rename(int fd, const char *phase, int fill)
     return 0;
 }
 
+static int check_unlink(int fd, const char *phase, int fill)
+{
+    const char *name = "subdir/ordinary";
+    int fault = !strcmp(phase, "dirfault");
+    int old = !strcmp(phase, "dirold");
+    int live = fault || !strcmp(phase, "dircreate");
+    struct stat s, before, parent;
+    unsigned long long id = 3; /* seed uses the root, subdir, then ordinary */
+
+    if (live || old) {
+        int pin = openat(fd, name, O_RDONLY);
+        CHECK(pin >= 0 && fstat(pin, &before) == 0);
+        read_moved(pin);
+        id = before.st_ino;
+        if (old) {
+            printf("M3:ordinary-old-inode=%llu\n", id);
+            CHECK(close(pin) == 0);
+            return 0;
+        }
+        parent = attr(fd, "subdir");
+        CHECK(parent.st_size == 1 + fill);
+        int writer = openat(fd, name, O_WRONLY);
+        CHECK(writer >= 0);
+        CHECK(unlinkat(fd, name, 0) == -1 && errno == EOPNOTSUPP);
+        CHECK(close(writer) == 0 && attr(fd, name).st_ino == before.st_ino);
+        if (fault) {
+            CHECK(unlinkat(fd, name, 0) == -1 && errno == EIO);
+            CHECK(fstat(pin, &s) == -1 && errno == EIO);
+            CHECK(close(pin) == 0);
+            return 0;
+        }
+        CHECK(unlinkat(fd, name, 0) == 0);
+        CHECK(fstatat(fd, name, &s, 0) == -1 && errno == ENOENT);
+        CHECK(fstat(pin, &s) == 0 && s.st_nlink == 0 && s.st_ino == before.st_ino);
+        CHECK(s.st_size == before.st_size && !later(s.st_mtim, before.st_mtim));
+        CHECK(later(s.st_ctim, before.st_ctim));
+        read_moved(pin);
+        CHECK(fsync(pin) == 0 && close(pin) == 0);
+        s = attr(fd, "subdir");
+        CHECK(s.st_size == fill && s.st_nlink == parent.st_nlink);
+        CHECK(later(s.st_mtim, parent.st_mtim) && later(s.st_ctim, parent.st_ctim));
+    }
+    CHECK(openat(fd, name, O_RDONLY) == -1 && errno == ENOENT);
+    if (strcmp(phase, "dirfuse"))
+        CHECK(attr(fd, "subdir").st_size == fill);
+    printf("M3:ordinary-created-inode=%llu\n", id);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     struct stat s, old, sibling;
@@ -123,7 +172,8 @@ int main(int argc, char **argv)
     CHECK(fill == 0 || fill == 4 || fill == 5 || fill == 16 || fill == 20 || fill == 36);
     regular = !strcmp(argv[3], "regular");
     int rename = !strcmp(argv[3], "rename");
-    CHECK(regular || rename || !strcmp(argv[3], "directory"));
+    int unlink = !strcmp(argv[3], "unlink");
+    CHECK(regular || rename || unlink || !strcmp(argv[3], "directory"));
     child = regular ? "create-new" : "mkdir-new";
     path = regular ? "subdir/create-new" : "subdir/mkdir-new";
     fd = open(argv[2], O_RDONLY | O_DIRECTORY);
@@ -134,6 +184,8 @@ int main(int argc, char **argv)
         return 0;
     }
     seeded_files(fd, fill, 0);
+    if (unlink)
+        return check_unlink(fd, argv[1], fill);
     if (rename)
         return check_rename(fd, argv[1], fill);
     is_fault = !strcmp(argv[1], "dirfault");

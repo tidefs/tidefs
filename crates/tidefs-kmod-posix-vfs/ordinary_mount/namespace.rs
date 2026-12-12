@@ -12,6 +12,7 @@ use crate::{
 use kernel::{
     prelude::*,
     rbtree::{RBTree, RBTreeNode},
+    sync::Arc,
 };
 
 const ROOT: u64 = 1;
@@ -40,6 +41,15 @@ pub(super) struct Attr {
 }
 
 impl Attr {
+    pub(super) fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub(super) fn detach(&mut self, changed: i64) {
+        self.links = 0;
+        self.times[2] = changed.max(self.times[2].saturating_add(1));
+    }
+
     pub(super) fn set_write_times(&mut self, timestamp: u64) {
         self.times[1] = timestamp as i64;
         self.times[2] = timestamp as i64;
@@ -49,7 +59,7 @@ impl Attr {
 struct Inode {
     attr: Attr,
     data_version: u64,
-    file: Option<File>,
+    file: Option<Arc<File>>,
     kind: u32,
     size: u64,
     version: u64,
@@ -360,7 +370,7 @@ pub(super) fn load(
                 .iter()
                 .map(|x| (x.bytes.len() - x.payload).div_ceil(512) as u64)
                 .sum();
-            inode.file = Some(file);
+            inode.file = Some(Arc::new(file, GFP_KERNEL)?);
         }
     }
     Ok(Namespace(inodes))
@@ -413,7 +423,11 @@ impl Namespace {
             return Err(unsupported());
         }
         let stamp = inode.attr.times[1].max(inode.attr.times[2]).max(0) as u64;
-        Ok((inode.data_version, inode.file.as_ref().ok_or_else(dirty)?, stamp))
+        Ok((
+            inode.data_version,
+            inode.file.as_deref().ok_or_else(dirty)?,
+            stamp,
+        ))
     }
 
     pub(super) fn max_data_version(&self) -> u64 {
@@ -498,24 +512,45 @@ impl Namespace {
     }
 
     // Return at most one authenticated extent or one hole, clipped to EOF.
+    pub(super) fn unlink_base(&self, n: u64) -> Result<(Attr, u64, &Arc<File>)> {
+        let inode = self.0.get(&n).ok_or_else(dirty)?;
+        if inode.kind != FILE || inode.links != 1 {
+            return Err(unsupported());
+        }
+        Ok((
+            inode.attr,
+            inode.data_version,
+            inode.file.as_ref().ok_or_else(dirty)?,
+        ))
+    }
+
     pub(super) fn segment(&self, n: u64, at: u64, limit: usize) -> Result<(Option<&[u8]>, usize)> {
         let inode = self.0.get(&n).ok_or_else(dirty)?;
         let file = inode.file.as_ref().ok_or_else(dirty)?;
-        let end = inode.size.min(at.saturating_add(limit as u64));
-        if end <= at {
-            return Ok((None, 0));
-        }
-        let index = file.partition_point(|extent| extent.start <= at);
-        if let Some(extent) = index.checked_sub(1).map(|i| &file[i]) {
-            let data = &extent.bytes[extent.payload..];
-            let offset = at - extent.start;
-            if offset < data.len() as u64 {
-                let offset = offset as usize;
-                let len = (data.len() - offset).min((end - at) as usize);
-                return Ok((Some(&data[offset..offset + len]), len));
-            }
-        }
-        let stop = file.get(index).map_or(end, |extent| end.min(extent.start));
-        Ok((None, (stop - at) as usize))
+        Ok(file_segment(file, inode.size, at, limit))
     }
+}
+
+pub(super) fn file_segment(
+    file: &File,
+    size: u64,
+    at: u64,
+    limit: usize,
+) -> (Option<&[u8]>, usize) {
+    let end = size.min(at.saturating_add(limit as u64));
+    if end <= at {
+        return (None, 0);
+    }
+    let index = file.partition_point(|extent| extent.start <= at);
+    if let Some(extent) = index.checked_sub(1).map(|i| &file[i]) {
+        let data = &extent.bytes[extent.payload..];
+        let offset = at - extent.start;
+        if offset < data.len() as u64 {
+            let offset = offset as usize;
+            let len = (data.len() - offset).min((end - at) as usize);
+            return (Some(&data[offset..offset + len]), len);
+        }
+    }
+    let stop = file.get(index).map_or(end, |extent| end.min(extent.start));
+    (None, (stop - at) as usize)
 }

@@ -6810,13 +6810,17 @@ The migration paths match the tested archive; concurrent master changes
 outside those paths are not part of this package evidence. This run did not
 qualify the instrumented runtime, xfstests, or any physical hardware.
 
-**Taken — session b851, M3 native last-link unlink of regular files.**
-Unchanged xfstests `generic/001` fails unlinking `small.0` with `EPERM`.
-Remove the binding and file from the same authenticated native transaction;
-check selector recovery and cold FUSE readback. Keep bytes pinned for
-already-open readers until close. Start with one link, no open writer and
-no pending data to fold. Directory removal, writable detached descriptors,
-remaining hard links and replacement rename are separate cases.
+**M3 native VFS removes the last link to a regular file.** The bounded
+writer removes the directory edge, inode, allocation bit and selected
+content in one authenticated transaction. An already-open reader keeps
+its bytes and sees zero links; a cold mount sees only the removal. The
+Linux 7.3.8 module passed 20 focused QEMU cases covering inline and indexed
+directories, selector faults, damaged prepared media and cold FUSE readback:
+`8ab7ed1050378c2b972302132c65b8d744642f7d982c97cacd9abd0a3fae161f`.
+The fresh package and unchanged xfstests `generic/001` are still running.
+Open writers, pending range writes, packed inode removal, extra hard links
+and rmdir are outside this slice. Raw records are not reclaimed by unlink.
+This does not qualify POSIX or performance acceptance.
 
 **M3 native VFS moves a regular file to a vacant name in the same directory.**
 The native writer publishes the new directory binding and inode times in

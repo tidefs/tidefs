@@ -10,6 +10,7 @@ mod growth;
 mod growth_map;
 mod namespace;
 mod rename;
+mod unlink;
 mod write;
 
 use crate::{
@@ -24,7 +25,13 @@ use crate::{
     root_authentication_wire as wire,
 };
 use core::{cell::UnsafeCell, ffi::c_void, slice, str};
-use kernel::{alloc::KBox, error::code, prelude::*};
+use kernel::{
+    alloc::KBox,
+    error::code,
+    prelude::*,
+    rbtree::{RBTree, RBTreeNode},
+    sync::Arc,
+};
 
 unsafe extern "C" {
     fn tidefs_ordinary_clear_mount_key(key: *mut u8);
@@ -100,6 +107,7 @@ enum Mutation<'a> {
     Create(&'a create::Create<'a>),
     Grow(&'a growth::Extend<'a>),
     Rename(&'a rename::Rename<'a>),
+    Unlink(&'a unlink::Unlink<'a>),
 }
 
 fn verify_root_once(
@@ -173,6 +181,10 @@ fn verify_root_once(
                 if !rename::recover(&held, row, reference, &root, &next, &state, key, started)? {
                     growth::recover(&held, row, reference, &root, &next, &state, key, started)?;
                 }
+            } else if next.next_inode == root.next_inode
+                && next.inode_count.checked_add(1) == Some(root.inode_count)
+            {
+                unlink::recover(&held, row, reference, &root, &next, &state, key, started)?;
             } else {
                 create::recover(&held, row, reference, &root, &next, &state, key, started)?;
             }
@@ -199,6 +211,10 @@ fn verify_root_once(
             }
             Mutation::Rename(r) => (
                 rename::plan(&held, reference, &root, &state, r, key, None)?,
+                None,
+            ),
+            Mutation::Unlink(r) => (
+                unlink::plan(&held, reference, &root, &state, r, key, None)?,
                 None,
             ),
         };
@@ -299,7 +315,15 @@ struct Mount {
 
 /// The C I/O mutex protects this state and every borrow from its live graph.
 /// Read-only mounts use only the immutable initial namespace.
+struct Detached {
+    attr: namespace::Attr,
+    file: Arc<content::File>,
+    charge: usize,
+}
+
 struct Live {
+    detached: RBTree<u64, Detached>,
+    detached_bytes: usize,
     current: Option<namespace::Namespace>,
     writer: write::Writer,
     target: KVVec<u8>,
@@ -318,6 +342,8 @@ impl Live {
         let mut name = KVVec::new();
         name.extend_from_slice(target.as_bytes(), GFP_KERNEL)?;
         Ok(Self {
+            detached: RBTree::new(),
+            detached_bytes: 0,
             current: None,
             writer,
             target: name,
@@ -672,6 +698,109 @@ unsafe extern "C" fn tidefs_ordinary_rename(
 }
 
 #[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_unlink(
+    mount: *const c_void,
+    parent: u64,
+    child: u64,
+    name: *const u8,
+    len: usize,
+    stamp: i64,
+    child_attr: *mut namespace::Attr,
+    parent_attr: *mut namespace::Attr,
+) -> i32 {
+    // C owns the victim inode, holds the I/O mutex and has excluded open writers.
+    let result: Result<()> = unsafe {
+        (|| {
+            let state = &*mount.cast::<Mount>();
+            let live = (&mut *state.live.get()).as_mut().ok_or(code::EROFS)?;
+            if live.writer.is_fenced() {
+                return Err(code::EIO);
+            }
+            let before = live.current.as_ref().unwrap_or(&state.namespace);
+            let (mut attr, _, file) = before.unlink_base(child)?;
+            attr.detach(stamp);
+            let charge = file.iter().try_fold(256usize, |n, e| {
+                n.checked_add(e.bytes.len() + core::mem::size_of::<content::Extent>())
+                    .ok_or(code::EOVERFLOW)
+            })?;
+            let total = live
+                .detached_bytes
+                .checked_add(charge)
+                .filter(|&n| n <= content::RESIDENT_BUDGET)
+                .ok_or(code::ENOMEM)?;
+            if live.detached.get(&child).is_some() {
+                return Err(ordinary::dirty());
+            }
+            // Reserve storage before publication. The admitted data need no copy.
+            let pin = RBTreeNode::new(
+                child,
+                Detached {
+                    attr,
+                    file: file.clone(),
+                    charge,
+                },
+                GFP_KERNEL,
+            )?;
+            let member = &*state.borrowed;
+            let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;
+            let request = unlink::Unlink {
+                parent,
+                child,
+                name: slice::from_raw_parts(name, len),
+                stamp,
+            };
+            let mut started = false;
+            let operation = (|| {
+                if verify_root_once(
+                    member,
+                    target,
+                    &live.key,
+                    true,
+                    true,
+                    None,
+                    Some((Mutation::Unlink(&request), &mut started)),
+                )?
+                .is_some()
+                    || !started
+                {
+                    return Err(ordinary::dirty());
+                }
+                let (ns, _, writer) =
+                    verify_root_once(member, target, &live.key, true, true, None, None)?
+                        .ok_or_else(ordinary::dirty)?;
+                let writer = writer.ok_or_else(ordinary::dirty)?;
+                if ns.lookup(parent, request.name)? != 0 || ns.attr(child).is_ok() {
+                    return Err(ordinary::dirty());
+                }
+                *parent_attr = ns.attr(parent)?;
+                *child_attr = attr;
+                live.detached.insert(pin);
+                live.detached_bytes = total;
+                live.current = Some(ns);
+                live.writer = writer;
+                Ok(())
+            })();
+            if operation.is_err() && started {
+                live.writer.fence();
+            }
+            operation
+        })()
+    };
+    result.map_or_else(|e| e.to_errno(), |()| 0)
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_evict_detached(mount: *const c_void, n: u64) {
+    // C holds the I/O mutex and the inode has lost its final reference.
+    let state = unsafe { &*mount.cast::<Mount>() };
+    if let Some(live) = unsafe { &mut *state.live.get() } {
+        if let Some(pin) = live.detached.remove(&n) {
+            live.detached_bytes -= pin.charge;
+        }
+    }
+}
+
+#[no_mangle]
 unsafe extern "C" fn tidefs_ordinary_attr(
     mount: *const c_void,
     n: u64,
@@ -682,6 +811,11 @@ unsafe extern "C" fn tidefs_ordinary_attr(
     let state = unsafe { &*mount.cast::<Mount>() };
     let attr = match unsafe { &*state.live.get() } {
         Some(live) if live.writer.is_fenced() => Err(code::EIO),
+        Some(live) if live.detached.get(&n).is_some() => live
+            .detached
+            .get(&n)
+            .map(|p| p.attr)
+            .ok_or_else(ordinary::dirty),
         Some(live) => live
             .current
             .as_ref()
@@ -759,12 +893,21 @@ unsafe extern "C" fn tidefs_ordinary_segment(
     // lock when there is a writer. Published bytes are never changed.
     let state = unsafe { &*mount.cast::<Mount>() };
     let result = match unsafe { &*state.live.get() } {
-        Some(live) => live.writer.segment(
-            live.current.as_ref().unwrap_or(&state.namespace),
-            n,
-            offset,
-            len,
-        ),
+        Some(live) if live.writer.is_fenced() => Err(code::EIO),
+        Some(live) => match live.detached.get(&n) {
+            Some(pin) => Ok(namespace::file_segment(
+                &pin.file,
+                pin.attr.size(),
+                offset,
+                len,
+            )),
+            None => live.writer.segment(
+                live.current.as_ref().unwrap_or(&state.namespace),
+                n,
+                offset,
+                len,
+            ),
+        },
         None => state.ranges.segment(&state.namespace, n, offset, len),
     };
     match result {

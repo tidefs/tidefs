@@ -34,6 +34,12 @@ int tidefs_ordinary_rename(const void *mount, u64 parent, u64 child,
                            s64 stamp, struct tidefs_ordinary_attr *child_attr,
                            struct tidefs_ordinary_attr *parent_attr);
 
+int tidefs_ordinary_unlink(const void *mount, u64 parent, u64 child,
+                           const u8 *name, size_t len, s64 stamp,
+                           struct tidefs_ordinary_attr *child_attr,
+                           struct tidefs_ordinary_attr *parent_attr);
+void tidefs_ordinary_evict_detached(const void *mount, u64 ino);
+
 struct tidefs_ordinary_sb {
 	struct mutex io;
 	void *state;
@@ -138,7 +144,15 @@ static const struct dentry_operations tidefs_ordinary_dops = {
 
 static int tidefs_ordinary_open_inode(struct inode *inode, struct file *file)
 {
-	return tidefs_ordinary_ready(inode->i_sb);
+	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(inode->i_sb);
+	int rc;
+
+	mutex_lock(&view->io);
+	rc = tidefs_ordinary_namespace_ready(view->state);
+	if (!rc && (file->f_mode & FMODE_WRITE) && !inode->i_nlink)
+		rc = -ENOENT;
+	mutex_unlock(&view->io);
+	return rc;
 }
 
 static int tidefs_ordinary_list(struct file *f, struct dir_context *ctx)
@@ -317,7 +331,10 @@ static int tidefs_ordinary_fsync(struct file *file, loff_t start, loff_t end, in
 	if (sb_rdonly(sb))
 		return 0;
 	mutex_lock(&view->io);
-	rc = tidefs_ordinary_fsync_file(view->state, inode->i_ino, datasync != 0);
+	if (inode->i_private)
+		rc = tidefs_ordinary_namespace_ready(view->state);
+	else
+		rc = tidefs_ordinary_fsync_file(view->state, inode->i_ino, datasync != 0);
 	mutex_unlock(&view->io);
 	return rc;
 }
@@ -425,11 +442,58 @@ static int tidefs_ordinary_rename_inode(struct mnt_idmap *idmap, struct inode *o
 	return rc;
 }
 
+static int tidefs_ordinary_unlink_inode(struct inode *dir, struct dentry *entry)
+{
+	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(dir->i_sb);
+	struct inode *victim = d_inode(entry);
+	struct tidefs_ordinary_attr child, parent;
+	int rc;
+
+	if (sb_rdonly(dir->i_sb))
+		return -EROFS;
+	if (!S_ISREG(victim->i_mode))
+		return -EOPNOTSUPP;
+	mutex_lock(&view->io);
+	if (atomic_read(&victim->i_writecount) > 0) {
+		rc = -EOPNOTSUPP;
+		goto unlock;
+	}
+	rc = tidefs_ordinary_unlink(view->state, dir->i_ino, victim->i_ino,
+				   entry->d_name.name, entry->d_name.len,
+				   ktime_get_real_ns(), &child, &parent);
+	if (!rc) {
+		clear_nlink(victim);
+		victim->i_private = view;
+		i_size_write(dir, parent.size);
+		inode_set_ctime_to_ts(victim, ns_to_timespec64(child.times[2]));
+		inode_set_mtime_to_ts(dir, ns_to_timespec64(parent.times[1]));
+		inode_set_ctime_to_ts(dir, ns_to_timespec64(parent.times[2]));
+	}
+unlock:
+	mutex_unlock(&view->io);
+	return rc;
+}
+
+static void tidefs_ordinary_evict(struct inode *inode)
+{
+	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(inode->i_sb);
+
+	truncate_inode_pages_final(&inode->i_data);
+	clear_inode(inode);
+	if (inode->i_private) {
+		mutex_lock(&view->io);
+		tidefs_ordinary_evict_detached(view->state, inode->i_ino);
+		inode->i_private = NULL;
+		mutex_unlock(&view->io);
+	}
+}
+
 static const struct inode_operations ordinary_dir_iops = {
 	.create = tidefs_ordinary_create_file,
 	.mkdir = tidefs_ordinary_mkdir_inode,
 	.lookup = tidefs_ordinary_find,
 	.rename = tidefs_ordinary_rename_inode,
+	.unlink = tidefs_ordinary_unlink_inode,
 	.getattr = tidefs_ordinary_stat,
 	.setattr = tidefs_ordinary_refuse_setattr,
 };
@@ -454,6 +518,7 @@ static const struct file_operations ordinary_file_fops = {
 };
 static const struct super_operations tidefs_ordinary_sops = {
 	.statfs = simple_statfs,
+	.evict_inode = tidefs_ordinary_evict,
 };
 
 static int tidefs_ordinary_fill(struct super_block *sb, struct fs_context *fc)

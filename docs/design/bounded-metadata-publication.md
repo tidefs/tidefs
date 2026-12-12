@@ -189,3 +189,22 @@ Reject missing pages and stale inverse edges. Keep the current authority
 until every reader and publisher can make the same decision. Follow the
 [unreleased format rule](../UNRELEASED_AUTHORITY_POLICY.md#core-rule) and
 [existing performance gate](../TEST_SIGNAL_POLICY.md#performance-acceptance).
+
+### Last-link removal on the native writer
+
+A bounded native unlink removes the sole directory edge, the allocation bit,
+and the dead file's graph in the same authenticated transaction. Recovery
+compares the old and prepared allocation bitmaps to identify the one removed
+inode, then rebuilds and checks the exact graph from the selected root. A
+prepared allocation change does not authorize removal by itself.
+
+A native reader that already has the inode open pins its admitted immutable
+bytes independently of the selected root. No live pin is encoded on disk.
+The mount caps aggregate detached resident bytes and releases a pin at Linux
+inode eviction. Open writers, pending range writes, and accounting states
+outside the checked subset are refused. This avoids rereading or copying the
+victim to preserve read access. It does not reclaim raw records or solve
+writable orphan lifetime. Whole-root admission and retained raw history still
+dominate CPU, I/O, and eventual capacity on both a small single node and a
+busy system. Safe projection and bounded foreground admission remain separate
+requirements; this operation does not qualify either performance gate.

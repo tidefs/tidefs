@@ -1,0 +1,402 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Remove the final link and its exclusive content edges in one publication.
+use super::{
+    directory_edit::{self, Key},
+    envelope::{self, metadata_key, u64_at},
+    fold::{alloc, extent_key, push, replace_edge, set64, successor, verify_prepared_graph},
+    growth_map::Map,
+    namespace::{read_edge, u32_at, CTIME_OFFSET, MTIME_OFFSET},
+    rename, wire, write,
+};
+use crate::{
+    blake3,
+    ordinary::{
+        dirty, pool_keys_wire,
+        pool_root_wire::{self, Dataset},
+        publish::NewObject,
+        receipt::VerifiedPoolRoot,
+        record_wire::name_key,
+        unsupported,
+    },
+    volume_keys_wire,
+};
+use kernel::{
+    error::code,
+    prelude::*,
+    rbtree::{RBTree, RBTreeNode},
+};
+
+const FIXED: usize = 5;
+const ROW: usize = wire::MANIFEST_ROW_BYTES;
+
+pub(super) struct Unlink<'a> {
+    pub(super) parent: u64,
+    pub(super) child: u64,
+    pub(super) name: &'a [u8],
+    pub(super) stamp: i64,
+}
+
+fn dropped_content(
+    held: &VerifiedPoolRoot<'_>,
+    id: [u8; 16],
+    inode: u64,
+    version: u64,
+    size: u64,
+    manifest: &[u8],
+) -> Result<RBTree<Key, u16>> {
+    let mut keys = RBTree::new();
+    let key = metadata_key(id, &wire::content_name(inode, version));
+    let selected = manifest[wire::MANIFEST_HEADER..]
+        .chunks_exact(ROW)
+        .find(|row| row[0] == 4 && row[4..36] == key);
+    let Some(row) = selected else {
+        return if size == 0 { Ok(keys) } else { Err(dirty()) };
+    };
+    let layout = read_edge(&held.objects(), row, 1024 * 1024)?;
+    if u64_at(&layout, 12)? != inode
+        || u64_at(&layout, 20)? != version
+        || u64_at(&layout, 28)? != size
+    {
+        return Err(dirty());
+    }
+    keys.insert(RBTreeNode::new(key, 4, GFP_KERNEL)?);
+    if !layout.starts_with(&wire::CONTENT_MAGIC) {
+        // Namespace admission already verified this layout and every selected
+        // chunk. Exclude exactly the non-hole versioned keys it names.
+        for row in layout.get(52..).ok_or_else(dirty)?.chunks_exact(40) {
+            let index = u64_at(row, 0)?;
+            let version = u64_at(row, 8)?;
+            if version != 0 {
+                let k = metadata_key(id, &wire::chunk_name(inode, version, index));
+                keys.insert(RBTreeNode::new(k, 5, GFP_KERNEL)?);
+            }
+        }
+    }
+    Ok(keys)
+}
+
+#[inline(never)]
+pub(super) fn plan(
+    held: &VerifiedPoolRoot<'_>,
+    reference: Dataset,
+    selected: &wire::Commit,
+    state: &envelope::Verified,
+    r: &Unlink<'_>,
+    secret: &[u8; 32],
+    before: Option<u64>,
+) -> Result<KVVec<NewObject>> {
+    if !rename::valid(r.name) || r.child <= 1 || r.parent == r.child {
+        return Err(code::EINVAL);
+    }
+    if state.namespace.lookup(r.parent, r.name)? != r.child {
+        return Err(code::ENOENT);
+    }
+    let (attr, version, file) = state.namespace.unlink_base(r.child)?;
+    let pool = pool_root_wire::Root::decode(&held.bytes).map_err(|_| dirty())?;
+    let generation = write::target_generation(selected, state.namespace.max_data_version())?;
+    if !state.inline
+        || !pool.reclaim_cursors.is_empty()
+        || pool.datasets().any(|d| d.kind == 3)
+        || generation != reference.generation.checked_add(1).ok_or(code::EOVERFLOW)?
+    {
+        return Err(unsupported());
+    }
+    let id = reference.id;
+    const SLOTS: u64 = wire::FILESYSTEM_ROOT_SLOT_COUNT;
+    if selected.slot != selected.transaction % SLOTS {
+        return Err(dirty());
+    }
+    let lower = selected
+        .transaction
+        .checked_add(1)
+        .ok_or(code::EOVERFLOW)?
+        .max(generation);
+    let slot = (selected.slot + 1) % SLOTS;
+    let mut tx = lower
+        .checked_add((slot + SLOTS - lower % SLOTS) % SLOTS)
+        .ok_or(code::EOVERFLOW)?;
+    let vacant = |k| {
+        [k, pool_keys_wire::placement_receipt_key(k)]
+            .into_iter()
+            .all(|key| match before {
+                Some(first) => !held.index.contains_before(key, first),
+                None => !held.index.contains(key),
+            })
+    };
+    let mut chosen = None;
+    for _ in 0..SLOTS {
+        let keys = [
+            metadata_key(id, &wire::inode_name(tx, r.parent)),
+            metadata_key(id, &wire::directory_name(tx, r.parent)),
+            metadata_key(id, &wire::superblock_name(tx)),
+            metadata_key(id, &wire::manifest_name(tx)),
+        ];
+        if keys.iter().copied().all(vacant) {
+            chosen = Some(keys);
+            break;
+        }
+        tx = tx.checked_add(SLOTS).ok_or(code::EOVERFLOW)?;
+    }
+    let [pkey, dkey, skey, mkey] = chosen.ok_or(code::ENOSPC)?;
+    let objects = held.objects();
+    let keys = dropped_content(held, id, r.child, version, attr.size(), &state.manifest)?;
+    let mut dropped = 0;
+    let mut removed = false;
+    let mut has_map = false;
+    let mut parent = None;
+    let mut directory = None;
+    let mut sb_index = None;
+    let mut manifest = alloc(&state.manifest[..wire::MANIFEST_HEADER])?;
+    let mut rows = &state.manifest[wire::MANIFEST_HEADER..];
+    let mut accounted = 0u64;
+    while !rows.is_empty() {
+        let (row, rest) = rows.split_at(ROW);
+        rows = rest;
+        let key: Key = row[4..36].try_into().map_err(|_| dirty())?;
+        match row[0] {
+            1 => {
+                sb_index = Some(manifest.len());
+            }
+            2 => {
+                let mut bytes = read_edge(&objects, row, 128 * 1024)?;
+                if bytes.starts_with(&wire::INODE_MAGIC) {
+                    let n = u64_at(&bytes, 12)?;
+                    if n == r.child {
+                        removed = true;
+                        continue;
+                    }
+                    if n == r.parent {
+                        if u32_at(&bytes, 28)? != 1 || parent.is_some() {
+                            return Err(dirty());
+                        }
+                        let changed = r
+                            .stamp
+                            .max((u64_at(&bytes, MTIME_OFFSET)? as i64).saturating_add(1))
+                            .max((u64_at(&bytes, CTIME_OFFSET)? as i64).saturating_add(1));
+                        let rev = u64_at(&bytes, 136)?.checked_add(1).ok_or(code::EOVERFLOW)?;
+                        let count = u64_at(&bytes, 52)?.checked_sub(1).ok_or_else(dirty)?;
+                        for (at, v) in [
+                            (52, count),
+                            (60, generation),
+                            (68, generation),
+                            (MTIME_OFFSET, changed as u64),
+                            (CTIME_OFFSET, changed as u64),
+                            (136, rev),
+                        ] {
+                            set64(&mut bytes, at, v);
+                        }
+                        let mut edge = *<&[u8; ROW]>::try_from(row).map_err(|_| dirty())?;
+                        replace_edge(&mut edge, pkey, &bytes);
+                        manifest.extend_from_slice(&edge, GFP_KERNEL)?;
+                        parent = Some(bytes);
+                        continue;
+                    }
+                }
+            }
+            3 if directory.is_none() => {
+                let old = read_edge(&objects, row, wire::DIRECTORY_PAGE_MAX)?;
+                if u64_at(&old, 12)? == r.parent {
+                    let prior = directory_edit::page_edges(rows);
+                    let edit = directory_edit::unlink(
+                        &old,
+                        prior,
+                        &objects,
+                        id,
+                        selected.transaction,
+                        tx,
+                        generation,
+                        r.name,
+                        r.child,
+                        vacant,
+                    )?;
+                    let mut edge = *<&[u8; ROW]>::try_from(row).map_err(|_| dirty())?;
+                    replace_edge(&mut edge, dkey, &edit.root);
+                    manifest.extend_from_slice(&edge, GFP_KERNEL)?;
+                    manifest.extend_from_slice(&edit.edges, GFP_KERNEL)?;
+                    rows = &rows[prior.len()..];
+                    directory = Some(edit);
+                    continue;
+                }
+            }
+            4 | 5 if keys.get(&key) == Some(&u16::from(row[0])) => {
+                dropped += 1;
+                continue;
+            }
+            6 => return Err(unsupported()), // external attributes
+            7 => {
+                let bytes = read_edge(&objects, row, super::growth_map::MAX_BYTES)?;
+                if u64_at(&bytes, 8)? == r.child {
+                    let map = Map::read(&bytes, selected.transaction)?;
+                    if has_map || key != extent_key(id, &bytes) || map.count != file.len() {
+                        return Err(unsupported());
+                    }
+                    for (n, extent) in file.iter().enumerate() {
+                        let entry = map.entry(n);
+                        let payload = &extent.bytes[extent.payload..];
+                        let len = payload.len() as u64;
+                        if u64_at(entry, 0)? != extent.start
+                            || u64_at(entry, 8)? != len
+                            || entry[26..58] != *blake3::hash(payload).as_bytes()
+                        {
+                            return Err(unsupported());
+                        }
+                        accounted = accounted.checked_add(len).ok_or(code::EOVERFLOW)?;
+                    }
+                    has_map = true;
+                    continue;
+                }
+            }
+            _ => (),
+        }
+        manifest.extend_from_slice(row, GFP_KERNEL)?;
+    }
+    if !removed || keys.iter().count() != dropped || (!has_map && attr.size() != 0) {
+        return Err(unsupported());
+    }
+    let parent = parent.ok_or_else(dirty)?;
+    let dir = directory.ok_or_else(dirty)?;
+    let sb_index = sb_index.ok_or_else(dirty)?;
+    let mut sb = alloc(&state.superblock)?;
+    let tail = sb.len().checked_sub(76).ok_or_else(dirty)?;
+    if sb[tail + 28..tail + 60] != [0; 32] || sb[tail + 68..] != [0; 8] {
+        return Err(unsupported());
+    }
+    let bit = r.child - 1;
+    let byte = sb[44..tail].get_mut((bit / 8) as usize).ok_or_else(dirty)?;
+    *byte &= !(1 << (bit % 8));
+    for at in [tail + 12, tail + 20] {
+        let count = u64_at(&sb, at)?
+            .checked_sub(accounted)
+            .ok_or_else(unsupported)?;
+        set64(&mut sb, at, count);
+    }
+    set64(&mut sb, 20, generation);
+    set64(
+        &mut sb,
+        28,
+        selected.inode_count.checked_sub(1).ok_or_else(dirty)?,
+    );
+    replace_edge(&mut manifest[sb_index..sb_index + ROW], skey, &sb);
+    let count = ((manifest.len() - wire::MANIFEST_HEADER) / ROW) as u64;
+    for (at, v) in [(12, tx), (20, generation), (28, count)] {
+        set64(&mut manifest, at, v);
+    }
+    let signed = successor(tx, generation, &sb, &manifest, secret)?;
+    let digest = *blake3::hash(&signed).as_bytes();
+    let mut graph = dir.pages;
+    for (bytes, key) in [
+        (parent, pkey),
+        (dir.root, dkey),
+        (sb, skey),
+        (manifest, mkey),
+        (
+            signed,
+            volume_keys_wire::semantic(&id, 1, generation, &digest, name_key),
+        ),
+    ] {
+        push(&mut graph, bytes, key)?;
+    }
+    Ok(graph)
+}
+
+#[inline(never)]
+pub(super) fn recover(
+    held: &VerifiedPoolRoot<'_>,
+    row: usize,
+    reference: Dataset,
+    old: &wire::Commit,
+    new: &wire::Commit,
+    state: &envelope::Verified,
+    secret: &[u8; 32],
+    started: &mut bool,
+) -> Result<()> {
+    let prepared = held.prepared.as_ref().ok_or_else(dirty)?;
+    let suffix = prepared
+        .sequence
+        .checked_sub(2 * FIXED as u64)
+        .ok_or_else(dirty)?;
+    let id = reference.id;
+    let objects = held.objects();
+    let sb = objects.read_receipted(
+        metadata_key(id, &wire::superblock_name(new.transaction)),
+        state.superblock.len(),
+    )?;
+    let tail = sb.len().checked_sub(76).ok_or_else(dirty)?;
+    if sb.len() != state.superblock.len() {
+        return Err(dirty());
+    }
+    let mut child = None;
+    for (i, (&before, &after)) in state.superblock[44..tail]
+        .iter()
+        .zip(&sb[44..tail])
+        .enumerate()
+    {
+        let change = before ^ after;
+        if change != 0
+            && (change.count_ones() != 1
+                || after & change != 0
+                || child
+                    .replace((i as u64) * 8 + u64::from(change.trailing_zeros()) + 1)
+                    .is_some())
+        {
+            return Err(dirty());
+        }
+    }
+    let child = child.ok_or_else(dirty)?;
+    let manifest = objects.read_receipted(
+        metadata_key(id, &wire::manifest_name(new.transaction)),
+        wire::MANIFEST_INLINE_BYTES,
+    )?;
+    let rows = manifest.get(wire::MANIFEST_HEADER..).ok_or_else(dirty)?;
+    if rows.len() % ROW != 0 {
+        return Err(dirty());
+    }
+    let mut parent = None;
+    let mut first = suffix;
+    // Only the new table's pages are allowed before the fixed suffix. Its
+    // exact position is later verified from the rebuilt graph length.
+    let mut suffix_table = false;
+    for (i, edge) in rows.chunks_exact(ROW).enumerate() {
+        let k: Key = edge[4..36].try_into().map_err(|_| dirty())?;
+        match (edge[0], held.index.sequence(k)) {
+            (2, Some(seq)) if seq == suffix => {
+                let inode = read_edge(&objects, edge, 144)?;
+                parent = Some((u64_at(&inode, 12)?, u64_at(&inode, CTIME_OFFSET)? as i64));
+            }
+            (3, Some(seq)) if seq == suffix + 2 => {
+                suffix_table = true;
+                for page in directory_edit::page_edges(&rows[(i + 1) * ROW..]).chunks_exact(ROW) {
+                    let k: Key = page[4..36].try_into().map_err(|_| dirty())?;
+                    let seq = held.index.sequence(k).ok_or_else(dirty)?;
+                    let payload = read_edge(&objects, page, wire::DIRECTORY_PAGE_MAX)?;
+                    if u64_at(&payload, 16)? == new.transaction {
+                        first = first.min(seq);
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
+    let (parent, stamp) = parent.ok_or_else(dirty)?;
+    if !suffix_table {
+        return Err(dirty());
+    }
+    let mut name = None;
+    for i in 0.. {
+        let Some((id, _, entry)) = state.namespace.dirent(parent, i)? else {
+            break;
+        };
+        if id == child && name.replace(entry).is_some() {
+            return Err(dirty());
+        }
+    }
+    let r = Unlink {
+        parent,
+        child,
+        name: name.ok_or_else(dirty)?,
+        stamp,
+    };
+    let graph = plan(held, reference, old, state, &r, secret, Some(first))?;
+    verify_prepared_graph(held, row, reference, &graph)?;
+    prepared.seal(held, started)
+}

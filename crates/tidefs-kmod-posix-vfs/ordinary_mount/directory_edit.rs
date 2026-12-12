@@ -586,6 +586,65 @@ pub(super) fn rename(
     Ok(edit)
 }
 
+#[inline(never)]
+pub(super) fn unlink(
+    old: &[u8],
+    prior: &[u8],
+    objects: &Objects<'_>,
+    id: [u8; 16],
+    base_tx: u64,
+    tx: u64,
+    generation: u64,
+    from: &[u8],
+    child: u64,
+    vacant: impl Fn(Key) -> bool,
+) -> Result<Edit> {
+    let owner = u64_at(old, 12)?;
+    let count = u64_at(old, 28)?;
+    let next = count.checked_sub(1).ok_or_else(dirty)?;
+    let mut edit = Edit {
+        root: KVVec::new(),
+        edges: KVVec::new(),
+        pages: KVVec::new(),
+    };
+    let inline = wire::directory_header(wire::DIRECTORY_INLINE, owner, generation, next);
+    match u16_at(old, 10)? {
+        wire::DIRECTORY_INLINE if prior.is_empty() => {
+            edit.root = alloc(&inline)?;
+            let rows = remove_entry(old.get(36..).ok_or_else(dirty)?, from, child)?;
+            edit.root.extend_from_slice(&rows, GFP_KERNEL)?;
+        }
+        wire::DIRECTORY_INDEXED => {
+            let mut tree = Tree {
+                nodes: KVVec::new(),
+                names: KVVec::new(),
+            };
+            let at = tree.root(old, prior, objects, id, owner, base_tx, count)?;
+            match tree.edit(at, prior, objects, from, Mutation::Remove(child))? {
+                None if next == 0 => edit.root = alloc(&inline)?,
+                Some(root) => {
+                    if let Some(rows) = tree.rows(root, prior, objects)? {
+                        edit.root = alloc(&inline)?;
+                        edit.root.extend_from_slice(&rows, GFP_KERNEL)?;
+                    } else {
+                        let key = tree.stage(root, prior, &mut edit, id, owner, tx, vacant)?;
+                        edit.root = alloc(&wire::directory_header(
+                            wire::DIRECTORY_INDEXED,
+                            owner,
+                            generation,
+                            next,
+                        ))?;
+                        edit.root.extend_from_slice(&key, GFP_KERNEL)?;
+                    }
+                }
+                _ => return Err(dirty()),
+            }
+        }
+        _ => return Err(dirty()),
+    }
+    Ok(edit)
+}
+
 // Recovery may derive the request only from the prepared page set. The caller
 // replays insert() against the old selected root and checks the exact graph.
 pub(super) fn prepared_entry(
