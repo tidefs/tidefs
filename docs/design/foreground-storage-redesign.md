@@ -6,6 +6,253 @@ host-worker experiment and the installed baselines below are separate
 results. This design changes where work and authority sit. It does not
 reduce the durability contract or change deployed Pools.
 
+## Succession design and acceptance
+
+The next implementation changes the units of allocation and durable
+publication. A physical append frontier cannot serve as both allocator and
+recovery index once independent writes can complete out of order. Moving an
+unchanged Store call to another thread does not solve that. A useful local
+fix may ship on its own merits; it does not advance this redesign unless it
+removes an identified architectural constraint and is used by the new path.
+
+This is a proposal under the [Product Contract](../../README.md), not a claim
+of parity or a new format authorization. It applies the design workflow in
+[CONTRIBUTING.md](../../CONTRIBUTING.md#architecture-first-work). The later
+sections retain the detailed contracts and previous experiments. Where a
+private trial used a fixed pair of slots, a speculative append after a gap,
+or a separate executor join, that trial is evidence, not the target.
+
+### What the comparison demands
+
+OpenZFS is the local reference. Its [transaction-group code][zfs-txg] separates
+open, quiescing, and syncing groups. The [ZFS intent log][zfs-zil] can cover
+synchronous operations before a later transaction-group commit. Compare the
+cost of the durable operation *and* of folding, retiring and recovering its
+work. A new TideFS root selection per caller is not the performance floor.
+
+Use CephFS for clustered filesystems and RBD for clustered volumes within
+TideFS's product scope. [Ceph's architecture][ceph-architecture] distributes
+object placement and primary authority over placement groups; a primary
+orders writes for its own group, and peering establishes the group's state
+across changes in the acting set. [Multiple active CephFS metadata servers][ceph-mds]
+can distribute metadata work. This comparison therefore tests whether one
+TideFS Pool publication stream saturates as hosts and clients are added.
+Running independent Pools is not a scaling result for a single Pool. A local
+mirror is not evidence for node or rack failure. No RADOS API or placement
+compatibility is implied.
+
+### Keep authority small and physical work independent
+
+**Choose an authenticated copy-on-write mapping with allocation groups, a
+bounded intent log, and a single publication stream per Pool.** Allocation
+groups are member ranges with their own space maps and local concurrency;
+they are not transaction or recovery authorities. This is a proposed change
+to the durable state model. Prefer existing typed roots, placement receipts
+and carrier APIs where they can express that model without replay aliases.
+
+| State | Owner and rule |
+| --- | --- |
+| Unpublished allocation | Pool admission pairs a disjoint range and an allocation birth with exact byte, work, completion and recovery credit. An unfinished range does not extend an existing append window or affect recovered contents. Reserving or writing it can overlap other disjoint work. |
+| Prepared dependency | A write worker returns terminal transfer evidence against its nominated member and range. The owner certifies the exact immutable bytes and matching durable coverage under the current authority. Preparation grants neither visibility nor permission to reuse the range. |
+| Durable intent | The Pool may acknowledge a log-eligible operation after the selected, authenticated intent prefix covers the operation, its dependencies and the required replicas. Admission reserves its bounded replay and fold cost. Intent that cannot be replayed as one exact edit waits for the selected checkpoint. |
+| Selected checkpoint | The Pool publisher installs one successor for the current predecessor. The root binds the dataset and mapping roots, allocation state, topology, selected intent cuts, and retirement state. Recovery selects that closure and replays only the admitted uncovered cuts. A damaged selected closure must produce an integrity failure, not silently choose an older acknowledged view. |
+| Retired allocation | The space map can return the exact range only after the selected recovery views, snapshots, readers, provider custody and protection obligations release that birth. An unreferenced address is not free just because the newest root does not name it. Reissue increments the birth; an old completion cannot verify or release the replacement. |
+
+Build the first mounted cut with checkpoint acknowledgement only. The
+checkpoint must select the changed mappings and the exact allocation births
+that back them in one transaction. Recovery starts from the authenticated
+selected space map, not from record signatures found in otherwise free
+ranges. Work that was reserved but never selected remains invisible. Before
+reusing its ranges after owner loss, the new owner must establish terminal
+custody or a fence that prevents late writes. For the first implementation,
+tie new births to the fenced owner incarnation and a checked monotonic
+allocation sequence. The on-media selector must bind that incarnation and
+the exact root and dependency closure; the format and counter widths are
+implementation decisions, not assumed properties of a test fixture.
+
+Add intent acknowledgement only after the checkpoint path is qualified.
+Each admitted intent reserves its exact allocation claims in the same Pool
+publication order. A checkpoint records the applied cut for every log it
+advances. Recovery verifies cuts, reapplies only newer selected intents in
+order, and keeps their ranges occupied until a later checkpoint and all
+retained views release them. An intent does not create an independent
+commit domain. If one operation cannot be replayed as a unit, acknowledge
+it through the checkpoint instead. Cap log occupancy including the work
+needed to recover after a cut during fold; when full, provide independent
+drain progress while parking or refusing new work.
+
+Use one active build group and one sealed group in the first implementation.
+Bound both by edits, bytes, descriptors and age, and fund their tails before
+admitting new work. Open a successor group while workers drain the sealed
+group. Independent file/range work can finish physically in reverse order;
+overlap, namespace dependencies, snapshots and shared metadata follow an
+explicit dependency order. A newer physical completion does not determine
+logical order. Combine ready independent edits in one selected commit; a
+barrier covers only the exact dependency set submitted before it. Bound the
+amount of intent left to fold by admitted credit rather than time alone.
+If a power cut can recover only by scanning the entire device, the storage
+layout has not met this design.
+
+Read from a versioned logical range map. Its leaves bind extents to the
+member, allocation birth, lengths, transforms and expected digest. Cache
+verified mappings under the selected view and verify the fetched payload
+against that authority. On the first plain-data path, authenticate the
+payload once plus bounded envelope metadata, rather than recalculating
+three payload transcripts. This depends on the new authenticated map and
+post-barrier placement evidence; existing raw checks stay in force until
+the replacement is authoritative. Scrub uses a separate, complete walk
+of selected extents and their configured replicas or parity. A short read
+must never stand in for scrub.
+
+Use allocation summaries to find a suitable group without a full reference
+walk. Price placement, replay, folding, retirement and relocation separately.
+Keep a recovery reserve unavailable to foreground data, and stop granting
+new dirty bytes before exhausting it. A sustained fill/free test must settle
+into reuse with bounded debt, not merely complete while consuming fresh
+space. Prefer copy-on-write maps to permanent relocation for ordinary
+turnover. Measure copy amplification under snapshots and high occupancy;
+reject a group policy that can only free useful space by repeatedly copying
+unrelated live data. Design live repair and rebake as new placements under
+the same selection and retirement rules.
+
+Cluster mode uses the same visibility and reuse rules. The committed roster
+and writer grant decide who may publish, which placements count, and how the
+successor fences the predecessor. A renewal or membership change cannot turn
+a stale completion into durable evidence. On a partition, fail writes that
+cannot establish their configured durability floor. Recovered authority must
+exclude old writes at the member or provider boundary before freeing or
+reissuing any affected range; a timeout alone is not fence evidence. Keep
+placement work distributed, but do not add a per-group publisher or a second
+cluster commit chain to hide a Pool bottleneck. If the measured Pool publication
+or recovery stream breaks the clustered scale target, reopen this design and
+address the conflict with the one-authority requirement explicitly.
+
+### Execution follows the storage contract
+
+Ordinary request ingress resolves the handle and exact view, charges the
+request, and submits eligible work to the corresponding host-wide READ or
+WRITE pool. All mounts and Pool processes on a node share each named pool.
+The Pool owner handles short admission and completion transitions, never a
+blocking join on a worker or its credit. Saturation parks or rejects according
+to the carrier contract; it does not run the same work in a hidden per-mount
+executor. Admission reserves room to drain completions and hold custody after
+cancellation. At delivery, recheck the selected read mapping, dirty overlay,
+clipping and handle incarnation, or consume an exact current reply ticket.
+
+Scrub/repair, trim and rebalance/rebake have separate queues and budgets.
+Shared compute pools do codec and cryptographic work in both directions,
+checksums and parity. Admit additional compute workers only when live lane
+pressure justifies them under configured Pool and node budgets. Use ordinary
+OS scheduling. Neither transport nor a worker chooses a root or a recovery
+policy. Keep `tidefsd <poolname>` as the Linux owner/control surface. Prefer
+bounded registered data slots and a completion notification over copying
+records into sockets. Compare transport options only after the storage and
+custody contracts pass; transport efficiency cannot rescue the wrong layout.
+
+### Tradeoffs and cost limits
+
+- **Keep the existing contiguous append as the allocator.** This is the
+  simplest format to reason about and can remain efficient for ordered
+  streaming. It couples reuse and recovery to the physical order, so it
+  cannot provide independent allocation and bounded hole recovery for
+  ordinary concurrent updates. Keep it as the control, not the target.
+- **Use a log for every operation.** This can shorten one reply path, but must
+  either duplicate data, retain unbounded replay, or block on fold once credit
+  runs out. Use an intent only when it represents a bounded exact edit; charge
+  any extra write, index and fold work before acknowledging it.
+- **Use independently published allocation groups.** That might raise the
+  cluster ceiling, but it introduces cross-group atomicity and recovery for
+  operations like rename and snapshot. It also violates the current one-Pool
+  authority requirement. Keep placement independent and test the ordered
+  publisher ceiling, rather than assuming either outcome.
+
+For steady work, if a publication selects `B` ready edits in `T` seconds,
+that Pool can select at most `B/T` edits per second. Growing `B` can increase
+queue delay, and moving acknowledgements to intent cannot remove the
+checkpoint and retirement capacity needed in steady state. Use measured
+service time and mixed-load queue delay to size the groups. On cheap hosts,
+CPU and memory for frames, views and verification compete with ingress;
+cap both retained slots and resident map bytes. At scale, look first at
+publisher work per edit, hot namespace dependencies and the network bytes
+for data, replica evidence, recovery and repair. Report the first observed
+limit; do not make faster transport or accelerators a condition of the
+software fast path.
+
+### Cutover and rollback
+
+Keep experimental media disposable. Before proposing the cutover, inventory
+all readers and writers of the changed durable state: writable and read-only
+import, native kernel and userspace carriers, replay, scrub, rebuild and
+recovery tools. A single Pool incarnation uses one write authority and one
+allocation interpretation. Do not mount the same media using old and new
+allocation rules, infer compatibility from a successful read, or ship a flag
+that leaves two production implementations. Preserve or explicitly migrate
+named operator data only under the [unreleased authority policy](../UNRELEASED_AUTHORITY_POLICY.md).
+Rollback from a trial means abandoning disposable media and keeping the old
+product. A public cutover needs a separately qualified recovery or migration
+plan; it cannot ask the old reader to open a newly selected format.
+
+### What to build and what would rule it out
+
+1. **One complete storage transaction on disposable mounted media.** Start
+   with an ordinary FUSE filesystem on a singleton. Use disjoint allocator
+   grants, not fixture-supplied offsets, for two files. Hold A's real WRITE
+   worker before durability. B reaches its own stable placement while A is
+   held; a dependent operation on A cannot acknowledge. The first experiment
+   must roll grants through multiple reuse cycles and preserve a snapshot or
+   retained predecessor, not stop after two virgin slots. Separately hold
+   the publisher after prepare; independent body work must still advance.
+2. **Prove recovery and ownership before widening.** Cut before durability,
+   after a body is durable but before it is selected, at each selection
+   boundary, after acknowledgement, during fold, and during reuse. Include
+   a provider still holding the member after owner death, a delayed stale
+   completion, insufficient credit, and corruption of a selected dependency.
+   Reopen from fresh processes and compare the acknowledged state, allocation
+   births, accounting and guard data. Distinguish process cuts from guest
+   power cuts and state the storage assumptions. Extend existing Rocq models
+   at changed seams; their pure states cannot certify the media or dispatcher.
+3. **Prove complete cross-carrier work, then cluster it.** Use two mounted
+   Pools in separate owners to demonstrate shared capacity in each lane,
+   same-mount parallel progress, opposite-lane isolation, and bounded memory
+   and media work under saturation. Compare one and multiple workers without
+   affinity. Route actual ordinary reads through the READ pool and actual
+   writes through the WRITE pool. Extend to the local block carrier and then
+   clustered carriers with their existing supported authority. For cluster
+   acceptance also cut leader/holder, minority and a full data failure domain
+   during normal and degraded I/O, repair, and rebalance. Test a new owner
+   against in-flight old-epoch work and repeat with a topology change.
+
+Use the existing [performance policy](../TEST_SIGNAL_POLICY.md#performance-acceptance)
+for local comparisons. Predeclare equivalent interfaces, durability, usable
+capacity, redundancy, fault domains, dataset sizes, clients and load. Include
+one and many clients, a small memory/core budget without offload, sustained
+high-occupancy overwrite and refill, mixed metadata and data, sync latency,
+first and repeated reads, and live scrub or rebuild. Report p95 latency and
+throughput together with CPU, bytes copied, written, hashed and replicated,
+barriers, bounded replay and time to resume service. For cluster comparisons,
+report both a fixed-size Pool under rising load and matched node-scale
+curves, plus degraded availability and recovery. Start with standard
+released reference profiles and disclose version and configuration. Do not
+turn a favorable workload into a full successor claim; publish parity or
+advantage only for the equivalent validated scope. Stop or revise the
+architecture when independent jobs still wait on unrelated work, recovery
+requires an unbounded scan, steady-state credit fails, or scaling plateaus
+at the Pool publisher. Do not run another microbenchmark instead.
+
+### Source and evidence at intake
+
+Source pin: `d04fbf1b1`. This design follows the real paths below. It does
+not supersede their proven failure behavior or another contributor's active
+carrier, allocator, repair or membership claim.
+
+| Boundary | Source or observed behavior |
+| --- | --- |
+| Normal mounted ingress and durability | [`fuse_vfs_adapter.rs`](../../apps/tidefs-posix-filesystem-adapter-daemon/src/fuse_vfs_adapter.rs) dispatches writes and syncs; [`PoolDatasetOwner::sync_open_handle` and `sync_inode`](../../crates/tidefs-local-filesystem/src/lib.rs) call the current commit and sync path. [`PoolRuntime::finish_root_publication`](../../crates/tidefs-pool-runtime/src/lib.rs) owns live root installation. |
+| Allocation and recovery coupling | [`scan_block_device_for_index`](../../crates/tidefs-local-object-store/src/store.rs) and [raw receipt selection](../../crates/tidefs-local-object-store/src/store/raw_receipt_selection.rs) provide distinct raw discovery and root authority. [Current body readmission](../../validation/performance/hosted-singleton/CURRENT-BODY-READMISSION.md) tests exact reuse rules but not steady-state mounted allocation. |
+| What a pool alone achieved | [Two mounted body writes](../../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md) proved disjoint progress with two one-use slots. [The ordinary append port](../../validation/performance/hosted-singleton/CURRENT-HOSTED-ORDINARY-WRITE.md) did not establish a durable-write speedup. [Selector and dependency holds](../../validation/performance/hosted-singleton/DEPENDENCY-DRAIN.md) witness overlap, not a production persistence or allocation design. |
+| What cache and barrier tuning achieved | [Ordinary reads](../../validation/performance/hosted-singleton/BUFFERED-SEQUENTIAL-READ.md) still trail OpenZFS after the manifest fix. [Quiet file sync](../../validation/performance/hosted-singleton/NATIVE-SCOPED-FILE-SYNC.md#shipped-retest) removed one trailing barrier, but the paired write result still trails OpenZFS by 78–85%. Neither fix proves the target path. |
+| Cluster authority | The [transport authority split](../TRANSPORT_CLUSTER_AUTHORITY.md) separates flow control from roster/epoch authority. [Pool placement](../POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md) names the protection obligations. The proposed commit and space contracts must compose with both. |
+
 ## Why a thread-pool retrofit is not enough
 
 - **The foreground waits for too much under one owner.** The FUSE file
@@ -4657,3 +4904,6 @@ product, not by asking an older binary to import experimental media.
 
 [zfs-txg]: https://github.com/openzfs/zfs/blob/zfs-2.4.1/module/zfs/txg.c
 [zfs-zil]: https://github.com/openzfs/zfs/blob/zfs-2.4.1/module/zfs/zil.c
+
+[ceph-architecture]: https://docs.ceph.com/en/squid/architecture/
+[ceph-mds]: https://docs.ceph.com/en/squid/cephfs/multimds/
