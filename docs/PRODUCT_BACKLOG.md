@@ -11452,6 +11452,11 @@ rejected an in-flight stale reply and also withdrew the unchanged
 file's open descriptor before `fsync`. A fresh open restored hosted
 reads for the unchanged file. The old handle stayed refused.
 
+**Taken — shared execution redesign:** keep broad read withdrawal during a
+private mounted truncate, then republish exact unchanged descriptors under
+the live owner. Require the old peer handle to work without reviving the
+stale in-flight reply. This does not claim general mutation renewal.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
