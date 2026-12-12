@@ -454,6 +454,53 @@ the seven-run log SHA-256 was
 `3d66fcea1ce0d0855e74231ef4365948aae5d86eabda7c561bc4d185b40e77e4`.
 This verifies progress and slot custody, not read latency under rebake.
 
+#### Split a mounted read between the caller and one worker
+
+With one of two host slots held externally, the private candidate used
+the remaining slot. It split the existing verified member plan between
+the caller and a reusable worker, kept the pin and permit through the
+join, and returned results in request order. The control used the same
+optimized CLI without the candidate enabled and ran the plan inline.
+
+In two held-worker runs, the candidate held the only free slot until
+the read joined. While it was held at a member read, a second Pool
+returned exact bytes inline. The slot was available again after join.
+Both Pools reopened exactly in both candidate runs and both controls.
+
+The load comparison used three alternating pairs on Linux
+`7.0.0-44-generic`. Each run seeded 16 MiB on a fresh preallocated
+256 MiB file-backed singleton, exported, and remounted. Each client
+offered 96 direct 1 MiB reads at 5 ms intervals; the second client
+started 2.5 ms later. There was no worker hold or background member I/O
+from the fixture during the measured reads. Count an offer as missed
+when issue slips a full interval; still execute that read. Every run
+verified each read and all 16 MiB after clean export and read-only reopen.
+
+| Median of three runs | Inline | Caller and one worker |
+| --- | ---: | ---: |
+| One client: read p95 from issue | 5.97 ms | 3.99 ms |
+| One client: read p95 from offer | 101.37 ms | 5.81 ms |
+| One client: missed starts | 94 / 96 | 0 / 96 |
+| Two clients: read p95 from issue | 11.43 ms | 6.48 ms |
+| Two clients: read p95 from offer | 574.58 ms | 115.46 ms |
+| Two clients: missed starts | 189 / 192 | 180 / 192 |
+| Export after both waves | 749 ms | 1,332 ms |
+
+The candidate reduced read p95 in every pair, but did not sustain the
+two-client offered load. One candidate run missed 33 single-client
+starts; two missed none. Export took longer in every pair; this test
+does not attribute the added wait. Keep the candidate private. Before
+promotion, compare a realistic offered load through export, separate
+work and queue wait, and verify fault and stale-view behavior. This is
+not a rebake, physical-media, OpenZFS, or Ceph comparison.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Private source | `tidefs/tidefs@4d6f704aa` |
+| Candidate diff | `f636e8fec7e81b18917687147920e4f5f40b117f1661ccab2872292910393c27` |
+| Optimized CLI | `039023b8888a56054e633547554ed34250cd5d70779401486fee846c885bc5fc` |
+| Four custody runs and six load runs | `f7be95c2b2d34815146ae3b872314546ece1b49d8b30a82fc988d05a69e96241` |
+
 
 ## Cancel a signed rebake at the member read boundary
 

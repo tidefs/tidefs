@@ -13733,9 +13733,12 @@ write, and one barrier before the stronger check. Mounted dispatch
 remains disabled. Tested at `tidefs/tidefs@bc8ac5a66`; run log SHA-256:
 `3bcd53cdcd54ff29fea26f7d089d0d8aeb47b78b153d8e03564304d803c4a93e`.
 
-**Taken — snajpagent, compare a mounted read with one extra worker.**
-Use the existing member plan and compare against inline fallback while
-one of two host slots is held. Do not enable rebake.
+**One extra worker reduced read wait but did not meet the two-client load.**
+In [three matched Linux pairs](../validation/local-read-progress/README.md#split-a-mounted-read-between-the-caller-and-one-worker),
+the caller and one worker shared the verified read plan while another
+holder took the other host slot. Median read p95 fell at both client
+counts, but two clients still missed most offers and export took longer.
+Keep the candidate private. No runtime or mounted rebake change.
 
 **One free host slot does not preserve a two-worker mounted read.** In
 [two matching Linux runs](../validation/local-read-progress/README.md#one-free-slot-does-not-preserve-a-two-worker-read),
