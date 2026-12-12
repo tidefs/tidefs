@@ -2974,7 +2974,7 @@ impl SharedPoolDatasetOwner {
                 offset.checked_add(bytes.len() as u64).is_some_and(|end| {
                     let grain = u64::from(content_chunk_size());
                     end <= base.size || (!small && !pending && base.size >= grain
-                        && (*offset < base.size || write_fits_eof_chunk_gap(base.size, *offset, end, grain)))
+                        && (*offset < base.size || write_fits_bounded_eof_gap(base.size, *offset, end, grain)))
                 })
             };
             if !eligible {
@@ -4148,10 +4148,11 @@ fn accounted_extent_bytes(
     (data_bytes, reserved_bytes)
 }
 
-// Reuse a chunked layout for a positioned extension only if it stays
-// inside the existing short EOF chunk. New chunks use the guarded route.
-fn write_fits_eof_chunk_gap(eof: u64, offset: u64, end: u64, grain: u64) -> bool {
-    eof % grain != 0 && eof < offset && offset < end && (end - 1) / grain == eof / grain
+// A positioned extension must start in the existing short EOF chunk and
+// may fill at most its immediate successor.
+fn write_fits_bounded_eof_gap(eof: u64, offset: u64, end: u64, grain: u64) -> bool {
+    eof % grain != 0 && eof < offset && offset < end
+        && offset / grain == eof / grain && (end - 1) / grain - eof / grain <= 1
 }
 
 fn data_write_space_delta(
@@ -12920,14 +12921,14 @@ impl PoolDatasetOwner {
                 }
                 let layout = self.mounted_content_reader()
                     .current_patch_layout(inode_id, &committed_record, manifest)?;
-                // Growth touching the existing file or staying in its EOF
-                // chunk can reuse a layout. Reservation uses its stored grain.
+                // Growth touching the existing file or starting in a bounded
+                // EOF gap can reuse a layout. Reservation uses its stored grain.
                 if new_size == record.size {
                     return Some(layout);
                 }
                 let ContentLayout::Chunked(chunked) = layout else { return None; };
                 (offset <= record.size || (!pending && !self.has_buffered_file_state(inode_id)
-                    && write_fits_eof_chunk_gap(record.size, offset, end, u64::from(chunked.chunk_size))))
+                    && write_fits_bounded_eof_gap(record.size, offset, end, u64::from(chunked.chunk_size))))
                     .then_some(layout)
             });
             let replacement_credit_bytes = self.capacity_replacement_credit_bytes_in_ranges(
