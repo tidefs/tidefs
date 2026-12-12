@@ -1245,7 +1245,12 @@ impl<'a> MountedContentReadAuthority<'a> {
         let ContentLayout::Chunked(layout) = self.current_patch_layout(record.inode_id, record, retained)? else {
             return None;
         };
-        let indices = punch_boundary_indices(offset, length, u64::from(layout.chunk_size))?;
+        let grain = u64::from(layout.chunk_size);
+        let available = record.size.saturating_sub(offset);
+        if length > available && record.size % grain != 0 {
+            return None;
+        }
+        let indices = punch_boundary_indices(offset, length.min(available), grain)?;
         self.capture_confirmed_manifest_rows(layout, record, indices, receipt)
     }
 
@@ -4770,7 +4775,7 @@ fn write_chunked_content_with_patch_batch_from_layout<S: ContentWriteStore>(
     })
 }
 
-pub(crate) fn punch_boundary_indices(offset: u64, length: u64, grain: u64) -> Option<[Option<u64>; 2]> {
+fn punch_boundary_indices(offset: u64, length: u64, grain: u64) -> Option<[Option<u64>; 2]> {
     if length == 0 {
         return None;
     }

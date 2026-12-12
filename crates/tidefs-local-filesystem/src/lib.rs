@@ -3113,24 +3113,28 @@ impl SharedPoolDatasetOwner {
     ) -> Result<()> {
         use tidefs_inode_attributes::timestamp::TimestampUpdate;
         let owner = self.lock_selected();
-        let grain = u64::from(content_chunk_size());
-        let aligned = length != 0 && offset % grain == 0 && length % grain == 0;
         let read = (|| {
-            if !self.supports_open_read() || (!aligned && punch_boundary_indices(offset, length, grain).is_none())
+            if !self.supports_open_read() || length == 0
                 || owner.has_buffered_file_state(inode)
                 || owner.inode_has_pending_sync_work(inode)
             {
                 return None;
             }
             let record = owner.inode(inode).ok()?;
-            if !Self::plain_member_file(&owner, &record) || record.nlink == 0
-                || length > record.size.saturating_sub(offset)
-            {
+            if !Self::plain_member_file(&owner, &record) || record.nlink == 0 {
                 return None;
             }
-            owner.mounted_content_reader().prepare_initial_patch_manifest(&record).ok().flatten()
+            let grain = u64::from(content_chunk_size());
+            let available = record.size.saturating_sub(offset);
+            if available == 0 || (length > available && record.size % grain != 0) {
+                return None;
+            }
+            let effective_length = length.min(available);
+            let aligned = offset % grain == 0 && effective_length % grain == 0;
+            let read = owner.mounted_content_reader().prepare_initial_patch_manifest(&record).ok().flatten()?;
+            Some((read, aligned))
         })();
-        let (owner, retained, edges) = if let Some(read) = read {
+        let (owner, retained, edges) = if let Some((read, aligned)) = read {
             drop(owner);
             let confirmed = read.read_confirmed().ok().flatten();
             let owner = self.lock_selected();
