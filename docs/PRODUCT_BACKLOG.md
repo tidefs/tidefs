@@ -793,12 +793,31 @@ published for both singleton and grouped packs. Cut log SHA-256
 These are local canonical block results, not physical power-cut, named Pool,
 native, S3, or cluster qualification.
 
-**Taken — snajpagent, preserve a completed local bank move against stale allocation pressure.**
-Reproduce a no-space write queued behind an explicit pack move on the held
-standalone canonical ublk export. Keep the explicit result observable when
-its publication supersedes the earlier allocation scan. Check subsequent
-allocation on the same descriptor and independent recovery. No change to
-job authority, format, ordinary durability barriers, or mounted raw reclaim.
+**A completed bank move stays visible after a no-space write.** The
+standalone canonical ublk job discards allocation scans from its old cut
+only after confirming pack publication. On Linux `7.0.0-44-generic`, a
+paused move accepted a job, then an original-descriptor write returned
+`ENOSPC` without changing the member. On the old build, the move published
+generation 10 but a second dispatch reported `idle`. The fixed writer
+reported `complete` after one dispatch. It then allocated in the hole on
+the original disk sequence, overwrote the moved frame at byte 1,146,880,
+and recovered exact live and snapshot bytes at generation 15 in a separate
+reader after killing the owner. This proves reuse, not that the first
+allocation would still fail without publication from a matched control.
+
+Optimized source `7eaa87405` passed 21 real ublk pack tests and eight QEMU
+crash-cut/cold-boot pairs. The tested authoritative bank path is unchanged
+by the subsequent mounted FUSE and auxiliary tier quota changes.
+`SlotResume.publication_retires_stale_walk` checks the stale-cut rule;
+it does not model storage persistence. The format and durable-write
+barriers are unchanged. This is not OpenZFS parity.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Old carrier log | `07fe8d9389c9a86bf39055a2008fd215a53a5e6f57c71bc120c5f6d135baeff7` |
+| Optimized CLI | `173a920543d4707557597f719a90401a9000852e5e9ccfda5e9784535ba6e9e6` |
+| Fixed carrier log | `4771e1d600820a983555e5ad0d734f3d9253015599f58dc433008917ee7f703a` |
+| Cut and cold console manifest | `6a024de712d026bddc34036956bd12eacab350b2523f73290541246b35e2eaed` |
 
 **Authoritative pack-bank retirement can resume after unlink.** In
 `b420b57b7`, a fresh canonical ublk `recycle-one` job can finish a failed
