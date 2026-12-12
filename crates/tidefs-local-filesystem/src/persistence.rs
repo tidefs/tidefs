@@ -54,6 +54,8 @@ impl TransactionMetadataStore for LocalObjectStore {
 }
 
 mod manifest_pages;
+#[cfg(feature = "root-bound-allocation-trial")]
+mod detached_protection;
 use manifest_pages::VerifiedPages;
 
 pub(crate) use manifest_pages::requires_pages as manifest_requires_pages;

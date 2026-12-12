@@ -76,6 +76,7 @@ thiserror = "2"
 
 [features]
 default = []
+root-bound-allocation-trial = ["tidefs-pool-runtime/root-bound-allocation-trial"]
 encryption = ["dep:tidefs-encryption"]
 replication-io = ["dep:tidefs-send-stream", "dep:tidefs-receive-stream"]
 quorum-write = ["dep:tidefs-quorum-write-runtime"]

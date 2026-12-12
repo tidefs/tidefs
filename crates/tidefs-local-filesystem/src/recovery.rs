@@ -4986,7 +4986,7 @@ fn validate_root_transaction_manifest_in_keyspace(
     validate_root_transaction_manifest_bytes(root, root_authentication, &manifest_bytes)
 }
 
-fn validate_root_transaction_manifest_bytes(
+pub(crate) fn validate_root_transaction_manifest_bytes(
     root: &RootCommitRecord,
     root_authentication: &RootAuthenticationRecord,
     manifest_bytes: &[u8],

@@ -147,6 +147,42 @@ pub enum AllocationTrialEdit<'a> {
 }
 
 impl PoolRuntime {
+    /// Exact sources still reachable after applying these staged catalog and
+    /// root edits. A newly staged snapshot comes from its proposed bytes,
+    /// not from the predecessor's on-media snapshot descriptor.
+    pub fn trial_filesystem_snapshot_sources(
+        &self,
+        dataset: DatasetId,
+        updates: &[DatasetRootUpdate<'_>],
+    ) -> Result<Vec<DatasetRootRef>> {
+        let (next, entries) = self.next_metadata_with_roots_and_reclaim(updates, None)?;
+        let mut sources = Vec::new();
+        let mut inspected = 0;
+        for reference in next.dataset_roots.values().filter(|r| r.kind == DatasetRootKind::Snapshot) {
+            inspected += 1;
+            if inspected > 16 {
+                return Err(PoolRuntimeError::InvalidFilesystem("detached trial snapshot bound exceeded"));
+            }
+            let root = match entries.iter().find(|(key, _)| *key == reference.object_key) {
+                Some((_, bytes)) => decode_snapshot_root(bytes)?,
+                None => self.load_snapshot_root(reference.dataset_id)?,
+            };
+            if root.snapshot_generation != reference.semantic_generation {
+                return Err(invalid());
+            }
+            let source = root.source_reference;
+            if source.dataset_id == dataset {
+                if source.kind != DatasetRootKind::Filesystem {
+                    return Err(invalid());
+                }
+                if !sources.contains(&source) {
+                    sources.push(source);
+                }
+            }
+        }
+        Ok(sources)
+    }
+
     /// Publish mapping and allocation together through the real Pool selector.
     /// This synchronous trial holds the owner; it delegates no member custody.
     pub fn edit_allocation_trial(&mut self, edit: AllocationTrialEdit<'_>) -> Result<()> {
