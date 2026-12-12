@@ -16308,24 +16308,45 @@ impl PoolDatasetOwner {
         }
 
         if size > 0 || kind == NodeKind::Symlink {
+            let batch_target = kind == NodeKind::Symlink
+                && !initial_content.is_empty()
+                && initial_content.len() <= content_chunk_size() as usize
+                && !self.filesystem.dedup_enabled
+                && self.store.can_protect_coupled_raw_root()
+                && self.store.pool().has_complete_raw_protection_mirror();
+            #[cfg(feature = "quorum-write")]
+            let batch_target = batch_target && self.filesystem.quorum_store.is_none();
             let result = {
                 let mut dedup = self.filesystem.dedup_index.borrow_mut();
                 let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
                 let pool_store = self.store.pool_mut().pool_store_mut();
                 let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
-                write_chunked_content(
-                    self.filesystem.dedup_enabled,
-                    &mut content_store,
-                    &record,
-                    initial_content,
-                    &mut dedup,
-                    #[cfg(feature = "quorum-write")]
-                    self.filesystem.quorum_store.as_mut(),
-                    &self.filesystem.content_compression_policy,
-                )
+                if batch_target {
+                    content::write_short_symlink_content(
+                        &mut content_store,
+                        &record,
+                        initial_content,
+                        &mut dedup,
+                        &self.filesystem.content_compression_policy,
+                    )
+                } else {
+                    write_chunked_content(
+                        self.filesystem.dedup_enabled,
+                        &mut content_store,
+                        &record,
+                        initial_content,
+                        &mut dedup,
+                        #[cfg(feature = "quorum-write")]
+                        self.filesystem.quorum_store.as_mut(),
+                        &self.filesystem.content_compression_policy,
+                    )
+                }
             };
             if let Err(err) = result {
                 self.rollback_mutation_delta();
+                if batch_target && self.store.publication_requires_reopen() {
+                    self.arm_mutation_reopen_fence();
+                }
                 return Err(err);
             }
         }

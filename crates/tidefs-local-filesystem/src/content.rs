@@ -2704,6 +2704,40 @@ pub(crate) fn write_chunked_content<S: ContentWriteStore>(
     .map(|_| ())
 }
 
+/// Seal one short target and its manifest before the namespace can name it.
+/// This stages content only; it does not select a new filesystem root.
+pub(crate) fn write_short_symlink_content(
+    store: &mut FilesystemContentWriteStore<PoolStoreMut<'_>>,
+    record: &InodeRecord,
+    target: &[u8],
+    dedup_index: &mut DedupIndex,
+    compression: &ContentCompressionPolicy,
+) -> Result<()> {
+    let grain = content_chunk_size();
+    debug_assert!(!target.is_empty() && target.len() <= grain as usize);
+    let encoded = encode_content_chunk(record, 0, target, compression)?;
+    let leaf = content_chunk_object_key_for_version(record.inode_id, record.data_version, 0);
+    let parent = content_object_key_for_version(record.inode_id, record.data_version);
+    store.put_prepublication_data_with_parent(&[(leaf, &encoded)], parent, |leaves| {
+        let [leaf] = leaves else { unreachable!("one symlink target") };
+        encode_content_manifest(&ContentManifestObject {
+            inode_id: record.inode_id,
+            data_version: record.data_version,
+            file_size: record.size,
+            chunk_size: grain,
+            chunks: vec![ContentChunkRef {
+                chunk_index: 0,
+                data_version: record.data_version,
+                len: target.len() as u32,
+                checksum: leaf.checksum,
+                placement_receipt_generation: leaf.generation,
+            }],
+        })
+    })?;
+    dedup_index.record_chunk_written();
+    Ok(())
+}
+
 pub(crate) fn write_chunked_content_with_outcome<S: ContentWriteStore>(
     dedup_enabled: bool,
     store: &mut S,
