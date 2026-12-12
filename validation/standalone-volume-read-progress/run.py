@@ -311,7 +311,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -661,6 +661,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                               TIDEFS_TEST_STALL_MAP_OFFSET=str(node_offset))
             held_read = ('second volume leaf' if pair_boundary and hold_leaf else 'volume leaf' if hold_leaf
                          else 'bottom volume map' if flush_primary and edit_map_level else 'volume map')
+        if hold_edit_copy:
+            # Use only the private-copy gate, not the member syscall interposer.
+            probed_env = dict(env, TIDEFS_QA_VOLUME_PREPARE=str(row))
+            held_read = 'admitted edit copy'
         devices = attach(probed_env, "probe")
         primary_mode = 'flush-fault' if fault_flush_map else 'flush' if flush_primary else 'read'
         if edit_primary:
@@ -874,6 +878,8 @@ if __name__ == "__main__":
                           help="hold the first read of the primary span leaf")
         hold.add_argument("--hold-allocation-receipt", action="store_true",
                             help="hold the first read of the primary allocation's exact receipt")
+        hold.add_argument('--hold-edit-copy', action='store_true',
+                          help='hold private staging on a build instrumented with the copy gate')
         parser.add_argument("--check-range-fallback", action="store_true",
                             help="check the guarded range with an unreadable receipt and damaged data")
         hole = parser.add_mutually_exclusive_group()
@@ -912,6 +918,9 @@ if __name__ == "__main__":
         parser.add_argument('--pending-read', choices=('full', 'partial'),
                             help='read staged primary blocks while holding a sibling member sync')
         args = parser.parse_args()
+        if args.hold_edit_copy and (args.edit_primary != 'write' or args.edit_pair_boundary
+                                   or args.check_range_fallback):
+            parser.error('--hold-edit-copy needs --edit-primary write without pair or read probes')
         if args.pending_read and (args.primary_blocks != 1 or args.hold_volume_map or args.hold_volume_leaf
                                   or args.hold_allocation_receipt or args.check_range_fallback or args.mapped_hole
                                   or args.absent_leaf or args.flush_primary or args.fault_flush_map or args.write_sibling
@@ -930,10 +939,10 @@ if __name__ == "__main__":
             parser.error('--edit-map-level requires --edit-primary')
         if args.flush_map_level and not args.flush_primary:
             parser.error('--flush-map-level requires --flush-primary')
-        if args.edit_primary and (not args.hold_volume_leaf or not args.write_sibling
+        if args.edit_primary and (not (args.hold_volume_leaf or args.hold_edit_copy) or not args.write_sibling
                 or args.flush_primary or args.fault_flush_map or args.exhaust_while_pinned
                 or args.absent_leaf or args.mapped_hole or args.primary_blocks != 1):
-            parser.error('--edit-primary requires --hold-volume-leaf --write-sibling on a populated 4 KiB range')
+            parser.error('--edit-primary requires a leaf or copy hold and --write-sibling on a populated 4 KiB range')
         if (args.flush_pair or args.cold_receipts) and (args.require_overlap or args.primary_blocks != 1 or args.hold_volume_map
                 or args.hold_volume_leaf or args.hold_allocation_receipt or args.check_range_fallback
                 or args.mapped_hole or args.absent_leaf or args.flush_primary or args.fault_flush_map
@@ -972,4 +981,4 @@ if __name__ == "__main__":
             args.exhaust_while_pinned, args.resume_at, args.zeroout, args.flush_primary,
             args.fault_flush_map, args.flush_pair, args.cold_receipts, args.edit_primary,
             args.edit_map_level or args.flush_map_level,
-            args.pair_mirror, pair_boundary, args.pending_read)
+            args.pair_mirror, pair_boundary, args.pending_read, args.hold_edit_copy)
