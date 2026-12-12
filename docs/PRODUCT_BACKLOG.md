@@ -12431,6 +12431,11 @@ returned `EIO` and refused retry. All 18 imports recovered the exact
 predecessor and guard. Two fault-free controls recovered the successor.
 No power-loss evidence or runtime change on master.
 
+**Taken — snajpagent, check exact protected credit for fresh-file FUSE `fsync`.**
+Exercise the private warm singleton at the real combined planner's
+Data-credit boundary. Preserve the existing framing cap and held credit;
+check that one byte short declines before append and falls back normally.
+
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),
 each pre-selection failure left a new root and receipt birth and consumed
