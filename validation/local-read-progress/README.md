@@ -85,6 +85,12 @@ Use `--overwrite-admission shrink-clean` for the same partial cut without a
 prior buffered write. Add `--primary-reader --sibling-writer` to hold the
 primary truncate and check the attached writer instead.
 
+Use `--overwrite-admission shrink-tail` to hold the actual chunk read
+instead of the manifest read. A synced write to an earlier chunk primes
+the allocation cache without replacing the tail. Run with `--expect-wait`
+on the baseline and `--require-overlap` on the candidate. The
+`shrink-tail-cold --expect-wait` control skips priming and still waits.
+
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
 the primary append and check the attached writer's progress. The handle

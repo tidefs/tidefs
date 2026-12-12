@@ -4253,10 +4253,12 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — leased tail read for a clean partial FUSE truncate (snajpagent):**
-detach only the verified payload read of the one committed chunk shortened
-by a clean truncate. Recheck the live manifest row and raw receipt birth;
-keep admission, fallback, tail install, reclaim and selection guarded.
+**Leased tail read for a clean partial FUSE truncate:** on primary and
+attached mounts, an unrelated writer synced during the held payload read
+of the chunk being shortened. The `099fb3518` baselines and the cold
+allocation-cache control waited. Reopen verified the retained bytes and
+zero regrowth. Reuse requires the exact current row and raw receipt birth;
+the tail install, reclaim and selection stay guarded.
 
 **Detached planning manifest for a clean FUSE truncate:** both primary
 and attached mounts let an unrelated writer sync while a nonzero cut
