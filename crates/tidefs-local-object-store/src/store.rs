@@ -10341,7 +10341,16 @@ impl LocalObjectStore {
         retire_store_usage: bool,
     ) -> Result<Option<RawCheckpointPlan>> {
         self.plan_raw_checkpoint_with_omissions(protected_exact_locations, online, latest,
-            unreachable, verified_ceiling, retire_store_usage, self.raw_mirror_omissions.clone(), None)
+            unreachable, verified_ceiling, retire_store_usage, self.raw_mirror_omissions.clone(), &BTreeMap::new(), None)
+    }
+
+    pub(crate) fn raw_named_birth_held(&self, key: ObjectKey) -> bool {
+        let logical = ReclaimObjectKey(*key.as_bytes());
+        self.snapshot_extent_pin_set.is_pinned(&logical)
+            || self.dead_object_reclaim_queue.entry(&logical).is_some()
+            || self.version_locations(key).iter().any(|location| {
+                self.dead_object_reclaim_queue.entry(&receipt_bound_physical_lifetime_id(key, *location)).is_some()
+            })
     }
 
     pub(crate) fn raw_mirror_omissions(&self) -> &RawMirrorOmissions {
@@ -10374,6 +10383,7 @@ impl LocalObjectStore {
         verified_ceiling: Option<ObjectLocation>,
         retire_store_usage: bool,
         mut mirror_omissions: RawMirrorOmissions,
+        verified_rebuild_receipts: &BTreeMap<ObjectKey, ObjectLocation>,
         grant_demand: Option<u64>,
     ) -> Result<Option<RawCheckpointPlan>> {
         self.ensure_writable("plan raw member inventory")?;
@@ -10407,31 +10417,22 @@ impl LocalObjectStore {
             // Pair removal is indivisible. Do not orphan any held birth or
             // consume a lower queue row without its own release evidence.
             if [key, receipt].into_iter().any(|key| {
-                let logical = ReclaimObjectKey(*key.as_bytes());
-                self.snapshot_extent_pin_set.is_pinned(&logical)
-                    || self.dead_object_reclaim_queue.entry(&logical).is_some()
-                    || self.history.get(&key).is_some_and(|versions| {
-                        versions.iter().any(|location| {
-                            exact.contains(location)
-                                || self
-                                    .dead_object_reclaim_queue
-                                    .entry(&receipt_bound_physical_lifetime_id(key, *location))
-                                    .is_some()
-                        })
-                    })
+                self.raw_named_birth_held(key) || self.version_locations(key).iter().any(|loc| exact.contains(loc))
             }) {
                 continue;
             }
-            // Only exact, currently selected immutable pairs, or a wholly
-            // absent pair on retry. Do not erase unverified raw history.
-            if self.history.get(&key).map_or(0, Vec::len)
-                != usize::from(self.index.read().unwrap().contains_key(&key))
-                || self.history.get(&receipt).map_or(0, Vec::len)
-                    != usize::from(self.index.read().unwrap().contains_key(&receipt))
-                || self.index.read().unwrap().contains_key(&key) != self.index.read().unwrap().contains_key(&receipt)
-            {
-                continue;
-            }
+            // No unverified history may disappear. A retained rebuild source
+            // has one exact extra receipt before its indexed successor.
+            let indexed = (self.location_of(key), self.location_of(receipt));
+            let eligible = match (self.version_locations(key), self.version_locations(receipt)) {
+                ([], []) => indexed == (None, None),
+                ([body], [copy]) => indexed == (Some(*body), Some(*copy)),
+                ([body], [old, current]) => indexed == (Some(*body), Some(*current))
+                    && body.sequence < old.sequence && old.sequence < current.sequence
+                    && verified_rebuild_receipts.get(&key) == Some(old),
+                _ => false,
+            };
+            if !eligible { continue; }
             for k in [key, receipt] {
                 retired_live_pair |= projected.remove(&k).is_some();
                 projected_index.remove(&k);

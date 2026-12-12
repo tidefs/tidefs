@@ -97,3 +97,52 @@ Theorem incomplete_rosters_do_not_checkpoint : forall c s r f,
   completed_roster c s r f = true <-> c = true /\ s = true /\ r = true /\ f = false.
 Proof. intros [] [] [] []; simpl; intuition discriminate. Qed.
 Print Assumptions incomplete_rosters_do_not_checkpoint.
+
+(* Only the surviving member can nominate a root from the immediately
+   preceding pair. The selected, strictly verified root names candidates;
+   a nomination cannot make an object outside that history reclaimable or
+   release anything still reachable in the live or pinned graph. *)
+Definition historical_nomination (complete survivor prior_pair selected verified : bool) :=
+  complete && survivor && prior_pair && selected && verified.
+Definition may_retire_from_predecessor (nomination named protected : bool) :=
+  nomination && named && negb protected.
+Theorem predecessor_nomination_never_overrides_protection : forall c s p a v n r,
+  may_retire_from_predecessor (historical_nomination c s p a v) n r = true <->
+    c = true /\ s = true /\ p = true /\ a = true /\ v = true /\ n = true /\ r = false.
+Proof. intros [] [] [] [] [] [] []; simpl; intuition discriminate. Qed.
+Print Assumptions predecessor_nomination_never_overrides_protection.
+
+(* The normal immutable omission requires at most one birth per slot. The
+   completed rebuild leaves one additional receipt, not another payload. The
+   checker supplies strict frame/replay, both rosters and equal payload; the
+   owner supplies an unreachable name with no protected birth. The inventory
+   may erase precisely these births, not arbitrary history under their keys. *)
+From Coq Require Import List.
+Import ListNotations.
+Definition retained_source_inventory (payload receipts : list nat)
+    (current_body current_copy : nat) (verified free : bool) :=
+  match payload, receipts with
+  | [b], [p; s] => verified && free && (b =? current_body) && (s =? current_copy)
+                    && (b <? p) && (p <? s)
+  | _, _ => false
+  end.
+Theorem retained_source_omits_only_the_checked_births : forall bodies copies b s v free,
+  retained_source_inventory bodies copies b s v free = true ->
+  exists p, bodies = [b] /\ copies = [p;s] /\ b < p < s /\ v = true /\ free = true.
+Proof.
+  intros bodies copies b s v free.
+  destruct bodies as [|body [|? ?]], copies as [|old [|cur [|? ?]]]; simpl; try discriminate.
+  repeat rewrite andb_true_iff. intros [[[[[V F] B] S] L] R].
+  apply Nat.eqb_eq in B, S; apply Nat.ltb_lt in L, R. subst. exists old; auto.
+Qed.
+Print Assumptions retained_source_omits_only_the_checked_births.
+
+(* A selected hold on either member excludes the subject from both plans.
+   If one copy is already absent, its selected inventory must authenticate
+   the missing receipt before the other member may omit its copy. *)
+Definition mirror_release (held_left held_right peer_present omission_verified : bool) :=
+  negb (held_left || held_right) && (peer_present || omission_verified).
+Theorem mirror_release_requires_both_free l r p v :
+  mirror_release l r p v = true <-> l = false /\ r = false /\ (p = true \/ v = true).
+Proof. destruct l,r,p,v; simpl; intuition discriminate. Qed.
+Print Assumptions mirror_release_requires_both_free.

@@ -17241,7 +17241,7 @@ impl Pool {
             // can keep the first move, but it never pays for a short peer.
             let Some(attempt) = store.begin_raw_checkpoint_for_request(Some(key), bytes) else { return Ok(false) };
             let Some(plan) = store.plan_raw_checkpoint_with_omissions(&[], true, &[], &[], None, false,
-                store.raw_mirror_omissions().clone(), Some(bytes))? else { return Ok(false) };
+                store.raw_mirror_omissions().clone(), &BTreeMap::new(), Some(bytes))? else { return Ok(false) };
             if store.install_raw_checkpoint(plan, &mut Vec::new(), Some(attempt))?.0 == 0 { return Ok(false); }
         }
         Ok(self.raw_data_append_credit()?.is_some_and(|credit| credit >= demand))
@@ -17342,6 +17342,48 @@ impl Pool {
         Ok(Some(RawNamedRetirement { pool: self, canonical: projection, older_replacements }))
     }
 
+    fn completed_missing_rebuild_source(&self, idx: usize, epoch: u64) -> Option<&DeviceReplacementEvidenceMarker> {
+        self.replacement_evidence.as_ref().filter(|e| {
+            idx != e.device_index && e.pool_guid == self.pool_guid && e.topology_epoch == epoch
+                && self.has_complete_raw_protection_mirror()
+        })
+    }
+
+    fn matches_missing_rebuild_source(
+        &self, idx: usize, e: &DeviceReplacementEvidenceMarker, receipt: &PlacementReceipt,
+    ) -> bool {
+        checked_successor_topology_generation(receipt.epoch) == Some(e.topology_epoch)
+            && receipt.targets.len() == 2
+            && receipt.targets.iter().any(|t| t.device_index as usize == idx && t.device_guid == self.device_guids[idx])
+            && receipt.targets.iter().any(|t| t.device_index as usize == e.device_index && t.device_guid == e.old_device_guid)
+    }
+
+    /// The rebuilt peer received a payload; its source kept the same physical
+    /// birth. Account for the one additional receipt only if both exact
+    /// placements bind those bytes across the completed roster change.
+    fn retained_source_receipt(
+        &self, idx: usize, e: &DeviceReplacementEvidenceMarker, selected: &PlacementReceipt,
+    ) -> Result<Option<ObjectLocation>> {
+        let store = self.devices[idx].store();
+        let key = selected.object_key;
+        let copy = placement_receipt_object_key(key);
+        let ([body], [old, current]) = (store.version_locations(key), store.version_locations(copy)) else {
+            return Ok(None);
+        };
+        if !(body.sequence < old.sequence && old.sequence < current.sequence)
+            || store.raw_evidence_locations(key, copy) != Some((*body, *current))
+            || selected.epoch != e.topology_epoch
+            || !selected.targets.iter().all(|t| self.device_guids.get(t.device_index as usize) == Some(&t.device_guid))
+        {
+            return Ok(None);
+        }
+        let predecessor = decode_strict_receipt(&store.get_at_location(*old)?, key)?;
+        Ok((self.matches_missing_rebuild_source(idx, e, &predecessor)
+            && predecessor.generation < selected.generation && predecessor.policy == selected.policy
+            && predecessor.payload_len == selected.payload_len && predecessor.payload_digest == selected.payload_digest)
+            .then_some(*old))
+    }
+
     fn visit_raw_named_history<E: From<StoreError>>(
         &self,
         idx: usize,
@@ -17359,6 +17401,10 @@ impl Pool {
         // former root for retirement, not the physical history order.
         let current = store.location_of(projection.receipt);
         let mirror = self.devices.len() == 2;
+        // A completed missing-member rebuild leaves the survivor's selected
+        // chain intact. Only that physical survivor can supply its old pair.
+        // This is nomination evidence, never authority for a current read.
+        let predecessor = self.completed_missing_rebuild_source(idx, projection.epoch);
         let receipts = store.map_raw_receipt_evidence(|location, bytes| {
             // Record decode/placement refusals without returning them yet.
             // The ancestry walk still checks all its frames first, and the
@@ -17371,13 +17417,13 @@ impl Pool {
                 let Some(receipt) = PlacementReceipt::decode(bytes) else {
                     return Ok(None);
                 };
-                // Once a fresh root is selected, older topology receipts
-                // can nominate history only on the same physical mirror.
-                // They still cannot project the current inventory.
                 let covers_roster = if mirror {
                     receipt.targets.len() == self.devices.len()
                         && receipt.targets.iter().all(|target| {
                             self.device_guids.get(target.device_index as usize) == Some(&target.device_guid)
+                        })
+                        || predecessor.is_some_and(|e| {
+                            self.matches_missing_rebuild_source(idx, e, &receipt)
                         })
                 } else {
                     receipt.targets.iter().any(|target| self.resolve_receipt_target(target) == Some(idx))
@@ -17516,6 +17562,11 @@ impl Pool {
         let mut candidates = Vec::new();
         let mut already_retired = BTreeSet::new();
         let mut file_absence = [BTreeSet::new(), BTreeSet::new()];
+        let source = self.replacement_evidence.as_ref().and_then(|e| {
+            let idx = 1usize.checked_sub(e.device_index)?;
+            Some((idx, self.completed_missing_rebuild_source(idx, canonical.epoch)?))
+        });
+        let mut rebuilt_copies = [BTreeMap::new(), BTreeMap::new()];
         // Quote both due inventories before writing either. A member can have
         // a different physical frontier after a cut or a prior idle slice.
         let mut omissions = [BTreeMap::new(), BTreeMap::new()];
@@ -17529,8 +17580,15 @@ impl Pool {
                 }
             }
         }
+        let mut verified_omissions = [false; 2];
         for &key in named.union(&files) {
             let receipt = placement_receipt_object_key(key);
+            // A member-local pin still protects a replicated object. Neither
+            // plan may drop a required copy while the other member holds it.
+            if self.devices.iter().any(|device| [key, receipt].into_iter().any(|k| device.store().raw_named_birth_held(k))) {
+                if named.contains(&key) { return Ok((0, Vec::new())); }
+                continue;
+            }
             // A completed cursor step can leave retired physical history in
             // both inventories. This is not a split inventory or permission
             // to omit history: the Store will still check exact pins and keep
@@ -17557,6 +17615,12 @@ impl Pool {
             if let Some((receipt, bytes, absent_member)) = pair {
                 let digest = digest32(&receipt.encode()?);
                 if let Some(idx) = absent_member {
+                    // The peer is about to rely on an earlier retirement, not
+                    // just a missing record. Verify that decision once per disk.
+                    if !verified_omissions[idx] {
+                        self.devices[idx].store().verify_selected_raw_mirror_omissions()?;
+                        verified_omissions[idx] = true;
+                    }
                     if omissions[idx].get(&key) != Some(&digest) {
                         return Err(StoreError::InvalidOptions {
                             reason: "mirror checkpoint cannot authenticate an absent peer pair",
@@ -17566,6 +17630,13 @@ impl Pool {
                 if files.contains(&key) && !permits_file_payload(key, bytes) {
                     if named.contains(&key) { return Ok((0, Vec::new())); }
                     continue;
+                }
+                if let Some((idx, e)) = source {
+                    if absent_member != Some(idx) {
+                        if let Some(old) = self.retained_source_receipt(idx, e, receipt)? {
+                            rebuilt_copies[idx].insert(key, old);
+                        }
+                    }
                 }
                 if absent_member.is_none() {
                     for inventory in &mut omissions {
@@ -17587,7 +17658,7 @@ impl Pool {
             canonical.older_replacements = replacements;
             let Some(attempt) = store.begin_raw_online_checkpoint(None) else { continue; };
             let Some(plan) = store.plan_raw_checkpoint_with_omissions(&[], true, std::slice::from_ref(&canonical),
-                &candidates, store.location_of(ceiling), false, omissions, None)? else { continue; };
+                &candidates, store.location_of(ceiling), false, omissions, &rebuilt_copies[idx], None)? else { continue; };
             if !named.iter().all(|key| already_retired.contains(key)
                 || plan.omitted_keys().binary_search(key).is_ok())
             {
@@ -25634,7 +25705,7 @@ mod tests {
         let pair = [(obsolete, placement_receipt_object_key(obsolete))];
         let witness = BTreeMap::from([(obsolete, digest32(&receipt.encode().unwrap()))]);
         let plan = store.plan_raw_checkpoint_with_omissions(&[], false, &[canonical], &pair,
-            None, false, witness, None).unwrap().unwrap();
+            None, false, witness, &BTreeMap::new(), None).unwrap().unwrap();
         store.install_raw_checkpoint(plan, &mut Vec::new(), None).unwrap();
         drop(pool);
 
