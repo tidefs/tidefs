@@ -18769,6 +18769,11 @@ run. The quiet sibling kept its charge. An unfunded larger refill at the
 entry limit still left all three charges intact. One syscall can trigger
 replacement. Scan resistance and release performance remain unqualified.
 
+**Taken — Pool cache delivery:** charge the backing table of FUSE attribute
+replies to the mounted inode allowance. Verify on Linux FUSE that sparse
+invalidation releases only freed capacity and leaves a sibling's charge
+intact. This does not change inode ARC replacement.
+
 **Inode ARC activity is visible per Pool.** `pool status` now separates
 recent and frequent hits from misses that found only eviction history.
 The mounted sibling test saw 553 hits, 137 misses and 50 budget refusals
