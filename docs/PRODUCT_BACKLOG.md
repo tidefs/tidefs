@@ -19072,6 +19072,10 @@ activation cut or a state change at the original offset. Neither refusal
 wrote the member or left an import claim. A fresh admission still excluded
 a competing owner. No new rebake caller or export behavior.
 
+**Taken — snajpagent, authenticate offline singleton inspection on the retained member.**
+Use the held read-only Pool for explicit-device `pool integrity-check`.
+Keep its existing live route and all rebake writes unchanged.
+
 **With a busy peer, CPU locality traded aggregate bandwidth for foreground tail.**
 The [paced-reader comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-under-independent-read-load)
 moved only the foreground client. Across eight loaded pairs, sharing
