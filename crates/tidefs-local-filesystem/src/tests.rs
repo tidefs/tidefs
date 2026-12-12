@@ -51,8 +51,8 @@ fn cleanup(root: &Path) {
 
 #[test]
 fn preparation_credit_survives_a_slow_waiter_and_ticket_wrap() {
-    let mut lane = PreparationCredits::new(2);
-    let state = lane.state.get_mut().unwrap();
+    let mut lane = Arc::new(PreparationCredits::new(2));
+    let state = Arc::get_mut(&mut lane).unwrap().state.get_mut().unwrap();
     state.serving = u64::MAX;
     state.next = u64::MAX;
     let (first_ticket, first) = lane.reserve();
@@ -104,8 +104,9 @@ fn detached_new_file_image_is_rejected_after_an_overlapping_write() {
     let FileFlush::Captured(capture) = shared.capture_file_flush(inode).unwrap() else {
         panic!("expected a detached file image")
     };
-    let prepared = capture.encode();
+    let prepared = std::thread::spawn(|| capture.encode()).join().unwrap();
     assert!(matches!(&prepared.prepared, Ok(Some(_))));
+    assert_eq!(shared.file_preparation[0].state.lock().unwrap().held, 1);
     {
         let owner = shared.try_borrow_mut().expect("encoding must leave owner available");
         assert!(owner.detached_file_image_is_current(inode, &prepared.capture.image));
@@ -120,11 +121,50 @@ fn detached_new_file_image_is_rejected_after_an_overlapping_write() {
     let (offset, pinned) = prepared.capture.image.extents.segments().nth(2).unwrap();
     assert_eq!(offset, start as u64);
     assert_eq!(&pinned[4096..8192], &[0x31; 4096]);
-    assert!(prepared.materialize().unwrap());
+    assert!(shared.materialize_file_flush(prepared).unwrap());
+    assert_eq!(shared.file_preparation[0].state.lock().unwrap().held, 0);
     shared.sync_open_handle(inode, false).unwrap();
     bytes[start + 4096..start + 8192].copy_from_slice(&replacement);
     drop(shared);
     assert_eq!(open().read_file("/file").unwrap(), bytes);
+}
+
+#[test]
+#[cfg(not(feature = "policy-observation"))]
+fn owned_file_flush_rejects_another_pool_and_returns_its_credit() {
+    fn root() -> (tempfile::TempDir, LocalFileSystem) {
+        let root = tempfile::tempdir().unwrap();
+        let member = root.path().join("member.img");
+        fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let mut fs = LocalFileSystem::open_with_block_devices(
+            root.path(), &[member], StoreOptions::default(), RootAuthenticationKey::demo_key(),
+        ).unwrap();
+        fs.stop_background_scheduler();
+        (root, fs)
+    }
+
+    let (_source_root, mut source) = root();
+    let (_other_root, mut other) = root();
+    let a = source.create_file("/file", 0o600).unwrap().inode_id;
+    let b = other.create_file("/file", 0o600).unwrap().inode_id;
+    assert_eq!(a, b);
+    let same_shape = 384 << 10;
+    source.write_file_by_inode(a, 0, &vec![0x31; same_shape]).unwrap();
+    let other_bytes = vec![0x42; same_shape];
+    other.write_file_by_inode(b, 0, &other_bytes).unwrap();
+    let source = SharedPoolDatasetOwner::new(source);
+    let other = SharedPoolDatasetOwner::new(other);
+    let FileFlush::Captured(capture) = source.capture_file_flush(a).unwrap() else {
+        panic!("expected a detached file image")
+    };
+    assert_eq!(source.file_preparation[0].state.lock().unwrap().held, 1);
+    let flush = capture.encode();
+    assert!(matches!(&flush.prepared, Ok(Some(_))));
+    assert!(matches!(other.materialize_file_flush(flush), Err(FileSystemError::Unsupported { .. })));
+    assert_eq!(source.file_preparation[0].state.lock().unwrap().held, 0);
+    assert!(other.borrow().has_buffered_file_state(b));
+    other.sync_open_handle(b, false).unwrap();
+    assert_eq!(other.borrow().read_file("/file").unwrap(), other_bytes);
 }
 
 #[test]

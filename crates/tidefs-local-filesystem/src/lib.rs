@@ -2643,7 +2643,7 @@ impl PreparationCredits {
         Self { limit, state: Mutex::default(), ready: std::sync::Condvar::new() }
     }
 
-    fn reserve(&self) -> (u64, Option<PreparationPermit<'_>>) {
+    fn reserve(self: &Arc<Self>) -> (u64, Option<PreparationPermit>) {
         let mut state = self.state.lock().unwrap();
         let ticket = state.next;
         // One ticket per live callback; outstanding callbacks cannot wrap the queue.
@@ -2653,7 +2653,7 @@ impl PreparationCredits {
         (ticket, permit)
     }
 
-    fn wait(&self, ticket: u64) -> PreparationPermit<'_> {
+    fn wait(self: &Arc<Self>, ticket: u64) -> PreparationPermit {
         let state = self.state.lock().unwrap();
         let mut state = self.ready.wait_while(state, |state| {
             state.serving != ticket || state.held == self.limit
@@ -2661,11 +2661,11 @@ impl PreparationCredits {
         self.admit(&mut state)
     }
 
-    fn admit(&self, state: &mut PreparationState) -> PreparationPermit<'_> {
+    fn admit(self: &Arc<Self>, state: &mut PreparationState) -> PreparationPermit {
         state.held += 1;
         state.serving = state.serving.wrapping_add(1);
         self.wake_head(state);
-        PreparationPermit(self)
+        PreparationPermit(Arc::clone(self))
     }
 
     fn wake_head(&self, state: &PreparationState) {
@@ -2675,9 +2675,9 @@ impl PreparationCredits {
     }
 }
 
-struct PreparationPermit<'a>(&'a PreparationCredits);
+struct PreparationPermit(Arc<PreparationCredits>);
 
-impl Drop for PreparationPermit<'_> {
+impl Drop for PreparationPermit {
     fn drop(&mut self) {
         let mut state = self.0.state.lock().unwrap();
         state.held -= 1;
@@ -2687,44 +2687,28 @@ impl Drop for PreparationPermit<'_> {
 
 // The permit covers the captured input and the encoded result. Encoding
 // never selects a root; materialization retains the existing commit policy.
-enum FileFlush<'a> {
+enum FileFlush {
     Materialized(bool),
-    Captured(CapturedFileFlush<'a>),
+    Captured(CapturedFileFlush),
 }
 
-struct CapturedFileFlush<'a> {
-    owner: &'a SharedPoolDatasetOwner,
+struct CapturedFileFlush {
     inode: InodeId,
+    dataset: [u8; 16],
+    mount: u64,
     image: DetachedFileImage,
-    permit: PreparationPermit<'a>,
+    permit: PreparationPermit,
 }
 
-struct EncodedFileFlush<'a> {
-    capture: CapturedFileFlush<'a>,
+struct EncodedFileFlush {
+    capture: CapturedFileFlush,
     prepared: Result<Option<PreparedFileChunks>>,
 }
 
-impl<'a> CapturedFileFlush<'a> {
-    fn encode(mut self) -> EncodedFileFlush<'a> {
+impl CapturedFileFlush {
+    fn encode(mut self) -> EncodedFileFlush {
         let prepared = self.image.encode();
         EncodedFileFlush { capture: self, prepared }
-    }
-}
-
-impl EncodedFileFlush<'_> {
-    fn materialize(self) -> Result<bool> {
-        let Self { capture: CapturedFileFlush { owner, inode, image, permit }, prepared } = self;
-        let _permit = permit;
-        owner.scoped_file_change_locked(owner.lock_selected(), Some(inode), false, false, |owner| {
-            // Errors from an obsolete image are obsolete too. Materialize
-            // from the live view only, using the existing guarded path.
-            let prepared = if owner.detached_file_image_is_current(inode, &image) {
-                prepared?
-            } else {
-                None
-            };
-            owner.flush_write_buffer_with_prepared(inode, prepared)
-        })
     }
 }
 
@@ -2742,7 +2726,7 @@ pub struct SharedPoolDatasetOwner {
     member_read_workers: Arc<std::sync::OnceLock<Option<rayon::ThreadPool>>>,
     worker_budget: WorkerBudget,
     open_file_reads: Arc<Mutex<OpenReadViews>>,
-    file_preparation: Arc<[PreparationCredits; 2]>,
+    file_preparation: [Arc<PreparationCredits>; 2],
     volume_preparation: Arc<PreparationCredits>,
     attached: bool,
 }
@@ -2780,7 +2764,7 @@ impl SharedPoolDatasetOwner {
             read_cache_budget,
             member_read_workers: Arc::new(std::sync::OnceLock::new()),
             open_file_reads: Arc::default(),
-            file_preparation: Arc::new([PreparationCredits::new(1), PreparationCredits::new(2)]),
+            file_preparation: [Arc::new(PreparationCredits::new(1)), Arc::new(PreparationCredits::new(2))],
             volume_preparation: Arc::new(PreparationCredits::new(2)),
             attached: false,
             dataset,
@@ -3158,11 +3142,11 @@ impl SharedPoolDatasetOwner {
     fn flush_open_handle(&self, inode: InodeId) -> Result<bool> {
         match self.capture_file_flush(inode)? {
             FileFlush::Materialized(materialized) => Ok(materialized),
-            FileFlush::Captured(capture) => capture.encode().materialize(),
+            FileFlush::Captured(capture) => self.materialize_file_flush(capture.encode()),
         }
     }
 
-    fn capture_file_flush(&self, inode: InodeId) -> Result<FileFlush<'_>> {
+    fn capture_file_flush(&self, inode: InodeId) -> Result<FileFlush> {
         let mut owner = self.lock_selected();
         if owner.detached_file_image_size(inode).is_none() {
             let preserve_view = !owner.has_buffered_file_state(inode);
@@ -3205,8 +3189,41 @@ impl SharedPoolDatasetOwner {
             }
             Err(error) => return self.scoped_file_change_locked(owner, Some(inode), false, false, |_| Err(error)),
         };
+        let mount = owner.dataset_mount_id();
         drop(owner);
-        Ok(FileFlush::Captured(CapturedFileFlush { owner: self, inode, image, permit }))
+        Ok(FileFlush::Captured(CapturedFileFlush { inode, dataset: self.dataset, mount, image, permit }))
+    }
+
+    fn materialize_file_flush(&self, flush: EncodedFileFlush) -> Result<bool> {
+        let EncodedFileFlush { capture: CapturedFileFlush { inode, dataset, mount, image, permit }, prepared } = flush;
+        let wrong_mount = || FileSystemError::Unsupported {
+            operation: "materialize file flush",
+            reason: "prepared flush belongs to another mount",
+        };
+        if dataset != self.dataset || !Arc::ptr_eq(&permit.0, &self.file_preparation[usize::from(self.attached)]) {
+            return Err(wrong_mount());
+        }
+        let mut owner = self.owner.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let live_mount = if owner.mounted_dataset_id() == dataset {
+            Some(owner.dataset_mount_id())
+        } else {
+            owner.parked_filesystems.get(&dataset).map(|engine| engine.dataset_mount_id)
+        };
+        if live_mount != Some(mount) {
+            return Err(wrong_mount());
+        }
+        owner.select_attached_filesystem(dataset);
+        let _permit = permit;
+        self.scoped_file_change_locked(owner, Some(inode), false, false, |owner| {
+            // Errors from an obsolete image are obsolete too. Materialize
+            // from the live view only, using the existing guarded path.
+            let prepared = if owner.detached_file_image_is_current(inode, &image) {
+                prepared?
+            } else {
+                None
+            };
+            owner.flush_write_buffer_with_prepared(inode, prepared)
+        })
     }
 
     fn read_admitted_member_plan(&self, plan: MemberReadPlan) -> Result<Option<Vec<u8>>> {
@@ -3406,7 +3423,7 @@ impl SharedPoolDatasetOwner {
             read_cache_budget: self.read_cache_budget.clone(),
             member_read_workers: Arc::clone(&self.member_read_workers),
             open_file_reads: Arc::clone(&self.open_file_reads),
-            file_preparation: Arc::clone(&self.file_preparation),
+            file_preparation: self.file_preparation.clone(),
             volume_preparation: Arc::clone(&self.volume_preparation),
             attached: true,
             dataset,
