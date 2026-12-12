@@ -18970,6 +18970,12 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, reuse repeated partial reads on mounted FUSE.**
+Check repeated buffered reads at a nonzero offset. Retain a verified
+window in the existing `ReadCache` only on reuse, within its Pool and
+dataset limits. Keep generation fencing, direct I/O and EOF semantics.
+This covers `dispatch_read` and `read_cache.rs`, not name caching or ublk.
+
 **The inode ARC balances recent and frequent records by byte weight.**
 After a strict mounted `stat` scan, the second pass over eight names
 had 14 and 16 misses in two control runs and zero with the change.
