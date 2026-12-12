@@ -72,3 +72,14 @@ Proof. reflexivity. Qed.
 
 Print Assumptions sparse_negative_release_keeps_backing.
 Print Assumptions empty_negative_release_frees_backing.
+
+(* Names are owned twice, by the hash table and the LRU queue. Invalidation
+   discards these copies, but releases backing only when it is destroyed. *)
+Theorem positive_invalidation_keeps_allocated_backing
+    table queue live removed other :
+  removed <= live ->
+  other + table + queue + 2 * live - 2 * removed =
+  other + table + queue + 2 * (live - removed).
+Proof. lia. Qed.
+
+Print Assumptions positive_invalidation_keeps_allocated_backing.

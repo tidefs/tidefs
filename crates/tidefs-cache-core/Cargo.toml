@@ -14,6 +14,7 @@ description = "Cache lattice runtime: registry, eviction, invalidation, and cach
 
 [dependencies]
 blake3 = { version = "1", default-features = false }
+hashbrown = { version = "0.15", default-features = false, features = ["inline-more"] }
 tidefs-background-scheduler = { workspace = true }
 tidefs-incremental-job-core = { workspace = true }
 tidefs-types-cache-lattice-core = { workspace = true }

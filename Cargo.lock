@@ -2543,6 +2543,7 @@ name = "tidefs-cache-core"
 version = "0.421.0"
 dependencies = [
  "blake3",
+ "hashbrown 0.15.5",
  "nix",
  "proptest",
  "rustix",

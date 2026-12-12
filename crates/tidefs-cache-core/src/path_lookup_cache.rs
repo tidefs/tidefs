@@ -16,7 +16,9 @@
 //! Invalidation hooks (`invalidate_child`, `invalidate_parent`) are
 //! called on namespace mutations (create, unlink, rename, rmdir, etc.).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{hash_map::RandomState, VecDeque};
+
+use hashbrown::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::{budget_category_for_cache_level, BudgetCategory, BudgetPartitionKey, CacheBudgetLevel, Governor};
@@ -133,6 +135,15 @@ impl PathLookupCacheStats {
 
 // ── PathLookupCache ─────────────────────────────────────────────────────
 
+type LookupTable<V> = HashMap<PathLookupKey, V, RandomState>;
+
+// A fresh table has no tombstones and can take `count` inserts without growing.
+fn plan_lookup_table<V>(table: &LookupTable<V>, count: usize) -> Option<LookupTable<V>> {
+    let mut next = LookupTable::with_hasher(table.hasher().clone());
+    next.try_reserve(count).ok()?;
+    Some(next)
+}
+
 /// Combined positive + negative path lookup cache.
 ///
 /// Positive cache: `(parent_ino, name)` → `(ino, generation, value)`
@@ -148,7 +159,7 @@ impl PathLookupCacheStats {
 ///  3. Return `Miss` — caller must walk the namespace.
 pub struct PathLookupCache<V: Clone> {
     /// Positive entries: map from key to cached entry.
-    entries: HashMap<PathLookupKey, PathLookupEntry<V>>,
+    entries: LookupTable<PathLookupEntry<V>>,
     /// LRU order for positive entries: front = oldest, back = newest.
     lru_order: VecDeque<PathLookupKey>,
     /// Maximum number of cached entries before eviction.
@@ -158,7 +169,7 @@ pub struct PathLookupCache<V: Clone> {
     /// Earliest time to sweep expired positive entries on a fill.
     next_positive_prune: Option<Instant>,
     /// Negative cache: map from key to absolute expiry time.
-    negative_entries: HashMap<PathLookupKey, Instant>,
+    negative_entries: LookupTable<Instant>,
     /// Default TTL for negative entries (default 5 s).
     negative_ttl: Duration,
     /// Aggregated statistics.
@@ -179,12 +190,12 @@ impl<V: Clone> PathLookupCache<V> {
     #[must_use]
     pub fn new(max_entries: usize, default_ttl: Duration) -> Self {
         Self {
-            entries: HashMap::with_capacity(max_entries.min(256)),
-            lru_order: VecDeque::with_capacity(max_entries.min(256)),
+            entries: LookupTable::default(),
+            lru_order: VecDeque::new(),
             max_entries: max_entries.max(1),
             default_ttl,
             next_positive_prune: None,
-            negative_entries: HashMap::new(),
+            negative_entries: LookupTable::default(),
             negative_ttl: Duration::from_secs(5),
             stats: PathLookupCacheStats::default(),
             governor: None,
@@ -372,17 +383,18 @@ impl<V: Clone> PathLookupCache<V> {
         let expiry = now + self.default_ttl;
         if self.next_positive_prune.is_some_and(|at| at <= now) {
             let mut released = 0;
+            let count = self.entries.len();
             self.entries.retain(|key, entry| {
                 if entry.expiry > now {
                     true
                 } else {
-                    released += Self::positive_budget_bytes(key);
+                    released += Self::positive_name_bytes(key);
                     false
                 }
             });
-            if released != 0 {
+            if self.entries.len() != count {
                 self.lru_order.retain(|key| self.entries.contains_key(key));
-                self.release_budget(released);
+                self.release_positive(released);
             }
             // Bound scans to one per TTL on fills, with no added work on hits.
             self.next_positive_prune = Some(expiry);
@@ -393,46 +405,62 @@ impl<V: Clone> PathLookupCache<V> {
         self.remove_negative_entry(&key);
 
         // If key exists in positive cache, update in place + touch LRU.
-        if self.entries.contains_key(&key) {
-            self.entries.insert(
-                key.clone(),
-                PathLookupEntry::expiring_at(ino, generation, value, expiry),
-            );
+        if let Some(entry) = self.entries.get_mut(&key) {
+            *entry = PathLookupEntry::expiring_at(ino, generation, value, expiry);
             self.touch_lru(&key);
             return;
         }
 
-        let weight = Self::positive_budget_bytes(&key);
         let full = self.entries.len() >= self.max_entries;
-        let victim_weight = if full {
-            Self::positive_budget_bytes(
-                self.lru_order
-                    .front()
-                    .expect("full positive cache has an LRU entry"),
-            )
+        let count = self.entries.len() + usize::from(!full);
+        let mut table = None;
+        if self.entries.capacity() < count || (full && self.entries.capacity() == count) {
+            // A removal can leave a tombstone without making insertion room.
+            let Some(next) = plan_lookup_table(&self.entries, count) else {
+                return;
+            };
+            table = Some(next);
+        }
+        let mut order = None;
+        if self.lru_order.capacity() < count {
+            let mut next = VecDeque::new();
+            let capacity = (self.lru_order.capacity() * 2).max(4).max(count).min(self.max_entries);
+            if next.try_reserve_exact(capacity).is_err() {
+                return;
+            }
+            order = Some(next);
+        }
+        let before = self.positive_backing_bytes() + if full {
+            Self::positive_name_bytes(self.lru_order.front().expect("full positive cache has an LRU entry"))
         } else {
             0
         };
-        let growth = weight.saturating_sub(victim_weight);
-        if growth != 0 && !self.admit_budget(growth) {
+        let after = (table.as_ref().unwrap_or(&self.entries).allocation_size()
+            + Self::order_bytes(order.as_ref().unwrap_or(&self.lru_order))) as u64
+            + Self::positive_name_bytes(&key);
+        if after > before && !self.admit_budget(after - before) {
             return;
         }
-        // Keep the victim's charge until the replacement is funded. The
-        // shared governor never sees those bytes as available to other caches.
         if full {
-            let oldest = self
-                .lru_order
-                .pop_front()
-                .expect("funded positive cache replacement");
+            let oldest = self.lru_order.pop_front().expect("funded positive cache replacement");
             self.entries.remove(&oldest).expect("LRU entry is resident");
-            drop(oldest);
-            self.release_budget(victim_weight.saturating_sub(weight));
+        }
+        if let Some(mut next) = table {
+            for (key, entry) in self.entries.drain() {
+                next.insert(key, entry);
+            }
+            self.entries = next;
+        }
+        if let Some(mut next) = order {
+            next.append(&mut self.lru_order);
+            self.lru_order = next;
         }
         self.entries.insert(
             key.clone(),
             PathLookupEntry::expiring_at(ino, generation, value, expiry),
         );
         self.lru_order.push_back(key);
+        self.release_budget(before.saturating_sub(after));
         self.next_positive_prune.get_or_insert(expiry);
     }
 
@@ -449,13 +477,32 @@ impl<V: Clone> PathLookupCache<V> {
         // Remove any stale positive entry for this key.
         self.remove_positive_entry(&key);
 
-        if !self.negative_entries.contains_key(&key)
-            && !self.admit_budget(Self::negative_budget_bytes(&key))
-        {
+        let expiry = Instant::now() + self.negative_ttl;
+        if let Some(entry) = self.negative_entries.get_mut(&key) {
+            *entry = expiry;
             return;
         }
-        self.negative_entries
-            .insert(key, Instant::now() + self.negative_ttl);
+        let mut table = None;
+        if self.negative_entries.capacity() == self.negative_entries.len() {
+            let Some(next) = plan_lookup_table(&self.negative_entries, self.negative_entries.len() + 1) else {
+                return;
+            };
+            table = Some(next);
+        }
+        let before = self.negative_entries.allocation_size() as u64;
+        let after = table.as_ref().unwrap_or(&self.negative_entries).allocation_size() as u64
+            + Self::negative_name_bytes(&key);
+        if after > before && !self.admit_budget(after - before) {
+            return;
+        }
+        if let Some(mut next) = table {
+            for (key, entry) in self.negative_entries.drain() {
+                next.insert(key, entry);
+            }
+            self.negative_entries = next;
+        }
+        self.negative_entries.insert(key, expiry);
+        self.release_budget(before.saturating_sub(after));
     }
 
     /// Remove a negative entry (e.g., after a successful create).
@@ -525,20 +572,21 @@ impl<V: Clone> PathLookupCache<V> {
 
     /// Remove all entries (positive and negative) from the cache.
     pub fn clear(&mut self) {
-        let released = self
+        let names = self
             .entries
             .keys()
-            .map(Self::positive_budget_bytes)
+            .map(Self::positive_name_bytes)
             .chain(
                 self.negative_entries
                     .keys()
-                    .map(Self::negative_budget_bytes),
+                    .map(Self::negative_name_bytes),
             )
-            .sum();
-        self.entries = HashMap::new();
+            .sum::<u64>();
+        let released = names + self.positive_backing_bytes() + self.negative_entries.allocation_size() as u64;
+        self.entries = LookupTable::default();
         self.next_positive_prune = None;
         self.lru_order = VecDeque::new();
-        self.negative_entries = HashMap::new();
+        self.negative_entries = LookupTable::default();
         self.release_budget(released);
     }
 
@@ -600,14 +648,32 @@ impl<V: Clone> PathLookupCache<V> {
         budget_category_for_cache_level(CacheBudgetLevel::L4PathLookup)
     }
 
-    fn positive_budget_bytes(key: &PathLookupKey) -> u64 {
-        // The map and LRU each hold their own key and name buffer.
-        (std::mem::size_of::<PathLookupEntry<V>>()
-            + 2 * (std::mem::size_of::<PathLookupKey>() + key.name.len())) as u64
+    fn positive_name_bytes(key: &PathLookupKey) -> u64 {
+        // The table and LRU each hold their own exact-length name copy.
+        2 * key.name.len() as u64
     }
 
-    fn negative_budget_bytes(key: &PathLookupKey) -> u64 {
-        (std::mem::size_of::<Instant>() + std::mem::size_of::<PathLookupKey>() + key.name.len()) as u64
+    fn negative_name_bytes(key: &PathLookupKey) -> u64 {
+        key.name.len() as u64
+    }
+
+    fn order_bytes(order: &VecDeque<PathLookupKey>) -> usize {
+        order.capacity() * std::mem::size_of::<PathLookupKey>()
+    }
+
+    fn positive_backing_bytes(&self) -> u64 {
+        (self.entries.allocation_size() + Self::order_bytes(&self.lru_order)) as u64
+    }
+
+    fn release_positive(&mut self, names: u64) {
+        let mut released = names;
+        if self.entries.is_empty() {
+            released += self.positive_backing_bytes();
+            self.entries = LookupTable::default();
+            self.lru_order = VecDeque::new();
+            self.next_positive_prune = None;
+        }
+        self.release_budget(released);
     }
 
     fn admit_budget(&mut self, bytes: u64) -> bool {
@@ -637,7 +703,7 @@ impl<V: Clone> PathLookupCache<V> {
         let removed = self.entries.remove(key).is_some();
         self.unlink_lru(key);
         if removed {
-            self.release_budget(Self::positive_budget_bytes(key));
+            self.release_positive(Self::positive_name_bytes(key));
         }
         removed
     }
@@ -645,7 +711,12 @@ impl<V: Clone> PathLookupCache<V> {
     fn remove_negative_entry(&mut self, key: &PathLookupKey) -> bool {
         let removed = self.negative_entries.remove(key).is_some();
         if removed {
-            self.release_budget(Self::negative_budget_bytes(key));
+            let mut released = Self::negative_name_bytes(key);
+            if self.negative_entries.is_empty() {
+                released += self.negative_entries.allocation_size() as u64;
+                self.negative_entries = LookupTable::default();
+            }
+            self.release_budget(released);
         }
         removed
     }
@@ -684,25 +755,28 @@ mod tests {
         let dataset = [1; 16].into();
         let sibling = [2; 16].into();
         let category = BudgetCategory::InodeState;
-        let weight = TestCache::positive_budget_bytes(&PathLookupKey::new(1, b"old"));
         let limit = governor.partition_limit(dataset, category);
-        governor.admit_for_partition(dataset, category, limit - 2 * weight).unwrap();
-        governor.admit_for_partition(sibling, category, weight).unwrap();
+        governor.admit_for_partition(sibling, category, 17).unwrap();
         let ttl = Duration::from_secs(60);
         let now = Instant::now();
         let mut cache = TestCache::new(8, ttl);
         cache.set_inode_budget(governor.clone(), dataset);
         cache.insert_at(1, b"old", 2, 1, "old".into(), now);
         cache.insert_at(1, b"hot", 3, 1, "hot".into(), now + ttl / 2);
-        assert_eq!(governor.partition_pressure_state(dataset, category).used, limit);
+        let backing = cache.positive_backing_bytes();
+        let names = 2 * (b"old".len() + b"hot".len()) as u64;
+        assert_eq!(governor.partition_used(dataset, category), backing + names);
+        let other = limit - backing - names;
+        governor.admit_for_partition(dataset, category, other).unwrap();
         cache.insert_at(1, b"new", 4, 1, "new".into(), now + ttl);
         assert!(!cache.entries.contains_key(&PathLookupKey::new(1, b"old")));
         assert_eq!(cache.lru_order.iter().map(|key| key.name.as_slice()).collect::<Vec<_>>(),
                    [b"hot".as_slice(), b"new".as_slice()]);
         assert_eq!(governor.partition_pressure_state(dataset, category).used, limit);
-        assert_eq!(governor.partition_pressure_state(sibling, category).used, weight);
+        assert_eq!(cache.positive_backing_bytes(), backing);
+        assert_eq!(governor.partition_used(sibling, category), 17);
         drop(cache);
-        assert_eq!(governor.partition_pressure_state(dataset, category).used, limit - 2 * weight);
+        assert_eq!(governor.partition_used(dataset, category), other);
     }
 
     fn new_cache(capacity: usize) -> TestCache {
@@ -729,10 +803,8 @@ mod tests {
         let mut cache = new_cache(4);
         cache.set_governor(governor.clone());
         let key = PathLookupKey::new(1, b"child");
-        let positive_bytes = TestCache::positive_budget_bytes(&key);
-        let negative_bytes = TestCache::negative_budget_bytes(&key);
-
         cache.insert(1, b"child", 2, 1, "attrs".to_string());
+        let positive_bytes = cache.positive_backing_bytes() + TestCache::positive_name_bytes(&key);
         assert_eq!(
             governor.category_used(BudgetCategory::MetaCache),
             positive_bytes
@@ -740,6 +812,7 @@ mod tests {
         assert_eq!(governor.category_used(BudgetCategory::DataCache), 0);
 
         cache.insert_negative(1, b"child");
+        let negative_bytes = cache.negative_entries.allocation_size() as u64 + TestCache::negative_name_bytes(&key);
         assert_eq!(
             governor.category_used(BudgetCategory::MetaCache),
             negative_bytes
@@ -755,13 +828,14 @@ mod tests {
         let dataset = [1; 16].into();
         let neighbor = [2; 16].into();
         let category = BudgetCategory::InodeState;
-        let weight = TestCache::positive_budget_bytes(&PathLookupKey::new(1, b"one"));
-        let inode = governor.partition_limit(dataset, category) - weight;
-        governor.admit_for_partition(dataset, category, inode).unwrap();
         governor.admit_for_partition(neighbor, category, 17).unwrap();
         let mut cache = new_cache(2);
         cache.set_inode_budget(governor.clone(), dataset);
         cache.insert(1, b"one", 3, 5, "first".into());
+        let weight = cache.positive_backing_bytes() + 2 * b"one".len() as u64;
+        assert_eq!(governor.partition_used(dataset, category), weight);
+        let inode = governor.partition_limit(dataset, category) - weight;
+        governor.admit_for_partition(dataset, category, inode).unwrap();
         cache.insert(1, b"one", 3, 6, "refresh".into());
         cache.insert(1, b"two", 4, 5, "denied".into());
         assert_eq!(cache.len(), 1);
@@ -773,6 +847,34 @@ mod tests {
         drop(cache);
         assert_eq!(governor.partition_pressure_state(dataset, category).used, inode);
         assert_eq!(governor.partition_pressure_state(neighbor, category).used, 17);
+    }
+
+    #[test]
+    fn refused_positive_backing_growth_keeps_lru_and_residents() {
+        let governor = Governor::mounted_read_cache();
+        let dataset = [1; 16].into();
+        let category = BudgetCategory::InodeState;
+        let mut cache = new_cache(8);
+        cache.set_inode_budget(governor.clone(), dataset);
+        for (i, name) in [b"one", b"two", b"tri"].into_iter().enumerate() {
+            cache.insert(1, name, i as u64, 1, String::new());
+        }
+        assert_eq!(cache.entries.capacity(), cache.len());
+        let retained = governor.partition_used(dataset, category);
+        let before = cache.positive_backing_bytes();
+        let free = 2 * b"new".len() as u64;
+        let held = governor.partition_limit(dataset, category) - retained - free;
+        governor.admit_for_partition(dataset, category, held).unwrap();
+        cache.insert(1, b"new", 3, 1, String::new());
+        assert_eq!(cache.positive_backing_bytes(), before);
+        assert_eq!(cache.lru_order.iter().map(|key| key.name.as_slice()).collect::<Vec<_>>(),
+                   [b"one".as_slice(), b"two".as_slice(), b"tri".as_slice()]);
+        assert!(!cache.contains(1, b"new"));
+        assert_eq!(governor.partition_used(dataset, category), held + retained);
+        governor.release_for_partition(dataset, category, held);
+        cache.insert(1, b"new", 3, 1, String::new());
+        assert!(cache.positive_backing_bytes() > before);
+        assert_eq!(governor.partition_used(dataset, category), cache.positive_backing_bytes() + 24);
     }
 
     // ── Positive cache tests (existing) ─────────────────────────────────
