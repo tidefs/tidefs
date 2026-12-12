@@ -36755,14 +36755,21 @@ mod tests {
         let (live, peak) = cache.lock().unwrap().table_size();
         // Linux can populate the mount root as well as the new directories.
         assert!((paths.len()..=paths.len() + 1).contains(&live));
-        assert_eq!(governor.partition_used(dataset, InodeState), live as u64 * 256);
-        for path in &paths[..120] {
+        let peak_bytes = cache.lock().unwrap().table_bytes();
+        let charge = || governor.partition_used(dataset, InodeState);
+        assert_eq!(charge(), peak_bytes);
+        std::fs::set_permissions(&paths[0], std::fs::Permissions::from_mode(0o710)).unwrap();
+        assert_eq!(cache.lock().unwrap().table_bytes(), peak_bytes);
+        assert_eq!(charge(), peak_bytes);
+        for path in &paths[1..120] {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o710)).unwrap();
         }
         let (live, sparse) = cache.lock().unwrap().table_size();
         assert!((8..=9).contains(&live));
         let sparse_live = live;
-        assert_eq!(governor.partition_used(dataset, InodeState), live as u64 * 256);
+        let sparse_bytes = cache.lock().unwrap().table_bytes();
+        assert!(sparse_bytes > 0 && sparse_bytes < peak_bytes);
+        assert_eq!(charge(), sparse_bytes);
         for path in &paths[120..] {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o710)).unwrap();
         }
@@ -36775,7 +36782,7 @@ mod tests {
             assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o710);
         }
         session.join().expect("clean FUSE session close");
-        eprintln!("attribute table capacity: peak={peak}, {sparse_live} live={sparse}, empty={drained}");
+        eprintln!("attribute table: peak={peak} slots/{peak_bytes} bytes, {sparse_live} live in {sparse} slots/{sparse_bytes} bytes, empty={drained}");
         assert!(sparse <= peak / 2, "sparse table retained peak storage");
         assert_eq!(drained, 0, "empty table retained backing storage");
     }
