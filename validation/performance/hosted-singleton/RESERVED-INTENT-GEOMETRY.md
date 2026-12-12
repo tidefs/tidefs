@@ -92,9 +92,29 @@ geometry tests, and all 135 Pool importer tests. The experiment also
 disables discard through the Pool for this layout; this run did not
 exercise hardware discard.
 
-No CLI provisions this layout. Bind bounded extents to dataset
-incarnations next, then qualify replay, retirement, and full-log
-behavior. The file-backed tests do not qualify power-loss recovery.
+### Dataset extent bindings
+
+The Pool owner publishes intent extent bindings through the existing
+canonical root. Each binding names a dataset ID, its catalog creation
+transaction, the admitted member ID, and a range relative to the
+reservation. The version 4 root carries the extent table; the native
+wire decoder still refuses that version. A bound filesystem cannot be
+destroyed until the owner can retire its log safely.
+
+On disposable Linux media, the mounted CLI created the test filesystems.
+A private fixture selected two adjacent extents through the Pool runtime
+and recovered both bindings on cold reopen. Overlap, misalignment,
+capacity overflow, a stale dataset birth, and removal of a bound dataset
+all failed without changing the image. Renaming a bound filesystem kept
+its binding. The CLI then created a new filesystem under the old name;
+a second cold reopen found its new identity and no inherited extent.
+The reserved bytes remained unchanged. The Pool runtime suite passed
+111 tests; the harness ran its binding fixture separately.
+
+No CLI provisions this layout or assigns extents. This slice publishes
+only bindings. It does not write or replay an intent record or change
+`fsync`. Next, qualify bounded log I/O, head selection, retirement, and
+full-log behavior. The file-backed tests do not qualify power-loss recovery.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -118,3 +138,7 @@ behavior. The file-backed tests do not qualify power-loss recovery.
 | Export and maintenance fixture tip | `a49e56bc99e471d8e53ce93b8cb9e9875034920c` |
 | Export and maintenance Linux CLI | `d2df5967788fb87e90942cc34715b33ee0179312f3f07a97e732fa3d5f5b37e3` |
 | Export, maintenance and regression log | `a3f891665973d4b892a9d64464e47e0333c3354c0922f4c716dc94090905ad43` |
+| Dataset binding and fixture tip | `1d1727081b3537b32784e74b86e9c7c10343f159` |
+| Dataset binding Linux CLI | `cb0968e553d369c87c84f7d92774cfd8461616258c7d293527856f079805961d` |
+| Dataset binding mount and regression log | `92e884c74f97d20b84d3b291c01e6046f99f3875ebfed3466a5d651e53576844` |
+| Dataset binding Rocq log | `99a6704258822ca71cbc86001bd22c279bfa19b98dd2513510b2a59528c8e97f` |
