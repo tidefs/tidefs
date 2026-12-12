@@ -445,12 +445,38 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
-**Taken — session 926a, coalesce two live local authoritative bank packs.**
-Use the existing canonical ublk Pool owner, job socket, immutable bank and
-retained-root marks. Try a bounded merge into an unused slot, then test a
-fresh tier allocation that needs the released capacity on the original
-attachment. Verify exact live and snapshot bytes in a separate recovery.
-No format change, remote locator, shared named mount or write claim.
+**Coalesce live authoritative packs on a standalone canonical ublk writer.**
+With at least three bank slots, run `tidefsctl block reclaim coalesce
+--socket PATH --instance ID --pack-frames N` against the live writer's job
+socket (`2 <= N <= 17`). Poll the existing job status. The Pool merges two
+session-owned packs into a vacant slot and selects all moved rows in one
+root. It skips source slots still needed by a snapshot or another volume.
+`complete` confirms selection, not freed space: the predecessor still needs
+the old packs. After the predecessor rotates, `recycle-one` can retire an
+exact unmarked inode and attempt a fresh allocation. The merge requires
+room for the destination while both source packs are still present. Packs
+inherited across attach and permanent packs still cannot be retired.
+
+On Linux `7.0.0-44-generic`, a 56 KiB ext4 project quota blocked a new pack
+after unlink while an independent descriptor still pinned the old inode.
+Closing it reduced the charge from 57,344 to 40,960 bytes. A retry in the
+same job instance allocated the replacement without changing the quota,
+ublk disk sequence, or original direct descriptor. Live reads and the
+separate recovery after owner `SIGKILL` checked exact data and the snapshot.
+Two independent guest cuts recovered the correct roots before selection
+(generation 10, destination renamed) and after selection (generation 11).
+The other 25 Linux pack tests and eight existing cut/boot pairs passed.
+`AuthorityPlacement.Coalesce` checks the guard against Rust and models
+whole-map selection under the existing barrier assumptions. This is
+necessary ext4 tier capacity, not proof of same ext4 sector reuse, shared
+named Pool integration, S3, native/cluster jobs, or ordinary ublk parity.
+
+| Tested evidence | SHA-256 |
+| --- | --- |
+| Source archive, `277a3e8f09cc` | `6bf69ff043830f54b18ad64a107fe6cee7c518e0eea6521a257b38f5422a40f2` |
+| Optimized CLI | `d3345b0c1555e3b9a427fe72e074d12d5c542afd758cf775216480e38e1c7235` |
+| Live carrier log | `f82229b4c696820c437d8e012f985cb3fb46983ebac16bd73107e18ad885c154` |
+| 20-console manifest | `2edb6be01c4d1a9b8535b86bdc634328df88be534403b80ee33fb2bc0d0c4c64` |
 
 **Canonical ublk can restart at the same job-socket path.**
 `999c82c96` keeps a per-name lock and a second link to the socket inode in
