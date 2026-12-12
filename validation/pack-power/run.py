@@ -61,7 +61,7 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_primary_order, re
     if reuse:
         points = ("reused", "group-reused")
     if coalesce:
-        points = ("coalesce-renamed", "coalesce-published")
+        points = ("coalesce-renamed", "coalesce-published", "coalesce-retired")
     if bank_full_tail:
         points = ("bank-job-fenced", "bank-full-tail-tip", "bank-full-tail-prior", "bank-full-tail")
     if replayable_media:
@@ -201,7 +201,7 @@ if __name__ == "__main__":
     profiles = p.add_mutually_exclusive_group()
     profiles.add_argument("--nvme", action="store_true", help="remove an emulated auxiliary NVMe controller, then cold-reopen without it")
     profiles.add_argument("--reuse", action="store_true", help="cut after a write allocates a root frame in a former pack source slot")
-    profiles.add_argument("--coalesce", action="store_true", help="cut before and after the authoritative coalesce root is selected")
+    profiles.add_argument("--coalesce", action="store_true", help="cut around coalesce selection and after one old pack retires")
     profiles.add_argument("--bank-full-tail", action="store_true", help="cut a full pack-bank tail before either root descriptor is written")
     profiles.add_argument("--replayable-media", action="store_true", help="cut after acknowledged intent, then inject cold intent read errors")
     profiles.add_argument("--replayable-redo", action="store_true", help="cut after a sealed checkpoint, then inject cold redo payload read errors")

@@ -1343,16 +1343,22 @@ fn exercise_stage_retry(fault: Option<&str>, remount: bool) {
 #[test]
 #[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity and project quotas"]
 fn coalesced_pack_releases_capacity_on_the_original_device() {
-    coalesce_at_quota(false);
+    coalesce_at_quota(false, false);
 }
 
 #[test]
 #[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity and project quotas"]
 fn coalesce_retries_the_exact_renamed_destination() {
-    coalesce_at_quota(true);
+    coalesce_at_quota(true, false);
 }
 
-fn coalesce_at_quota(fault: bool) {
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity and project quotas"]
+fn retire_only_funds_the_next_pack_allocation() {
+    coalesce_at_quota(false, true);
+}
+
+fn coalesce_at_quota(fault: bool, retire_only: bool) {
     let quota_tool = std::env::var_os("TIDEFS_TEST_QUOTA_TOOL").unwrap();
     let quota_device = std::env::var_os("TIDEFS_TEST_QUOTA_DEVICE").unwrap();
     let (f, volume) = Fixture::with_slots(128, Some(3));
@@ -1473,11 +1479,36 @@ fn coalesce_at_quota(fault: bool) {
     assert_eq!(charged % 1024, 0);
     let limit = charged / 1024;
     assert_eq!(quota(Some(limit.to_string())), (limit, charged));
-    write(16384, 0x44); // rotates the predecessor, not the snapshot
+    let retire = |want| {
+        f.job("retire-one", Some(token));
+        f.wait(want)["generation"].as_u64().unwrap()
+    };
+    if retire_only {
+        // Both old packs belong to the still-retained predecessor.
+        assert_eq!(retire("blocked"), before + 1);
+        assert_eq!(quota(None), (limit, charged));
+        assert!(names.iter().all(|n| n.exists()));
+        // A snapshot rotates the predecessor without creating a member data row.
+        f.snap(&"0a".repeat(16), token, before + 1);
+        let member = fs::read(&f.member).unwrap();
+        assert_eq!(retire("complete"), before + 2);
+        assert_eq!(fs::read(&f.member).unwrap(), member);
+        assert_eq!(old.iter().filter(|f| f.metadata().unwrap().nlink() == 0).count(), 1);
+    }
+    write(16384, 0x44);
     fd.sync_all().unwrap();
-    let cut = before + 2;
+    let cut = before + 2 + u64::from(retire_only);
     let member_before = fs::read(&f.member).unwrap();
-    assert_eq!(move_one("failed"), cut);
+    // Compact can allocate in a vacancy but cannot retire another pack.
+    let allocate = |want| {
+        if retire_only {
+            f.job("compact-one", Some(token));
+            f.wait(want)["generation"].as_u64().unwrap()
+        } else {
+            move_one(want)
+        }
+    };
+    assert_eq!(allocate("failed"), cut);
     let unlinked = old.iter().position(|f| f.metadata().unwrap().nlink() == 0).unwrap();
     let mut same = vec![0; bytes[unlinked].len()];
     old[unlinked].read_exact_at(&mut same, 0).unwrap();
@@ -1487,7 +1518,7 @@ fn coalesce_at_quota(fault: bool) {
     drop(old);
     let released = quota(None).1;
     assert!(released < charged);
-    let tip = move_one("complete");
+    let tip = allocate("complete");
     assert_eq!(tip, cut + 1);
     let new_pack = fs::read(&names[unlinked]).unwrap();
     assert_ne!(new_pack, bytes[unlinked]);
@@ -1515,5 +1546,11 @@ fn coalesce_at_quota(fault: bool) {
     expected.fill(0);
     expected[4096..8192].fill(0x11);
     assert_eq!(view.read_volume_snapshot(VOL, [9; 16], 0, expected.len()).unwrap(), expected);
+    if retire_only {
+        expected[..4096].fill(0x22);
+        expected[8192..12288].fill(0x33);
+        assert_eq!(view.read_volume_snapshot(VOL, [10; 16], 0, expected.len()).unwrap(), expected);
+        eprintln!("retired one inode without a map edit while retaining both snapshots");
+    }
     eprintln!("same diskseq {diskseq:?}: {limit} KiB, charged {charged}, after close {released}; exact coalesced cold tip {tip}");
 }

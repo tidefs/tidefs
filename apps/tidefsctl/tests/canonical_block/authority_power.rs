@@ -642,7 +642,8 @@ fn wait_file(path: &str) {
 #[ignore = "requires the isolated two-disk pack-power guest"]
 fn coalesce_power() {
     let point = std::env::var("TIDEFS_TEST_PACK_POWER").unwrap();
-    let published = point == "coalesce-published";
+    let retired = point == "coalesce-retired";
+    let published = retired || point == "coalesce-published";
     assert!(published || point == "coalesce-renamed");
     let tmp = tempfile::tempdir().unwrap();
     fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
@@ -659,7 +660,7 @@ fn coalesce_power() {
     let mut image = snapshot.clone();
     image[..4096].fill(0x22);
     image[8192..12288].fill(0x33);
-    let tip = if published { 11 } else { 10 };
+    let tip = if retired { 12 } else if published { 11 } else { 10 };
     if let Ok(digest) = std::env::var("TIDEFS_TEST_POWER_DIGEST") {
         assert_eq!(root(&f, tip), digest);
         let reader = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
@@ -667,6 +668,9 @@ fn coalesce_power() {
         assert_eq!(view.stamp().generation.get(), tip);
         assert_eq!(view.read_volume(VOL, 0, image.len()).unwrap(), image);
         assert_eq!(view.read_volume_snapshot(VOL, SNAPSHOT, 0, snapshot.len()).unwrap(), snapshot);
+        if retired {
+            assert_eq!(view.read_volume_snapshot(VOL, [0xac; 16], 0, image.len()).unwrap(), image);
+        }
         let stage = f.tier.join(".tidefs-bank-stage-2");
         let group = if published || dest.exists() {
             fs::read(&dest).unwrap()
@@ -676,6 +680,10 @@ fn coalesce_power() {
         assert_eq!(group.len(), 3 * 4096);
         for ordinal in 0..2 {
             let src = f.tier.join(format!("tidefs-bank-{ordinal}.tpack"));
+            if retired && ordinal == 0 {
+                assert!(!src.exists());
+                continue;
+            }
             let bytes = fs::read(src).unwrap();
             assert_eq!(bytes.len(), 8192);
             let begin = (ordinal + 1) * 4096;
@@ -712,7 +720,13 @@ fn coalesce_power() {
     };
     f.job_with_frames("coalesce", Some(token), Some(2));
     if published {
-        assert_eq!(f.wait("complete")["generation"], tip);
+        assert_eq!(f.wait("complete")["generation"], 11);
+        if retired {
+            f.snap(&"ac".repeat(16), token, 11);
+            f.job("retire-one", Some(token));
+            assert_eq!(f.wait("complete")["generation"], tip);
+            assert!(!f.tier.join("tidefs-bank-0.tpack").exists());
+        }
     } else {
         wait_file("/run/gate-hit");
     }
