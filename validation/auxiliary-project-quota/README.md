@@ -330,8 +330,9 @@ TideFS reads the marker from the locked directory inode before it opens
 the member. A marked directory requires matching IDs even if you omit
 `--require-pack-quota-owner`. An unmarked directory remains compatible
 unless you require the marker. TideFS rechecks the admitted marker state
-on the same descriptor before creating an anonymous pack and before
-linking it, even when you omit quota IDs. Adding, removing, or changing
+on the same descriptor before creating an anonymous pack, linking it,
+accepting its receipt, and installing its placement, even when you omit
+quota IDs. Adding, removing, or changing
 the marker, or an error reading it, stops the copy worker without taking
 the volume offline. Renaming a directory preserves its marker; a
 replacement directory does not inherit it. Allow
@@ -344,6 +345,12 @@ can replace the marker, reserve a project ID exclusively on the whole
 filesystem, or restrict older TideFS binaries that do not check the marker.
 Stop the copy worker before changing the marker. The checks are not atomic
 with allocation, linking, or unlinking.
+
+Append `receipt-quota-owner` to change the marker after the linked pack's
+directory sync. The worker must complete its readback but refuse the
+receipt, keep serving from the member, and leave the linked pack and its
+quota charge intact. The test also checks an uninterrupted sibling and
+reopens both volumes.
 
 Append `retire-quota-owner` to change the marker while a verified pack is
 in use. The worker must stop retirement on detach without unlinking or
