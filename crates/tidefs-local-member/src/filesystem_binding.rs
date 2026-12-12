@@ -640,7 +640,7 @@ impl FilesystemVoterMember {
     fn checked_observation(
         &self,
         range: Option<(std::num::NonZeroU64, u64, u32)>,
-    ) -> Result<crate::namespace::CheckedFilesystemRead, Error> {
+    ) -> Result<namespace::CheckedFilesystemRead, Error> {
         let (_, view, _) = self.reader()?.inspect_catalog(0.into(), CatalogUse::VerifyFilesystemBinding)?;
         if view.filesystem_binding != Some(self.selected) {
             return Err(Error::FilesystemBindingMismatch);
