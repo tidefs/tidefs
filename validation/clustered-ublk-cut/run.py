@@ -122,8 +122,10 @@ def stage(opts, report, tmp):
     base.mkdir(); certs.mkdir()
     for name in ('bin', 'dev', 'etc', 'proc', 'sys', 'run', 'state'):
         (base / name).mkdir()
-    for source, dest in [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'),
-                         (opts.ublk, 'ublk.ko'), (HERE / 'init', 'init')]:
+    files = [(opts.cli, 'bin/tidefsctl'), (opts.busybox, 'bin/busybox'), (HERE / 'init', 'init')]
+    if opts.ublk != 'builtin':
+        files.append((opts.ublk, 'ublk.ko'))
+    for source, dest in files:
         p = base / dest
         shutil.copyfile(source, p)
         p.chmod(0o755)
@@ -2483,8 +2485,11 @@ def run(opts, tmp):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('cli', 'kernel', 'busybox', 'ublk', 'out'):
+    for name in ('cli', 'kernel', 'busybox'):
         parser.add_argument(name, type=lambda s: Path(s).resolve())
+    parser.add_argument('ublk', type=lambda s: s if s == 'builtin' else Path(s).resolve(),
+                        help="matching ublk module or 'builtin' for BLK_DEV_UBLK=y")
+    parser.add_argument('out', type=lambda s: Path(s).resolve())
     parser.add_argument('--blocks', type=int, default=1024, choices=range(1, 1025), metavar='1..1024')
     parser.add_argument('--member-mib', type=int, default=1536, metavar='96..2048',
                         help='capacity of each voter member (not the exported volume)')
@@ -2603,6 +2608,8 @@ def main():
     parser.add_argument('--peer-ram-all-voters', action='store_true',
                         help='restart all original voters before admitting the same-dataset successor')
     opts = parser.parse_args()
+    if opts.ublk != 'builtin' and not opts.ublk.is_file():
+        parser.error('ublk must be a matching module file or builtin')
     require(not opts.peer_ram_replace_limit or (opts.same_dataset_peer_ram and not (
             opts.peer_ram_timing or opts.peer_ram_process_loss or opts.peer_ram_all_voters)),
             '--peer-ram-replace-limit requires --same-dataset-peer-ram without other variants')
@@ -2850,6 +2857,9 @@ def main():
         stage(opts, report, tmp)
         with (opts.out / 'sha256.txt').open('x') as out:
             for p in (opts.cli, opts.kernel, opts.ublk, seed):
+                if p == 'builtin':
+                    print('ublk: builtin (included in the kernel hash)', file=out)
+                    continue
                 with p.open('rb') as f:
                     print(hashlib.file_digest(f, 'sha256').hexdigest(), p.name, file=out)
         run(opts, tmp)

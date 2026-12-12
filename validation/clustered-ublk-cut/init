@@ -74,19 +74,21 @@ reader() {
     exec tidefsctl block attach-reader --deployment /deployment.toml --holder "$1" \
         --private-key "/cert/r$2.key" --state-dir "$3" --socket "$3/block.sock" --rdma-route "/reader-$4.json"
 }
-links=0
+iface=
 for p in /sys/class/net/*; do
-    [ "${p##*/}" = lo ] && continue
+    # Built-in tunnel interfaces and loopback have no backing device.
+    [ -e "$p/device" ] || continue
+    driver=$(busybox readlink -f "$p/device/driver") || fail 'unbound private NIC'
+    [ "${driver##*/}" = virtio_net ] && [ -z "$iface" ] || fail 'expected one private virtio NIC'
     iface=${p##*/}
-    if [ "$rxe" = 1 ]; then
-        echo 0 >"/proc/sys/net/ipv6/conf/$iface/addr_gen_mode"
-        echo 0 >"/proc/sys/net/ipv6/conf/$iface/accept_dad"
-    fi
-    ip address add "192.0.2.$slot/24" dev "${p##*/}" || fail network-address
-    ip link set "${p##*/}" up || fail network-up
-    links=$((links+1))
 done
-[ "$links" = 1 ] || fail 'expected one private NIC'
+[ -n "$iface" ] || fail 'expected one private virtio NIC'
+if [ "$rxe" = 1 ]; then
+    echo 0 >"/proc/sys/net/ipv6/conf/$iface/addr_gen_mode"
+    echo 0 >"/proc/sys/net/ipv6/conf/$iface/accept_dad"
+fi
+ip address add "192.0.2.$slot/24" dev "$iface" || fail network-address
+ip link set "$iface" up || fail network-up
 ip link set lo up || fail loopback
 mount -t ext4 /dev/vda /state || fail journal-mount
 mkdir -p /run/tidefs/import /state/private
@@ -373,7 +375,14 @@ recover-return)
     poweroff -f
     ;;
 write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|write-recall|write-planned-recall|write-machine-cut|write-zeroout|read-zeroout|write-retire|write-maintenance|write-learner|write-successor|probe|probe-busy|probe-lost-reader|probe-maintenance|read|read-cut|read-source-kill|read-source-return|read-reply-cut|read-connect-cut|read-leader-cut|read-minority|read-warm-minority|read-same-dataset-ram|read-fragment-cut|read-fragment-recall|read-handoff|read-drain|read-idle-return|read-start-stop|read-late-host-refusal|read-replacement|read-host-refusal|after-idle-reader|handoff|handoff-fragment|withdraw|drain-waiter|read-issue-cut|issue-cut|after-issue-cut)
-    insmod /ublk.ko || fail ublk
+    if [ -f /ublk.ko ]; then
+        insmod /ublk.ko || fail 'load ublk module'
+        ublk_driver=module
+    else
+        ublk_driver=builtin
+    fi
+    [ -c /dev/ublk-control ] || fail 'missing ublk control character device'
+    echo "CUT-UBLK-DRIVER $ublk_driver"
     socket=/state/private/block.sock
     writer() { exec tidefsctl block attach-writer --deployment /deployment.toml \
         --holder "$writer_holder" --private-key /cert/writer.key \

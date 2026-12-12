@@ -28,9 +28,14 @@ python3 validation/clustered-ublk-cut/run.py \
 ```
 
 Supply an x86-64 kernel
-with built-in virtio PCI, block and network and ext4 and a matching,
-uncompressed ublk module. The runner needs Python 3.11+, QEMU with KVM
-access, GNU cpio and gzip, OpenSSL, mkfs.ext4, and a C compiler with static
+with built-in virtio PCI, block and network, and ext4. Pass either the
+matching, uncompressed ublk module or `builtin` for a kernel that builds
+ublk in, such as `linuxKernelStable`. The guest requires a ublk control
+character device before it starts a holder. It configures only the single
+virtio network device; kernel-created virtual links are left untouched.
+RXE modes still require matching external modules in `--rxe-root`. The
+runner needs Python 3.11+, QEMU with KVM access, GNU cpio and gzip, OpenSSL,
+mkfs.ext4, and a C compiler with static
 libc. Use `--accel tcg` only when hardware acceleration is unavailable.
 The output directory must not exist; keep several GiB free on the test host.
 The default 1,536 MiB member size is independent of the exported 64 MiB
