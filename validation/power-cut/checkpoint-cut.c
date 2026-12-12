@@ -186,6 +186,21 @@ int rename(const char *old, const char *new)
     return real(old, new);
 }
 
+/* Leave the published record on tmpfs after disk deletion and Pool release. */
+int unlink(const char *path)
+{
+    int (*real)(const char *) = dlsym(RTLD_NEXT, "unlink");
+    if (!real) _exit(70);
+    const char *basename = strrchr(path, '/');
+    if (basename && !strncmp(path, "/run/tidefs/pools/", sizeof("/run/tidefs/pools/") - 1) &&
+        !strcmp(basename, "/ublk-disk") && real("/arm-ublk-record-unlink") == 0) {
+        int marker = open("/ublk-record-unlink-held", O_WRONLY | O_CREAT | O_EXCL, 0600);
+        if (marker < 0 || close(marker)) _exit(71);
+        if (kill(getpid(), SIGSTOP)) _exit(72);
+    }
+    return real(path);
+}
+
 static _Thread_local int short_export_fd = -1;
 static _Thread_local int export_rollback_fd = -1;
 
@@ -399,6 +414,8 @@ static _Thread_local int selector_fd = -1;
 static _Thread_local off_t selector_offset;
 static _Thread_local uint64_t selector_generation;
 static _Thread_local unsigned char selector_bytes[80];
+static _Thread_local unsigned char selector_prior[80];
+static _Thread_local int named_pack_selector;
 
 // Lose completion of the resize's selecting barrier, not a trailing
 // full sync that the verified raw singleton can omit.
@@ -637,6 +654,19 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
     }
     if (fd == selector_fd && offset == selector_offset && n == sizeof(selector_bytes)) {
         if (memcmp(buf, selector_bytes, sizeof(selector_bytes))) _exit(36);
+        if (named_pack_selector) {
+            unsigned char peer[80], witness[80];
+            off64_t peer_offset = 282624 + ((selector_offset - 282624) ^ 4096);
+            if (real(fd, peer, sizeof(peer), peer_offset) != sizeof(peer) ||
+                real(fd, witness, sizeof(witness), 290816) != sizeof(witness) ||
+                memcmp(witness, selector_bytes, sizeof(witness))) _exit(35);
+            if (!memcmp(peer, selector_prior, sizeof(peer)))
+                mark("named-pack-first-selector-synced", selector_offset, selector_generation);
+            else if (!memcmp(peer, selector_bytes, sizeof(peer)))
+                mark("named-pack-joint-selectors-synced", selector_offset, selector_generation);
+            else _exit(35);
+            for (;;) pause();
+        }
         mark("mixed-first-member-selected", selector_offset, selector_generation);
         for (;;) pause();
     }
@@ -720,6 +750,15 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
 static _Thread_local int release_inventory_fd = -1;
 static _Thread_local unsigned char release_inventory_first[88], release_inventory_prior[88];
 static _Thread_local off64_t release_inventory_offset;
+static _Thread_local int named_pack_inventory;
+
+static _Thread_local int release_retire_fd = -1;
+static _Thread_local off64_t release_retire_offset;
+static _Thread_local unsigned char release_retire_header[96];
+
+static _Thread_local int release_seal_fd = -1;
+static _Thread_local off64_t release_seal_offset;
+static _Thread_local unsigned char release_seal_selector[88], release_seal_prior[88];
 
 static _Thread_local int mirror_inventory_fd = -1;
 static _Thread_local unsigned char mirror_inventory_selector[88];
@@ -731,6 +770,31 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
     if (!real) _exit(33);
     int span = count == 88 && (offset == 274432 || offset == 278528) &&
                !memcmp(buf, "TFRAWSEL", 8);
+    if (span && !access("/named-pack-inventory", F_OK)) {
+        struct stat target, opened;
+        if (stat("/dev/vdc", &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode) ||
+            target.st_rdev != opened.st_rdev) _exit(68);
+        unsigned char prior[88], other[88], descriptor[80];
+        off64_t peer = 274432 + ((offset - 274432) ^ 4096);
+        uint64_t tip = le64_at((const unsigned char *)buf + 16);
+        uint64_t generation = le64_at((const unsigned char *)buf + 8);
+        if (pread(fd, prior, sizeof prior, offset) != sizeof prior ||
+            pread(fd, other, sizeof other, peer) != sizeof other ||
+            memcmp(prior, other, sizeof prior) || memcmp(prior, "TFRAWSEL", 8) ||
+            le64_at(prior + 8) != generation - 1 ||
+            pread(fd, descriptor, sizeof descriptor, tip) != sizeof descriptor ||
+            memcmp(descriptor, "TFRAWDES", 8) || le64_at(descriptor + 8) != generation ||
+            le64_at(descriptor + 72) == 0) _exit(68);
+        if (!access("/cut-before-selection", F_OK)) {
+            mark("named-pack-before-first-inventory", offset, generation);
+            for (;;) pause();
+        }
+        release_inventory_fd = fd;
+        release_inventory_offset = offset;
+        named_pack_inventory = 1;
+        memcpy(release_inventory_prior, other, sizeof other);
+        memcpy(release_inventory_first, buf, count);
+    }
     if (span && le64_at((const unsigned char *)buf + 8) == 3 && offset == 278528 &&
         (!access("/cut-release-before-inventory", F_OK) ||
          !access("/cut-release-first-inventory", F_OK))) {
@@ -753,6 +817,30 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
         release_inventory_offset = offset;
         memcpy(release_inventory_prior, other, sizeof other);
         memcpy(release_inventory_first, buf, count);
+    }
+    if (span && offset == 278528 && le64_at((const unsigned char *)buf + 8) == 3 &&
+        (!access("/cut-release-before-seal", F_OK) ||
+         !access("/cut-release-first-seal", F_OK))) {
+        struct stat target, opened;
+        if (stat("/dev/vda", &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode)) _exit(68);
+        if (target.st_rdev == opened.st_rdev) {
+            unsigned char prior[88], other[88], descriptor[80];
+            uint64_t tip = le64_at((const unsigned char *)buf + 16);
+            if (pread(fd, prior, sizeof prior, offset) != sizeof prior ||
+                pread(fd, other, sizeof other, 274432) != sizeof other ||
+                memcmp(prior, other, sizeof prior) || memcmp(prior, "TFRAWSEL", 8) ||
+                le64_at(prior + 8) != 2 || pread(fd, descriptor, sizeof descriptor, tip) != sizeof descriptor ||
+                memcmp(descriptor, "TFRAWDES", 8) || le64_at(descriptor + 8) != 3 ||
+                le64_at(descriptor + 72) != 0) _exit(68);
+            if (!access("/cut-release-before-seal", F_OK)) {
+                mark("release-before-seal", offset, 3);
+                for (;;) pause();
+            }
+            release_seal_fd = fd;
+            release_seal_offset = offset;
+            memcpy(release_seal_selector, buf, count);
+            memcpy(release_seal_prior, other, sizeof other);
+        }
     }
     if (span && !access("/mirror-inventory-cut-armed", F_OK)) {
         uint64_t generation = le64_at((const unsigned char *)buf + 8);
@@ -827,7 +915,9 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
     if (count == sizeof(selector_bytes) && (offset == 282624 || offset == 286720) &&
         access("/cut-selector", F_OK) == 0 && access("/arm", F_OK) == 0) {
         struct stat target, opened;
-        if (stat("/dev/vda", &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
+        int named_pack = access("/named-pack-selector", F_OK) == 0;
+        if (stat(named_pack ? "/dev/vdc" : "/dev/vda", &target) ||
+            fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
             _exit(34);
         if (opened.st_rdev != target.st_rdev && access("/hold-peer-selection", F_OK) == 0) {
             struct stat peer;
@@ -841,6 +931,26 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
             memcpy(&birth, (const char *)buf + 8, sizeof(birth));
             selector_generation = le64toh(selector_generation);
             if (!selector_generation || !le64toh(birth)) _exit(35);
+            if (named_pack && selector_fd < 0) {
+                unsigned char peer[80], witness[80];
+                off64_t peer_offset = 282624 + ((offset - 282624) ^ 4096);
+                if (pread(fd, selector_prior, sizeof(selector_prior), offset) != sizeof(selector_prior) ||
+                    pread(fd, peer, sizeof(peer), peer_offset) != sizeof(peer) ||
+                    pread(fd, witness, sizeof(witness), 290816) != sizeof(witness) ||
+                    memcmp(selector_prior, peer, sizeof(peer)) ||
+                    le64_at(selector_prior) >= selector_generation ||
+                    memcmp(witness, buf, sizeof(witness))) _exit(35);
+                if (!access("/cut-before-selection", F_OK)) {
+                    mark("named-pack-before-first-selector", offset, selector_generation);
+                    for (;;) pause();
+                }
+                named_pack_selector = 1;
+            } else if (named_pack && named_pack_selector) {
+                // Preserve the first write's offset across a joint write.
+                if (count != (size_t)sizeof(selector_bytes) || offset == selector_offset ||
+                    memcmp(buf, selector_bytes, count)) _exit(35);
+                return real(fd, buf, count, offset);
+            }
             if (access("/count-prepared-root-readback", F_OK) == 0) {
                 if (fd != root_readback.fd || le64toh(birth) != root_readback.receipt_birth ||
                     root_readback.prefixes != 1) _exit(87);
@@ -913,6 +1023,19 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
             memcpy(lose_first_expected, buf, count);
         }
     }
+    const unsigned char *raw = buf;
+    if (n == (ssize_t)count && count >= 224 && !memcmp(raw, "VLOSREC1", 8) &&
+        raw[10] == 3 && !raw[11] && le64_at(raw + 24) == 0 &&
+        !access("/cut-release-mirror-retirement", F_OK)) {
+        struct stat target, opened;
+        if (stat("/dev/vda", &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
+            _exit(68);
+        if (target.st_rdev == opened.st_rdev) {
+            release_retire_fd = fd;
+            release_retire_offset = offset;
+            memcpy(release_retire_header, raw, sizeof release_retire_header);
+        }
+    }
     if (n >= 0 && (size_t)n == count && access("/arm", F_OK) == 0)
         observe_checkpoint_batch(fd, buf, count, offset);
     return n;
@@ -922,15 +1045,37 @@ int fdatasync(int fd)
 {
     int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
     if (!real) _exit(23);
+    if (fd >= 0 && fd == release_retire_fd) {
+        int rc = real(fd);
+        if (rc) return rc;
+        unsigned char header[sizeof release_retire_header];
+        if (pread(fd, header, sizeof header, release_retire_offset) != sizeof header ||
+            memcmp(header, release_retire_header, sizeof header)) _exit(68);
+        mark("mirror-release-left-retirement-synced", release_retire_offset, le64_at(header + 16));
+        for (;;) pause();
+    }
     if (fd >= 0 && fd == release_inventory_fd) {
         unsigned char first[88], prior[88];
+        off64_t peer = 274432 + ((release_inventory_offset - 274432) ^ 4096);
         int rc = real(fd);
         if (rc) return rc;
         if (pread(fd, first, sizeof first, release_inventory_offset) != sizeof first ||
-            pread(fd, prior, sizeof prior, 274432) != sizeof prior ||
+            pread(fd, prior, sizeof prior, peer) != sizeof prior ||
             memcmp(first, release_inventory_first, sizeof first) ||
             memcmp(prior, release_inventory_prior, sizeof prior)) _exit(68);
-        mark("release-first-inventory-synced", release_inventory_offset, 3);
+        mark(named_pack_inventory ? "named-pack-first-inventory-synced" : "release-first-inventory-synced",
+             release_inventory_offset, le64_at(first + 8));
+        for (;;) pause();
+    }
+    if (fd >= 0 && fd == release_seal_fd) {
+        unsigned char first[88], prior[88];
+        int rc = real(fd);
+        if (rc) return rc;
+        if (pread(fd, first, sizeof first, release_seal_offset) != sizeof first ||
+            pread(fd, prior, sizeof prior, 274432) != sizeof prior ||
+            memcmp(first, release_seal_selector, sizeof first) ||
+            memcmp(prior, release_seal_prior, sizeof prior)) _exit(68);
+        mark("release-first-seal-synced", release_seal_offset, 3);
         for (;;) pause();
     }
     if (fd >= 0 && fd == mirror_inventory_fd) {

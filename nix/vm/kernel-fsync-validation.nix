@@ -1,6 +1,6 @@
 # TideFS: kernel fsync/syncfs durability validation in QEMU.
 #
-# Builds the kmod-posix-vfs kernel module against Linux 7.0, boots a
+# Builds the kmod-posix-vfs kernel module against the pinned stable Linux, boots a
 # QEMU guest with persistent virtio-blk backing storage across an actual
 # power-loss cycle, and exercises fsync(2), fdatasync(2), and syncfs(2)
 # against the mounted TideFS kernel filesystem.
@@ -16,7 +16,7 @@
 # Validation tier: full-kernel (Tier 5) QEMU guest with power-loss cycle.
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
   tidefsPackage,
 }:
 
@@ -42,11 +42,11 @@ let
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     GZIP="${pkgs.gzip}/bin/gzip"
     LDD_BIN="${pkgs.lib.getBin pkgs.glibc}/bin/ldd"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
     FSYNC_HELPER="${fsyncHelperBin}/bin/tidefs-fsync-guest-helper"
     TIDEFSCTL="${tidefsPackage}/bin/tidefsctl"
     GLIBC_LIB="${pkgs.glibc}/lib"
@@ -68,7 +68,7 @@ TIDEFS_FSYNC_PASSED=0
 TIDEFS_FSYNC_FAILED=0
 TIDEFS_FSYNC_BLOCKED=1
 TIDEFS_FSYNC_BLOCKER=$blocker
-TIDEFS_FSYNC_KERNEL=${linuxKernel_7_0.version}
+TIDEFS_FSYNC_KERNEL=${linuxKernelStable.version}
 TIDEFS_FSYNC_TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 SUMMEOF
       printf 'BLOCKED: %s -- %s\n' "$blocker" "$detail" > "$SUMMARY_DIR/blocker.log"
@@ -144,7 +144,7 @@ USAGE
     else
       echo "BLOCKED: tidefs_posix_vfs.ko not found"
       echo "  Looked in: $MODULE_DIR"
-      echo "  Build the kmod first with the linux_7_0 kernel tree."
+      echo "  Build the kmod first with the pinned_linux kernel tree."
       write_blocked_summary "module_missing" "tidefs_posix_vfs.ko not found in $MODULE_DIR"
       exit 1
     fi
@@ -681,7 +681,7 @@ TIDEFS_FSYNC_STATUS=$SUMMARY_STATUS
 TIDEFS_FSYNC_PASSED=$TOTAL_PASS
 TIDEFS_FSYNC_FAILED=$TOTAL_FAIL
 TIDEFS_FSYNC_BLOCKED=$TOTAL_BLOCKED
-TIDEFS_FSYNC_KERNEL=${linuxKernel_7_0.version}
+TIDEFS_FSYNC_KERNEL=${linuxKernelStable.version}
 TIDEFS_FSYNC_TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 SUMMEOF
 

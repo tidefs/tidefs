@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-scrub-wave-') as scratch:
                 name = path.read_text().strip()
             except FileNotFoundError:
                 continue
-            if name.startswith('tidefs-scrub-'):
+            if name.startswith('tidefs-content-'):
                 names.append(name)
         return sorted(names)
 
@@ -73,7 +73,9 @@ with tempfile.TemporaryDirectory(prefix='tidefs-scrub-wave-') as scratch:
 
         def start_mount(*flags):
             with log.open('wb') as out:
-                child = sp.Popen([ctl,'pool','mount',name,mount,*flags,'--devices',member],stdin=sp.DEVNULL,stdout=out,stderr=sp.STDOUT,env=env)
+                child = sp.Popen([ctl, 'pool', 'import', name, '--foreground', '--mountpoint', mount,
+                                  '--active-worker-limit', '4', *flags, '--devices', member],
+                                 stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT, env=env)
             deadline = time.monotonic() + 15
             while time.monotonic() < deadline and child.poll() is None:
                 if is_mounted():

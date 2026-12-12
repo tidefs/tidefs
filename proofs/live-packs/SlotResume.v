@@ -27,6 +27,42 @@ Redirect "slot_resume" Eval vm_compute in (concat " && " (map nm checks)).
 Definition and_expr := concat " && " (map (fun c=>match c with Valid=>"valid"|Complete=>"complete" end) installation_checks).
 Redirect "slot_install" Eval vm_compute in and_expr.
 
+(* Exhausting the prefix is enough to finish a pressure walk, but it does
+   not fund a pack transaction. Only an exact, unspent cut with the full
+   append deficit can install a grant for the metadata successor. The owner
+   lock covers installation, repeated metadata admission, and publication. *)
+Definition pack_metadata_grant valid full := valid && full.
+Theorem pack_metadata_grant_funds_successor valid frames suffix granted :
+  pack_metadata_grant valid (Nat.eqb granted (frames - suffix)) = true ->
+  valid = true /\ frames <= suffix + granted.
+Proof.
+  unfold pack_metadata_grant. rewrite andb_true_iff, Nat.eqb_eq.
+  intros [V G]; split; [exact V|lia].
+Qed.
+Theorem pack_metadata_no_partial_grant valid : pack_metadata_grant valid false = false.
+Proof. apply andb_false_r. Qed.
+Print Assumptions pack_metadata_grant_funds_successor.
+Print Assumptions pack_metadata_no_partial_grant.
+Redirect "pack_metadata_grant" Eval vm_compute in (concat " && " ["valid"; "full"]).
+
+(* A pack dispatch holds the owner lock. On success it has advanced the
+   root, so a queued pressure walk was captured against an earlier root.
+   A blocked or failed dispatch alone does not imply this. *)
+Definition after_pack {A} (published : bool) (pending : option A) :=
+  if published then None else pending.
+
+Theorem publication_retires_stale_walk (queued before after : nat) :
+  queued <= before -> before < after ->
+  queued <> after /\ after_pack true (Some queued) = None.
+Proof. split; [lia | reflexivity]. Qed.
+
+Theorem no_publication_keeps_walk {A} (pending : option A) :
+  after_pack false pending = pending.
+Proof. reflexivity. Qed.
+
+Print Assumptions publication_retires_stale_walk.
+Print Assumptions no_publication_keeps_walk.
+
 (* Below the guest ABI, only exact whole-operation NoSpace may offer a mark.
    IOERR alone loses the distinction between space and integrity failure;
    a pressure signal never changes the guest reply or replays its request. *)
@@ -57,3 +93,28 @@ Definition capacity_cut_rust :=
   if can_change_placement true && negb (can_change_placement false)
   then "same_root" else "false".
 Redirect "pack_capacity_cut" Eval vm_compute in capacity_cut_rust.
+
+(* Exact placement identities stand for already admitted pack rows. A
+   disjoint failed allocation is not evidence against any of those rows. *)
+Definition growth_refusal (resident current failed : list (nat * nat)) :=
+  resident <> [] /\ incl resident current /\
+  (forall ordinal frame replacement, In (ordinal, frame) resident ->
+    ~ In (ordinal, replacement) failed).
+
+Theorem growth_refusal_allows_an_earlier_hole ordinal later frame added :
+  ordinal < later ->
+  growth_refusal [(later, frame)] [(ordinal, added); (later, frame)] [(ordinal, added)].
+Proof.
+  intros Earlier. unfold growth_refusal, incl. simpl.
+  split; [discriminate|]. split; [intuition|].
+  intros q f r [Resident | []] [Failed | []].
+  inversion Resident; inversion Failed; subst; lia.
+Qed.
+
+Theorem rebuilding_a_resident_is_not_growth resident current failed ordinal frame replacement :
+  In (ordinal, frame) resident -> In (ordinal, replacement) failed ->
+  ~ growth_refusal resident current failed.
+Proof. intros H F [_ [_ D]]. exact (D _ _ _ H F). Qed.
+
+Print Assumptions growth_refusal_allows_an_earlier_hole.
+Print Assumptions rebuilding_a_resident_is_not_growth.

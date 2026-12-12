@@ -3,19 +3,25 @@
 set -eu
 bb=/bin/busybox
 pool=mirrorcut
-object_count() {
+read_status() {
     attempts=0
     until tidefsctl pool status "$pool" --json > /release-status; do
         $bb grep -Eq 'owner_busy|live Pool owner busy' /release-status || { $bb cat /release-status; return 1; }
         attempts=$((attempts+1)); [ "$attempts" -lt 40 ]; $bb sleep 0.05
     done
-    $bb sed -n 's/.*"object_count":[[:space:]]*\([0-9][0-9]*\).*/\1/p' /release-status
+}
+status_number() {
+    $bb sed -n 's/.*"'"$1"'":[[:space:]]*\([0-9][0-9]*\).*/\1/p' /release-status
+}
+object_count() {
+    read_status || return 1
+    status_number object_count
 }
 inventory_generation() {
     # The disposable guest is little-endian x86. Observe both fixed seats;
     # a torn or split pair is not an indication of completed publication.
-    a=$($bb od -An -tu8 -N8 -j274440 /dev/vda)
-    b=$($bb od -An -tu8 -N8 -j278536 /dev/vda)
+    a=$($bb od -An -tu8 -N8 -j274440 "$1")
+    b=$($bb od -An -tu8 -N8 -j278536 "$1")
     set -- $a $b
     [ "$#" = 2 ] && [ "$1" = "$2" ] && echo "$1"
 }
@@ -40,17 +46,24 @@ finish-scrub)
     ;;
 held)
     if [ "${M2_RELEASE_PRESSURE:-}" = release ]; then
-        [ "$(inventory_generation)" = 2 ]
+        [ "$(inventory_generation /dev/vda)" = 2 ]
+        if [ "${M2_RELEASE_MIRROR:-}" = 1 ]; then
+            [ "$(inventory_generation /dev/vdb)" = 2 ]
+        fi
     fi
     count=$(object_count)
     plans=1
+    [ "$(status_number pending_plans)" = 0 ]
+    [ "$(status_number pending_objects)" = 0 ]
     if [ "${M2_RELEASE_OVERSIZED:-}" = 1 ]; then
         tidefsctl volume destroy "$pool/oversized" > /destroy-large.log
         $bb cat /destroy-large.log
-        expected=$($bb sed -n 's/.*candidates=\([0-9][0-9]*\) handed_off=0 pending_objects=\1 pending_plans=1 secure_erasure=false$/\1/p' /destroy-large.log)
+        expected=$($bb sed -n 's/.*candidates=\([0-9][0-9]*\) handed_off=0 pending_objects=\1 pending_plans=[0-9][0-9]* secure_erasure=false$/\1/p' /destroy-large.log)
         [ "$expected" -gt 1024 ]
-        echo "M2:mixed-release-oversized candidates=$expected"
-        plans=2
+        plans=$(((expected + 1023) / 1024))
+        $bb grep -Fq "candidates=$expected handed_off=0 pending_objects=$expected pending_plans=$plans secure_erasure=false" /destroy-large.log
+        echo "M2:mixed-release-oversized candidates=$expected plans=$plans"
+        plans=$((plans + 1))
     elif [ "${M2_RELEASE_SCRUB:-}" = 1 ]; then
         tidefsctl volume destroy "$pool/pinned" > /destroy-pinned.log
         $bb cat /destroy-pinned.log
@@ -62,10 +75,18 @@ held)
     $bb grep -Eq "candidates=[1-9][0-9]* handed_off=0 pending_objects=[1-9][0-9]* pending_plans=$plans secure_erasure=false$" /destroy-release.log
     after=$(object_count)
     [ "$after" -ge "$count" ]
+    debt=$($bb sed -n 's/.* pending_objects=\([0-9][0-9]*\) pending_plans=.*/\1/p' /destroy-release.log)
+    [ "$(status_number pending_plans)" = "$plans" ]
+    [ "$(status_number pending_objects)" = "$debt" ]
+    tidefsctl pool status "$pool" > /release-status-text
+    $bb grep -Fxq "  volume reclaim: pending_plans=$plans pending_objects=$debt" /release-status-text
+    echo "M2:volume-reclaim-debt-held plans=$plans objects=$debt"
     echo "$after" >/release-before
     case "${M2_RELEASE_CUT:-}" in
         before) : >/cut-release-before-inventory;;
         first) : >/cut-release-first-inventory;;
+        mirror) : >/cut-release-mirror-retirement;;
+        before-seal|first-seal) : >"/cut-release-$M2_RELEASE_CUT";;
         '') :;;
         *) exit 2;;
     esac
@@ -73,9 +94,13 @@ held)
     ;;
 refill)
     for i in $($bb seq 1 80); do
-        generation=$(inventory_generation) || generation=0
-        if [ "$generation" -gt 2 ]; then
-            echo "M2:mixed-release-inventory $generation"
+        generation=$(inventory_generation /dev/vda) || generation=0
+        peer=$generation
+        if [ "${M2_RELEASE_MIRROR:-}" = 1 ]; then
+            peer=$(inventory_generation /dev/vdb) || peer=0
+        fi
+        if [ "$generation" -gt 2 ] && [ "$peer" -gt 2 ]; then
+            echo "M2:mixed-release-inventory $generation $peer"
             exit 0
         fi
         $bb sleep 0.25
@@ -85,9 +110,20 @@ refill)
     ;;
 drain)
     before=$($bb cat /release-before)
-    for i in $($bb seq 1 36); do
+    polls=36
+    [ "${M2_RELEASE_OVERSIZED:-}" != 1 ] || polls=600
+    for i in $($bb seq 1 "$polls"); do
         after=$(object_count)
+        plans=$(status_number pending_plans)
+        debt=$(status_number pending_objects)
         if [ "$after" -le "$((before-8))" ]; then
+            if [ "${M2_RELEASE_SCRUB:-}" != 1 ]; then
+                if [ "$plans:$debt" != 0:0 ]; then
+                    $bb sleep 0.25
+                    continue
+                fi
+                echo M2:volume-reclaim-debt-drained
+            fi
             echo "M2:mixed-release-drained objects=$before:$after"
             if [ "${M2_RELEASE_SCRUB:-}" = 1 ]; then
                 exec "$0" finish-scrub 16
@@ -96,7 +132,7 @@ drain)
         fi
         $bb sleep 0.25
     done
-    echo "M2:mixed-release-stranded objects=$before:$after"
+    echo "M2:mixed-release-stranded objects=$before:$after plans=$plans debt=$debt"
     exit 1
     ;;
 *) exit 2;;

@@ -77,6 +77,8 @@ pub struct PackDirectory {
     #[cfg(target_os = "linux")]
     quota_ceilings: Option<PackQuotaCeilings>,
     #[cfg(target_os = "linux")]
+    inode_ceilings: Option<PackQuotaCeilings>,
+    #[cfg(target_os = "linux")]
     quota_owner: Option<QuotaOwnerMarker>,
 }
 
@@ -88,7 +90,7 @@ pub struct PackQuotaIdentity {
     pub group: std::num::NonZeroU32,
 }
 
-/// Maximum operator-approved quota limits, in KiB, for pack staging and publication.
+/// Maximum operator-approved project and group quotas in the caller’s units.
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug)]
 pub struct PackQuotaCeilings {
@@ -162,12 +164,19 @@ fn is_capacity_error(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::EDQUOT | libc::ENOSPC))
 }
 
-fn prepare_error(error: io::Error) -> Error {
+pub(super) fn prepare_error(error: io::Error) -> Error {
     // Only the Linux temporary file is anonymous.
     if cfg!(target_os = "linux") && is_capacity_error(&error) {
         return Error::AnonymousPackCapacity(error);
     }
     error.into()
+}
+fn stage_io_error(error: io::Error) -> Error {
+    // These transfers precede link. Only Linux stages on an unnamed inode.
+    if cfg!(target_os = "linux") && error.raw_os_error() == Some(libc::EIO) {
+        return Error::AnonymousPackIo(error);
+    }
+    prepare_error(error)
 }
 fn linked_readback_error(error: Error) -> Error {
     match error {
@@ -195,6 +204,15 @@ struct CheckedPack<'a> {
     count: u32,
 }
 impl<'a> PackRead<'a> {
+    fn read_header(&mut self, p: &'a PackedFrame, file: &File, bytes: &mut [u8]) -> Result<(), Error> {
+        // A failed exact header transfer leaves no verified header for any
+        // frame in this pack. Neither a wide read nor a body read can set it.
+        file.read_exact_at(bytes, 0).inspect_err(|_| {
+            self.rejected_header = Some((p.id, p.pin.as_ref()));
+        })?;
+        Ok(())
+    }
+
     fn check_header(&mut self, p: &'a PackedFrame, bytes: &[u8], len: u64) -> Result<u32, Error> {
         PackDirectory::check_header(bytes, len, p.id).inspect_err(|_| {
             self.rejected_header = Some((p.id, p.pin.as_ref()));
@@ -238,23 +256,24 @@ impl<'a> PackRead<'a> {
                 if !paired {
                     // Retry the exact sectors on the same pinned inode. A
                     // failed pair supplies no bytes to either check.
-                    file.read_exact_at(header, 0)?;
+                    self.read_header(p, &file, header)?;
                 }
                 let count = self.check_header(p, header, len)?;
-                if !paired {
-                    file.read_exact_at(bytes, BLOCK)?;
-                }
                 self.opened = Some(CheckedPack {
                     pin: &p.pin,
                     id: p.id,
                     file,
                     count,
                 });
+                if !paired {
+                    let opened = self.opened.as_ref().unwrap();
+                    opened.file.read_exact_at(bytes, BLOCK)?;
+                }
                 // A checked header does not authenticate even the adjacent frame.
                 return Ok(consume(verify(&p.frame, bytes)?));
             }
             let mut header = [0; FRAME_BYTES];
-            file.read_exact_at(&mut header, 0)?;
+            self.read_header(p, &file, &mut header)?;
             let count = self.check_header(p, &header, len)?;
             self.opened = Some(CheckedPack {
                 pin: &p.pin,
@@ -318,6 +337,8 @@ impl PackDirectory {
             #[cfg(target_os = "linux")]
             quota_ceilings: None,
             #[cfg(target_os = "linux")]
+            inode_ceilings: None,
+            #[cfg(target_os = "linux")]
             quota_owner: None,
         }
     }
@@ -331,10 +352,15 @@ impl PackDirectory {
         volume: [u8; 16],
         identity: Option<PackQuotaIdentity>,
         ceilings: Option<PackQuotaCeilings>,
+        inode_ceilings: Option<PackQuotaCeilings>,
         require_owner: bool,
     ) -> Result<Self, Error> {
         let dir = Self::lock_directory(path, true)?;
         let marker = quota_owner(&dir)?;
+        if inode_ceilings.is_some() && ceilings.is_none() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput,
+                "auxiliary pack inode ceilings require block ceilings").into());
+        }
         match &marker {
             Some(marker) => {
                 let expected = identity.ok_or_else(quota_owner_mismatch)?;
@@ -351,33 +377,58 @@ impl PackDirectory {
         let mut store = Self::from_locked(dir);
         store.quota = identity;
         store.quota_ceilings = ceilings;
-        store.check_directory_quota()?;
+        store.inode_ceilings = inode_ceilings;
         store.quota_owner = marker;
+        store.check_quota_limits()?;
         Ok(store)
     }
 
     #[cfg(target_os = "linux")]
     fn check_directory_quota(&self) -> Result<(), Error> {
-        if let Some(expected) = &self.quota_owner {
-            let current = quota_owner(&self.dir)?;
-            if !current.is_some_and(|marker| marker.bytes() == expected.bytes()) {
-                return Err(quota_owner_mismatch());
-            }
+        self.check_directory_owner()?;
+        self.check_quota_limits()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn check_directory_owner(&self) -> Result<(), Error> {
+        // Every worker pins the marker state it admitted, even when it
+        // requested no quota IDs. A new owner requires fresh admission.
+        let current = quota_owner(&self.dir)?;
+        if current.as_ref().map(QuotaOwnerMarker::bytes)
+            != self.quota_owner.as_ref().map(QuotaOwnerMarker::bytes)
+        {
+            return Err(quota_owner_mismatch());
         }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn check_quota_limits(&self) -> Result<(), Error> {
         if let Some(expected) = self.quota {
             expected.check(&self.dir, true)?;
         }
         if let Some(ceilings) = self.quota_ceilings {
             let expected = self.quota.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput,
                 "auxiliary pack hard ceilings require a quota identity"))?;
-            let (project, group) = tidefs_linux_fsverity::quota::hard_block_limits(
-                &self.dir, expected.project.get(), expected.group.get(),
+            let (project, group) = tidefs_linux_fsverity::quota::hard_limits(
+                &self.dir, expected.project.get(), expected.group.get(), self.inode_ceilings.is_some(),
             ).map_err(|e| io::Error::other(format!("cannot verify auxiliary pack hard quotas: {e}")))?;
-            if project > ceilings.project.get() || group > ceilings.group.get() {
+            if project.blocks_kib > ceilings.project.get() || group.blocks_kib > ceilings.group.get() {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!(
-                    "auxiliary pack hard quotas exceed declared ceilings: project {project}/{} KiB, group {group}/{} KiB",
-                    ceilings.project, ceilings.group,
+                    "auxiliary pack hard quotas exceed declared ceilings: project {}/{} KiB, group {}/{} KiB",
+                    project.blocks_kib, ceilings.project, group.blocks_kib, ceilings.group,
                 )).into());
+            }
+            if let Some(ceilings) = self.inode_ceilings {
+                let (Some(project), Some(group)) = (project.inodes, group.inodes) else {
+                    return Err(io::Error::other("cannot verify both auxiliary pack hard inode limits").into());
+                };
+                if project > ceilings.project.get() || group > ceilings.group.get() {
+                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!(
+                        "auxiliary pack hard inode quotas exceed declared ceilings: project {project}/{}, group {group}/{}",
+                        ceilings.project, ceilings.group,
+                    )).into());
+                }
             }
         }
         Ok(())
@@ -465,16 +516,19 @@ impl PackDirectory {
                 Part::Body => {
                     for (i, (_, b)) in frames.iter().enumerate() {
                         f.write_all_at(b, (i as u64 + 1) * BLOCK)
-                            .map_err(prepare_error)?;
+                            .map_err(stage_io_error)?;
                     }
                 }
-                Part::Header => f.write_all_at(&h, 0).map_err(prepare_error)?,
-                Part::Sync => f.sync_all().map_err(prepare_error)?,
+                Part::Header => f.write_all_at(&h, 0).map_err(stage_io_error)?,
+                Part::Sync => f.sync_all().map_err(stage_io_error)?,
                 Part::Link => {
                     #[cfg(target_os = "linux")]
                     {
                         use rustix::fs::{linkat, AtFlags, CWD};
                         self.check_directory_quota()?;
+                        if let Some(expected) = self.quota {
+                            expected.check(&f, false)?;
+                        }
                         use std::os::fd::AsRawFd;
                         // Open the same inode read-only before linking. If this
                         // fails, no name needs cleanup. The writable stage never

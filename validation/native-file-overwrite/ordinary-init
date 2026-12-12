@@ -1,0 +1,103 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+umask 077
+export PATH=/bin LC_ALL=C
+bb=/bin/busybox
+# Fixed public fixture key; never use it for an installed pool.
+export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$($bb printf '%064d' 0 | $bb sed 's/00/42/g')
+$bb mount -t devtmpfs dev /dev
+exec </dev/console >/dev/console 2>&1
+trap 'rc=$?; echo "NFW:exit=$rc"; $bb poweroff -f' EXIT
+$bb mount -t proc proc /proc
+$bb mount -t sysfs sys /sys
+[ "$($bb cat /sys/block/vda/serial)" = tidefs-nfw-scratch ]
+$bb mkdir -p /run/tidefs /child
+p=nativebench
+target=$p/data
+phase=$($bb sed -n 's/.* tidefs_nfw=\([a-z-]*\).*/\1/p' /proc/cmdline)
+case "$phase" in
+ordinary-*) dev=/dev/vda; size=/sys/block/vda/size;;
+zfs-*) dev=/dev/vda1; size=/sys/block/vda/vda1/size;;
+*) exit 2;;
+esac
+[ -b "$dev" ]
+[ "$($bb cat "$size")" = 524288 ]
+
+fuse_import() {
+    tidefsctl pool import "$p" --foreground --mountpoint /mnt --devices "$dev" >/owner.log 2>&1 &
+    pid=$!
+    i=0
+    until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; do
+        i=$((i + 1)); [ "$i" -lt 400 ] && kill -0 "$pid" || { $bb cat /owner.log; return 1; }
+        $bb sleep 0.05
+    done
+    tidefsctl filesystem mount "$target" /child
+}
+
+fuse_export() {
+    tidefsctl filesystem umount "$target"
+    tidefsctl pool export "$p"
+    wait "$pid"
+}
+
+load_zfs() {
+    $bb insmod /spl.ko
+    $bb insmod /zfs.ko
+}
+
+case "$phase" in
+ordinary-seed)
+    tidefsctl pool create --zero "$p" --no-mount --devices "$dev"
+    tidefsctl filesystem create "$target" --no-mount --devices "$dev"
+    fuse_import
+    workload seed /child/overwrite
+    fuse_export
+    echo NFW:seeded
+    exit 0;;
+ordinary-cut|ordinary-recover)
+    $bb insmod /vfs.ko
+    if [ "$phase" = ordinary-cut ]; then set -- --range-writes; else set -- --read-only; fi
+    tidefsctl pool import "$p" --owner kernel "$@" --no-mount --devices "$dev"
+    tidefsctl filesystem mount "$target" /mnt --owner kernel "$@"
+    $bb grep -q ' /mnt .* - tidefs ' /proc/self/mountinfo
+    if [ "$phase" = ordinary-recover ]; then
+        workload verify /mnt/overwrite
+        $bb umount /mnt
+        tidefsctl pool export "$p" --owner kernel
+        fuse_import
+        workload verify /child/overwrite
+        fuse_export
+        echo NFW:recovered-exact-bytes
+        exit 0
+    fi;;
+zfs-seed)
+    load_zfs
+    zfs version
+    zpool create -m none -o cachefile=none -o ashift=12 "$p" "$dev"
+    zfs create -o mountpoint=/mnt -o compression=off -o dedup=off -o atime=off \
+        -o recordsize=4K -o sync=standard "$target"
+    for pair in atime:off compression:off dedup:off recordsize:4096 sync:standard; do
+        [ "$(zfs get -Hp -o value "${pair%:*}" "$target")" = "${pair#*:}" ]
+    done
+    $bb grep -q ' /mnt .* - zfs ' /proc/self/mountinfo
+    workload seed /mnt/overwrite
+    zpool export "$p"
+    echo NFW:seeded
+    exit 0;;
+zfs-cut|zfs-recover)
+    load_zfs
+    zpool import -d "$dev" -N "$p"
+    zfs mount "$target"
+    $bb grep -q ' /mnt .* - zfs ' /proc/self/mountinfo
+    if [ "$phase" = zfs-recover ]; then
+        workload verify /mnt/overwrite
+        zpool export "$p"
+        echo NFW:recovered-exact-bytes
+        exit 0
+    fi;;
+*) exit 2;;
+esac
+workload overwrite /mnt/overwrite
+echo NFW:overwrite-fdatasynced
+while :; do $bb sleep 1; done

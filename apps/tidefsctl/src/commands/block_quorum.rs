@@ -118,11 +118,11 @@ struct ReaderRoute {
 
 pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
     use super::super::quorum_holder::check_address;
-    use tidefs_block_volume_adapter_daemon::delegated_device::{PeerSource, ReaderDevice};
+    use tidefs_block_volume_adapter_daemon::delegated_device::{PeerReaderStop, PeerSource, ReaderDevice};
     use tidefs_cache_core::PeerReadReservation;
     use tidefs_delegation_rpc::VolumeCache;
     let config: ReaderRoute = serde_json::from_slice(&read_der(&args.rdma_route, true)?)?;
-    let cache = VolumeCache::default();
+    let cache = VolumeCache::with_resident_limit(PeerReadReservation::RESIDENT_BYTES);
     if let Some(limit) = config.cache_frames {
         cache.set_frame_limit(limit).map_err(|error| {
             io::Error::new(
@@ -137,9 +137,6 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
     let (owner, socket, source) = args.holder.prepare_reader(&config.source)?;
     let gids = paired_gids(config.local_gid, config.source_gid)?;
     let identity = owner.rdma_identity()?;
-    const {
-        assert!(VolumeCache::MAX_RETAINED_PAYLOAD_BYTES <= PeerReadReservation::PAYLOAD_BYTES);
-    }
     // Reject a known-incompatible host before binding a socket or ordering a
     // reader grant. The serving loop still checks its actual control fd.
     tidefs_block_volume_adapter_daemon::ublk_control_open::check_attached_export_host()
@@ -177,7 +174,7 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
                 local_identity: &identity,
             },
         )?;
-        let admission = rt.block_on(sink.check_source()).and_then(|_| {
+        let mut admission = rt.block_on(sink.check_source()).and_then(|_| {
             if stop.load(Ordering::Acquire) {
                 Err(io::Error::new(
                     io::ErrorKind::Interrupted,
@@ -201,7 +198,7 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
                     admission.status()
                 );
             }
-            endpoint.run_peer_reader(
+            match endpoint.run_peer_reader(
                 ReaderDevice {
                     client: &client,
                     holder: &holder,
@@ -210,7 +207,14 @@ pub(super) fn attach_reader(args: ReaderArgs) -> io::Result<()> {
                 },
                 sink,
                 stop,
-            )?;
+            ) {
+                Ok(()) => (),
+                Err(PeerReaderStop::Unused(error)) => {
+                    eprintln!("cluster block attach-reader: refused before ublk allocation");
+                    admission = Err(error);
+                }
+                Err(PeerReaderStop::Unconfirmed(error)) => return Err(error),
+            }
         } else {
             // No device or receive has been admitted. Return the idle
             // grant even if the source is unavailable or shutdown was requested.

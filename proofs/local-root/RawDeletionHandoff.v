@@ -80,3 +80,19 @@ Proof.
   intros [H|[H done]]; [discriminate |].
   now apply acknowledged_cleanup_removes_exact_pair.
 Qed.
+
+(* An uncertain replay consumes the open attempt, even if a subsequent
+   cold import can verify that the batch actually reached the member. *)
+Inductive replay_result := Verified | Deferred | Uncertain.
+Definition may_finish_open replay :=
+  match replay with Verified | Deferred => true | Uncertain => false end.
+
+Definition may_upgrade_labels replay needs_upgrade :=
+  if may_finish_open replay then needs_upgrade else false.
+
+Theorem uncertain_replay_stops_open needs_upgrade :
+  may_finish_open Uncertain = false /\
+  may_upgrade_labels Uncertain needs_upgrade = false.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions uncertain_replay_stops_open.

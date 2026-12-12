@@ -1,6 +1,6 @@
 # TideFS: kernel block-kmod no-daemon residency audit.
 #
-# Builds tidefs_block_kmod.ko against Linux 7.0, boots a QEMU guest,
+# Builds tidefs_block_kmod.ko against the pinned stable Linux, boots a QEMU guest,
 # loads the module, checks the process table before/after block I/O
 # to verify no ublk, FUSE, or other userspace support daemon is
 # required for kernel block device operation.
@@ -10,7 +10,7 @@
 # Kernel block no-daemon residency audit.
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
 }:
 
 let
@@ -21,7 +21,7 @@ let
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="/root/ai/state/tidefs/kernel-dev/shared/linux-7.0/build/arch/x86/boot/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     MODULE_OUT="''${TIDEFS_KERNEL_BLOCK_MODULE_DIR:-/root/ai/tmp/tidefs-block-kmod/module-out}"
     BLOCK_KO="''${TIDEFS_KERNEL_BLOCK_MODULE_KO:-}"
@@ -68,7 +68,7 @@ let
 
     if [ -z "$BLOCK_KO" ]; then
       echo "BLOCKED: tidefs_block_kmod.ko not found at $MODULE_OUT"
-      echo "  Build it first with the Linux 7.0 source/build tree, M=/root/tidefs/crates/tidefs-block-kmod, and MO=$MODULE_OUT"
+      echo "  Build it first with the pinned Linux kernel source/build tree, M=/root/tidefs/crates/tidefs-block-kmod, and MO=$MODULE_OUT"
       exit 1
     fi
     echo "  Module .ko: $BLOCK_KO"
@@ -368,7 +368,7 @@ INITSCRIPT
   "no_daemon_conclusion_lines": $NO_DAEMON_CONCLUSION,
   "commit": "$COMMIT",
   "worktree_dirty": $DIRTY,
-  "kernel": "Linux 7.0",
+  "kernel": "the pinned stable Linux",
   "module": "tidefs_block_kmod.ko",
   "backend": "in-memory bring-up; pool-backed path still requires kernel pool-core integration",
   "result": "process-table audit proving no ublk/FUSE/daemon processes during kernel block-device lifecycle"

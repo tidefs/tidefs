@@ -64,16 +64,21 @@ live daemon cache has been consolidated onto cache-core.
    cache-core APIs, but cache-core must not depend upward on adapter-owned
    traits or worker packages.
 
-   A whole-file fill uses the existing generation check and charges the
-   mounted dataset before making a retained copy. If the Pool is full, the
-   miss returns the authoritative read normally without retaining it. One
-   dataset cannot evict another dataset's bytes. `tidefsctl pool status`
-   reports the reservations and their charges by dataset. The inode ARC and
-   whole-file payload cache share one 40 MiB Pool governor, but neither can
-   spend the other's reservation. An inode lookup or directory reply does not
-   require retention. ARC charges use record weights; they are not an RSS
-   measurement and exclude ARC bookkeeping, the live namespace, transient
-   replies, the kernel page cache, and dirty bytes.
+   A whole-file fill checks the generation and pays for the retained copy
+   before installing it. A first refusal leaves the resident set intact.
+   On a repeat for the same inode and generation, a managed mount can
+   replace one unreferenced payload in a larger sibling of the same Pool.
+   The victim must fund all growth and leave the donor at least as large
+   as the recipient. Busy mounts can decline. The reader receives the
+   authoritative bytes whether or not the cache retains a copy.
+
+   `tidefsctl pool status` reports activity and charges per Pool, plus
+   charges per dataset. The 40 MiB Pool governor separates the 32 MiB
+   payload and 8 MiB inode reservations. An inode lookup or directory
+   reply does not require retention. Inode ARC charges include record
+   weights, resident tables and history buffers. They exclude the live
+   namespace, transient replies, kernel pages and dirty bytes. They do
+   not measure process RSS.
 
    Ordinary Linux FUSE owners can share a host reservation policy. Each
    admitted Pool reserves its full 40 MiB envelope for the lifetime of the
@@ -126,6 +131,35 @@ live daemon cache has been consolidated onto cache-core.
 - **L2ARC**: Circular log-structured device with implicit overwrite eviction.
   Index capacity enforcement via random entry removal.
 - **InodeCache**: LRU eviction with byte-weight caps via ARC p-adaptation.
+
+### Repeated inode lookups at the dataset byte limit
+
+At `tidefs/tidefs@4cd68b809`, a mounted extended-attribute read calls
+`get_xattr_by_inode`, then `inode`. On a miss, `InodeCache::insert`
+plans victims by resident weight and entry count. The governor also
+charges tables, eviction history and other users of the same partition.
+The 93-attribute mounted test saw 50 budget refusals without an eviction.
+A hot record can keep missing before the ARC reaches its own target.
+
+Keep the governor as the only admission authority. Rather than raising
+the allowance or reclaiming a sibling's metadata, try one local exchange
+when growth fails twice for the same inode and the original plan had no
+victim. Inspect at most four old records in each lane. One clean, unpinned
+record must pay for the incoming record and its table capacity. Limit the
+victim to twice the incoming weight so a small miss cannot drop a large
+record. No suitable victim means no change. Eviction history still needs
+its own admission. The hint holds one inode number, never data. No new
+state survives export or changes the format or recovery path.
+
+The risk is churn: a single syscall can issue several internal probes.
+Compare the same mounted attribute scan and repeated descriptor reads
+against unchanged TideFS. Check exact bytes, quiet sibling charges,
+protected refill refusal and read-only reopen. Reject the design if the
+repeat still misses, memory grows beyond either limit, or the cost of
+replacement outweighs the saved work. Report syscall throughput and p95
+separately from hit counts. An OpenZFS comparison requires the same
+attribute sizes, persistence and cache pressure; this local control does
+not establish that comparison or a clustered result.
 
 ## Future Kernel Page-Cache Targets
 

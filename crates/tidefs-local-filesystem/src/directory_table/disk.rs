@@ -11,7 +11,7 @@ use super::{
     row_bytes, DirectoryTable, Leaf, Node, PageSeal, View, INLINE_MAX, INLINE_RETURN, LEAF_MAX,
 };
 use crate::constants::FILESYSTEM_FORMAT_VERSION;
-use crate::encoding::{push_u16, push_u32, push_u64, Decoder};
+use crate::encoding::{push_u32, push_u64, Decoder};
 use crate::error::FileSystemError;
 use crate::helpers::{kind_bits, validate_name};
 use crate::object_keys::FilesystemObjectKeyspace;
@@ -21,14 +21,12 @@ use crate::types::{
 };
 use crate::Result;
 
-const INLINE: u16 = 1;
-const INDEXED: u16 = 2;
-const PAGE_MAGIC: [u8; 8] = *b"VFSDPAGE";
-const PAGE_DOMAIN: &[u8] = b"tidefs:filesystem:directory-page";
-const PAGE_MAX: usize = 4096;
-// Every admitted branch is balanced and nonempty. This also caps malicious
-// recursion before untrusted child sizes or height can influence allocation.
-const MAX_HEIGHT: u8 = 64;
+use crate::root_authentication_wire::{
+    directory_entry_fields, directory_header, DIRECTORY_INDEXED as INDEXED,
+    DIRECTORY_INLINE as INLINE, DIRECTORY_MAX_HEIGHT as MAX_HEIGHT,
+    DIRECTORY_PAGE_DOMAIN as PAGE_DOMAIN, DIRECTORY_PAGE_MAGIC as PAGE_MAGIC,
+    DIRECTORY_PAGE_MAX as PAGE_MAX,
+};
 
 fn corrupt(reason: &'static str) -> FileSystemError {
     FileSystemError::CorruptState { reason }
@@ -76,9 +74,11 @@ fn read_name(decoder: &mut Decoder<'_>) -> Result<Vec<u8>> {
 fn push_rows(out: &mut Vec<u8>, rows: &[Arc<NamespaceEntry>]) {
     for row in rows {
         push_name(out, &row.name);
-        push_u64(out, row.inode_id.get());
-        push_u64(out, row.generation.get());
-        push_u32(out, row.kind().as_u32());
+        out.extend_from_slice(&directory_entry_fields(
+            row.inode_id.get(),
+            row.generation.get(),
+            row.kind().as_u32(),
+        ));
     }
 }
 
@@ -428,19 +428,16 @@ impl DirectoryTable {
         known: impl Fn(&TransactionManifestEntry) -> bool,
         mut write: impl FnMut(ObjectKey, &[u8]) -> Result<()>,
     ) -> Result<(Vec<u8>, Vec<TransactionManifestEntry>)> {
-        let mut out = Vec::new();
-        out.extend_from_slice(&DIRECTORY_MAGIC);
-        push_u16(&mut out, FILESYSTEM_FORMAT_VERSION);
-        push_u16(
-            &mut out,
+        let mut out = directory_header(
             match self.view {
                 View::Inline(_) => INLINE,
                 View::Indexed(_) => INDEXED,
             },
-        );
-        push_u64(&mut out, inode.inode_id.get());
-        push_u64(&mut out, inode.metadata_version);
-        push_u64(&mut out, self.len() as u64);
+            inode.inode_id.get(),
+            inode.metadata_version,
+            self.len() as u64,
+        )
+        .to_vec();
         let pages = match &self.view {
             View::Inline(leaf) => {
                 push_rows(&mut out, &leaf.rows);

@@ -76,6 +76,13 @@ verify that the new range becomes cached without another write or
 reattachment. The sibling must keep its own pack, and both authoritative
 members must reopen with exact bytes.
 
+Run `hole-refill` to fill a hole before the existing pack. With the same
+16 KiB quota, the original inode must keep serving the unchanged range
+while the member serves the new data. After raising the quota to 28 KiB,
+the worker caches the new range without replacing that inode or reopening
+the device. Use `hole-refill-control` with the old binary to reproduce
+retirement of the unchanged pack.
+
 Run `growth-retry` to count opens of the existing pack between the
 first and second refusals, without foreground reads of that pack. The
 worker must not reopen it while retrying the same root. Run
@@ -175,6 +182,26 @@ a write or a quota change. Both members reopened with exact bytes.
 This verifies an aggregate limit configured in ext4, not a TideFS
 quota, a latency guarantee, or a physical NVMe result.
 
+## Share an inode limit across two Pools
+
+Append `shared-inodes` to use one ext4 project with a three-inode hard
+limit and a separate 64 KiB block limit. The two directories and the
+first verified pack use three inodes but only 20 KiB. The runner uses
+`strace` to observe real `EDQUOT` from the second worker's anonymous
+create. It does not inject the error. After unlinking the first pack,
+an open descriptor keeps its charge and the kernel refuses another
+create. The second ublk device reads exact member bytes throughout.
+
+Closing the last descriptor lets the same ublk device install and read
+a verified pack without a write, reattach, or quota change. The two
+members reopen with exact bytes. This tests an existing ext4 inode limit,
+not CLI admission for inode ceilings, physical NVMe, or cluster-wide
+accounting. On Linux `7.0.0-44-generic`, the optimized Cargo CLI from
+`tidefs/tidefs@10c101e23` had SHA-256
+`d6c1f7cf68f3961d0a8b76a80b337af7d025ce6b130a866f0907c47195e3ea82`.
+The inode quota run log had SHA-256
+`c075f744b63efcdd9074e7aa67e64694433b50264625f51bc51f2cc489896a8a`.
+
 ## Combine dataset and shared tier limits
 
 Append `layered` to test two independent canonical volumes on one ext4
@@ -257,6 +284,33 @@ verified pack after you restore the original limit.
 This is a local quota and recovery test. It does not qualify physical
 NVMe performance, other backing filesystems, or cluster-wide accounting.
 
+## Require enforced hard inode limits
+
+To check inode limits in addition to block limits, add
+`--pack-quota-max-inodes PROJECT_INODES:GROUP_INODES` alongside
+`--pack-quota-max-kib` and `--pack-quota-identity`. Both inode ceilings
+must be positive counts. The filesystem of the locked directory must
+enforce both quota types and report nonzero hard inode limits no higher
+than the requested ceilings. TideFS checks this before export, before
+anonymous creation, and before linking. If it cannot lock the directory,
+it refuses the attachment rather than silently disabling the copy worker.
+This option verifies existing kernel limits; it does not set them.
+
+Append `hard-inode-limits` to test strict admission and live drift on
+ext4. With the block limits unchanged, the test raises the project inode
+limit from two to four after the anonymous pack syncs. The worker must
+discard the stage and release its inode charge. Raising the limit before
+another fill must stop the worker before a new allocation. The open ublk
+device still serves exact bytes. Restore the limit and reattach to resume
+copying. Stop the worker before editing quotas in production; the checks
+are not atomic with allocation or link.
+
+| Artifact on Linux `7.0.0-44-generic` | SHA-256 |
+| --- | --- |
+| Rebased CLI, `tidefs/tidefs@db627f9ff` | `68a07b983db69dbdf597320c45f29ee82e81150ab7958833fce7f1f7215c9273` |
+| Inode admission and drift log, rebased CLI | `b357399db7861e9ec8babbc6f2f88686cc4d715ce3c0e0f1a8451de09966b736` |
+| Attach-only control log | `d44f76342ad220dfd78165bdc25f7a2db88818fdd8c296f46858e9ce29e52bab` |
+
 ## Bind a pack directory to one volume
 
 With the pack worker stopped, set the owner marker on the pack directory:
@@ -275,11 +329,12 @@ enforced ceilings as well, pass `--pack-quota-max-kib`.
 TideFS reads the marker from the locked directory inode before it opens
 the member. A marked directory requires matching IDs even if you omit
 `--require-pack-quota-owner`. An unmarked directory remains compatible
-unless you require the marker. For a marked directory, TideFS rechecks
-the admitted marker on the same descriptor before creating an anonymous
-pack and before linking it. If the marker is absent, changed, or unreadable,
-the copy worker stops and the volume stays online. Renaming a directory
-preserves its marker; a replacement directory does not inherit it. Allow
+unless you require the marker. TideFS rechecks the admitted marker state
+on the same descriptor before creating an anonymous pack and before
+linking it, even when you omit quota IDs. Adding, removing, or changing
+the marker, or an error reading it, stops the copy worker without taking
+the volume offline. Renaming a directory preserves its marker; a
+replacement directory does not inherit it. Allow
 for the marker's disk charge when provisioning quotas. It used 4 KiB in
 the ext4 test.
 
@@ -288,12 +343,32 @@ accidental reuse by another volume. It does not protect against a user who
 can replace the marker, reserve a project ID exclusively on the whole
 filesystem, or restrict older TideFS binaries that do not check the marker.
 Stop the copy worker before changing the marker. The checks are not atomic
-with allocation or linking.
+with allocation, linking, or unlinking.
+
+Append `retire-quota-owner` to change the marker while a verified pack is
+in use. The worker must stop retirement on detach without unlinking or
+crediting the pack. The test checks the inode, bytes, and quota charge,
+then reopens both volumes and checks their data. If a prior unlink already
+succeeded, retrying its directory sync does not unlink again.
 
 Append `live-quota-owner` to replace the marker after an anonymous pack
 has synced, then test removing the marker before a new staging attempt.
 The original volume must keep serving exact data in both cases. After you
 restore the marker, a fresh attachment can build a verified pack.
+
+Append `unmarked-quota-owner` to start with quota IDs and hard ceilings but
+no owner marker. The test adds a foreign marker after the anonymous pack
+syncs, then tests adding it before the next staging attempt. A fresh
+attachment refuses the foreign marker. After restoring the rightful marker,
+the worker can build a verified pack and the members reopen with exact bytes.
+
+Append `legacy-quota-owner` to run the same test without quota options on
+the initial attachment. Keep the kernel quotas active so the test can
+verify that the anonymous stage's charge is released. The fixed worker
+discards the synced stage and makes no new anonymous create attempt
+after observing the marker. The open ublk device keeps serving exact
+member bytes. To reproduce the old behavior, run the same fixture against
+the old build with `TIDEFS_TEST_ATTACH_ONLY_OWNER=1`.
 
 Append `quota-owner` to run the Linux ublk test. An unmarked directory
 first accepted another Pool using the same quota IDs. After marking,
@@ -301,6 +376,15 @@ it refused that Pool, another volume in the original Pool, and a missing
 or mismatched quota identity. It also refused oversized or unknown
 marker formats. The rightful volume still served verified pack reads
 after a rename, and both authoritative members reopened with exact bytes.
+
+Append `stage-quota-identity` to change the group of the anonymous pack
+after it syncs, without changing the directory, owner marker, or limits.
+The test checks that ext4 moves the pack's 12 KiB charge to the other
+group. TideFS rechecks the staged inode before linking: it discards the
+pack, releases the charge and keeps the open ublk device serving exact
+member data. A fresh attachment creates and reads a pack charged to the
+configured group. These checks are not atomic with linking; keep the tier
+under operator custody and stop the worker before changing quota metadata.
 
 | Artifact on Linux `7.0.0-44-generic` | SHA-256 |
 | --- | --- |
@@ -331,6 +415,15 @@ immediately evict existing bytes. This tests that filesystem behavior,
 not a TideFS quota or a cluster-wide limit.
 
 ## Charge a synced pack before it has a name
+
+Append `anonymous-sync-eio` or `anonymous-write-eio` to inject two Linux
+`EIO` failures while the follow worker writes or syncs an unnamed pack.
+The original pack and sibling remain readable, the authoritative member
+serves the new range, and the same ublk attachment must install and read a
+verified replacement after the fault clears. `anonymous-sync-eio-control`
+runs the sync case on the previous executable and requires the copy worker
+to stop after the first error. No name or receipt exists at the injected
+boundary; post-link failures use the separate custody tests.
 
 Append `anonymous-stage` to share a 20 KiB project limit between two
 auxiliary directories. The test pauses the first worker after a successful
@@ -607,6 +700,22 @@ original bytes while the on-disk bytes still differ. The fixture then
 restores that byte, checks same-attachment local quota reuse and exact
 remote contents, and verifies live and snapshot bytes on separate cold
 attaches with the gateway stopped.
+
+## Verify a mirror without buffering a second pack
+
+Run `mirror-readback` on Linux with glibc. A signed loopback receiver
+returns a short object with HTTP 200, an object with the last byte changed,
+a truncated transfer, and an exact body with HTTP 206. The worker must
+reject all four and credit only the final exact HTTP 200 response. Both
+live ublk descriptors must still read their local packs, and a fresh
+read-only attachment verifies the whole original member range.
+
+A preload probe counts the carrier's `malloc` and `realloc` requests of
+512 KiB or more after release of the final GET. The candidate must make
+none. For the buffered control, pass `TIDEFS_TEST_BUFFERED_READBACK=1`
+through the same isolated runner; that arm requires at least one such
+allocation. The probe does not measure total process memory, kernel
+buffers, or curl's upload memory.
 
 ## Mirror a complete view after capacity returns
 

@@ -1,0 +1,348 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Physical custody only. The canonical Pool decides which range is readable.
+
+use super::{ObjectKey, Pool, Result, StoreError};
+use rustix::fs::{self, AtFlags, CWD, FlockOperation, Mode, OFlags, ResolveFlags};
+use std::fs::File;
+use std::io;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{FileExt, MetadataExt};
+use std::path::{Path, PathBuf};
+
+const PAGE: u64 = 4096;
+const LIMIT: u64 = 64 * PAGE;
+const CUSTODY: &str = ".selected";
+
+#[derive(Debug)]
+pub(super) struct Directory {
+    path: PathBuf,
+    dir: File,
+}
+
+/// A sealed pack held open from durable preparation through publication.
+/// Only the Pool publisher can make its key part of a selected root.
+#[must_use]
+pub struct PreparedNamedPack {
+    key: ObjectKey,
+    file: File,
+    pool: [u8; 16],
+}
+
+impl PreparedNamedPack {
+    /// Content key for building a candidate reference; not publication authority.
+    pub fn key(&self) -> ObjectKey {
+        self.key
+    }
+}
+
+impl Pool {
+    /// Open the physical directory selected by the Pool root. This does not
+    /// select a pack, grant retirement, or make an optional copy authoritative.
+    pub fn open_named_pack_directory(&mut self, path: &Path) -> Result<()> {
+        if self.named_packs.is_some()
+            || !self.has_single_raw_checkpoint_inventory()
+            || self.locked
+            || self.devices.iter().any(|device| device.is_encrypted())
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "named packs require a plain raw singleton with no other pack directory",
+            });
+        }
+        self.named_packs = Some(Directory::open(path, !self.read_only)?);
+        Ok(())
+    }
+
+    /// Durably prepare one bounded pack without changing placement.
+    pub fn prepare_named_pack(&self, bytes: &[u8]) -> Result<PreparedNamedPack> {
+        self.ensure_writable("prepare a named pack")?;
+        let directory = self.pack_directory()?;
+        directory.verify_path()?;
+        directory.prepare(self.pool_guid(), bytes)
+    }
+
+    /// Give the exact sealed inode a durable name in the Pool's private
+    /// namespace before publication. The staging name is not authoritative.
+    pub fn secure_prepared_named_pack(&self, prepared: &PreparedNamedPack) -> Result<()> {
+        if prepared.pool != self.pool_guid() {
+            return Err(StoreError::InvalidOptions { reason: "prepared pack belongs to a different Pool" });
+        }
+        let directory = self.pack_directory()?;
+        directory.verify_path()?;
+        let err = |error| pack_io(&directory.path, error);
+        let held = prepared.file.metadata().map_err(err)?;
+        let name = prepared.key.to_string();
+        let custody = directory.custody(true).map_err(err)?;
+        // A missing custody link must come from the still-admitted staging
+        // entry. This check is not the binding: link the held descriptor
+        // below, never the name that an external writer could replace.
+        match Directory::existing(&custody, &name) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let named = Directory::existing(&directory.dir, &name).map_err(err)?.metadata().map_err(err)?;
+                if !include!("named_pack_same_inode.inc") {
+                    return Err(err(io::Error::other("pack path no longer names the prepared inode")));
+                }
+            }
+            Ok(_) => {}
+            Err(error) => return Err(err(error)),
+        }
+        let proc_fd = format!("/proc/self/fd/{}", prepared.file.as_raw_fd());
+        match fs::linkat(CWD, proc_fd, &custody, name.as_str(), AtFlags::SYMLINK_FOLLOW) {
+            Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+            Err(error) => return Err(err(error.into())),
+        }
+        let named = Directory::existing(&custody, &name).map_err(err)?.metadata().map_err(err)?;
+        if !include!("named_pack_same_inode.inc") {
+            return Err(err(io::Error::other("pack custody name no longer names the prepared inode")));
+        }
+        prepared.file.sync_all().map_err(err)?;
+        custody.sync_all().map_err(err)?;
+        directory.dir.sync_all().map_err(err)?;
+        directory.verify_path()?;
+        let named = directory.open_sealed(prepared.key)?.metadata().map_err(err)?;
+        if !include!("named_pack_same_inode.inc") {
+            return Err(err(io::Error::other("cold pack custody does not name the prepared inode")));
+        }
+        Ok(())
+    }
+
+    /// Test the kernel's write-to-verity path before selecting this
+    /// directory. The one-page probe has no name, key, or placement reference.
+    pub fn probe_named_pack_directory(&self) -> Result<()> {
+        self.ensure_writable("probe a named pack directory")?;
+        let directory = self.pack_directory()?;
+        let err = |error| pack_io(&directory.path, error);
+        let expected = [0x73; PAGE as usize];
+        let (writer, file) = directory.staged_file(&expected).map_err(err)?;
+        drop(writer);
+        tidefs_linux_fsverity::enable(&file).map_err(err)?;
+        file.sync_all().map_err(err)?;
+        let mut bytes = [0; PAGE as usize];
+        file.read_exact_at(&mut bytes, 0).map_err(err)?;
+        if bytes != expected || !tidefs_linux_fsverity::enforced(&file).map_err(err)? {
+            return Err(err(io::Error::other("named pack directory probe readback differs")));
+        }
+        Ok(())
+    }
+
+    /// Check that a fresh import resolves the directory this owner locked.
+    /// The private directory and its ancestors are under operator custody:
+    /// this check detects replacement, not concurrent out-of-band mutation.
+    pub fn verify_named_pack_directory(&self) -> Result<()> {
+        self.pack_directory()?.verify_path()
+    }
+
+    /// Read the entire exact allocation named by an authenticated span.
+    pub fn read_named_pack_allocation(
+        &self, key: ObjectKey, page: u16, blocks: u16, digest: [u8; 32],
+    ) -> Result<Vec<u8>> {
+        self.pack_directory()?.read(key, page, blocks, digest)
+    }
+
+    /// Authenticate each exact range, reusing an open sealed inode for
+    /// adjacent entries with the same key. The semantic owner holds the
+    /// selected graph and separately checks the cold directory binding.
+    pub fn verify_named_pack_allocations<'a>(
+        &self,
+        ranges: impl IntoIterator<Item = &'a (ObjectKey, u16, u16, [u8; 32])>,
+    ) -> Result<()> {
+        let mut ranges = ranges.into_iter().peekable();
+        let Some(_) = ranges.peek() else { return Ok(()); };
+        let directory = self.pack_directory()?;
+        let mut file = None;
+        let mut bytes = Vec::new();
+        for &(key, page, blocks, digest) in ranges {
+            if include!("named_pack_reopen.inc") {
+                file = Some((key, directory.open_sealed(key)?));
+            }
+            let (_, opened) = file.as_ref().expect("observed exact pack key");
+            directory.read_range(opened, page, blocks, digest, &mut bytes)?;
+        }
+        Ok(())
+    }
+
+    /// Abort a failed pre-publication configuration. The semantic owner
+    /// must keep the directory open once configuration could be selected.
+    pub fn close_unselected_named_pack_directory(&mut self) {
+        self.named_packs = None;
+    }
+
+    fn pack_directory(&self) -> Result<&Directory> {
+        self.named_packs.as_ref().ok_or(StoreError::InvalidOptions {
+            reason: "selected named pack directory is not open",
+        })
+    }
+}
+
+impl Directory {
+    fn open_path(path: &Path) -> rustix::io::Result<File> {
+        fs::openat2(CWD, path, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(), ResolveFlags::NO_SYMLINKS).map(File::from)
+    }
+
+    fn open(path: &Path, write: bool) -> Result<Self> {
+        let err = |error| pack_io(path, error);
+        if !path.is_absolute() {
+            return Err(StoreError::InvalidOptions { reason: "pack directory must be absolute" });
+        }
+        let dir = Self::open_path(path).map_err(|error| err(error.into()))?;
+        let meta = dir.metadata().map_err(err)?;
+        let kind = fs::fstatfs(&dir).map_err(|error| err(error.into()))?.f_type as u32;
+        if !private(&meta) || !matches!(kind, 0xef53 | 0x58465342 | 0x9123683e) {
+            return Err(StoreError::InvalidOptions {
+                reason: "pack directory must be private, owned and on a local filesystem",
+            });
+        }
+        let lock = if write { FlockOperation::NonBlockingLockExclusive }
+            else { FlockOperation::NonBlockingLockShared };
+        fs::flock(&dir, lock).map_err(|error| err(error.into()))?;
+        Ok(Self { path: path.into(), dir })
+    }
+
+    fn verify_path(&self) -> Result<()> {
+        let err = |error| pack_io(&self.path, error);
+        let current = Self::open_path(&self.path).map_err(|error| err(error.into()))?;
+        let locked = self.dir.metadata().map_err(err)?;
+        let current = current.metadata().map_err(err)?;
+        if !private(&current) || (current.dev(), current.ino()) != (locked.dev(), locked.ino()) {
+            return Err(err(io::Error::other("configured path no longer names the locked pack directory")));
+        }
+        Ok(())
+    }
+
+    fn custody(&self, create: bool) -> io::Result<File> {
+        if create {
+            match fs::mkdirat(&self.dir, CUSTODY, Mode::RWXU) {
+                Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let dir = File::from(fs::openat2(
+            &self.dir, CUSTODY, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(), ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
+        )?);
+        if !private(&dir.metadata()?) {
+            return Err(io::Error::other("pack custody directory must be private and owned"));
+        }
+        Ok(dir)
+    }
+
+    fn existing(dir: &File, name: &str) -> io::Result<File> {
+        let file = File::from(fs::openat2(
+            dir, name, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(), ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
+        )?);
+        let meta = file.metadata()?;
+        if !private(&meta) || !meta.is_file() || !(1..=2).contains(&meta.nlink())
+            || meta.len() == 0 || meta.len() > LIMIT || meta.len() % PAGE != 0
+        {
+            return Err(io::Error::other("invalid named pack inode"));
+        }
+        Ok(file)
+    }
+
+    // Retain the writable descriptor until the caller has either linked the
+    // inode for real preparation or opened its read-only admission probe.
+    fn staged_file(&self, bytes: &[u8]) -> io::Result<(File, File)> {
+        let writer = File::from(fs::openat(
+            &self.dir, ".", OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )?);
+        writer.write_all_at(bytes, 0)?;
+        writer.sync_all()?;
+        let reader = File::open(format!("/proc/self/fd/{}", writer.as_raw_fd()))?;
+        Ok((writer, reader))
+    }
+
+    fn prepare(&self, pool: [u8; 16], bytes: &[u8]) -> Result<PreparedNamedPack> {
+        let len = bytes.len() as u64;
+        if len == 0 || len > LIMIT || len % PAGE != 0 {
+            return Err(StoreError::InvalidOptions { reason: "invalid sealed pack length" });
+        }
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"TideFS ordinary volume local pack\0");
+        hash.update(&pool);
+        hash.update(bytes);
+        let key = ObjectKey::from_bytes32(*hash.finalize().as_bytes());
+        let name = key.to_string();
+        let err = |error| pack_io(&self.path, error);
+        let selected = self.custody(false).and_then(|dir| Self::existing(&dir, &name));
+        let candidate = match selected {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Self::existing(&self.dir, &name),
+            other => other,
+        };
+        let file = match candidate {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let (write, file) = self.staged_file(bytes).map_err(err)?;
+                let proc_fd = format!("/proc/self/fd/{}", file.as_raw_fd());
+                fs::linkat(CWD, proc_fd, &self.dir, name.as_str(), AtFlags::SYMLINK_FOLLOW)
+                    .map_err(|error| err(error.into()))?;
+                drop(write);
+                Self::existing(&self.dir, &name).map_err(err)?
+            }
+            Err(error) => return Err(err(error)),
+        };
+        let mut check = vec![0; bytes.len()];
+        if file.metadata().map_err(err)?.len() != len {
+            return Err(err(io::Error::other("sealed pack length differs")));
+        }
+        if !tidefs_linux_fsverity::enforced(&file).map_err(err)? {
+            // A cut after link can leave this exact, complete inode unsealed.
+            // Never mutate its bytes or adopt a different candidate.
+            file.read_exact_at(&mut check, 0).map_err(err)?;
+            if check != bytes {
+                return Err(err(io::Error::other("unsealed pack candidate differs")));
+            }
+            tidefs_linux_fsverity::enable(&file).map_err(err)?;
+        }
+        file.sync_all().map_err(err)?;
+        self.dir.sync_all().map_err(err)?;
+        file.read_exact_at(&mut check, 0).map_err(err)?;
+        if check != bytes || !tidefs_linux_fsverity::enforced(&file).map_err(err)? {
+            return Err(err(io::Error::other("sealed pack readback differs")));
+        }
+        Ok(PreparedNamedPack { key, file, pool })
+    }
+
+    fn open_sealed(&self, key: ObjectKey) -> Result<File> {
+        let err = |error| pack_io(&self.path, error);
+        let dir = self.custody(false).map_err(err)?;
+        let file = Self::existing(&dir, &key.to_string()).map_err(err)?;
+        if !tidefs_linux_fsverity::enforced(&file).map_err(err)? {
+            return Err(err(io::Error::other("selected named pack is unsealed")));
+        }
+        Ok(file)
+    }
+
+    fn read_range(
+        &self, file: &File, page: u16, blocks: u16, digest: [u8; 32], bytes: &mut Vec<u8>,
+    ) -> Result<()> {
+        let at = u64::from(page) * PAGE;
+        let len = u64::from(blocks) * PAGE;
+        if len == 0 || at + len > LIMIT {
+            return Err(StoreError::InvalidOptions { reason: "selected named pack range is out of bounds" });
+        }
+        bytes.resize(len as usize, 0);
+        let err = |error| pack_io(&self.path, error);
+        file.read_exact_at(bytes, at).map_err(err)?;
+        if blake3::hash(bytes).as_bytes() != &digest {
+            return Err(err(io::Error::other("named pack allocation digest differs")));
+        }
+        Ok(())
+    }
+
+    fn read(&self, key: ObjectKey, page: u16, blocks: u16, digest: [u8; 32]) -> Result<Vec<u8>> {
+        let file = self.open_sealed(key)?;
+        let mut bytes = Vec::new();
+        self.read_range(&file, page, blocks, digest, &mut bytes)?;
+        Ok(bytes)
+    }
+}
+
+fn private(meta: &std::fs::Metadata) -> bool {
+    meta.uid() == rustix::process::geteuid().as_raw() && meta.mode() & 0o077 == 0
+}
+
+fn pack_io(path: &Path, source: io::Error) -> StoreError {
+    StoreError::Io { operation: "named pack I/O", path: path.to_owned(), source }
+}

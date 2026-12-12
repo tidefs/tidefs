@@ -3,7 +3,7 @@
 # QEMU validation: concurrent multi-process VFS stress.
 # Replaces the retired sequential-shell wrapper with a real concurrent workload.
 #
-# Boots a Linux 7.0 kernel with kmod-posix-vfs, mounts in bootstrap mode,
+# Boots a pinned stable Linux kernel with kmod-posix-vfs, mounts in bootstrap mode,
 # spawns N concurrent worker processes (4/8/16) performing interleaved
 # create/write/read/stat/unlink/mkdir/rmdir operations on the mounted
 # filesystem, checks dmesg for kernel panics/WARNINGs/BUGs, verifies
@@ -18,11 +18,11 @@
 # usermode daemon processes.
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
 }:
 
 let
-  linuxPackages_7_0 = pkgs.linuxPackagesFor linuxKernel_7_0;
+  linuxPackagesStable = pkgs.linuxPackagesFor linuxKernelStable;
   glibcLib = "${pkgs.glibc}/lib";
 
   kmodConcurrentScript = pkgs.writeShellScriptBin "tidefs-kmod-concurrent-validation" ''
@@ -30,7 +30,7 @@ let
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="/root/ai/state/tidefs/kernel-dev/shared/linux-7.0/build/arch/x86/boot/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     MODULE_DIR="''${TIDEFS_KERNEL_VFS_MODULE_DIR:-/root/ai/tmp/tidefs-kmod-posix-vfs/module-out}"
     POSIX_VFS_KO="''${TIDEFS_KERNEL_VFS_MODULE_KO:-}"
@@ -45,7 +45,7 @@ let
       cat <<EOF
 Usage: tidefs-kmod-concurrent-validation [--timeout SECONDS] [--workers N] [--ops N] [--keep-tmp]
 
-Validate kmod-posix-vfs concurrent VFS operation safety in a Linux 7.0
+Validate kmod-posix-vfs concurrent VFS operation safety in a pinned stable Linux
 QEMU guest. Spawns N concurrent worker processes performing interleaved
 filesystem operations (create, write, read, stat, unlink, mkdir, rmdir),
 checks kernel dmesg for WARNING/BUG/panic, verifies data integrity, and

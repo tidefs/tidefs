@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+#[cfg(feature = "root-bound-allocation-trial")]
+use tidefs_local_object_store::pool::DETACHED_FILE_BIRTH;
 use std::collections::{BTreeMap, HashMap};
 use std::convert::TryFrom;
 use std::thread::{self, JoinHandle};
@@ -6,6 +8,7 @@ use std::vec;
 
 use rayon::prelude::*;
 
+use tidefs_cache_core::{BudgetCategory, BudgetPartitionKey, Governor};
 use tidefs_dataset_lifecycle::DatasetId;
 #[cfg(feature = "data-policy")]
 use tidefs_dedup::{decide_inline_dedup, InlineDedupDecision};
@@ -52,6 +55,12 @@ pub(crate) trait ContentWriteStore {
     }
 
     fn get(&self, key: ObjectKey) -> Result<Option<Vec<u8>>>;
+
+    #[cfg(feature = "root-bound-allocation-trial")]
+    fn detached_chunk(&self, _key: ObjectKey, _generation: u64) -> Result<Vec<u8>> {
+        Err(FileSystemError::CorruptState { reason: "detached file chunk has no Pool authority" })
+    }
+
 
     fn get_with_receipt_generation(
         &self,
@@ -183,6 +192,11 @@ impl<S: ContentWriteStore> ContentWriteStore for FilesystemContentWriteStore<S> 
         self.inner.get(self.physical_key(key))
     }
 
+    #[cfg(feature = "root-bound-allocation-trial")]
+    fn detached_chunk(&self, key: ObjectKey, generation: u64) -> Result<Vec<u8>> {
+        self.inner.detached_chunk(self.physical_key(key), generation)
+    }
+
     fn get_with_receipt_generation(
         &self,
         key: ObjectKey,
@@ -246,6 +260,11 @@ impl<'a> ContentWriteStore for PoolStoreMut<'a> {
         Ok(PoolStoreMut::get_with_current_receipt(self, key)?.map(|(bytes, _receipt)| bytes))
     }
 
+    #[cfg(feature = "root-bound-allocation-trial")]
+    fn detached_chunk(&self, key: ObjectKey, generation: u64) -> Result<Vec<u8>> {
+        Ok(self.trial_read_file_body(key, generation)?)
+    }
+
     fn get_with_receipt_generation(
         &self,
         key: ObjectKey,
@@ -269,6 +288,10 @@ impl<'a> ContentWriteStore for PoolStoreMut<'a> {
         parent: ObjectKey,
         encode_parent: impl FnMut(&[PrepublicationLeaf]) -> Vec<u8>,
     ) -> Result<PlacementReceipt> {
+        #[cfg(feature = "root-bound-allocation-trial")]
+        if entries.iter().all(|(_, bytes)| bytes.starts_with(&CONTENT_CHUNK_MAGIC)) {
+            return Ok(self.trial_try_seal_file_chunks(entries, parent, encode_parent)?);
+        }
         Ok(PoolStoreMut::put_prepublication_data_with_parent(
             self,
             entries,
@@ -365,7 +388,8 @@ pub(crate) struct WriteChunkedContentOverlay<'a, S: ContentWriteStore> {
     pub overlay_offset: u64,
     pub overlay_bytes: &'a [u8],
     pub allow_holes: bool,
-    pub shrink_tail: Option<(&'a ContentChunkRef, &'a [u8])>,
+    pub confirmed_resize_layout: Option<&'a ContentLayout>,
+    pub resize_tail: Option<(&'a ContentChunkRef, &'a [u8])>,
     pub dedup_index: &'a mut DedupIndex,
     #[cfg(feature = "quorum-write")]
     pub quorum_store: Option<&'a mut tidefs_quorum_write_runtime::QuorumObjectStore>,
@@ -397,6 +421,8 @@ pub(crate) struct PunchHoleContent<'a, S: ContentWriteStore> {
     pub store: &'a mut S,
     pub inode_id: InodeId,
     pub old_record: &'a InodeRecord,
+    pub verified_layout: Option<&'a ContentLayout>,
+    pub verified_edges: BorrowedBoundaryRows<'a>,
     pub new_record: &'a InodeRecord,
     pub hole_offset: u64,
     pub hole_length: u64,
@@ -548,6 +574,16 @@ fn read_mounted_chunk_content_scrub_block(
             object_key: key,
             expected_generation,
         });
+    }
+    #[cfg(feature = "root-bound-allocation-trial")]
+    if expected_generation & DETACHED_FILE_BIRTH != 0 {
+        let pool = pool.ok_or(FileSystemError::CorruptState {
+            reason: "detached scrub requires selected Pool authority",
+        })?;
+        let bytes = pool.trial_read_file_body(key, expected_generation)?;
+        let mut verified = verify_scrub_chunk(inode_id, chunk_ref, key, &bytes, None, |_| Ok(None))?;
+        verified.placement_evidence = MountedContentPlacementEvidence::DetachedBirth { generation: expected_generation };
+        return Ok(verified);
     }
     let (encoded, receipt) = read_mounted_scrub_object_bytes(
         store,
@@ -747,7 +783,8 @@ pub(crate) struct MountedPatchPredecessor {
 pub(crate) struct RetainedPatchManifest {
     predecessor: MountedPatchPredecessor,
     birth: RawReceiptIdentity,
-    shrink_tail: Option<VerifiedShrinkTail>,
+    resize_confirmed: bool,
+    resize_tail: Option<VerifiedBoundaryRow>,
     cold_allocation: Option<VerifiedColdAllocation>,
 }
 
@@ -759,50 +796,95 @@ pub(crate) struct ColdAllocationRead {
 
 struct VerifiedColdAllocation {
     births: Vec<(ObjectKey, RawReceiptIdentity)>,
-    entries: BTreeMap<ObjectKey, u64>,
+    entries: Option<BTreeMap<ObjectKey, u64>>,
 }
 
-struct VerifiedShrinkTail {
+pub(crate) struct ConfirmedManifestRowsRead {
+    rows: [Option<(ContentChunkRef, RawReceiptIdentity)>; 2],
+    read: PreparedMemberReads,
+}
+
+pub(crate) type BoundaryRows = [Option<VerifiedBoundaryRow>; 2];
+pub(crate) type BorrowedBoundaryRows<'a> = [Option<(&'a ContentChunkRef, &'a [u8])>; 2];
+
+pub(crate) struct VerifiedBoundaryRow {
     row: ContentChunkRef,
     birth: RawReceiptIdentity,
     bytes: Vec<u8>,
 }
 
 impl RetainedPatchManifest {
+    pub(crate) fn confirm_resize_manifest(
+        &mut self, read: InitialPatchManifestRead, first_receipt: &PlacementReceipt,
+    ) -> Result<()> {
+        self.resize_confirmed = read.read_confirmed()?.is_some_and(|(observed, receipt)| {
+            observed.birth == self.birth && &receipt == first_receipt
+                && observed.predecessor.layout == self.predecessor.layout
+        });
+        Ok(())
+    }
+
     pub(crate) fn read_cold_allocation(&mut self, plan: ColdAllocationRead, size: u64) -> Option<()> {
         let ContentLayout::Chunked(layout) = &self.predecessor.layout else { return None; };
         let inode = self.predecessor.inode_id;
         let grain = u64::from(layout.chunk_size);
-        let tail = (size % grain != 0).then_some(size / grain);
+        // Shrink shortens the new EOF row; growth extends the old EOF row.
+        let shorter = size.min(layout.file_size);
+        let tail = (size != layout.file_size && shorter % grain != 0).then_some(shorter / grain);
         let ColdAllocationRead { rows, births, read } = plan;
+        let read = read.with_metadata_confirmation()?;
         // The extra read is the manifest's exact receipt and payload, not a row.
         let checked = read.read_map(None, |index, bytes, _| {
             let Some(row) = rows.get(index) else { return Some(None); };
             let (chunk, _) = try_validate_chunk_bytes_with_get(inode, row, &bytes, |_| Ok(None)).ok().flatten()?;
             Some((tail == Some(row.chunk_index)).then_some(chunk.bytes))
         })?;
-        let mut shrink_tail = None;
+        let mut resize_tail = None;
         for (index, result) in checked.into_iter().enumerate() {
-            if let Some(bytes) = result.ok().flatten()? {
-                shrink_tail = Some(VerifiedShrinkTail {
+            if let Some(mut bytes) = result.ok().flatten()? {
+                let len = content_chunk_len(layout.chunk_size, size, rows[index].chunk_index).ok()?;
+                bytes.resize(len as usize, 0);
+                resize_tail = Some(VerifiedBoundaryRow {
                     row: rows[index].clone(), birth: births[index].1, bytes,
                 });
             }
         }
         let entries = crate::allocation::content_allocation_entries_for_layout(inode, &self.predecessor.layout)
             .ok()?.into_iter().map(|(key, len)| (self.predecessor.keyspace.scope(key), len)).collect();
-        self.cold_allocation = Some(VerifiedColdAllocation { births, entries });
-        self.shrink_tail = shrink_tail;
+        self.cold_allocation = Some(VerifiedColdAllocation { births, entries: Some(entries) });
+        self.resize_tail = resize_tail;
         Some(())
     }
 
-    pub(crate) fn read_shrink_tail(&mut self, captured: CapturedChunkPredecessor) -> Result<()> {
-        if let CapturedChunkPredecessor::Materialized { reference, birth, payload } = captured {
-            if let Some(bytes) = payload.decode(self.predecessor.inode_id, &reference)? {
-                self.shrink_tail = Some(VerifiedShrinkTail { row: reference, birth, bytes });
-            }
+    pub(crate) fn read_warm_resize_tail(&mut self, plan: ConfirmedManifestRowsRead, size: u64) -> Option<()> {
+        let [Some(mut tail), None] = plan.read(self.predecessor.inode_id)? else { return None; };
+        let len = content_chunk_len(self.predecessor.layout.write_chunk_size(), size, tail.row.chunk_index).ok()?;
+        tail.bytes.resize(len as usize, 0);
+        self.resize_tail = Some(tail);
+        self.resize_confirmed = true;
+        Some(())
+    }
+}
+
+impl ConfirmedManifestRowsRead {
+    pub(crate) fn read(self, inode: InodeId) -> Option<BoundaryRows> {
+        let Self { rows, read } = self;
+        // The parent is appended to the batch. Its exact first receipt binds
+        // the payload; confirm it again after reading before accepting any row.
+        let mut checked = read.read_map(None, |index, bytes, _| {
+            let (row, _) = rows.get(index)?.as_ref()?;
+            let (chunk, _) = try_validate_chunk_bytes_with_get(inode, row, &bytes, |_| Ok(None))
+                .ok().flatten()?;
+            Some(chunk.bytes)
+        })?;
+        let _ = checked.pop()?.ok()?;
+        let mut checked = checked.into_iter();
+        let mut edges = [None, None];
+        for (edge, (row, birth)) in edges.iter_mut().zip(rows.into_iter().flatten()) {
+            let bytes = checked.next()?.ok()??;
+            *edge = Some(VerifiedBoundaryRow { row, birth, bytes });
         }
-        Ok(())
+        checked.next().is_none().then_some(edges)
     }
 }
 
@@ -864,7 +946,8 @@ impl PatchManifestRead {
                 implicit_empty: false,
             },
             birth: self.birth,
-            shrink_tail: None,
+            resize_confirmed: false,
+            resize_tail: None,
             cold_allocation: None,
         })
     }
@@ -1003,6 +1086,106 @@ impl ContentVerificationWorkers {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BufferedManifestKey {
+    dataset: FilesystemObjectKeyspace,
+    view: u64,
+    inode: InodeId,
+    birth: tidefs_types_vfs_core::Generation,
+    version: u64,
+    size: u64,
+    selected: RawReceiptIdentity,
+}
+
+/// One slot owned by the imported Pool, not by each open file or mount.
+/// Retention does not pin the member or grant access to data chunks.
+#[derive(Debug, Default)]
+pub(crate) struct BufferedReadManifest {
+    entry: Option<RetainedBufferedManifest>,
+}
+
+#[derive(Debug)]
+struct RetainedBufferedManifest {
+    key: BufferedManifestKey,
+    manifest: ContentManifestObject,
+    // Drop the chunk table before returning its credit or the host slot.
+    _charge: BufferedManifestCharge,
+}
+
+#[derive(Debug)]
+struct BufferedManifestCharge {
+    governor: Governor,
+    dataset: BudgetPartitionKey,
+    bytes: u64,
+}
+
+impl Drop for BufferedManifestCharge {
+    fn drop(&mut self) {
+        self.governor.release_for_partition(self.dataset, BudgetCategory::DataCache, self.bytes);
+    }
+}
+
+impl BufferedReadManifest {
+    const MAX_ENTRY_BYTES: usize = 32 * 1024;
+
+    pub(crate) fn read_range(
+        &mut self,
+        reader: &MountedContentReadAuthority<'_>,
+        budget: &Governor,
+        view: u64,
+        record: &InodeRecord,
+        offset: u64,
+        len: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        let inode = record.inode_id;
+        let object = reader.keyspace.scope(content_object_key_for_version(inode, record.data_version));
+        let selected = || reader.pool.raw_receipt_identity(DeviceIoClass::Data, object);
+        let Some(identity) = selected() else {
+            self.entry = None;
+            return Ok(None);
+        };
+        let key = BufferedManifestKey {
+            dataset: reader.keyspace, view, inode, birth: record.generation,
+            version: record.data_version, size: record.size, selected: identity,
+        };
+        let read = |manifest: &ContentManifestObject| {
+            read_manifest_range(manifest, offset, len, |ino, row| reader.read_chunk(ino, row))
+        };
+        if let Some(retained) = &self.entry {
+            if retained.key == key {
+                return read(&retained.manifest).map(Some);
+            }
+        }
+        self.entry = None;
+        let observed = reader.pool.get_with_current_receipt_and_stored_checksum(DeviceIoClass::Data, object)?;
+        let (bytes, direct) = match observed {
+            // A checksum witness is only carried by a checked plain raw slot.
+            // The predecessor recovery route has no witness for the index slot.
+            Some((bytes, _, checksum)) => (Some(bytes), checksum.is_some()),
+            None => (None, false),
+        };
+        let layout = decode_content_layout_or_implicit_empty(inode, record, bytes)?;
+        if let ContentLayout::Chunked(manifest) = layout {
+            let data = read(&manifest)?;
+            let charge = manifest.chunks.capacity().checked_mul(std::mem::size_of::<ContentChunkRef>())
+                .and_then(|bytes| bytes.checked_add(std::mem::size_of::<RetainedBufferedManifest>()))
+                .filter(|&bytes| bytes <= Self::MAX_ENTRY_BYTES);
+            if let Some(bytes) = charge.filter(|_| direct && selected() == Some(identity)) {
+                let dataset = (*reader.keyspace.dataset_id().as_bytes()).into();
+                if let Ok(ticket) = budget.admit_for_partition(dataset, BudgetCategory::DataCache, bytes as u64) {
+                    self.entry = Some(RetainedBufferedManifest {
+                        key,
+                        manifest,
+                        _charge: BufferedManifestCharge { governor: budget.clone(), dataset, bytes: ticket.size },
+                    });
+                }
+            }
+            return Ok(Some(data));
+        }
+        reader.read_range(&layout, offset, len).map(Some)
+    }
+}
+
 pub(crate) struct MountedContentReadAuthority<'a> {
     pool: &'a Pool,
     keyspace: FilesystemObjectKeyspace,
@@ -1036,6 +1219,26 @@ impl<'a> MountedContentReadAuthority<'a> {
         record: &InodeRecord,
     ) -> Result<ContentLayout> {
         read_content_layout_from_pool_in_keyspace(self.pool, inode_id, record, self.keyspace)
+    }
+
+    #[cfg(feature = "root-bound-allocation-trial")]
+    pub(crate) fn prepare_trial_chunk(&self, record: &InodeRecord, offset: u64,
+                                      len: usize) -> Result<Option<DetachedChunkRead>> {
+        if !self.pool.trial_detached_file_enabled() || len != 128 * 1024
+            || offset % len as u64 != 0 || record.size.saturating_sub(offset) < len as u64
+        {
+            return Ok(None);
+        }
+        let ContentLayout::Chunked(layout) = self.read_layout(record.inode_id, record)? else { return Ok(None); };
+        if layout.chunk_size as usize != len { return Ok(None); }
+        let index = offset / layout.chunk_size as u64;
+        let Ok(at) = layout.chunks.binary_search_by_key(&index, |row| row.chunk_index) else { return Ok(None); };
+        let chunk = &layout.chunks[at];
+        if chunk.placement_receipt_generation & DETACHED_FILE_BIRTH == 0 { return Ok(None); }
+        let key = self.keyspace.content_chunk(record.inode_id, chunk.data_version, index);
+        let expected = PrepublicationLeaf { generation: chunk.placement_receipt_generation, checksum: chunk.checksum };
+        Ok(self.pool.trial_prepare_file_read(key, expected, plain_content_frame_len(chunk))?
+            .map(|read| DetachedChunkRead { inode: record.inode_id, chunk: chunk.clone(), read }))
     }
 
     pub(crate) fn read_patch_predecessor(
@@ -1087,6 +1290,44 @@ impl<'a> MountedContentReadAuthority<'a> {
             .then_some(&predecessor.layout)
     }
 
+    pub(crate) fn capture_aligned_resize_confirmation(
+        &self, record: &InodeRecord, size: u64, retained: &RetainedPatchManifest,
+    ) -> Option<InitialPatchManifestRead> {
+        let ContentLayout::Chunked(layout) = self.current_patch_layout(record.inode_id, record, retained)? else {
+            return None;
+        };
+        // The smaller endpoint determines whether a boundary chunk changes length.
+        if size == record.size || size.min(record.size) % u64::from(layout.chunk_size) != 0 {
+            return None;
+        }
+        self.prepare_initial_patch_manifest(record).ok().flatten()
+    }
+
+    pub(crate) fn current_whole_chunk_punch_layout<'manifest>(
+        &self,
+        record: &InodeRecord,
+        retained: &'manifest RetainedPatchManifest,
+        offset: u64,
+        length: u64,
+    ) -> Option<&'manifest ContentLayout> {
+        let layout = self.current_patch_layout(record.inode_id, record, retained)?;
+        let ContentLayout::Chunked(manifest) = layout else { return None; };
+        let grain = u64::from(manifest.chunk_size);
+        punch_covers_whole_chunks(offset, length, record.size, grain).then_some(layout)
+    }
+
+    pub(crate) fn current_confirmed_resize_layout<'manifest>(
+        &self, record: &InodeRecord, retained: &'manifest RetainedPatchManifest,
+    ) -> Option<&'manifest ContentLayout> {
+        let layout = self.current_patch_layout(record.inode_id, record, retained)?;
+        if retained.resize_confirmed || retained.cold_allocation.as_ref().is_some_and(|allocation| {
+            self.cold_allocation_births_current(allocation)
+        }) {
+            return Some(layout);
+        }
+        None
+    }
+
     pub(crate) fn prepare_initial_patch_manifest(
         &self,
         base: &InodeRecord,
@@ -1131,40 +1372,112 @@ impl<'a> MountedContentReadAuthority<'a> {
         retained: &mut RetainedPatchManifest,
     ) -> Option<BTreeMap<ObjectKey, u64>> {
         self.current_patch_layout(record.inode_id, record, retained)?;
-        let allocation = retained.cold_allocation.take()?;
-        allocation.births.iter().all(|&(key, birth)| {
-            self.pool.raw_receipt_identity(DeviceIoClass::Data, key) == Some(birth)
-        }).then_some(allocation.entries)
+        let allocation = retained.cold_allocation.as_mut()?;
+        if !self.cold_allocation_births_current(allocation) {
+            return None;
+        }
+        allocation.entries.take()
     }
 
-    pub(crate) fn capture_shrink_tail(
+    fn cold_allocation_births_current(&self, allocation: &VerifiedColdAllocation) -> bool {
+        allocation.births.iter().all(|&(key, birth)| {
+            self.pool.raw_receipt_identity(DeviceIoClass::Data, key) == Some(birth)
+        })
+    }
+
+    pub(crate) fn capture_warm_resize_tail(
         &self,
         record: &InodeRecord,
         size: u64,
         retained: &RetainedPatchManifest,
-    ) -> Result<Option<CapturedChunkPredecessor>> {
+        receipt: &PlacementReceipt,
+    ) -> Option<ConfirmedManifestRowsRead> {
         let inode = record.inode_id;
-        let Some(ContentLayout::Chunked(layout)) = self.current_patch_layout(inode, record, retained) else {
-            return Ok(None);
+        let ContentLayout::Chunked(layout) = self.current_patch_layout(inode, record, retained)? else {
+            return None;
         };
         let grain = u64::from(layout.chunk_size);
-        if grain != u64::from(content_chunk_size()) || size >= record.size || size % grain == 0 {
-            return Ok(None);
+        let shorter = size.min(record.size);
+        if grain != u64::from(content_chunk_size()) || size == record.size || shorter % grain == 0 {
+            return None;
         }
-        self.capture_chunk_from_layout(inode, layout, size / grain, true)
-            .map(|capture| capture.filter(|c| matches!(c, CapturedChunkPredecessor::Materialized { .. })))
+        self.capture_confirmed_manifest_rows(layout, record, [Some(shorter / grain), None], receipt)
     }
 
-    pub(crate) fn current_shrink_tail<'manifest>(
+    pub(crate) fn capture_punch_edges(
+        &self, record: &InodeRecord, retained: &RetainedPatchManifest,
+        offset: u64, length: u64, receipt: &PlacementReceipt,
+    ) -> Option<ConfirmedManifestRowsRead> {
+        let ContentLayout::Chunked(layout) = self.current_patch_layout(record.inode_id, record, retained)? else {
+            return None;
+        };
+        let grain = u64::from(layout.chunk_size);
+        let available = record.size.saturating_sub(offset);
+        let indices = punch_boundary_indices(offset, length.min(available), record.size, grain)?;
+        self.capture_confirmed_manifest_rows(layout, record, indices, receipt)
+    }
+
+    fn capture_confirmed_manifest_rows(
+        &self, layout: &ContentManifestObject, record: &InodeRecord, indices: [Option<u64>; 2],
+        receipt: &PlacementReceipt,
+    ) -> Option<ConfirmedManifestRowsRead> {
+        let inode = record.inode_id;
+        let mut rows = [None, None];
+        let mut keys = [(receipt.object_key, 0, 0); 2];
+        let mut len = 0;
+        for index in indices.into_iter().flatten() {
+            let row = find_chunk_in_manifest(layout, index).filter(|row| !row.is_hole())?;
+            if row.placement_receipt_generation == 0
+                || row.len != content_chunk_len(layout.chunk_size, record.size, index).ok()?
+            {
+                return None;
+            }
+            let key = self.keyspace.content_chunk(inode, row.data_version, index);
+            let birth = self.pool.raw_receipt_identity(DeviceIoClass::Data, key)?;
+            rows[len] = Some((row.clone(), birth));
+            keys[len] = (key, row.placement_receipt_generation, plain_content_frame_len(row));
+            len += 1;
+        }
+        let read = self.pool.prepare_member_reads_with_metadata(&keys[..len], receipt)
+            .ok().flatten()?.with_metadata_confirmation()?;
+        Some(ConfirmedManifestRowsRead { rows, read })
+    }
+
+    pub(crate) fn current_resize_tail<'manifest>(
         &self,
         record: &InodeRecord,
         retained: &'manifest RetainedPatchManifest,
     ) -> Option<(&'manifest ContentChunkRef, &'manifest [u8])> {
         self.current_patch_layout(record.inode_id, record, retained)?;
-        let tail = retained.shrink_tail.as_ref()?;
-        let key = self.keyspace.content_chunk(record.inode_id, tail.row.data_version, tail.row.chunk_index);
-        (self.pool.raw_receipt_identity(DeviceIoClass::Data, key) == Some(tail.birth))
-            .then_some((&tail.row, tail.bytes.as_slice()))
+        self.current_boundary_row(record.inode_id, retained.resize_tail.as_ref()?)
+    }
+
+    fn current_boundary_row<'row>(
+        &self, inode: InodeId, row: &'row VerifiedBoundaryRow,
+    ) -> Option<(&'row ContentChunkRef, &'row [u8])> {
+        let key = self.keyspace.content_chunk(inode, row.row.data_version, row.row.chunk_index);
+        (self.pool.raw_receipt_identity(DeviceIoClass::Data, key) == Some(row.birth))
+            .then_some((&row.row, row.bytes.as_slice()))
+    }
+
+    pub(crate) fn current_punch_edges<'edge>(
+        &self, record: &InodeRecord, retained: &'edge RetainedPatchManifest,
+        edges: &'edge BoundaryRows, offset: u64, length: u64,
+    ) -> Option<(&'edge ContentLayout, BorrowedBoundaryRows<'edge>)> {
+        let layout = self.current_patch_layout(record.inode_id, record, retained)?;
+        let ContentLayout::Chunked(manifest) = layout else { return None; };
+        let indices = punch_boundary_indices(offset, length, record.size, u64::from(manifest.chunk_size))?;
+        let mut verified = [None, None];
+        for ((slot, expected), edge) in verified.iter_mut().zip(indices).zip(edges) {
+            match (expected, edge) {
+                (Some(index), Some(edge)) if find_chunk_in_manifest(manifest, index)? == &edge.row => {
+                    *slot = Some(self.current_boundary_row(record.inode_id, edge)?);
+                }
+                (None, None) => {}
+                _ => return None,
+            }
+        }
+        Some((layout, verified))
     }
 
     pub(crate) fn capture_chunk_predecessors(
@@ -1540,6 +1853,11 @@ impl<'a> MountedContentReadAuthority<'a> {
                 expected_generation,
             });
         }
+        #[cfg(feature = "root-bound-allocation-trial")]
+        if expected_generation & DETACHED_FILE_BIRTH != 0 {
+            let bytes = self.pool.trial_read_file_body(self.keyspace.scope(key), expected_generation)?;
+            return Ok((bytes, None));
+        }
         let (bytes, receipt, checksum) = self.pool.get_with_current_receipt_and_stored_checksum(
                 DeviceIoClass::Data, self.keyspace.scope(key),
             )?
@@ -1565,6 +1883,23 @@ impl<'a> MountedContentReadAuthority<'a> {
 
 fn plain_content_frame_len(chunk: &ContentChunkRef) -> u64 {
     CONTENT_CHUNK_MAGIC.len() as u64 + 2 * 2 + 4 * 8 + u64::from(chunk.len)
+}
+
+#[cfg(feature = "root-bound-allocation-trial")]
+pub(crate) struct DetachedChunkRead {
+    inode: InodeId,
+    chunk: ContentChunkRef,
+    read: tidefs_local_object_store::pool::DetachedFileRead,
+}
+
+#[cfg(feature = "root-bound-allocation-trial")]
+impl DetachedChunkRead {
+    pub(crate) fn read(self) -> Result<Vec<u8>> {
+        let bytes = self.read.read()?;
+        let (chunk, _) = try_validate_chunk_bytes_with_get(self.inode, &self.chunk, &bytes, |_| Ok(None))?
+            .ok_or(FileSystemError::CorruptState { reason: "leased detached chunk mismatch" })?;
+        Ok(chunk.bytes)
+    }
 }
 
 pub(crate) struct MemberReadPlan {
@@ -1848,7 +2183,7 @@ fn decode_and_validate_content_layout(
     Ok(layout)
 }
 
-fn empty_chunked_layout(inode_id: InodeId, data_version: u64) -> ContentLayout {
+pub(super) fn empty_chunked_layout(inode_id: InodeId, data_version: u64) -> ContentLayout {
     ContentLayout::Chunked(ContentManifestObject {
         inode_id,
         data_version,
@@ -2217,9 +2552,17 @@ fn read_content_chunk_from_write_store<S: ContentWriteStore + ?Sized>(
         chunk_ref.data_version,
         chunk_ref.chunk_index,
     );
-    let (bytes, observed_receipt_generation) =
-        store
-            .get_with_receipt_generation(key)?
+    #[cfg(feature = "root-bound-allocation-trial")]
+    let detached = if chunk_ref.placement_receipt_generation & DETACHED_FILE_BIRTH != 0 {
+        Some((store.detached_chunk(key, chunk_ref.placement_receipt_generation)?,
+            Some(chunk_ref.placement_receipt_generation)))
+    } else { None };
+    #[cfg(not(feature = "root-bound-allocation-trial"))]
+    let detached = None;
+    let (bytes, observed_receipt_generation) = match detached {
+        Some(body) => Some(body),
+        None => store.get_with_receipt_generation(key)?,
+    }
             .ok_or(FileSystemError::CorruptState {
                 reason: "content manifest references a missing chunk object",
             })?;
@@ -2319,6 +2662,11 @@ fn read_chunk_bytes_with_receipt(
     };
 
     let expected_gen = chunk_ref.placement_receipt_generation;
+    #[cfg(feature = "root-bound-allocation-trial")]
+    if expected_gen & DETACHED_FILE_BIRTH != 0 {
+        return Ok(pool.trial_read_file_body(key, expected_gen)?);
+    }
+
 
     if expected_gen == 0 {
         return match pool.get(DeviceIoClass::Data, key) {
@@ -2596,6 +2944,40 @@ pub(crate) fn write_chunked_content<S: ContentWriteStore>(
         compression_policy,
     )
     .map(|_| ())
+}
+
+/// Seal one short target and its manifest before the namespace can name it.
+/// This stages content only; it does not select a new filesystem root.
+pub(crate) fn write_short_symlink_content(
+    store: &mut FilesystemContentWriteStore<PoolStoreMut<'_>>,
+    record: &InodeRecord,
+    target: &[u8],
+    dedup_index: &mut DedupIndex,
+    compression: &ContentCompressionPolicy,
+) -> Result<()> {
+    let grain = content_chunk_size();
+    debug_assert!(!target.is_empty() && target.len() <= grain as usize);
+    let encoded = encode_content_chunk(record, 0, target, compression)?;
+    let leaf = content_chunk_object_key_for_version(record.inode_id, record.data_version, 0);
+    let parent = content_object_key_for_version(record.inode_id, record.data_version);
+    store.put_prepublication_data_with_parent(&[(leaf, &encoded)], parent, |leaves| {
+        let [leaf] = leaves else { unreachable!("one symlink target") };
+        encode_content_manifest(&ContentManifestObject {
+            inode_id: record.inode_id,
+            data_version: record.data_version,
+            file_size: record.size,
+            chunk_size: grain,
+            chunks: vec![ContentChunkRef {
+                chunk_index: 0,
+                data_version: record.data_version,
+                len: target.len() as u32,
+                checksum: leaf.checksum,
+                placement_receipt_generation: leaf.generation,
+            }],
+        })
+    })?;
+    dedup_index.record_chunk_written();
+    Ok(())
 }
 
 pub(crate) fn write_chunked_content_with_outcome<S: ContentWriteStore>(
@@ -3733,7 +4115,7 @@ fn write_sparse_size_change<S: ContentWriteStore>(
         &mut tidefs_quorum_write_runtime::QuorumObjectStore,
     >,
     compression_policy: &ContentCompressionPolicy,
-    shrink_tail: Option<(&ContentChunkRef, &[u8])>,
+    resize_tail: Option<(&ContentChunkRef, &[u8])>,
 ) -> Result<ContentWriteOutcome> {
     let new_chunk_count = content_chunk_count(old_manifest.chunk_size, new_record.size)?;
     let max_retained_chunks = usize::try_from(new_chunk_count).unwrap_or(usize::MAX);
@@ -3754,10 +4136,8 @@ fn write_sparse_size_change<S: ContentWriteStore>(
         }
 
         let fresh;
-        let chunk_bytes = match shrink_tail {
-            Some((row, bytes)) if row == old_ref && expected_len < old_ref.len => {
-                &bytes[..expected_len as usize]
-            }
+        let chunk_bytes = match resize_tail {
+            Some((row, bytes)) if row == old_ref && bytes.len() == expected_len as usize => bytes,
             _ => {
                 let mut bytes = read_content_chunk_from_write_store(store, new_record.inode_id, old_ref)?.bytes;
                 bytes.resize(expected_len as usize, 0);
@@ -4001,15 +4381,23 @@ pub(crate) fn write_chunked_content_with_overlay<S: ContentWriteStore>(
         overlay_offset,
         overlay_bytes,
         allow_holes,
-        shrink_tail,
+        confirmed_resize_layout,
+        resize_tail,
         dedup_index,
         #[cfg(feature = "quorum-write")]
         mut quorum_store,
         compression_policy,
     } = request;
-    let old_layout = read_content_layout_from_write_store(store, inode_id, old_record)?;
+    let fresh;
+    let old_layout = match confirmed_resize_layout {
+        Some(layout) if allow_holes && overlay_bytes.is_empty() => layout,
+        _ => {
+            fresh = read_content_layout_from_write_store(store, inode_id, old_record)?;
+            &fresh
+        }
+    };
     if allow_holes && overlay_bytes.is_empty() {
-        if let ContentLayout::Chunked(ref old_manifest) = old_layout {
+        if let ContentLayout::Chunked(old_manifest) = old_layout {
             return write_sparse_size_change(
                 dedup_enabled,
                 store,
@@ -4019,16 +4407,16 @@ pub(crate) fn write_chunked_content_with_overlay<S: ContentWriteStore>(
                 #[cfg(feature = "quorum-write")]
                 quorum_store,
                 compression_policy,
-                shrink_tail,
+                resize_tail,
             );
         }
     }
     if allow_holes && old_record.size == new_record.size && !overlay_bytes.is_empty() {
-        if let ContentLayout::Chunked(ref old_manifest) = old_layout {
+        if let ContentLayout::Chunked(old_manifest) = old_layout {
             return write_same_size_sparse_overlay(
                 dedup_enabled,
                 store,
-                &old_layout,
+                old_layout,
                 old_manifest,
                 old_record,
                 new_record,
@@ -4042,11 +4430,11 @@ pub(crate) fn write_chunked_content_with_overlay<S: ContentWriteStore>(
         }
     }
     if allow_holes && old_record.size != new_record.size && !overlay_bytes.is_empty() {
-        if let ContentLayout::Chunked(ref old_manifest) = old_layout {
+        if let ContentLayout::Chunked(old_manifest) = old_layout {
             return write_sparse_size_changing_overlay(
                 dedup_enabled,
                 store,
-                &old_layout,
+                old_layout,
                 old_manifest,
                 old_record,
                 new_record,
@@ -4063,7 +4451,7 @@ pub(crate) fn write_chunked_content_with_overlay<S: ContentWriteStore>(
     let mut chunks = Vec::new();
     for chunk_index in 0..chunk_count {
         if let Some(retained) = retained_content_chunk_ref(
-            &old_layout,
+            old_layout,
             old_record.size,
             new_record.size,
             overlay_offset,
@@ -4086,7 +4474,7 @@ pub(crate) fn write_chunked_content_with_overlay<S: ContentWriteStore>(
                 })?;
             if !range_intersects_overlay(cstart, cend, overlay_offset, overlay_bytes)? {
                 let can_skip_hole = match old_layout {
-                    ContentLayout::Chunked(ref manifest) => {
+                    ContentLayout::Chunked(manifest) => {
                         find_chunk_in_manifest(manifest, chunk_index).is_none()
                             || cstart >= old_record.size
                     }
@@ -4102,7 +4490,7 @@ pub(crate) fn write_chunked_content_with_overlay<S: ContentWriteStore>(
         let mut chunk_bytes = vec![0_u8; chunk_len];
         copy_old_content_into_chunk(
             store,
-            &old_layout,
+            old_layout,
             old_record.size,
             chunk_index,
             &mut chunk_bytes,
@@ -4667,13 +5055,35 @@ fn write_chunked_content_with_patch_batch_from_layout<S: ContentWriteStore>(
     })
 }
 
+pub(crate) fn punch_covers_whole_chunks(offset: u64, length: u64, eof: u64, grain: u64) -> bool {
+    length != 0 && offset % grain == 0 && (length % grain == 0 || length == eof.saturating_sub(offset))
+}
+
+fn punch_boundary_indices(offset: u64, length: u64, eof: u64, grain: u64) -> Option<[Option<u64>; 2]> {
+    if length == 0 {
+        return None;
+    }
+    let end = offset.checked_add(length)?;
+    let first = offset / grain;
+    let last = (end - 1) / grain;
+    // EOF can complete a short final chunk without an aligned end.
+    match (offset % grain != 0, end != eof && end % grain != 0) {
+        (true, true) => Some([Some(first), (first != last).then_some(last)]),
+        (true, false) => Some([Some(first), None]),
+        (false, true) => Some([Some(last), None]),
+        (false, false) => None,
+    }
+}
+
 pub(crate) fn punch_hole_content<S: ContentWriteStore>(
     request: PunchHoleContent<'_, S>,
-) -> Result<()> {
+) -> Result<ContentWriteOutcome> {
     let PunchHoleContent {
         store,
         inode_id,
         old_record,
+        verified_layout,
+        verified_edges,
         new_record,
         hole_offset,
         hole_length,
@@ -4681,90 +5091,130 @@ pub(crate) fn punch_hole_content<S: ContentWriteStore>(
         mut quorum_store,
         compression_policy,
     } = request;
-    let old_layout = read_content_layout_from_write_store(store, inode_id, old_record)?;
-
-    // Handle inline content: zero the hole range in-place and re-encode.
-    if let ContentLayout::Inline(ref content) = old_layout {
-        let mut bytes = content.bytes.clone();
-        let hole_start = usize::try_from(hole_offset).unwrap_or(bytes.len());
-        let hole_end =
-            usize::try_from(hole_offset.saturating_add(hole_length)).unwrap_or(bytes.len());
-        let hole_start = hole_start.min(bytes.len());
-        let hole_end = hole_end.min(bytes.len());
-        if hole_start < hole_end {
-            bytes[hole_start..hole_end].fill(0);
+    let fresh;
+    let old_layout = match verified_layout {
+        Some(layout) => layout,
+        None => {
+            fresh = read_content_layout_from_write_store(store, inode_id, old_record)?;
+            &fresh
         }
-        let key = content_object_key_for_version(new_record.inode_id, new_record.data_version);
-        let encoded = encode_content(new_record, &bytes);
-        let _ = store.put_with_receipt(key, &encoded)?;
-        return Ok(());
-    }
-
-    let ContentLayout::Chunked(ref old_manifest) = old_layout else {
-        unreachable!("punch_hole: expected Chunked layout after handling Inline");
     };
 
-    let chunk_size = old_manifest.chunk_size as u64;
+    let chunk_size = old_layout.write_chunk_size();
     let hole_end = hole_offset.saturating_add(hole_length);
-    let total_chunks = content_chunk_count(old_manifest.chunk_size, new_record.size)?;
-
-    // Retain materialized chunks that do NOT overlap the hole range, or adjust
-    // partial overlaps. Missing manifest entries are already sparse zeroes, so
-    // walking only live entries avoids an O(total file chunks) scan for tiny
-    // holes in large sparse files.
-    let mut chunks = Vec::new();
-    for old_ref in &old_manifest.chunks {
-        if old_ref.chunk_index >= total_chunks {
-            continue;
+    let zero = |chunk_start: u64, bytes: &mut [u8]| {
+        let len = bytes.len() as u64;
+        let first = hole_offset.saturating_sub(chunk_start).min(len) as usize;
+        let last = hole_end.saturating_sub(chunk_start).min(len) as usize;
+        bytes[first..last].fill(0);
+    };
+    if let ContentLayout::Inline(content) = old_layout {
+        if old_record.size == new_record.size {
+            let mut bytes = content.bytes.clone();
+            zero(0, &mut bytes);
+            let key = content_object_key_for_version(new_record.inode_id, new_record.data_version);
+            let encoded = encode_content(new_record, &bytes);
+            store.put_with_receipt(key, &encoded)?;
+            return Ok(ContentWriteOutcome {
+                layout: decode_content_layout(&encoded)?,
+                // Inline rewrites retain the existing deferred trim path.
+                has_persisted_receipt_authority: false,
+                checked_batch_chunks: Vec::new(),
+            });
         }
-        let chunk_index = old_ref.chunk_index;
-        let chunk_start = chunk_index * chunk_size;
-        let chunk_end = (chunk_start + u64::from(old_ref.len)).min(new_record.size);
+    }
 
-        if chunk_end <= hole_offset || chunk_start >= hole_end {
-            chunks.push(old_ref.clone());
-        } else if chunk_start >= hole_offset && chunk_end <= hole_end {
-            // Chunk is entirely within the hole: drop it entirely.
-            // The read path will return zeros for this missing chunk.
-        } else if !old_ref.is_hole() {
-            // Chunk partially overlaps the hole: read the chunk, zero the
-            // hole bytes, and write a modified chunk under the new data version.
-            let old_chunk = read_content_chunk_from_write_store(store, inode_id, old_ref)?;
-            let mut modified = old_chunk.bytes.to_vec();
-            let zero_start = hole_offset.saturating_sub(chunk_start);
-            let zero_start_idx = usize::try_from(zero_start).unwrap_or(0);
-            let zero_end = (hole_end.saturating_sub(chunk_start)).min(modified.len() as u64);
-            let modified_len = modified.len();
-            let zero_end_idx = usize::try_from(zero_end).unwrap_or(modified_len);
-            if zero_start_idx < zero_end_idx && zero_start_idx < modified_len {
-                for b in &mut modified[zero_start_idx..zero_end_idx.min(modified_len)] {
-                    *b = 0;
+    let write_chunk = |store: &mut S,
+                       index,
+                       bytes: &[u8],
+                       #[cfg(feature = "quorum-write")] quorum_store: &mut Option<
+        &mut tidefs_quorum_write_runtime::QuorumObjectStore,
+    >|
+     -> Result<ContentChunkRef> {
+        let encoded = encode_content_chunk(new_record, index, bytes, compression_policy)?;
+        let checksum = checksum64(&encoded);
+        let key = content_chunk_object_key_for_version(
+            new_record.inode_id,
+            new_record.data_version,
+            index,
+        );
+        let receipt = store.put_with_receipt(key, &encoded)?;
+        #[cfg(feature = "quorum-write")]
+        if let Some(qs) = quorum_store {
+            let _ = qs.quorum_put(store.physical_key(key), &encoded);
+        }
+        Ok(ContentChunkRef {
+            chunk_index: index,
+            data_version: new_record.data_version,
+            len: bytes.len() as u32,
+            checksum,
+            placement_receipt_generation: receipt.generation,
+        })
+    };
+    let mut chunks = Vec::new();
+    match old_layout {
+        ContentLayout::Inline(content) => {
+            // Growing inline content must not allocate the sparse gap as an
+            // inline body. Turn only old bytes into chunks and keep holes absent.
+            for (index, old) in content.bytes.chunks(chunk_size as usize).enumerate() {
+                let index = index as u64;
+                let len = content_chunk_len(chunk_size, new_record.size, index)? as usize;
+                let mut bytes = old.to_vec();
+                bytes.resize(len, 0);
+                zero(content_chunk_start(chunk_size, index)?, &mut bytes);
+                if bytes.iter().any(|&byte| byte != 0) {
+                    chunks.push(write_chunk(
+                        store,
+                        index,
+                        &bytes,
+                        #[cfg(feature = "quorum-write")]
+                        &mut quorum_store,
+                    )?);
                 }
             }
-            let encoded =
-                encode_content_chunk(new_record, chunk_index, &modified, compression_policy)?;
-            let checksum = checksum64(&encoded);
-            let key = content_chunk_object_key_for_version(
-                new_record.inode_id,
-                new_record.data_version,
-                chunk_index,
-            );
-            let chunk_receipt = store.put_with_receipt(key, &encoded)?;
-            #[cfg(feature = "quorum-write")]
-            if let Some(ref mut qs) = quorum_store {
-                let _ = qs.quorum_put(store.physical_key(key), &encoded);
+        }
+        ContentLayout::Chunked(old_manifest) => {
+            let total_chunks = content_chunk_count(chunk_size, new_record.size)?;
+            // Walk only rows present in the authenticated predecessor. Once
+            // the old tail crosses a chunk boundary, its stored length changes.
+            for old_ref in &old_manifest.chunks {
+                let index = old_ref.chunk_index;
+                if index >= total_chunks {
+                    continue;
+                }
+                let start = content_chunk_start(chunk_size, index)?;
+                let len = content_chunk_len(chunk_size, new_record.size, index)?;
+                let old_end = start + u64::from(old_ref.len.min(len));
+                let overlaps = start < hole_end && hole_offset < old_end;
+                if overlaps && hole_offset <= start && old_end <= hole_end {
+                    continue;
+                }
+                if old_ref.is_hole() {
+                    chunks.push(ContentChunkRef::hole(index, len));
+                } else if !overlaps && len == old_ref.len {
+                    chunks.push(old_ref.clone());
+                } else {
+                    let mut bytes = match verified_edges
+                        .into_iter()
+                        .flatten()
+                        .find(|(row, bytes)| *row == old_ref && bytes.len() == row.len as usize)
+                    {
+                        Some((_, bytes)) => bytes.to_vec(),
+                        None => {
+                            read_content_chunk_from_write_store(store, inode_id, old_ref)?.bytes
+                        }
+                    };
+                    bytes.resize(len as usize, 0);
+                    zero(start, &mut bytes);
+                    chunks.push(write_chunk(
+                        store,
+                        index,
+                        &bytes,
+                        #[cfg(feature = "quorum-write")]
+                        &mut quorum_store,
+                    )?);
+                }
             }
-            chunks.push(ContentChunkRef {
-                chunk_index,
-                data_version: new_record.data_version,
-                len: modified.len() as u32,
-                checksum,
-                placement_receipt_generation: chunk_receipt.generation,
-            });
-        } else {
-            // Existing sparse marker partially overlaps the hole. Keep the
-            // marker so sparse tail-length metadata survives unchanged.
-            chunks.push(old_ref.clone());
         }
     }
 
@@ -4772,17 +5222,17 @@ pub(crate) fn punch_hole_content<S: ContentWriteStore>(
         inode_id: new_record.inode_id,
         data_version: new_record.data_version,
         file_size: new_record.size,
-        chunk_size: old_manifest.chunk_size,
+        chunk_size,
         chunks,
     };
     let manifest_key = content_object_key_for_version(new_record.inode_id, new_record.data_version);
     let manifest_encoded = encode_content_manifest_sparse(&manifest);
-    let _ = store.put_with_receipt(manifest_key, &manifest_encoded)?;
+    let receipt = store.put_with_receipt(manifest_key, &manifest_encoded)?;
     #[cfg(feature = "quorum-write")]
     if let Some(ref mut qs) = quorum_store {
         let _ = qs.quorum_put(store.physical_key(manifest_key), &manifest_encoded);
     }
-    Ok(())
+    Ok(ContentWriteOutcome::chunked(manifest, receipt))
 }
 
 pub(crate) fn retained_content_chunk_ref(
@@ -6595,7 +7045,8 @@ mod tests {
             overlay_offset,
             overlay_bytes: overlay,
             allow_holes: true,
-            shrink_tail: None,
+            confirmed_resize_layout: None,
+            resize_tail: None,
             dedup_index: &mut dedup_index,
             #[cfg(feature = "quorum-write")]
             quorum_store: None,
@@ -6633,7 +7084,8 @@ mod tests {
             overlay_offset,
             overlay_bytes: &payload,
             allow_holes: true,
-            shrink_tail: None,
+            confirmed_resize_layout: None,
+            resize_tail: None,
             dedup_index: &mut dedup_index,
             #[cfg(feature = "quorum-write")]
             quorum_store: None,

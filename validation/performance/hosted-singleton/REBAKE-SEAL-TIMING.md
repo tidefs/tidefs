@@ -74,3 +74,222 @@ Any independent landing range needs recoverable allocation authority;
 | Focused suite and loop timing log | `d019d5c0d5dc413170bc8fee39eba0b7ffa57b5e70c4092848e341d55d43dfb6` |
 | Per-run attribution summary | `4e413a048747414a58cc10a25e0ddcab292cdfafbd522d760999d99af32f2575` |
 | Seven trace checksums | `a2dd263fad24f1b4c5e261bb1378c530a492b842e5bdedb585b5c0d95033f4f6` |
+
+## Hold the first dependency barrier on a mounted owner
+
+An unrelated mounted read waited while the supervised rebake held the
+owner at the first dependency seal. This is separate from the seal
+timing above: it uses the saved private supervised fixture,
+not the in-process two-seal comparison or a released rebake command.
+
+On Linux `7.0.0-44-generic`, use the private CLI from
+`tidefs/tidefs@ffe67e0db` on a fresh 128 MiB loop member, in a disposable
+mount namespace with fresh `/run`. Seed and sync the sparse rebake file
+and an unrelated guard file, take a snapshot, then export and mount
+again. Open the guard with `O_DIRECT` before triggering rebake. Verify
+that an equal 4 KiB guard read finishes with exact bytes before arming
+the hold.
+
+The private preload matches the exact loop-device descriptor and the
+`PoolRuntime::stage_filesystem_replacement_dependencies` frame in the
+pinned CLI stack. It stops before the first matching call enters libc.
+The captured frame also identifies `LocalObjectStore::append_record_once`
+and `File::sync_data`. This is a hold **before** the member's `fdatasync`,
+not a measuring probe for kernel barrier latency. While held, issue the
+same 4 KiB read on the already-open guard descriptor. In all four runs,
+the reader reached `__fuse_simple_request` from `preadv` and did not
+return during a 300 ms observation window.
+
+| Ending | Runs | Foreground read and fresh read-only mount |
+| --- | ---: | --- |
+| Release the hold | 2/2 | The read returned exact bytes, the fixture installed its successor, and the successor reopened exactly. |
+| Kill the owner before the barrier syscall | 2/2 | The blocked read failed, no rebake reply was emitted, and the exact predecessor reopened without an export flush. |
+
+The retained snapshot identity and data, sparse file and guard matched on
+reopen. The owner-cut case is not device or power loss. The trace locates
+a wait in the mounted path; it does not separate dispatch delay from
+owner-lock delay or bound a real barrier. It also does not test the
+successor seal or prove isolation on another backing queue.
+
+Do not treat idle admission or an available worker slot as protection
+against this wait. The [deferred service budget](../../../docs/design/deferred-service-budget.md)
+should refuse the optional seal on a contested route until there is a
+credible blocking bound or proven isolation. To qualify a detached seal,
+show that this disjoint read finishes while the exact same barrier is
+held, then repeat the release and pre-selection cut without weakening
+publication or buffer custody. No runtime or raw allocation change.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Pinned CLI | `0610c80a75a8e4e707480799f9e026164b9a7749c305b18b258e16e128d303c5` |
+| Private hold driver | `f1d115458ee03de20507422ae6a43ab71be4eacb06dc8c07a08896872de6486a` |
+| Private preload source | `5436a3cef91344377793ed2a727d5e18d97e66a0aa77016c03d869fdf0c725d4` |
+| Four-run summary | `c19ead208a09a459fce0ce70c061269fff4977a0d663b54c3270603a339e847b` |
+
+## Keep an unrelated open read eligible during the hold
+
+A private mounted comparison let an already-open, unrelated 256 KiB
+read finish while the same first dependency barrier was held. It did
+not detach the seal, release the Pool owner, or let a new read of the
+inode being moved use its old detached view.
+
+Use the single release-profile QA binary from `tidefs/tidefs@e21d77a06`
+on Linux `7.0.0-44-generic`. It reuses the earlier private root-mount
+opt-in to the attached detached-read path. Run both arms on fresh
+128 MiB loop members in separate mount namespaces. The control withdraws
+all views in the mounted dataset at rebake entry. The scoped arm
+withdraws the moved inode's view under the same owner borrow and keeps
+unrelated views. No new view is published during the hold. The barrier,
+append cursor, verification, installation and publication are the same
+in both arms.
+
+Open the unrelated guard and the moved file before triggering rebake.
+For each file, use a 256 KiB direct read of initialized data. Before the
+hold, verify the expected bytes and observe a detached read admission for
+both files. Hold the first dependency `fdatasync` before libc, using the
+exact loop device and staging frame as above. Submit the guard read,
+then the moved-file read. Check the returned guard bytes before allowing
+close or releasing the hold. A blocked reader must reach
+`__fuse_simple_request` from `preadv` and stay outstanding through a
+300 ms observation window. The fixture checks the detached admission log
+to distinguish completion from a fallback into the held owner.
+
+| View withdrawal | Ending | Runs | Guard read during hold | Moved-file read during hold | Fresh read-only mount |
+| --- | --- | ---: | --- | --- | --- |
+| Whole dataset | Release | 2 | Waited | Waited | Exact successor |
+| Whole dataset | Owner cut | 2 | Waited | Waited | Exact predecessor |
+| Moved inode only | Release | 2 | Exact reply | Waited | Exact successor |
+| Moved inode only | Owner cut | 2 | Exact reply | Waited | Exact predecessor |
+
+Every release let the waiting reads finish with exact bytes. Every cut
+killed the owner before the barrier syscall, failed the reads still in
+FUSE, and emitted no rebake reply. The fresh mount checked the sparse
+file, the unrelated guard, and the retained snapshot. An old fixture
+ticket could not change the reopened member. These process cuts do not
+simulate power loss.
+
+The result narrows the dispatch question: this FUSE session can return
+an eligible read without taking the held owner lock. It does not
+qualify 4 KiB reads, fresh opens, close, writes, or progress while the
+kernel queue itself is stalled. In an exploratory run the read digest
+arrived but the reader did not exit while the hold remained; do not
+count close as part of the read result. The detached admission used the
+existing exact handle and pinned member checks, not a bypass for a
+mutable or unclassified inode. Do not enable a release route from this
+fixture. A production candidate must prove the affected inode set and
+withdraw all affected views before issue; unknown effects or fencing
+still need the existing broader withdrawal. Test that boundary on the
+integrated carrier before claiming foreground isolation.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Pinned QA CLI | `e75ab9065f9d9a790247ea67e8d77f08d39cfd4fd6240b2a970efde5369ae42e` |
+| Private hold driver | `f44ab5dd39cd80fd74c1ffdb63655dbf5b0df145d48ec7e4b35e2b4413d5dc1e` |
+| Private preload source | `1fc3a47610e089d1ee4be94434ea7d50fdcd32fa6e1854e9becb9192d6e59770` |
+| Eight-run summary | `8a8846846d3e8c6ebb5aa35038be10dd5ec2834ca813c0957df8e31b6aa80864` |
+
+## Close new detached admission at the final staged-root read
+
+The signed rebake fixture clears the shared read-view table before
+calling the selector path and keeps the Pool owner through install.
+It does not revoke a read that already acquired its member pin.
+
+On fresh 64 MiB Linux loop members, the fixture opened detached views
+for the moved file and a guard in the primary dataset. It acquired the
+guard pin before selection, then used the existing interposer to hold
+the exact staged-root `pread64` before entering libc. At the hold, both
+existing handle bindings refused new detached reads. The guard read
+that already held a pin returned the exact 256 KiB before release and
+before the first selector write. The two held runs and an unheld
+control selected and reopened the successor, guard, and retained
+snapshot exactly. Ten focused signed rebake tests also passed; the
+injected dependency-barrier failure was not run.
+
+This test uses the real member and shared filesystem owner, not a
+mounted FUSE caller. It does not cover a hold during selector writes,
+fenced republishing, power loss, or foreground latency. Mounted rebake
+remains disabled.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Loop test source | `tidefs/tidefs@69422fde6` |
+| Optimized test binary | `39cdc75f7f64d5168df8c6e147aef9ee519a860823d5487682d4681c41517006` |
+| Linux test log | `03b322ee460e28c39cbec47bc398b8e64123abddf27ada8df65992fc9f6d5a7f` |
+| Member traces | `24e64d30e675cc24a8fff1eca88d95066279afdac1f2d7c68b0ecadd8e261411` |
+
+## Refuse fresh views after uncertain publication
+
+On fresh 64 MiB Linux loop members, the signed fixture exercised two
+different failure points after withdrawing the shared view table:
+
+| Fault | Member trace | Live owner |
+| --- | --- | --- |
+| Return `EIO` after the first normal selector write | The exact 80-byte write completed; the other normal copy was not written. | Publication was uncertain. Neither dataset could publish a fresh detached view. |
+| Inject a Runtime-only finalization error | Both normal selector writes completed. | The Runtime required reopen even though the Store could still provide a detached source. Neither dataset could publish a fresh view. |
+
+Two runs per fault and a no-fault control passed. The old
+owner was dropped without clean close in the fault arms. Read-only
+reopen selected the successor and verified its file, sibling guard,
+and retained snapshot identity. Removing only the new open-read check
+made the Runtime-only test fail: the old owner published a view again.
+The ten focused signed-rebake tests passed; the separate injected
+dependency-barrier case was not run. The same focused tests and five
+loop cases passed again after rebasing over intervening intent changes.
+
+These are observed reopen outcomes, not promises that a failed selector
+write committed or survived power loss. This test exercises the shared
+filesystem owner's read-view path, not FUSE reply behavior or foreground
+latency. Mounted rebake remains disabled.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Loop test source | `tidefs/tidefs@46404485b` |
+| Optimized test binary | `7b1cd761bd966585112f4d9ff907d35b40d8672b082a422ef9b3af26776b63f1` |
+| Linux test log | `bf0096adc3617e3c18de1a755bbf559237ae955e242fc67fd7eb151b49f6a323` |
+| Member traces | `55e6420811f911e0ab5ab63b0e3b4911893c8d3c69f48da2e915c14944cfb1d8` |
+| Regression reproduced without the check | `b3a6c73557e3eefb9ba3e18d659ecd7f1ba2aa716a5e2ab0a81909f46d6c1188` |
+| Rebased repeat at `tidefs/tidefs@675cd898e` | `7c3491d452de4394269470147872f16457a52abe84ba24f3f98609d7e235d740` |
+
+## Distinguish funded append from exact restage
+
+A successful staging call does not prove that the funded append ran.
+On Linux `7.0.0-44-generic`, the focused Store test
+`replacement_staging_refuses_authority_renewal` passed on a regular
+file and on two fresh 64 MiB loop members. Both loop traces showed the
+same member calls between the test's `rebake-window` markers. Build the
+release test binary for `tidefs-local-object-store` and supply the fresh
+loop device in `TIDEFS_TEST_REPLACEMENT_WINDOW_MEMBER`. Trace
+`pread64,pwrite64,pwritev,fdatasync,fsync,write,writev` with member fd
+annotations. Count only the exact loop-device calls in each window.
+
+| Staging case | Member reads | Member writes | Data barriers |
+| --- | ---: | ---: | ---: |
+| Insufficient predecessor-read credit | 0 | 0 | 0 |
+| One byte short of the append debit | 6 | 0 | 0 |
+| Fresh funded pair | 8 | 1 | 1 |
+| Fresh pair plus exact reuse | 14 | 1 | 1 |
+| Would renew receipt generation | 6 | 0 | 0 |
+| All-existing exact restage | 9 | 0 | 1 |
+| Would cross the raw append window | 6 | 0 | 0 |
+
+The six authority reads were three selector slots, the selected receipt
+and root, and the generation marker. Both append cases issued one
+positioned write including the terminal header, checked its 96-byte
+end, called `fdatasync`, then reread exactly the prefix written. The
+mixed case also read the reused pair before and after the append; its
+receipt and birth stayed unchanged. The all-existing case used one
+standalone `fdatasync` with no change to receipt generation or frontier.
+No observed staging window repaired a selector or entered a broader
+append. Reopen recovered the same selected predecessor and exact staged
+receipts. This is diagnostic Store evidence, not mounted progress or a
+bound on barrier time.
+
+For scoped read admission, bind to the funded issue of **all-new** pairs,
+not the public staging return. Keep reuse on the existing serial path.
+Do not enable a mounted caller based on this evidence.
+
+| Pinned artifact | Revision or SHA-256 |
+| --- | --- |
+| Tested source | `tidefs/tidefs@a3cda6f69` |
+| Release test binary | `ffc02bcaea1f871e7f72173599cdcdc0e568213026265d8d87b46af71cb0692c` |
+| Trace summary | `a2ff8b9ce39a19d77a6c45ae1a7b6e184fed1f45cc4dfc0fc6b49d96e9ef5007` |

@@ -16,9 +16,10 @@ on:
       - 'flake.lock'
       - 'flake.nix'
       - 'kmod/src/**'
-      - 'nix/packages/linux-7.0-kernel.nix'
+      - 'nix/kernel-pin.json'
+      - 'nix/packages/linux-stable-kernel.nix'
       - 'nix/packages/tidefs-kmod-posix-vfs.nix'
-      - 'nix/vm/kernel-7.0-config'
+      - 'nix/vm/kernel-stable-config'
       - 'nix/vm/kmod-xfstests-smoke.nix'
       - 'rust-toolchain.toml'
   workflow_dispatch:

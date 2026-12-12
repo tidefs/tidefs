@@ -54,7 +54,7 @@ def p95(values):
     return sorted(values)[(len(values) * 95 + 99) // 100 - 1] / 1e6
 
 
-def reader(send, dev, data, size, offsets, period, start, cpu):
+def reader(send, dev, data, size, offsets, period, start, cpu, report_window=False):
     os.sched_setaffinity(0, {cpu})
     assert os.sched_getaffinity(0) == {cpu}
     service, offered, dispatch = [], [], []
@@ -72,9 +72,13 @@ def reader(send, dev, data, size, offsets, period, start, cpu):
             service.append(completed - entered)
             offered.append(completed - target)
             dispatch.append(entered - target)
-        send.send(dict(exact=len(offsets), offered_p95_ms=p95(offered), service_p95_ms=p95(service),
-                       dispatch_p95_ms=p95(dispatch), late=sum(ns > period for ns in offered),
-                       start_ns=start, last_ns=completed, cpu_ms=(time.process_time_ns() - before) / 1e6))
+        result = dict(exact=len(offsets), offered_p95_ms=p95(offered), service_p95_ms=p95(service),
+                      dispatch_p95_ms=p95(dispatch), late=sum(ns > period for ns in offered),
+                      start_ns=start, last_ns=completed, cpu_ms=(time.process_time_ns() - before) / 1e6)
+        if report_window:
+            end = len(offsets) * period
+            result['window_exact'] = sum(i * period + ns < end for i, ns in enumerate(offered))
+        send.send(result)
 
 
 def measure(disks, data, sizes, offsets, periods, cpus, busy):

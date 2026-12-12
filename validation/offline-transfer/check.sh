@@ -26,7 +26,7 @@ nx() {
 }
 mapfile -t roots < <(awk '{print $2}' "$evidence/output-paths.txt")
 [ "${#roots[@]}" = 4 ]
-[ "$(awk '{printf "%s ",$1}' "$evidence/output-paths.txt")" = 'default tidefsPosixVfsKmod tidefsBlockKmod linuxKernel_7_0 ' ]
+[ "$(awk '{printf "%s ",$1}' "$evidence/output-paths.txt")" = 'default tidefsPosixVfsKmod tidefsBlockKmod linuxKernelStable ' ]
 for p in "${roots[@]}"; do [[ "$p" =~ ^/nix/store/[a-z0-9]{32}-[^/[:space:]]+$ ]] && [ -d "$p" ]; done
 mkdir "$scratch/receiver" "$scratch/transfer-cases"
 manifest() {
@@ -130,16 +130,24 @@ nx profile install --offline --profile "$profile" "${roots[@]}"
 nx profile list --offline --profile "$profile" --json > "$evidence/receiver-profile.json"
 cli=$(readlink -f "$profile/bin/tidefsctl")
 worker=$(readlink -f "$profile/bin/tidefs-virtiofs-worker")
-vfs=$(readlink -f "$profile/lib/modules/7.0.0/extra/tidefs_posix_vfs.ko")
-block=$(readlink -f "$profile/lib/modules/7.0.0/extra/tidefs_block_kmod.ko")
 kernel="${roots[3]}/bzImage"
+release=$(python3 -IB "$here/kernel-release.py" "$kernel")
+module_dir="lib/modules/$release/extra"
+vfs=$(readlink -e "$profile/$module_dir/tidefs_posix_vfs.ko")
+block=$(readlink -e "$profile/$module_dir/tidefs_block_kmod.ko")
 [ "$cli" = "${roots[0]}/bin/tidefsctl" ]
 [ "$worker" = "${roots[0]}/bin/tidefs-virtiofs-worker" ]
-[ "$vfs" = "${roots[1]}/lib/modules/7.0.0/extra/tidefs_posix_vfs.ko" ]
-[ "$block" = "${roots[2]}/lib/modules/7.0.0/extra/tidefs_block_kmod.ko" ]
+[ "$vfs" = "${roots[1]}/$module_dir/tidefs_posix_vfs.ko" ]
+[ "$block" = "${roots[2]}/$module_dir/tidefs_block_kmod.ko" ]
 [ -x "$cli" ] && [ -x "$worker" ] && [ -s "$vfs" ] && [ -s "$block" ] && [ -s "$kernel" ]
-[ "$(modinfo -F vermagic "$vfs" | cut -d' ' -f1)" = 7.0.0 ]
-[ "$(modinfo -F vermagic "$block" | cut -d' ' -f1)" = 7.0.0 ]
+for module in "$vfs" "$block"; do
+    vermagic=$(modinfo -F vermagic "$module")
+    if [ "${vermagic%% *}" != "$release" ]; then
+        printf '%s: vermagic does not match boot image release %s\n' "$module" "$release" >&2
+        exit 1
+    fi
+done
+printf 'verified kernel and native module release: %s\n' "$release"
 "$cli" --version
 sha256sum "$cli" "$worker" "$vfs" "$block" "$kernel" "$busybox" > "$evidence/receiver-runtime.sha256"
 printf 'verified closure paths: %s\n' "${#closure[@]}"

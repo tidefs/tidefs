@@ -1,6 +1,6 @@
 # TideFS: kernel-mode no-daemon mount-cycle resource-cleanup validation.
 #
-# Boots a Linux 7.0 kernel with kmod-posix-vfs, performs 50
+# Boots a pinned stable Linux kernel with kmod-posix-vfs, performs 50
 # mount→write(1MiB)→sync→umount cycles in bootstrap mode, tracks kernel
 # slab/dentry/inode counters and dmesg for WARNING/BUG/leak indicators,
 # verifies data integrity across remounts, and confirms clean module
@@ -14,20 +14,20 @@
 # Tier: QEMU guest (Tier 4: Kbuild + QEMU module load).
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
 }:
 
 let
-  linuxPackages_7_0 = pkgs.linuxPackagesFor linuxKernel_7_0;
+  linuxPackagesStable = pkgs.linuxPackagesFor linuxKernelStable;
 
   kmodMountCycleScript = pkgs.writeShellScriptBin "tidefs-kmod-mount-cycle-stress" ''
     set -euo pipefail
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
     POSIX_VFS_KO="''${TIDEFS_KERNEL_VFS_MODULE_KO:-}"
 
     TMPDIR="''${TIDEFS_MOUNT_CYCLE_TMPDIR:-/tmp/tidefs-mount-cycle-stress}"
@@ -39,7 +39,7 @@ let
 Usage: tidefs-kmod-mount-cycle-stress [--timeout SECONDS] [--cycles N] [--keep-tmp]
 
 Validate kmod-posix-vfs mount/umount resource cleanup with write/verify
-cycles in a Linux 7.0 QEMU guest. 50 cycles of mount→write(1MiB)→sync→umount
+cycles in a pinned stable Linux QEMU guest. 50 cycles of mount→write(1MiB)→sync→umount
 with slab-counter tracking, dmesg inspection, and data verification.
 
 Options:

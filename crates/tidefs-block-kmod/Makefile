@@ -1,7 +1,7 @@
 # TideFS block-volume kernel module Makefile.
 #
 # Usage (from repo root):
-#   KDIR=/path/to/linux-7.0-source O=/path/to/linux-7.0-build \
+#   KDIR=/path/to/linux-source O=/path/to/linux-build \
 #     MO=/path/to/module-out/block-kmod KBUILD_JOBS=8 \
 #     make -j8 -C crates/tidefs-block-kmod
 #
@@ -13,7 +13,7 @@ ifneq ($(KERNELRELEASE),)
 obj-m := tidefs_block_kmod.o
 else
 # Outside kbuild: delegate to the kernel build system
-KDIR ?= /root/ai/state/tidefs/kernel-dev/hot-loop/linux-7.0/build
+KDIR ?= /lib/modules/$(shell uname -r)/build
 KBUILD_JOBS ?= 8
 LLVM ?= 1
 O ?=

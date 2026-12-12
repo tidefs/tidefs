@@ -1,6 +1,6 @@
 # TideFS: FUSE userspace xfstests validation in QEMU.
 #
-# Mounts a TideFS FUSE filesystem inside a Linux 7.0 QEMU VM,
+# Mounts a TideFS FUSE filesystem inside a pinned stable Linux QEMU VM,
 # executes the xfstests generic test group, and produces tier-classified
 # validation rows with pass/fail/unsupported/skip/blocked classification.
 #
@@ -8,7 +8,7 @@
 #   MountedUserspace  xfstests results from live FUSE mount (QEMU)
 #
 # Dependencies:
-#   - Linux 7.0 kernel with FUSE support (fuse.ko)
+#   - the pinned stable Linux kernel with FUSE support (fuse.ko)
 #   - tidefsctl canonical pool lifecycle binary
 #   - xfstests package from nixpkgs
 #   - QEMU with KVM acceleration
@@ -18,7 +18,7 @@
 # produces REFUSAL-classified validation rows.
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
   tidefsPackage,
   xfstests,
 }:
@@ -32,9 +32,9 @@ let
     GLIBC_LIB="${pkgs.glibc}/lib"
     LDD_BIN="${pkgs.lib.getBin pkgs.glibc}/bin/ldd"
     XZ_BIN="${pkgs.xz}/bin/xz"
-    DEFAULT_KERNEL_IMG="${linuxKernel_7_0}/bzImage"
-    DEFAULT_KERNEL_VMLINUX="${linuxKernel_7_0.dev}/vmlinux"
-    DEFAULT_MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+    DEFAULT_KERNEL_IMG="${linuxKernelStable}/bzImage"
+    DEFAULT_KERNEL_VMLINUX="${linuxKernelStable.dev}/vmlinux"
+    DEFAULT_MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
     KERNEL_IMG="''${TIDEFS_FUSE_XFSTESTS_KERNEL_IMG:-$DEFAULT_KERNEL_IMG}"
     KERNEL_VMLINUX="''${TIDEFS_FUSE_XFSTESTS_KERNEL_VMLINUX:-$DEFAULT_KERNEL_VMLINUX}"
     CPIO="${pkgs.cpio}/bin/cpio"
@@ -2216,7 +2216,7 @@ Generated: $TIMESTAMP
 ## Result
 
 \`fuseXfstestsValidation\` ran the requested FUSE userspace xfstests tranche in
-a Linux 7.0 QEMU guest launched outside the Nix build sandbox.
+a pinned stable Linux QEMU guest launched outside the Nix build sandbox.
 
 - Commit: \`$COMMIT\`
 - Kernel: \`$KERNEL_VER\`
@@ -2251,7 +2251,7 @@ SUMMARYEOF
 {
   "schema": "tidefs.validation.validation_manifest.v1",
   "worker_slot": "foreground-codex",
-  "summary": "FUSE userspace xfstests $TEST_SCOPE smoke validation from a Linux 7.0 QEMU guest launched outside the Nix build sandbox.",
+  "summary": "FUSE userspace xfstests $TEST_SCOPE smoke validation from a pinned stable Linux QEMU guest launched outside the Nix build sandbox.",
   "generated_at": "$TIMESTAMP",
   "source_anchor": "$COMMIT",
   "verdict": "$MANIFEST_VERDICT",
@@ -2277,7 +2277,7 @@ SUMMARYEOF
   },
   "acceptance_coverage": [
     "QEMU launched outside the Nix build sandbox",
-    "Linux 7.0 guest boot",
+    "the pinned stable Linux guest boot",
     "FUSE device availability inside guest",
     "TideFS userspace FUSE mount",
     "basic mkdir/write/read/unlink sanity",

@@ -376,3 +376,350 @@ Theorem pinned_flush_map_failed_read_never_supplies_a_node
   option_map publish (checked_node live_owner live_root live_birth).
 Proof. unfold pinned_flush_map. now destruct (_ && _). Qed.
 End PinnedFlushMap.
+
+(* A present child must have the observed birth. An absent edge requires no
+   child I/O, but still depends on the checked parent. Neither case can
+   spend capacity or publish before the live selection. *)
+Definition flush_branch_current parent (child : option bool) :=
+  parent && match child with Some current => current | None => true end.
+
+Theorem flush_branch_refuses_either_stale_node :
+  flush_branch_current false (Some true) = false /\
+  flush_branch_current true (Some false) = false /\
+  flush_branch_current false None = false.
+Proof. repeat split. Qed.
+
+Theorem flush_branch_matches_guarded
+    {Node Reply : Type} (publish : Node -> nat -> Reply) capacity
+    parent child loaded fresh :
+  (flush_branch_current parent child = true -> loaded = fresh) ->
+  publish (if flush_branch_current parent child then loaded else fresh) capacity =
+  publish fresh capacity.
+Proof. destruct (flush_branch_current parent child); [intros Same; now rewrite (Same eq_refl)|easy]. Qed.
+
+Definition flush_branches_current parent left right :=
+  flush_branch_current (flush_branch_current parent left) right.
+
+(* A detached edit only supplies the fresh leaf. Guarded admission still
+   prices the old private image and checks the combined reservation. *)
+Definition fresh_edit_leaf owner root parent child (verified guarded : option nat) :=
+  if owner && root && flush_branch_current parent child then
+    match verified with Some leaf => Some leaf | None => guarded end
+  else guarded.
+
+Theorem stale_leaf_uses_guarded_edit owner root parent verified guarded reserve left old next :
+  admit_private_and_fresh (owner && root)
+    (fresh_edit_leaf owner root parent (Some false) verified guarded) reserve left old next =
+  admit_private_and_fresh (owner && root) guarded reserve left old next.
+Proof. now destruct owner, root, parent. Qed.
+
+Theorem flush_branches_require_every_observation parent left right :
+  flush_branches_current parent left right = true ->
+  parent = true /\ left <> Some false /\ right <> Some false.
+Proof. destruct parent, left as [[]|], right as [[]|]; cbn; intuition discriminate. Qed.
+
+(* Standalone retirement closes admission to new media stages. The edit
+   drops its prefix pin before it waits to reacquire the open owner. The
+   sibling may advance the Pool while the pin is held, but the edit must
+   observe its own root and the selected births under the reopened owner. *)
+Definition standalone_fresh_edit open_ pinned owner root parent child
+    (verified guarded : option nat) reserve left old next :=
+  if open_ && negb pinned then
+    admit_private_and_fresh (owner && root)
+      (fresh_edit_leaf owner root parent child verified guarded) reserve left old next
+  else (old, false).
+
+Theorem standalone_edit_cannot_reserve_in_closed_turn pinned owner root parent child
+    verified guarded reserve left old next :
+  standalone_fresh_edit false pinned owner root parent child verified guarded reserve left old next = (old, false).
+Proof. reflexivity. Qed.
+
+Theorem standalone_edit_waits_without_pin open_ owner root parent child
+    verified guarded reserve left old next :
+  standalone_fresh_edit open_ true owner root parent child verified guarded reserve left old next = (old, false).
+Proof. now destruct open_. Qed.
+
+Theorem standalone_edit_after_relocation_reprices_guarded owner root parent
+    verified guarded reserve left old next :
+  standalone_fresh_edit true false owner root parent (Some false) verified guarded reserve left old next =
+  admit_private_and_fresh (owner && root) guarded reserve left old next.
+Proof. apply stale_leaf_uses_guarded_edit. Qed.
+
+Print Assumptions standalone_edit_cannot_reserve_in_closed_turn.
+Print Assumptions standalone_edit_waits_without_pin.
+Print Assumptions standalone_edit_after_relocation_reprices_guarded.
+(* Select the two verified leaves together or use the guarded pair. *)
+Definition fresh_edit_pair parent left right (verified guarded : option (nat * nat)) :=
+  if flush_branches_current parent left right then
+    match verified with Some leaves => Some leaves | None => guarded end
+  else guarded.
+
+Theorem stale_second_leaf_discards_the_whole_pair parent left verified guarded :
+  fresh_edit_pair parent left (Some false) verified guarded = guarded.
+Proof. now destruct parent, left as [[]|]. Qed.
+
+(* A missing branch certifies a hole. A present branch must still match
+   even when its selected leaf is absent. *)
+Definition fresh_edit_path parent branch child verified guarded :=
+  fresh_edit_leaf true true (flush_branch_current parent branch) child verified guarded.
+
+Theorem stale_branch_reprices_edit parent child verified guarded reserve left old next :
+  admit_private_and_fresh true
+    (fresh_edit_path parent (Some false) child verified guarded) reserve left old next =
+  admit_private_and_fresh true guarded reserve left old next.
+Proof. now destruct parent, child as [[]|]. Qed.
+
+Theorem shared_branch_pair_requires_every_birth parent branch left right verified guarded :
+  parent = false \/ branch = Some false \/ left = Some false \/ right = Some false ->
+  fresh_edit_pair (flush_branch_current parent branch) left right verified guarded = guarded.
+Proof. destruct parent, branch as [[]|], left as [[]|], right as [[]|]; cbn; intuition discriminate. Qed.
+
+(* Each present branch must still match, even if its leaf was absent. *)
+Theorem split_branch_pair_requires_both_branches root branch_a branch_b left right verified guarded :
+  branch_a = Some false \/ branch_b = Some false ->
+  fresh_edit_pair (flush_branches_current root branch_a branch_b) left right verified guarded = guarded.
+Proof. destruct root, branch_a as [[]|], branch_b as [[]|]; cbn; intuition discriminate. Qed.
+
+(* Two paths at three levels share the root and can contribute at most
+   two interior nodes at each lower map level and two span leaves. *)
+Definition three_level_edit_current root upper_a upper_b lower_a lower_b :=
+  flush_branches_current (flush_branches_current root upper_a upper_b) lower_a lower_b.
+
+Theorem three_level_edit_refuses_stale_interior root a b c d left right verified guarded :
+  a = Some false \/ b = Some false \/ c = Some false \/ d = Some false ->
+  fresh_edit_pair (three_level_edit_current root a b c d) left right verified guarded = guarded.
+Proof. destruct root, a as [[]|], b as [[]|], c as [[]|], d as [[]|]; cbn; intuition discriminate. Qed.
+
+Theorem three_level_edit_node_budget upper lower leaves :
+  upper <= 2 -> lower <= 2 -> leaves <= 2 -> 1 + upper + lower + leaves <= 7.
+Proof. lia. Qed.
+
+(* Each paired FLUSH can use its existing one-pin walk for at most two
+   paths. The two walks do not share observations or spend span-leaf reads. *)
+Theorem three_level_flush_pair_node_budget left_upper left_lower right_upper right_lower :
+  left_upper <= 2 -> left_lower <= 2 -> right_upper <= 2 -> right_lower <= 2 ->
+  1 + left_upper + left_lower <= 5 /\ 1 + right_upper + right_lower <= 5.
+Proof. lia. Qed.
+
+Theorem four_level_edit_node_budget top middle bottom leaves :
+  top <= 2 -> middle <= 2 -> bottom <= 2 -> leaves <= 2 ->
+  1 + top + middle + bottom + leaves <= 9.
+Proof. lia. Qed.
+
+Theorem four_level_edit_refuses_stale_extra_interior root a b c d e f left right verified guarded :
+  e = Some false \/ f = Some false ->
+  fresh_edit_pair (flush_branches_current (three_level_edit_current root a b c d) e f)
+    left right verified guarded = guarded.
+Proof.
+  generalize (three_level_edit_current root a b c d).
+  intros current stale.
+  now apply split_branch_pair_requires_both_branches.
+Qed.
+
+(* In a five-level map the two paths need eight interior nodes before
+   counting shared prefixes. The six-slot budget requires two shared nodes. *)
+Theorem five_level_edit_pair_prefix_budget shared :
+  shared <= 4 -> (1 + (8 - shared) + 2 <= 9 <-> 2 <= shared).
+Proof. lia. Qed.
+
+Theorem six_level_edit_pair_prefix_budget shared :
+  shared <= 5 -> (1 + (10 - shared) + 2 <= 9 <-> 4 <= shared).
+Proof. lia. Qed.
+
+(* The same open-turn test applies after a two-level read. A changed
+   intermediate branch cannot supply a leaf or certify an absent edge. *)
+Theorem standalone_two_level_edit_after_branch_relocation open_ pinned owner root parent child
+    verified guarded reserve left old next :
+  standalone_fresh_edit open_ pinned owner root (flush_branch_current parent (Some false)) child
+    verified guarded reserve left old next =
+  if open_ && negb pinned then admit_private_and_fresh (owner && root) guarded reserve left old next
+  else (old, false).
+Proof. now destruct open_, pinned, owner, root, parent. Qed.
+
+(* One leaf never needs more than five interiors at any supported depth. *)
+Theorem standalone_single_path_budget depth : depth <= 5 -> 1 + depth + 1 <= 7.
+Proof. lia. Qed.
+
+Theorem standalone_single_path_changed_interior open_ pinned owner root (observed : list bool)
+    child verified guarded reserve left old next :
+  In false observed ->
+  standalone_fresh_edit open_ pinned owner root (forallb (fun current => current) observed)
+    child verified guarded reserve left old next =
+  if open_ && negb pinned then admit_private_and_fresh (owner && root) guarded reserve left old next
+  else (old, false).
+Proof.
+  intros stale.
+  assert (forallb (fun current => current) observed = false) as not_current.
+  { destruct (forallb _ _) eqn:current; [|reflexivity].
+    apply forallb_forall with (x := false) in current; [discriminate|assumption]. }
+  rewrite not_current. now destruct open_, pinned, owner, root.
+Qed.
+
+Definition standalone_pair_admission open_ pinned owner root parent a b verified guarded reserve old next :=
+  if open_ && negb pinned then
+    match fresh_edit_pair parent a b verified guarded with
+    | Some (left_bound, right_bound) =>
+        admit_private_pair (owner && root) reserve left_bound right_bound old next
+    | None => (old, false)
+    end
+  else (old, false).
+
+Theorem standalone_pair_waits_without_pin open_ owner root parent a b verified guarded reserve old next :
+  standalone_pair_admission open_ true owner root parent a b verified guarded reserve old next = (old, false).
+Proof. now destruct open_. Qed.
+
+Theorem standalone_pair_stale_second_reprices_both owner root parent a verified guarded reserve old next :
+  standalone_pair_admission true false owner root parent a (Some false) verified guarded reserve old next =
+  match guarded with
+  | Some (l, r) => admit_private_pair (owner && root) reserve l r old next
+  | None => (old, false)
+  end.
+Proof. now destruct parent, a as [[]|]. Qed.
+
+Theorem three_level_flush_map_budget upper lower :
+  upper <= 2 -> lower <= 2 -> 1 + upper + lower <= 5.
+Proof. lia. Qed.
+
+Theorem three_level_flush_uses_guarded_after_bottom_relocation
+    {Node : Type} root a b c (detached guarded : Node) :
+  (if three_level_edit_current root a b c (Some false) then detached else guarded) = guarded.
+Proof. now destruct root, a as [[]|], b as [[]|], c as [[]|]. Qed.
+
+(* Two four-level map paths have six descendants before sharing. Neither
+   absent nodes nor duplicate references can increase the admission budget. *)
+Theorem four_level_flush_map_budget shared :
+  shared <= 3 -> (1 + (6 - shared) <= 5 <-> 2 <= shared).
+Proof. lia. Qed.
+
+(* Distinct bottom paths share at most three descendants at this depth. *)
+Theorem five_level_flush_map_budget shared :
+  1 + 4 <= 5 /\ (shared <= 3 -> 5 < 1 + (8 - shared)).
+Proof. lia. Qed.
+
+(* The turn observes an event before checking the pin count. If the check
+   still saw a pin, its release signals the closed turn. Decoding owned
+   bytes need not finish for either observation to make the turn runnable. *)
+Definition leaf_release_wakes (turn_closed saw_pin : bool) :=
+  negb saw_pin || turn_closed.
+
+Theorem closed_checkpoint_sees_release_before_leaf_decode saw_pin :
+  leaf_release_wakes true saw_pin = true.
+Proof. now destruct saw_pin. Qed.
+
+(* Returning the owner after admission exposes the reservation to peers,
+   but only the exclusive export can install or observe its private edit. *)
+Definition release_admitted_edit (admitted : bool) (old next : nat) :=
+  if admitted then (old, next, true) else (old, old, false).
+
+Theorem standalone_retry_releases_only_after_reserving live reserve left right old next :
+  release_admitted_edit (snd (admit_private_pair live reserve left right (old, old) (next, next))) old next =
+  if live && reserve (left + right) then (old, next, true) else (old, old, false).
+Proof. unfold admit_private_pair. now destruct (live && reserve (left + right)). Qed.
+
+(* An empty-predecessor encoding has no member births to pin. It supplies
+   bytes, not authority: the live owner must still allow publication. *)
+Definition first_flush_with_plan {A : Type}
+    (live capacity : bool) (guarded : A) (prepared : option A) :=
+  if live && capacity then Some (match prepared with Some p => p | None => guarded end)
+  else None.
+
+Theorem standalone_first_flush_preparation_matches_guarded
+    {A : Type} live capacity (guarded : A) prepared :
+  (forall p, prepared = Some p -> p = guarded) ->
+  first_flush_with_plan live capacity guarded prepared =
+  first_flush_with_plan live capacity guarded None.
+Proof.
+  intros Same. unfold first_flush_with_plan.
+  destruct prepared as [p|]; [now rewrite (Same p eq_refl)|reflexivity].
+Qed.
+
+(* Reacquisition checks both exact predecessors and the joint credit.
+   A clean decline returns no pair, so the two serial requests remain live. *)
+Definition select_first_flush_pair {A : Type}
+    (left_live right_live joint_credit : bool) (left right : A) :=
+  if left_live && right_live && joint_credit then Some (left, right) else None.
+
+Theorem standalone_prepared_first_pair_matches_guarded {A : Type}
+    left_live right_live joint_credit (prepared_left prepared_right left right : A) :
+  prepared_left = left -> prepared_right = right ->
+  select_first_flush_pair left_live right_live joint_credit prepared_left prepared_right =
+  select_first_flush_pair left_live right_live joint_credit left right.
+Proof. now intros -> ->. Qed.
+
+Theorem standalone_prepared_first_pair_has_no_partial_selection {A : Type}
+    left_live right_live joint_credit (left right : A) :
+  select_first_flush_pair left_live right_live joint_credit left right = Some (left, right) ->
+  left_live = true /\ right_live = true /\ joint_credit = true.
+Proof. now destruct left_live, right_live, joint_credit; simpl; try discriminate. Qed.
+
+(* Private packing does not read the committed map. Finish on the live
+   owner, so a failed predecessor read or a failed quote still declines. *)
+Definition finish_packed_pair {Packed Successor : Type}
+    (finish_left finish_right : Packed -> option Successor)
+    credit left right :=
+  match finish_left left, finish_right right with
+  | Some l, Some r => select_first_flush_pair true true credit l r
+  | _, _ => None
+  end.
+
+Theorem standalone_off_owner_pack_matches_guarded
+    {Image Packed Successor : Type} (pack : Image -> Packed)
+    (finish_left finish_right : Packed -> option Successor)
+    credit left right packed_left packed_right :
+  packed_left = pack left -> packed_right = pack right ->
+  finish_packed_pair finish_left finish_right credit packed_left packed_right =
+  finish_packed_pair finish_left finish_right credit (pack left) (pack right).
+Proof. now intros -> ->. Qed.
+
+Theorem standalone_packed_pair_refuses_unreadable_map
+    {Packed Successor : Type} (finish_left finish_right : Packed -> option Successor)
+    credit left right :
+  finish_left left = None \/ finish_right right = None ->
+  finish_packed_pair finish_left finish_right credit left right = None.
+Proof. unfold finish_packed_pair. intros [-> | ->]; [reflexivity | now destruct (finish_left left)]. Qed.
+
+(* Each observed birth is rechecked independently. An unreadable or stale
+   capture supplies nothing in place of its live guarded predecessor. *)
+Definition usable_pair_map {Node : Type} (current : bool)
+    (observed guarded : option Node) :=
+  if current then match observed with Some n => Some n | None => guarded end else guarded.
+
+Theorem standalone_pair_maps_match_guarded
+    {Node : Type} left_current right_current
+    (left_read right_read guarded_left guarded_right : option Node) :
+  (forall n, left_current = true -> left_read = Some n -> guarded_left = Some n) ->
+  (forall n, right_current = true -> right_read = Some n -> guarded_right = Some n) ->
+  (usable_pair_map left_current left_read guarded_left,
+   usable_pair_map right_current right_read guarded_right) = (guarded_left, guarded_right).
+Proof.
+  intros Left Right. unfold usable_pair_map.
+  destruct left_current, right_current, left_read, right_read;
+    rewrite ?(Left _ eq_refl eq_refl), ?(Right _ eq_refl eq_refl); reflexivity.
+Qed.
+
+(* The export can reject an offer without consulting or changing the slot.
+   Live authority and credit remain the owner's publication decision. *)
+Definition offer_ready_flush {A : Type} (eligible : bool) (request : A)
+    (waiting : list A) : list A :=
+  if eligible then firstn 2 (waiting ++ [request]) else waiting.
+
+Theorem serial_flush_keeps_ready_slot {A : Type} (serial left right : A) :
+  offer_ready_flush true right
+    (offer_ready_flush false serial (offer_ready_flush true left [])) = [left; right].
+Proof. reflexivity. Qed.
+
+(* The opening Pool shape can be a hint to start private work. Only the
+   live owner can consume that result; otherwise redo the guarded path. *)
+Definition serial_pack_after_wait {Image Packed Successor : Type}
+    (pack : Image -> Packed) (finish : Packed -> Successor)
+    (hint live : bool) (image : Image) : Successor :=
+  let prepared := if hint then Some (pack image) else None in
+  match live, prepared with
+  | true, Some packed => finish packed
+  | _, _ => finish (pack image)
+  end.
+
+Theorem serial_pack_hint_never_changes_selection {Image Packed Successor : Type}
+    (pack : Image -> Packed) (finish : Packed -> Successor) hint live image :
+  serial_pack_after_wait pack finish hint live image = finish (pack image).
+Proof. now destruct hint, live. Qed.

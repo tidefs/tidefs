@@ -32,7 +32,7 @@
 //!
 //! # Kernel baseline
 //!
-//! Linux 7.0 is the target. All references to Linux 6.18 are historical only.
+//! The stable Linux release in nix/kernel-pin.json is the target. All references to Linux 6.18 are historical only.
 //! # Safety: kernel-callback registration contract
 //!
 //! Kernel leaf modules (s3) that register Rust functions as Linux VFS/block

@@ -28,3 +28,27 @@ Corollary inventory_quote_does_not_spend_record_reserve
 Proof.
   intros H F. apply ordinary_barriers_fit_seal_budget in H; simpl in H; lia.
 Qed.
+
+(* Serial sealing preserves the replay epoch (zero) even though a selected
+   descriptor advances. Inventory retirement still uses its existing quiet
+   prefix. In particular, a different inventory epoch is not a serial seal. *)
+Definition record_epoch mode generation :=
+  match mode with Serial => 0 | Inventory => generation end.
+
+Theorem serial_seal_keeps_record_epoch generation :
+  record_epoch Serial generation = record_epoch Serial (S generation).
+Proof. reflexivity. Qed.
+
+(* Prepared, Committed, Retire and (mirror only) handoff removal each spend
+   at most one seal. The root's independent existing quote is in records. *)
+Corollary bounded_retirement_with_serial_seals bound phases spent records held free :
+  gaps bound Serial phases spent -> phases <= 4 ->
+  records + 4 * bound + held <= free ->
+  records + spent + held <= free.
+Proof.
+  intros H Phases Fit.
+  apply ordinary_barriers_fit_seal_budget in H; simpl in H.
+  nia.
+Qed.
+Print Assumptions serial_seal_keeps_record_epoch.
+Print Assumptions bounded_retirement_with_serial_seals.

@@ -25,7 +25,9 @@ check read_get_guard crates/tidefs-local-member/src/remote_read_get.in
 check slot_guard crates/tidefs-local-member/src/eligible.in
 check slot_resume crates/tidefs-local-member/src/slot_resume.in
 check slot_install crates/tidefs-local-member/src/slot_install.in
+check pack_metadata_grant crates/tidefs-local-member/src/pack_metadata_grant.in
 check instance_guard apps/tidefsctl/src/commands/job_instance.in
+check job_fence crates/tidefs-local-member/src/job_fence.in
 check snapshot_capture crates/tidefs-local-member/src/snapshot_capture.in
 check existing_capture crates/tidefs-local-member/src/existing_capture.in
 check new_capture crates/tidefs-local-member/src/new_capture.in
@@ -36,8 +38,14 @@ check pack_capacity_cut crates/tidefs-local-member/src/pack_capacity_cut.in
 check external_read crates/tidefs-local-member/src/external_read.in
 check pack_takeover crates/tidefs-local-member/src/pack_takeover.in
 check authority_publish crates/tidefs-local-member/src/authority_publish.in
+check authority_coalesce crates/tidefs-local-member/src/authority_coalesce.in
+check authority_coalesce_retry crates/tidefs-local-member/src/authority_coalesce_retry.in
+check authority_retire_only crates/tidefs-local-member/src/authority_retire_only.in
+check authority_source_rank crates/tidefs-local-member/src/authority_source_rank.in
+check authority_match_fallback crates/tidefs-local-member/src/authority_match_fallback.in
 check authority_stage_candidate crates/tidefs-local-member/src/authority_stage_candidate.in
 check authority_recycle_candidate crates/tidefs-local-member/src/authority_recycle_candidate.in
+check authority_capacity_retry crates/tidefs-local-member/src/authority_capacity_retry.in
 check authority_stage_obsolete crates/tidefs-local-member/src/authority_stage_obsolete.in
 check authority_unlink crates/tidefs-local-member/src/authority_unlink.in
 check pack_prepare_order crates/tidefs-local-member/src/pack_prepare_order.in

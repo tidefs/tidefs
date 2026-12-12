@@ -33,6 +33,34 @@ use `flush-map-flat-rewrite-read-serial` on the control and
 `stall.c` against an exact map payload offset; use ordinary installed
 binaries without `instrument.py` for these two modes.
 
+`flush-map-branch-serial` and `flush-map-branch-overlap` hold the actual
+child read of a two-level map. Dirty edits discard one block and write a
+different leaf in the same branch. `flush-map-two-branches-serial` and
+`flush-map-two-branches-overlap` edit a second branch and hold its child
+read. `flush-map-three-branches-serial` adds an edit in a third branch and
+still waits. Reopen checks the changed data, holes and untouched data.
+
+### Hold deeper predecessor map reads
+
+Use the uninstrumented CLI with the fixture's `stall.c` read hold. These
+modes vary the sparse volume capacity while keeping the staged edits and
+physical bottom-node hold the same. In the two-path cases the hold targets
+the second bottom node.
+
+| Map shape | Baseline `609b5df23` | Candidate `206ec0ed1` |
+| --- | --- | --- |
+| Three levels, two bottom paths | `flush-map-three-level-two-branches-serial` | `flush-map-three-level-two-branches-overlap` |
+| Four levels, two bottom paths | `flush-map-four-level-two-branches-serial` | `flush-map-four-level-two-branches-overlap` |
+| Five levels, one bottom path | `flush-map-five-level-branch-serial` | `flush-map-five-level-branch-overlap` |
+
+On Linux `7.0.0-44-generic`, unrelated FUSE sync finished before release
+in all three candidate cases and waited in all three baseline cases.
+`flush-map-five-level-two-branches-serial` still waited on the candidate:
+its paths need six objects. `flush-map-two-branches-overlap` still overlapped.
+No FLUSH replied early. Reopen verified the FUSE file, changed blocks,
+untouched data and holes in every case. The candidate CLI SHA-256 was
+`efc361956044e4d9770b7d5f7b3e943513ef043c58ebc55cea75169e7389d1a9`.
+
 For read requests, use `block-read-node-map-overlap` and
 `block-read-node-leaf-overlap` with an ordinary installed build. Each
 case holds one exact member read for a clean direct ublk request under a
@@ -88,6 +116,234 @@ These are not physical power-cut or performance results.
 | Normal mixed export and reopen | `6dff94ee3105843382ae4ff1f135aac45522b368fb40bff792727a005cd7a9bb` |
 | Allocation-receipt overlap | `a8ad16f7f712345eabdc5ee5895b2e5718ba1a0b0c5572fe5c7e780b387f5cda` |
 
+### External FUSE root unmount
+
+Run `fuse-root-remount` and `fuse-root-exit-on-unmount` with the installed
+CLI in a private mount namespace. The first case refuses a second root
+while the original is mounted. After Linux `umount`, it verifies that the
+imported owner remains live. A temporary mount at the old location must
+survive a refused remount. Once that path is clear, the same owner mounts
+the root at a new path and reads the synced bytes. Clean export and a
+fresh import also preserve those bytes. The second case verifies that
+`--exit-on-unmount` still stops the owner without accepting a remount.
+
+The `f7cf6de08` control refused the clean remount. The default install
+from `65fb2ec0d` passed both cases on Linux `7.0.0-44-generic`. Root FUSE
+abort, teardown `EIO`, and allocation-receipt overlap with exact mixed
+FUSE/ublk reopen also passed. `MixedCarrierExport.v` checks the remount
+admission rule; the carrier tests verify the kernel and owner behavior.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `2cfede251fe76e78d62138161fc427e982d72fa4b2f08905f3c73fe4a49f28c5` |
+| Installed CLI | `bb8ed87907694b8133d99c3bad07a550a84febc83634f6663677ca744ddad18f` |
+| Installed package NAR | `sha256-2EFl+5L7dfCpzJgDqxjXS3qn0SmwYy7FjQAZsEuLGT0=` |
+| Control refusal | `0e24eef998224471b463474511a6b2f873fa70e6e874a6fb1ac57e41e471c48a` |
+| Installed root remount | `8c8b58eb7c273faad68ea246c5223b1f2645fc24e2b19b318a09d49fe78fcc84` |
+| Installed exit-on-unmount | `ff4356931ec1cf156deee01fa25d35b96dc0a546b9a86e0535fc6dd043dc7931` |
+
+### External FUSE child unmount
+
+Run `fuse-child-remount` with the installed CLI in a private mount namespace.
+The root owner starts with `--exit-on-unmount`. After the child syncs a file,
+its duplicate mount refuses. Linux `umount` of the child leaves the root
+serving. A temporary mount at the child's old path survives another refusal.
+Once that path is clear, the same owner mounts the child at a new path and
+reads the synced bytes. Clean export and fresh import also preserve them.
+
+The `tidefs/tidefs@6c47b9c14` control refused that final mount because the
+child was still registered. The default `tidefs/tidefs@4068b1592` package
+passed on Linux `7.0.0-44-generic`. Root remount, root exit on unmount, root
+and child abort, teardown sync `EIO`, and mixed allocation-receipt overlap
+also passed. Abort and teardown errors still leave the label `ACTIVE` until
+successful recovery. `MixedCarrierExport.v` checks which detached carrier
+may be replaced; the Linux tests supply the mount and close observations.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `a686b308c0d8e1d04681b0a4da81271173436aaaf4acd92b95adf24713efcc4f` |
+| Installed CLI | `55cb55d39f9ec9762b52a69eefa5168a899107100f83ae99ecca703238e6e1b6` |
+| Installed package NAR | `sha256-kVyyTKjKIuHHgTi0H/QlBUlk4ZT58nkv2jQtl/1soLI=` |
+| Control refusal | `f59bbfb5f819dbda34ab8cb24d1e15b7a4abe58a4ed59cd8b4f05b787d8545c0` |
+| Installed child remount | `283c666c1848edd04e9cc7d95474226049608cef7d0a2dc2025a6d8c092f1fc2` |
+| Installed child abort | `609d59d28cc9655d1aea573e75e528395f24ac4e300a7686d3fcc88ff6b99ea1` |
+| Installed root abort | `b5dfffdf46e7c9599ba6eb31a885ba67389efeffe58497e72bdaa55d0257342d` |
+| Installed teardown sync error | `13f388dafe372749b4e9655c5e1ee55fdd38defb51460ddd18f191b999742834` |
+
+### Live dataset mountpoints
+
+The `fuse-root-remount` and `fuse-child-remount` cases check `filesystem
+list --pool POOL --json` before unmount, after Linux `umount`, while a
+replacement `tmpfs` covers the old path, and after remount. The detached
+dataset stays listed with a null mountpoint. Unmounting the child leaves the
+root listed at its original path. After remount, the row shows the new path
+and the filesystem returns the same synced bytes.
+
+The `tidefs/tidefs@4068b1592` control still listed both former paths after
+unmount. The exact default package from `tidefs/tidefs@f0ca67e3c` passed
+both cases on Linux `7.0.0-44-generic`. Root exit on unmount and the mixed
+FUSE/ublk allocation-receipt overlap case also passed. Three focused list
+unit tests passed, including committed rows without a capacity sample.
+`MixedCarrierExport.v` checks the identity rule, not Linux mount discovery
+or visibility after the observation.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `ceca237c89b50f6aec2064065486311e6d637b78eb476aa48ea54a51c4afd3a5` |
+| Installed CLI | `eb39969212ae4787f8a506354e21dc4c775be1940439b5c3b59babac7146b0cf` |
+| Installed package NAR | `sha256-JWh3O5L+9jOkQ+KLU42OxKqJ42hECFr2YaYy17zN4xA=` |
+| Control child listing failure | `a92177137bf19a09a102f6ed60dfcc5481702baf442183c76c97e113beb37884` |
+| Control root listing failure | `11d61a5847c7ec205fc6a44f0801b8a24f267b0e55383f0c10f5dbd7be88e2ca` |
+| Installed child listing and remount | `283c666c1848edd04e9cc7d95474226049608cef7d0a2dc2025a6d8c092f1fc2` |
+| Installed root listing and remount | `8c8b58eb7c273faad68ea246c5223b1f2645fc24e2b19b318a09d49fe78fcc84` |
+
+### Repeat a read-only Pool import
+
+Run `pool-read-only-reimport` with the installed CLI in a private mount
+namespace. An explicit `pool import --read-only` must refuse a writable
+owner both by name and with the member and current mountpoint specified.
+An unqualified repeat still reports the same owner. After a synced write
+and clean export, a fresh read-only import returns the exact bytes and
+Linux rejects a new file with `EROFS`. Repeating import against that owner
+works with or without the explicit read-only restriction.
+
+The `tidefs/tidefs@f0ca67e3c` control returned success against a writable
+owner. The default `tidefs/tidefs@e0fe3089d` package passed on Linux
+`7.0.0-44-generic`. Root and named-child remount checks also passed.
+`OperatorLifecycle.v` checks the access decision, not the kernel's write
+refusal. This gate exercises local FUSE, not clustered owners or timing.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `5f12537b27a5e827a83bcf86cb7675b5b1a9502796c95bf9768d088e17578129` |
+| Installed CLI | `becab6141c75a5b078f64041b6f118555177b30b4e1a2b886057218cd0e2d180` |
+| Installed package NAR | `sha256-8+1TXPBoZ61gLlPrAoNSUoGU6XlGG/GwOEqahjr1YkU=` |
+| Control false success | `8d98b2d56566b6b44cb550fd8efe7fc6b295f09fa837790b35b3f26132e742cf` |
+| Installed refusal and reopen | `87323fbceaa7a70e98dcb1eecb42935247515f57c474356f9d25674716e233e0` |
+
+### Export with a FUSE bind mount
+
+Run `fuse-bind-export` with the installed CLI in a private mount namespace.
+The fixture binds a subtree of the root filesystem and then of a named child.
+Each alias makes `pool export` refuse before detaching either carrier. The
+alias stays readable, and the same owner answers status. After the aliases
+are unmounted, export and fresh reopen recover the exact synced bytes.
+
+The `tidefs/tidefs@e0fe3089d` control timed out waiting for the alias. The
+default `tidefs/tidefs@73df26c92` package passed on Linux `7.0.0-44-generic`.
+Root and child remount, root exit on unmount, child abort, destroy-sync
+`EIO`, and mixed FUSE/ublk allocation-receipt overlap also passed.
+`MixedCarrierExport.v` checks preflight refusal, not namespace visibility
+or an external mount racing the check.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `2ba851fe8225c3de41bb231d5e8831a20b0b26169bfdb590b2adb82b444d33ef` |
+| Installed CLI | `70dc8ffc88d9555645966e420034258fe3ec6477c3292e043ee5fc57dcff7b58` |
+| Installed package NAR | `sha256-fYR5J/EGNyh8xhVDKXwxuc42WynMxMFYGxET0OJM58A=` |
+| Control export timeout | `008e9fae02e1b0274eacfd58f90c77a1d5240cd80ed9bd2bfb5a479f40a20e56` |
+| Installed refusal and retry | `09549e11dda4816506248f5be81f6a69a7cadc85ed272577ffc39e4753c8f5d5` |
+
+### New status during local owner shutdown
+
+Run `mixed-signal-drain` with the installed package in a private mount
+namespace. Hold a FUSE alias in a second namespace and keep a named ublk disk
+open. Signal the owner and wait for an independent idle ublk disk and its slot
+to disappear. A new `pool status --json` must return an owner-unavailable error
+within three seconds. The Pool label must stay `ACTIVE`, and the busy disk and
+FUSE alias must still accept and sync writes. Release the references and check
+a clean export and exact data after fresh import.
+
+The `tidefs/tidefs@242efb72c` control did not reply within three seconds.
+The default Nix install from `tidefs/tidefs@2518395ff` passed on Linux
+`7.0.0-44-generic`. Root and child remount, external root unmount with automatic
+export, foreign-alias admin retry, FUSE destroy `EIO`, and child abort also
+passed. Both KVM owner-handoff runs preserved accepted export replies and
+verified exact data on a fresh boot. `LocalOwnerEndpoint.v` checks that closing
+the listener neither admits new clients nor changes accepted streams or Pool
+custody; socket behavior is a platform assumption tested here on Linux.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `f77de8bacce989fba11c53a89d8799138dddfeb477b64fffa08fbba0146647ce` |
+| Installed CLI | `8539b1c2a7dbdddc0173622f125ee230eee3ba2790e9d58cb80464b6a9ab4340` |
+| Installed package NAR | `sha256-ajt3bJBdr694lJ5ljX472auRP57cummf559SQEQy7+o=` |
+| Control timeout | `fdd83198cab707f4959a2787b65a5c070c4ed28b7b03d0831507f32f13803e4c` |
+| Installed refusal and reopen | `b77e5078d5fdf8e930fe6f2cb101a8bd22086cb34247c2e389b4a9bb2b16d19b` |
+| FUSE and ublk handoff logs (same markers) | `cbb43ca0fe4daebf670c2ee9c5785b5e79f136576ae179fccec10b9c8f168c59` |
+
+The extended gate also connects an admin client before signaling, waits for
+the server to accept that socket, and sends `pool set` only after the idle disk
+stops. The `tidefs/tidefs@2518395ff` control returned success and changed
+`perf.write-workers` from `2` to `3` across reopen. The default Nix install from
+`tidefs/tidefs@3b1f85932` refused the edit and reopened with `2`. File and
+volume bytes remained exact, and both KVM owner-handoff runs preserved export
+replies for requests already dispatched. `LocalOwnerEndpoint.v` checks this
+distinction; it does not bound either carrier drain or work already dispatched.
+
+| Late-request evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `1d6ca5d364e5b2850cef485d1e2931ae08b825ff3c6f9b6c97a80ab066609ced` |
+| Installed CLI | `cd32dca5f0a5595ecdccd745200dfe3393739f4de4f83edf1b40c7c73326eae5` |
+| Installed package NAR | `sha256-/Ekg+uJ5w/jl18wjisv3CSTZqdWu5xml9PrNLS2FmDs=` |
+| Control persisted edit | `ac8db67c6d6bf850ef9b1771df46467e6354361a7c7284be47daf2587b707cd9` |
+| Installed refusal and reopen | `5093ab7a73c8977e1dac6e90b7f824821e61400cb872c215ed8291a6aac8644f` |
+
+### Drain a detached local FUSE carrier
+
+Run `fuse-detached-drain` with the installed package in a private mount
+namespace. A second namespace keeps a bind mount after `pool export`
+detaches the original root, and in a separate case after `filesystem
+unmount` detaches the named child. Each request returns a retryable error
+within the fixture's four-second deadline. The same owner remains live, a
+retry leaves a replacement `tmpfs` at the old path untouched, and the bind
+mount can still write and sync. Remove the alias and retry. Clean export
+and a fresh import recover the exact bytes synced after the timeout.
+
+The `tidefs/tidefs@9052530a` control detached the original root but did not
+reply within four seconds. The default `tidefs/tidefs@242efb72c` package
+passed on Linux `7.0.0-44-generic`. Same-namespace alias refusal, root and
+child remount, root exit on unmount, teardown `EIO`, child FUSE abort, mixed
+allocation-receipt overlap, and ublk deadline admission also passed.
+`MixedCarrierExport.v` checks when a detached session can be taken for join.
+The runtime bounds the managed admin wait for session termination, not
+normal unmount itself, all storage teardown, or signal-driven shutdown.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `a100e8e047b93f61381dc13224cfc93f5aac7aa469ab9c4f41dd0f83ca5aff7c` |
+| Installed CLI | `85e2188c50549c5ae3c322fc9bc9593e5277748c70caded874559a7715fce992` |
+| Installed package NAR | `sha256-/bjYN2Z1Cv71QFtBQ6lY5P+tY+zpx4bLKsuGIF/rzS0=` |
+| Control admin timeout | `c8840ccac686e86107004f05ccb2f7da10d26d068d472e92deceab03735cabf5` |
+| Installed refusal, retry, and reopen | `31acff2e476595677226fb5f8a0859cca45077db741cf2078d85ea335a7daf9e` |
+
+### ublk drain deadline admission
+
+Run `named-ublk-drain-deadline` with the installed package in a private
+mount namespace. The mounted owner and offline named attach reject zero,
+301 seconds, and `u64::MAX`. The offline refusals leave the full member
+image unchanged. Direct-image serve also rejects `u64::MAX` without
+creating the requested backing file. Neither carrier leaves a ublk slot
+behind. A mounted attachment at one second writes and syncs a block,
+exports, then reopens the exact bytes on a fresh attachment at 300 seconds.
+
+The `tidefs/tidefs@73df26c92` control started a real disk with 301 seconds
+and drained it on client exit. The test did not submit the overflowing value
+to the control. The default package from `tidefs/tidefs@9052530a` passed on
+Linux `7.0.0-44-generic`. FUSE bind-mount export refusal and the mixed
+allocation-receipt overlap gate also passed on that package.
+`ServePreflight.v` checks the range and refusal-before-open model, not the
+kernel's stop behavior or the elapsed time of every shutdown stage.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `487f60769ce18ef6c85eddcc8088d5fa12e3930c5153cdcced93cad43280094e` |
+| Installed CLI | `feb07ae67f7b80b79a2200533a8aa9091a8c4a0c50ffc477d6a9b55bb5063405` |
+| Installed block daemon | `e26d9714eb9fe0d2722f25f0a0b39de69f069d1e9f0042480a89d6a6188ccf36` |
+| Installed package NAR | `sha256-lASDF3ehKydql4ZjNQn63ftnuD8tpDd+OQH48i7goh0=` |
+| Control admitted 301 seconds | `9d3640ccc1cc073b1c24b3e05eb650abe290333bc9190a4f0280e07275fd7490` |
+| Installed refusal and reopen | `6367121485bc62d7fc6727798ee4a2559ba4487db358a8e0c8776c3d1db5a957` |
+
 ### FUSE teardown sync error
 
 Run `fuse-destroy-sync-error` on a disposable Linux host in a private mount
@@ -114,6 +370,34 @@ This does not test physical power loss or performance.
 | Control missing the original error | `52b06ea1de0b98ef9ab697fe15a15ae56874191279e0ef05080eec5fdf8e7838` |
 | Teardown error and recovery | `13f388dafe372749b4e9655c5e1ee55fdd38defb51460ddd18f191b999742834` |
 | Secondary-close retry and fresh guest recovery | `6421fe8eb92fe2e4102e898368b62cd1aba735e9beeda3535f10f1b156e971e8`, `2af6e13bafb4e69464d6406528059402e781921da1fe20e61a94bd1b095eb910` |
+
+### Pool integrity check limits
+
+Run `pool-integrity-limits` with the installed CLI in the same private
+mount namespace. It syncs a file through FUSE, checks the live owner,
+exports the Pool, and checks the explicit member offline. A zero record
+limit, a one-byte limit, and both limits together must return status 2
+without a verifier report. Without limits, both full checks succeed. The
+runner hashes the member before and after the offline checks, then
+reimports the Pool and compares the file bytes.
+
+The `cc164af0` control returned success and verified a content chunk
+with a zero record limit. The default install from `f7cf6de08` passed the
+new gate on Linux `7.0.0-44-generic`. Allocation-receipt overlap, mixed
+FUSE/ublk reopen, root FUSE abort, and teardown `EIO` also passed on that
+install. The owner regression test holds a filesystem borrow to check
+that a limit is refused before verification. An existing assertion about
+`statfs` availability after publishing an invalid development root still
+fails on both the candidate and the unmodified `5688a78f4` parent; that
+diagnostic behavior is unchanged.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `c70cb140a08b2d1abfb752b1f3d133022e717d5450cebd884aba298b98c69c33` |
+| Installed CLI | `f6dcf212bba14b070a149371061796ed5549375d0d15a007636128aa876ccb2e` |
+| Installed package NAR | `sha256-E5UoLnmd7F+k9xXrLBZVt2PI1eTq9usVfC2zlmRKeVc=` |
+| Control verification despite zero limit | `2ab6b683a4ee89ec263f9e14f855a6ba5009da30662b09bf38e8c002d06f680e` |
+| Installed live and offline checks | `7b31b767062e112ca63fd1d365a4f3d8eb9bfb2b33ba2e73e963be3732961d85` |
 
 ### Hold the allocation receipt
 
@@ -231,6 +515,44 @@ on `session6/mounted-ublk-exact-frame`. No read contract changed on `master`.
 | Damage and reopen log, both arms | `cde1baba210d06be89f450948ce794bbd55daf5730367b0598af82a2cb4f8a83` |
 | Established timing log | `2eb83d8b4669f63fa47375c2dfa19fde7fe11f5bc376e3cea503ddd620593712` |
 | Same-allocation timing log | `b6784708d8c92b1e9471296bb955746ef72d4e1fc759c538ad8f52c3f19f941f` |
+
+### Share the open member
+
+The installed `cc164af0a` candidate shares the Store's open file and member
+path with each raw source and lease. The old reader duplicated the member
+file twice per mounted request: 32 `F_DUPFD_CLOEXEC` calls for 16 exact
+reads on installed `006747a3f`, versus zero on the candidate. The existing
+lease, generation fence and fresh frame verification remained in place.
+
+Both builds synced FUSE while the allocation receipt read was held, refused
+warmed allocation damage without changing the caller buffer, and reopened
+with exact file and block bytes. The candidate also passed root and child
+FUSE abort and final-sync `EIO` propagation. With new descriptor allocation
+blocked in the live owner, both builds still read the exact bytes once the
+receipt interposer was disarmed. The earlier failure with it armed did not
+isolate member duplication. The candidate passed 1,384 Store unit tests;
+three failed with the same assertions on its unmodified parent `7440ee13a`.
+
+The established 64 MiB mounted workload used three rotated rounds. Medians
+below are IOPS and p95 in milliseconds. OpenZFS 4 KiB p95 and the trial's
+32 KiB p95 varied by more than 5%. The run does not qualify a timing gain.
+
+| Arm | 4 KiB IOPS / p95 | 32 KiB IOPS / p95 |
+| --- | ---: | ---: |
+| Control | 1,853 / 0.648 ms | 1,791 / 0.663 ms |
+| Trial | 1,865 / 0.617 ms | 1,766 / 0.681 ms |
+| OpenZFS | 8,187 / 0.189 ms | 7,397 / 0.199 ms |
+
+Keep the runtime and trace at `4392bd8fc` on
+`session6/shared-raw-read-handle`; no runtime change reached `master`.
+The comparison did not measure allocation or copy totals.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Installed trial CLI | `fff43b77c79d8b7b43b3791ba756115d2f514ca8c5b28aa02a50f89a4bdfdc10` |
+| Control descriptor trace summary | `18315625813eb0f1620e5ef6e0e600813d0cec0641f856dc091b0373f75d9be4` |
+| Installed trial with descriptor pressure and reopen | `81c066c02edef96c04879c489f2b1832fe5dec8ce14126e776501841622ed1d6` |
+| Matched timing | `73f31c372c4979d0bff55af85e714b15ae10415df637314b0aaa525f65a9b0e6` |
 
 ### Read the header and tail together
 
@@ -370,6 +692,44 @@ With the same gate, use `plan-committed-serial` and `plan-committed-overlap`
 for the first edit to one committed leaf. `plan-cross-clean` still waits
 on the single-leaf-only candidate. `plan-committed-plain` checks
 the retained prefix, exact update, and holes on reopen.
+
+`plan-committed-leaf-serial` and `plan-committed-leaf-overlap` hold the
+committed span leaf's physical read, with no source instrumentation.
+For the same edit against a two-level map, use
+`plan-committed-leaf-deep-serial` on the baseline and
+`plan-committed-leaf-deep-overlap` on the candidate. The fixture checks the
+exact write and surrounding holes after reopen.
+
+For a 256 KiB edit across two fresh leaves, use
+`plan-wide-committed-leaf-serial` and `plan-wide-committed-leaf-overlap`.
+The gate holds the second leaf's physical read. For a pair that shares one
+branch in a two-level map, use `plan-wide-committed-leaf-deep-serial` on the
+baseline and `plan-wide-committed-leaf-deep-overlap` on the candidate. For a
+pair that crosses a branch boundary, use
+`plan-wide-committed-leaf-cross-branch-serial` on the baseline and
+`plan-wide-committed-leaf-cross-branch-overlap` on the candidate. No source
+instrumentation is needed.
+
+For a three-level map, `plan-wide-committed-leaf-cross-outer-serial` and
+`plan-wide-committed-leaf-cross-outer-overlap` hold the second leaf of a
+256 KiB edit across the 64 GiB boundary.
+
+For a four-level map, `plan-wide-committed-leaf-cross-deep-serial` and
+`plan-wide-committed-leaf-cross-deep-overlap` hold the second leaf of a
+256 KiB edit across the 16 TiB boundary.
+
+For a five-level map, `plan-wide-committed-leaf-five-level-shared-serial`
+and `plan-wide-committed-leaf-five-level-shared-overlap` hold the second
+leaf of a 256 KiB edit whose paths share two interior nodes. The same size
+edit across 16 TiB (`plan-wide-committed-leaf-five-level-over-budget-serial`)
+would require ten objects and still waits.
+
+For a six-level map, `plan-wide-committed-leaf-six-level-shared-serial`
+and `plan-wide-committed-leaf-six-level-shared-overlap` hold the second leaf
+of a 256 KiB edit across 256 MiB. The two paths share four interior nodes.
+The same-size edit across 64 GiB
+(`plan-wide-committed-leaf-six-level-over-budget-serial`) would require ten
+objects and still waits.
 
 With the same gate, use `plan-cross-serial` on the baseline and
 `plan-cross-overlap` on the candidate. A 64 KiB overwrite crosses a leaf

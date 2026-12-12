@@ -2,6 +2,16 @@
 
 The [README product contract](../README.md#product-contract) defines the product. This file orders the remaining work, not the features TideFS supports today. The [review register](REVIEW_TODO_REGISTER.md) tracks longer-lived architectural debt. Neither is a substitute for testing the installed product.
 
+Start with [delivery order](#delivery-order), [shared storage implementation](#shared-storage-implementation),
+and [operator acceptance](#operator-acceptance).
+
+**Mounted dataset listing does not take the Pool writer lock.** `ds ls`
+reads the catalog and space view published by the local owner. During a write,
+it reports the preceding completed turn, not partially applied accounting.
+No earlier listing is needed. The real FUSE barrier check verifies exact
+child usage and a concurrent read before release, and exact data after reopen.
+The report is not allocation authority.
+
 **Local mounted filesystem usage follows accepted changes.** `ds ls` and
 `fs get space.used` used to keep charging a removed file until the next
 filesystem commit. Both now read the accepted logical charge, including a
@@ -377,6 +387,20 @@ clone, mirror, or physical power-loss evidence.
 | Candidate evidence SHA-256 | `2a7a44ebbb15e2a689d473569e4f2ab3903f385894f7c26b21d65c88ce6d1b75` |
 | Negative-control evidence SHA-256 | `c6e9c56f8079dbc752dcde89a5fdc3e7c29de66c4291f17597639b6e1d1ed866` |
 
+**Lease-backed Pool ublk preserves mappings on Linux NOUNMAP.**
+`tidefs/tidefs@bc7d2b774` passes the queue's mapping choice through the
+existing guarded Pool admission; lease checks remain in force. The old
+backend zeroed its tail but let a later shrink remove that mapping. On
+Linux `7.0.0-44-generic`, the release regression from
+`tidefs/tidefs@5f2e82f6e` issued `BLKZEROOUT` and synced a real ublk disk,
+drained it, and reopened the same Pool. The tail read as zero and blocked
+shrink; the adjacent block was unchanged. The flag-clear queue control
+allowed shrink. The Linux fixture supplies a test lease service, not a
+clustered deployment. The exact default package from the same commit also
+passed the [ordinary volume shrink gate](../validation/local-volume-shrink/)
+for the final chunk and radix boundary. This does not qualify power loss
+or clustered performance.
+
 **Ordinary named ublk zeroout preserves mapped blocks.**
 `5c1bfc7d1` routes Linux no-unmap zeroout through the common sparse leaf
 planner. The live edit takes precedence over the committed mapping: an
@@ -445,6 +469,471 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
+### Shared storage implementation
+
+Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
+[dataset placement contract](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md)
+and [adaptive storage design](design/adaptive-storage.md). These are open
+implementation tasks. They do not change the delivery order or grant work
+already marked **Taken**. Join the existing slice if it covers the same
+outcome. Start with a current bottleneck or a reproducible correctness gap.
+New functionality waits for the [performance gate](TEST_SIGNAL_POLICY.md#performance-acceptance)
+on the path it extends. No second stack, parallel format or standalone
+framework is a deliverable.
+
+#### First changes on the existing local paths
+
+For admission and publication, start with [one shared checkpoint decision](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#share-the-checkpoint-decision-before-changing-the-format)
+on the existing format. Coordinate with the mounted transaction and
+volume FLUSH work. Use [held writes](../validation/power-cut/README.md#mixed-low-space-refusal-and-reopen)
+in both directions on the singleton, then [both sync orders](../validation/power-cut/README.md#ordinary-mirrored-pool-guest-loss-after-both-carriers-sync)
+on the mirror. Cross the framed batch limit. After a clean decline, sync
+the held write on its original descriptor. Separately fail after preparation
+begins. Check fencing and exact acknowledged data after recovery, not
+survival of unsynced writes. The separate mirror file path is a control, not
+evidence that it used combined file preparation.
+
+- **Recover the same Pool through either owner.** Extend the [interrupted
+  reservation case](../validation/power-cut/README.md#recover-an-interrupted-receipt-reservation-on-an-ordinary-ublk-mirror)
+  to ordinary mounted import with a synced file, directory and named volume.
+  Check read-only reopen without a single media change, then cut writable
+  repair and verify both datasets and a successor write. Compare the import
+  claims and [Pool ceiling checks](../proofs/local-root/ReceiptCeiling.v).
+  If admission differs for equivalent evidence, fix the shared decision,
+  not the transport. Keep missing or contradictory evidence fail-closed.
+- **Use one physical admission decision for files and volumes.** Implement
+  the [per-member budget](design/pool-writeback-and-reuse.md#keep-every-accepted-write-payable)
+  in this order, coordinating with [grant recovery](#mixed-file-grants-after-mirror-rebuild)
+  and allocator turnover. The model checks the arithmetic, not the encoders
+  or the ability to find usable ranges.
+  1. **Pool:** derive costs from the actual [batch planner](../crates/tidefs-local-object-store/src/pool/mod.rs).
+     Include exact receipts, changed roots, marker growth and the following
+     workspace. Compare with emitted records on a singleton and unequal pair.
+     Force the last receipt number and a short tail. Check that the first
+     unpayable operation changes no member.
+  2. **Runtime:** replace scalar-only [claim replacement](../crates/tidefs-pool-runtime/src/pending_payload.rs)
+     for [file](../crates/tidefs-local-filesystem/src/write_buffer_space.rs)
+     and [volume](../crates/tidefs-pool-runtime/src/lib.rs) writes together.
+     Charge catalog growth and maintenance against the same commitments.
+     Keep scalar space estimates for reporting only. Extend [held mixed
+     writes](../validation/power-cut/README.md#mixed-low-space-refusal-and-reopen)
+     through both sync orders with an intervening rename that grows the root.
+     Refuse the new work before mutation, never the older writer's sync.
+  3. **Recovery:** stage a grant conversion and interrupt before selection,
+     then after selection but before reply. Verify exact selected balances
+     and spend them with alternating write sizes. Repeat the [healthy and
+     replacement arms](../validation/power-cut/README.md#partly-spent-file-reservations-on-a-healthy-mirror)
+     through the second cut. Check actual refill and mixed latency. Do not
+     buy a safe refusal by making the last usable space inaccessible.
+  4. **Maintenance:** [fund reclaim to a safe stop](design/pool-writeback-and-reuse.md#fund-reclaim-to-the-next-safe-stop).
+     In the same mixed runs, record the first failed phase, member, held
+     balance, debit, reusable return and last verified queue. Refuse one
+     unit short before deletion. Then force a clean refusal of optional
+     removal after a durable handoff. Require both older spends to finish
+     without a second decrement. Contrast a cut before the handoff sync
+     and a missing receipt on the rebuilt pair. Neither permits treating
+     the queue as clean. Compare the quote with physical writes and reuse.
+- **Share preparation without sharing replies.** Extend the existing
+  [transaction buffer work](design/transaction-writeback.md#implementation-pieces-contributors-can-take).
+  Move physical batch eligibility out of file and volume branches into
+  Pool. Preserve the [mirror prepare invariant](../proofs/local-root/MirrorCheckpointPrepare.v).
+  Hold one member, run independent work, inject failure on each barrier and
+  cut after the first selector. Verify each file sync and FLUSH against its
+  own covered prefix. Improve sustained durable throughput and p95, not
+  just the first flush or a counter of eliminated sync calls.
+- **Bound metadata per edit.** Follow [one rename through publication](design/bounded-metadata-publication.md).
+  1. **Catalog correctness first, independent of paging:** guard every
+     derived path in `DatasetCatalog::rename` before mutation. Run the
+     [255/256-byte snapshot case](../validation/local-volume-snapshot-identity/README.md#refuse-an-overlong-snapshot-name-on-source-rename)
+     offline and mounted. Also check `v@s` with 253- and 254-byte bases.
+     For the path boundary, build 15 parent components of 255 bytes each,
+     then move a dataset with child `x` there under a 254-byte leaf (4096
+     bytes through `/x`) or a 255-byte leaf (4097, refuse). Preserve the
+     [named identity checks](../validation/local-dataset-identity/README.md),
+     collision refusal and unrelated native opens after cold reopen. The
+     fix and installed reproduction remain open.
+  2. **Runtime:** replace the repeated linear ID scan in
+     `validate_catalog_root_types` with one complete join. Check duplicate,
+     stale, missing and wrong-kind bindings. Compare incremental verification
+     against that result. Prove the write sets [cover all changes](../proofs/local-root/CatalogDelta.v)
+     before relying on changed entries alone. Measure a file sync and a
+     volume FLUSH while growing unrelated datasets and snapshots.
+  3. **Directory through Pool root:** extend the wide-directory and manifest
+     work with a cross-directory replacement. Grow unrelated xattrs and names.
+     Count visits, hashes and writes through catalog publication for lookup,
+     listing resume and sync. Cut during split and merge. Check held handles
+     while mounted, both parents, link counts and cleanup on cold reopen.
+- **Bound work per changed range.** Use the [range design](design/adaptive-storage.md#separate-indexing-rewriting-verification-and-transfer)
+  with the existing manifest and dirty map work. Deliver through both engines.
+  1. **Edit:** share the checked split, offset and splice rules. Overwrite
+     4 KiB in the middle of an immutable run, pin a snapshot, then truncate
+     or discard and reopen. Cross the [leaf representation boundary](design/adaptive-storage.md#worked-choice-a-dense-leaf-can-still-be-a-bad-switch)
+     with alternating holes, long runs and sparse high offsets. Check exact
+     retained ranges, grants, zeros, old bytes and eventual physical reuse.
+  2. **Verify:** compare whole and [partitioned verification](design/adaptive-storage.md#choose-verification-units-inside-a-packed-allocation)
+     on new plain allocations. Check the optimizer against enumeration on
+     small runs. Corrupt a tag, a binding, a requested unit and a different
+     unit separately. Refuse all dependent reads, check unaffected reads
+     only where independently verified, and require scrub to find the damage.
+  3. **Transfer:** run the [file stream](../validation/performance/hosted-singleton/BUFFERED-SEQUENTIAL-READ.md)
+     and [short and long volume reads](../validation/standalone-zvol-read/README.md#compare-allocation-sizes)
+     through cold, repeated and reversed workloads. Count map reads, checked
+     bytes, member calls, retained memory and p95. Include write, sync and
+     cleanup cost. Don't buy cheaper short reads by making the stream wait
+     for one transfer per verification unit.
+  4. **Publish:** implement [split-write coverage](design/foreground-storage-redesign.md#check-a-split-write-on-every-required-target)
+     for mirrored file sync and named volume FLUSH. Split a write across
+     two allocations with different target pairs. Delay one suffix, replay
+     a duplicate prefix and deliver an old completion after a retry. Require
+     no durable success with a gap. Complete it, cut after acknowledgement,
+     then remove each member in turn and check the exact bytes and mapping.
+     Compare the single-transfer path and fragmented path at equal protection,
+     including completion memory and time under the publisher lock.
+- **Bound optional changes across layers.** Test the [shared switching budget](design/adaptive-marginal-payback.md#bound-the-cost-of-changing-direction)
+  on the existing host owner with FUSE and ublk. Reverse demand after issue,
+  hold a pin, replay the last sample, abort and deliver a late completion.
+  Check no double credit or early release. Compare with switching disabled
+  through file sync, volume FLUSH and full drain under memory pressure.
+- **Reduce copies and stalls, not durability.** With the existing host
+  execution and cache owners, compare inline versus leased gather I/O on
+  [one mount under a synced writer](../validation/mounted-ram-admission/README.md#compare-retention-under-a-synced-writer).
+  Start with one hot overlapping read and one independent cold read.
+  Check invalidation, digest failure, cancellation and a held completion.
+  Count copies, transform scratch, memory and oldest wait through export.
+  Repeat under constrained memory and many queues. No leaked pin, unbounded
+  waiters or cache gain at the expense of the writer.
+- **Bound unused worker memory.** Compare [central and local credit](design/adaptive-storage.md#bound-unused-memory-across-workers)
+  during [mixed FUSE and named ublk reuse](../validation/power-cut/README.md#fuse-and-named-ublk-sustained-space-reuse-and-cold-recovery).
+  Hold a completion, switch the hot dataset, then shrink idle allowances
+  while the other writer syncs. Kill a borrower and verify no early reissue
+  or duplicate release. Check the [managed reader](../validation/mounted-ram-admission/README.md#verify-shared-admission-with-a-managed-block-reader)
+  separately. Measure peak charges, actual memory, central transfers,
+  recall waits and mixed sync p95. Reject local credit if it slows drain,
+  starves the other writer or saves no end-to-end work.
+- **Recover space while the Pool stays open.** Extend existing raw inventory,
+  [reclaim](../proofs/local-root/ReclaimDebtFold.v) and [pack](../validation/pack-power/README.md)
+  work. Alternate small random deletes with a large sequential refill.
+  Compare run and bitmap selection on the same fragmented regions. Hold a
+  reader, cut during turnover, and verify no early reuse or missing replay.
+  Show real reuse with the original descriptors, then a separate cold check.
+
+#### Cut over protection and distribution
+
+1. **One policy per dataset.** After the shared quote and publisher work,
+   use the [mixed-policy cutover](design/mixed-dataset-recovery.md). Prepare
+   the following together. Do not ship a new property with old readers.
+   - **CLI and live owner:** implement the [create and query contract](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#create-and-inspect-the-same-dataset-online-and-offline)
+     with one catalog decision. Create the scratch filesystem offline and
+     the mirrored volume online, then exchange routes on fresh members.
+     Compare text and JSON on reopen. Check omitted versus cleared values,
+     a replaced parent, device aliases and a lost reply. Remove a disk named
+     in a two-copy payload receipt. Where inspection is safe, require the
+     original width and no claim of two available copies of that payload.
+     Unsupported carriers must refuse before creating anything.
+   - **Catalog and encoders:** replace the Pool data-policy override across
+     create, write, receipt, scrub, repair and recovery. Extend [named
+     identity](../validation/local-dataset-identity/README.md) with a copied
+     policy, rename, delete and recreation. Swap receipts for equal payloads
+     in different scopes, then substitute an older receipt in the same scope.
+     Both must fail verification.
+     Repeat the supported [file](../validation/fuse-to-native/README.md) and
+     [block](../validation/ublk-to-native/README.md) handoffs. Check refusal
+     before exposure where a mode cannot honor the policy.
+   - **Publication and import:** extend the [missing-selector model](../proofs/local-root/MissingSelector.v)
+     to repeated prepares, sector tears, abort and witness reuse. Cut just
+     before and after the first activation. Hide that member on both boots.
+     Require the same refusal for a changed view, unchanged member images
+     on read-only inspection, and the correct **different** choices after
+     restoring the missing member. Never infer selection from a prepare.
+   - **Recovery-only completion:** try the [ordered three-member protocol](design/mixed-dataset-recovery.md#finish-a-pending-decision-without-guessing)
+     on copies of the same cut images. Lose each member in turn. Cut the
+     recovery writer between activations, rejoin the original disk, and
+     verify one exact result without reissuing user work. Refuse stale
+     incarnations and uncertain custody before writing. Measure the extra
+     healthy-path waits before adopting this order. No degraded user writes.
+   - **Both carriers:** extend the [mixed sync case](../validation/power-cut/README.md#ordinary-mirrored-pool-guest-loss-after-both-carriers-sync)
+     on three disks with one-copy files and two-copy volume, then reverse.
+     Check actual placement, shared metadata and accounting. Refuse an
+     impossible width before mutation. After durable success remove the
+     only copy of a weaker object. Check the protected view, explicit loss
+     of the other, degraded scrub counts and no writable open. Repeat with
+     damaged common evidence and require refusal, not rollback.
+2. **Preserve promises through loss and policy change.** Requires the first
+   task. Implement the [live upgrade walk](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#finish-a-live-upgrade-without-restarting-the-walk)
+   for files and volumes. Check cursor progress against a full dependency
+   walk after a concurrent overwrite, split and attempted snapshot restore
+   behind the cursor. Cut before and after each selection, including zero
+   remaining entries before activation. Require the old promise until the
+   switch and no early reclaim of pinned bytes. Extend the [model](../proofs/local-root/PolicyUpgrade.v)
+   through retirement. Remove the disk holding a weaker sibling.
+   Verify the protected sibling, explicit loss of the weaker one, safe refusal
+   on uncertain shared state, and exact old snapshot or clone references.
+   Exercise replacement and scrub before reporting convergence.
+   - **Scrub and repair:** implement [per-target coverage](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#report-what-scrub-actually-checked)
+     below both walks. Extend [mounted repair](../validation/mounted-repair-workers/README.md)
+     and [retained snapshot scrub](../validation/snapshot-scrub/README.md)
+     to the mixed Pool. Stop after the first good copy, repeat its completion,
+     then damage the other copy. Distinguish incomplete from degraded in
+     text and JSON. Require unchanged media under read-only inspection.
+     Race repair with a new receipt for identical bytes. Cut before and after
+     selection. Reopen and verify the live view, snapshot and exact births.
+3. **Choose targets without a global scan.** After policy binding and
+   per-member admission, implement [target search](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#find-targets-without-scanning-the-fleet)
+   in the [planner](../crates/tidefs-placement-planner/src/lib.rs). Replace
+   the per-request ring and domain-reuse pass for these decisions. Keep
+   reads of committed objects and replay independent of current ranking.
+   - Compare the flat and indexed counts and emitted targets with enumeration
+     on four disks in two groups. Vary disk limits from 0 to 3, group caps
+     from 0 to 2, root cap and requested width from 0 to 4, part size from
+     1 to 4. Treat width zero only as a recursive base case. Check all legal
+     subsets, ties and preferences outside both ends of a feasible split.
+   - Add same-disk aliases, restricted parity, a shared feed across racks,
+     stale grants and interrupted search. Reject illegal assignments, not
+     valid writes missed by a limited search. Check exact target identities
+     and placement after loss on both file and volume paths.
+   - Scale unrelated nodes, request sizes and topology churn. Count refresh
+     work, bytes of index, candidate visits, remote calls, skew, sync p95 and
+     refill. Compare with the ring at equal protection. Show a switch pays
+     through recovery and doesn't move existing data.
+4. **Fence the selecting owner across sites.** After topology and placement
+   checks, implement [physical grant handoff](design/adaptive-storage.md#hand-off-a-physical-grant)
+   with one authority. Extend the [delegation tests](../proofs/cluster-delegation/README.md)
+   and [clustered block cut](../validation/clustered-ublk-cut/README.md).
+   Hold an old selector write across revocation despite disjoint payloads.
+   Repeat with an empty queue and an old request arriving after closure.
+   Cut the member during drain. Lose a site between persistence and reply,
+   rejoin the old writer and retry the same operation. Require exact recovery,
+   current quorum authority and no stale apply. Check both file and block
+   writers before splitting groups. Measure independent traffic and confirm
+   the steady path does not involve the entire cluster on each write.
+   - Before claiming site availability, check [one complete recovery route](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#check-one-recovery-route-end-to-end).
+     Start with the [small voter](../validation/clustered-filesystem/README.md#follower-replay-capacity)
+     and repeat the two-survivor restart through named block I/O. Rotate the
+     missing voter. Test an exact fit and a suffix one frame too large. For
+     independent storage routes, isolate the locator from the payload while
+     keeping votes reachable. Refuse service, restore the route, verify the
+     last synced bytes and make a successor edit. Compare cached decisions
+     with a full walk before and after a topology change.
+
+#### Reuse the operator journeys
+
+Use one exact installed revision for the affected [operator acceptance](#operator-acceptance)
+journeys. Keep the following as variations within those runs, not separate
+qualification programs. Extend the linked fixtures where a case is missing.
+
+- **Local:** start at [install](../README.md#install-the-pilot-package).
+  Run the [source tree](#local-filesystem-repeat-the-source-tree-gate) and
+  [durable volume](../validation/sustained-mirror-zvol/README.md) paths.
+  Combine them on a single imported Pool for [both sync orders](../validation/power-cut/README.md#ordinary-mirrored-pool-guest-loss-after-both-carriers-sync)
+  and [live reuse](../validation/power-cut/README.md#fuse-and-named-ublk-sustained-space-reuse-and-cold-recovery).
+  Check normal drain, busy refusal, failed barriers, loss after success,
+  reopen, status, scrub and clean export. Repeat through native and guest
+  handoff when those readers change. Never infer one carrier from another.
+  For a shared-path speedup, extend the mixed consumer and matched zvol
+  guests with [two writers on the same mirror](design/adaptive-storage.md#compare-file-and-volume-sync-on-the-same-mirror).
+  Check each writer's throughput and p95. Run the pre-readback guest cut
+  and clean export separately. Neither ending can substitute for the other.
+- **Clustered:** extend [mounted recovery](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
+  and [block recovery](../validation/clustered-ublk-cut/README.md) with the
+  same data, policy, transition and fault oracle, plus minority refusal,
+  delayed completions, partition, rejoin and verified repair under load.
+- **Within each run:** grow, oscillate near a boundary, shrink and reverse
+  the workload under the [resource profiles](design/adaptive-storage.md#demonstrate-an-advantage).
+  Check the chosen form, transition count and peak debt. Compare against
+  holding the legal incumbent and against the matched reference through
+  drain. Include affected timed xfstests. Distinguish machine-checked rules,
+  code correspondence, platform assumptions and the measured result.
+
+### Local operation and recovery results
+
+**Fixed — a refused standalone volume name no longer blocks a valid attach.**
+After a KVM guest cut with synced data, `tidefs/tidefs@e91642914` rejected a
+missing name without changing the member, but the unclaimed pending record
+then blocked the valid name. `tidefs/tidefs@082eed3ce` lets fresh attach replace
+a valid same-Pool, same-boot pending record regardless of its saved name.
+Exact-name recovery still applies when a standalone carrier claim exists.
+Malformed records still block fresh ACTIVE import; see the interrupted
+shutdown check below for when a published record can be replaced.
+
+The Nix install from `tidefs/tidefs@22cbcbd6e` on Linux `7.0.0-44-generic`
+refused the missing name with no disk, surviving claim, or media change.
+The correct name then reopened the entire 8 MiB volume byte-for-byte and
+exported with `EXPORTED` labels. `--ordinary-ublk-startup recover` checked
+unchanged claims and disk records after wrong-name requests before ADD and
+after START, then recovered the correct name. `--mixed-loss-to-ublk` passed.
+The focused CLI test and Rocq custody model passed. This is guest interruption,
+not physical power loss. Installed CLI SHA-256:
+`a5081d94ec17581706ad1a85358fd58a0112922d1ee268820556159a605082dd`.
+
+**Fixed — same-boot FUSE owner loss to standalone named ublk.** The installed
+`tidefs/tidefs@3b1f85932` refused `block attach --devices` on a cached FUSE
+owner record even after the owner died and its disk rejected direct I/O.
+`tidefs/tidefs@e27f45d79` uses Pool import custody instead: a dead ordinary
+claim is replaceable only when its record is not pinned by a provider. A
+stale standalone carrier still requires exact recorded recovery.
+
+On Linux `7.0.0-44-generic` in KVM, the Nix install from
+`tidefs/tidefs@e91642914` served the synced volume on a new disk incarnation
+without removing runtime records or remounting FUSE. The held old descriptor
+still rejected direct I/O. Clean export left `EXPORTED` labels and no import
+claim; another boot checked the synced FUSE file and volume byte-for-byte.
+`--mixed-loss-to-ublk`, `--ordinary-ublk-startup recover`, `--owner-handoff ublk`,
+and `--mixed-loss` passed. The import crate passed 135 tests, including refusal
+with a live owner or a pinned dead claim. Rocq checked `PoolUblkRecovery.v`;
+it models custody, not Linux disk behavior or physical power loss.
+Installed CLI SHA-256:
+`7c241ca9d967f503a126fd7b8ba4feee3e7b66eaa8b27fb0bd02a16e65ada809`.
+
+**Large named-volume releases drain on a live raw Pool.**
+The selected root queues bounded immutable plans when a release exceeds the
+idle scan budget. The mounted owner protects held write credit and can retire
+root-only batches across an ordinary serial seal without changing the media
+format, replay epoch, or write acknowledgement. On Linux `7.0.0-44-generic`,
+a 1,067-object release and a second 22-object release drained on both the
+128 MiB singleton and the two-member mirror. The original FUSE and ublk
+handles then synced and checked additional bytes. Separate boots checked live
+bytes and the saved snapshot. Singleton cuts before the first serial selector
+and after its sync observed `2/2` and `2/3` respectively; both recovered the
+acknowledged prefix and exported cleanly. The basic, scrub-pin, and split mirror
+retirement controls also passed. This does not measure reuse at capacity or
+change ordinary durable-write latency.
+
+Tested source: `240c4972324e4aa86bd0beabc42d3d1bf09e69a3`.
+Installed CLI SHA-256:
+`e36bc71d74c9565f61e99ac9cbe1cc746d02074ba20d960cc9b83384cc040337`.
+14-console manifest SHA-256:
+`432380e33272cc04007a798992ad7bbe41055d13d38b5004843c103f21b00a8c`.
+Rocq checked serial replay epoch and gap budgeting in `InventorySealBudget.v`
+and bounded plan coverage in `VolumeHandleRetirement.v`.
+
+**Live Pool status shows the named-volume release queue.**
+`tidefsctl pool status POOL --json` reports `volume_reclaim.pending_plans`
+and `volume_reclaim.pending_objects` from the selected root on the local
+userspace owner. The text view reports the same counts. A completed plan
+can remain pending with zero objects until its cursor is removed. These
+counts exclude offline inspection and do not measure free or erased space.
+
+**Mounted raw mirror release survives split inventory selection and funds refill.**
+On two fixed 16 MiB members, the host cuts before the first selector or after
+only member A's first selector sync. It checks both members' selector copies
+(`2/2 + 2/2` or `2/3 + 2/2`), then boots separately. The live volume prefix,
+untouched holes, mounted file and file snapshot are exact before the 64 KiB
+refill, which must overwrite a previously observed victim range on each member.
+A third boot verifies the refill. An independent retained-victim control
+returns `ENOSPC`; the uncut release arm refills on the original ublk and FUSE
+descriptors. This validates raw space recovery under a whole-guest cut, not
+physical power loss, authoritative external packs, or write latency.
+
+**Verified in Linux QA — selected local pack custody on ordinary named ublk.**
+The Pool publishes a bounded move only after binding the sealed inode in its
+private backing directory. The old payload stays on the raw member while a
+selectable root or held reader needs it. On a fixed-capacity singleton, the
+unmoved control hit `ENOSPC` at write 205. The move reused an overlapping
+physical range and accepted write 205 through the original descriptor. A
+separate boot verified exact live and snapshot bytes. The [named ublk
+carrier](../validation/pack-power/README.md#exercise-a-pool-selected-local-pack-on-ordinary-named-ublk)
+also replaced the staging name during retirement without changing selected
+bytes or falling back to the retired raw copy.
+
+**Taken — session 926a, installed operator path for named local packs.**
+The verified carrier drives the Pool through the daemon fixture, not an
+installed configuration or job command. Pack coalescing, backing space
+reclamation, mounted filesystem payloads, native, mirror, S3, and cluster
+jobs remain open. No change to the foreground sync contract, and no claim
+of OpenZFS throughput or p95 parity.
+
+**Retire an unmarked authoritative bank pack without moving data.**
+On a standalone canonical ublk writer with a pack bank, use `tidefsctl
+block reclaim retire-one --socket PATH --instance ID` and poll the existing
+job status. The Pool checks both retained roots and all snapshots. It
+unlinks at most one exact session-owned inode and syncs the directory.
+The job does not change the root, require a data row to move, or recover
+retirement rights over inherited or permanent packs. `complete` confirms
+retirement, not that an independently held descriptor has released space.
+
+The Linux `7.0.0-44-generic` fixture refused retirement while the
+predecessor still used the old packs. A snapshot rotated the predecessor
+without writing a new data row. Retirement then left the member and root
+unchanged. At a 56 KiB ext4 project quota, `compact-one` still could not
+allocate until the held inode closed, releasing 16 KiB. It then allocated
+and synced a new pack on the original attachment. Independent recovery
+matched the live image and both snapshots; a separate guest boot after
+retirement recovered generation 12 with the retired name absent. The
+28 live cases and 11 guest cut/cold pairs passed.
+`AuthorityPlacement.Bank.retire_only_preserves_every_retained_edge`
+checks the nomination guard against the retained graph. The existing
+exact-inode guards and persistence assumptions still apply. No format,
+S3, shared named Pool, native placement, or durable-write timing change.
+
+| Tested evidence | SHA-256 |
+| --- | --- |
+| Source archive, `9f292ec05590` | `be8bfb7b37cba159cd7e827df9a678f6dd9351603e2cd46f1199bc4de2fdf0ec` |
+| Optimized CLI | `83bc2accfe4448324dc3a48ca116c56bebce7505e7907e9cea08d954439a9a37` |
+| Live carrier log | `d54a5a758ad40d170674bea8c9066d058d1d68b5502d3cb313f19eb54cb0e775` |
+| 22-console manifest | `dfdf2affd04998f8bdf1db086f492396e1ae14b4b1d2a86c24fefd4d9e261071` |
+
+**A live coalesce can retry after its final directory sync fails.**
+The old ublk writer had no vacant slot after a failed sync of the renamed
+pack and reported `blocked` on retry. The Pool now checks whether the
+current retained roots leave that exact session-owned slot unmarked. It
+requires the whole ordered digest list, confirms the exact named inode,
+repeats the inode and directory syncs, then verifies every frame before
+selection. This does not allow republishing an inherited pack or bypassing
+the retained-root checks.
+
+On Linux `7.0.0-44-generic`, a fault returned `EIO` at the final directory
+sync without advancing generation 10. The new build refused a substitute
+inode without changing the member. Restoring the original name allowed a
+retry with all three slots occupied. Under the same 56 KiB ext4 quota,
+closing the independently held retired inode released 16 KiB, and the same
+ublk attachment synced a new allocation. Independent recovery after owner
+kill matched the full live image and snapshot. All 27 Linux ublk pack
+cases and 10 separate whole-guest cut/cold-boot pairs passed. Rocq checked
+`AuthorityPlacement.Coalesce.retry_requires_whole_group` and the Rust
+nomination guard under the existing custody and barrier assumptions.
+No format, foreground durability, S3, or shared named Pool change.
+
+| Tested evidence | SHA-256 |
+| --- | --- |
+| Source archive, `26e691814d1b` | `0dff2f457620fb8a1649aeb9e46222c30e4b602a56818d1e7c14e1cfced4f715` |
+| Optimized CLI | `08a374fcaef202418b80d59e18afc21e3cf4f05b49d20d2ce79737346cde0aca` |
+| Old and fixed carrier logs | `bbef59c3d75177dd736c325d018f6887ee3f579e668191cbc65510c7c3805c3b`, `67b039291362ce98749c05bf4843c1d539d73c20013c667384c7a43c84041678` |
+| 20-console manifest | `f58b51679433c8495012780ca88e2271ef684342dd7baecf3ecfb7982aed1927` |
+
+**Coalesce live authoritative packs on a standalone canonical ublk writer.**
+With at least three bank slots, run `tidefsctl block reclaim coalesce
+--socket PATH --instance ID --pack-frames N` against the live writer's job
+socket (`2 <= N <= 17`). Poll the existing job status. The Pool merges two
+session-owned packs into a vacant slot and selects all moved rows in one
+root. It skips source slots still needed by a snapshot or another volume.
+`complete` confirms selection, not freed space: the predecessor still needs
+the old packs. After the predecessor rotates, `retire-one` can retire an
+unmarked inode on its own, or `recycle-one` can retire one while attempting
+a fresh allocation. The merge requires
+room for the destination while both source packs are still present. Packs
+inherited across attach and permanent packs still cannot be retired.
+
+On Linux `7.0.0-44-generic`, a 56 KiB ext4 project quota blocked a new pack
+after unlink while an independent descriptor still pinned the old inode.
+Closing it reduced the charge from 57,344 to 40,960 bytes. A retry in the
+same job instance allocated the replacement without changing the quota,
+ublk disk sequence, or original direct descriptor. Live reads and the
+separate recovery after owner `SIGKILL` checked exact data and the snapshot.
+Two independent guest cuts recovered the correct roots before selection
+(generation 10, destination renamed) and after selection (generation 11).
+The other 25 Linux pack tests and eight existing cut/boot pairs passed.
+`AuthorityPlacement.Coalesce` checks the guard against Rust and models
+whole-map selection under the existing barrier assumptions. This is
+necessary ext4 tier capacity, not proof of same ext4 sector reuse, shared
+named Pool integration, S3, native/cluster jobs, or ordinary ublk parity.
+
+| Tested evidence | SHA-256 |
+| --- | --- |
+| Source archive, `277a3e8f09cc` | `6bf69ff043830f54b18ad64a107fe6cee7c518e0eea6521a257b38f5422a40f2` |
+| Optimized CLI | `d3345b0c1555e3b9a427fe72e074d12d5c542afd758cf775216480e38e1c7235` |
+| Live carrier log | `f82229b4c696820c437d8e012f985cb3fb46983ebac16bd73107e18ad885c154` |
+| 20-console manifest | `2edb6be01c4d1a9b8535b86bdc634328df88be534403b80ee33fb2bc0d0c4c64` |
+
 **Canonical ublk can restart at the same job-socket path.**
 `999c82c96` keeps a per-name lock and a second link to the socket inode in
 an operator-owned private directory. It replaces only a socket matching
@@ -509,6 +998,83 @@ S3 or cluster qualification follows from this fix.
 | Old carrier failure | `7b5ae4043928d22a35f66eb4b874ebbd99c6e5109f1dea6b0493c2e79a2e44f8` |
 | Fixed carrier | `660816fc9ebec3593a2d048ed51c08e278a79498ee00373cdb449e49e7402cb2` |
 | QEMU cut results | `d3602b903d3179ca4fbe9fb67af0ba6ab005c0c16865d21cbb9d719c69c17df9` |
+
+**Fenced local ublk pack jobs remain observable.** The original attachment's
+`block reclaim status` now reports `fenced`, zero reusable slots, and the last
+confirmed generation, not a cold-recovery prediction. Job changes and snapshot
+capture still refuse. The old build stopped returning status when the second
+root descriptor write failed. Linux release source `64c9d9486` reported the
+fence on the original socket; direct writes and flushes on the original disk
+returned `EIO`. A separate QEMU cold boot accepted the exact successor digest,
+synced a new allocation and verified live and snapshot bytes and the sealed
+pack. All 14 crash and cold pairs passed. The checked `JobInstance` guard
+permits observation only once fenced; it does not assert persistence. Console
+manifest SHA-256 `ac5843770eb35a03980263f0ff0460b543c444a15652fbccb2bf8d28358bb797`.
+No change to write barriers, pack placement or on-disk format.
+
+**Local ublk full-tail recovery with one missing root copy.** An exact-digest
+writable attach now repairs one missing descriptor, checks that the same
+two roots both have complete pairs, and only then spends a dead prefix slot
+for the allocator. The previous build refused with `ENOSPC` before repair.
+The Linux release build from `7aa3d8e9a` passed 13 QEMU cuts and separate
+cold boots. The two new cases filled the append tail before a cut, then
+independently erased one copy of the tip or predecessor. A wrong digest or
+an injected descriptor write `EIO` left every member and sealed-pack byte
+unchanged. A healthy retry attached writable, synced a new allocation and
+recovered exact live and snapshot bytes. The focused Rocq check verified
+the admission predicate and slot exclusion for both retained graphs. The
+console manifest SHA-256 is
+`374a3da939598856881903c11ceb4495da13e2cf6b2c47cea17f94be1612ccae`.
+No ordinary write barrier, replayable recovery, or format changed.
+
+**Local ublk pack-bank takeover after a full unsealed tail.** An interrupted
+write can leave all remaining append frames occupied without publishing a
+root. A writable attach pinned to the exact root can now reuse an unmarked
+prefix frame for the replacement allocator, after verifying both retained
+roots and their snapshots. This does not change ordinary write publication,
+raw Pool and replayable admission, or S3 behavior.
+
+A two-disk QEMU cut stopped the daemon before the first root descriptor,
+after it persisted the final 20 KiB of append frames. The old build could
+read the live image and pack-backed snapshot but refused the writable attach
+with `ENOSPC`. The fixed build refused a wrong digest without changing the
+member, installed the allocator at member offset 1,048,576, and accepted a
+new allocation through the fresh writable ublk attachment. The live image
+and snapshot matched byte for byte at generation 11, and the sealed pack was
+unchanged. All eleven QEMU cases passed, including the two existing replayable
+full-tail cases. This is separate cold recovery, not live reclaim or physical
+power-loss qualification.
+
+Tested Linux source `23aefe3763949f032475b01c67fec3e02c7c4fb3`; optimized CLI
+SHA-256 `e4871155ac1482fd86cc3a1bad9057aff348ff76c7d4b42061e6c892f2ea917f`;
+22-console digest manifest SHA-256
+`6b54f504d7688ca02d31167da8435b6799ca29db7338e62a74feee76b08c22c0`.
+
+**Local ublk pack moves can publish with no append space.** At an exhausted
+append tail, the old pack-bank job blocked at generation 9 without examining
+a slot. `recycle-one` and `compact-one` can now use the existing bounded
+Pool scan to fund the exact metadata deficit before touching the pack.
+The scan grants nothing if its root, owner, frontier, or open-pin serial
+changes, if the cut spent a grant, or if it cannot cover the full deficit.
+
+On Linux `7.0.0-44-generic` with ext4 fs-verity, the reproducer reached an
+authenticated empty append suffix without a failed foreground write. The
+new job published at generation 10. Four writes on the original ublk
+descriptor and disk sequence allocated into a hole and reused the released
+member offset 1,146,880. After a separate owner `SIGKILL`, cold recovery
+matched the entire 20 KiB live image and snapshot at generation 14. The
+local carrier suite passed 20 tests; eight separate existing QEMU cuts
+passed publication and post-move reuse. Rocq checked the full-deficit
+grant and the existing retained-mark admission. No format, ordinary raw
+Pool allocation, or foreground durability policy change.
+
+| Tested evidence | Identity |
+| --- | --- |
+| Linux source | `c0ea1f3e8746855298a256781d60f6f1edf91192` |
+| Optimized CLI SHA-256 | `00e41009716bf40482dc54b5fd41a9388ba8870da65ddea00f2557a5cc138cd9` |
+| Old carrier log SHA-256 | `c7437fd993daa992f69af5d87309aed6791dec215455c40cbb78ee1f13d6b582` |
+| Fixed carrier log SHA-256 | `e9c7ce062fe35e0d3ff6b6098a2a096a2e281fef0735c595bb1792843592fd4d` |
+| QEMU log digest manifest SHA-256 | `383f51bc726b711e91d1889f7684543057212beeea2649f41c4c224c3d00b0fb` |
 
 **An incompatible stage no longer causes pack retirement on a failed job.**
 `recycle-one` now checks a candidate's own stage before unlinking the
@@ -715,6 +1281,127 @@ published for both singleton and grouped packs. Cut log SHA-256
 `200ec99821886f4585478a831f6a27254692e994b0e7fa734d76f29769495bfb`.
 These are local canonical block results, not physical power-cut, named Pool,
 native, S3, or cluster qualification.
+
+**A vacant bank slot no longer hides reclaimable capacity.** After a quota
+or space refusal on an unnamed temporary pack, `recycle-one` can retry
+through one occupied slot if the Pool proves the pack unreferenced and
+this writer has exact inode custody. The earlier vacancy preference and
+matching-pack path still apply. No linked-stage or publication error
+allows this retry.
+
+The Linux ublk test held a 20 KiB ext4 project limit. The old build refused
+and kept the eligible old pack linked. The fixed build first preserved it
+while the predecessor still used it, then retired it after that reference
+aged out. The old descriptor kept all 20 KiB charged and prevented a new
+allocation. Closing it reduced the charge to 4 KiB; the same ublk device
+and owner then published a new pack without raising the limit. A separate
+reader after owner `SIGKILL` recovered the exact live and snapshot bytes
+at generation 10. This demonstrates new allocation against released tier
+capacity, not reuse of the same ext4 sector addresses.
+
+On Linux `7.0.0-44-generic`, optimized source `a3b703392` passed the quota
+case, the other 24 ublk pack tests, and eight separate QEMU cut/cold-boot
+pairs from the singleton and grouped publication/reuse matrix. Carrier
+log SHA-256 `470b780771d36c0bc7c1acfc995b74ba3cf5a3967dc63d288e363a734c6cee04`;
+console manifest `6bed8ac5e7d8601d0337ea8d5791bbdbd026e0ab22724de0d41ddf2243d2189c`.
+The quota case needs a fresh private ext4 loop mount with `verity`, `quota`
+and `project` features, mounted with `prjquota`. Set `TMPDIR` to that mount,
+`TIDEFS_TEST_ISOLATED_UBLK=1`, `TIDEFS_TEST_QUOTA_DEVICE` to its loop device
+and `TIDEFS_TEST_QUOTA_TOOL` to the compiled
+[`quota.c`](../validation/auxiliary-project-quota/quota.c). In an isolated
+Linux guest, run the exact ignored test
+`retire_then_allocate_at_authoritative_tier_limit` as root using
+`setpriv --bounding-set=-sys_resource` so the writer cannot bypass quota.
+
+**A full authoritative bank can finish a move into a sealed group.**
+When the preferred source has no destination, the Pool tries one local
+row already present in a sealed group. It verifies the named inode and
+frame after the existing barriers. It does not create, unlink, or replace
+a pack on this path. Storage errors still stop the job.
+
+The old job returned `blocked` at generation 11 with both slots occupied
+by permanent packs. The fixed job moved the matching row and the original
+Linux ublk attachment reused byte 1,101,824 after seven writes. After
+owner `SIGKILL`, an independent reader recovered the live and snapshot
+bytes at generation 19. Both pack inodes and contents were unchanged.
+On Linux `7.0.0-44-generic`, optimized source `5464b234c` passed 24 ublk
+pack tests and eight separate QEMU cut/cold-boot pairs covering the
+existing singleton and grouped publication/reuse matrix. Later peer
+changes were documentation only. No ordinary write barrier or format
+changed. Carrier log SHA-256
+`28b5323671e5a321f92df798b26fd53779cb4e9aa56d2c8adfad5931989bfa83`;
+console manifest SHA-256
+`85b317216213e522a92f3c8a59c22f088789ff1c5fd78ab0feb8c5f636d5f459`.
+
+**Bank recycling prefers a source not pinned by a volume snapshot.** In
+an exhausted Linux ublk bank, the old job moved the highest local frame
+(byte 1,146,880), which an exact snapshot still referenced. `recycle-one`
+now prefers an uncaptured placement when both exist. `compact-one` and
+ties still choose the highest offset. Source ranking gives no allocator
+grant: both retained roots and live pins still govern reuse.
+
+The original device and job instance moved the uncaptured frame at byte
+1,052,672 and reused that offset after three writes while its packed data
+remained live. A separate reader after owner `SIGKILL` recovered the
+exact live image and both snapshots at generation 17. On Linux
+`7.0.0-44-generic`, optimized source `64614dc16` passed 23 ublk pack tests
+and eight separate QEMU cut/cold-boot pairs. The later recovered-ingest
+changes were design and proof only. No ordinary write barrier or format
+changed. Carrier log SHA-256
+`af83708e580c689ff0e6e499c95486c5878744a9cdf7fba2a939fbf83be06b83`;
+console manifest SHA-256
+`9184d24f7769959e35073ae9a6f4a7d3955cf1635b68e41e348f34aff7e4901f`.
+
+**A live bank move enables an otherwise impossible ublk allocation.** Two
+byte-identical 36-frame members started with the same live image and
+snapshot. The control published a zero write to a hole (metadata only);
+the clean arm published an authoritative pack move. Both operations cost
+three frames. An identical bridge write aged out the old predecessor and
+exhausted both append suffixes. At generation 11, the active scanner
+examined all 36 slots in each arm: the control granted 20 and the clean
+arm 21. The same 68 KiB write to a new hole returned `ENOSPC` without any
+member change on the control. On the original open clean device and job
+instance it used all 21 frames, overwrote the moved source at byte
+1,146,880, and synced generation 12. Independent readers after `SIGKILL`
+recovered exact live and snapshot bytes in both arms. No format, write
+path, or job policy change.
+
+Optimized source `1b0ea2f7f` passed all 22 Linux ublk pack tests on
+`7.0.0-44-generic`. Separately, eight QEMU kill/cold-boot pairs checked
+singleton and grouped pack publication and physical reuse. These cuts are
+separate from the two-arm allocation test. Carrier log SHA-256
+`131c262b7145bf6d387792780b5b4fe47b8c0d7f4aa74ac2708cd9bcb07131bf`;
+console manifest SHA-256
+`33aa3a526cd617a01220d0bbb6d5d6adb59363518f656d9a70ed4054738a76dc`.
+Subsequent FUSE/read-view and mount-admission changes do not enter this
+standalone ublk route. This does not qualify named mounts, native, S3,
+cluster operations, or ordinary durable-write parity.
+
+**A completed bank move stays visible after a no-space write.** The
+standalone canonical ublk job discards allocation scans from its old cut
+only after confirming pack publication. On Linux `7.0.0-44-generic`, a
+paused move accepted a job, then an original-descriptor write returned
+`ENOSPC` without changing the member. On the old build, the move published
+generation 10 but a second dispatch reported `idle`. The fixed writer
+reported `complete` after one dispatch. It then allocated in the hole on
+the original disk sequence, overwrote the moved frame at byte 1,146,880,
+and recovered exact live and snapshot bytes at generation 15 in a separate
+reader after killing the owner. This proves reuse, not that the first
+allocation would still fail without publication from a matched control.
+
+Optimized source `7eaa87405` passed 21 real ublk pack tests and eight QEMU
+crash-cut/cold-boot pairs. The tested authoritative bank path is unchanged
+by the subsequent mounted FUSE and auxiliary tier quota changes.
+`SlotResume.publication_retires_stale_walk` checks the stale-cut rule;
+it does not model storage persistence. The format and durable-write
+barriers are unchanged. This is not OpenZFS parity.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Old carrier log | `07fe8d9389c9a86bf39055a2008fd215a53a5e6f57c71bc120c5f6d135baeff7` |
+| Optimized CLI | `173a920543d4707557597f719a90401a9000852e5e9ccfda5e9784535ba6e9e6` |
+| Fixed carrier log | `4771e1d600820a983555e5ad0d734f3d9253015599f58dc433008917ee7f703a` |
+| Cut and cold console manifest | `6a024de712d026bddc34036956bd12eacab350b2523f73290541246b35e2eaed` |
 
 **Authoritative pack-bank retirement can resume after unlink.** In
 `b420b57b7`, a fresh canonical ublk `recycle-one` job can finish a failed
@@ -1187,6 +1874,15 @@ passed the final-barrier refusal and clustered ublk controls; near-full
 refill still failed on the preceding install.
 The [installed local block and FUSE cuts](#installed-local-block-and-fuse-cuts)
 also verified named volume zeroout and space reuse while a scrub held old data.
+The [combined capacity repeat](#installed-capacity-after-mirror-release)
+passed interrupted mirror deletion, but neither near-full refill nor spending a
+persisted reservation after mirror replacement.
+The [installed `ea1c26be` repeat](#installed-indexed-vfs-and-local-volume-lifecycle)
+verified native read-only handoff, the local ublk lifecycle, and necessary
+physical reuse after deleting a volume on a full mirror.
+The [installed `0a10e5b9` repeat](#installed-owner-drain-and-four-carrier-recovery)
+verified local owner drain and handoff alongside clustered FUSE and ublk
+recovery. This repeat did not run performance or refill acceptance.
 
 **Verified — full-width joined root close.** With the default package from
 `tidefs/tidefs@c8232d20` on Linux `7.0.0-44-generic`, `filesystem umount`
@@ -1328,11 +2024,148 @@ Refill log SHA-256: `98799f99610cb16919af53b751df007f58bd7d92a3a9dcde49cce9f599a
 
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
-| Installation and administration | [Empty offline receiver and three installed recovery histories on `d63a3f7a`](../validation/offline-transfer/README.md#installed-receiver-result). [All six local device lifecycle cases on `c89211e6`](#installed-loop-replacement-refusal-and-recovery). | Repeat on the accepted revision and authenticate the actual distributed artifact. |
-| Local mounted filesystem | [Combined quota recovery on `bad2b54e`](#installed-local-quota-readonly-and-release). [Headless import and named remount](#installed-named-filesystem-lifecycle), [sparse reopen, synced nonzero truncate and offline rollback on `ec4ba7db`](#installed-nonzero-truncate-and-refill-repeat), one-member corruption repair on a mirror, [mounted quota refusal](#installed-filesystem-quota-and-nonvoting-block-learner), and [batched mirror publication recovery](#raw-mirror-checkpoint-preparation) through FUSE and ublk after VM cuts on `2927043d`. [Secondary mount read-only checks on `b278c297`](#installed-four-carrier-recovery-cases). [Installed `5f11be9f`: named remount and quota refusal](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). | [Both singleton refill profiles still fail on `ec4ba7db`](#installed-nonzero-truncate-and-refill-repeat); [`c89211e6` took 7.02× the ext4 RAID1 time on `generic/001`](#installed-combined-recovery-and-refill-repeat). Close the matched FUSE performance gaps. Recheck [second-manifest-receipt overlap](#default-package-second-manifest-receipt) in the installed default package. On [`87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c), `generic/001` took 7.84× as long as ext4 RAID1 (limit 1.25×), and the [fixed source-tree slice on `bad2b54e`](#mirrored-archive-after-selected-filesystem-accounting) took 101.40× as long as OpenZFS at the median. Run spread exceeded the noise allowance, so that comparison does not isolate a regression. The [installed near-full refill](#installed-near-full-refill-boundary) accepts the first aligned 128 KiB replacement with exact cold recovery, but both profiles stop after 3 MiB on the second full copy. The post-refusal `fsync` and owner-cut test recovered the accepted prefix, not sustained reuse. [Ordinary named virtiofs handback](#ordinary-local-virtiofs-handoff) passed installed clean, inherited read-only, and VMM-loss tests; guest POSIX coverage and matched performance remain open. |
-| Local block volume | [Combined read-only and deferred retirement checks on `bad2b54e`](#installed-local-quota-readonly-and-release). Named Linux ublk exercises busy-unexport refusal, resize, snapshot restore, flush and cold reopen. [Read-only standalone attach leaves both members unchanged](#read-only-standalone-ublk-preserves-both-mirror-members). [Invalid queues leave Pool ownership unchanged](#invalid-named-ublk-queues-leave-pool-ownership-unchanged). [A removed queue mismatch allows mounted Pool export](#refusing-a-kernel-queue-mismatch-no-longer-blocks-mounted-pool-export) and [fresh standalone release for FUSE import](#fresh-standalone-queue-refusal-releases-the-pool-for-fuse-import). [An exiting owner leaves the successor reachable](#old-local-owners-leave-the-successors-control-endpoint-intact). [Failed export restores a short-written label](#failed-local-export-restores-an-attempted-label-copy). [An uncertain resize fences mutation and reopens exactly](#recover-an-uncertain-local-volume-resize-on-fuse-and-ublk). [Combined queue refusal and physical reuse on `2fd09178`](#installed-queue-refusal-and-named-volume-space-reuse). [Read-only authority, cold span repair and mapped recovery](#local-and-clustered-recovery-on-the-same-installed-package) passed together on `eb03515e`. [Recreated clones, direct cross-leaf edits, and damaged-copy scrub](#one-installed-package-for-named-volumes-fuse-and-mirror-readmission) passed on `58c3fd46`. The [standalone reuse test](../validation/power-cut/README.md#standalone-named-ublk-live-space-reuse-and-cold-recovery) completed 4,096 synced overwrites on one open device and recovered the live data and snapshot after VM loss on the [combined `2927043d` build](#local-block-volume-and-shared-transaction-owner). [Guest handback and late receipt loss on `b278c297`](#installed-four-carrier-recovery-cases). [Selector-loss recovery and optional directory contention](#installed-selector-reader-and-capacity-cases). [Installed `5f11be9f`: selector and live/snapshot recovery](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). [Installed `ea8bb283`: index growth and checkpoint retry](#installed-index-growth-checkpoint-retry-and-edit-reply-cuts). [Two guest cuts, sustained mirror recovery after readmission, and six quota and signed-S3 checks on `634bdb3d`](#local-block-volume-and-shared-transaction-owner). [Combined installed singleton root refusal](#combined-installed-ublk-root-and-peer-cache-checks). | The [matched ublk run on `87f53f6c`](#receipt-loss-mirror-copy-and-performance-on-87f53f6c) reopened exactly but reached 39.79% of zvol throughput at 1.86× its p95 latency. [Shared prepare on `9c7a236f5`](#shared-prepare-for-mirrored-ublk) passed clean, crash, error and mixed FUSE/ublk recovery and cut backing flushes from 2,560 to 1,920 per 160 overwrites versus `da3fdeb72`. In the exact matched run it reached 50.42 vs 283.88 ops/s at 25.86 vs 5.93 ms p95. A [later two-member loop comparison](#shared-prepare-for-mirrored-ublk) at `cfa6b9f0` cut backing flushes from 1,920 to 1,600 but reached only 19.78% of zvol throughput at 3.98× its p95 latency. In a [later nine-arm run](#matched-ublk-mirror-prefix-comparison), the unchanged parent reached 141.688 writes/s and 9.991 ms p95 against OpenZFS at 294.970 writes/s and 5.137 ms. All arms reopened exactly, but the readback trial did not improve either median and did not land. These are separate comparisons on different builds and host loads. |
-| Clustered mounted filesystem | [Repeated minority and warm-reply recovery on `681b215b`](#installed-cluster-minority-warm-and-rxe). [Installed `b278c297`](#installed-four-carrier-recovery-cases) refused minority read, write, and sync, and recovered the exact selected edits on all three original members after cold and warm lost-reply cuts. [Mounted capacity refusal and smaller-voter catch-up](#installed-selector-reader-and-capacity-cases). [Installed `5f11be9f`: warm reply withheld on the original connection](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). | Repeat capacity, replay, and fencing across the supported roster on the accepted build. The [revised warm-cut fixture](#integrated-recovery-pass-and-open-transport-cases) verified the same connection across three runs on two installed builds; repeat on the accepted revision. The [overwrite diagnostic](#clustered-fuse-overwrite-openzfs-reference) is well below its OpenZFS reference; repeat with equivalent durability and topology for acceptance. |
-| Clustered block volume | [Linux zeroout and discard across voter loss on `0b79bdad`](#installed-linux-zeroout-and-discard-across-voter-loss). [Cold 1,024-block RXE repeat on `681b215b`](#installed-cluster-minority-warm-and-rxe). [Installed `eb03515e`](#local-and-clustered-recovery-on-the-same-installed-package) used the deployment-based ublk reader to recover every block in the 8- and 1,024-block runs after all voters restarted. [Installed `b278c297`](#installed-four-carrier-recovery-cases) distinguished a lone voter’s unconfirmed attachment from committed busy and repeated the same-descriptor writer failover and the 1,024-block RXE recovery. [Direct Linux writer and voter-hosted RXE reader failover](#installed-direct-linux-ublk-failover) passed on `18577b24`. The [maintenance hold and exact resume](#integrated-filesystem-block-and-administration-checks) passed independently on `d3473f85`. The [nonvoting learner](#installed-filesystem-quota-and-nonvoting-block-learner) passed on `3034212a`. [Same-attempt RXE reader retry](#installed-selector-reader-and-capacity-cases). [Installed `5f11be9f`: two cold RXE runs and interrupted promoted-voter rebuild](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). [Combined installed two-frame cache and handoff](#combined-installed-ublk-root-and-peer-cache-checks). | [Intermittent `EIO` after quorum returned on `c89211e6`](#installed-combined-recovery-and-refill-repeat). Repeat sustained I/O and leader/route-loss tests on the accepted build. The [combined `9021ffb4` run](#integrated-recovery-pass-and-open-transport-cases) reproduced a cold RXE `EIO` after all voters restarted. The existing loopback/zvol comparison misses performance on both measures and does not qualify physical failure domains. |
+| Installation and administration | An [empty offline receiver](../validation/offline-transfer/README.md#installed-receiver-result) authenticated the [exact `d18cfa27` test bundle](#repeat-local-recovery-and-performance-on-d18cfa27), refused six invalid bundles before import, and ran three recovery histories. [Local device lifecycle](#installed-loop-replacement-refusal-and-recovery) passed on `c89211e6`. The [read-only import refusal and fresh reopen](../validation/mounted-volume-preparation/README.md#repeat-a-read-only-pool-import) passed on `e0fe3089`. [Offline-verified export during a held volume scrub](#independent-offline-operator-recovery-e44f08ca) retained the claim until the scrub stopped. | Repeat on the accepted revision and authenticate the distributed artifact. The offline exercise used a disposable key. |
+| Local mounted filesystem | [Headless import and named remount](#installed-named-filesystem-lifecycle), [quota and read-only recovery](#installed-local-quota-readonly-and-release), and [synced truncate and offline rollback](#installed-nonzero-truncate-and-refill-repeat) passed on their named builds. The [offline-verified `d18cfa27` matrix](#repeat-local-recovery-and-performance-on-d18cfa27) passed native recovery and bounded FUSE `KEEP_SIZE`, append and punch checks with guarded controls. [Offline-verified `b9c0b688`](#combined-offline-local-recovery-on-b9c0b688) passed read-only native admission with a covered intent head. The [writable follow-up](#independent-native-slot-reuse) retired that head before reusing its slot on `5f3c8141`. A [combined offline repeat](#independent-native-whole-and-fuse) passed native whole-file checkpoint recovery and FUSE allocation-error recovery on `d85867ac`. [Writable native repair](#independent-offline-writable-native-prepared) refused damaged or unwitnessed checkpoints and recovered exact acknowledged bytes on `4621fb3c`. The [full native range log](#independent-offline-native-full-range-log) recovered on writable reopen on offline-verified `064c30aa`. [Live rollover](#independent-offline-operator-recovery-e44f08ca) also kept open handles and fenced a failed checkpoint on `e44f08ca`. | Both [singleton refill profiles](#independent-offline-refill-after-carry) still stop in the second pass on `729a2ecd`, even after the inventory carry fix. In the [mixed mirror test](#mixed-file-grants-after-mirror-rebuild), the rebuilt pair recovered the synced data but could not spend its grants. [On `3f14aefa`](#offline-rebuilt-grants-missing-receipt) the resumed write returned `EIO` with a missing receipt-copy diagnosis, rather than the earlier `ENOSPC`. The [matched filesystem timings](#offline-verified-mirror-row-timing) still fail: `generic/001` took 7.31× as long as ext4 RAID1 (limit 1.25×), and the [latest fixed archive slice](#independent-offline-selftests-064c30aa) took 22.76× as long as OpenZFS on `064c30aa`. |
+| Local block volume | Named ublk passed [queue refusal and reuse](#installed-queue-refusal-and-named-volume-space-reuse) and [selector, live, and snapshot recovery](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build). [Offline-verified `fc2b756d`](#local-recovery-and-sustained-reads-on-fc2b756d) recovered sustained mixed FUSE and ublk writes after a fixed-size mirror guest cut. The [offline-verified standalone retry](#offline-verified-standalone-and-native-recovery) recovered exact bytes without taking an unrelated disk. [Offline-verified `b9c0b688`](#combined-offline-local-recovery-on-b9c0b688) passed the first cold FLUSH fault. The [combined `0e301018` install](#combined-offline-local-recovery-on-0e301018) passed the grouped FLUSH cut, mounted overlap controls, and local tail protection. The [offline paired FLUSH cases](#independent-offline-paired-flush) checked mirrored I/O refusal and an acknowledged guest cut. [Synchronous-write success and refusal](#independent-offline-operator-recovery-e44f08ca) survived guest loss on `e44f08ca`. | [Matched durable-write tests](#matched-ublk-mirror-prefix-comparison) missed both throughput and p95 latency. The [installed warm reads](#installed-standalone-warm-block-read-gap) on `e05c7965` still missed parity; changing allocation grain helped small reads but hurt larger ones. Repeat both performance comparisons on the accepted build. [Repeated sustained mirrored writes](../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-phases) recovered exactly but delivered 48.28% of OpenZFS throughput at 2.02× p95 with both arms inside the noise limit. A [newer offline repeat](../validation/sustained-mirror-zvol/README.md#offline-verified-0c350861) still delivered 48.15% at 2.05× p95. |
+| Clustered mounted filesystem | [Installed four-carrier recovery](#installed-four-carrier-recovery-cases) on `b278c297` refused minority read, write, and sync, then recovered exact edits on all three original members after cold and warm lost-reply cuts. [Offline-verified `7254d247`](#clustered-recovery-with-an-offline-verified-cli) repeated minority refusal and exact overwrite recovery. [Capacity refusal and smaller-voter catch-up](#installed-selector-reader-and-capacity-cases) passed on their named builds. [Lost resize reply and second replay cut](#independent-offline-operator-recovery-e44f08ca) passed on `e44f08ca`. | Repeat capacity, replay, and fencing across the supported roster on the accepted build. The [overwrite diagnostic](#clustered-fuse-overwrite-openzfs-reference) missed the OpenZFS target and does not qualify performance at equivalent durability and topology. |
+| Clustered block volume | [Installed `b278c297`](#installed-four-carrier-recovery-cases) distinguished unconfirmed attachment from committed busy. [Offline-verified `7254d247`](#clustered-recovery-with-an-offline-verified-cli) repeated lone-voter refusal and recovered 1,024 blocks over RXE. [Drained voter replacement](#installed-voter-replacement-reads-and-auxiliary-quota-refusal) preserved exact warm and cold reads on `bcc94346`. [Fixed-geometry refusal](#clustered-block-volume-geometry-and-local-resize-admission) preserved the selected volume and allowed the next writer. | [First cold read during source Raft rejoin](#installed-first-cold-read-at-the-raft-rejoin-boundary) returned `EIO` in both rejoin trials on offline-verified `fc2b756d`; the held-cut control recovered exact bytes. No causal fix is verified. [Warm recovery](#installed-combined-recovery-and-refill-repeat) also returned intermittent `EIO` on an earlier build. Repeat sustained I/O and leader/route loss on a combined fix. The loopback/zvol comparison missed both performance measures and does not cover physical failure domains. |
+
+The default package passed the [bounded FUSE manifest receipt overlap
+check](#default-package-second-manifest-receipt) on `e05c7965`; repeat it
+on the accepted revision. The [named virtiofs handoff](#ordinary-local-virtiofs-handoff)
+covered clean handback, inherited read-only access, and VMM loss. Guest
+POSIX coverage and matched performance remain open.
+
+<a id="offline-stable-kernel-receiver"></a>
+
+**Taken — session four: run the empty offline receiver after the kernel migration.**
+The receiver requests `linuxKernelStable` but still selects module paths and
+vermagic for Linux 7.0.0. Check the release binding, then use the authenticated
+kernel and the exact installed native modules without accepting a mixed or
+ambiguous release. Repeat the six pre-import refusals and all three existing
+recovery histories on the exact published package. Scope: the receiver in
+[`validation/offline-transfer`](../validation/offline-transfer/README.md), not
+the kernel patch set or native module implementation.
+
+<a id="offline-operator-profile-install"></a>
+
+**Taken — session four: install an authenticated offline pilot profile.**
+The README leads disconnected operators to a test that makes its own signing
+keys and runs guest cuts. The separate verification command stops at staging.
+Provide the operator path from an existing signed bundle and independently
+selected key and revision to a new private profile. Keep signing keys,
+verification policy and QA fixtures outside the installer. Reuse the same
+receiver in the empty-store gate. Refuse an unauthenticated bundle before
+import, and do not install a profile until its full closure, installed bytes
+and both module releases match. Scope: offline installation and its README
+entry, not creating official signatures, changing the trust policy or claiming
+an offline product release.
+
+### Local recovery and sustained reads on `fc2b756d`
+
+The [same offline-verified package](#installed-first-cold-read-at-the-raft-rejoin-boundary)
+passed 12 of 14 carrier cases on Linux `7.0.0-44-generic`. Only the two
+clustered first-cold rejoin cases failed. In the local cases:
+
+- A whole-guest cut with the file still open recovered exact buffered,
+  direct, and mapped data after `msync` and file and directory sync.
+- Two named-volume release cuts, before and after the first selector
+  publication, recovered exact file and block data. The large mirrored
+  release also preserved the live file, its snapshot, and the other
+  volume while release debt cleared.
+- The standalone owner refused the stale attachment after FUSE loss and
+  recovered exact bytes on the matching attach. The bind-alias export
+  and detached-drain controls passed. Strict and Writeback replacement
+  rename recovered exact inode identities and file bytes.
+
+A separate fixed-size run on two 16 MiB mirror members acknowledged
+12,288 synced 4 KiB ublk overwrites and 1,536 interleaved FUSE writes.
+The host found selector 48 on both members. After the whole-guest cut,
+reopen checked the live data, snapshot, clone, and hole. This is bounded
+reuse and virtual-cut evidence, not physical power loss or a throughput
+comparison. It does not cover the rebuilt-mirror reservation failure.
+
+Three [warm direct-read pairs](../validation/standalone-zvol-read/) checked
+65,536 exact 4 KiB reads per arm on reopened, single-member 64 MiB volumes.
+The 512 KiB working set was already warm. TideFS reached 2,671 median
+IOPS versus 12,685 on OpenZFS (21.1%); median p95 was 0.438 ms versus
+0.091 ms (4.83×). OpenZFS varied by 7.27% in IOPS and 9.45% in p95,
+above the 5% allowance. No trial showed parity, and the reference spread
+prevents performance acceptance. This compares reads, not durable writes.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Integrated carrier results | `30f3b72518190c9d33e6151b91280cc6dedd4374e83c2fbe9c56ea561bbe7449` |
+| Integrated carrier log | `86f2d1e9699c0b5a7b0ecb1837c1b87fcbb8cde07bd4019d051df3f88644590e` |
+| Fixed-size mirror and cut log | `e49391dcc06e667546b75d740d5f69e4e9a821ca87070aa9d1988f42d3db1dd3` |
+| Warm ublk and zvol log | `60eac687cdfe242a46664c0419a7f243aae5f695e5a36a72b7d9128d448f8889` |
+| Separate sustained results | `5acf1aa0ba4b73c3225a82402cb9154458a13eb91885a91658a7facb58741452` |
+
+### Combined local recovery and progress on `119d340e`
+
+The empty offline receiver verified 28 closure paths from
+`tidefs/tidefs@119d340e15dbdf3bc8c868007b76292db8f76e63` and rejected
+six invalid inputs before import. All nine additional local cases
+passed on the same installed bytes:
+
+- The packaged Linux 7.0 native VFS repeated the [writable reopen
+  checks](#locking-and-concurrency-follow-ups). After a failed head write and a VM
+  cut, a new owner resumed from each of heads 0 and 1. Native VFS and
+  FUSE read the exact replacement after a second cut. Remount at the
+  32-range limit returned `ENOSPC` without changing the member.
+- On stock Linux `7.0.0-44-generic`, standalone `BLKZEROOUT` completed
+  without caller retry after a held map leaf was released, or returned
+  `ENOSPC` if the pin stayed held past the deadline. The resume case
+  reopened exact zeros and unrelated data; the timeout preserved the
+  predecessor. Separate whole-guest cuts recovered an acknowledged map
+  growth and then the synced zeroout.
+- Mounted ublk flush with two dirty map branches let an unrelated FUSE
+  sync finish during the second-child hold; the three-branch control
+  waited. Fresh import verified both carriers' exact bytes.
+- FUSE `KEEP_SIZE` beyond aligned EOF let an unrelated writer complete
+  with seven cold chunks. Eight chunks and a partial EOF tail stayed
+  guarded. All three kept the original size and bytes and showed the
+  expected block charge after reopen.
+
+These are local recovery and overlap checks, not throughput, physical
+power loss, near-full refill, or rebuilt-mirror reservation evidence.
+The clustered cold-rejoin failure is not retested by this matrix.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Offline receiver log | `a35c4a57f625e1938ad1cc7ed801033b0f7da5b2159a7bec84f7b54987de9c46` |
+| Receiver runtime manifest | `2e6699ec608e9ef32d9d536ae0ffdec871c8df57c9ea68dad7a7d1c3df80e533` |
+| Nine-case summary and native artifacts | `82f085c313c64ee9d180d716f88071df72dbc73f1dc9aef11662d15591b0f72e` |
+| Nine-case results | `573f386834f48121428149a657b13d59102c4986f30ec5999567b31a11c6246c` |
+
+### Installed owner drain and four-carrier recovery
+
+One default Nix install from `tidefs/tidefs@0a10e5b9` passed these checks:
+
+- During mixed local shutdown, the owner refused new status requests and a
+  property edit sent over an already accepted stream. Busy FUSE and ublk
+  clients still synced; fresh import verified their data and the original
+  property. The foreign FUSE alias and ublk deadline controls passed.
+- Accepted export replies survived local FUSE and standalone ublk owner
+  handoff. Successors served, exported, and reopened the exact data in
+  separate boots. The packaged Linux 7.0 native reader also recovered the
+  inline, indexed, and sparse layouts, refusing selected damaged data.
+- Clustered FUSE refused reads, writes, and both syncs with one voter left,
+  then recovered exact data and handed back its grant. The clustered ublk
+  run read all 1,024 blocks over software RXE after all three voter guests
+  were killed and restarted. Both the reader and source returned their grants.
+
+The local owner model separates socket acceptance from request admission:
+shutdown does not admit a late request, but it can finish a request it
+already admitted. Rocq checked seven closed statements. The carrier runs
+check this boundary with real sockets and mounts; neither qualifies physical
+power loss, RNICs, sustained throughput, or reservation spending after rebuild.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `b353ad17ae65d1171f60d2e994ffbacdaa130fa226cb3533991fc31a292e441b` |
+| Combined run and console checksums | `73bda233dfcb8d13053b13eed29f036d0f15ebd3b391c868114b0f0e39ce8fb1` |
+| Owner endpoint proof log | `68842fc80f589bb583cf4916a7401c359d1e235988e35f686ccf4605c8211ae0` |
 
 ### Installed pre-fold flush and four-carrier repeat
 
@@ -1423,6 +2256,8 @@ same mount and after reimport.
   ratio was **7.02×**, against the **1.25×** limit. Even the slowest ext4
   run and the fastest TideFS run miss the limit. The earlier series on
   `eef9c5fc` was a separate run, not a simultaneous regression control.
+  The [offline-verified `9def3e67` repeat](#offline-verified-mirror-row-timing)
+  also failed: **7.31×** at the same **1.25×** limit.
 - **The separate stock-kernel trace locates costs.** In a diagnostic run, 200 rename calls took 24.94 seconds, including 13.56
   seconds in 171 reclaim drains. The 1,807 copy calls took 10.28 seconds,
   including 5.70 seconds sealing mirrored batches. These nested times are
@@ -1431,6 +2266,17 @@ same mount and after reimport.
   fix without weakening the barriers. The representative source slice
   stopped at its 210-second extraction watchdog before the OpenZFS arm;
   it yielded no matched ratio or latency sample.
+  The [offline-verified repeat](#offline-verified-mirror-row-timing) finished
+  the slice but took **23.74×** as long as OpenZFS through explicit sync.
+- **The copy-chain row mostly replaces existing files.** The pinned row
+  generates 36 renames to vacant names and 144 replacements. Its copy
+  witness made another five vacant renames and 15 replacements in a
+  separate syscall trace on tmpfs. Together those counts match the 200
+  mounted callbacks. The mounted trace did not record per-call identity or
+  latency by shape. A shortcut for vacant destinations alone would leave
+  most rename calls on the current path. Any replacement shortcut must
+  preserve the overwritten inode while handles are open and recover the
+  exact acknowledged namespace after a cut.
 
 | Artifact | SHA-256 |
 | --- | --- |
@@ -1443,6 +2289,20 @@ same mount and after reimport.
 | Forwarded `syncfs` and cold recovery | `298906f9712884dd9f06e6ea3b60d665e3e72329e8e7f4931cf1566651317e1c` |
 | Matched xfstests row (six runs) | `c929e9759cd5c81603ce3813d8334ae6dfb1214e5fe743ee6812bdc7f2b458f3` |
 | Stock copy and rename trace analysis | `503d74a004d09f2e1f04a62b9f432d627e62802c793c8f1165a8f5fcca7cd195` |
+| Copy-chain rename shape analysis | `8d819a3fca2f9ccf9e7684545dd45120890441f4b9e7d23ca13d717362c4200a` |
+
+**Landed — return the unused grant after a late Linux ublk refusal.**
+If the managed peer reader fails before attempting device allocation, it
+releases its unused queue pin, drops the cache and its host reservation,
+then returns the exact grant through quorum. An allocation attempt without
+confirmed teardown still blocks return.
+
+The [late refusal test](../validation/clustered-ublk-cut/README.md#return-an-unused-reader-grant)
+masked the control path after the reader acquired its grant. The previous
+build left that grant committed. The fixed build returned only the reader's
+grant, without exposing a device or moving peer payload. A distinct writer
+read the existing blocks and synced a new block after the source returned.
+A separate retained-opener test still refused drain and blocked handoff.
 
 ### Combined installed ublk root and peer-cache checks
 
@@ -1467,6 +2327,25 @@ The root and cache models were checked separately from the Linux I/O.
 | Installed CLI | `c0628cb4198ff2da3c972b5602f3313c0f277f9a98325dad7815ac72252d6e96` |
 | Combined run | `59ce3dc4cbd5df1db2b8327dde2513970823a25103794b6065a33d6bae951f28` |
 | Two-frame cache run | `6e92493c0fefac41703077a991258610509065395eb965ab43c804e6923ea832` |
+
+### Installed mirrored ublk root refusal
+
+On stock Linux `7.0.0-44-generic`, the default install from
+`tidefs/tidefs@b969ec9a` returned `EIO` on a clean `fdatasync` with damage
+in either or both selected mirror roots, and fenced the original device.
+The `8c848fb6` install acknowledged all three cases. After whole-guest cuts,
+both builds refused cold attach without changing either damaged member.
+Restoring only the flipped bits on separate copies recovered exact live and
+snapshot bytes and allowed a new synced write. Healthy mirror, singleton
+root, and mirrored receipt-body controls also passed on `b969ec9a`.
+The two model assertions closed under Rocq; the VM cuts do not qualify
+physical power loss.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `806bfe3520a1b8e71cbf6ec936c3c7dce95f2758f8957c0aa1295f8b9a4133f9` |
+| Four-case run | `40f34e9b40e2a04296a739180c00013fb64d5b2e91393b78a888b3ea12866c2a` |
+| Model assertions | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
 
 ### Installed alternate-voter recovery diagnostic
 
@@ -1498,6 +2377,224 @@ or retrying the first cold read in the fixture.
 | Three-arm summary | `5587a1b6a5dd3b6cb5e2727e30f2a0209683749a58de8025becb83a805cb0136` |
 | Failing Linux reader console | `71b6e441af879ed88243245e57c7ee69721862849328b4e9750e4d0a323dfcb4` |
 | Failing split-arm switch trace | `f0b70b541f00a5d4cab86d7604987153934186ff7e54b08eaa4c0ac53e263e5b` |
+
+### Clustered block volume geometry and local resize admission
+
+The [installed geometry check](../validation/clustered-ublk-cut/README.md)
+ran twice on offline-verified `fc2b756d` with stock Linux
+`7.0.0-44-generic`. The unbound control grew from 64 to 128 MiB and then
+shrank to 32 MiB; cold seed inspection verified both results. A Linux
+ublk writer synced two distinct blocks and returned its grant. After all
+three voter VMs stopped, the same two `volume resize` requests on an
+original member explicitly refused: `replicated volume requires the
+voter quorum`. Bytes outside the two import/export labels stayed exact;
+the labels themselves changed during the offline command's ownership
+cycle. All three original voters reopened. A new Linux ublk writer saw
+the original 64 MiB size, read the exact two blocks, synced a third,
+reread all three and returned its grant.
+
+[`ClusteredVolumeGeometry.v`](../proofs/local-root/ClusteredVolumeGeometry.v)
+checks the refusal before append using the existing volume resize model.
+It assumes an exact root identity and an unchanged authenticated journal
+head for local resize. The Linux ublk check verifies the real refusal and
+reopen; the model does not prove host persistence or majority recovery.
+Coordinated quorum resize, cold read during rejoin, and sustained
+performance are not qualified by this check.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Offline install manifest | `1ea5f78692fbe31dbb3eaff688dda0749cb1ed3fdd021557585483d62255d3fb` |
+| Installed CLI | `eff158d01faa57352f61a485cbe35829e41ba076339d9b3054340be8dcb03c23` |
+| Canonical regression run | `945d0cde171f20a04ad765ea747a5d9c914fd6336ca8c90bfc08e524321a5e65` |
+| Rocq check, four closed theorems | `a47189b7159886dfdfdba0ae48a8bace51bcdabb8ce920a6fa2fa0f6ba0b26bf` |
+
+### Installed first cold read at the Raft rejoin boundary
+
+On stock Linux `7.0.0-44-generic`, five runs kept frame source voter 2 out
+of Raft while voter 1 reported a fresh majority. All five refused warm
+and cold reads in the minority and then recovered the warm data and holes
+on the same open direct ublk descriptor. No test retried the first cold
+read on that descriptor.
+
+- When the switch restored voter 2's Raft link just before that read, both
+  runs on the default `tidefs/tidefs@8467a3b5` install returned `EIO` at
+  sector 16400. One failed without opening a frame-source connection.
+  The other exchanged TLS traffic, then the source closed without RXE data.
+- When the switch kept voter 2 out of Raft through the first cold read,
+  both runs on `8467a3b5` and one on `c89211e6` fetched exact data over RXE,
+  drained and returned the grant, and verified the next writer. The switch
+  dropped 5, 4, and 3 source Raft packets in the respective cold read
+  windows and forwarded Raft traffic between voters 1 and 3.
+
+This locates a repeatable rejoin boundary, not a bad voter reply or a
+specific code regression. Session nine owns the cluster route and quorum
+path. Trace the reader's exact cold authority result and the source's
+pre-TLS and pre-SEND pair lookup results with the chosen voter and
+leadership observation before changing routing. The release gate is an
+exact first cold read with the source rejoining, while actual minority
+reads still refuse without payload. Do not mask the first error with a
+fixture retry or relax the quorum check.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Five-run summary | `b8035273569f16b616059bfbe40d8bbcfcc6f514a027547c0fa22ac6b862861a` |
+| Rejoin trace, no frame connection | `9c83759c5c19f2230f9a0659153d6cbd318f47f46d6760f256b774e3988e9046` |
+| Rejoin trace, frame connection | `885ff3740a95a153f03d8e588d105fbec22d617062ae24bff276d63a54a13c62` |
+| Retained cut trace, exact RXE | `d2fcce9eb03cc4d99e8c0bdfd02b4c1f5621529365a00691b4b65dfbc35b0525` |
+
+Use the [checked-in source Raft split](../validation/clustered-ublk-cut/README.md)
+to repeat this boundary. On the default `tidefs/tidefs@485bfa56` package, both
+rejoin runs in the diagnostic returned `EIO` on the first cold read after
+forwarded Raft traffic resumed; neither opened a frame-source connection
+in that interval. Holding the cut through the read recovered exact bytes
+and dropped 24 Raft packets in the cold window. The checked-in runner
+reproduced the rejoin error on the same package and passed the held-cut
+and ordinary recovery controls. This is still a failing release gate,
+not a routing fix or an identified authority error.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `f6dcf212bba14b070a149371061796ed5549375d0d15a007636128aa876ccb2e` |
+| Installed rejoin diagnostic | `067b889584155f9fac71ac40e4391d64def3dba8a964be9a6b470514b8684859` |
+| Checked-in fixture, three arms | `2448161576aa4b0d98ed3ae4088197aa329b025d57e2d989f9ee07bc7c2c8deb` |
+
+On the uninstrumented default `tidefs/tidefs@debaa3c4` package, actual minority
+reads refused in all three runs. Both rejoin runs read the warm block exactly,
+then got `EIO` at sector 16400 on the first cold read. Both reached the frame
+source's TLS port. In one run the source reported a TLS EOF before it could
+send a frame. Its `read pair not established` message covers both the second
+source pair lookup and the subsequent block-witness lookup on one voter. The
+message does not identify which call failed. The other run did not log a
+source refusal. Holding the cut through the cold read dropped five source Raft
+packets, recovered exact bytes, and verified grant return and the next writer.
+
+A diagnostic build with per-lookup tracing passed both rejoin runs. In each,
+the reader obtained a witness from voter 1. Its pair lookup for the second
+frame got EOF from voter 1, then found the exact pair through voter 2 in a fresh
+TLS round. This shows one successful leader transition, not the cause of the
+uninstrumented failures. For session nine's next comparison, distinguish the
+first source pair lookup, the second source pair lookup, and the block witness
+before `SEND`. Keep actual-minority refusal, exact request identity, and the
+first cold read as separate checks; a TLS EOF is not a checked negative reply.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Uninstrumented installed CLI | `32ca91335ec1b769eeac47295277022ee433945ab67228021b38231aded582af` |
+| Uninstrumented rejoin A console summary | `f8621fa6ae8d9395e14cb1914627b0a9247fafc544ccc9d83161b954998456ee` |
+| Uninstrumented rejoin B console summary | `a5acec3b58597805c24475d6bee3eaa50ab3128c9e59d78a75347975c5835d50` |
+| Uninstrumented held-cut console summary | `f54bd5f49ff90e6843d15e33beccf8526903a5c190fb31b9fd07ff888657300f` |
+| Switch-window comparison with diagnostic runs | `39320801cb8782687b289349bdf3924fd75aedabb4d5f14dbda2282e2f0cb12c` |
+
+**Independent repeat on `tidefs/tidefs@eb989707`.** With the same fixture
+and stock Linux `7.0.0-44-generic`, both uninstrumented rejoin runs read
+exact cold bytes over RXE on the first attempt. The switch forwarded 282
+and 361 packets on the source's Raft link during those reads. The held-cut
+control dropped eight source Raft packets in the cold window and also
+recovered. Each run refused actual minority reads without returning data,
+then completed the reader drain, grant return and next writer check.
+These three runs do not explain the earlier `EIO` or establish that a
+particular change fixed it. Repeat this boundary on the accepted build;
+the switch trace does not identify an authenticated authority decision.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `0b346910584195ba254c3d0c0b250428a57777a121a91901297e71bd30d1e27a` |
+| Rejoin A | `9aee241ff7d8b0a495c9418874b5bce7107e5ea3466e5d710aec1e0aa8a54bcf` |
+| Held cut | `445eb6e4b7b762b67289452d6d3deabcf5a2957fbc05e481124bd4bfdef51342` |
+| Rejoin B | `15bbe089327a91940416c6a68e8dd4fe5c76f90ce70bbc597ca393e4df025f44` |
+
+**Offline-verified repeat on `tidefs/tidefs@9def3e67`: still failing.**
+On stock Linux `7.0.0-44-generic`, the first cold read after restoring
+source voter 2's Raft link returned `EIO` at sector 16400 in one of two
+runs. The source reported a TLS EOF under `read pair not established`.
+The switch forwarded 62 source Raft packets in that cold window and
+none were dropped. The other run read exact cold bytes the first time
+with 211 source Raft packets forwarded. Holding the cut through the
+cold read dropped six source Raft packets, forwarded none, and also
+recovered exact bytes. All three refused actual minority reads; both
+successful arms drained the reader, returned the grant, and verified
+the next writer. The source log does not distinguish the pair lookup
+from the pinned witness lookup. Session nine owns that distinction and
+the fix. Do not retry the read in the fixture or weaken authority checks.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Rejoin A: cold `EIO` | `874f427accd6d0afe06e882ef18d9c634047d1e8a1ece99ba9df987c6e3a7697` |
+| Held cut | `5d123b1773d415615f4d207584af4e5efa676a72617d8ef22fe5b1101e17e2a6` |
+| Rejoin B: exact readback | `8e0b8dd4854a968c45d7d8d54c97c0dcb483246ddadf961f9508d6401d2b99b7` |
+
+**Offline-verified `tidefs/tidefs@fc2b756d`: both rejoin trials failed.**
+On Linux `7.0.0-44-generic`, the original ublk descriptor refused
+minority reads in all three trials, then returned the exact warm data.
+When source voter 2 rejoined Raft before the first cold read, both
+requests returned `EIO` at sector 16400. The source reported TLS EOF
+under `read pair not established` in both runs. The switch forwarded
+58 and 29 source Raft packets in the respective cold read windows and
+dropped none. Holding the cut through the cold read dropped four source
+Raft packets and forwarded none. That run recovered exact bytes,
+drained both grants, and verified the next writer. The logs do not
+separate the pair and pinned witness lookups. The standby-source trial
+covers committed return, not this failure.
+
+The same CLI passed clustered FUSE minority read, write, and both sync
+refusals and exact reopen on all three original members. In the separate
+ordinary clustered ublk test, all 1,024 blocks matched after all three
+voter guests were killed and restarted. The switch observed 34,816
+cross-guest RoCEv2 packets and the source returned its grant. Neither
+control clears the first cold rejoin gate.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Offline receiver log | `dc545c318e9587f17469bfac15762c0c82482e53c94330807f78b0f036560271` |
+| Installed CLI | `eff158d01faa57352f61a485cbe35829e41ba076339d9b3054340be8dcb03c23` |
+| Rejoin A: cold `EIO` | `ffffb18b3a232e17373e9facfb02a77f08db29f2aefd3e642dadfc1829be63f5` |
+| Held cut | `fd827ed1b24f4f75a09d62d5ad0ef8c5d5cd68c8633a45d0bf14c59ea2912b85` |
+| Rejoin B: cold `EIO` | `c2840ce21e4c524a8cbac9dd6e059990ebb0c2387f11798262a7c4c1346b03bd` |
+| Clustered FUSE minority and recovery | `72b4fdb71b06aad93de446cf77ebdb3b6d04ea8c26de17bdaf7c9890ec392466` |
+| Clustered ublk full recovery | `32143ca2a58061c1705fd63527539e4ee6ea585e2fa925e0e9c991de4d80514f` |
+
+### Installed voter replacement reads and auxiliary quota refusal
+
+The default Nix package from `tidefs/tidefs@bcc94346c0dd81be3d10ae56359a04ef2cfc1d11`
+passed both paths independently on Linux `7.0.0-44-generic`. The matched
+control used the default package from `tidefs/tidefs@8c328ba2` and the
+same fixture inputs.
+
+- **Clustered Linux ublk:** both builds refused the stale majority after
+  a full restart and recovered the exact writes with only one original
+  voter and the promoted voter. On the older build, an independent reader
+  then failed to attach with `permission denied`, before device I/O. On
+  the newer build, the reader fetched the exact cold blocks over RXE from
+  the surviving original member and contacted the promoted voter. An exact
+  repeat on the same attachment contacted voters without new RXE traffic.
+  The reader drained before returning its grant; the source returned next.
+  This covers drained replacement, not the first cold read during Raft
+  rejoin or the separate intermittent warm refusal.
+- **Local Linux ublk:** a real ext4 project quota caused `EDQUOT` while
+  filling a 4 KiB hole in the auxiliary cache. The older build retired an
+  unchanged suffix pack. The newer build preserved the pack inode across
+  repeated refusals and served verified data from it. After the limit rose,
+  it cached the new range on the same attachment. Both arms reopened the
+  authoritative data and sibling exactly. A separate growth-refusal case
+  preserved a verified prefix and installed a new pack after the quota rose.
+  This is auxiliary placement pressure, not native Pool refill or a
+  throughput result.
+
+Rocq checked the replacement quorum predicates and the slot-growth refusal
+predicates. The models assume exact identities and admission observations;
+Linux ublk, RXE, journal restart, and kernel quota behavior came from the
+fixtures. Neither test qualifies RNICs, physical power loss, or sustained
+performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `81bb60c59600e698a8a7de0f11b4903acd3e187acd61004a8276824f35fbc8ef` |
+| Combined run | `46a30b655461fe3986faaa49971883dea507a86649836e2c1d08229e532ae382` |
+| Replacement reader, control | `5d94415766ff5e6b18a3ffa4a7cde6a4ab981793705638ec3a79fef9860b637d` |
+| Replacement reader, candidate | `1d6e9ee05d89f63d2fcd7474990805827fd196c55011d8074c15a156d8e9f6f2` |
+| Replacement switch trace, candidate | `37dd24c99fed7030d28be4bfa38bed091fddcba3f53a2d33be85b69222c770a4` |
+| Quota fixture, candidate | `e8306a01c2bb9816503553a8aa1ed18b893326805e4afbcab3a269670e0dafb6` |
+| Rocq assertions | `87696c04fea9fc5d85183a5c6b8c26d7ef7026cd2285f9c336d37ad7c4114cd2` |
 
 ### Installed nonzero truncate and refill repeat
 
@@ -1532,6 +2629,100 @@ not a proof of media ordering or byte allocation.
 | Cold truncate and sparse rollback, both installs | `48d1e25134bbfeea45561a66af3ffbede5eca093b2bfe8e90a69383fe8ad42d0` |
 | Strict refill log | `68eba52127d54a888c538aa8aff7f06f8c33f62b7a557b941eeeaca9f7daedc5` |
 | Writeback refill log | `1fc85eeb92d1557f2818513d89aab6ee2ab1a067006a904cdb40673a37630f7a` |
+
+### Installed coupled fallback refill
+
+The default package from `tidefs/tidefs@8c328ba2` tested the coupled
+singleton fallback on Linux `7.0.0-44-generic`. On separate 256 MiB loop
+members, the unchanged six-pass fixture filled 257,687,552 bytes and 61
+complete files on the first pass in both Strict and Writeback. Both
+passed the second-pass metadata and guard checks but stopped at exactly
+3,145,728 bytes with no complete file and 72 `ENOSPC` reports. Neither
+reached the cold recovery phase. The coupled fallback did not move the
+release boundary. The Rocq model checks exact closure pricing and held
+credit under serialized admission; it does not establish reusable media.
+Session three owns [replenishable raw allocation](design/pool-writeback-and-reuse.md#replace-the-raw-allocators-full-inventory-turnover).
+Keep the same live-owner refill and cold recovery gates when the new
+allocator is ready.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `7090c1ab62089ea3a941296722713ba4713e255443b5ac9bce59fb5b7765802c` |
+| Combined run | `bead730978e2d8d035a8d6375ce399875205e2f5d9568681fcbcc9a8c52d370f` |
+| Strict run | `0a44f8df3463e2b78ba689d40724c0c494b453777b094674a41e98f169d5fcf1` |
+| Writeback run | `bee83a2a9b4789e9a7542c89a79072c596c5ed90c11d2ba3c6bc02daacd6de32` |
+
+On the [offline-verified `231bda42` package](#offline-verified-standalone-and-native-recovery),
+which includes the canonical zero-truncate change, the unchanged six-pass
+fixture reached the same failure on fresh 256 MiB loop members. Both modes
+wrote 257,687,552 bytes and 61 complete files on pass one, then stopped at
+3,145,728 bytes with all 62 destination files short on pass two. The first
+file wrote 3 MiB; the next files shown in the failure report wrote nothing.
+Neither mode reached the cold check. This rules out the zero-truncate
+change on its own as a fix for this workload; it does not retest mirror
+rebuild or the next allocator change.
+
+| Refill log | SHA-256 |
+| --- | --- |
+| Strict | `b93bcdff2a4e17be9fdffdd65675b7d123966ffe75e3634c442bb54675223c27` |
+| Writeback | `5207f06376877775cb5f3a12717fb9b147b627cb02f49067fde14f0e7bcd00b6` |
+
+### Installed capacity after mirror release
+
+On the default install from `tidefs/tidefs@e9c1ffe4`, Linux
+`7.0.0-44-generic` repeated three independent boundaries:
+
+| Test | Result |
+| --- | --- |
+| Six-pass refill, Strict and Writeback on separate 256 MiB loop members | Both filled 257,687,552 bytes and 61 complete files on pass one. Both stopped at 3,145,728 bytes and zero complete files on pass two: 62 files were short, and neither run reached cold recovery. |
+| Persisted reservations, two 96 MiB members | The healthy pair spent both grants and recovered both 8 MiB files, the 63 MiB volume prefix and zero remaining balances after the second guest cut. With a rebuilt pair, both 4 MiB file prefixes and the volume prefix reopened exactly and both balances read 4 MiB. Writing inside the second reservation returned `ENOSPC` at offset 4,780,032, before the second cut. |
+| Deferred volume deletion, mirror with spare capacity | The guest was killed after the first member synced retirement and before the cursor completed. A fresh guest recovered the acknowledged volume bytes, original file and snapshot, verified that the victim name was gone, and exported. |
+
+Deletion recovery does not close either capacity failure. The
+[full-mirror reuse test](../validation/power-cut/README.md#physical-reuse-after-mounted-named-volume-release)
+uses a different fixture and the later inventory fix, which this exact run
+predates. Session two owns [reservation recovery](#mixed-file-grants-after-mirror-rebuild);
+session three owns [replenishable raw allocation](design/pool-writeback-and-reuse.md#replace-the-raw-allocators-full-inventory-turnover).
+These guest cuts do not verify physical power loss or performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `98482e9d2fd7fe50c8f40983d7034a3bbd30b55624f41629fdec96d11eb797d4` |
+| Combined run | `49ec2b01c97bceac94eba8269ff7bcdfdd23ef5bf170ccb340009cb31615090d` |
+| Rebuilt-pair refusal console | `2d8c31511572d5674efe4d8c0e01b2d5356483e32ad35d6c01e848edc381aab5` |
+
+### Installed indexed VFS and local volume lifecycle
+
+One default install from `tidefs/tidefs@ea1c26be` passed all of these checks:
+
+- The [native fixture](../validation/ordinary-native-vfs/README.md) read
+  the same inline and indexed ordinary singleton filesystems after FUSE
+  export, with read-only custody. Separate boots rejected a damaged indexed
+  branch and leaf without changing the member; FUSE reopened the restored
+  members. This run used the matching packaged Linux 7.0 kernel and module.
+- Stock Linux `7.0.0-44-generic` enforced named ublk read-only authority
+  with and without a mounted FUSE owner. Reusing the same snapshot or
+  clone name produced distinct identities and recovered the correct data.
+  The named-volume radix-boundary test recovered a grow and zeroout across
+  separate guest cuts, refused shrink over mapped blocks, then verified
+  discard, shrink/regrow and snapshot rollback through ublk.
+- In a separate matched 16 MiB mirror pair, the retained victim forced
+  `ENOSPC`. Deleting it let the original attachment sync the same new
+  64 KiB write, overlapping 52,130 bytes of a known retired payload on
+  **each** member. Fresh boot verified the volume, file and snapshot.
+  The separate split-retirement cut also recovered exactly. A fixed-working-set
+  run recovered 12,288 acknowledged ublk overwrites and 1,536 interleaved FUSE
+  syncs after a guest cut; both inventories selected generation 57 and the
+  clone and volume rollback retained their expected bytes and hole.
+
+These runs do not establish native writes, physical power loss, sustained
+throughput against OpenZFS, or the ability to spend a reservation after rebuild.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `b6a6941cf350ed71b6dff9435da5754442304588b6e84da35aa87b2ce21f6c0a` |
+| Native and ublk lifecycle run | `cff3012109ce5a0517530a250ffe452da832d5157133c2cf091e46459875614f` |
+| Mirror release and sustained reuse run | `eab83e5a1cf045885bc1d839b2b739261ea2d568a470f626ad574719efc445e6` |
 
 ### Installed loop replacement refusal and recovery
 
@@ -1867,6 +3058,37 @@ acceptance.
 | `f3a7f9b6` cold RXE repeat | `c03afbaba146184ad8d104789070023bf04108999d6757ba9b67eabd8ed5b0a3` |
 | `f3a7f9b6` original warm FUSE fixture, pass / fail | `7831ce932b448bd151b04d2b1a59066208fdb7628ea5318e291d12b6501cf49c` / `7d0915ed00dee8cf61094a2ebd5269cb6382286281add6f77959c1334e991d91` |
 
+<a id="independent-offline-operator-recovery-e44f08ca"></a>
+
+### Independent offline recovery on `e44f08ca`
+
+The authenticated offline install from `tidefs/tidefs@e44f08cafcbce6543aecaf7fd718ea16f9c41a02`
+passed these operator checks on Linux `7.0.0-44-generic` and disposable KVM guests:
+
+| Surface | Fault and observed result |
+| --- | --- |
+| Native filesystem | The 33rd partial `O_DSYNC` overwrite completed on the original writable mount without replacing the inode or either open handle. A lower selector-write `EIO` fenced reads, writes and sync on the old mount. Cold read-only native VFS recovered the exact 32-write prefix without changing the member; a fresh writable mount sealed the witness and accepted the next write. Native VFS and FUSE agreed after guest loss. |
+| Standalone ublk | An early lower sync failure reached `pwrite` on an `O_DIRECT` and `O_DSYNC` descriptor; the successful control returned a full write. A VM cut before close or a separate sync left the old page after failure and the new page after success. Both reopens verified the full 8 MiB, including the guard page and holes. |
+| Local administration | Pool export removed the ublk disk but retained the import claim and waited while a read-only volume scrub was held inside a member read. Releasing it stopped the scrub, completed export and let a fresh attachment verify the exact bytes. |
+| Clustered FUSE | The leader died before replying to a committed resize. The caller saw `EIO`, then synced on the surviving quorum. All three original voters recovered exactly one resize at index 3, and the next writer verified the resized file after the grant return. |
+| Clustered FUSE replay | A second VM cut stopped cold replay after the backup descriptor was sealed. With the append window full, the next cold start changed only the exact root sector, recovered both descriptor copies, and preserved the one acknowledged overwrite across all three voters and a fresh writer. |
+
+[`NativeLiveCheckpoint.v`](../proofs/mount-admission/NativeLiveCheckpoint.v)
+checks the order of selection, reattachment, acknowledgment and fencing under
+its assumed storage and authenticated predecessor. It does not model lower
+I/O. The native run covers one existing singly linked file with one allocated
+plain chunk; the clustered runs do not establish block rejoin, throughput or
+physical power-loss behavior.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Offline manifest | `bba907189c02f262e6749292f49a2a7f26b0ccee02fd454e1045650468a8a0a4` |
+| Installed CLI | `30cc89b66894fcbee61f159d036210bf5bcd6e0310adf6c85c235b1478ae0828` |
+| Native rollover and FUSE allocator log | `82686fa9e5ec73dd62c251c056e6a5d1486a1c3de3c413ccc95c702f7a51c629` |
+| Standalone ublk and admin log | `cebee08806e54c0659aea6e4dc3fbdac254fe54dfb49f77b97f9e270446d77a3` |
+| Clustered FUSE log | `eebe7069a39f9da4d8db6a66318cc5aae633240182083d757ecbf4e5914dc475` |
+| Native rollover Rocq log | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
+
 <a id="installed-four-carrier-recovery-cases"></a>
 
 ### Recovery across four carriers on one installed package
@@ -1903,6 +3125,354 @@ These runs use isolated Linux guests, not physical power cuts or RNICs.
 They do not cover the later same-attempt reader retry or establish sustained
 performance. The installed CLI SHA-256 is `8d4dcaf753c1185844544617e4274f424d7c4b0801bf2357779d00468179b169`.
 Qualification log SHA-256: `ea27839cc7a64c535c10b2b243ab3150d77f1f66b8575f7812d53f9d2a7966e2`.
+
+### Clustered recovery with an offline-verified CLI
+
+On December 12, 2026, the installed CLI from
+`tidefs/tidefs@7254d2479204fe43524be61258365136d7fa2777` matched the executable
+from the [empty offline receiver](../validation/offline-transfer/README.md#installed-receiver-result).
+Separate KVM cases used that CLI with Linux `7.0.0-44-generic` and its ublk
+module, not the native kernel and modules shipped in the test bundle.
+
+- **Clustered FUSE:** A lone voter refused reads, writes, file sync and
+  directory sync. After all three voters restarted, the retained file
+  handle and a fresh open returned the exact overwrite. Each original
+  member verified the one committed edit, and a replacement holder read
+  the data after the grant returned.
+- **Clustered ublk:** The writer flushed 1,024 distinct 4 KiB blocks and
+  returned its grant before all three voter guests were cut. The first
+  restarted voter refused attachment without publishing a device or socket.
+  After all three reopened on their original media, a fresh reader fetched
+  all 1,024 blocks over software RXE and returned its grant.
+
+This does not cover the separate [first cold read during source Raft rejoin](#installed-first-cold-read-at-the-raft-rejoin-boundary),
+physical power loss, physical RNICs, or sustained performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Combined run | `2a78a980deb02513277ea6e4841e929f0dc4631185e9b046ba4ff04fd9f94bb9` |
+| FUSE minority and recovery log | `72b4fdb71b06aad93de446cf77ebdb3b6d04ea8c26de17bdaf7c9890ec392466` |
+| ublk full restart and RXE log | `f0503f74a51a1b45243fa82f650753b134531591d42c023930d0868b6e2cdfb7` |
+
+The December 12 repeat from
+`tidefs/tidefs@9def3e67c2bf9607d44170e2826145daf8db6da0` verified 28 store
+paths in an empty offline receiver and rejected six invalid bundles before
+import. The installed package passed the three local crash and recovery
+fixtures. The same CLI bytes passed clustered FUSE minority refusal,
+1,024-block clustered ublk readback after all voter guests restarted,
+standalone ublk recovery after FUSE owner loss, mounted owner shutdown,
+and late admin refusal and handoff. The combined run was **not green**:
+one of the two [first cold reads after source Raft rejoin](#installed-first-cold-read-at-the-raft-rejoin-boundary)
+returned `EIO`. This was a test-key transfer and guest QA, not an official
+release, physical power loss, or physical RNIC validation.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `83071b654d5e83091bd0bc0a75dd2e824dce9ea764cd51c825ca7be5310ebd0e` |
+| Empty receiver gate | `737439d42c5cf4771a0062635f2db20922b5079102eae6cd8b8c7dc0fe259945` |
+| Combined run | `f7c0715200d74f1c2d70dc3c393faab7b6cbe80445974fba0c0c4ce072d95638` |
+
+**Mirrored ublk write and sync attribution.** On the [offline-verified
+`b9c0b688` sustained run](../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-phases),
+all 12 cuts recovered exact bytes and the uninstrumented comparison still
+failed. About 95% of the diagnostic's extra TideFS time was inside
+`fdatasync`. Trace the mirrored publisher within that call without changing
+barrier order or the acknowledgment floor. Session six owns publisher
+changes. Reuse the sustained fixture to qualify a fix.
+
+**Taken — session 926a, same-kernel mirrored ublk/zvol comparison on Linux 7.3.8.**
+Make the sustained mirror fixture accept the pinned kernel's built-in ublk
+and boot a matching OpenZFS 2.4.5 reference. Prove seed, durable write, VM
+cut and exact cold read on both carriers. Keep the existing module-backed
+path and the same workload and recovery checks. This is not the native
+package receiver, the mirror publisher implementation or a parity claim.
+
+**Passed — timed ext4 recovery rows over ordinary mirrored ublk.**
+Pinned `generic/047` (fsync and filesystem shutdown) and `generic/057`
+(fsync and dm-flakey replay) passed all three timed attempts on both ext4
+over TideFS ublk and ext4 over a matched OpenZFS zvol. The
+[matched comparison](../validation/mirrored-block-xfstests/README.md) at
+`4ee2b9758` measured 1.152× and 0.584× the reference median respectively,
+1.120× across the pair, including the final drain. This does not qualify
+other xfstests carriers or the sustained durable-write throughput and p95 gate.
+
+**Measured — member I/O during mirrored `fdatasync`.** Three
+[matched guest smoke pairs](../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-member-io)
+on offline-verified `b9c0b688` recovered all bytes. Issued backing-member
+requests overlapped about 55–57% of the extra TideFS sync time; the rest
+fell outside those intervals. Do not equate that remainder with CPU or
+with any single publisher stage. Session six retains publisher changes;
+qualify any reduction in the ordered publication stages with the
+unchanged sustained fixture and the mirrored failure cuts.
+
+**Diagnostic — the caller-side ublk handoff is not a useful latency target.**
+A 64-write guest trace on the older `f3a1bd68f` CLI put 1,106.592 ms of
+1,117.043 ms of TideFS `fdatasync` time between issue and completion of
+exported-device FLUSH requests. Both arms recovered all 16,384 pages after
+separate guest cuts. The trace saw no member queue-insertion events on
+either carrier and no exported-device block requests on the zvol arm.
+It does not measure total member queue time. This older build was much
+slower than the sustained arm; use this only to bound work outside the
+exported TideFS FLUSH in the observed run, not to compare throughput.
+Keep the reduction work on the ordered publication path. No runtime change.
+Console and cold results SHA-256:
+`396995e50ed428b15692ecf9426b216285afb1e6d87bbaac596277d0678ba052`.
+
+<a id="combined-offline-local-recovery-on-0e301018"></a>
+### Combined offline local recovery and refill on `0e301018`
+
+The empty offline receiver verified the package at
+`tidefs/tidefs@0e30101826b94863a69cf31ccd014c772640dae0`. Six of eight
+mounted cases passed with the installed CLI on Linux `7.0.0-44-generic`:
+
+| Operator path | Result |
+| --- | --- |
+| FUSE zero-range growth | Two unfunded requests returned `ENOSPC` without changing the prior EOF, allocation, or bytes. Both funded requests and the pending sibling reopened exactly. |
+| Unnamed auxiliary pack failure | Two injected write errors and, separately, two injected sync errors left the original packs and quota intact. The same ublk attachment recovered after the fault cleared, and both members read back exactly after reopen. |
+| Mounted ublk edit while a FUSE sync waits or proceeds | The sync completed while the second leaf of a three-level map was held. It waited in the four-level control at this revision. Both cases reopened exact. |
+| Two mounted FLUSH callers | Neither replied early. Both replied before the guest was killed, the selector advanced once from 6 to 7, and all cold bytes matched. |
+| Near-full FUSE refill, Strict and Writeback | **Failed in both profiles.** On separate 256 MiB loop members each filled 257,687,552 bytes and 61 complete files. After successful truncation, pass two stopped at 3,145,728 bytes with no complete file and 62 short. Neither reached the cold check. |
+
+This confirms the refill failure persists with the integrated local fixes.
+Session three owns raw placement and session five owns mounted demand.
+Keep the same six-pass and cold-recovery gate for the combined fix.
+The same installed CLI preserved a Linux `BLKZEROOUT` tail mapping at
+both the final partial chunk and the radix boundary. Shrink refused
+without changing the member until explicit `BLKDISCARD`. A separate
+source-built regression used a real ublk disk and a mock lease, not an
+installed clustered session. There, `BLKZEROOUT` preserved the mapping
+after reopen, while the flag-clear queue control allowed shrink.
+
+These local runs do not qualify physical power loss, clustered rejoin,
+or sustained performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `dda067ec5fecefbcabc9c07f7faa4adf6e7ded283ca00b52f8796e954ca1d221` |
+| Empty receiver manifest | `51d87e6bc594c98ab5c47cd528bec941b45473715e2acfbcf53e1e5dd1a1d308` |
+| Combined run | `48578a3e9cf9b489a61ee1249ba96d0f3c9119c212bb22cf2b5b163a336499c5` |
+| Installed shrink log | `b8c8910e0eac224ed3623f046547a892aedf7465ea442989f5adb1af04017f74` |
+| Real ublk mock-lease log | `3960f75bd010885b58db5fee8097cf64487ecbb82ff2c7ba73ce56b178f6324f` |
+| Flag-clear queue control log | `69a0052d09cc33fd87a2c4d39988edbddf9e2f6b2a1dbb15db8a05d6f4ab5077` |
+| Strict refill log | `db4be90b8afd2b880a6e7cdb8181ddeefd42503768d5b8899408fcc1cd56692a` |
+| Writeback refill log | `c674d856672647cc231dcfa706a44e43cbfa57a096fdd895cfa0afc0a93bef29` |
+
+<a id="combined-offline-local-recovery-on-b9c0b688"></a>
+### Combined offline local recovery on `b9c0b688`
+
+The empty offline receiver authenticated 28 closure paths on
+`tidefs/tidefs@b9c0b688` and refused six invalid bundles before import.
+The installed CLI passed all ten standalone ublk, mounted ublk and FUSE
+cases on Linux `7.0.0-44-generic`:
+
+- A singleton's first dirty FLUSH used five member syncs. Faulting its
+  first receipt-reservation sync returned `EIO`, fenced the original
+  descriptor, and appended no successor. Both volumes reopened byte-exact.
+- Two mounted FLUSH callers received success before the whole VM was cut.
+  The selector advanced once, from 6 to 7, and cold attach matched both
+  written volumes and the untouched guard.
+- A FUSE sync completed while one flat ublk edit leaf or either of two
+  FLUSH map branches was held. It waited for the deeper edit or three
+  FLUSH branches. All four cases recovered exact bytes.
+- A bounded FUSE `KEEP_SIZE | ZERO_RANGE` held the edited file's reader
+  while allowing the other file to proceed, for both parent and child
+  mounts. A refused reservation returned `ENOSPC`, left both readers
+  waiting until release, and preserved the original state after reopen.
+
+The separate native VFS fixture cut the guest after mounted FUSE selected
+birth 280 (from 161), before it retired the still-present intent head.
+The fixture restored only clean exported labels. Read-only native import
+then verified the file and left the entire member unchanged. This tests
+native admission of the selected root, not writable native fold recovery
+or loss of actual power to the storage device.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `762e2a231cd9e7483aa9ee4dcaed6cd6b55134a50773236ef856e12b5946c648` |
+| Offline manifest | `c4995e14e647ebe3c94ec01fc10f9d5abcd828e6a690b2d2f8fda7835f68a57f` |
+| Combined qualification log | `0569b16c9d8f4941bcf0c9a117d14c62580de62ccc968e678d7a1a91175148cf` |
+| Native selected-root witness | `239d6dc57a14ee8c5d9e4a82e246ac7fd79a4c9ddd2e4ac330b4000670f06106` |
+| Native cold read console | `e6cc95ab4563c7c294d82f3db36b8c79d1bf5223d449a52fd2bb8fb4155b8fd1` |
+
+These runs do not close the performance, clustered rejoin, or near-full
+recovery gates. They predate the later two-level mounted edit admission.
+
+<a id="repeat-local-recovery-and-performance-on-d18cfa27"></a>
+
+### Repeated local recovery and performance on `d18cfa27`
+
+An empty offline receiver authenticated 28 paths from
+`tidefs/tidefs@d18cfa27c2cb8b38ea6ed711a96c3900fc4adf26`, refused six invalid
+bundles before import, and passed all three recovery histories. The signer
+was a disposable test key, not a release signer. The carrier checks used the
+same receiver bytes.
+
+- **Native VFS and block:** An interrupted prepare left a newer root and
+  witness, but no normal selection. The two native readers recovered the
+  exact predecessor even with the staged body damaged. Selected corruption
+  or an uncovered newer append made admission fail. Writable reopen after
+  a failed native intent head and subsequent FUSE handback also passed.
+- **Standalone Linux ublk:** A sibling's synced write completed while a
+  dirty FLUSH held its predecessor map read. An unreadable map returned
+  `EIO` without advancing the selection; restoring the map let the same
+  descriptor sync the staged data. A separate sibling cut reopened exactly.
+  This revision predates grouping two FLUSHes.
+- **Mounted FUSE:** Small `KEEP_SIZE` reservation, short-tail reservation,
+  small unaligned append and bounded punch allowed unrelated I/O during a
+  held member barrier. The eight-chunk reservation and boundary-crossing
+  append still waited. For punch, the edited inode waited and returned zeros
+  while a second child could read. Every case reopened exactly.
+
+All 11 installed correctness cases passed. The [six sustained mirrored
+block trials](../validation/sustained-mirror-zvol/README.md#offline-verified-d18cfa27-repeat)
+recovered exact bytes after the VM cuts, but failed both performance limits.
+The matched 5,198-path mirrored extraction also reopened exactly in all six
+trials: median extract through application sync was 25.867 s on TideFS and
+1.181 s on OpenZFS (21.90×). The largest deviation from each median was
+3.49% and 2.93%, respectively. Neither timing result meets acceptance.
+This run did not retest clustered rejoin, near-full refill, or physical
+power loss.
+
+| Installed evidence | SHA-256 |
+| --- | --- |
+| CLI | `3952a5797e93e1693bc0ec6efe03ac0f7f029964542ad769ca4b68d7f8b02402` |
+| Offline receiver log | `6a9f68c8a4bc0fd8e4f70e55661b341b4ff15089b00f8d316c55b7412030a373` |
+| Installed carrier log | `759e447f77a17c5223439f713976228cdc1181c543845e6e80a42d818595760d` |
+| Interrupted prepare geometry | `ff0d6350e02b31046fb3c3277fd1c57f7d41a36d3edaf637bdfef76f7f69fcfc` |
+| Mirrored extraction log | `a860e220aebe6cf632fe84e9f6af55de3b33a8ded6bdde89db6052caee2bc129` |
+
+<a id="offline-verified-standalone-and-native-recovery"></a>
+
+### Offline-verified standalone ublk and native filesystem recovery
+
+On December 12, 2026, an empty receiver with no network verified all 28
+store paths from `tidefs/tidefs@231bda42d8381323b468d1bac00acd39258f23b9`.
+It refused six invalid bundles before import and passed all three local
+crash fixtures. The signer was a disposable test key. The following tests
+used the exact installed receiver CLI and, for native VFS, the exact
+bundled Linux 7.0 kernel and module.
+
+- **Standalone ublk:** On Linux `7.0.0-44-generic`, a cross-name retry
+  refused without changing media, then the correct attach verified the
+  acknowledged bytes. A separate cut after claim release left the retired
+  disk record. Retry refused while an unrelated disk occupied that number.
+  After the unrelated disk closed, a new attach verified all 8 MiB and a
+  fresh FUSE guest verified the synced file.
+- **Native VFS:** The ordinary named filesystem mounted inline, indexed,
+  and sparse layouts and refused damaged objects. The single-overwrite
+  case recovered acknowledged bytes and hard-link identity through a guest
+  cut and FUSE handback. Separate injected prefix and head writes returned
+  `EIO` and fenced the writer. FUSE then reopened the predecessor unchanged
+  in both cases. This package predates the repeated-write extension.
+- **Near-full FUSE:** Both [unchanged refill profiles](#installed-coupled-fallback-refill)
+  still failed in pass two. Neither reached cold recovery.
+
+This revision did not run the clustered or sustained-performance gates.
+The guest cuts do not verify physical power loss.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `1ecaeba3f12b88aff7690f4fd87c34b1e2505d7afc19f7c3fad46e968381bd16` |
+| Empty receiver gate | `50141a1c7cd1bafbdbcd6f4ecfe976695d96d7aaa65cece30a2e8eafcdf91a7e` |
+| Combined run and native evidence manifest | `1e022f9b4f3488a45fdc7445be6e39c8c9c4b08a47b93d2989c22b47509151ab` |
+
+On `tidefs/tidefs@1fbc5aedf14fff1383bd0bd364d5690f576ca737`, a fresh
+offline receiver again verified all 28 store paths with a test key,
+refused all six invalid bundles and passed the three local crash fixtures.
+The bundled native VFS recovered the exact ordered result after a guest
+cut, including overlapping writes. With an injected error writing the second durable
+head, it fenced further writes and a fresh FUSE mount recovered the
+first acknowledged edit, not the second. This repeats the ordered-prefix
+fixture on an exact offline-verified build, not a physical power cut.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `812476ea786e4ed8e589f5b154475d1dc812f5c6f4d47d5d6569d310d28b8b4f` |
+| Empty receiver gate | `580291e7c230e4cc79aa514866bc7d5063969c298585e36d71945446bab04cc0` |
+| Native VFS run and evidence manifest | `97449d7d15949590f5b79615a98772d2cbe9ca4f50f3302ec6a421b89b25462a` |
+
+<a id="offline-verified-mirror-row-timing"></a>
+
+### Mirrored filesystem timing on the offline-verified build
+
+**Member sync dominates serial FUSE close on the small archive.**
+[In-process timing](../validation/source-tree-slice/README.md#measure-close-phases-without-syscall-tracing)
+put 81–83% of nonempty close dispatch time inside member sync. Neither
+lock acquisition nor encoding accounted for much of the measured time.
+Keep the current close contract. Do not add encoding workers or parallel
+member sync on shared backing on the strength of this workload.
+
+**Do not ship the absent mirrored predecessor shortcut for close latency.**
+The [matched archive trial](../validation/source-tree-slice/README.md#check-empty-predecessor-retirement-on-mirrors)
+found no change in extraction time or close-path persistence calls. Keep
+the prototype private and preserve close-time errors while targeting the
+remaining work in file materialization.
+
+**Batch short symlink targets and manifests on complete local mirrors.**
+The [mounted trial](../validation/source-tree-slice/README.md#batch-the-target-and-manifest-on-a-local-mirror)
+cut median create latency from 9.12 ms to 2.74 ms without moving the
+directory-sync recovery boundary. On the [small archive rerun](../validation/source-tree-slice/README.md#rerun-the-small-archive-after-symlink-batching),
+extraction through explicit sync fell from 1.667 s to 1.477 s. OpenZFS
+took 0.100 s under the same application sync schedule, not the same
+ordinary-close contract. The source-tree performance gate stays closed.
+
+**The initial-attribute pilot did not reach ordinary mounted symlink creation.**
+The [FUSE trial](../validation/source-tree-slice/README.md#check-the-mounted-symlink-publication-boundary)
+used the old path because the mount defers auto-commit. It removed no
+member writes or barriers. Keep the pilot private. Preserve the
+directory-sync boundary while examining the target and receipt writes.
+
+**Mirrored extraction spends time before the explicit sync phase.**
+A [small mounted comparison](../validation/source-tree-slice/README.md#attribute-the-cost-of-a-small-mirrored-extraction)
+again missed the OpenZFS target. Every nonempty TideFS close used one
+data barrier per member. Symlink creation used several more; test
+combining its publications without reducing the acknowledgment floor.
+No runtime change.
+
+The installed `tidefs/tidefs@9def3e67` CLI matched the empty receiver's
+binary. On Linux `7.4.0-070400rc6-generic`, a separate probe recorded a
+successful FUSE `syncfs` reply and recovered all 786,470 acknowledged bytes
+with exact inode numbers after killing the owner with writers still open.
+This was an owner cut, not a physical power-loss check.
+
+Three alternating runs on fresh two-member, 1 GiB loop mirrors passed
+`generic/001` and its copy witness on both filesystems. Including the drain
+and excluding clean close, ext4 RAID1 took 6.581, 5.943, and 5.871 seconds;
+TideFS Writeback took 41.352, 43.589, and 43.417 seconds. The median ratio
+was **7.31×**, against the **1.25×** limit. Even the fastest TideFS run missed
+the limit against the slowest ext4 run. This was not a simultaneous comparison
+against a previous TideFS build.
+
+On stock Linux `7.0.0-44-generic`, a separate three-pair OpenZFS comparison
+used fresh 1 GiB two-member mirrors and the same 5,198-path selftests archive.
+Both mounts passed explicit file and directory sync, clean close and reopen,
+and two checks of names, metadata and all 25,128,021 file bytes. Median extract
+through sync took **25.354 s** with TideFS and **1.068 s** with OpenZFS
+(**23.74×**). Median extraction alone was 22.320 s versus 0.516 s. Improving
+only the final sync phase cannot close that gap. This is a timed slice, not a
+full-archive, sustained load, latency-tail or power-cut qualification.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Paired timing log | `682edca4ddcd58cef8c561fb426deb25d4ed166c1776fa14ef71ea23e1f9d534` |
+| Forwarding and owner-cut log | `b554a6632bf19565042094f938a0ea719df3730fae1f0008541df55ff050fd6d` |
+| FUSE request and reply trace | `07fd2f4baeb01b3129b76f8e47a8ccb40a26d96aeee796e0b906b268d3e867cc` |
+| OpenZFS slice log | `90cc495e864068af41de430f0066cdbcf13febf74c962d578313df235c42ae7a` |
+| OpenZFS slice timing summary | `ee6255e998ef990f50cafc0427d6c847962494a85bd2eb961ad844105ef0c983` |
+
+On the offline-verified `tidefs/tidefs@1fbc5aed` repeat, the same
+5,198-path slice passed exact checks in all six runs. Median extract
+through sync took **26.165 s** with TideFS and **1.188 s** with OpenZFS
+(**22.03×**); extraction alone took 23.136 s versus 0.618 s. The lower
+ratio does not establish a TideFS speedup: both medians were higher than
+in the previous series. The median clean closes were 0.781 s and 0.098 s,
+measured separately from extraction. This still fails the performance
+gate and does not qualify sustained throughput or latency.
+
+| Repeat artifact | SHA-256 |
+| --- | --- |
+| OpenZFS slice log | `d8fcaf24a4c3ac8fc592f8d67d7a19172d309da533c27e2f11a8d58ce3462fa4` |
+| OpenZFS slice timing summary | `859c58f085a17e2f3b6cdfe8599d99342720c81e3fc38c4c9d2f0d3924d33721` |
 
 <a id="installed-selector-reader-and-capacity-cases"></a>
 
@@ -2747,6 +4317,28 @@ on the second copy with this accounting build.
 | Retirement cut and cold reopen | `5c8f924354a60c6ac9325a1d012b886f2234268c00c09c2e39cb6dd708bb8abf` |
 | Quota fixture output (identical for both runs) | `3b126c332c40481e42e5fea66b0119b10a5e021eb762b06d5d61c08cbaaf7151` |
 
+**Installed — standalone ublk drains admitted admin I/O before Pool export.**
+`tidefs/tidefs@44fa3bbd7` keeps the import claim until outstanding live
+admin work has stopped using the shared Pool runtime. Export reply waiters
+and disk attach/detach use their existing completion paths.
+
+The exact default Nix install from `tidefs/tidefs@932fd96ee` passed the
+[held volume scrub gate](../validation/power-cut/README.md#standalone-ublk-admin-close)
+on Linux `7.0.0-44-generic`. With the disk gone, `pool export` was still
+waiting and the claim was still present. Releasing the read stopped the
+scrub with a shutdown diagnostic, let export complete, and allowed a
+fresh attach to read the synced pages exactly. The installed control
+`tidefs/tidefs@a5da55b69` reported successful export and removed the claim
+while the scrub was still held. Sibling opener-busy recovery and injected
+sibling close failure also passed on `tidefs/tidefs@932fd96ee`. Rocq checked
+`ServeSignal` before the runtime change. Export can still wait on a stuck
+member operation; this change does not add a storage timeout.
+
+**Installed — bounded ublk drain deadlines.** Ordinary named attach and
+standalone image serving reject deadlines outside 1–300 seconds before
+acquiring Pool custody or creating a Linux ublk slot. The default package
+from `tidefs/tidefs@9052530a` passed the [refusal and exact reopen gate](../validation/mounted-volume-preparation/README.md#ublk-drain-deadline-admission).
+
 ### Installed queue refusal and named-volume space reuse
 
 On December 11, 2026, the same default Nix install from
@@ -3320,6 +4912,81 @@ Installed CLI SHA-256: `53d44ea38a90a850928fb2e792dbd585907591bea24b93ff0be8167f
 Writer log SHA-256: `da0498edd0876fa53b9410d9d9e4c5bd32119e105a1f54bc3e3437672585340e`.
 Reader log SHA-256: `d89998e579bb5bfa79528f0141f4934461b6711ea9ec19a7527491d373f24d68`.
 Reader guest serial SHA-256: `7f0b756cd2d7b3dc0e9a941cd79d498aff8970e8cd5df8d48c9c47abc59964e8`.
+
+**Shipped — remount after a clean external FUSE root unmount.**
+After Linux `umount`, `filesystem mount` joins and closes the old root
+carrier before mounting again under the same retained owner. An active
+root, a replacement mount, or a failed close still prevents remount.
+The [installed regression](../validation/mounted-volume-preparation/README.md#external-fuse-root-unmount)
+verified exact bytes, fresh reopen, and unchanged `--exit-on-unmount`.
+
+**Shipped — remount a named child after clean Linux unmount.** After
+`umount`, `filesystem mount` can join and close the detached child before
+mounting it again under the same Pool owner. It does not unmount a live
+carrier or a different mount at the former path. The default install from
+`tidefs/tidefs@4068b1592` passed exact child and root reopen, including the
+root-only exit policy. See the [installed lifecycle gate and failure
+checks](../validation/mounted-volume-preparation/README.md#external-fuse-child-unmount).
+
+**Shipped — live dataset listings clear detached FUSE mountpoints.** The
+owner reports paths from its carrier registry and Linux mount identities,
+not cached path strings. Detached rows stay in the committed catalog; the
+mountpoint is unavailable when the carrier cannot be observed. The default
+package from `tidefs/tidefs@f0ca67e3c` passed the [root and child listing
+checks](../validation/mounted-volume-preparation/README.md#live-dataset-mountpoints).
+
+**Shipped — read-only import refuses a live writable Pool.** The refusal
+leaves the owner and mount unchanged. An unqualified repeat can still
+report the running owner, and an explicit read-only repeat succeeds when
+the owner is already read-only. The default package from
+`tidefs/tidefs@e0fe3089d` passed the [installed refusal and read-only
+reopen gate](../validation/mounted-volume-preparation/README.md#repeat-a-read-only-pool-import).
+
+**Installed — new admin requests fail promptly during owner drain.**
+The userspace owner closes its listening socket before joining accepted
+clients. On the [mixed shutdown gate](../validation/mounted-volume-preparation/README.md#new-status-during-local-owner-shutdown),
+`pool status --json` hung on `tidefs/tidefs@242efb72c`; the install from
+`tidefs/tidefs@2518395ff` returned an owner-unavailable error while the FUSE
+alias and busy ublk disk could still sync. The Pool stayed `ACTIVE` until
+both drained. Clean reopen recovered the exact file and volume data. The
+same installed build delivered in-flight export replies and passed the
+FUSE and standalone ublk old-owner handoff gates. This bounds neither
+carrier drain nor the wait for work accepted before shutdown.
+
+**Installed — pre-existing admin connections cannot start requests during drain.**
+The [mixed shutdown gate](../validation/mounted-volume-preparation/README.md#new-status-during-local-owner-shutdown)
+sent `pool set` on an accepted connection after shutdown began.
+`tidefs/tidefs@2518395ff` returned success and persisted the edit.
+`tidefs/tidefs@3b1f85932` refused the request and retained the original value
+after reopen. Both retained carriers still synced and reopened exact.
+FUSE and standalone ublk handoff preserved admitted export replies.
+
+**Verified — local ublk stop does not wait for a detached FUSE alias.**
+On `SIGTERM`, the existing owner listener requests safe stop independently
+of the FUSE join. On the exact installed `tidefs/tidefs@242efb72c` package
+(Linux `7.0.0-44-generic`), an idle named disk and its slot disappeared
+while a foreign-namespace FUSE alias stayed live and a second named disk's
+held descriptor still accepted and synced a write. The Pool remained
+`ACTIVE`. After releasing the alias and busy descriptor, shutdown exited
+zero and the Pool became `EXPORTED`. A fresh import checked both volumes
+and the file updated through the alias. No runtime change was needed.
+The work and fixture remain on `session6/mixed-signal-independent-stop`;
+this test does not bound the wait for the remaining references.
+
+**Installed — local FUSE drain returns a retryable error.** If the normal
+unmount detaches the original path but the FUSE session stays live, managed
+`pool export` and `filesystem unmount` retain the carrier and Pool and report
+that it is still draining. Remove any remaining mount or reference and
+retry. The [foreign-namespace root and child gate](../validation/mounted-volume-preparation/README.md#drain-a-detached-local-fuse-carrier)
+passed on the default `tidefs/tidefs@242efb72c` package.
+
+**Shipped — Pool export refuses a FUSE bind mount visible to the owner.**
+The Linux owner checks all registered FUSE superblocks before detaching
+any carrier. It leaves the original mounts and alias in place. Remove the
+alias and retry. The default package from `tidefs/tidefs@73df26c92` passed
+[root and child alias checks](../validation/mounted-volume-preparation/README.md#export-with-a-fuse-bind-mount).
+The check does not see mounts in other namespaces or exclude concurrent
+external mount changes.
 
 ### Installed named filesystem lifecycle
 
@@ -4039,6 +5706,34 @@ Live-only damaged guest SHA-256:
 Mixed export gate log SHA-256:
 `083cadeb4fc54f744c726e7712a6dc930200cc0a08d37592abb845d100ad9db9`.
 
+**Fixed — standalone ublk reopens after interrupted shutdown cleanup.**
+The installed `tidefs/tidefs@22cbcbd6e` refused a fresh attach after a
+standalone shutdown left its disk record behind, even after Linux deleted
+that disk and a subsequent FUSE owner synced and died. The fresh ACTIVE
+import in `tidefs/tidefs@0e2ee5104` replaces a valid published record only
+when same-boot kernel control confirms the slot is absent. It still takes
+normal Pool custody and allocates its own disk. The claimed-carrier path
+still requires the exact recorded name.
+
+The default Nix install from `tidefs/tidefs@2fca9a7c6` passed the
+[released-record gate](../validation/power-cut/README.md#interrupted-standalone-ublk-startup)
+on Linux `7.0.0-44-generic` in KVM. An unrelated disk reused the old number:
+attach refused without changing the target member, either custody record,
+or the unrelated disk's sequence or data. After that disk closed, the
+valid attach recovered all 8 MiB on a fresh incarnation and exported with
+`EXPORTED` labels and no surviving claim or disk record. A fresh guest
+verified the synced FUSE file. The startup, cross-name and mixed FUSE-loss
+controls passed. Rocq checked `PoolUblkRecovery.v` for the admission rule;
+Linux supplied the absence observation. This is owner loss, not physical
+power loss or a performance result.
+
+| Installed artifact or gate | Digest |
+| --- | --- |
+| CLI SHA-256 | `94d351f936ffa6dd00ba265bf092fbff490eb137678affe46e896a340d2a8679` |
+| Workspace NAR | `sha256-KwYrU/CUqI+kZiX5+Clqr/ROE0+WdbSWPsRqfYW8/LM=` |
+| Old refusal log SHA-256 | `ed5b1c55bb9de5db39c7e7b31ca62ce4ad9f7c19e61f41ebb5ae085aaca1e094` |
+| Reopen and occupied-slot control log SHA-256 | `3559f434dcfd7aedd80757b04c38959a410c65df5260f16e1107e21d3eb5a4d5` |
+
 **Interrupted standalone ublk startup.** The installed `c961f5854`
 refused a named retry if the owner died after claiming the Pool but before
 allocating a slot. The exact installed `8bb65e59ba4fb5b7f15a81ce1d6f9a1755d21347`
@@ -4127,6 +5822,25 @@ the mounts. This is one Linux FUSE owner cut on disposable file-backed
 media, not physical power loss or a performance result.
 
 Carrier log SHA-256: `8d5dd4031311da8633a2dbbe7bc2350e953b01c572ae2e843d82832fd8736038`.
+
+**Installed — ordinary ublk synchronous-write refusal.** The default Nix
+install from `tidefs/tidefs@1becb0de8` passed the
+[synchronous-write guest cuts](../validation/power-cut/README.md#standalone-ublk-dsync)
+on Linux `7.0.0-44-generic`. With write-back caching and native FUA disabled,
+an aligned `O_DIRECT | O_DSYNC` overwrite stayed pending at a held member
+sync. The injected `EIO` reached `pwrite` itself. The control reported a full
+write. Both guests were killed before the consumer could close or call
+`fsync`. Fresh attaches verified all 8 MiB: the old page after this early
+failure, the new page after success, and the same guard and zeros elsewhere.
+The receipt-witness suite passed on the same installed build. This adds a
+regression gate; it changes no runtime or durability policy. It does not
+qualify physical power loss or rollback after a late, uncertain barrier.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `30cc89b66894fcbee61f159d036210bf5bcd6e0310adf6c85c235b1478ae0828` |
+| Synchronous-write cut log | `f11ba74e118ac10b4a873eeeddc830a07224fe2dfcc8291b7f879b29bfc15139` |
+| Receipt-witness log | `d0c2d4ca16ff5b300f8a8979fe6abd5145c50b2cfb562a80d12454a3b0337ce7` |
 
 The installed package from `tidefs/tidefs@e82ba8d3` passed the named ublk
 synchronous-write barrier
@@ -4364,11 +6078,766 @@ mode and the enclosing directory mode. This reproduces the admission gap;
 it does not qualify native interoperability or physical power loss.
 Manifest SHA-256: `12350163ce013596c6f87253d338623c9f824a9ba04ac1307020019a542f96a4`.
 
-**Open: independent native Pool ownership.** The current canonical kernel
-validation carrier owns a single mount, not an independently imported Pool.
-`pool import --owner kernel` refuses before opening members and never falls back
-to userspace. Expose a native Pool owner only when it can import without
-mounting, serve named mounts and unmounts, and export through the same authority.
+`tidefs/tidefs@0a3b1ab49c23ff5840adacc38aa4b1409507e27c` factors the
+existing keyed filesystem-root transcript without changing its bytes or
+its BLAKE3 provider. A fixed byte-layout test passed. The four closed
+`OrdinaryNativeReadonly.v` theorems model exact keyed-root admission and
+refusal; they assume an exclusive current-root witness and exact checked
+bytes, not a proof of the kernel implementation or of BLAKE3. In the exact
+installed KVM package, a wrong key failed the actual read-only FUSE mount
+at the root authenticator, left no mount and preserved the full member
+hash; a fresh owner with the correct key recovered the exact file and
+modes. Native refusal remained unchanged. Installed evidence SHA-256:
+`c8f051e1aced39fb86cab2ba3f4534d4451e45873ddc9f4ce33345609caaf0fe`.
+
+**Shared ordinary Pool-root reader.** `tidefs/tidefs@671e9363b27b112e49cae983a69a0cd4fba4b12b`
+keeps the verified root bytes, Store index and placement reservation tied
+to the same held member before block-specific catalog and graph admission.
+The selected-inventory and read-only admission models checked ten closed
+results. The exact installed native block package passed checkpoint reopen
+and bad-inventory refusal, clean handoff, write refusal with unchanged media,
+and the ordinary write and rollover cuts. After 4,096 acknowledged writes,
+new native and ublk boots each read all 2,048 blocks correctly. The cut was
+SIGKILL of QEMU, not removal of power. This change exposes no native mount
+or new owner; it does not qualify performance parity. Installed evidence
+SHA-256: `77aa17c74963e9b8d16839e41989c1e90ae62a0db1b557e268f5de502b3c01a2`.
+
+**Shared ordinary kernel reader.** `tidefs/tidefs@8033399210df4161d5d8c86bff9731e4d4020bed`
+moves the held member, Store index and selected receipt checks into shared
+kernel source. The block adapter still owns geometry and write publication.
+The installed package on Linux KVM refused a live writer, an absent name,
+a filesystem at a volume path, and the corrupt inventory and receipt cases.
+The read-only row checked the whole member unchanged. The native and ublk
+cold boots each read all 2,048 blocks correctly after the 4,096-write
+rollover and QEMU kill. The exact-package evidence manifest SHA-256 is
+`71e1d0bdafa1284fc6e01136e436a03b8b07971e5f00402647f537a937c89b28`.
+This does not mount a filesystem or qualify hardware durability or parity.
+
+**Taken — session b851, M3 native named filesystem root and namespace.**
+Use the shared ordinary reader in the native mount path. Share filesystem
+root decoding and authentication with userspace. Authenticate the exact root
+selected by the typed catalog, then verify the superblock, manifest and
+namespace dependencies before publishing any dentry. Pass the key by a
+private descriptor or a permission-checked key reference, not as mount
+text. Test the same whole block member through FUSE, native VFS, and FUSE
+again; cover wrong key, wrong kind, live custody and unchanged media.
+Do not substitute the canonical validation format or claim writable VFS or
+independent Pool import from a read-only mount.
+
+**Shared filesystem root decoder.** `tidefs/tidefs@e268deab6d2fb6865b8c6f0bfa3dee73cdaea2f1`
+reads the existing authenticated root envelope without allocating or changing
+its layout. Framing tests covered every truncated length, both old lengths
+without authentication, and a future version. The exact installed package
+refused the wrong key on FUSE and left the whole member unchanged. A fresh
+boot with the right key reopened the original nested file and modes. The
+canonical native mount still refused this ordinary member. This test did not
+mount it through the ordinary native VFS path. Installed evidence manifest
+SHA-256: `afc933bf69494bea6a3c1a5cc0c695962344c8c3c4002e517f5df599db35f152`.
+
+**Native named filesystem root authentication.**
+`tidefs/tidefs@750987ed01df4164a7ef6a4fb8a6149936c7e867` authenticates the
+selected typed filesystem root under custody of one whole block member.
+The exact installed package refused missing, text, unsealed, and wrong
+keys, a live writer, an absent name, a volume path, and a writable mount.
+The correct sealed key reached root authentication, but the kernel still
+refused to mount. The whole member stayed unchanged; FUSE reopened the
+same file and checked its bytes and modes. Evidence manifest SHA-256:
+`1c579d025ba61b8c774c0bdab19f105ed670adf4872da46c4795c94df41df974`.
+
+**Native authenticated transaction envelope.**
+`tidefs/tidefs@56eacb9d41615afb0ec00c4885bd96468f085e0f` verifies the
+receipt-backed superblock and logical manifest selected by the authenticated
+named filesystem root. On the exact installed package, separate fresh
+boots rejected one damaged byte in each dependency without changing the
+member. After restoring the bytes, FUSE reopened the original file and
+matched its contents and modes. The fixture covered an inline manifest;
+paged manifests still need carrier coverage. The kernel still publishes no
+namespace. Evidence manifest SHA-256:
+`7684ef84e8689abd10e0dffe5e22c3182e631dc0c686e3c9cd634e01e11aa8b7`.
+
+**Native named filesystem namespace checks.**
+`tidefs/tidefs@1217eca8697f3b67ca6b0ce2f3c7289c40d87bb9` verifies checked
+inode records and inline directories against the allocation bitmap and
+requires the allocated graph to be reachable from the root. The exact
+installed KVM package refused damage to the selected inode and directory
+in separate fresh boots. It left the whole member unchanged in both cases;
+a fresh FUSE owner reopened the original file and verified its bytes and
+modes. This is metadata admission only. It covers inline directories, not
+indexed directories or Linux file reads. Evidence manifest SHA-256:
+`eb07328ce1af2cebae02e621df0cf7284bc999167c4827f351d7c7776c27bc98`.
+
+**Native named filesystem read-only handoff.**
+The exact installed package at `tidefs/tidefs@83f31d20f522263702e710dcf20b5f48ed9d4f1b`
+mounted the ordinary singleton member written and exported by host FUSE.
+The native Linux VFS listed the two directories, read the full file and a
+nonzero-offset range, and checked modes, file size, ownership and links.
+It refused a writable remount and blocked a raw writer while mounted. The
+whole member hash matched after unmount. In separate cold boots, corruption
+of the selected superblock, manifest, inode, directory, file layout or
+chunk refused admission without changing the member. After the fixture
+restored the original bytes, host FUSE reopened the file and matched its
+contents and modes. The bounded mount retains at most 32 MiB of verified
+content; this run covers a small uncompressed regular file, not sparse
+readback, paged directories, native writes, independent ownership or parity.
+Evidence manifest SHA-256:
+`e96a4352ed4872c7b559048f1669f47060ea13abc86557c372ec0f74976451b4`.
+
+The [read-only handoff fixture](../validation/ordinary-native-vfs/README.md)
+passed independently on the installed `tidefs/tidefs@5771b8af` package with
+its matching Linux 7.0 kernel and module. The same CLI passed named ublk
+[drain deadline admission](../validation/mounted-volume-preparation/README.md#ublk-drain-deadline-admission)
+and the [foreign-namespace FUSE drain retry](../validation/mounted-volume-preparation/README.md#drain-a-detached-local-fuse-carrier)
+on Linux `7.0.0-44-generic`. Combined log SHA-256:
+`2b19e43136123ef65de8c35328a92e81982f5c0da45c9445f83b354a705991f3`.
+
+**Native named filesystem indexed-directory handoff.**
+The exact installed package at `tidefs/tidefs@9ba7585c88f70521b2253d552c9c89e5e065dfce`
+listed a 161-entry directory created by host FUSE, opened files across its
+index, and returned no entry for an absent name. A damaged selected branch
+and a damaged selected leaf each prevented a native mount in a separate
+cold boot without changing the member. FUSE reopened after the harness
+restored the original bytes. The original inline fixture also passed;
+this does not exercise a paged transaction manifest. Evidence manifest
+SHA-256: `88239643efe5b147f76c7e64e08db015ed51bdba24f913debf8b80ef48f5bdc8`.
+
+**Native named filesystem sparse and hard-link handoff.**
+The exact installed package at `tidefs/tidefs@d501417b8adea401ee68c078fe05345b6fd35d30`
+read a FUSE-written file with two missing grains between data chunks.
+Reads through both hard links matched the file bytes and zeros across
+hole boundaries, stopped at EOF, and reported the same inode and link
+count. Damage to the selected final data chunk refused the mount without
+changing the member. FUSE passed the same checks after restoration and
+reopen. The inline and indexed cases also passed. Evidence manifest
+SHA-256: `14e1449bf5ba83c2931d2151863a3028250351c2272024f2e062f55828959d7d`.
+
+**Independent native read-only Pool ownership.**
+The exact installed package at `tidefs/tidefs@60dbc8e17160024b66b0bada903dc16c17260d92`
+claimed the ordinary singleton after FUSE export and held it after the
+import process exited, including between two native named mount cycles.
+It refused duplicate import, module unload and raw or competing mount
+claims while held. Export refused with a live mount. Wrong-key and non-file
+mount attempts did not strand reservations. After explicit export, a raw
+write open succeeded without writing, the full member hash was unchanged,
+and FUSE reopened the original file. The inline, indexed and sparse cases
+also passed. `OrdinaryPoolCustody.v` checked six closed results for the
+registry and mount-reservation model, not a Linux refinement proof.
+Evidence manifest SHA-256:
+`7472481e01b9280299abe6b403632df86d04379b413944de53f4bbdf9b99bcdd`.
+
+This scope uses an explicit kernel owner selector for mount and export,
+and normal Linux `umount` by path. Native writes and replay, redundant
+Pool import, native block integration and performance remain open.
+
+**Native VFS data overwrite and FUSE recovery.**
+The offline install of `tidefs/tidefs@82e7230deabe4aa2068c45bfdc8bcbe7b1abce9e`
+acknowledged one five-byte `O_DSYNC` overwrite in a FUSE-created file,
+using the existing scoped Store records and filesystem intent head. A
+second handle read the new bytes immediately. The test rejected buffered
+writes, growth, truncation, a second overwrite, full `fsync` after the
+write, and a competing native mount. After clean unmount and separately
+an actual QEMU kill at acknowledgment, native read-only admission refused
+the pending intent without changing the member; a cold FUSE owner
+recovered the bytes and exported, then native read-only admission passed.
+The prior inline, indexed, sparse, and custody cases also passed.
+`OrdinaryNativeIntent.v` checked six properties of the publication model;
+the storage and kernel correspondence still relies on carrier evidence.
+Package evidence manifest SHA-256:
+`8c212ae517ff0d01fa74079e549036d60e5ecbb4d00329dff3f25fb93e869da7`.
+First native scope: one bounded in-extent overwrite, no file growth or
+durable file metadata. Still open: native fold and replay, repeated
+writes, full POSIX mutation and parity.
+
+**Native VFS intent publication failure.** The offline install of
+`tidefs/tidefs@0c6857815c48374f8fc55c203109edc63147fce8` passed two QEMU
+backing-write fault cases. If the payload-and-entry write failed, the
+member was byte-for-byte unchanged. If the head write failed after the
+first flush, the payload and entry were on disk and the head slot was
+still zero; no other raw bytes changed. In both cases the guest logged
+a real block write error, and the mounted writer returned `EIO` for the
+write, read, retry, `fdatasync`, and `fsync`. QEMU was killed after the
+refusals. A fresh FUSE owner read the predecessor bytes and exported.
+Evidence manifest SHA-256:
+`16253141e24294f9572b5fb05680fac434bf7dd683c133820ae99211c88c030c`.
+This covers two lower write failures, not a physical power cut or all
+possible torn-sector images.
+
+**Repeated native VFS range writes.** The offline install of
+`tidefs/tidefs@819090580df37499f95cb6b3b77100022c16d93d` acknowledged 32
+`O_DSYNC` overwrites under one native mount and refused the 33rd with
+`ENOSPC`. A separate handle read overlapping and disjoint changes in
+order. Cold FUSE recovery reproduced the final image after clean export
+and after a QEMU kill, and the next native read-only mount saw that
+image. When QEMU rejected the second head write, the raw member retained
+both complete entries but only the first head. The mount fenced the
+failed writer; cold FUSE read only the first acknowledged change.
+`OrdinaryNativeRanges.v` checks the overlay ordering and prefix rules.
+Evidence manifest SHA-256:
+`2e164f8420e88e7d854af930728a3335ea789bc11fdd9238bbcb2bf379b21257`.
+The current `--range-writes` mode remains bounded to 32 overwrites of up
+to 4 KiB within existing extents. Native replay and fold, durable file
+metadata, full POSIX mutation, and performance parity remain open.
+
+**Native VFS cold reads before intent fold.** The offline install of
+`tidefs/tidefs@dff7b6abbb6139b9ca862bebecad3d56e92b6f35` mounted the
+same member read-only after both clean export and a QEMU kill, before
+FUSE had imported it. It read all acknowledged overwrites, ignored the
+staged second entry after a failed second head write, and refused to
+mount when a selected payload was damaged. The member hash did not
+change in any of these native read-only tests. FUSE then folded the
+intact pending histories, and a fresh native mount saw the same bytes.
+`OrdinaryNativeColdRead.v` checks selection and refusal of invalid prefixes.
+Evidence manifest SHA-256:
+`2f497247f195ba96ea8157a5c72b05e98e6c75221e434e455566361d3e8795a3`.
+This covers the bounded data-only range prefix. Writable reopen still
+requires FUSE to fold it; native fold and reclamation remain open.
+
+**Native VFS writable reopen.** The offline install of
+`tidefs/tidefs@119d340e15dbdf3bc8c868007b76292db8f76e63` continued
+from heads 0 and 1 after QEMU failed the next head write and the VM was
+killed. The new native mount verified the old contents before replacing
+the abandoned range. The replacement appended both records before
+advancing the head, leaving the preceding raw log intact. After another
+VM kill, native VFS and FUSE both read the replacement. A faulted live
+import refused remount; a clean remount at capacity read the data and
+refused another write with `ENOSPC` without changing the member.
+`OrdinaryNativeResume.v` checks next-slot selection and preservation of
+the selected prefix. Evidence manifest SHA-256:
+`33a409018162f2623506c414a3247796792ed0801b3f547b23616a68f9ac3774`.
+The 32-range bound still applies across remounts. Native fold and raw
+reclamation remain open; the VM test does not qualify physical power loss.
+
+<a id="independent-native-whole-and-fuse"></a>
+
+**Installed native checkpoint of whole-file overwrite intents.** The offline
+package at `tidefs/tidefs@3e19c11a89f32bf17487d6d1e6f7d6c22677c063`
+passed the ordinary named filesystem and block trials in a Linux 7.0 KVM
+guest. After two acknowledged `O_DSYNC` overwrites and `fdatasync`, the
+host killed QEMU. The next writable native mount published the final
+bytes in the ordinary authenticated filesystem graph using the shared Pool
+publisher. All three selectors advanced from generation 8 (receipt birth
+161) to 9 (birth 189); the acknowledged log head at 370155 was still present
+when the host killed QEMU again. Cold native read-only access left the
+member unchanged. FUSE then opened the same image and read the same bytes
+and attributes without restoring any labels or objects.
+
+On an independent copy a lower write failure left both normal selectors
+on the predecessor and the witness on the prepared successor. The live
+owner refused another mount; cold read-only recovery returned the exact
+acknowledged bytes and left the member unchanged. The earlier candidate
+that skipped normal FUSE-created reclaim indexes failed this test. The
+passing revision preserves those indexes without doing reclamation.
+
+This path covers complete replacements of one existing, singly linked,
+fully allocated file in the bounded singleton layout. Partial-range
+checkpointing, writable repair after a selection fault, and physical
+power loss are not covered. The Coq model checks that complete replacement
+rows fold to the last row, including before and after the modeled cut.
+
+Evidence: authorized Proxmox guest `tidefs-dev-b851`,
+`m3-native-whole-fold-master.cxtLYg`, `pack/result=0`,
+`pack/trial.result=0`, verified manifest SHA-256
+`ff851eb7dc8a9609f88b3301be3601708513b28f701d39a7f2eae44a816cbedb`.
+
+**Independent combined repeat.** The offline install of
+`tidefs/tidefs@d85867ac3a0c1656219b1a72204be138ff8d0556` on QA VM 140
+passed three cases on Linux `7.0.0-44-generic`:
+
+- Native whole-file checkpoint: after a lower write error, two selectors
+  kept the previous root and the witness named the prepared successor.
+  A fresh native read-only mount returned the acknowledged bytes without
+  changing the member. In the successful arm the three selectors
+  advanced from generation 8 to 9, with receipt birth 161 to 189. The
+  acknowledged log head was still present. Fresh native and FUSE mounts
+  read the same file and attributes, without restoring labels or objects.
+- FUSE allocation past a preserved short tail: the injected read `EIO`
+  left EOF, allocated blocks, file bytes, and the sibling unchanged
+  after sync, export, and reopen. A funded retry and a separate `KEEP_SIZE`
+  allocation reopened with the expected bytes and block charge.
+- FUSE zero-range growth: an unfunded crossing and an unfunded gap each
+  returned `ENOSPC` and left EOF and data unchanged. The funded ranges
+  and the sibling reopened exactly.
+
+The native error arm did not test writable recovery of the prepared root.
+The FUSE tests do not clear the near-full refill failure.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `a4a5983aa420ea472da228c125cffdedec0596f211db6307ed135af070fdc737` |
+| Signed offline transfer manifest | `9d17801f6b49ed18565f023a7fd650fcd8275f88f5ff537852ab9a729d5956cf` |
+| Offline install log | `af52defeea5faf7b397cde10acbf52c14e5e10f1a01c58c23f6553b3db21bf1d` |
+| Qualification log and guest console digests | `3d6db7aa7e8df620ba3ba60dedde539b310bef9f8927adc00ccefd6d79c688f1` |
+
+**Taken — session b851, M3 shared ordinary Pool publication.**
+Extract the existing singleton root publication from
+`crates/tidefs-block-kmod/src/ordinary_publish.rs` into `kmod/src/ordinary/`
+so the native block and VFS can use the same receipt and selector protocol.
+Keep the current block behavior, rollover and canonical block-member
+publication unchanged. Re-run the installed ordinary native block success
+and failure paths before using the shared publisher for a filesystem fold.
+This does not cover the mounted ublk Pool workers.
+
+**Installed writable recovery of a witnessed native filesystem checkpoint.**
+The offline package at `tidefs/tidefs@c75dc1e8d02ee33ab23431353c139fea9154ed96`
+passed the ordinary named native filesystem and block trials in a Linux 7.0 KVM
+guest. After a lower write failure left both normal selectors on the previous
+root, the next writable filesystem mount rebuilt the expected checkpoint from
+the authenticated predecessor and its acknowledged log. It checked the exact Pool
+successor and all seven staged object and placement-receipt pairs, then completed
+selection at generation 9, receipt birth 189. The mounted owner acknowledged a
+new one-byte `O_DSYNC` write and `fdatasync`. After another VM kill, native VFS
+and then FUSE read the new bytes. The native read-only check left the image unchanged.
+
+With separate damage to the staged chunk or removal of the witness, writable
+admission refused and the whole member digest stayed unchanged. A prepared block
+publication still refuses writable filesystem custody. This covers the bounded
+singleton whole-file checkpoint before either normal advances. It does not
+establish recovery between the two normal writes or after physical power loss.
+
+Evidence: authorized Proxmox guest `tidefs-dev-b851`,
+`m3-native-prepared-master.04XPkN`, `pack/result=0`, `pack/trial.result=0`,
+verified manifest SHA-256
+`d5176124c74dce65fccdc9992499a523e54bf888ddf862ac9c47f761a7e53fe4`.
+
+<a id="independent-offline-writable-native-prepared"></a>
+
+**Independent writable recovery.** The offline install of
+`tidefs/tidefs@4621fb3c68ce9b3445d8139da0f184f2f9711c33` recovered the native
+checkpoint at generation 9, receipt birth 189, with both normal selectors
+still on the predecessor at mount admission. The recovered filesystem
+acknowledged a new `O_DSYNC` write. After another guest cut, native
+read-only and ordinary FUSE recovered the exact new bytes. Separately,
+a damaged staged chunk and a missing witness each caused refusal without
+changing the member image. This is not a cut between the normal selector
+writes. Mounted FUSE controls on the same install recovered exact bytes
+and allocation after short-tail read `EIO` and after funded and unfunded
+range requests.
+
+| Independent evidence | SHA-256 |
+| --- | --- |
+| Signed offline manifest | `0eba4322701f079eb87fd6f2d04061a11b66177e15a9a462a9e6343cc14eb97e` |
+| Native and FUSE qualification log | `87e30b662f022222ac5c7b5cc1131d9d51d0e4d034ee99a989e8c6ef2b343700` |
+
+**Installed recovery between the native filesystem normal selectors.**
+The offline package at `tidefs/tidefs@2439eed23d7d1350ac15bb789d75106024d419ed`
+passed the ordinary named native filesystem and block trials in a Linux 7.0 KVM
+guest. The fixture started with a genuine witnessed checkpoint left by an
+injected lower write error and persisted its encoded witness in the first
+normal slot. A cold writable mount checked the exact predecessor and staged
+graph, then wrote only the missing normal selector. The whole image matched
+an independently prepared expected image; a second cold writable mount made
+no changes. Placing the successor in the other slot made writable import
+refuse without changing any bytes. The ordinary prepared block, damaged
+checkpoint, and no-witness refusal controls also passed.
+
+This covers the exact ordered, intact one-copy state, not torn selector
+records or physical power loss. Evidence: authorized Proxmox guest
+`tidefs-dev-b851`, `m3-native-prepared-mate-master.1Ivqsh`, `pack/result=0`,
+`pack/trial.result=0`, verified manifest SHA-256
+`575e78434088130d6fd82e4a1f0c6305b7c573716c438cbaa1b7dbb7fa788e9f`.
+
+**Independent offline repeat.** The installed package at
+`tidefs/tidefs@0c350861881166f033a0f418e954f1e410fda4e2` repaired the ordered
+one-copy state, matched the full expected image, left it unchanged on a
+second writable reopen, and refused the reverse order without writing.
+The interrupted publication, damaged chunk, missing witness, and mounted
+FUSE allocation controls also passed. This repeats the constructed selector
+boundary, not a physical power cut. Signed offline manifest SHA-256:
+`10fd31fd198c09089da89fb0ae47eb9472706f8ab898719be69a8bc841a5db18`.
+Qualification SHA-256:
+`bc4c5ed8ce04306e5da08484182a205f2581cea824eac3652746da690b7f6723`.
+
+**Installed native checkpoint at partial overwrite capacity.** The offline
+package at `tidefs/tidefs@01f0c883b5fa1948eecdaf532e5a66aef634a56f`
+passed the ordinary named native filesystem and block trials in a Linux 7.0 KVM
+guest. After 32 acknowledged overlapping and disjoint partial overwrites and
+a VM kill, a cold writable native mount checkpointed the exact overlay and
+accepted the next `O_DSYNC` write and `fdatasync` without handing off to FUSE.
+The selectors advanced from generation 8 (receipt birth 161) to 9 (birth 279).
+After a second VM kill, native VFS and then FUSE read the exact final bytes.
+
+An independent copy hit an injected lower write failure after preparation.
+The live owner refused remount. A cold read-only mount returned the 32 acknowledged
+writes without changing the member. A new writable mount recovered the witnessed
+checkpoint, accepted the next write, and passed the same cold native and FUSE checks.
+`NativePartialCheckpoint.v` checks that applying writes in chronological order
+gives the same bytes as reading the overlay newest first.
+
+This path covers one existing singly linked file with one fully allocated plain
+data chunk of at most 4 KiB. Shorter partial logs retain their replay path.
+Multi-chunk, multi-inode, and live-mount rollover are not covered. The VM trial is
+not a physical power-loss test. Evidence: authorized Proxmox guest
+`tidefs-dev-b851`, `m3-native-partial-checkpoint-master.QqzqTJ`, `pack/result=0`,
+`pack/trial.result=0`, verified manifest SHA-256
+`4badf3cba24f9fb410a0c1ce7149873df7e7adbadb3174d442d252bca3656b7d`.
+
+<a id="independent-offline-native-full-range-log"></a>
+
+**Independent offline repeat: checkpoint a full native range log on reopen.**
+The authenticated offline install from `tidefs/tidefs@064c30aaf4d16c35777e7eb1d45a80f802d68d00`
+recovered one existing singly linked file with a single allocated plain chunk.
+Both arms preserved 32 acknowledged overlapping and disjoint `O_DSYNC`
+overwrite ranges after guest loss. Without a FUSE handoff, a fresh writable
+native mount checkpointed the clean arm. In the lower-write failure arm, the
+old mount refused remount, and a cold read-only mount returned the acknowledged
+bytes without modifying the member. A fresh writable mount sealed the exact
+witnessed checkpoint. Both arms advanced the ordinary selector from generation
+8, receipt birth 161, to generation 9, birth 279. Both then accepted the next
+synchronous write and sync. After another guest cut, native VFS and then FUSE
+read the exact final bytes. The FUSE allocation error and zero-range controls
+also passed on this install.
+
+Rocq checked three facts in
+[`NativePartialCheckpoint.v`](../proofs/mount-admission/NativePartialCheckpoint.v):
+chronological folding agrees with the overlay, bytes past EOF stay unchanged,
+and the modeled selector cut exposes the previous overlay or the full folded
+result. The model assumes correct authentication and storage. This run does not
+exercise live rollover, multi-inode logs, or physical power loss.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Offline manifest | `9be0bb7dda181237871396c673074494226a2cd3539d5bbb99516c362e9840b1` |
+| Installed CLI | `ae446a2a23fa0e92b2ea922e654792335a73e5cc00fbd85e727581f6dcc4850a` |
+| Qualification log | `e4d8d3761df9e7e89c91c3dbaeb4aa6e3cb27e89987d6bbbb915247b5d62f7f8` |
+| Rocq log | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
+
+**Installed live native filesystem range-log rollover.** The offline
+package at `tidefs/tidefs@4b7104f39ae1694054f35b9b9836a1dc85f3364c`
+passed the ordinary native VFS and block trials in a Linux 7.0 KVM guest.
+The 33rd partial `O_DSYNC` overwrite completed on the original writable
+mount with both descriptors open. A separate descriptor read the exact
+updated bytes and still reported the same device, inode, link count and
+file size. After `fdatasync` and a VM kill, native VFS and FUSE both read
+those bytes.
+
+In the separate lower-selector fault arm, the live owner fenced reads,
+writes and `fdatasync`, then refused remount. The two normal copies stayed
+at generation 8 (receipt birth 161); only the witness advanced to generation
+9 (birth 279). Cold read-only native VFS returned the 32 acknowledged writes
+without modifying the member. A fresh writable owner completed the checkpoint
+and accepted the next write. Native VFS and FUSE then agreed after another
+VM kill. `NativeLiveCheckpoint.v` checks the acknowledgment and fencing
+order; it does not model lower I/O or prove physical durability.
+
+Scope remains one existing singly linked file with one fully allocated plain
+data chunk of at most 4 KiB. Multi-chunk and multi-inode rollover, sustained
+space reclaim, full metadata `fsync`, and physical power loss remain open.
+Evidence: authorized Proxmox guest `tidefs-dev-b851`,
+`m3-native-live-rollover-master.JfKbGh`, `pack/result=0`, `pack/trial.result=0`,
+verified manifest SHA-256
+`58e3a3d9ff9fa38cb3f6b28ecf489ffc086250d39a2633dadd3325210307e94c`.
+
+**M3/M7 ordinary native VFS durable overwrite baseline.** The installed
+`tidefs/tidefs@528b3d72fcc06b2f876fb49c544b34d2bda190f9` CLI and native
+module built from the same source ran `validation/native-file-overwrite/run.py
+--ordinary` on Ubuntu Linux `7.0.0-44-generic` in KVM (two vCPUs, 768 MiB).
+OpenZFS used userspace `2.2.2-0ubuntu9.5` and module `2.4.1-1ubuntu5.1`.
+Both arms issued 96 512-byte `O_DSYNC` overwrites followed by `fdatasync`
+on a preallocated 4 KiB file. Native ran two log rollovers without a remount.
+The host killed QEMU after acknowledgment. All six members reopened with
+exact file bytes and length; TideFS checked both native and FUSE readback.
+
+| Run, in alternating order | Native MiB/s | Native p95 ms | OpenZFS MiB/s | OpenZFS p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 0.5856 | 0.931 | 0.4332 | 1.187 |
+| 2 | 0.5983 | 0.933 | 0.4350 | 1.276 |
+| 3 | 0.6202 | 0.837 | 0.4459 | 1.199 |
+| Median | 0.5983 | 0.9307 | 0.4350 | 1.1990 |
+| Spread / median | 5.79% | 10.31% | 2.93% | 7.44% |
+
+Native medians were 1.38× the throughput and 0.78× the p95, but spread
+above 5% prevents a performance pass. Native issued 202 lower flushes,
+read 272 sectors and wrote 1,992 in each run. OpenZFS issued 104 flushes,
+read no sectors and wrote 3,432–3,456. Both arms used the same aligned byte
+range on fresh backing media. A separate probe had found `EOPNOTSUPP` on
+native kernel Pool import of a partition that FUSE could seed; whole-member
+custody intentionally excludes the separate partition writer counts. The
+measured native arm exposed the range as a whole virtual device, with no
+change to custody; the OpenZFS arm used a pre-created partition.
+
+This scope does not cover metadata `fsync`, other file layouts, xfstests,
+steady-state reclamation, or power removal. The rerun installed the Nix
+outputs but timed the same-source module on the comparison kernel, not the
+pinned Nix Linux image. Evidence manifest SHA-256:
+`c130c951f9575c82bd1515aa95d8fe9789cdd9f3860db0878d58be36f145a8f9`.
+
+**Installed ordinary native VFS metadata `fsync`.** After two overlapping
+`O_DSYNC` writes to an existing plain, singly linked, single-chunk file,
+full `fsync` on a second descriptor now selects and re-admits the new
+inode and content before returning success. After killing QEMU, native
+read-only VFS and FUSE both recovered the bytes, unchanged size and mode,
+and the last write's exact nanosecond mtime and ctime. `fdatasync` still
+uses the range log. The 32-slot rollover and native block cases passed
+in the same run. Coq 8.18 checked all five statements in
+`NativeMetadataFsync.v` without axioms.
+
+The first-normal write failed after the witness in the fault run. The
+live owner returned `EIO` for both sync forms and further I/O and refused
+remount with `EUCLEAN`. The old selectors remained at 8/161; read-only
+VFS showed the old timestamps with the acknowledged data overlay and did
+not modify the member. A fresh writable owner sealed the exact 9/189
+successor. After another VM kill, native and FUSE recovered the same new
+nanosecond values. The unarmed run also selected 9/189.
+
+Pre-release cutover: if the previous implementation left a prepared native
+checkpoint, settle it with the originating build before switching packages.
+A KVM trial (same-source modules on the Ubuntu comparison kernel) confirmed
+refusal without a member change, then exact native and FUSE reads of the
+settled member after the originating build sealed it. No alternate recovery
+path was added. Handoff manifest SHA-256:
+`a16b317c6ac9ef169c5f2f9c82c3cd0de755cf1b2816bd98de1fdae97e5c696c`.
+
+Evidence: behavior `tidefs/tidefs@c7b16e6d5`; exact pinned package
+`tidefs/tidefs@71d7343acdd7d6a8b383ddee42ea7f87c6097a0c`, authorized
+Proxmox guest `tidefs-dev-b851`, `m3-native-metadata-fsync-exact.TS6VKk`,
+`pack/result=0`, `pack/trial.result=0`, 82 VM consoles, verified manifest
+SHA-256 `1056e67095bd5cc9cac000682636f66b9381316f1d86f74a91c4af11d3607e50`.
+The earlier exact attempt did not count: a kernel message interrupted the
+serial timestamp. The rerun separates the ring-buffer report and keeps the
+exact comparison. This result excludes general buffered writes, directory
+sync, other inode layouts, timed xfstests, and physical power removal.
+
+**Ordinary named native VFS fails the first directory create in xfstests.**
+The installed package at `tidefs/tidefs@71d7343ac` ran on pinned Linux 7.0 in
+KVM against a fresh 2 GiB whole virtio disk. The preregistered row was
+`generic/001` from xfstests `63a29724a85f1999e49bf0a9bf0d22643b6116e5`, with
+ext4 as reference. Unmodified `check` first rejected the nodev mount source
+`none` as a non-block device. The native CLI had mounted the named dataset
+read-write. A separately retained diagnostic patch admitted that exact
+mount and checked its identity instead of running a nonexistent `fsck.tidefs`
+or trying to replace it with a raw-device mount. `check`, the test script,
+its expected output, and the five-iteration schedule were unchanged.
+
+Three fresh ext4 runs completed the row without skips, using the real
+upstream helpers and ext4 consistency check. Their `check` wall times were
+2.529, 2.523, and 2.546 seconds. All three native diagnostic runs failed at
+setup. The third traced the row's first `mkdir` returning `EPERM`; an
+independent `mkdir` on the verified native mount produced the same errno.
+The ordinary directory inode operations have no `mkdir` callback. This is
+not a matched timing result: no native run passed, the reference and native
+consistency hooks differ, and the native mount currently reports zero
+capacity via `statfs`. Neither the raw-device k7 runner nor the diagnostic
+mount check qualifies the named Pool. After fixing the product failure,
+rerun with a real named-mount lifecycle/consistency check before timing.
+
+Evidence: authorized Proxmox guest `tidefs-dev-b851`, directory
+`m3-native-xfstests-001.cNSVC1`, verified manifest SHA-256
+`cbd901901ac2a5bc637dec1683fefffe081168b80e5da2ccd6f3118335edcfb5`.
+The separate install/extraction record `m3-native-xfstests-package.7ko8x9`
+finished `0:0`, manifest SHA-256
+`b61e48f6974ed25676b4fd039f7df84d144422e393c1f30a785aa03380059a72`.
+
+**M3 ordinary native `mkdir`: installed package evidence.**
+The offline package at `tidefs/tidefs@00d0efc390c39641fc663cb65f65d748912e27ff`
+installed and passed all 91 cases in the named native VFS and block fixture
+on the pinned Linux 7.0 kernel. Implementation `tidefs/tidefs@7d17862ddbc02f51e3c2cf13ea3c89cde82328ba`
+has the same changed source and test files after rebase. Evidence:
+`tidefs-dev-b851`, `m3-native-mkdir-package.fbf4wT`, verified manifest
+SHA-256 `e5154331b748f85ddf2538e298619bcf1eb62640e3030c1e382179ac9645c5a7`.
+
+On the named singleton Pool, `mkdir` accepts a UTF-8 component in an inline
+parent with no pending writes. The shared publisher commits the child,
+allocation and changed parent together, then verifies the selected root
+before acknowledging. An injected write failure fenced the live namespace.
+Cold read-only access saw the predecessor; writable recovery repaired the
+exact witness both with neither normal advanced and with one normal
+advanced on a separately prepared copy. Corruption in the staged parent
+was refused without changing the member. Native VFS and FUSE reopened the
+same child inode and unchanged sibling data after recovery. `NativeMkdir.v`
+models this transition and acknowledgement boundary, not the implementation.
+Indexed parent mutation, byte names, ACLs, reservations and snapshots remain
+outside this first native create path. The VM cut is not physical power loss.
+
+With the diagnostic named-mount adapter, the pinned upstream `generic/001`
+now succeeds at its first `mkdir`. The unchanged row then fails at
+`openat(AT_FDCWD, "small", O_WRONLY|O_CREAT|O_TRUNC, 0666)` with `EACCES`.
+The row did not pass; no time ratio is credited. Evidence:
+`m3-native-mkdir-exact-row.0IntAu`, checks manifest SHA-256
+`22b21c2cc10b3c039a0cb73027a57ccee899c7bb7e28cc143f347ba428eba41f`.
+
+**M3 ordinary native regular-file create: installed package evidence.**
+The offline package at `tidefs/tidefs@bb25a1640effa43141ac79313acd9ce9c8b28511`
+installed and passed all 100 named native VFS and block cases on pinned Linux
+7.0. The integrated implementation `tidefs/tidefs@adde676b72477adb37c779b73aad129e5f1dfcc8`
+has identical native source, models and fixtures. Evidence: `tidefs-dev-b851`,
+`m3-native-create-package.6lSIG3`, verified manifest SHA-256
+`a20dfc03001cc83a6b66c1156125ac608919bdef64a585af4fd144bbad84fd2e`.
+
+The native inline mount creates an absent regular file with one link, no data
+objects and no change to the parent's link count. The package checks live
+attributes and EOF, cold native and FUSE handoff, fencing after an injected
+write error, refusal of a damaged staged table, and recovery with neither
+normal selector advanced or one normal advanced on a separately prepared copy.
+The model `NativeCreateFile.v` checks the empty-file and recovery transition;
+it does not prove kernel execution or media ordering.
+
+The diagnostic named-mount run of the pinned upstream `generic/001` opens
+`small` successfully, then its first `write(3, "000000000\n", 10)` returns
+`EOPNOTSUPP`. The row still fails; no timing is credited. Evidence:
+`m3-native-create-exact-row.Xs3CpP`, checks manifest SHA-256
+`2604123d19b918df946760f9219363553e5655b8f5da79adbb040e7875c6e349`.
+
+**M3 native buffered file growth: installed package evidence.**
+The offline package at `tidefs/tidefs@64c2b383be2fb4d1e12d4a11693467deb41cf0e9`
+installed and passed all 116 named native VFS and block cases on pinned Linux
+7.0. The integrated implementation `tidefs/tidefs@9699b0bb4854fd946ee5f9f165df2981c20aa9a0`
+has identical native source, models and fixtures. Evidence: `tidefs-dev-b851`,
+`m3-native-growth-package.d0qgwp`, verified manifest SHA-256
+`757b2b2f0b0e69cc6b942104bb3aecb24c60d2033d327fb384b27ca3a89a902d`.
+
+The named native inline mount accepts writes at EOF up to 4 KiB total file
+length. The publisher commits data, size, space counters, and the extent
+map together. The fixture checks live size and EOF, refusal of a hole,
+cold native and FUSE handoff, fencing after an injected selector write error,
+and exact recovery. Recovery rejects a damaged staged chunk without changing
+the member. The formal model does not prove kernel execution or media ordering.
+
+The pinned upstream `generic/001` writes `small`, then hits `EOPNOTSUPP`
+on the second 4 KiB write to `big`. It later reports copy and cleanup errors.
+The row does not pass and no timing is credited. Evidence:
+`m3-native-growth-exact-row.Tgyt9n`, checks manifest SHA-256
+`f531bc0711e63ff15e654d137aa50ddaff2a7ad1ce22342753a3651caff53af9`.
+
+**Linux 7.3.8 development baseline installed and checked.** `c277e5929`
+replaced the Linux 7.0 development and QEMU pin. The standard and instrumented
+kernel recipes use one kernel.org source checksum. The archived source revision
+`f945f98bbfc94be6cf7878f99bd2ac91a484dbbf` built and installed the standard
+kernel, CLI, VFS and block modules using Nix. All 116 ordinary native carrier
+cases passed; each QEMU guest reported `uname -r` as `7.3.8`. This includes the
+named mount and block device, native-to-FUSE readback, and recovery after
+injected I/O faults and QEMU cuts. The evidence manifest SHA-256 is
+`9724d4cd3ebfc87bc9be95c2904818e2237b12cd2d237d24d232d3fc3763a1a4`.
+The migration paths match the tested archive; concurrent master changes
+outside those paths are not part of this package evidence. This run did not
+qualify the instrumented runtime, xfstests, or any physical hardware.
+
+**M3 native buffered EOF writes up to 128 KiB per transaction.** A
+larger `writev` returned 128 KiB, advanced the offset by exactly that much,
+and preserved the old prefix across a chunk boundary. Cold native/FUSE
+reads and recovery after a selector write fault verified the exact byte
+count and content. The installed Linux 7.3.8 fixture passed 130 cases
+(manifest `fb799af6dc9385476b5d6c9c12d2313c6d87ff922633df810932d6754cc4677c`).
+The Coq model checks that one accepted grain fits in at most two staged
+chunks and that the reported count separates the committed prefix from the
+unconsumed suffix. It does not prove executable conformance.
+The unchanged xfstests `generic/001` passed setup and its buffered copy
+writes no longer returned `EOPNOTSUPP`. It failed in 57.87 s at destination
+create (`sub/i00.0`); the parent had 1,011 inline directory bytes and the new
+entry would take it to 1,040, above the 1,024-byte format limit. `unlinkat`
+still returned `EPERM` in cleanup. This does not qualify general buffered
+writes, POSIX semantics, or performance. Xfstests evidence manifest:
+`37a9687f5cd1d095b2369d4f6e1890d57dad4b22f6ab63c7a5a5c716000784ab`.
+
+**M3 native filesystem append-window rollover.** The VFS writer now
+retries a graph publication in a fresh raw window without dropping records
+or reusing the block volume's reclaim policy. Linux 7.3.8 QEMU tests checked
+an acknowledged append past the first window, a subsequent create, and
+cold FUSE readback. Faults at each span selector fenced the writer and cold
+FUSE read the unchanged file. `NativeOrdinaryRollover.v` passed `coqc` and
+`coqchk`; the installed-package fixture recorded 130 boots (manifest
+`2acda8be6d50f08b3088509cad23c10c03107ccf22d32527bfea7a14001b4a7e`).
+The unchanged xfstests `generic/001` on a 2 GiB member completed setup
+without the previous `ENOSPC`. It still failed in file copies
+(`EOPNOTSUPP`) and cleanup (`EPERM`), taking 58.26 s; the matched ext4
+reference passed in 3.41 s. This does not qualify the POSIX or performance
+gate or sustained space reclaim. Xfstests evidence manifest:
+`e737780586124b88be4c06b0b9f983b8d335912fb1c60f36c6f73ec0dfc99704`.
+
+**M3 native buffered append across chunk boundaries.** The installed Linux
+7.3.8 test package passed all 123 named native carrier cases. A 4 KiB append
+at 393,199 bytes replaced the partial EOF grain and added one new grain.
+The test checked all bytes and cold native-to-FUSE readback. A first-selector
+write fault and QEMU cut left the old file readable without media changes;
+explicit writable admission recovered the prepared successor and a fresh
+FUSE mount read it back. The proof checks prefix preservation and selection
+of one complete state, not executable conformance. Package evidence SHA-256:
+`5098783278c3a47bf680c6e2604f6ca3ab94bc1a5184c029fdad8c99351fa90d`.
+The unchanged xfstests `generic/001` still failed creating `sub/e000` with
+`ENOSPC` on a 2 GiB member. A separate dense native write reached 471,040
+bytes before its assumed-available raw append window filled on a 96 MiB
+member. This does not qualify allocator map representation transitions,
+sustained native writes, or the POSIX gate. Upstream row evidence SHA-256:
+`ea9f52cc48458c1e716705f03bd82750f9b2d9b5e728db5df3c00ad926e3d5d9`.
+
+**Installed shared ordinary Pool publisher.** The offline package at
+`tidefs/tidefs@7578505efabf489768fd90407571131f5856b09c` passed the
+ordinary named filesystem and block trials in the Linux 7.0 KVM guest.
+Two native direct 4 KiB writes and flushes advanced all three selectors;
+after a VM kill a cold native block open returned both writes and the
+adjacent zero block. Native VFS read the unchanged sibling dataset, and
+the cold checks left the member unchanged. In a separate run, a lower
+write failure after preparation left both normal selectors on the previous
+root. Both carriers recovered that root, not the prepared bytes. The
+ordinary VFS range, slot retirement, and corruption trials also passed.
+This shares the native root publication used by the filesystem producer above.
+
+Evidence: authorized Proxmox guest `tidefs-dev-b851`,
+`m3-native-shared-publisher-master.Tm5guO` under the session b851 dataset
+trial root, `pack/result=0`, `pack/trial.result=0`, verified manifest
+SHA-256 `c9b5e73b8dd9f5b1806dc61389fced2abff92f4e0799ef994d86823c579a88c3`.
+
+<a id="independent-native-slot-reuse"></a>
+
+**Installed native slot reuse after a FUSE fold.** The offline package at
+`tidefs/tidefs@7bbb4c01305730513111c011b84d51d9f70f6535` passed the
+ordinary named filesystem and block trials in the Linux 7.0 KVM guest.
+The fixture starts from the FUSE fold cut described below, with only the
+pre-import exported labels restored. After the native writer sealed the old
+head tombstone, a lower write failure fenced the mount: `pwrite`, read and
+`fdatasync` returned `EIO`. The host killed QEMU; the raw scan found the
+same selected root and no replacement write, and a cold native mount read
+the whole folded file. On a separate copy, native `O_DSYNC` and
+`fdatasync` succeeded before the VM kill. The raw scan found 65 tombstones
+followed by a new payload and entry at slot zero and a head of one, with
+the same selected root. Both native VFS and FUSE read the new byte and
+matched the whole-file digest. This does not show native root publication,
+active-label recovery, or physical power-loss durability.
+
+Session four independently ran the same fault and slot-reuse boundaries
+on the empty-receiver install at `tidefs/tidefs@5f3c814167defaee193b93c3e65265438a7dccb8`.
+The selected birth stayed at 280 after the fault. The successful write
+retired the covered head before using slot zero; native and FUSE both
+verified exact bytes after the cut. Qualification log SHA-256:
+`5fdfe50d1b18b57653302d38194e24353833b1bee757f4a883d0ea4d4288570e`.
+
+Evidence: authorized Proxmox guest `tidefs-dev-b851`,
+`m3-native-fold-retire-master.SntOlY` under the session b851 dataset trial
+root, `pack/result=0`, `pack/trial.result=0`, verified manifest SHA-256
+`0fd3c552e50bea093b51548c04e3c1c63cbd07c024c3e9562f74a0291eca37a1`.
+
+**Native read-only admission after root selection and before head retirement.**
+The offline-installed package at `tidefs/tidefs@b9c0b688556827a9493e7f78a68206325cb0a6ff`
+read the exact folded file through Linux 7.0 native VFS and left the
+whole member unchanged. FUSE had selected receipt birth 280 in all
+three selector copies, but the VM was killed before submission of the
+intent-head tombstone. The fixture found the original head (32 entries)
+at byte 393683 and verified that no tombstone had reached the append.
+The baseline package refused the filesystem at this boundary with
+`EUCLEAN`. The test restores the fixture's two exported Pool labels
+before native admission; it does not qualify recovery of an active
+label. It does not publish a root from native VFS or prove slot reuse.
+`OrdinaryNativeFold.v` checks coverage and publication ordering.
+Evidence manifest SHA-256:
+`fa157b8c99ca378a19aaa6dc0e21f23e82fc863d55148371408034c06e16a11c`.
+
+**Native read-only admission after an interrupted Pool prepare.**
+The offline-installed package at `tidefs/tidefs@a219c0c1fe508adecb47efdb8de1219032ccb347`
+passed on Linux 7.0 in nested KVM. A native block overwrite on a member
+shared with a named filesystem hit a lower write error. QEMU was then
+killed. The new root and its authenticated witness were on disk (receipt
+birth 177); both normal selectors still named birth 161. Both native
+carriers read the selected predecessor exactly and left the member digest
+unchanged. Writable import refused the unsettled selectors. Separate
+fresh boots ignored damage to the unselected root, but both carriers
+refused damage to the selected root or a newer append without its witness.
+The baseline rejected the valid predecessor with `EUCLEAN`.
+
+The [selection model](../proofs/mount-admission/OrdinarySelectedPoolRoot.v)
+was checked with `coqc` and `coqchk` without assumptions. The installed
+run includes the native VFS/FUSE range recovery regression. It does not
+establish native filesystem fold, writable selector repair, inventory-backed
+prepare-cut coverage, or physical power-loss acceptance. Run
+`m3-native-selector-master.vROFKH`, `verified.sha256` SHA-256
+`2e094e54de864d740a2a4270668e222cbb8e2ed837d34920d93a6181521de4d3`.
 
 **Mounted status during a held owner:** on ordinary FUSE, `pool status`
 returns a retryable `owner_busy` refusal when it cannot acquire the live
@@ -4380,8 +6849,8 @@ The nonzero-offset child read still completed during the held writer.
 Neither status change alters stop or export completion.
 
 **Live FUSE catalog listing during writes.** The CLI reads committed dataset
-identities and registered mountpoints independently of the data writer. It
-omits space values when it cannot sample them. The real member-barrier check
+identities and registered mountpoints independently of the data writer. Current builds also identify the last
+observed space values when the writer is busy. The original member-barrier check
 returned both mounted filesystems in text and JSON before releasing the
 writer; the previous build refused. Both files matched after reopen and
 capacity returned after release. Catalog changes are visible only after
@@ -4414,10 +6883,243 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — detached planning manifest for clean FUSE growth (snajpagent):**
-move the first verified manifest read for an extension across a partial
-committed EOF. Preserve the guarded tail rewrite and buffered regrowth
-path. Check independent sync and exact zero extension after reopen.
+**Same-inode punch and rewrite ordering is checked on Linux FUSE.** The
+rewrite waits in the kernel while the punch holds its old chunk read;
+an unrelated writer still completes. A separate raw-member test pins the
+old chunk, syncs its replacement, then submits the verified old result to
+the punch. The filesystem rejects the stale result and reopen preserves
+the replacement bytes outside the punched range.
+
+**Clean FUSE sparse seeks verify the manifest outside the Pool lock.**
+On primary and attached mounts, an unrelated writer synced during a held
+`SEEK_HOLE` or `SEEK_DATA` manifest read. Both baselines waited. The buffered
+control stayed guarded and found the unsynced data. All cases checked exact
+seek offsets before export and exact bytes after reopen. Live layout and
+dirty ranges still determine the result; a fenced owner does not admit a
+detached read.
+
+**Installed — failed FUSE allocation leaves no reserved blocks.**
+The installed `tidefs/tidefs@5f2e82f6e` control returned `EIO` on a
+short-tail read, then reopened the 4 KiB file with 8,200 instead of 8
+512-byte blocks. `tidefs/tidefs@93ad07d93` admits capacity before staging,
+but applies the extent map and quota only after staging succeeds. Refusal
+releases this request's capacity without discarding earlier accepted work.
+Ordinary allocation and `KEEP_SIZE` share the same reservation path.
+
+The exact default package from `tidefs/tidefs@5a30527c4` passed the
+[allocation failure and zero-range gate](../validation/fuse-zero-range-growth/)
+on Linux `7.0.0-44-generic`. The failed syscall preserved the original
+size, blocks, bytes, and an earlier sibling write after clean export and
+reopen. A funded retry and `KEEP_SIZE` reopened with exact block charges.
+This covers pre-publication I/O refusal and orderly reopen, not physical
+power loss.
+
+**Installed — FUSE ZERO_RANGE with KEEP_SIZE reserves past EOF.**
+The installed `tidefs/tidefs@5a30527c4` control reported success for an
+unfunded request and skipped allocation past EOF. `tidefs/tidefs@1ccc391e7`
+admits the complete requested range without extending EOF. The exact
+`tidefs/tidefs@1bb0fdafb` package passed the
+[FUSE range gate](../validation/fuse-zero-range-growth/) on Linux
+`7.0.0-44-generic`: funded crossing and beyond-EOF cases charged exactly
+once and reopened with the same EOF, bytes, and block counts. Unfunded
+cases returned `ENOSPC` and left the prior files and sibling write intact.
+The ordinary allocation `EIO` and extending zero-range arms also passed.
+This verifies orderly reopen, not physical power loss.
+
+Independent offline install `tidefs/tidefs@9a7598543b662ee3c73a7a62304eedd67ca22b1c`
+repeated those checks. The old mounted overlap fixture still expected
+zero block charge beyond EOF. The corrected fixture passed all six
+zero-range rows on that install. A sibling write still waited during
+both crossing-EOF holds and completed during the other four holds.
+Reopen checked exact EOF, block charge, and bytes. No runtime changed.
+Signed manifest SHA-256: `053bdaa09bd2c5b7324970d6d351e55efecac635af8f8897d90f380b809326dc`.
+Updated fixture log SHA-256: `7418cbc3e801e1b17fd1791707f66b34dcd57c1c590ba9e57467852b778267f1`.
+
+**Installed — refused FUSE ZERO_RANGE growth preserves EOF.**
+`tidefs/tidefs@bac65af25` admits the range and stages its content before
+changing EOF or the extent map. It no longer publishes a separate truncate.
+The [Linux FUSE regression](../validation/fuse-zero-range-growth/README.md)
+uses a 64 MiB pool. The installed `tidefs/tidefs@9f7ee564a` control returned
+`ENOSPC` but reopened a 12 KiB file at 128 MiB plus 4 KiB. The exact default
+Nix install from `tidefs/tidefs@375fd80cf` preserved size, allocation, and
+bytes for both crossing-EOF and past-EOF refusals. Both funded requests
+reopened with exact zeroes, size, and block charges; the sparse gap and an
+earlier sibling write also survived. Linux: `7.0.0-44-generic`.
+
+The held-manifest gate still lets the sibling sync during growth past an
+aligned EOF and during aligned `KEEP_SIZE`. Crossing-EOF growth stays guarded
+and now reads the old manifest once in that gate. The checked
+`ZeroRangeGrowth` model covers refusal, failed staging, old-prefix retention,
+and a sparse gap. It does not model media effects or power loss.
+
+| Installed evidence | SHA-256 |
+| --- | --- |
+| CLI | `f8bd80f3f3acd8bd753bfe07224fe0f0b4d16be9dc1fab43d9806b83ef296bec` |
+| Refused and funded growth | `ce41d90d8eb28d67558680e3dab02ee8628d4789c46b90d9b789b526f770d8ee` |
+| Control | `561e1137742f2fde04f2f7fc97a91f526c865c1e1f8ad79f1cf3362fb2d738fb` |
+
+**FUSE ZERO_RANGE growth can verify the old manifest outside the Pool
+lock.** With seven cold chunks and a reservation starting past a clean,
+chunk-aligned EOF, an unrelated writer synced during the second manifest
+read. The baseline and the crossing-EOF control waited. Reopen verified the
+old bytes, zero-filled gap, new EOF and a block charge for just the requested
+range. Admission and the combined edit still run under the lock.
+
+**FUSE KEEP_SIZE reservations at or beyond a clean EOF can confirm the
+manifest outside the Pool lock, including after a short final chunk.** An
+unrelated writer synced during the second manifest read with seven cold
+data chunks. Eight cold chunks stayed guarded. When size is unchanged,
+the rewrite retains no tail payload. Reopen checked unchanged bytes and
+size, with a block charge for just the requested reservation. Live quota,
+unwritten extent admission, and publication are unchanged.
+
+**Default FUSE allocation beyond a clean, chunk-aligned EOF verifies the
+old manifest outside the Pool lock.** An unrelated writer synced during
+the held manifest read in both mount directions; both baselines and the
+short-tail control waited. Reopen verified exact bytes and size, with
+blocks charged only for the requested range, not the gap before it. Live
+quota, unwritten reservation and publication remain guarded.
+
+**Clean in-bounds partial FUSE ZERO_RANGE with KEEP_SIZE verifies up to
+two boundary chunks outside the Pool lock.** An unrelated writer synced
+during the held left or right boundary read; both baselines waited.
+Reopen confirmed exact bytes, file size and retained allocation. Requests
+clipped at EOF and requests with pending writes retain the guarded path.
+
+**Clean, aligned FUSE ZERO_RANGE with KEEP_SIZE verifies the manifest
+outside the Pool lock.** An unrelated writer synced during the held read
+on primary and attached mounts; both baselines waited. Reopen confirmed
+exact bytes, unchanged size and unchanged allocated block count. Live
+extent accounting and publication are unchanged.
+
+**FUSE punches through a short final chunk verify outside the Pool
+lock.** A fully covered short tail needs no payload read. Unrelated sync
+completed during held manifest and partial-start reads; both baselines
+waited. Reopen verified exact bytes, file size, and sparse boundary. The
+buffered control waited and preserved the staged write outside the punch.
+
+**FUSE punches clipped at a chunk-aligned EOF verify the manifest and
+any partial start chunk outside the Pool lock.** An unrelated writer
+synced during held manifest and chunk reads; both baselines waited.
+Reopen verified the exact bytes, file size, and sparse boundary. The
+writer recomputes the range at the live EOF and rechecks the receipts.
+Buffered files remain guarded.
+
+**Mixed-alignment FUSE punches verify their sole partial chunk outside the
+Pool lock.** An unrelated writer synced during the held chunk read with
+either an aligned start or an aligned end. Both baselines waited.
+Reopen verified exact bytes and unchanged size. The writer
+still checks the live chunk and parent receipts before reuse.
+
+**Clean FUSE hole punch with two partial materialized chunks verifies
+both boundaries outside the Pool lock.** An unrelated writer synced while
+the left chunk read was held on an attached mount and while the right chunk
+read was held on the primary. Both baselines waited. Reopen verified exact
+bytes and unchanged size. The writer rechecks both chunk births and their
+parent.
+
+**Clean FUSE hole punch within one chunk verifies the old chunk outside
+the Pool lock.** On primary and attached mounts, an unrelated writer
+synced while the old chunk read was held; both baselines waited. Reopen
+verified exact bytes and unchanged file size. The writer rechecks the
+parent and chunk receipts. Punches that follow buffered writes keep the
+guarded path.
+
+**Clean aligned FUSE hole punch reads the old manifest outside the Pool
+lock.** On primary and attached mounts, an unrelated writer synced during
+the held read; both baselines waited. Reopen verified exact bytes, file
+size, and sparse boundaries. The writer rechecks the live manifest birth
+and clamped range. Partial and buffered punches keep the guarded path.
+
+**Bounded cold FUSE `ftruncate(0)` verifies the old allocation outside the
+Pool lock.** With seven materialized chunks, an unrelated writer synced
+during the held second manifest read on both primary and attached mounts.
+Both baselines and the larger cold control waited. The file reopened empty
+and regrew as zeros. Receipt checks and the acknowledged-prefix drain are
+unchanged.
+
+**Warm clean FUSE `ftruncate(0)` confirms the manifest outside the Pool
+lock.** On primary and attached mounts, an unrelated writer synced during
+the held second read. Both baselines and the larger cold control waited.
+The file reopened empty and regrew as zeros. If a pending mutation group
+appears during the read, the writer discards the detached result and keeps
+the acknowledged-prefix drain on the guarded path. Open-with-truncate and
+buffered zero truncate are unchanged.
+
+**Warm FUSE shrink to a nonzero chunk boundary confirms the manifest
+outside the Pool lock.** On primary and attached mounts, an unrelated
+writer synced during the held second read. Both baselines and the larger
+cold control waited. Reopen verified exact EOF and retained bytes; regrowth
+returned zeros. The live receipt check and publication ordering are unchanged.
+
+**Warm FUSE resize verifies the boundary chunk and manifest together:**
+an unrelated writer synced during the held second manifest read for
+attached-mount shrink and primary-mount short-tail growth. Both baselines
+waited. Reopen verified exact bytes, lengths, and zero regrowth or extension.
+The writer checks the live parent and tail receipts before reusing either;
+the larger cold file still takes the guarded path.
+
+**Bounded cold shrink reuses the allocation batch's manifest:** on primary
+and attached FUSE mounts, old-manifest reads fell from three to two. An
+unrelated writer still synced during the held second read. Reopen verified
+the retained bytes and exact EOF, and regrowth did not expose discarded
+bytes. Larger cold files still take the guarded path. The writer rechecks
+the parent and all old row births, including those of removed rows.
+
+**Bounded cold short-tail growth reuses the allocation batch's manifest:**
+on primary and attached FUSE mounts, reads of the old manifest fell from
+three to two. An unrelated writer still synced during the held second read.
+Reopen verified the original bytes, exact new EOF, and zero-filled
+extension. Larger cold files still take the guarded path; tail installation
+and publication are unchanged.
+
+**Bounded cold aligned growth reuses the allocation batch's manifest:**
+the writer confirms the parent receipt after reading the payload and
+rechecks the live parent and chunk receipt identities. On primary and
+attached FUSE mounts, physical reads of the old manifest fell from three
+to two, and an unrelated writer still synced during the held read. The
+larger cold file stayed guarded. Reopen verified exact bytes and the hole
+at the old EOF. Installation and publication are unchanged.
+
+**Detached second manifest read for warm aligned FUSE growth:** on primary
+and attached mounts, an unrelated writer synced during the held second
+manifest read. The `c931933bb` baselines and the larger cold-cache control
+waited. Reopen verified the old bytes and the sparse extension. The writer
+uses the second observation only if the receipt and layout agree and the
+exact birth is still current; otherwise it reads under the Pool lock.
+
+**Clean FUSE growth within a short committed tail:** an unrelated writer
+synced during the held tail read on both mounts with bounded cold
+verification, and with a warm allocation cache. The `4374fd0da` baselines
+and larger cold file waited. Reopen verified exact EOF, old bytes and the
+zero extension. Buffered growth and publication are unchanged.
+
+**Bounded allocation verification for aligned FUSE growth:** on primary and
+attached mounts, an unrelated writer synced during verification of an
+unchanged row in a cold seven-row file. The `2fbb0db6e` baselines and the
+larger-file row verification waited. The first manifest read also allowed
+overlap. Reopen preserved the old bytes and verified the zero-filled hole;
+existing chunk installation and Pool publication rules did not change.
+
+**Bounded cold allocation check for clean FUSE growth:** on primary and
+attached mounts, an unrelated writer synced during verification of a
+seven-row file, including while an unchanged prefix row was held. The
+`199e62bf6` baselines and larger cold file waited. Reopen verified the
+original bytes and zero extension. Stale evidence falls back to guarded
+verification; tail installation and publication are unchanged.
+
+**Leased tail read for clean FUSE growth:** on primary and attached
+mounts, an unrelated writer synced during a held short-tail payload read
+with the exact allocation cached. Both `fdee65659` baselines and the
+cold-cache control waited. Reopen verified the original bytes and zero
+extension. Tail installation, reclaim, and selection remain guarded.
+
+**Detached planning manifest for clean FUSE growth:** on primary and
+attached mounts, an unrelated writer synced while the first manifest read
+was held during extension across a partial committed EOF. Both `d59b37f72`
+baselines and the aligned-EOF control waited. Reopen verified the original
+bytes and the zero extension. Tail rewrite and buffered regrowth remain
+guarded.
 
 **Owner loss during bounded cold FUSE truncate:** on primary and attached
 mounts, the unrelated writer synced while the read beyond the proposed EOF
@@ -4476,6 +7178,12 @@ write's non-overlapping bytes and the second write won in the overlap.
 Only the immutable manifest read moved outside the Pool owner; dirty
 ranges, capacity and publication stay guarded.
 
+**A clean 2 KiB FUSE append that fits in one chunk can verify its manifest
+outside the Pool lock.** An unrelated writer synced during the held read on
+both primary and attached mounts. The baseline, buffered append, and
+crossing-chunk control waited. Reopen verified the exact prefix and suffix.
+The guarded writer still chooses live EOF and admits the write.
+
 **Bounded buffered append admission on primary FUSE:** on Linux, an
 attached writer synced while the primary file's second append held its
 manifest read. The `6d39a70a6` baseline and a 2 KiB second append waited.
@@ -4518,6 +7226,27 @@ at its manifest read. The `7cd346915` baseline and the unaligned-EOF
 control waited. All three reopened exactly. Only the manifest fetch moved
 outside the Pool owner; append placement still uses live EOF, with the
 exact base and manifest grain checked before admission.
+
+**An EOF-gap FUSE write can extend into one successor chunk while verifying
+its manifest outside the Pool lock.** On primary and attached mounts, an
+unrelated writer synced during the held read; both baselines waited. Reopen
+verified the original prefix, zero-filled gap and new bytes. Writes starting
+beyond the old EOF chunk still take the guarded path. Space reservation and
+publication are unchanged.
+
+**Clean FUSE writes just beyond EOF verify the manifest outside the Pool
+lock when the write stays in the existing short final chunk.** An unrelated
+writer synced during the held manifest read on both mounts; the baselines
+waited. Reopen verified the old
+prefix, zero-filled gap and new bytes. The writer still checks live EOF,
+chunk geometry and receipt identity before using the layout for admission.
+
+**Small clean FUSE overwrites within one chunk verify the manifest outside
+the Pool lock.** On primary and attached mounts, an unrelated writer synced
+during the held 2 KiB overwrite manifest read; both baselines waited.
+Reopen verified exact bytes. Writes under 2 KiB, buffered and crossing
+overwrites in this size class, and small appends remain guarded. Dirty
+ranges, capacity and publication still use live state under the owner.
 
 **Bounded primary FUSE overwrite admission manifest:** on Linux, an
 attached writer synced before a held 32 KiB positional overwrite on the
@@ -4780,6 +7509,24 @@ partial patches in neighboring existing chunks use the paired predecessor
 lease and exact seal. On Linux root fsync finished during the held second
 manifest receipt read. The `deb9e444c` baseline and skipped-chunk control
 waited. Reopen verified exact bytes; durability ordering is unchanged.
+
+**Shipped — ordinary FUSE charges whole-file cache tables.** The 16 MiB
+per-dataset and 32 MiB Pool limits now include the allocated file index and
+eviction queue as well as payload bytes. On Linux `7.0.0-44-generic`,
+32 cached 4 KiB files charged 131,072 bytes on the control and 133,968
+bytes with the fix. Invalidating 31 entries freed their payload charges;
+the last invalidation freed both tables. Refill and read-only reopen
+returned exact bytes. A three-dataset test refused an over-budget refill
+without displacing existing entries, then admitted it on the same
+file descriptor after a sibling unmounted. Both orders of the shared
+FUSE/managed ublk host-slot test passed. See the
+[carrier test](../validation/mounted-ram-admission/README.md).
+This does not measure RSS, latency, or a cluster-wide limit.
+
+| Mounted table charge log | SHA-256 |
+| --- | --- |
+| Payload-only control | `04684e4ce267a779101eda9a1648691839aab49764903d960a7b50eb2a67bad7` |
+| Payload and tables | `d9eac92c00e21935442d760bc46d668c6e188be445151707b4d46109c3c7113f` |
 
 **Release drained whole-file cache tables.** On [Linux FUSE](../validation/mounted-ram-admission/#verify-release-of-drained-whole-file-cache-tables),
 closing 64 cached files released the payload charge in both builds. The
@@ -5106,6 +7853,32 @@ checks passed. Chunk receipt selection and final publication remain guarded.
 
 <a id="default-package-second-manifest-receipt"></a>
 
+**Installed — bounded FUSE writes leave the owner available during a predecessor read.**
+On default Nix `tidefs/tidefs@e05c7965` and stock Linux `7.0.0-44-generic`,
+a disjoint root file completed `fsync` while the second exact manifest
+receipt read for a two-chunk overwrite was held. It also completed while
+the second manifest-body read for a sparse-to-data overwrite was held
+and the child `fsync` was still pending. Both writes and the uninstrumented
+control reopened with exact contents. The root waited at the first receipt
+read for a three-partial overwrite, and at both first and second receipt
+reads for an over-budget manifest. Those controls reopened exactly too.
+A second-body hold missed the three-partial path; that run did not test
+serialization and was not counted as a pass.
+
+Rocq checked exact-stamp and retirement rules in
+[`DetachedWritePreparation.v`](../proofs/local-root/DetachedWritePreparation.v)
+and [`DetachedReceiptFrontier.v`](../proofs/local-root/DetachedReceiptFrontier.v).
+These rules do not prove scheduler progress or durability on physical media.
+The [mounted fixture](../validation/local-write-preparation/README.md)
+checked ordering and export/reopen, not elapsed-time parity, owner loss, or
+a new authenticated offline transfer. Repeat on the accepted revision.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Installed CLI | `0b757cd646107211c9da74b723f43d8073f089f3afae76a362b1cd5a62a7b90a` |
+| Mounted overlap and initial control | `66487f5a2473e497029e05ac63240630eee895a465c79d35605cdee75efe2aa9` |
+| Guarded receipt controls | `6cedc5c5d6ba83d29b8cfe1e98a7dfcc03667d6dbba18247e4f2243b391d57e5` |
+
 **Bounded empty-base FUSE preparation with policy observation:** in the
 Linux `tidefs-local-filesystem/full` build, the root `fsync` finished while
 the encoder was held for sparse creation and regrowth after truncate.
@@ -5395,6 +8168,19 @@ guarded flush. The file and volume reopened byte-for-byte. The general
 fallback and failures still withdraw views; placement, receipt selection,
 and standalone ublk are unchanged.
 
+**FUSE KEEP_SIZE zeroing withdraws only the edited inode's view on success.**
+On primary and attached mounts, an untouched file read during a held member
+sync. The zeroed file's existing handle waited and returned zeros. Reopen
+verified the original EOF and the block charge for one newly reserved hole.
+An oversized reservation returned `ENOSPC` without changing bytes or block
+charges, and both reads waited afterward. Grow-and-zero is unchanged.
+
+**FUSE hole punch withdraws only the edited inode's read view.** During a
+held member sync, an untouched file on the same mount read its exact 1 MiB
+range. The punched file's old handle waited and returned zeros after release.
+Both files waited on the baseline. This held on primary and attached mounts;
+both files matched after reopen. Errors still withdraw all views.
+
 **Cold FUSE reads during scoped mounted hole punch:** the
 [Linux FUSE regression](../validation/local-read-progress/README.md) returned
 the exact 1 MiB child range at offset 1 MiB during the sibling hole punch's
@@ -5557,6 +8343,26 @@ candidate, it waited. The block flush did not reply early. Direct reads and
 reopen verified the discarded leaf, untouched leaf, and new write. Live
 predecessor, capacity, and ordered publication checks remain in force.
 
+**Mounted ublk FLUSH uses the shared five-object verifier on deeper maps.**
+On Linux, unrelated FUSE sync finished while the bottom-node read was held
+for three- and four-level two-path flushes and a five-level single-path
+flush. The baseline and five-level two-path control waited. No FLUSH
+replied early, and every case reopened with exact data and holes.
+See the [physical read holds](../validation/mounted-volume-preparation/README.md#hold-deeper-predecessor-map-reads).
+
+**Mounted ublk FLUSH verifies up to two branches of a two-level map outside
+the Pool lock.** An unrelated FUSE file synced while the second child read
+was held. The baseline and three-branch control waited. Reopen verified the
+changed blocks, untouched data and holes. Replacing just the second child
+after verification prevented publication without discarding the dirty edits.
+
+**Mounted ublk FLUSH can verify one branch of a two-level map outside the
+Pool lock.** An unrelated FUSE file synced while the actual child-node read
+was held. The baseline waited. Reopen verified
+the discarded block, new data, untouched data and holes. The guarded flush
+rechecks the selected volume and both node identities before publishing;
+a changed child test refused publication without dropping the dirty edit.
+
 **Mounted ublk lets FUSE sync during a committed flat map read.** A bounded
 singleton flush uses the same pinned node verifier as standalone ublk. It
 packs outside the owner, then rechecks the exact import, selected volume
@@ -5652,6 +8458,66 @@ block request replied. It waited on `089f8b855` and for the 260 KiB discard
 control. Direct reads and reopen verified the cleared range and retained
 neighbors. Holes need no tombstone, and live admission still rechecks the
 exact predecessor and reserves capacity before applying either edit.
+
+**Mounted ublk edits use the same nine-object cap at every supported map
+depth.** At six levels, the Linux test held the second leaf of a 256 KiB
+write whose paths shared four interior nodes. Unrelated FUSE sync completed
+during the hold; the baseline and ten-object control waited. Reopen verified
+exact bytes and holes. Standalone admission is unchanged.
+
+**Five-level mounted ublk edits can verify shared paths outside the Pool
+lock.** Count distinct prefixes before pinning and keep the nine-object cap.
+On Linux, FUSE synced during a held second-leaf read for a nine-object edit.
+The baseline and the ten-object control waited. All cases reopened with the
+expected bytes and holes. Standalone admission is unchanged.
+
+**Mounted ublk edits can verify both touched paths of a four-level map
+outside the Pool lock.** One pin covers at most nine objects. On Linux, FUSE
+synced during the held second-leaf read of a 256 KiB edit across 16 TiB. The
+baseline and five-level control waited. Reopen verified exact bytes and holes.
+Standalone admission is unchanged.
+
+**Mounted ublk edits can verify both touched paths of a three-level map
+outside the Pool lock.** One pin covers at most seven objects. TideFS checks
+every observed birth before admission. On Linux, FUSE synced while the second
+leaf read was held during a 256 KiB edit across the 64 GiB boundary. The
+baseline and four-level control waited. Reopen verified exact bytes and holes.
+Standalone admission is unchanged.
+
+**Mounted ublk edits can verify two fresh leaves across a branch boundary
+outside the Pool lock.** One pin covers the two-level root and both paths.
+If the second branch changes, neither plan is used for admission. On Linux,
+FUSE synced during the held second-leaf read; the baseline and three-level
+control waited. Reopen verified the cross-branch write and neighboring holes.
+Standalone admission is unchanged.
+
+**Mounted ublk edits can verify two fresh leaves sharing a branch outside the
+Pool lock.** One pin covers the two-level root, shared branch, and both leaves.
+A stale observation discards both preparations before guarded admission.
+On Linux, FUSE synced while the second leaf read was held. It waited on the
+baseline and when the edit crossed a branch boundary. All rows reopened
+with the expected bytes and holes. Standalone admission is unchanged.
+
+**Mounted ublk edits can verify one fresh leaf in a two-level map outside
+the Pool lock.** One pin covers the root, branch, and leaf. Every observed
+birth is checked before admission, including a branch that certifies a hole.
+On Linux, FUSE synced during the held leaf read. The baseline, two-fresh-leaf
+and three-level controls waited. Exact writes and holes survived reopen.
+Standalone admission is unchanged.
+
+**Mounted ublk edits can verify two fresh leaves of a flat map outside the
+Pool lock.** One shared pin covers the map and both leaves. A changed birth
+discards both plans before guarded capture; capacity is still reserved for the
+whole edit. In the matched Linux run, FUSE synced during a held second-leaf
+read. The baseline and two-level-map control waited. Reopen verified the
+cross-leaf edit and neighboring holes.
+
+**Mounted ublk edits can verify one fresh leaf of a flat map outside the
+Pool lock.** An unrelated FUSE writer synced while the span leaf read was
+held. The baseline and the deeper-map control waited. Reopen verified the
+overwrite and surrounding holes. Replacing the observed leaf forced a
+guarded read that refused before staging or reserving space. Other shapes
+keep the guarded capture path.
 
 **Detached span decoding for bounded mounted ublk edits:** keep lookup and
 authentication under the Pool lock, then decode the owned span bytes outside
@@ -5802,13 +8668,13 @@ FUSE synced during the held read of a range with a pending overwrite and
 zero; on `40516bf6f` it waited. Exact bytes were verified before flush and
 after reopen.
 
-**Taken — session six, keep the already-open raw member for detached reads.**
-An ordinary mounted ublk read returned EIO after its live owner lost the
-ability to allocate another descriptor. Share the Store's existing file
-and diagnostic path across its raw read sources and leases. Leave the raw
-generation fence, cursor-independent reads, and frame checks intact. Use
-an already-open ublk descriptor to verify reads under owner fd exhaustion,
-then restore the limit and check clean export and reopen.
+**Not shipped — share the already-open raw member with detached readers.**
+On the [mounted volume](../validation/mounted-volume-preparation/README.md#share-the-open-member),
+the candidate removed two member descriptor duplications per read. The
+first descriptor-pressure failure also affected the candidate and went away
+on both builds when the test stopped opening its fault marker on each read.
+No product failure or qualified latency gain was shown. Keep the patch and
+trace on `session6/shared-raw-read-handle`.
 
 **Not shipped — one fresh gather read per large leased raw frame.**
 The [mounted read trial](../validation/mounted-volume-preparation/README.md#read-the-header-and-tail-together)
@@ -7557,6 +10423,23 @@ placements for eligible closes at the existing Pool boundary, then keep
 per-close completion and commit ordering. Ready-group log SHA-256:
 `bfa4a17a598b069abf28a1e41f485e1213540020e3399a68b125335176b204e9`.
 
+**Ready FUSE closes — trial complete; keep grouping off by default.**
+The [close design](design/transaction-writeback.md#share-a-content-seal-across-ready-fuse-closes)
+and checked model separate clean refusal, unresolved persistence, and
+per-file completion. A private Pool trial returned exact parent receipts
+in order and distinguished a clean decline from failed member writes,
+barriers, and readback. A private filesystem trial checked per-file
+completion with and without a checkpoint between closes. An opt-in
+mounted trial reduced a ready wave's member sync calls from 32 to two;
+a failed member sync returned `EIO` to all 16 closes and preserved the
+prior synced guard on remount. The ordered prototype also preserved the
+first successful close when a checkpoint failed in the second. Unpaused
+small-file writers benefited, but one client formed no groups and mixed
+traffic did not consistently save barriers. Keep the default unchanged.
+Attribution confirmed fewer close barriers in mixed traffic, but file
+sync and rename checkpoints accounted for most member sync calls. The
+proposed checkpoint bypass never triggered; neither change is enabled.
+
 **One verified placement seal can serve multiple ready closes.** The
 unpublished `154f3bd4` prototype used the same mounted binary for a
 control/candidate/candidate/control run on four fresh 256 MiB sparse ext4
@@ -8609,6 +11492,13 @@ candidate; its integrity verdict correctly refuses the malformed root.
 | Virtio block-member FUSE console | `4261ababf866cffae8f09cd9973972c74dfc9d1ee1266e9979b5cbe6c6577804` |
 | Installed local operator test log | `b77051d6665b31393df1c0741fd086403d9ffd0093d6cc73186f0baa50d04b65` |
 
+**Shipped — `pool integrity-check` refuses unsupported limits.**
+`--max-records` and `--max-bytes` now return exit status 2 instead of
+starting an unbounded verification. The CLI refuses before routing or
+opening devices; mounted owners also refuse limits sent by older clients.
+The [installed live and offline checks](../validation/mounted-volume-preparation/README.md#pool-integrity-check-limits)
+passed without limits, and offline inspection left the member unchanged.
+
 **Open — recovery probe disagrees with a successful reopen.** The
 `invalid_transaction_manifest_makes_newer_root_candidate_unselectable`
 fixture retains its committed file and excludes the unselected raw
@@ -9258,6 +12148,339 @@ selection. Exact evidence for one operation cannot answer another policy
 or cut. Compare through the same recoverable cut and charge the deferred
 work. No close batching, intent, or runtime behavior changed.
 
+**Private trial — authenticated plain-unit reads.** The [Linux fixture](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md)
+returned exact bytes across a unit boundary. It refused damage in touched
+units or framing and refused an old reply after root selection moved on.
+Untouched damage still failed strict whole-record verification. Connect
+this reader to a selected mounted mapping before measuring throughput.
+Ordinary FUSE, scrub, and the write publisher are unchanged.
+
+**Private trial — bind unit witnesses before parent selection.** The
+[Linux fixture](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#bind-witnesses-before-parent-selection)
+derives digests from the exact sealed plain frame. A damaged dependency
+or receipt prevents parent construction; the predecessor stays selected.
+The reader checks the selected receipt generation and accepts a short
+final unit after reopen. No ordinary manifest or FUSE change.
+
+**Private trial — reuse verified seal bytes.** The Linux singleton
+[fixture](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#reuse-the-dependency-seal-readback)
+builds the same witness without a second member read. A failed seal gives
+no witness and fences retry. No change to ordinary mounted reads or writes.
+
+**Private trial — member read amplification.** In the
+[Linux trace](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#member-read-amplification),
+a 4 KiB read within one unit of a 1 MiB allocation requested 87% fewer
+member bytes than a strict read of the same allocation. The 128 KiB
+control and whole-allocation reads saved no payload bytes. No mounted
+throughput claim.
+
+**Mounted control — strict reads at two allocation grains.** Two
+[isolated Linux runs](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#ordinary-mounted-strict-read-control)
+returned exact bytes after read-only reimport. A 4 KiB interior read
+requested 1,051,172 member bytes at 1 MiB versus 134,228 at 128 KiB.
+A full 1 MiB read used 6 member reads instead of 34. No mounted
+partial-unit route or throughput claim.
+
+**Private trial — file-aligned verification units.** The
+[Linux fixture](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#verify-logical-units-after-the-content-header)
+authenticates the 44-byte content header and verifies file-aligned units
+inside a 1 MiB allocation. It uses the existing seal readback. There is
+no mounted consumer or ordinary manifest change.
+
+**Private mounted trial — authenticated content range.** The
+[Linux FUSE trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#mounted-authenticated-range-trial)
+requested 133,439 member bytes for a 4 KiB read from a 1 MiB allocation,
+versus 1,051,132 for the strict path. Covered corruption returned `EIO`.
+The trial format and synchronous owner path remain off master; write
+cost, scrub, crash recovery, and throughput gates are open.
+
+**Private mounted trial — publication and scrub.** The
+[Linux cuts](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#publication-cuts-and-scrub)
+recovered the predecessor after the leaf and mapping seals, and the
+new file after acknowledged `fsync`. Scrub found damage outside the
+requested unit. The trial added one member data barrier; untraced
+write and mixed-workload timing remain open.
+
+**Private mounted trial — read savings versus write cost.** In six
+[untraced Linux rounds](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#durable-write-cost-and-read-payback),
+the authenticated range trial beat both strict controls on the small-read
+batch and lost both on durable writes. The read-heavy sequence recovered
+the extra write cost; the whole-file phase did not. No OpenZFS gate or
+production change.
+
+**Private mounted trial — one seal for content and witness.** The
+[combined batch](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#one-seal-for-content-and-witness)
+removed the extra member write and data barrier. Process-loss and scrub
+checks passed. Durable writes still took 322 ms versus 303 ms for the
+strict 1 MiB control; the small-read batch took 226 ms versus 2,645 ms.
+The prototype remains off master.
+
+**Private mounted trial — failed readback.** After a successful member
+barrier, an injected readback `EIO` left the combined batch on the member
+without selecting the new file. The mounted retry failed until reopen.
+See the [readback failure fixture](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#failed-readback-after-the-member-barrier).
+
+**Private mounted trial — first unit on the host read lane.** Two live
+Pool owners [shared the read workers](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#first-unit-on-the-shared-host-read-lane)
+while a separate write worker held an append. The mounted reader rejected
+a corrupt first unit. The route covers one aligned request on a clean
+file; performance and wider admission remain open.
+
+**Private mounted trial — first-unit read performance.** The
+[matched comparison](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#hosted-first-unit-performance)
+found a one-client TideFS win and a two-client regression. The trace
+showed mixed native and hosted service with two clients. An untraced
+repeat returned `EAGAIN` with one client. Keep the route off master.
+
+**Private mounted trial — first-unit reply withdrawal.** A scheduled
+[reclaim turn](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#why-a-completed-read-can-return-eagain)
+drained four entries and caused `EAGAIN` for an unchanged file. Truncate
+still refused the old reply. Preserve this distinction before widening
+same-mount admission.
+
+**Private mounted trial — reply across protected reclaim.** On the same
+binary, a [verified first-unit reply](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#reply-after-protected-reclaim)
+waited for four reclaim entries and returned exact bytes. Truncate still
+refused the old reply. The join is opt-in and off master; performance
+and wider same-mount admission remain open.
+
+**Private mounted trial — two reads on one mount.** Two ordinary
+[first-unit reads](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#two-hosted-reads-on-one-mount)
+used the shared host workers. The second completed before the first
+with two workers and waited with one. A third request returned `EAGAIN`
+when both slots were held. The prototype remains off master; matched
+throughput and general admission remain open.
+
+**Private mounted trial — two-slot performance.** The [matched read
+bracket](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#two-slot-performance)
+reached 205 MiB/s with two clients, up from 48 MiB/s with one slot.
+All 16 reads reached the host workers in a separate two-slot trace.
+OpenZFS reached 317 MiB/s. The runtime remains off master.
+
+**Private mounted trial — read deadline and write progress.** A
+[held read](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#deadline-custody-and-write-progress)
+kept its slot after returning `EIO`. Another read on that mount and a
+hosted append `fsync` on a second Pool completed before the held
+transfer resumed. The runtime remains off master.
+
+**Private mounted trial — read interrupt.** A real [FUSE
+interrupt](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#signal-interrupt)
+changed the deadline reply to `EINTR` without freeing the worker's slot.
+The peer read completed before the interrupted transfer resumed.
+
+**Private mounted trial — read progress during a held write.** Two
+[reads on the same mount](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#two-reads-during-a-held-append)
+returned exact bytes through the host workers while the hosted append
+was held. A rename stayed blocked; a second Pool synced independently.
+
+**Private mounted trial — held-open routing limit.** The [read
+phase comparison](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#open-read-and-close-costs)
+found two hosted reads out of sixteen when all sixteen files stayed
+open, versus sixteen out of sixteen with open/read/close. This is a
+read-view eligibility limit, separate from the two completion slots.
+The ordinary latency gap spans both `pread` and open/close.
+
+**Private mounted trial — request-scoped read views.** The [first
+prototype](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#request-scoped-view-trial)
+routed all sixteen held-open reads with one client. A traced two-client
+run returned fourteen `EAGAIN` replies. Twelve untraced runs returned
+exact bytes. Resolve the two-client refusal before reconsidering the route.
+
+**Private mounted trial — request-view admission contention.** In
+[diagnostic runs](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#request-view-refusal-attribution),
+the Pool owner try-lock accounted for all 38 observed refusals. Some
+runs routed all sixteen requests at depth two; others failed with or
+without syscall tracing. Keep the prototype off master.
+
+**Private mounted trial — published read descriptors.** In six [paired
+batches](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#published-descriptors-under-a-held-owner),
+all sixteen reads reached the host workers while the Pool owner lock
+stayed held. The try-lock control refused all sixteen reads in each
+batch. Descriptor withdrawal and matched performance remain open.
+
+**Private mounted trial — published read withdrawal.** A [real
+truncate](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#truncate-with-published-descriptors)
+rejected an in-flight stale reply and also withdrew the unchanged
+file's open descriptor before `fsync`. A fresh open restored hosted
+reads for the unchanged file. The old handle stayed refused.
+
+**Private mounted trial — descriptor renewal after truncate.** The
+[paired renewal trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#renewing-unchanged-descriptors-after-truncate)
+restored hosted reads on an unchanged file's original handle before
+and after `fsync`. The stale reply stayed refused. General mutation
+renewal and matched performance remain open.
+
+**Private mounted trial — two reads during reclaim.** In the [protected
+reclaim trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#two-published-reads-during-protected-reclaim),
+both reads retained their slots until reclaim settled. Their original
+handles reached the same worker frames afterward. This covers the
+successful protected-file turn only.
+
+**Private matched trial — published read descriptors.** All sixteen
+held-open files reached host workers in the separate routing check.
+The [clean timing bracket](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#matched-performance-with-published-descriptors)
+remained below OpenZFS with one or two clients, with or without opens
+and closes in the measured interval.
+
+**Private diagnostic — published read dispatch.** The [dispatcher span
+trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#dispatcher-and-completion-spans)
+measured about 34 µs for manifest and receipt preparation with two
+clients and held-open files. Submission and completion cost more.
+Test those boundaries before expanding the worker's metadata role.
+
+**Private trial — first-unit reply copies.** The [checked reply window
+trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#checked-first-unit-reply-window)
+kept seal, receipt, and reply checks. It improved the median held-open
+two-client result in this bracket, but did not show a consistent gain
+for open/read/close. Keep the candidate off master.
+
+**Private trial — sealed output mapping.** The [mapped reply trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#mapping-sealed-first-unit-output)
+rejected invalid output and improved ordinary two-client reads in this
+bracket. It did not consistently improve the held-open case. Keep the
+prototype off master.
+
+**Private diagnostic — hosted read handoff.** The [submission trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#socket-handoff-and-worker-transfer)
+measured about 26 µs for connection setup and 120 µs for worker
+transfer and sealing. Keep one-shot connections. Investigate the
+held-open batch that refused reads before worker admission.
+
+**Private diagnostic — held-open read admission.** The [follow-up trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#held-open-admission-follow-up)
+completed all 512 reads with maintenance enabled. The truncate control
+identified withdrawn bindings. The original refusal did not recur, so
+its cause remains open.
+
+**Private trial — cross-Pool read capacity.** Two independently mounted
+Pools [shared one host read service](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#worker-capacity-across-pool-processes).
+When one Pool filled both workers, the other waited and then reused the
+first freed worker. General fairness and scaling remain open.
+
+**Private trial — four hosted reads per mount.** The [four-request
+trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#four-hosted-reads-per-mount)
+reached four shared workers from one mount, refused a fifth local
+request, and let another Pool use the freed worker. Follow-up trials
+below cover failures, reclaim, and matched throughput.
+
+**Private trial — four-request deadline and worker loss.** The
+[failure trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#deadline-and-worker-loss-at-depth-four)
+confirmed that expired replies retain their slots until transfer
+retirement. Replacing a lost worker process did not restore the old
+mount's raw pin capacity.
+
+**Private trial — four-request protected reclaim.** During [scheduled
+reclaim](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#protected-reclaim-at-depth-four),
+four replies stayed parked after the worker transfers finished. A fifth
+read was refused. The original handles returned exact bytes after
+reclaim settled. Matched performance and checkpoint interference at
+this depth remain open.
+
+**Private trial — four-worker read scaling missed OpenZFS parity.** The
+[matched trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#matched-read-scaling-at-four-workers)
+verified exact worker routing and measured modest gains from two to
+four clients. At four clients, TideFS trailed OpenZFS by about 40% in
+both open/close and preopened runs. Keep the candidate off master.
+Measure the cost of the per-request dispatch and transfer before adding
+more workers.
+
+**Private trial — owner completion wait grew at four clients.** The
+[joined trace](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#where-completion-wait-grew)
+placed the growth after the worker began sending status. Measure owner
+work and scheduling in that interval before changing transport.
+
+**Private trial — earlier replies account for most completion delay.**
+The [owner-loop trace](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#what-the-owner-does-before-collection)
+found that the owner spent most of the additional four-client wait
+finishing earlier reads. Time in `poll` did not grow. Test a shorter
+serial completion path before changing the socket transport.
+
+**Private trial — payload hashing dominates sealed read verification.** The
+[verification trace](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#cost-of-verifying-the-sealed-unit)
+measured about 95 µs for the 128 KiB unit hash. The carrier already
+maps the sealed bytes and hashes the unit once. Test a faster equivalent
+hash before considering a change to the worker trust boundary.
+
+**Private trial — touching sealed pages first did not improve completion
+at four clients.** The [paired trace](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#first-touch-does-not-explain-the-hash-cost)
+separated about 5 µs of page touch from about 90 µs of remaining hash
+time. Keep lazy mapping. The next design must remove hash work from the
+serial completion path without trusting a transfer worker's assertion.
+
+**Private trial — a second verifier hop costs a hash.** The
+[sealed-descriptor probe](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#verifier-binding-and-handoff)
+added 93 µs median at one outstanding job. Do not put that round trip
+on the serial completion path. Test overlap and verifier identity before
+considering a mounted change.
+
+**Private trial — verifier wait leaves read workers available.** The
+[mounted trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#first-mounted-asynchronous-verifier-trial)
+showed cross-Pool read transfer progress while the verifier was stopped.
+Verifier loss failed pending reads without inline fallback. The matched
+comparison below rejects the prototype on performance.
+
+**Rejected — asynchronous verifier adds too much read latency.** The
+[matched comparison](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#the-async-verifier-misses-the-performance-gate)
+found lower throughput at one and two clients and higher p95 at all
+three tested client counts. Keep inline verification and leave the
+second verifier hop off master.
+
+**Buffered reads still fetch the same manifest for each chunk.** A
+[matched Linux comparison](../validation/performance/hosted-singleton/BUFFERED-SEQUENTIAL-READ.md)
+found 188 MiB/s on TideFS and 1,426 MiB/s on OpenZFS on the first pass
+after reopen. A separate trace reread the same manifest frame 512 times
+on each 64 MiB pass. Test bounded reuse under the exact selected view
+before moving more work to a shared read lane.
+
+**Shipped — charge the read-only FUSE manifest to the mounted RAM budget.**
+The manifest uses the existing Pool and dataset limits. In a Linux FUSE
+fault test, the old build reported zero retained bytes under host bypass
+but still reused its manifest. The fixed build retained nothing and refused
+damaged metadata. An admitted mount charged 648 bytes for the test entry,
+returned the charge on eviction, and still refused a damaged chunk. Both
+paths reopened with exact file bytes.
+
+**Shipped — reuse one verified manifest on read-only singleton FUSE.** The
+[delivery comparison](../validation/performance/hosted-singleton/BUFFERED-SEQUENTIAL-READ.md#default-path-fix)
+cut member read calls roughly in half and raised paired throughput by
+24–25%. A damaged chunk still returned `EIO` with metadata retained.
+Writable mounts and chunk verification did not change. OpenZFS remains
+well ahead; this fix does not qualify a wider carrier.
+
+**Three integrity scopes dominate retained-manifest reads.** The
+[buffered chunk trace](../validation/performance/hosted-singleton/BUFFERED-SEQUENTIAL-READ.md#where-the-remaining-read-time-goes)
+assigned 71% of elapsed time to payload checksum, raw trailer, and
+placement hashing. Removing even all three costs in isolation would
+not close the matched OpenZFS gap. Keep the checks and test a layout and
+execution path that reduces both repeated hashing and per-chunk work.
+
+**Wider FUSE requests help but do not close the read gap.** The
+[mounted window trial](../validation/performance/hosted-singleton/BUFFERED-SEQUENTIAL-READ.md#measure-the-buffered-fuse-window)
+cut FUSE requests from 512 to 64 per pass. Throughput rose about 12%
+with 1 MiB read-ahead but remained well below OpenZFS. Keep the default.
+Use the wider window as a diagnostic control for authenticated batches,
+and require the ordinary window to benefit as well.
+
+**Trial finished — four authenticated units per host submission.** The
+[buffered window trial](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#buffered-unit-windows)
+cut transfers fourfold, but gained only 14% over hosted 128 KiB and
+remained 63% below matched OpenZFS throughput. Keep the prototype off
+master and leave the default window unchanged.
+
+**Not shipped — two buffered manifest entries.** The
+[interleaved read trial](../validation/performance/hosted-singleton/BUFFERED-SEQUENTIAL-READ.md#two-interleaved-files)
+cut member calls by 11% but improved throughput by only 1–3%. Repeat
+single-file p95 was about 6% worse. Keep the existing one-entry cache.
+
+**Taken — successor architecture and first mounted transaction (snajpagent):**
+Follow the [succession design and acceptance](design/foreground-storage-redesign.md#succession-design-and-acceptance).
+In the [private mounted trial](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#reuse-across-mounted-owner-loss),
+B synced while A was held. Three fresh owners reused A's unselected range
+at new births, and snapshot rollback recovered the exact original B.
+The [follow-up](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#previously-selected-range-was-not-reused)
+protected a snapshot-owned range, but did not retire it through the old
+raw inventory. Keep that prototype off `master`. Select changed mapping
+and allocation pages with the canonical Pool root, then prove committed
+range reuse without requiring a raw append rollover. Existing carrier,
+allocator, repair and membership claims keep their current owners.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
@@ -9275,10 +12498,91 @@ candidate. Both cold reopens matched. The candidate stays off `master`:
 ordinary same-mount dispatch remains serial, and the matched file-write
 row reached 33.69 MiB/s against OpenZFS at 160.49 MiB/s.
 
-**Open — per-dataset intent-log reservation and recovery.** Keep bounded
-log extents out of ordinary transactional allocation. Prove exact replay
-and retirement at the log-head and selected-root cuts, including two
-datasets, a full log, and refusal by older writers.
+The [host manifest read trial](../validation/performance/hosted-singleton/HOST-FSYNC-MANIFEST.md)
+held the first cold manifest read of an ordinary `fsync`. With the host
+worker enabled, an unrelated read on the same mount completed during the
+hold. With it disabled, the read waited. An injected host read error
+returned `EIO`; retry and cold reopen returned exact bytes. Separating
+manifest and dirty-image credits also let an unrelated dirty close return
+during the hold. Two mounted Pool owners shared the worker limit for these
+manifest reads. Killing a held owner fenced takeover until the worker
+drained, then read-only reopen returned the exact predecessor. A bounded
+same-mount queue kept a later sync waiting without blocking an ordinary
+read. It drained after either success or failure of the first sync. The
+runtime stays off `master`. The [coalesced append trial](../validation/performance/hosted-singleton/HOST-COALESCED-APPEND.md)
+routed a mounted data transfer to a separate write worker without adding a
+member barrier. A partial transfer fenced the owner and recovered the exact
+predecessor. Two mounted Pools shared the worker limit, and a killed owner's
+in-flight write prevented takeover until the worker released its claim.
+The blocking control stalled an unrelated direct read on the held mount.
+With the private append reservation, that read returned before the worker
+was released, while a rename waited. The mounted deadline fenced writes
+without releasing worker custody. A caller interrupt joined the worker,
+and retry synced on the same owner. This applies to one plain leaf on a
+funded singleton. A later mounted trial routed clean 128 KiB direct
+reads through a separate host read service. Two Pools shared its worker
+limit, and a read completed on the mount whose write worker was held.
+The matched direct-read trial fell behind native TideFS and OpenZFS at
+both client counts. At two clients it still routed some reads natively.
+The single-client trace puts the largest hosted cost in owner verification
+and decode, not in worker transfer. General routing, production
+backpressure, power-loss recovery and competitive throughput remain open.
+
+**Recovered ingest must fund receipt authority as well as root bytes.**
+Both [control append traces](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append)
+show a fresh generation marker on each reopen and retry. A ceiling does
+not authorize a particular completion receipt. The design requires one
+exact selected assignment and a repeatable, funded finish before the log
+head can acknowledge the interval. Keep the existing generation allocator
+and mounted reply path unchanged.
+
+**Open — per-dataset intent-log reservation and recovery.** A private
+[raw Store trial](../validation/performance/hosted-singleton/RESERVED-INTENT-GEOMETRY.md)
+excluded a fixed member tail from ordinary append, replay, and checkpoint
+relocation. Mounted import refused incomplete activation, and generic
+export preserved the reservation. Mounted member changes and offline
+destroy refused without changing the image. A private Pool-root trial
+preserved two extent bindings across reopen and refused stale identities.
+Bounded transfers stayed inside the two extents and fenced the owner
+on an injected short write or failed sync. The append-only trial ignored
+an unselected tail and refused selected corruption. One full log did not
+stop the other. The bounded prefix reader refuses erased heads and
+returns no records if verification fails. No CLI enables the format or
+assigns extents. Qualify semantic replay, selected-root coverage, and
+retirement before reuse.
+
+**Private trial — covered rename replay.** One regular-file rename within
+the dataset root directory selected its filesystem root and exact log cut
+together. A cold reopen skipped the covered record without writes. The
+fixture invokes replay before mounting; ordinary mount and synchronous
+request completion are unchanged. Process death before and after the
+publisher produced the expected old and new states. An injected sync
+error fenced the owner, and explicit replay refused restored heads that
+predated the selected coverage. A partial first selector write followed
+by `EIO` left the old root selected; a complete first selector write
+followed by `EIO` selected the new root and its coverage. Both fenced the
+live owner. Qualify recovery admission and media power loss before
+enabling this path.
+
+**Private trial — reserved log mount admission.** The local FUSE prototype
+admits inactive reservations and refuses an active log that is invalid or
+not covered by the selected Pool root. Both fresh imports and live child
+attachments refused without writing in disposable Linux checks. Explicit
+replay remains separate. Qualify activation and the remaining recovery and
+retirement boundaries before using this format for synchronous replies.
+
+**Private trial — interrupted reserved log activation.** A fresh owner
+completed activation after a short head write or torn selector write. It
+refused to initialize a selected log again, even after a head was erased.
+The append and replay paths require selected activation. This does not
+qualify a production formatter, power loss, or whole-root rollback.
+
+**Private trial — older selectors over a newer log.** Restoring the
+pre-activation selectors over an already bound extent exposed a stale
+filesystem in the control. The candidate refused read-only and writable
+mounts without writes. A bound inactive extent now checks both heads
+and the first record slot. This does not detect rollback to an unbound
+root or rollback of all of the media.
 
 **Open — synchronous metadata and data integration.** Map actual
 carrier policies to the dataset log. Start with file `fsync` and one
@@ -9296,6 +12600,17 @@ verified owner retention, and terminal custody across Pool processes.
 **Open — direct I/O integration.** Test aligned mixed buffered, direct,
 and mapped I/O against the same transactional view. Preserve carrier
 semantics and measure copies rather than adding a staging copy by default.
+
+**Installed — ordinary FUSE mixed I/O recovery.** On the previous installed
+build (`2fca9a7c6`), an aligned `O_DIRECT` read hung after a buffered overwrite
+on the mapped file. The daemon tried to invalidate a page before replying to
+the kernel writeback that held it. `764e0badb` classifies the request by its
+writeback flag, not the handle's open mode. On the exact installed `f755ac7a9`
+build, the [mixed I/O gate](../validation/power-cut/README.md#ordinary-fuse-mix-buffered-direct-and-mapped-io)
+verified live visibility and recovered all 16 KiB after `msync`, file and
+directory `fsync`, and guest loss with the mapping and descriptors still live.
+The cold read-only import exported cleanly. Strict-direct mmap, the native
+path, and copy and performance measurements remain outside this result.
 
 **Detached singleton body range on the current inventory, private:**
 the existing raw checkpoint installer reserved a range outside serial
@@ -9499,6 +12814,13 @@ native evidence](../validation/performance/hosted-singleton/NATIVE-GROWTH-CURREN
 and the [older hosted trace](../validation/performance/hosted-singleton/HOSTED-APPEND-OWNER-SYNC.md).
 Qualify the final sync against the exact current Store frontier before
 changing it; the current hosted path remains unmeasured.
+
+**Shipped — reuse the final selector seal for quiet local file sync.**
+The [current mounted comparison](../validation/performance/hosted-singleton/NATIVE-SCOPED-FILE-SYNC.md#shipped-retest)
+removed the final Store `fsync` on qualified singleton commits. Paired
+throughput rose by 11% with one client and 6% with four. A failed final
+selector reread still fences the owner. Dirty Store work keeps the
+full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
 **Final scoped sync on the current raw singleton, private:** a fresh,
 unchanged selector covered the clean file-sync tail in both mounted
@@ -9723,6 +13045,240 @@ missed OpenZFS through `fsync` (2.743 vs 0.499 s median; noisy arms).
 Keep direct placement and investigate the preparation and verification
 cost without dropping the readback or changing the selector. See the
 [direct-ingest evidence](../validation/performance/hosted-singleton/DIRECT-INGEST.md).
+
+**Larger direct-ingest sync intervals did not close the OpenZFS gap.**
+In [four matched pairs per interval](../validation/performance/hosted-singleton/DIRECT-INGEST.md#vary-the-explicit-sync-interval),
+ordinary FUSE took 3.29–3.69 times as long through the final `fsync`
+when both filesystems synced the same 16 MiB stream every 1, 4, or 16 MiB.
+All 24 runs reopened exactly. Keep the direct path and attribute the
+remaining wait without weakening sync or verification. No runtime change.
+
+**Short fresh-stream syncs repeat commit work; long syncs spend more time in the content batch.**
+In [the phase trace](../validation/performance/hosted-singleton/DIRECT-INGEST.md#separate-the-repeated-commit-work-from-the-content-batch),
+checkpoint publication, other commit work, and final sync cost about
+105 ms more across sixteen short syncs than one long sync. The long sync
+spent 145 of 174 ms in the content batch. All eight runs reopened exactly.
+The timed intervals do not justify skipping any check. No runtime change.
+
+**Not shipped — prepare fresh-stream receipt digests on Store workers.**
+Six [alternating mounted pairs](../validation/performance/hosted-singleton/DIRECT-INGEST.md#try-the-existing-worker-lane-for-receipt-digests)
+were 2.6% faster at the median through the final `fsync`, but the gain
+disappeared through export. All twelve runs reopened exactly. Keep the
+inline path and all persisted verification. No runtime change.
+
+**Keep shared fresh-file preparation within the existing checkpoint cap.**
+The [FUSE sync design](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits)
+fits a complete fresh-file commit under one bounded prepare only when its
+framed closure fits the existing 256 KiB cap. The measured 1 and 16 MiB
+intervals keep the direct content path. A candidate must bind the exact
+generation quote, verify the persisted batch, and prove clean fallback
+before it can replace the existing preflush. No runtime change.
+
+**Fresh-file shared prepare has a checked admission model.**
+The [model](../proofs/local-root/FreshFileSharedPrepare.v) rejects a
+stale generation even if the root is unchanged, and allows ordinary
+preflush only after a typed clean decline with the overlay untouched.
+Rocq checked the quoted generations and reply conditions, not the
+mounted publisher. No runtime change or mounted qualification.
+
+**Private Pool trial — execute fresh checkpoint receipts in quoted order.**
+On a Linux file-backed singleton, the existing publisher rejected stale
+and oversized input before append and reopened the exact admitted order.
+An injected verification failure fenced the owner and preserved the
+prior root. The [trial](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits)
+did not exercise a mounted filesystem. No runtime or cap change on master.
+
+**Private filesystem trial — recover an authenticated fresh-file checkpoint.**
+On a Linux file-backed singleton, the [ordered prepare](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits)
+carried a real 4 KiB file and its authenticated metadata. Read-only
+reopen verified the file, inode, guard, selected root, and quoted
+receipt generations. Live-view installation and the FUSE reply are not
+tested. No runtime or cap change on master.
+
+**Private live-owner trial — install one fresh-file checkpoint.**
+On a Linux file-backed singleton, the [fixture](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits)
+installed the staged extent and accounting edit after selection, then
+released the dirty buffer and ran the ordinary commit tail and final
+sync. Live and read-only reopen checks passed. No FUSE reply, crash cut,
+performance result, or runtime change on master.
+
+**Private FUSE trial — recover an acknowledged fresh-file checkpoint.**
+On a Linux file-backed singleton, a held-open 4 KiB `fsync` took
+[shared prepare](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits).
+A sparse write and cold import fell back. An injected post-selection
+error returned `EIO` and refused retry. All four cases recovered exact
+bytes after owner loss. No power-loss, speedup, or shipped-runtime claim.
+
+**Private FUSE trial — shared prepare reduces warm fresh-file `fsync` time.**
+In [six matched pairs](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits),
+median paired `fsync` time fell 20.1% and time through export fell 13.6%.
+All 144 candidate syncs used shared prepare; all 288 files matched on
+reopen. The fault gate, OpenZFS comparison, and default runtime are unchanged.
+
+**Private FUSE trial — recover across fresh-file selector cuts.**
+Six [process cuts](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits)
+returned no successful `fsync`. Reopen recovered the predecessor before
+the first normal selector write and the exact successor after one or
+both selector barriers. No device fault or runtime change on master.
+
+**Private FUSE trial — recover the predecessor after prepare I/O faults.**
+Six [faulted attempts](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits)
+returned `EIO` and refused retry. All 18 imports recovered the exact
+predecessor and guard. Two fault-free controls recovered the successor.
+No power-loss evidence or runtime change on master.
+
+**Private FUSE trial — fresh-file prepare honors the protected Data boundary.**
+The [combined planner](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits)
+admitted two exact fits. Both one-byte-short cases declined before
+append and completed through ordinary sync. All four reopened exactly.
+A test-only hold set the boundary; this was not a nearly full member.
+
+**Private FUSE trial — warm fresh-file `fsync` still misses OpenZFS.**
+In [six matched timing pairs](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits),
+TideFS took 4.19× as long through export by median paired ratio.
+All 288 files matched on clean reopen; two separate TideFS owner-kill
+runs recovered all 48 files. Keep the path private; the comparison
+does not cover matched crash recovery or power loss.
+
+**Private FUSE trace — the remaining warm-file cost is mostly storage work.**
+Across [96 traced callbacks](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits),
+prepare, selection, and final sync took a combined median 4.32 ms of a
+6.90 ms callback. Reclaim and closure assembly took 1.03 ms. Faster
+encoding alone cannot close the OpenZFS gap. No runtime or replay change.
+
+**Design — admit the first file extent through the shared replay authority.**
+The [checked model](design/foreground-storage-redesign.md#admit-the-first-file-extent-through-the-shared-replay-authority)
+binds the acknowledged cut to file size, bytes, and usage before and
+after fold. Existing overwrite geometry and root-only read-only import
+cannot serve that cut. Keep the writer disabled; no runtime or format change.
+
+**An identical singleton control retry consumes another append prefix.**
+In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),
+each pre-selection failure left a new root and receipt birth and consumed
+2,029 bytes of append space. Cold reopen kept the predecessor and the
+unrelated guard. A third, successful attempt also wrote a new pair. This
+rules out using the ordinary retry as a restart-safe ingest drain. No
+runtime change or replayable reply.
+
+**Designed — restore the ingest drain before writable admission.**
+The [recovered drain design](design/recovered-ingest-drain.md) binds the
+bounded stream to selected Pool authority and protects the finishing space
+from all new writers at import. Replay must not use a new append prefix on
+each restart. The checked model does not qualify a mount or allocator;
+ordinary sync and existing block-volume guarantees are unchanged.
+
+**Designed — reuse one excluded range for torn ingest completions.**
+The [workspace model](design/recovered-ingest-drain.md#retry-in-a-range-excluded-from-ordinary-replay)
+checks that repeated tears cannot consume another append prefix or
+receipt ceiling. The current publisher does not establish the needed
+range isolation or selector pairing. Keep replayable replies off.
+
+**Raw import checks the receipt birth, not a shared selector generation.**
+The [Linux regression](design/recovered-ingest-drain.md#retry-in-a-range-excluded-from-ordinary-replay)
+refused a selected receipt absent from the recovered inventory and kept
+an older receipt that the newer inventory retained. Writable repair
+preserved that decision. No new reservation or publication behavior.
+
+**Writable open can spend append credit before returning the owner.**
+The [Linux regression](design/recovered-ingest-drain.md#recover-the-exact-liability-under-the-pool-owner)
+observed a 5,064-byte reduction in Data append credit while resuming a
+selected volume reclaim cursor. Read-only and clean writable opens did
+not advance the record frontier. Restore any future ingest hold before
+reclaim resumes, not after open returns. No runtime change.
+
+**Writable Pool open can spend space before Runtime open.**
+On a 64 MiB Linux singleton, committed deletion reconciliation spent
+1,099 raw append bytes. Read-only open kept the same deletion view without
+doing cleanup. The [ingest design](design/recovered-ingest-drain.md#recover-the-exact-liability-under-the-pool-owner)
+now requires the same Pool owner to restore the hold before either open
+path spends finishing space. No runtime change.
+
+**Raw singleton deletion recovery reads the subject's receipt slot.**
+Open still validates the full receipt inventory, then reads the exact
+subject's slot instead of rescanning all receipts for each handoff.
+The [Linux control](design/recovered-ingest-drain.md#recover-the-exact-liability-under-the-pool-owner)
+finished three handoffs and preserved a newer byte-identical replacement.
+Cleanup admission and other carriers are unchanged.
+
+**Raw singleton open can finish a committed retirement in one batch.**
+When the exact remaining records fit in one append window, Pool replays
+only that suffix and verifies it after the barrier. The Linux prefix
+test observed no full Pool-authority sync on this path. Ordinary deletes,
+mirrored recovery, and ingest admission are unchanged.
+
+**Uncertain singleton retirement stops writable Pool open.**
+A Linux readback fault after the retirement barrier returned an error
+before label upgrade and left the next handoff pending. A fresh open
+completed recovery. No new format or ingest admission API.
+
+**Admitted plain singleton open replays the Store once.**
+On Linux, open over the import owner's retained handle replayed once,
+compared with twice for path-based writable open. Conflicting receipt
+generations still refused admission without changing the member.
+Other import modes and cleanup ordering are unchanged.
+
+**Private probe — single-pass singleton ingest recovery boundary.**
+On Linux, two disposable singleton fixtures recovered exact authority
+with the member already open for writing, but without running either
+append-spending cleanup path. The [model and result](design/recovered-ingest-drain.md#recover-the-exact-liability-under-the-pool-owner)
+do not establish hold restoration or writable activation. No runtime or
+format change landed.
+
+**Selected file grant survives singleton open and reclaim.**
+The [Linux control](design/recovered-ingest-drain.md#recover-the-exact-liability-under-the-pool-owner)
+withheld 4,928,512 append bytes for a selected 4 MiB logical grant,
+including after volume reclaim. Only a selected successor released it.
+This verifies Runtime capacity reporting, not enforcement of an ingest
+hold during open. No runtime change.
+
+**Singleton Runtime reclaim protects a selected file grant.**
+The [Linux pressure regression](design/recovered-ingest-drain.md#recover-the-exact-liability-under-the-pool-owner)
+left the cursor and raw frontier unchanged near the grant floor, then
+finished reclaim after a selected root released the grant. Runtime uses
+the existing priced reclaim turn with no unpriced fallback. Earlier Pool
+deletion reconciliation and mirrored recovery are unchanged.
+
+**Ingest compatibility must fence old writers before Pool cleanup.**
+The [singleton Linux regression and model](design/recovered-ingest-drain.md#refuse-incompatible-writers-before-cleanup)
+show why first debt must wait for both label copies: either marked copy
+alone refused writable open, but a surviving legacy copy ran cleanup.
+No bit allocated; other writable carriers remain unqualified.
+
+**An allowlist alone cannot preserve the ingest guard.**
+The [source audit and Linux probe](design/recovered-ingest-drain.md#refuse-incompatible-writers-before-cleanup)
+found that ordinary native admission checks the mask before receipt
+recovery, but the userspace Pool export and administrative label builder
+both dropped an admitted test bit. No runtime or format change.
+
+**Pool label rewrites retain the selected persistent incompatibility mask.**
+Import refuses disagreement about persistent bits across selected members.
+The live administrative-offline flag can still clear. No ingest bit is
+allocated and no reader gains support for a new format.
+
+**The selected Pool root retains the ingest descriptor.**
+The [singleton design and model](design/recovered-ingest-drain.md#keep-the-descriptor-in-the-selected-pool-closure)
+separate a reservation that unrelated edits can carry from an exact
+assignment that pins its predecessor. Release after completion requires
+selected retirement and ended custody. No runtime or wire change.
+
+**Required root dependency failure stops Runtime reclaim.**
+The [Linux control](design/recovered-ingest-drain.md#keep-the-descriptor-in-the-selected-pool-closure)
+refused a missing or wrong-digest selected object without advancing the
+raw frontier. Restoring the exact payload let the pending reclaim finish.
+This does not cover the earlier Pool cleanup or ingest birth validation.
+
+**Equal payload bytes do not identify the selected ingest birth.**
+The [cold singleton control](design/recovered-ingest-drain.md#keep-the-descriptor-in-the-selected-pool-closure)
+reopened an unchanged Pool root with identical dependency bytes under a
+fresh receipt. Keep the existing digest-only check for ordinary dataset
+dependencies, but require exact receipt identity for ingest. No runtime
+or wire change.
+
+**Private probe — distinguish exact ingest receipts with both queues pending.**
+The [Linux probe](design/recovered-ingest-drain.md#keep-the-descriptor-in-the-selected-pool-closure)
+matched the expected receipt and rejected a newer receipt for identical
+bytes without changing the member. The comparison did not activate a
+writer or restore a persisted hold. No product format or runtime change.
 
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left
@@ -11556,13 +15112,20 @@ dedup targets, or a release path. Canonical commit I/O follows the validation
 grant. Trace summary SHA-256:
 `c010c23669ab92a49dddb9fd3fc4a17d48bd9730e4dc9785198eec3617a25e55`.
 
+**Reject short signed rebake read grants before traversing dependencies.**
+In two Linux loop runs short by one content read, the validator issued
+only the nine member reads for the authenticated envelope and left the
+final root reserve intact. A funded control selected and reopened the
+successor. See the [validation evidence](design/foreground-storage-redesign.md#refuse-an-underfunded-signed-graph-before-reading-dependencies).
+Mounted rebake and the cold-import path are unchanged.
+
 **Complete rebake validation waves:** the design reuses the signed loader's
 checks with a bounded receipt reader and candidate bytes, without falling
 back to ordinary recovery reads. The root, manifest, metadata, and content
 waves share one shrinking grant; none can spend the final typed-root
 reserve. The first detached trial refuses dedup redirects. Rocq checks the
-cumulative budget and reserve; the carrier still needs an end-to-end
-implementation and request trace. The cold-import path is unchanged.
+cumulative budget and reserve. The inline fixture exercises the early
+count check, not a paged or multi-wave mounted supervisor.
 
 **Signed rebake paged manifest admission:** the current 32-row detached
 trial cannot reach the paging threshold. Keep it inline. In a separate
@@ -12355,6 +15918,29 @@ adding optional rebake work. The test did not simulate power loss.
 Trace and sample archive SHA-256:
 `70a3eb88120622d668fbdbbb88387d43970bd6ddc29502251f4df71acd716773`.
 
+**Queued-demand veto did not improve the mixed reclaim wave.** Three
+[matched mounted pairs](../validation/performance/hosted-singleton/FUSE-MAINTENANCE-READINESS.md#the-gate-did-not-improve-the-mixed-reclaim-workload)
+saw overlapping idle planning but only two vetoes and no idle handoff
+during the offered wave. Read and write p95 and time through export did
+not improve consistently. All six runs reopened exactly, but export
+left frontend reclaim debt. Keep the candidate private; no runtime change.
+
+**Keep the queued FUSE maintenance gate private.** In
+[two matched pairs](../validation/performance/hosted-singleton/FUSE-MAINTENANCE-READINESS.md#the-private-scheduler-pilot-defers-before-dispatch),
+the scheduler deferred a test tick while a request waited on either the
+initial or the replacement root, then ran it after dispatch. It also
+deferred while the root was detached. Exact reads and reopen passed.
+Measure foreground wait and real deferred reclaim through drain before
+enabling this policy. No runtime change.
+
+**A queued FUSE request is visible before dispatch.** On the
+[Linux mount probe](../validation/performance/hosted-singleton/FUSE-MAINTENANCE-READINESS.md),
+the live channel was readable while the owner was stopped, and a fresh
+read completed exactly after resume. After export the old handle reported
+an error even when the replacement reused its numeric connection ID.
+The maintenance design checks the current carrier only and treats this as
+a veto, not as service credit. No runtime change or rebake admission.
+
 **Mounted maintenance observes active FUSE dispatch.** The session now
 sets the existing demand flag around a request callback. On Linux, a real
 directory creation held at the engine boundary deferred maintenance; the
@@ -12371,6 +15957,51 @@ pairs. The fresh batch used one barrier, refused a spent quote before
 member I/O, and recovered the predecessor after injected staging failures.
 Keep the two-seal fixture on `master`. Do not infer foreground progress
 or enable mounted dispatch from the shorter total alone.
+
+**A successful rebake restage is not proof of a funded append.**
+The [raw singleton trace](../validation/performance/hosted-singleton/REBAKE-SEAL-TIMING.md#distinguish-funded-append-from-exact-restage)
+showed one prefix write for fresh and mixed stages, and no write but one
+`fdatasync` for exact all-existing restage. Receipt and window renewal
+refused without writes or barriers. A scoped-read candidate must bind to
+all-new funded issue, leaving reuse serial. No runtime change.
+
+**A fenced Pool owner cannot publish fresh detached file views.**
+The open-read path checks the Pool Runtime fence, not just Store read
+eligibility. In the [signed loop fixture](../validation/performance/hosted-singleton/REBAKE-SEAL-TIMING.md#refuse-fresh-views-after-uncertain-publication),
+both selector-write and Runtime-only failures refused new views. Removing
+the check reproduced stale view publication in the Runtime-only case.
+No Store publisher change or mounted rebake enablement.
+
+**The signed rebake fixture withdraws detached views Pool-wide before selection.**
+In [two Linux loop holds](../validation/performance/hosted-singleton/REBAKE-SEAL-TIMING.md#close-new-detached-admission-at-the-final-staged-root-read),
+the final staged-root reread admitted no new pins on either dataset. An
+already pinned sibling read returned exact bytes. The funded selection
+and cold reopen passed. No mounted rebake or Store publisher change.
+
+**Designed — keep unrelated rebake read views only during a proved append.**
+The [scope design](design/rebake-read-view-scope.md) binds the moved inode
+to the exact owner and attempt, and refuses scoped admission on unknown
+or wider effects. Close Pool-wide detached admission before the Runtime
+selector path; an error returned afterward is too late to close the
+admission window. The mounted validation and service bound remain open.
+No runtime change.
+
+**An unrelated open read bypassed the held supervised rebake owner.**
+The [private scoped-view trial](../validation/performance/hosted-singleton/REBAKE-SEAL-TIMING.md#keep-an-unrelated-open-read-eligible-during-the-hold)
+returned exact 256 KiB guard reads before the first barrier was released
+in four runs. The whole-dataset withdrawal control blocked all four.
+Reads of the moved inode waited in both arms. Release and owner-cut
+reopens preserved the expected selection and snapshot. This does not
+qualify 4 KiB reads, close, or a release route. No runtime change.
+
+**The first supervised rebake seal held an unrelated mounted read.**
+In the [private FUSE trial](../validation/performance/hosted-singleton/REBAKE-SEAL-TIMING.md#hold-the-first-dependency-barrier-on-a-mounted-owner),
+a 4 KiB direct read of an already-open guard waited in FUSE in all four
+runs while the first dependency `fdatasync` was held before libc. Releasing
+the hold allowed exact completion and successor reopen; killing the owner
+preserved the predecessor and emitted no rebake reply. This does not
+bound device latency. Keep optional seals off the contested route unless
+there is a credible bound or proven isolation. No runtime change.
 
 **Data barriers dominate traced signed singleton staging I/O.**
 Seven untraced Linux loop runs took 2.96 ms and 1.98 ms at the median
@@ -12497,6 +16128,39 @@ seal used nine reads, one write, and one barrier, versus five reads, one
 write, and one barrier before the stronger check. Mounted dispatch
 remains disabled. Tested at `tidefs/tidefs@bc8ac5a66`; run log SHA-256:
 `3bcd53cdcd54ff29fea26f7d089d0d8aeb47b78b153d8e03564304d803c4a93e`.
+
+**An accepted local FUSE export wakes its owner.**
+In [matched FUSE runs](../validation/local-read-progress/README.md#wake-the-local-owner-after-accepting-export),
+median export fell from 355 to 93 ms after the idle scheduler fix.
+Visible aliases still refused export; detached carriers still required
+a retry. Carrier joins and label export completion stay in order.
+
+**Filesystem close wakes the idle scheduler and still joins active work.**
+In [matched FUSE runs](../validation/local-read-progress/README.md#wake-the-idle-scheduler-during-export),
+median export fell from 1,035 to 357 ms. A held-cycle test confirmed
+that close still waits for the running cycle. Tick cadence, sync and
+export order, and read dispatch are unchanged.
+
+**The one-worker pilot kept its read gain without a matched export penalty.**
+At a [fixed two-client rate](../validation/local-read-progress/README.md#match-the-export-phase-at-a-sustainable-read-rate),
+both modes made every scheduled interval. Traces in both modes placed
+about 0.94 seconds of export in a join on a sleeping thread, not in
+member sync. Qualify an idle scheduler wake separately; it must still
+join work already in progress. The read pilot remains private.
+
+**One extra worker reduced read wait but did not meet the two-client load.**
+In [three matched Linux pairs](../validation/local-read-progress/README.md#split-a-mounted-read-between-the-caller-and-one-worker),
+the caller and one worker shared the verified read plan while another
+holder took the other host slot. Median read p95 fell at both client
+counts, but two clients still missed most offers and export took longer.
+Keep the candidate private. No runtime or mounted rebake change.
+
+**One free host slot does not preserve a two-worker mounted read.** In
+[two matching Linux runs](../validation/local-read-progress/README.md#one-free-slot-does-not-preserve-a-two-worker-read),
+both owners completed inline while the fixture held one slot and left
+the second slot available. Two-worker dispatch resumed after release.
+Both Pools reopened exactly. This verifies slot custody and progress,
+not foreground latency with concurrent rebake. No runtime change.
 
 **Optional workers leave headroom in the Pool and Linux host budgets.**
 Optional admission requires both limits. It leaves one Pool slot outside
@@ -12932,10 +16596,35 @@ Read-only reopen kept the original receipt and could still serve the
 logical bytes. This check hashes only rebuilt shards on the repair path;
 it does not change ordinary reads or the full-stripe rewrite policy.
 
-**Taken — snajpagent, check cold `4+2` authority with absent members.**
-Use an existing selected Pool and typed root on Linux loop members. Contrast
-receipt-backed payload reconstruction with cold read-only composition. Do
-not relax import, placement, or automatic recovery in this fixture.
+**A torn `4+2` successor can leave an exact older member choice.**
+In two [Linux loop runs](../validation/performance/hosted-singleton/EC-TORN-CHOICE.md),
+the partial roster reported exact predecessors and successor prepares
+while the full roster recovered the successor. Verification of all
+three selector slots detected the injected tear. The partial canonical
+read still refused. This does not qualify degraded import.
+
+**Interrupted `4+2` decision witnesses require a guard on every member.**
+The [decision model](design/ec-interrupted-decision.md) separates exact
+selection from acknowledgment. Within one verified attempt, a partial
+view without the decision refuses pending or torn evidence; it cannot
+use it to serve the predecessor. The existing prepare and selection
+barriers are candidates, but they do not yet prove the current tip across
+successive attempts. Import, the selector format, and allocation are unchanged.
+
+**A missing member can hide the first raw `4+2` canonical choice.**
+Two [Linux loop runs](../validation/performance/hosted-singleton/EC-HIDDEN-CHOICE.md)
+showed identical predecessor choices and successor prepares on four
+survivors before and after the first selection on an omitted member.
+The full roster recovered different roots at those cuts. Keep the
+subset refusal; a prepared stripe cannot prove a selected decision.
+
+**Cold `4+2` composition still refuses absent receipt targets.**
+In two [Linux loop runs](../validation/performance/hosted-singleton/EC-COLD-ROSTER.md),
+ordinary receipt-backed reads reconstructed the exact canonical and volume
+roots with four or five members. Runtime open refused at strict receipt
+target verification. Three survivors returned no ordinary root bytes.
+The full-roster controls retained the selected volume, snapshot, and raw
+frontiers. This does not qualify degraded import or change serving authority.
 
 **Raw `4+2` body reads distinguish rack pairs from a shared feed.**
 On six Linux loop members, the ordinary Pool read reconstructed the
@@ -12952,6 +16641,34 @@ shard, provided the other goes elsewhere. It rejects placing both there:
 loss of that rack leaves only two shards. A compiled mask that omits a new
 member cannot stand in for the required rack loss. A passing projection
 qualifies an assignment, not a physical repair or a selected receipt.
+
+**Keep raw EC survivor reuse private after the paired trials.**
+[Two Linux loop pairs](../validation/performance/hosted-singleton/EC-REPAIR-SERVICE.md#private-pilot-reuse-only-matching-survivor-buffers)
+removed four preads per repairing attempt with matching survivor buffers.
+Writes, syncs and tracked write-phase body storage stayed the same. Exact
+reopen and both receipt rollback cases passed. No mounted recovery,
+service-bound or release change.
+
+**An EC decode miss is not proof of an absent rollback slot.**
+Two [Linux loop trials](../validation/performance/hosted-singleton/EC-REPAIR-SERVICE.md#restore-the-previous-slot-not-the-decoders-view)
+faulted receipt verification after rewriting a raw `2+1` stripe. Rollback
+preserved either absence or the exact digest-mismatched body and restored
+the original receipt. Read-only reopen verified both cases. The reuse
+design keeps the ordinary read for uncovered slots. No runtime change.
+
+**Raw `2+1` repair rereads the survivors and rewrites the stripe.**
+In two [Linux loop traces](../validation/performance/hosted-singleton/EC-REPAIR-SERVICE.md),
+one absent body led to four survivor body reads, three new bodies,
+three replacement receipt copies and 17 member sync calls. Read-only
+reopen verified the exact replacement. Two absent bodies refused without
+writes or syncs. Charge the full path; this is neither mounted repair nor
+a deadline or runtime change.
+
+**Designed — bound EC restoration service through verified selection.**
+The [service design](design/ec-restoration-service.md) charges all shared
+resources for the exact loss history and includes serial phases and elapsed
+time. Work can fit every resource budget and still miss its deadline. No
+runtime change or timed restoration qualification.
 
 The [EC restoration capacity model](design/foreground-storage-redesign.md#fund-the-whole-repair-before-promising-restoration)
 adds all repair charges in one loss history, including unsettled work.
@@ -13283,6 +17000,27 @@ widely. This verifies activation and refusal, not a general speedup.
 Foreground admission still waits for the owner, and repair, snapshot scrub,
 and transformed or redundant members are unchanged.
 
+**A held scrub worker blocks new member pins, not just fresh opens.**
+In [three mounted pairs](../validation/mounted-scrub-workers/README.md#separate-the-owner-hold-from-the-member-pin),
+an already-open exact read completed during the manifest hold but waited
+when a scrub worker held the exclusive pin. Fresh admission waited in both
+arms. All six scrubs passed and both files reopened exactly. This isolates
+a software wait, not storage-queue interference. No runtime change.
+
+**Read-only singleton scrub shares its member pin.**
+In [three mounted pairs](../validation/mounted-scrub-workers/README.md#share-the-pin-in-a-read-only-import),
+an already-open exact read completed during the held worker with the
+shared pin and waited with the exclusive pin. Fresh opens still waited,
+the writable control kept the old behavior, and corruption reporting
+remained read-only and ordered. This does not qualify device-queue isolation.
+
+**Read-only scrub and exact reads progressed together, without a service guarantee.**
+In [the paced mounted trial](../validation/mounted-scrub-workers/README.md#measure-read-deadlines-while-scrub-runs),
+scrub raised p99 in five of six 5 ms pairs without a deadline miss.
+At 3 ms, reads missed deadlines with and without scrub. All 36 arms
+reopened exactly. Guest block counts show real submissions, not queue
+isolation or a safe rebake budget. No runtime change.
+
 **Mounted independent read selection:** Open retains an admitted inode and
 member source, not a byte range or physical locations. Each eligible direct
 read pins the raw generation, selects its own range, and checks the exact
@@ -13358,6 +17096,71 @@ installed FUSE candidate, with the independent link observer. The FUSE
 its summary still printed `Passed` but the run did not finish and no copy
 witness was published. These were harness checks, not matched performance
 runs. The timed xfstests and representative OpenZFS gates remain open.
+
+**Taken — session four, ordinary mounted replacement rename:** model and
+verify one atomic durable replacement of a regular file on local mirrored
+FUSE, including both parents, exact file identities, surviving links and
+open handles on the displaced file. Check whether the filesystem can use
+one replay unit without folding the full root for each rename. Start with
+same-directory replacement; leave directory moves, exchange, clustered
+and native rename on their current paths. Pool log admission, durability,
+root selection and reclaim stay with their existing owners. Do not enable a
+shortcut without exact recovery after cuts and a matched mounted timing win.
+
+[`MountedReplacement.v`](../proofs/local-namespace/MountedReplacement.v)
+checks the same-directory replacement and recovery rules before changing
+mounted code. A prepared tail leaves the old names; replay of an exact
+uncovered record removes the source name and installs its inode at the
+other name, without changing unrelated bindings. A covered record is not
+replayed. Losing the last link can leave an orphan while a handle is
+open; a surviving link retains the inode across restart. The model assumes
+that the Pool validates the dependency cut, log head and selected coverage.
+It does not establish how to retain payloads and reservations across that
+cut or how to fence a live owner after an uncertain head write. Keep the
+current mounted barrier until the real Pool and FUSE tests cover those
+cases. The model changes no mounted behavior.
+
+### Shared prepare for mirrored mounted replacement: not adopted
+
+The trial `fa1d30cb` used one bounded Pool prepare for the immutable
+namespace closure and selecting root. Its checked model required exact
+prepares on both members and the final mounted barrier before success;
+an attempted prepare error could not take the serial path. The model
+assumed the Pool verified the named dependencies and the two members.
+It did not prove physical persistence or that a rename would qualify.
+
+Against `e71cfc76`, both offline-built default packages passed all eight
+mounted replacement cases on stock Linux `7.0.0-44-generic`. These covered
+Strict and Writeback, surviving hard links and last open links, owner
+loss, and `EIO` at the final member sync. The separately traced pinned
+`generic/001` copy chain reached shared selection in 29 of 200 rename
+callbacks, versus none on the baseline. Three untraced runs per package
+had medians of 44.278 s baseline and 43.321 s trial. The 2.2% difference
+was smaller than the spread within either set. Stock `syncfs` was not
+scored; clean exports and the independent copy check passed in each run.
+
+The trial was not merged. It still folded the full root and did not show
+a repeatable performance gain. The mounted copy-chain performance gate
+stays open. A different approach must cut materially more root or
+reclaim work without weakening two-member recovery or the final barrier.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Checked model source | `4c7dbd99ead3c551cfc4c6aca9fae654a3e21dfa25a85e480a8616dc654d4a4c` |
+| Replacement and copy-chain runs | `40dcd3433c959543760b379dc1af0cd8df90d4343642332cb58e1c10f8447ce3` |
+| Paired path trace summary | `0ca188dc47b928231c3fe5aaa107b928687a851f33caa3cdf90a379d000f3bfe` |
+
+The [mounted replacement control](../validation/mounted-rename-final-sync/README.md)
+passed all eight replacement cases on the offline-verified `1fbc5aed`
+CLI, Linux `7.0.0-44-generic` and two 1 GiB loop members. Both Strict and
+Writeback recovered exact names, inodes, link counts and bytes after
+owner loss. Each mode checked a displaced file with a last open link
+and one with a surviving hard link. The final-barrier `EIO` arms
+refused another rename and directory sync; cold import recovered the
+already-selected replacement. The unchanged vacant rename and timestamp
+controls passed in both modes. This qualifies the existing root-folding
+path as a control, not intent-log replay or a speedup.
+Run log SHA-256: `fa44573e97fa1e01cbb0be22233a4cf70dc8ef9b853fdc28af91a61fdf828fa5`.
 
 **Taken — session four, local mounted rename verification:** recheck the
 copy-chain row on the installed integrated master build and verify the
@@ -13649,6 +17452,27 @@ copy's failure behavior. Keep the current serial Store barriers: a worker
 per batch did not produce a repeatable gain. This is separate from reclaim,
 strict checkpoint prepare, and the multi-parent buffered close path.
 
+**Not landed: reusing the checked plain copy buffer.** The installed
+control and candidate both returned `EIO` on an injected member seal
+failure, preserved the empty destination, and recovered the exact sparse
+copy after a retry and owner loss. Reusing the private buffer avoided two
+128 KiB copies and two allocations in the encoder for the two-leaf copy.
+The counter does not measure other allocation, I/O, or barrier work.
+
+The pinned `generic/001` row and copy witness passed in all six runs on
+Linux `7.0.0-44-generic`. Control row times were 45.73, 41.89, and 41.92 s;
+candidate times were 44.96, 44.18, and 46.19 s. The candidate lost two of
+three pairs, with a 44.96 s median against 41.92 s for the control. Keep the
+current implementation. These were stock-kernel diagnostics with separate
+clean export, not a forwarded `syncfs` or OpenZFS comparison. Bounded copy
+placement and shared reclaim remain open.
+
+| Trial artifact | SHA-256 |
+| --- | --- |
+| Installed control CLI (`tidefs/tidefs@9052530a`) | `feb07ae67f7b80b79a2200533a8aa9091a8c4a0c50ffc477d6a9b55bb5063405` |
+| Installed unshipped candidate CLI | `5517b7da6dee377312f4317c52aea10f6dd799c0e8dee43855bc9387d675af2e` |
+| Matched row and seal results | `6e75b53441182eb3cf72a17e2e48daa3d54c77895306f9afdd968b352dbe6fd0` |
+
 A separate stock-kernel trace on the installed `tidefs/tidefs@83f6647c`
 completed the pinned copy-and-rename row and its independent copy witness.
 Among 33,396 events with no loss, 1,807 copy requests took 10.028 s,
@@ -13892,6 +17716,35 @@ not qualify the full archive, per-close equivalence, or physical durability.
 
 Comparison log SHA-256:
 `dae99edb981fef06cedbacbeb814e914e35ef9f4847363ab66389d0a4addd96c`.
+
+<a id="independent-offline-selftests-064c30aa"></a>
+
+**Independent offline repeat: the fixed mirrored archive still misses the target.**
+The default offline install from `tidefs/tidefs@064c30aaf4d16c35777e7eb1d45a80f802d68d00`
+ran three alternating pairs against OpenZFS on equivalent loop mirrors on
+Linux `7.0.0-44-generic`. Both ran the unchanged Linux 7.0 selftests slice:
+`tar --no-same-owner -xpf`, then `fsync` on each file and directory. All six
+arms verified 5,198 paths and 25,128,021 bytes twice after clean export and
+fresh import.
+
+| Mirror | Extract through explicit sync (s), in run order | Median (s) | Range / median |
+| --- | ---: | ---: | ---: |
+| TideFS strict FUSE | 26.211227 / 25.542447 / 25.569548 | 25.569548 | 2.62% |
+| OpenZFS | 1.109893 / 1.126298 / 1.123309 | 1.123309 | 1.46% |
+
+TideFS took **22.76×** as long. The separate extract medians were 22.520 and
+0.566 s; explicit sync medians were 2.743 and 0.246 s. Both sides used the
+same application sync calls, but the result does not establish equivalent
+ordinary-close guarantees. It identifies no causal change from the earlier
+21.90× bracket and does not qualify the full archive or physical durability.
+The full unpack still has a 600-second limit.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Archive | `a27d3e81042d451d4f4a0544ce661bec0aa36a73f0869b11f88d02b1ea7c8f4b` |
+| Path, metadata, and byte oracle | `f7f34cf9ae50d1fc823aab09fb6c6cb44fe83ede48ccd9d28af054c2388e4381` |
+| Comparison log | `fe5640c2b2d929a0d4e08e4e2ef39aaa14571cb516f5343c85fc81e5cde78eee` |
+| Timing summary | `2903a1287b2bf4a1bed81cd2c90d4d3d204db8da9e4ff96d9976bb8db211fa87` |
 
 <a id="combined-installed-source-tree-slice"></a>
 On the default install from `tidefs/tidefs@787b0239`, the directory
@@ -14218,17 +18071,214 @@ performance gate remains open.
 
 ### Share the last free space across mounted datasets
 
+<a id="mixed-file-grants-after-mirror-rebuild"></a>
+
 **Taken — session two, recover mixed file grants and volume data after mirror member loss.**
 After the guest acknowledges both file prefixes and the volume fill, remove
 one member. Rebuild from the read-only survivor onto a blank device, then
 reimport the pair and finish both reservations. Check the acknowledged volume
 and both files again after guest loss. No writable degraded service is implied.
-The reproducer (`--mirror-grant-cut --mirror-grant-rebuild --jq /usr/bin/jq`)
-reaches a read-only survivor on two 96 MiB members after a 63 MiB volume fill
-and 4 MiB synced in each reserved file. The same-size replacement is refused:
-replicated payload write failed and rollback was incomplete. No successor
-topology was acknowledged. The healthy-pair control passed both guest cuts.
-Recovery on the replacement pair is not qualified.
+The rebuild no longer writes a second copy of an already verified payload
+back to the surviving member. It writes and rereads the blank replacement,
+then commits the new placement receipts. A cold import admits normal
+checkpoints only after both members match the completed topology.
+
+With two 96 MiB members, `--mirror-grant-cut --mirror-grant-rebuild` now
+reaches a writable pair. Both 4 MiB file prefixes and the 63 MiB volume
+prefix survived the cut and rebuild. On an independent default install
+of `tidefs/tidefs@debaa3c4`, both balances reopened at 4 MiB, but a write
+into the second file's reservation returned `ENOSPC` at offset 4,755,456.
+The healthy control on the same package and member size spent both grants
+and recovered exact files, volume, and zero balances after the second
+cut. The rebuilt pair did not reach that cut. The remaining defect is
+usable reserved space after replacement, not loss of the acknowledged prefix.
+
+The independent `tidefs/tidefs@ea1c26be` retest includes the
+[full-mirror release and reuse fix](#installed-indexed-vfs-and-local-volume-lifecycle).
+The healthy control again spent both reservations and recovered all bytes
+and zero balances after the second cut. The rebuilt pair reopened both
+4 MiB balances and all acknowledged data, but hit `ENOSPC` in the second
+reservation at offset 4,784,128, before that cut. The rebuilt refusal
+console SHA-256 is `a2d99b5d1c603ef55e7bf0f63bc319549be1ac2bd659e1bf79347183dd00d968`.
+
+A read-only check of the retained `e9c1ffe4` images authenticated the
+selected raw inventory. Both healthy inventories were 252,717 bytes;
+the survivor and replacement inventories were 793,756 and 707,216 bytes.
+The healthy images were taken after the second cut and cold export; the
+rebuilt images were taken after the failed write and shutdown. This
+comparison does not show what changed before the write resumed.
+The image check SHA-256 is `024ef9322faf152d7f94b9c671159ec823c7774967c878cc320b392e58acda1a`.
+
+A second `tidefs/tidefs@ea1c26be` test forked both arms from the **same**
+first-cut images. Before either resumed writing, the rebuilt survivor
+still selected the original 231,611-byte inventory but had appended
+1,460,637 bytes of framed records in the same window. The blank
+replacement selected a serial descriptor chain with no inventory
+checkpoint. The healthy pair spent both reservations and recovered all
+acknowledged bytes and zero balances after the second cut. The rebuilt
+pair again recovered both balances and prefixes, then returned `ENOSPC`,
+this time in file 0 at offset 4,734,976. The read-only image comparison
+measures framing and selected metadata, not the live placement quote.
+The rebuilt survivor kept the healthy append prefix byte for byte. Of
+its 1,460,637 extra framed bytes, 2,285 placement receipts accounted for
+1,300,165 bytes. This counts framed records before replay; it does not
+show how many receipts a safe checkpoint may omit.
+
+A private logging-only build of `tidefs/tidefs@ea1c26be` replayed both
+retained arms without modifying the inputs. The healthy pair spent both
+reservations and recovered exact bytes and zero balances after the second
+cut. The rebuilt pair failed at the same file and offset. The rejected
+write needed 29,666 bytes with 4,360,988 bytes protected for other claims.
+The survivor's checkpoint planner needed a 7,519,639-byte successor
+window, including reserve and framing. It found only 6,565,888 bytes,
+less than the current 7,444,398-byte window remainder, and selected
+nothing. The replacement's window could not pay the survivor's deficit.
+This identifies the refusal; it does not show which history can be
+safely dropped or whether another layout can fit. Check that the selected
+rebuild history leaves enough checkpoint room to spend both remaining
+grants, without discarding still-reachable receipt evidence or weakening
+the cut and retry rules. Then replay both matched arms through the second cut.
+
+The private diagnostic was not a shipped build. Replay log SHA-256:
+`46c235245f9de6e5370b99034a60095eff60c8960bf24d9c43838b4b728e2b0e`;
+framed append breakdown SHA-256:
+`22367b8b6e8918ffa9a01a461e61ea65528cb123640d483ab3f401020be3eaed`.
+
+| Matched test artifact | SHA-256 |
+| --- | --- |
+| Before-resume image check | `e19650ae2b6fac09411b1ecf96a8ae43e28d2c3487705965664840b43d470c6c` |
+| Matched resume log | `abacdb37b32af2f984d9829dc6f85fdaa54af155916f0b8d99d5e2d1e3d4d0cb` |
+| Rebuilt refusal console | `4e2fe1232998540573f72003af5b97c9977266feffba77d90fd2c57a367820cf` |
+
+<a id="offline-rebuilt-grants-missing-receipt"></a>
+
+**December 12: rebuilt-pair grant recovery still fails after the history change.**
+An independent authenticated offline install of `tidefs/tidefs@3f14aefaf5d4e1b8c2b345fde4fac4672ca65d11`
+repeated both 96 MiB raw mirror arms, including the two grants and the
+acknowledged 63-block ublk prefix. The healthy arm spent both grants and
+recovered the exact file and volume data with zero balance after the
+second VM cut. The rebuilt arm recovered both first-cut file prefixes,
+the ublk prefix, and the remaining 4 MiB balance. The resumed write to
+file 0 returned `EIO` at byte 4,587,520; background reclaim reported that
+a strict read could not find a target receipt copy and required reopen.
+The run did not reach the second acknowledged cut on the rebuilt pair.
+This differs from the earlier `ENOSPC` refusal. The console identifies the
+reclaim failure, not which receipt is missing or why. Session two retains
+the rebuild lane. Check receipt identity and copy placement before changing
+reclaim eligibility, then repeat both arms through the second cut.
+
+A fresh default install of published `tidefs/tidefs@d6020596` repeated the
+failure after `5e4b2d6e` stopped older-roster receipts from acknowledging
+file cleanup. On stock Linux `7.0.0-44-generic`, the healthy pair again
+recovered the exact 8 MiB file total, 63 ublk blocks, and zero balance after
+the second VM cut. The rebuilt pair reopened with 4 MiB unspent and the
+same exact data as before the first cut, then returned `EIO` at byte
+4,587,520 with the same missing-target-copy message. This install predates
+the ordinary retry and queue-credit changes (`698a70a3`, `72f013dc`). It
+was not an empty offline receiver. Combined verification is separate.
+
+| Published `d6020596` run | SHA-256 |
+| --- | --- |
+| Installed CLI | `7576a377cb29f2976b294ca28cce3e6dca38921ddcf59488249ef737a53b6da6` |
+| Healthy arm | `0c5dcd9573d02738c488b41e17d4bf0dc895b8f3b94e55cde3c13eb4d3e25f74` |
+| Rebuilt resume console | `ea4a9c3608cded934c49397de5f0dda92d967e3adda115da416f426a748331a4` |
+
+The fresh default package at published `tidefs/tidefs@01d65ff7` includes
+both `698a70a3` and `72f013dc`. Both arms reopened with the exact first-cut
+file and 63-block ublk prefixes and 4 MiB unspent, but neither completed the
+second write phase. The healthy pair returned `EIO` on the first resumed
+write (file 0, byte 4,194,304); mounted reclaim reported `ENOSPC` and
+required reopen. The replaced pair returned `EIO` on file 1 at byte
+4,202,496; mounted reclaim still reported a missing target receipt copy.
+No second cut ran. The healthy failure is new relative to `d6020596` under
+the same fixture and stock kernel. The combined run does not attribute it
+to an individual commit.
+
+| Published `01d65ff7` run | SHA-256 |
+| --- | --- |
+| Installed CLI | `70daba0b8b9ea792460e0a3eff8f93d2ab5c1cf72b1c40e323024c336e8b7213` |
+| Healthy resume console | `c4a5f9be267b4117fa1ed82a19d2863edeccd782918b533cf145a85d820da184` |
+| Rebuilt resume console | `282fb0ec32b24e88063ccef576c98874262a6ba40836181b9af12691049da999` |
+
+The direct comparison of published `tidefs/tidefs@64767aff` and its direct
+successor, `tidefs/tidefs@72f013dc`, did not reproduce the
+healthy failure. Both default installs ran the same fixture on stock
+Linux `7.0.0-44-generic`. Each recovered the first 4 MiB of file data and
+63 acknowledged ublk blocks, spent the remaining 4 MiB grant balance,
+and recovered all 8 MiB of file data and the same 63 blocks after the
+second VM cut. The queue-credit guard alone did not reproduce the failure
+in this run. Keep the combined failure open: repeat `01d65ff7`, then
+compare the intervening mounted filesystem changes if it recurs. Keep the
+reserved grants and strict receipt checks intact. The direct comparison
+ran only the healthy arm, not rebuilt recovery or an empty offline install.
+
+| Direct comparison, December 12 | SHA-256 |
+| --- | --- |
+| Installed CLI before | `7058cbbf87495ae517e3fdeda079316c2e2b23b2c2509b68074e528277eed65d` |
+| Installed CLI after | `f0bafaafd85a3101c3f0e5dad226d1ad37c33566dbcb965f3c1c1df595e89c41` |
+| Identical healthy-arm logs | `0c5dcd9573d02738c488b41e17d4bf0dc895b8f3b94e55cde3c13eb4d3e25f74` |
+
+The nine checked statements in `MissingRebuildRead.v` constrain retirement
+under verified evidence. They do not prove that the installed rebuilt pair
+can supply each receipt copy or fulfil its advertised grants.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Offline manifest | `132b59a49350f851b6bf8fd8a31a24d891c3ab491bdd3bb63d72fd20a9b26ec9` |
+| Healthy arm | `0c5dcd9573d02738c488b41e17d4bf0dc895b8f3b94e55cde3c13eb4d3e25f74` |
+| Rebuilt resume console | `c077575c7a5b1f368faab7f01ded8cd795677461d4592596f3fcfbda1483baf2` |
+| Rocq log | `4f2ea768a5c1fbda197d72050b8c6d423ba3f8b39efe9f6256b49cee3cdb1862` |
+
+The earlier `debaa3c4` package passed the [blank and partial replacement cuts](../validation/power-cut/README.md#missing-mirror-member-cut-during-rebuild)
+on 128 MiB members. A fresh recovery-only mount refused a different target
+without changing the media. Retrying the same target kept its identity;
+a fresh read-only mount recovered the live files and retained snapshot
+exactly. These guest cuts do not establish physical power-loss behavior
+or reservation capacity. The six checked claims in `MissingRebuildRead.v`
+cover abstract admission and selection, not the allocator's available space.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `32ca91335ec1b769eeac47295277022ee433945ab67228021b38231aded582af` |
+| Four-arm guest-cut results | `b268abfca9dfa0dd1151018a417ca2f43a1fa5e7f3f020098aebe9bd86b113b2` |
+| Rebuilt-pair refusal console | `515ed4582b922058aae13ff72901ab279ea24204c865259120d928c74d8cd3fd` |
+| Healthy mirror run | `0c5dcd9573d02738c488b41e17d4bf0dc895b8f3b94e55cde3c13eb4d3e25f74` |
+
+After a committed rebuild, the surviving member can retain one payload with
+receipts from both the old and new pair. Reclaim now checks the member IDs,
+receipt order and payload digest before dropping that history. A snapshot
+pin on either member keeps the pair, as does an unexpected third receipt.
+This fixes which obsolete objects a checkpoint can retire; it does not make
+an interrupted new write complete or guarantee space to spend a reservation.
+
+If the current payload and receipt have already been retired, the file cleanup
+queue cannot count the older receipt as a second acknowledgement. A checkpoint
+leaves that queue entry pending. If a named root still needs the unverified
+history, the checkpoint also keeps the root's ancestry. The cold-reopen test
+checks that the surviving receipt keeps its sequence and exact bytes even if
+compaction moves it. Spending both file reservations after replacing a mirror
+member remains unverified: the mounted write can still return `ENOSPC` or `EIO`.
+
+When a paged file cleanup queue shrinks, its new pages and Pool root must fit
+without spending outstanding file reservations or pending writes. With only
+the reserved 1 MiB available on a two-member mirror, cleanup now defers before
+either member appends. Reopening kept the same queue, file and reservation.
+This checks refusal under a low-space threshold, not a full rebuild or a
+successful write into that reservation.
+
+A queue page can recur when a later root needs the same entries. On one
+rebuilt pair the survivor could not fit its next checkpoint, but the
+replacement retired the page. A file sync then failed because the strict
+read found only one receipt. When both members try to retire a shared
+immutable name and only one plan fits, the Pool now leaves both inventories
+in place. A cold read on two raw files checked the original page and receipt
+with each member in turn short of room. This decision precedes the first
+write. It cannot make two independent selector writes atomic.
+
+A fresh Linux guest cut and rebuild recovered both file prefixes, both
+4 MiB balances and the 63 MiB volume prefix. The resumed write to file 0
+returned `ENOSPC` at byte 4,354,048. The rebuilt pair still needs room to
+spend the grants before the second cut can verify the final data.
 
 **Mirrored reservations survive guest loss without a preparatory reimport.**
 On two 96 MiB raw devices, a sibling volume could sync 63 MiB before a file
@@ -14769,6 +18819,168 @@ all three mounts. This checks residency isolation and read correctness, not
 tail-latency isolation: the rereads may have hit the Linux page cache. It
 does not qualify mounted performance or a node-wide or cluster-wide limit.
 
+**Designed — reserve directional service for rebake and ingest drain.**
+The [deferred service budget](design/deferred-service-budget.md) reserves
+foreground, control and durable drain service before allowing an optional
+step on a shared bottleneck. Missing bounds or excessive blocking refuse
+before issue. An outstanding step carries its charge into the next
+window. The mounted service bound and performance comparison remain open;
+no worker, carrier or Store behavior changed.
+
+**The signed rebake fixture refuses a known short grant before source copy.**
+On Linux loop devices, a shortage of one staging barrier, one selection
+write, or one selection barrier issued no member calls at capture and did
+not start a copy worker. The funded control selected and reopened the
+successor. The exact per-step debits and the mounted gate are unchanged.
+
+**With a busy peer, CPU locality traded aggregate bandwidth for foreground tail.**
+The [paced-reader comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-under-independent-read-load)
+moved only the foreground client. Across eight loaded pairs, sharing
+the carrier vCPU lowered foreground p95 by 2–17% but cost 0.5–9.8% of
+aggregate bandwidth. Neither placement met every deadline. Evaluate
+shared-worker placement against both objectives; no default change.
+
+**Serial span reads were faster with the client and carrier on one guest vCPU.**
+The [pinned comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-for-the-serial-span-handoff)
+improved untraced 128 KiB throughput by 11–28% in eight matched pairs.
+The paired traces saved 33–57 µs outside the backend, mostly before
+the fetch and after commit submission. This does not qualify pinning
+under contention or establish OpenZFS parity. No runtime change.
+
+**The kernel-slot write was a small part of the remaining ublk handoff.**
+The [tag-matched carrier trace](../validation/auxiliary-pack-zvol/README.md#split-the-carrier-time-around-the-backend)
+put the slot write at 15 µs of 126 µs outside the backend on the saved
+128 KiB span build. Client entry to fetch and commit submission to
+client return were larger. The trace does not isolate scheduling or
+qualify a new transfer mechanism. No runtime change.
+
+**The bounded member span shortened the backend, not verification.**
+A [separate Linux trace](../validation/auxiliary-pack-zvol/README.md#separate-backend-time-after-batching-member-reads)
+saved 35–71 µs inside the backend across three 128 KiB pairs without
+changing the number of named verifier calls. The span still spent about
+115 µs per request outside the backend. The per-call verifier probe
+cost too much to estimate production CPU time. No runtime change.
+
+**Not shipped — bounded canonical member body reads.** The
+[Linux ublk comparison](../validation/auxiliary-pack-zvol/README.md#compare-bounded-member-body-reads)
+cut a sampled 128 KiB request from 38 to 10 member reads without changing
+bytes read. It preserved frame integrity checks and exact fallback.
+Median throughput rose 29% against the same-build control but reached
+only 41% of zvol throughput at 2.76× its p95. The reference exceeded the
+noise allowance. Keep the candidate at `tidefs/tidefs@8d590a71e` on
+`experiment/canonical-member-body-span`; no runtime change on `master`.
+
+**Fresh auxiliary packs reduce read calls, not authority checks.**
+The [ublk syscall trace](../validation/auxiliary-pack-zvol/README.md#attribute-the-io-a-fresh-pack-leaves-on-the-read-path)
+cut late 128 KiB reads from 38.5 to 13.5 positioned calls per request,
+but raised bytes read from 166 to 178 KiB. Packed reads still checked
+roots and bindings. The builder also read, wrote, synced, and verified
+its copy. No runtime or placement policy changed.
+
+**Fresh auxiliary packs did not earn automatic admission for this trace.**
+In the [four paired ublk runs](../validation/auxiliary-pack-zvol/README.md#measure-fresh-pack-payback-from-attachment),
+only one pair saved caller wait and kept p95 from rising in both windows.
+Every packed run reported over 62,000 frame hits and no pack fallbacks.
+All reads were exact, and clean detach removed the packs. Keep the
+member route as the default; no runtime or planner behavior changed.
+
+**Mounted attribute reads borrow the inode ARC record.** A lookup copies
+only the selected value, and listing names no longer copies the values.
+In four paired Linux FUSE development runs, reading one byte then listing
+names beside eight 48 KiB values rose from 2,385 to 3,052 pairs/s at the
+median. Median p95 fell from 451 to 347 µs. Both builds had 3,072 hits
+per run. These figures cover 1,024 warm pairs per run on one descriptor,
+not release builds or unrelated workloads.
+
+**Repeated inode lookups can reuse a clean slot at the byte limit.**
+Across four [mounted pairs](../validation/mounted-ram-admission/README.md),
+256 repeated attribute reads went from 1,024 ARC misses to 1,024 hits per
+run. The quiet sibling kept its charge. An unfunded larger refill at the
+entry limit still left all three charges intact. One syscall can trigger
+replacement. Scan resistance and release performance remain unqualified.
+
+**Taken — Pool cache delivery:** charge the backing vector of FUSE negative
+name replies to the mounted inode allowance. Check Linux FUSE miss, expiry,
+and creation over a cached miss without changing lookup authority.
+
+**Shipped — charge the FUSE attribute-reply table to the mounted inode allowance.**
+The Linux FUSE test kept the full charge after invalidating one reply
+without shrinking the table. At nine live replies the table had shrunk
+from 33,040 to 8,272 bytes; removing the last reply released the rest.
+The sibling's charge was unchanged and the mounted permissions were exact.
+Denied table growth leaves the existing replies in place.
+
+**Taken — session 1550, balance recent and frequent inode ARC records.**
+Use the mounted owner path to check whether a scan displaces records that
+readers reuse. Fix the local ARC's byte target and victim selection in
+`inode_cache.rs`, keeping its current governor and authority checks.
+
+**Pool status shows current inode ARC contents.** The mounted sibling
+check saw 87 frequent records and 10 history entries. Unmounting the
+child dropped two records and 49,421 bytes of record weight without
+losing the child's activity counters. Text and JSON agreed. The ARC
+charge excludes other users of the inode allowance and is not RSS.
+
+**Inode ARC activity is visible per Pool.** `pool status` now separates
+recent and frequent hits from misses that found only eviction history.
+The mounted sibling test saw 553 hits, 137 misses and 50 budget refusals
+while reading 93 large attributes and a quiet child. Child hits survived
+detach, and reimport reset the counters. No entries were evicted in that
+run; it does not measure reuse of eviction history or latency.
+
+**Mounted read-cache activity is visible per Pool.** `pool status`
+reports whole-file probes, bytes served, fills, refusals and removals in
+text and JSON. Mounted reads checked eviction, overwrite, cold reopen,
+two refused 64 KiB fills and totals across a sibling unmount. Counters
+exclude Linux page hits. Samples span mounts, not a single instant;
+use matched timings before inferring any speedup.
+
+**Resident Linux pages left no FUSE READs for the daemon cache to save.**
+In the [mounted comparison](../validation/mounted-ram-admission/README.md#measure-retention-with-resident-linux-file-pages),
+the cold-page control issued 48 FUSE READs per arm; the resident trace
+issued zero with either host slot policy despite 532 member preads in
+both arms. Across three untraced resident pairs, offered read p95 fell in
+only one. All synced writers reopened exactly. No wider admission or
+runtime change.
+
+**Designed — measure an added serving action against the active policy.**
+The [marginal payback design](design/adaptive-marginal-payback.md) prevents
+solo wins from being added when actions share demand or a bottleneck.
+Keep incumbents fixed in the two comparison arms and reject evidence when
+a recorded context changes. No runtime or joint carrier result.
+
+**Changing Linux page residency did not qualify wider daemon-cache admission.**
+In [four timed FUSE pairs](../validation/mounted-ram-admission/README.md#check-payback-when-linux-page-residency-changes),
+retention improved reader p95 in both windows but never improved both
+reader and synced-writer p95 in both. All eight writers recovered exactly
+after owner loss. Keep the cache policy unchanged.
+
+**Payload retention helped both queues on one mounted Pool.**
+With [inode retention held fixed](../validation/mounted-ram-admission/README.md#share-one-pool-owner-with-the-synced-writer),
+adding payload retention reduced reader and synced-writer p95 in both
+windows of four pairs. All eight read-only reopens matched after owner
+loss. This fixed-demand case does not qualify wider admission.
+
+**Payload retention refilled correctly after a synced edit.**
+In [four same-Pool timing pairs](../validation/mounted-ram-admission/README.md#invalidate-the-retained-file-between-windows),
+all first reads after invalidation and all eight clean reopens returned
+exact bytes. Charged wait fell 2.7–6.1%, but writer p95 rose in one window.
+This tests invalidation, not capacity eviction. Keep the current policy.
+
+**Repeated reads can replace cold data in the same Pool.** In both
+three-dataset mounted cases, the first refused 64 KiB fill left every
+charge intact. Its repeat displaced one cold 96 KiB sibling entry and,
+when locally full, one 4 KiB local entry. The next two probes hit across
+an unmount. All three datasets reopened exactly. Busy or unsuitable
+siblings can still leave repeated reads uncached. These checks cover
+admission and accounting, not throughput or tail latency.
+
+**Payload retention did not pay back at the dataset byte limit.**
+The [mounted capacity trial](../validation/mounted-ram-admission/README.md#evict-a-file-at-the-existing-dataset-byte-limit)
+verified eviction, exact refill, and all eight clean reopens. Writer p95
+rose in five of eight windows, and charged wait rose in three of four
+pairs. Keep the current policy.
+
 The [adaptive serving payback design](design/foreground-storage-redesign.md#measure-payback-before-changing-the-serving-path)
 uses matched, completed demand and a positive margin before proposing
 optional retention, a read grant, or a tier move. It keeps tail latency,
@@ -14796,6 +19008,33 @@ improved read service p95 in none of the pairs and combined wait in only
 one. Guest CPU steal remained 20–24%. Do not extend admission
 from these results. No runtime policy changed.
 
+**Mounted inode ARC charges resident table capacity.** Linux FUSE charges
+allocated resident slots and the inode index to the existing 4 MiB per-dataset
+and 8 MiB Pool inode allowances, including unused capacity. If the governor
+refuses growth, the existing residents stay in place and the read can still
+return authoritative bytes. The cache returns table credit when its last
+resident leaves. A detached inode keeps its own charge until disposal.
+
+The [mounted pressure test](../validation/mounted-ram-admission/README.md)
+returned 93 exact extended attributes with the busy dataset under its cap and
+the quiet sibling steady at 51,381 bytes. Detach removed only the sibling's
+charge. A separate three-dataset test returned an exact attribute and left
+all charges unchanged when a refill did not fit. These checks cover retained
+cache allocations, not transient allocations, process RSS or cluster-wide RAM.
+
+**Mounted inode ARC history spends the existing RAM allowance.** Linux
+FUSE charges the buffers that remember evicted inode IDs to the same
+per-dataset and Pool limits as resident inode state. If there is no room
+for more history, a funded inode replacement still succeeds. The cache
+returns the buffer's charge when the history lane becomes empty or the
+cache is cleared.
+
+The [mounted pressure test](../validation/mounted-ram-admission/README.md)
+read 93 exact extended attributes with the busy dataset below 4 MiB and
+no change to the quiet sibling's charge. Detach and read-only reopen
+also passed. This covers the history buffers, not allocator RSS or
+cluster-wide RAM. It does not qualify performance.
+
 **Taken — Pool cache delivery:** measure backend I/O and latency for repeated
 4 KiB reads through an ordinary named ublk volume, including two readers
 that share a Pool, against a matched OpenZFS zvol. Separate immutable map
@@ -14810,6 +19049,93 @@ managed block reader was killed. The existing FUSE mount still read exact
 data without retention. After the source returned, quorum still reported
 the exact lost reader grant and refused a distinct writer. The clean-return
 control also passed. No runtime, cluster budget, or fencing policy changed.
+
+**Linux rebuild-only FUSE mounts share the configured host RAM budget.**
+With one slot held by an ordinary Pool, the old degraded mount retained
+64 KiB of payload. The fixed mount retained no payload or inode-cache
+weight and returned the same exact bytes. It stayed uncached after the
+slot was released; a fresh rebuild-only import reserved the slot and
+completed a receipt-backed mirror replacement while remaining read-only.
+Both mounts exported cleanly and the replacement reopened with exact
+bytes. The two missing-member rebuild interruption tests also passed.
+This changes local retention, not rebuild custody or cluster-wide limits.
+
+**Local Linux FUSE snapshot exports share the host RAM budget.**
+With one configured 40 MiB slot, the old snapshot export left the slot
+free for a live mount. The new export reserves it when available and
+returns exact snapshot bytes without retention when a live mount holds
+it. A fresh snapshot can take the released slot, and a live contender
+then reads without retention. After unmount, a read-only import returns
+the distinct, newer live bytes. This covers the local daemon cache, not
+kernel page-cache memory, clustered FUSE, or a cluster-wide limit.
+
+**Linux ublk can verify hard inode ceilings for auxiliary packs.**
+`--pack-quota-max-inodes PROJECT_INODES:GROUP_INODES` extends the existing
+block ceiling checks. The [ext4 carrier test](../validation/auxiliary-project-quota/README.md#require-enforced-hard-inode-limits)
+refused missing or excessive inode limits before export. When the
+project limit rose after sync, an attach-only control published the
+pack; the fixed worker discarded it and released its charge. A rise
+before staging prevented a new allocation. The open device still read
+exact bytes, and copying worked after restoration and a fresh attach.
+This does not make live quota edits atomic or add cluster accounting.
+
+**Linux ublk resumes auxiliary copying after a shared inode quota refusal.**
+In the [ext4 carrier test](../validation/auxiliary-project-quota/README.md#share-an-inode-limit-across-two-pools),
+the kernel refused an anonymous pack at three of three inodes while only
+20 of 64 KiB were charged. Unlinking the first pack did not release its
+charge while a descriptor stayed open. The second volume read exact
+member bytes and installed a verified pack on the same ublk device after
+the last close, without a write or reattach. Both members reopened with
+exact data. This verifies an existing ext4 limit; no runtime change.
+
+**Linux ublk rechecks the auxiliary owner marker without quota options.**
+The old worker published a synced pack after a foreign marker appeared
+and made two anonymous-create attempts when the marker was added before
+staging. The fixed worker discarded the synced stage, released its quota
+charge, and made no new create attempt. The open device still served
+exact bytes. A fresh attachment refused the foreign marker, then built a
+verified pack after the rightful marker and quota options were supplied.
+These checks do not make operator changes atomic with publication.
+
+**Linux ublk rechecks initially unmarked auxiliary quota directories.**
+When a foreign owner marker was added after the anonymous pack synced,
+the old worker published the pack. The fixed worker discarded it and made
+no new allocation attempt when the marker was added before staging.
+The open device still read exact member bytes; a fresh attach refused the
+foreign marker and worked after the rightful marker was restored. The
+restart regression also confirmed that a stranded pack stays charged but
+is not adopted. This does not make administrative changes atomic with
+allocation or linking, and does not change unconfigured attachments.
+
+**Linux ublk rechecks the staged auxiliary inode's quota IDs before linking.**
+On ext4, a group change after sync moved the 12 KiB charge without changing
+the directory or its owner marker. The old worker linked the pack anyway;
+the fixed worker discarded it and released the charge. The open device
+continued to return exact member data, and a fresh attachment used the
+configured group. This checks publication, not administrative changes after
+publication or cluster-wide accounting.
+
+**Local FUSE root remount preserves the import's coherency profile.**
+On Linux, the old build retained 64 KiB of payload after remounting a
+strict root. The fixed build retained none. Both ran on the same Pool
+owner across detach and remount and returned exact bytes. The owner kept
+its host RAM slot; the neighboring Pool stayed uncached until a fresh
+import after export. Child mounts, writeback admission, and detach rules
+are unchanged.
+
+The auxiliary S3 mirror compares the signed full-object GET with the
+verified upload in 8 KiB chunks. It credits the object only after an
+exact match, HTTP 200, successful transfer, and a current worker check.
+On Linux ublk, the [readback fixture](../validation/auxiliary-project-quota/README.md#verify-a-mirror-without-buffering-a-second-pack)
+rejected four invalid responses and credited one exact 536,576-byte
+object. The control made two allocations of at least 512 KiB during the
+final GET; the candidate made none. Both local blocks and the full cold
+reopen remained exact. Stalled and obsolete GETs still cancelled cleanly.
+This does not change foreground range reads or measure cutover latency,
+total process memory, or network performance. Control log SHA-256:
+`1a07a6a8a0e10bb8f5caba0ab7d0bb7971367760b0bb3eede396c6ea9d990ca6`.
+Candidate log SHA-256:
+`cec6a9461fea281f02fe7f428d45728866d19b16980b3842f570e8e97ce32179`.
 
 Managed Linux ublk readers now lock the dataset allowance on `slot-0`,
 outside its payload cell range. In the [same-dataset regression](../validation/clustered-ublk-cut/#check-the-dataset-lock-across-count-file-replacement),
@@ -14836,6 +19162,14 @@ device read exact bytes and committed a synced write on its virtio member.
 A fresh boot without NVMe reopened the exact root read-only. No runtime
 changed. This does not qualify physical flash performance or power loss.
 
+**Shipped — recheck the admitted auxiliary quota owner before unlink.**
+After the directory marker changed, the old Linux ublk attachment unlinked
+its pack on detach. The fixed attachment kept the same inode, bytes, and
+quota charge. Its sibling kept serving from its own pack, and both volumes
+reopened with exact member data. Retrying directory sync after an unlink
+does not issue another unlink. The check observes the marker; it does not
+fence concurrent edits.
+
 **Shipped — recheck the admitted auxiliary quota owner before create and link.**
 On Linux ublk with ext4 quotas, changing the owner marker after anonymous
 sync left the pack unnamed and released its charge. Removing the marker
@@ -14852,6 +19186,58 @@ new inode. The attach-only control allowed both. The mounted volume still
 read and wrote exact data; after restoring the quota, a fresh attachment
 installed a verified pack. The checks do not fence concurrent quota edits
 or qualify physical NVMe or cluster-wide accounting.
+
+<a id="installed-standalone-warm-block-read-gap"></a>
+
+**Open — session four, ordinary named ublk warm direct reads.** On the
+installed default `tidefs/tidefs@e05c7965` and Linux `7.0.0-44-generic`,
+three alternating batches per carrier each checked 65,536 exact 4 KiB
+replies at queue depth one. Median TideFS throughput was 2,629 IOPS versus
+12,126 on OpenZFS; p95 was 0.443 versus 0.094 ms. The reference varied by
+6.35% in IOPS and 5.92% in p95. This did not pass the performance gate.
+
+The [carrier trace](../validation/standalone-zvol-read/) counted seven
+member reads and 68,415 requested bytes per populated reply, including a
+65,664-byte read for the allocation and its trailer. The mapped hole and
+absent leaf needed four and two member reads, respectively. These are
+positioned requests, not physical I/O. Live corruption of the allocation
+receipt, a payload byte outside the requested block, or the shared map
+caused refusal. Restored data read exactly. Sparse timing varied beyond 5%.
+
+| Seed layout | 4 KiB median IOPS / p95 | 128 KiB median IOPS / p95 |
+| --- | ---: | ---: |
+| Separate 4 KiB allocations | 4,495 / 0.245 ms | 773 / 1.327 ms |
+| Packed 64 KiB allocations | 2,629 / 0.445 ms | 1,498 / 0.682 ms |
+| OpenZFS zvol | 13,565 / 0.081 ms | 6,492 / 0.138 ms |
+
+All 294,912 replies were exact across six rotated orders. At 4 KiB,
+separate allocations reduced member bytes to 16,442 but increased calls
+from seven to ten. At 128 KiB they needed 101 calls instead of ten. Both
+layouts refused a damaged allocation, and reopened exactly after
+restoration. Only the separate layout could read the adjacent block
+before restoration. Reference p95 varied beyond 5% at both request sizes.
+This does not justify changing the default allocation grain. No change to
+write durability or cache policy.
+
+Two separate stock Linux probe runs checked 640 populated reads each,
+including 128 warm-up reads, on the same CLI. Each read called the
+production record digest routine six times. Of the 122–123 µs total in
+that routine per read, 104–105 µs followed the packed allocation read.
+All seven positioned reads together took 18–19 µs. Kernel probes slowed
+the workload: use these inclusive timings to locate work, not to predict
+an uninstrumented speedup or assign the remaining latency to ublk alone.
+The current record authenticates the whole allocation. A faster slice
+needs its own checked range and birth binding, as in the
+[authenticated extent design](design/foreground-storage-redesign.md#authenticate-an-exact-extent-with-one-payload-hash).
+Do not skip the full-record check for existing allocations. The read
+performance gate remains open.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Installed CLI | `0b757cd646107211c9da74b723f43d8073f089f3afae76a362b1cd5a62a7b90a` |
+| Matched, sparse, and corruption run | `fac5df8f5551b0fcb3301278bb9f706a6eb84cd156c7d40b104d38cc55e45187` |
+| Allocation-grain comparison | `90b0ac48644712ce4362bfc5dca8eda12dca9cf65a1bcce63dcd982405253021` |
+| Stock Linux read phase traces summarized | `238968b6077fb7a1773c96725e6834a2cc8d7507ed3354d6ec7b4c563a92d1a1` |
 
 Three [sustained warm-read pairs](../validation/standalone-zvol-read/) each
 checked 65,536 exact 4 KiB reads per carrier. Standalone named ublk ran at
@@ -15089,6 +19475,62 @@ both reads with a one-slot cluster cap, but hit on its repeat in the
 uncapped control. Both readers drained and returned before their sources
 returned. Replacement still requires a drained maintenance hold. The cap
 remains experimental; these runs did not measure comparative performance.
+
+**Measured, not shipped — return the cluster RAM allowance after a late ublk refusal.**
+The cross-node test masked the ublk control path after the first reader
+acquired the only cache allowance. The older prototype kept that grant committed even
+though the host RAM slot became free. The next reader needed 32 forward
+and 2 reverse RXE datagrams for each of two exact reads. The fixed variant
+returned only the unused reader's grant. A fresh reader on the other node
+needed 32/2 datagrams for its cold read and 0/0 for its repeat; both reads
+still received voter responses. Reproduce on
+`experiment/capped-peer-late-refusal` at `tidefs/tidefs@9662b9725`.
+This does not qualify performance or ship the cluster cap.
+
+**Measured, not shipped — reserve host RAM before charging cluster RAM.**
+With one 128 KiB cluster slot on Linux ublk with software RDMA, the
+control charged a reader whose host slot was full. A reader on a
+separate node had free RAM but fetched from its source on repeat reads.
+The candidate gave the first reader an ordinary read grant. The second
+reader then served exact warm reads with no peer traffic, including
+after a voter election. The first reader still fetched after its host
+slot freed; an existing grant never upgrades. Both arms drained and
+returned their grants, and a third reader reused the allowance.
+
+The candidate also passed the lost-acquisition-reply, uncapped, and
+zero-slot checks. It holds a local reservation during a capped grant
+attempt and releases it if quorum does not charge the grant. It does not
+expire an unreturned cluster charge or change the quorum protocol. The
+experiment is `tidefs/tidefs@83fcebbeb`; no admission code landed on
+`master`. These checks do not qualify latency or throughput.
+
+| Linux `7.0.0-44-generic` log | SHA-256 |
+| --- | --- |
+| Cluster first | `508ef4d56d536e696d3312ef63d0d4ca5e631f90ccbc2d210bbdaaf48b79d627` |
+| Host first | `4b59d0ce87e635467861eacfd9f4bcac8dd2b5e63afbeb71122e710646b570c9` |
+
+**Measured, not shipped — recovery of a charged reader grant after a lost reply.**
+On Linux ublk with software RDMA, a separate observer saw the committed
+read grant while the acquisition reply was withheld. The reader had not
+exposed its device or fetched any peer frames. Retrying recovered the
+same holder, incarnation, and serial. A fresh majority confirmed the same
+grant after an election.
+
+With one 128 KiB cluster slot, a reader on another node had a free host
+slot but fetched from its source on repeat reads. After the first reader
+drained and returned, a third reader used the cluster slot and served a
+warm hit without peer traffic. The second reader stayed uncached. Without
+the cap, both original readers served warm hits. All reads were exact,
+and a fresh majority confirmed an empty grant set after the returns.
+
+The fixture is `tidefs/tidefs@bf9779f5b`
+(`experiment/capped-peer-ram-acquire-reply`). No runtime change landed.
+These tests do not qualify latency, throughput, or other cache tiers.
+
+| Linux `7.0.0-44-generic` log | SHA-256 |
+| --- | --- |
+| One slot | `d4849e9c452bcc23a6dd707669b0caf8c2143bcddfb5a13eefa6631c86264ba6` |
+| Uncapped | `459cdc08d8d962a0f43e9ad7bcd214c5d51752591314deaddcf79fecee64455d` |
 
 The ordered peer RAM experiment kept its one 128 KiB allowance charged
 after losing the admitted reader in two Linux ublk/RXE runs. The reader
@@ -15487,10 +19929,29 @@ comparison. Keep the candidate and runner at `c43a9885f` for reference. A
 future flash candidate needs a way to avoid displacing cheap warm reads
 and a qualified comparison on distinct cache and origin media.
 
+**Managed Linux ublk counts payload and entry storage in its RAM cell.**
+The existing 128 KiB allowance now covers retained payload and the entry
+table together. The frame limit remains 32, but the byte limit can evict
+an entry sooner. In the [Linux ublk/RXE test](../validation/clustered-ublk-cut/README.md#check-the-128-kib-peer-cache-cell),
+32 blocks each supplied a 4,032-byte fragment and a zero tail. The old
+reader hit on the oldest fragment; the fixed reader fetched it once while
+the newest stayed warm. Both returned exact bytes, required voter traffic
+for warm reads, and refused the same read with one voter left. The rebased
+build also passed last-cell admission, full-slot bypass, and two-frame
+refill through source return and writer handoff. This fixes cache accounting;
+it does not qualify performance, total RSS, or a cluster-wide budget.
+
+| Linux ublk/RXE evidence | SHA-256 |
+| --- | --- |
+| Original control log | `b9547d5d92e5e87e51d9ba19f49af6a974a44cfef9f63c8d9f81ae70bc3b3607` |
+| Original fixed log | `a6d84ea50416539cc9b791e5759220807f6fb57d95ab0788e443eefaf04bd87f` |
+| Rebased CLI (`tidefs/tidefs@5e28054f7`) | `f3a9773776d2a33ec91d92730d1398fe4753d0c6c8ba5df3c1cc28acb41c24e4` |
+| Rebased byte-limit log | `406e7a2e427045329989765ff9ad27f92d5da3a4ba314fb551dc306e7c9db22e` |
+
 Managed Linux clustered block readers can share the
 [host RAM policy](../validation/mounted-ram-admission/README.md) with local
 FUSE. A slot holds either one FUSE Pool or up to 320 independently locked
-128 KiB peer payload allowances. One exact Pool and volume identity can
+128 KiB peer-cache allowances. One exact Pool and volume identity can
 take at most one peer allowance on that host. Denial skips retention, not
 authoritative reads. Voter, holder, frame and publication checks are unchanged.
 
@@ -19850,6 +24311,69 @@ cut during an ambiguous request. It does not show that an already faulted
 holder's unresolved grant can be recovered. The package source predates the
 runner and is not cumulative M1–M7 evidence.
 
+<a id="clustered-block-local-snapshot-refusal"></a>
+
+**December 12: local snapshot refusal preserves the enrolled member.**
+`snapshot create --devices` cannot advance the source volume root without
+advancing the voter history. Validate the complete successor before staging
+on either path. On the old split path, a live external mutation deadline
+made Runtime write both immutable dependencies before returning the quorum
+error. The selected root and inventory stayed unchanged, but the file
+backing did not. The regression detects that difference, and all 19
+snapshot-related Runtime tests pass with the check in place. Rocq checked
+three statements in [ClusteredVolumeSnapshot.v](../proofs/local-root/ClusteredVolumeSnapshot.v)
+about selection and the staging frontier, not device ordering or Raft.
+
+The [clustered Linux regression](../validation/clustered-ublk-cut/README.md)
+passed with the default package built and installed from
+`tidefs/tidefs@a6786110470d67f6b6709b61ab9d8b3e3405b823` on Linux
+`7.0.0-44-generic`. The unbound control created and listed a snapshot after
+reopen. An enrolled voter refused local resize and snapshot creation; the
+refused snapshot did not appear in inventory or change any bytes outside
+the import/export labels. All three original voters reopened. A fresh
+Linux ublk writer saw 64 MiB, read the exact two acknowledged blocks,
+synced a third, and returned its grant. The earlier authenticated offline
+package `fc2b756d` already refused without writing on this healthy raw
+path. The split-path result comes from a separate causal Runtime test.
+Neither run qualifies coordinated snapshots, restore, physical loss, or
+an empty offline receiver for the candidate.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Before-fix causal Runtime log | `134260d5781f8238c0a0af6193d03aa9d782246d38ea88dc1e5930cb28a5db43` |
+| Fixed Runtime suite | `74d6db4286716296bdb3789e75fa8a7f96fb06a8fb2ced3068fa1e5c9bf69294` |
+| Rocq log | `7ccca6ca1c77045d516761a1838e64ece830d89692082f5111947393e4ffd4ad` |
+| Installed candidate cut | `5bad8419d701b2b84b270f2077bbb83eba883c6283333cdef4eb8d4deccec15d` |
+| Fresh installed cut on published `096133b4` | `d082528c87ee7c7e03c7e0a9b5115edcad676294ebb5f8562fe0a365aee843d1` |
+
+<a id="clustered-block-local-rollback-refusal"></a>
+
+**December 12: local rollback refusal preserves an enrolled voter.**
+On the authenticated offline build `tidefs/tidefs@fc2b756d`, a snapshot made
+before enrollment survived seed installation. After synced ublk writes,
+`snapshot rollback --devices` returned the quorum refusal and preserved the
+snapshot inventory, but staged an unselected root on the voter member.
+`tidefs/tidefs@5f769765` checks authority before that write.
+
+The default package from candidate `tidefs/tidefs@9e2ccdd3` refused the
+same rollback on Linux `7.0.0-44-generic`, with exact inventory and no changed
+bytes outside the import/export labels. The original three voters reopened;
+a fresh ublk writer saw 64 MiB, read the two acknowledged blocks, synced a
+third, and returned its grant. The unbound control restored its captured
+32 MiB geometry and kept the snapshot. All 19 snapshot Runtime tests passed.
+The tested rollback function, fixture, and Rocq model match the shipped
+`tidefs/tidefs@d6020596`. Rocq checked preservation of the modeled state
+for enrolled refusal and allowed restore for the unbound control. This
+neither tests a coordinated restore nor qualifies the block mode.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Authenticated offline regression before the fix | `1d0db67cde52a72cd67ffc4aff53924e65e3742ea9b1b48fda27a75a2811695f` |
+| Fixed installed candidate cut | `5140b6b0409f6d4ca084bfe8e19fba587ad52a02718dddaaa2e167e536f716d1` |
+| Fresh installed cut on published `d6020596` | `1263c0c287d6d0e0370fc57ede20094ddb215ba038331c4e37bb29b8348dfe3b` |
+| Fixed Runtime suite | `deb1a5f651e6ee7db187ce79f2179a89334a6b609df2e008bc007ab5e9579cae` |
+| Rocq log | `51e0510a79fa80496e8cc5cee12bb4ea93dc97c1e2b6dbd8cc6f7f55078cd53f` |
+
 ### M5: installed snapshot-admission candidate on clustered guest block
 
 The installed `b9788312d5f1c6ee0d1203ece2cc0488050198d7` candidate passed two histories
@@ -19989,6 +24513,13 @@ not a fallback write of zeros. The controller killed all three voter VMs
 before writer drain or flush. The original and a different writer checked
 all three blocks exactly after reopen and returned their grants.
 
+The same Linux zeroout and discard check passed independently on the
+`tidefs/tidefs@eb989707` install, without RXE in this fixture. Both the
+original and successor writer verified the zeroed block and its guards
+and returned their grants after all three voter guests were cut and
+reopened. Log SHA-256:
+`413586ea2cd2da5dd8083187d62a1da2d5b02048eca6c2f269922bce83c2885e`.
+
 The Rocq model checks refusal, confirmed admission, and the result given
 exact replay; it does not prove that the media or the kernel preserve it.
 The run does not qualify reclamation, physical power loss or performance.
@@ -20078,15 +24609,13 @@ reopen, reject a binding that does not match the retained committed prefix;
 never advance the root a second time for an already-applied write. Test cuts
 before and after publication and an exact retry before qualifying readback.
 
-**Taken — session nine:** reduce durable clustered 4 KiB write cost in the
-canonical voter journal. On the existing `--state-dir` ext4 carrier, put the
-checksummed boundary and entries on one file descriptor. Check the exact
-named prefix on open; a torn boundary or mismatched prefix must fence, not
-fall back to an older vote. Retain the separate durable commit cut and the
-named control-only CLI, with no reader for the replaced development format.
-Own only the voter journal, its tests, and its operator description; do not
-change Pool publication, holder RPCs, or network timing. `991f4cd1` already
-declares the delegated Linux queue write-through. The Linux ublk test saw
+**Rejected prototype — one-file canonical voter journal.** To reduce the
+cost of durable clustered 4 KiB writes on the `--state-dir` ext4 carrier,
+the prototype put the checksummed boundary and entries on one file descriptor.
+It checked the exact named prefix on open and fenced on a torn boundary or
+mismatched prefix instead of falling back to an older vote. The existing
+voter journal remains in use. `991f4cd1` declares the delegated Linux queue
+write-through. The Linux ublk test saw
 no redundant kernel flush and still verified exact handoff and refusal to
 release while a consumer could expose old data.
 
@@ -20107,15 +24636,16 @@ valid boundary over absent records. The prototype correctly fences in
 both cases, but cannot always reopen the voter after an ordinary kernel
 interruption. The installed cuts did not exercise that storage ordering.
 
-**Taken — session nine, clustered canonical apply:** measure and reduce
-per-object persistence on the installed 4 KiB voter apply path by preparing
+**Unassigned — clustered canonical apply batching.** The diagnostic below
+did not land. The proposed change would reduce per-object persistence on
+the installed 4 KiB voter apply path by preparing
 the changed immutable volume graph, its root and the exact Raft apply receipt
 together before selecting the new root and receipt head. Preserve Data
 admission, content and receipt formats, and the final acknowledgement barrier.
-Own only the replicated volume caller in `tidefs-pool-runtime` and its
-clustered tests. Reuse the shared Pool prepare API; do not change raw member
-checkpoint or selector machinery, ordinary named-volume publication, or
-the voter journal in this slice. Compare against its exact installed parent.
+The scope is the replicated volume caller in `tidefs-pool-runtime` and its
+clustered tests. Reuse the shared Pool prepare API without changing raw
+member checkpoints or selectors, ordinary named-volume publication, or the
+voter journal. Compare against the exact installed parent.
 
 The installed diagnostic pin `cac737faa9ad` changes only that caller and its
 regression test on `5cb39a769`. The package verified all six matched trials.
@@ -21824,6 +26354,7 @@ initialized filesystem root; the selector change does not remove that dependency
 | Mounted post-publication commit error | If mounted commit completion returns an error after the new root is verified, keep the selected root and require reopen. With an injected error after dirty tracking cleared, file `fsync`, `fdatasync`, and directory `fsync` returned `EIO` on retry instead of the unfenced control’s success. All six file-backed `2+1` FUSE runs reopened with exact bytes after owner kill. A release build without the fault hook also recovered exact short `O_DSYNC` and `O_SYNC` writes. This is error-path and process-loss coverage, not power-loss evidence. |
 | Mounted selected-root readback failure | A successful Pool selection ends mounted rollback authority before the filesystem reads the root back. An injected readback error on file-backed `2+1` FUSE made the old path return `EIO` and show the old name live, even though reopen recovered the new name. The fixed path returned `EIO`, kept the new name, and refused further mutation until reopen. Both runs recovered exact bytes after owner kill. A build without the fault hook also passed both short synchronous write checks. |
 | Mounted short synchronous write | On the release build from `84ddfc05c`, Linux `6.8.0-155-generic` clipped a 64 KiB extending write to 32 KiB at the process file-size limit. Ordinary file-backed `2+1` FUSE returned that short count with both `O_DSYNC` and `O_SYNC`. After the mount owner was killed before the writer closed, read-only reimport returned the exact 96 KiB file and EOF. This checks the existing scoped sync path, not TideFS-side partial admission, replay-only ingest, or power loss. |
+| Mounted mirror synchronous-write floor | On [two paired Linux FUSE runs](../validation/performance/hosted-singleton/MIRROR-DSYNC-FLOOR.md), an aligned direct `O_DSYNC` write returned 4 KiB on a healthy two-member mirror and `EIO` after one member was explicitly offlined. Read-only reopen after owner `SIGKILL` recovered the expected new or old bytes, respectively, and the unchanged neighbor. No runtime change or power-loss claim. |
 | FUSE syncfs forwarding probe | Do not count `syncfs` timing on Linux `6.8.0-155-generic` as a durable drain. A mounted two-member mirror on the `066ad7bdd` scoped-sync candidate returned zero with no `FUSE_SYNCFS` frame on `/dev/fuse`. File `fsync` immediately afterward produced one `FUSE_FSYNC` frame on the same connection. No runtime change; testing a mount-wide error still requires a carrier that forwards the request. |
 | Raw 2+1 immutable-batch barriers | Keep the serial path on shared backing. Two ordinary `2+1` FUSE runs on instrumented `tidefs/tidefs@bb8175e82` each wrote four 1 MiB blocks with file syncs and a final directory sync. All 42 observed immutable-batch member barriers per run were plain data flushes: none needed selector repair or an append-range transition. Both runs returned exact bytes after clean reopen. This identifies a candidate boundary but does not measure overlap or qualify independent queues. |
 | Local Pool failure domains | Creation and write-capable import refuse node, rack, and datacenter policy before touching storage. Local members provide device identities, not an independent topology for those levels. On Linux, the old API accepted a node-level create; the fixed API left both raw member images unchanged on refusal. Device-level writes and read-only inspection returned the original bytes and receipt. Cluster placement and receipt replay are unchanged. |
@@ -22529,6 +27060,78 @@ or body bytes. All four requests and the member-only reopen returned
 exact bytes. The intact path still used the combined read. This is not a
 latency or quota result.
 
+**Not qualified — auxiliary source unlock under full rebuilds.** Four
+rotated runs per arm on Linux `7.0.0-44-generic` overlapped 4 KiB direct
+reads with five synced updates per run. Each update in the pack arms
+replaced the single pack for an 8 MiB volume before the next update.
+All 304,260 timed reads returned exact bytes, and the final data checked
+out after detach on TideFS and pool sync on OpenZFS.
+
+| Arm | Median reads/s | Median p95 (µs) |
+| --- | ---: | ---: |
+| TideFS, old pack worker | 4,533 | 247 |
+| TideFS, unlocked source | 4,637 | 250 |
+| TideFS, member only | 5,375 | 209 |
+| OpenZFS zvol | 12,337 | 95 |
+
+Run-to-run variation exceeded 5%. The held-read test shows foreground
+progress, but ordinary rebuilds did not establish a performance gain or
+meet the OpenZFS target. OpenZFS had no auxiliary pack to build; this is a
+local foreground-service reference, not a comparison of copy mechanisms
+or physical media. The runner is on
+`experiment/append-auxiliary-rebuild-comparison` (`tidefs/tidefs@1d349fe6f`).
+
+**Not shipped — stage append-only auxiliary sources outside the owner lock.**
+On Linux ublk, a held member read blocked foreground I/O on the old build.
+The prototype completed an exact read, write and flush on the same device
+while the read was held. It discarded a stale successful read and an `EIO`
+for an overwritten frame without naming a pack. An `EIO` for a frame still
+needed by the successor fenced the writer. Independent member reopens
+verified the committed bytes. The fixed-quota reuse and retirement regressions
+passed. Reclaimable sources and authoritative packs keep their existing path.
+
+The runtime and reproducer are on `experiment/append-auxiliary-source-unlock`
+(`tidefs/tidefs@75f355238`). This is fault-path evidence, not a latency or
+throughput comparison. The runtime stays off `master` pending the competitive
+performance gate.
+
+**Shipped — retry failed writes or syncs on unnamed auxiliary packs.**
+On Linux, `--pack-follow` retries `EIO` before link with the existing
+backoff. It drops the failed inode, preserves the installed placements,
+and checks the current cut before staging again. An error after link
+still requires the existing custody checks; one-shot copies do not retry.
+
+On Linux `7.0.0-44-generic`, the control stopped after the first injected
+sync error. The candidate recovered after two write errors or two sync
+errors on unnamed inodes. The same ublk device installed and read the
+new pack after the fault cleared, without another member write. The
+original pack and the sibling kept their inodes and served exact reads.
+Both members reopened without auxiliary packs configured and returned
+exact bytes. The [carrier test](../validation/auxiliary-project-quota/README.md) does not
+qualify physical NVMe failure recovery or performance.
+
+| Unnamed-stage fault log | SHA-256 |
+| --- | --- |
+| Sync control | `5273935b9d7c8d60cabc551c0ba3c57545a6ad48fcc49cc3721b5332166d4223` |
+| Sync retry | `87e0de74994e9f9fde1eb71b46e85c4947e296eee37252c684db877efdec41ec` |
+| Write retry | `069401100b0abedb152fbe8f661f12b85d5ddd69176b9375312f6e08cf54e44e` |
+
+**Shipped — canonical ublk bounds retries of an unreadable auxiliary header.**
+On Linux `7.0.0-44-generic`, a 64 KiB direct read across two packs made
+15 failed exact header reads on the control and one with the fix. Both
+builds verified 15 member frames and read the other pack normally. A read
+starting inside the first pack went from 14 failed header reads to one.
+The next request checked the header again and used the original pack
+once the fault cleared. An exact first-body error caused one member
+fallback, and the next frame used the already checked header. A
+member-only reopen returned exact bytes. The [carrier test](../validation/auxiliary-pack-zvol/README.md#unreadable-auxiliary-pack-headers)
+counts backing calls, not throughput, latency, or physical NVMe behavior.
+
+| Header I/O fault log | SHA-256 |
+| --- | --- |
+| Control | `e3be3a7309d85250443f53e92de3a7ac93f8daba8637125dd1e2c24a795188e5` |
+| Fixed | `324d466894aed086e3a1759068b8e155bddea16196eeab2a9c2e629e75581bab` |
+
 Canonical ublk remembers a rejected auxiliary pack header only for the
 current request and only for that receipt. The
 [Linux trace](../validation/auxiliary-pack-zvol/README.md#rejected-auxiliary-pack-headers)
@@ -22666,9 +27269,15 @@ first pack's header. The fixed CLI left both inodes named and charged,
 flushed the member, and reopened both volumes with exact bytes. Retryable
 header I/O and directory sync failures still permit retirement to resume.
 
-**Taken — Pool cache delivery: retain unchanged auxiliary packs when a
-write into an earlier hole reaches the hard quota.** Scope: local Linux
-ublk follow without S3; preserve verified placement and exact retirement.
+**Local ublk keeps unchanged auxiliary packs when a hole fill hits quota.**
+At a 16 KiB ext4 project limit, the old worker retired the pack that held
+the unchanged later range. The fixed worker kept the original inode and
+served the new data from the member after repeated `EDQUOT`. Raising the
+limit to 28 KiB let it cache both ranges without another write or a new
+attachment. The sibling kept its pack and both members reopened with
+exact bytes. The append, changed-pack, removed-pack and damaged-pack
+checks also passed. This covers local follow without S3 and does not
+qualify physical NVMe performance or a cluster-wide limit.
 
 **A stale pack allocation refusal cannot withdraw a live placement.**
 The [Linux ublk regression](../validation/auxiliary-project-quota/README.md#keep-a-verified-pack-when-growth-reaches-quota)
@@ -23025,9 +27634,9 @@ fresh guest. The mixed FUSE/ublk checkpoint cut also passed. Unequal-pair
 log SHA-256: `9019ff93a9ca969c2260a6eff8394372ae098e221e43197679b43dfb76ed65af`.
 This does not qualify whole-transaction admission or physical space reuse.
 
-**Taken — session six:** ensure ordinary FUSE commits and exports at the
-append limit. Reserve the per-member space needed to finish filesystem
-publication; don't spend it on payload or retry writes. Session two owns
+**Local FUSE at the append limit.** Keep the installed pressure check as a
+regression for the shared quote. Reserve per-member space for filesystem
+publication. Don't spend it on payload or retry writes. Session two owns
 shared FUSE/ublk payload admission. This does not claim named volume map
 staging, idle reclaim scheduling, or physical extent reuse.
 
@@ -23652,6 +28261,351 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
+**Measured — separate control space removes the early truncate refusal.**
+On the private mapped singleton, a Linux syscall trace caught the old
+plan returning `ENOSPC` from `open(O_TRUNC)` before the first replacement
+write. Both 256 MiB mount modes started with 256,770,048 bytes and 61
+full files. With separate live extents priced for two control writes,
+Strict and Writeback both reached the end of the second copy with
+256,376,832 bytes and 58 full files: three final 128 KiB writes were
+refused before dirtying. Stronger accounting that keeps the same
+8,380,416-byte recovery floor for both body and control, and credits only
+exact displaced COW pages after selection, still yielded 58 full files.
+
+The last refusal is now in the body quote, not the earlier truncate.
+Changing the control placement preference did not help. The next slice
+must reduce the live COW footprint or share the body and its exact
+signed closure in a single selection; do not lower the recovery reserve
+or make the first fill smaller. The trial did not complete six passes or
+verify a full refill after owner loss, so the layout stays off `master`.
+Control and follow-up archive SHA-256: `00f9a066b0cbfc9b9602c5af2170987c3bcdeedea05dd74516902c1c1954bac0`
+and `9478f84f9d208f51c66e5231c5fded4df1135d7beb1a44aacc4b7115de7b9cad`.
+
+One combined private Pool selection replaced split publication for
+accepted dense buffers on the same initial fill. With retry permitted
+only before writes, both mounted profiles reached 256,507,904 bytes and
+59 full files on copy two. The last 128 KiB of each of the two short files
+was still refused before dirtying by the split body quote. Draining the
+accepted prefix also failed the gate: Strict still had two short files,
+and Writeback had a metadata mismatch. No six-pass or full cold check
+passed. Leave this off `master`; a publisher that can combine the work
+also needs an admission quote that covers that same exact work before
+accepting it. Evidence archive SHA-256:
+`8acf7d533b7da390d9b76206f333e4ad427ba9fff7e637e6191b3a3cb66a3feb`.
+
+**Landed — exact raw root replacement after an inventory move.**
+An inventory can move the selected canonical body independently of its
+receipt. A fresh capture can now use their exact indexed locations and
+consecutive births; the Pool still checks both frames, the receipt selector,
+and the receipt generation. A capture from before the move remains stale.
+On a 64 MiB Linux loop member the old physical-adjacency rule rejected the
+fresh capture. With the fix, the Pool reopened, selected a successor, and
+verified it again on a read-only reopen. The 47 raw checkpoint and 21
+replacement tests passed. This does not refresh a held Runtime capture or
+change the workspace budget for sustained refill.
+
+**Landed — clean volume flush after a relocated root is hidden.**
+An unselected append can hide the relocated canonical root. The clean
+volume check uses the exact birth immediately before the verified receipt,
+not its old physical offset. It still checks the selected frame and receipt
+and does not publish or repair. The old check failed on a 64 MiB Linux
+loop member; the new check passed without advancing the frontier. Read-only
+reopen returned the original root and receipt. After corrupting the selected
+body, the check rejected it and fenced writes rather than using the newer
+append. This exercised the Pool check used by clean volume flush, not a
+full ublk journey. The 48 checkpoint and 21 replacement tests passed.
+`ReceiptedCheckpoint.v` checks the exact-birth rule, not media behavior.
+Evidence archive SHA-256: `b54246ab1e68b26dcc625ed77281e974647223007447b6d9629620d102fbc7b7`.
+
+**Landed — an oversized raw grant does not suppress ordinary cleanup.**
+An exact grant that cannot reopen enough append space still consumes one
+of the bounded request slots, but no longer spends the ordinary checkpoint
+attempt. On a 64 MiB Linux loop member the declined request left every byte
+unchanged and stayed suppressed. The ordinary checkpoint selected a new
+window at the same next record birth; read-only reopen verified the retained
+and new bytes and the discarded record's absence. The old suppression rule
+failed the same loop test. All 46 focused raw checkpoint tests passed.
+`RawCheckpointRetry.v` checks attempt accounting, not Rust or device I/O.
+This does not change the reserve or qualify sustained mounted refill.
+QA archive SHA-256:
+`b1b87707813f3a6733ba5f5c7e30b5e74b24b0216378d94c8b5b647dc042e1b7`.
+
+**Landed — keep whole-record copy lanes free for a raw checkpoint.**
+After the existing bounded search misses, try the smallest staging gap
+that can hold the descriptor and inventory. On a 64 MiB Linux loop member,
+the previous planner refused a 4,325,376-byte successor window. The
+new planner used a two-sector gap for metadata, moved four complete
+384 KiB frames and selected the window without lowering the recovery
+reserve. An exact pin still made the grant refuse. Read-only reopen
+recovered the appended replacement, the four relocated frames, and the
+prior replay write; the retired pair stayed absent. All 45 focused
+checkpoint tests passed. Rocq checked the gap arithmetic and the staged
+range conditions, not the Rust planner or Linux I/O.
+
+The landed `e1eec1992` CLI also passed the isolated truncate–direct
+write–fsync owner-loss check on 256 MiB Strict and Writeback FUSE loop
+members. Both started at 257,687,552 bytes and 61 full files. Strict
+refilled 202,113,024 bytes (39 full files); Writeback refilled 210,501,632
+bytes (41 full files). Both failed on the second copy before cold
+verification. This was not a matched comparison against the same parent,
+so it does not measure a mounted speedup or capacity gain from the fix.
+Capture: `linux-checkpoint-descriptor-small-gap.tar.gz` in the December 11
+raw-release handoff, SHA-256
+`38ad35dc03356a37563a37175e34e3de0fe73e646b332da1068f2599b24fdd2d`.
+
+**Matched follow-up.** With the exact `36445b162` parent, both profiles
+passed the isolated owner-loss check. Both started at 257,687,552 bytes
+and 61 full files and refilled 210,501,632 bytes and 41 full files. Two
+more Strict runs alternating the parent and `e1eec1992` had the same
+initial fill. The parent repeated 210,501,632 bytes both times; the
+landed CLI refilled 214,564,864 and 210,501,632 bytes (42 and 41 full
+files). All stopped during copy two. The landed and parent ranges do not
+establish a repeatable mounted capacity gain or regression.
+Capture: `linux-checkpoint-descriptor-parent-rematch.tar.gz` in the same
+handoff, SHA-256
+`8e571162bf67eb662ac7d42a274d849f153509d0602df5b21d050f3421f3e955`.
+
+**Not shipped — smaller manifest writes do not fix detached refill.**
+On disposable 256 MiB loop members, the private Pool-selected placement
+candidate used the existing authenticated manifest page format with smaller
+bounds. Only the local page partition changed; signed logical bytes were
+unchanged. Compared with the same candidate without early paging, median
+metadata payload per publication fell from 96,508 to about 51,150 bytes.
+The first near-full closure instead grew from 286 rows to 304. Both profiles
+still passed isolated truncate/write/fsync recovery after owner loss and
+filled 256,507,904 bytes (61 full files) on copy one. Copy two refilled
+255,983,616 bytes (57 full files) in Strict and 256,114,688 bytes (58 full
+files) in Writeback; the control reached 256,114,688 in both. Leave the
+production manifest bounds unchanged. Distinguish fewer bytes staged over
+time from fewer live sectors charged at the refused grant. The remaining
+work is to identify which selected ranges keep the first and following
+placements from fitting together, with the recovery reserve intact.
+Capture: `linux-runtime-placement-reuse-authenticated-pages.tar.gz` in the
+same handoff, SHA-256
+`3f3367207d0f204a69a276895a18209fb5ebb00cbf2718206a04df48c317515f`.
+
+**Not shipped — denser placement leaves do not sustain refill.**
+The detached candidate held 712,704 bytes of placement-page sectors at the
+first refused full replacement. At the third refusal that had grown to
+815,104 bytes in Strict and 811,008 bytes in Writeback, even as the count
+of selected payload records fell. The manifest occupied 94,208 bytes of
+sectors not shared by another measured record. Do not equate cumulative
+bytes written with sectors held by the selected tree.
+
+Merging two neighboring leaves on retirement released at most 16,384
+bytes of page sectors at those cuts and did not add any complete files.
+Packing completed leaves when appending sorted keys saved about 115–144
+KiB of page sectors at the measured cuts. Both profiles filled one extra
+128 KiB chunk on copy one and each had the same three short files on copy
+two. Both trials passed isolated truncate/write/fsync owner-loss recovery;
+neither completed the full-copy runner. These changes did not waive the
+recovery floor, and saving pages does not make the following publication
+fit. The next allocator trial must keep its selecting workspace available
+at the later, fuller starting state as well.
+Captures: `linux-runtime-placement-live-sectors.tar.gz`,
+`linux-runtime-placement-merge-leaves.tar.gz`, and
+`linux-runtime-placement-dense-append.tar.gz` in the same handoff.
+
+**Not shipped — lending placement space to Data gains initial fill only.**
+On the dense-leaf build with a separate selection bank, both loop mounts
+filled 256,638,976 bytes on copy one and 256,245,760 on copy two. The first
+replacement was three 128 KiB chunks short; the other 60 full files fit.
+Two alternatives priced both publications before lending any control space
+to Data: moving whole frames into a free control range, or reserving the
+full recovery floor in a real contiguous gap. Each added those three
+chunks to copy one, but neither increased copy-two bytes. With the contiguous
+floor, the first replacement then stopped six chunks short. At that cut,
+the largest free gap was 8,011,776 bytes, below the unchanged 8,380,416-byte
+floor, and total free space was also below the demand for a full replacement
+plus the floor. All four isolated owner-loss recovery checks passed.
+Closing the previously accepted prefix and retrying an untouched write
+likewise is not a refill fix: after the larger first fill, both isolated
+owner-loss checks hit `ENOSPC` on the first cold truncate. Do not treat
+this as a successful retry path. The next change must reduce live turnover
+cost instead of offering initial Data more of the same workspace.
+
+**Not shipped — one placement key per body and receipt.** The private
+packed-leaf trial kept the two exact frame identities and digests, but
+encoded their shared route once. At the measured copy-two refusal the
+120 placement pages held 491,520 Strict / 487,424 Writeback sector bytes.
+Both 256 MiB Linux loop mounts passed isolated truncate, direct write,
+`fsync`, and cold writable/read-only recovery after owner loss. Both
+refilled 256,376,832 bytes, 128 KiB more than the earlier dense-leaf run,
+but two files were still short. On the same binary, three physical-space
+variants increased initial fill without increasing refill. None reached
+copy three. Rocq checked expansion back to both exact lookup values, not
+the Rust codec, native import, or media. Keep the wire change private.
+
+**Not shipped — choosing the larger single production append window.**
+On `7e97f6369`, a Store-only trial compared eligible scattered placement
+with the packed candidate for a blocked grant, preferring the wider
+window. It kept the on-disk format and reserve. On fresh 256 MiB Linux
+loops, both the control and candidate passed isolated truncate/write,
+`fsync`, and cold reopen in Strict and Writeback. Both filled 257,687,552
+bytes on copy one. On copy two the candidate fell from 210,501,632 bytes
+and 41 complete files to 190,185,472 bytes and 37 complete files in both
+profiles. Neither reached copy three. A larger immediately payable range
+is not a cost model for the next turnover. The Rocq ranking check says
+nothing about candidate completeness, sustained progress, or device I/O.
+
+**Not shipped — keep the physical recovery gap after exact retirement.**
+Delaying the contiguous-gap fallback until an exact selected large-frame
+retirement kept copy one at 256,770,048 bytes. On copy two both profiles
+finished the first replacement, but both still stopped at 256,376,832
+bytes: one later file was four chunks short. At that refusal 12,689,408
+bytes were free in total, but the largest interval was 8,232,960 bytes,
+147,456 below the unchanged reserve. Merely preferring a metadata
+placement that spared an existing recovery gap did not improve refill:
+both profiles again left two files short, at the same total byte count.
+All isolated owner-loss checks passed. Neither trial reached copy three.
+Do not treat the largest remaining gap as a reservation for the next turn.
+
+**Not shipped — hold or switch one full recovery range.** After a matched
+256,770,048-byte first fill on both 256 MiB loop mounts, a fixed recovery
+range allowed one full replacement in copy two, then left only 135,168
+bytes outside the range. The next 96,596-byte control payload and its
+actual copy-on-write pages had no complete placement there. Packing its
+frames did not close the gap: the Strict trial had 131,072 bytes outside
+its range, with a largest piece of 98,304; Writeback stopped sooner.
+Allowing the exact retirement to propose a successor range, while staging
+only in predecessor-free sectors, did not find a switch on either profile.
+All isolated first-write owner-loss checks passed, but no full-copy run
+reached copy three. A projected retirement is not usable workspace for
+staging its selecting update. Quote real control work, not just space left
+after the current body or an assumed next root/receipt pair.
+
+Including the old map pages and records actually replaced by the same edit
+made 13 verified range switches possible in Strict. Copy two reached
+29,360,128 bytes (seven full files); Writeback made no switch and still
+stopped after one file. In Strict, free space outside the floor fell from
+126,976 to 65,536 bytes by the next refusal. In Writeback, the first
+98,928-byte control payload fit without a switch, but its following
+96,596-byte payload and eight pages failed. Pricing the first actual
+publication in isolation does not establish a sustainable workspace.
+Neither run reached cold verification of the full workload. Capture:
+`linux-runtime-placement-switch-exact-release.tar.gz` in the same handoff,
+SHA-256 `e2a781c740fd39c821309d427eed91ca64c33d73e7a79b68c4df3e004b828b0c`.
+
+**December 12 mounted cut on `4bed2b5e6`.** Both Strict and Writeback
+retired exact records before the first replacement and selected an
+11,636,736-byte append window. Both still stopped at 3 MiB on copy two:
+the next buffered write needed 3,297,594 bytes above the recovery reserve,
+with 3,264,947 available and no other payload claims. The isolated first
+write still recovered across owner loss. Preferring wider candidates,
+scattering copies, and requesting a second checkpoint for the exact
+shortage did not extend the mounted write.
+
+At that second selection, the exact request needed an 11,669,504-byte
+aligned window. Neither captured layout could place it. For every aligned
+candidate with enough total staging bytes, the frames too large for the
+second-largest staging interval together exceeded the largest interval,
+after charging the inventory. This holds for the captured projection
+and current whole-record layout, not for an earlier selection or a
+layout that keeps a separate control workspace. Evidence and the address
+check are in `linux-production-layout-bound-4bed2b5e6-v2.tar.gz` in the
+December 11 raw-release handoff (SHA-256
+`50443c491919479cc549629a6ea383889deee99615a6455442100d03069d1484`).
+
+December 12 private singleton trials, based on `ccd65e84c`: exact
+inventory-only retirement recovered on a 64 MiB Linux loop member. A
+new 1,000 KiB object used sectors inside the retired 1 MiB frame and
+survived writable reopen. Reintroducing the old logical key recovered
+only the new birth. On the separate 256 MiB Strict FUSE run, the mapped
+writer filled 257,818,624 bytes and 61 files, then reached 222,429,184
+bytes and 47 full files on copy two. The six-copy check still failed;
+it stopped before cold import. A single-truncate control with the same
+binary refused its first 128 KiB write with `ENOSPC` while the serial
+selector was still active. Pool/Store still owns funding the first mapped
+selection and its next turn; session five retains the mounted demand and
+retry boundary. No prototype code or capacity claim is ready to ship.
+Captures in the raw-release handoff: `linux-runtime-placement-mapped-data-recovery.tar.gz`,
+`linux-runtime-placement-mounted-data.tar.gz`, and
+`linux-runtime-placement-mounted-first-write.tar.gz`.
+
+A later private Strict FUSE build selected the pending shrink before
+admitting new data. On the 256 MiB loop member, an immediate 128 KiB
+`O_DIRECT` write after zero truncate survived `fsync`, owner loss, and
+both read-only and writable imports. Bytes, inode metadata, and the ACL
+and xattr guard matched. The same build failed the sustained copy test
+on copy two. Adding exact metadata retirement reduced the short count
+from 33 to nine, but moving the reclaim cursor past the next shrink's
+newly queued data made the first write fail again. Keep both tests; do
+not infer sustained capacity or native support from the focused pass.
+The current work is to serve queued data before spending control space
+on old metadata and to quote the actual placement paths. Captures:
+`linux-runtime-placement-mounted-pressure-shrink.tar.gz` and
+`linux-runtime-placement-mounted-metadata-drain.tar.gz`.
+
+The canonical filesystem writer now selects an authenticated zero-length
+inode without staging a separate empty content object. The same selection
+queues the prior content; retained snapshots still protect its bytes.
+On Linux loop members, Strict and Writeback FUSE both kept the synced zero
+length, inode, ACLs and xattrs after owner loss and read-only import, then
+regrew the same inode with a 128 KiB direct write after writable import.
+The focused Pool test verified no empty body or receipt and exact cold
+snapshot data. This removes an unnecessary allocation, not the refill limit.
+Capture: `linux-authenticated-empty-fuse-82e7230de.tar.gz`.
+
+In the separate private placement run, routing each receipt with its body
+removed exact Store refusals in both profiles. The 256 MiB first pass
+wrote 256,245,760 bytes; copy two reached 251,920,384 bytes in each profile
+but left 29 Strict and 30 Writeback files short. Removing the earlier scalar
+admission charge without an exact replacement over-admitted the last dirty
+group and made the following truncate fail before selection. Keep the
+protected reserve and quote the actual publication before acknowledging
+buffered growth. Captures: `linux-runtime-placement-mounted-paired-route.tar.gz`
+and `linux-runtime-placement-mounted-observed-credit.tar.gz`.
+
+A private quote using the candidate’s actual placement paths rejected
+unfunded dense writes before they entered the dirty buffer. The isolated
+Strict and Writeback direct writes still recovered cold; neither bulk run
+recorded a late Store staging refusal. Copy two still stopped at
+252,182,528 bytes in both profiles. Widening the exact retirement wave
+from 32 to 48 pairs did not increase that total. Selecting obsolete
+transaction metadata with its replacement on a singleton without snapshots
+raised copy two to 252,444,672 bytes, versus 256,507,904 on copy one; 27
+Strict and 28 Writeback files stayed short. None of these trials completed
+the six-copy gate. The candidate must quote a real successor control turn
+separately from another copy of the same data batch, keep the full recovery
+reserve and outstanding claims, and qualify retained roots and native
+readers before cutover. Captures in the handoff:
+`linux-runtime-placement-mounted-checked-admission.tar.gz`,
+`linux-runtime-placement-mounted-wider-retirement.tar.gz`, and
+`linux-runtime-placement-mounted-metadata-select.tar.gz`.
+
+Using the actual placement-tree height to price the canonical pair reduced
+that control quote to 40–56 KiB. Packing small placement pages into shared
+sectors recovered a little more space, but neither trial survived copy two.
+The largest improvement came from removing the separate data retirement
+checkpoint: on a singleton without retained snapshots, the empty successor
+selected the release of 33 authenticated predecessor objects and their
+receipts in the first-write test. Both Strict and Writeback recovered the
+immediate direct write on cold import. In both bulk tests, copy one filled
+256,770,048 bytes and copy two stopped at 255,590,400 bytes with six short
+files, down from 27–28 at the same first-fill size without same-selection
+data retirement. No late Store staging refusal was recorded. The fixed
+recovery reserve stayed unchanged; the canonical-pair quote still does
+not cover the whole prepared filesystem checkpoint. No six-copy, retained
+snapshot, native-reader, or power-cut qualification follows from this.
+Capture: `linux-runtime-placement-mounted-selected-discharge.tar.gz`.
+
+**December 12: compact extent maps help; selecting space still runs out.**
+The raw singleton trace confirmed that truncate released all large frames
+from the first replaced file. The initial fill selected 61 live 5,055-byte
+extent maps and a 95,384-byte authenticated filesystem manifest. These
+objects are not retirement debt. A private trial stored the same extent
+maps in about 950 bytes each. At the same initial fill of 256,507,904 bytes,
+Strict and Writeback both refilled 256,114,688 bytes; three files were
+128 KiB short, down from six without packing. Both profiles recovered the
+isolated direct write after owner loss. Quoting the next canonical control
+update at 16 KiB changed which files fell short but did not increase refill.
+The recovery reserve was unchanged. Keep this a Pool/Store selecting-space
+problem; the filesystem owner still owns manifest layout, and any new extent
+encoding would need native-reader coverage. No runtime change or six-copy
+cold pass. Captures: `linux-runtime-placement-discharge-extent-packed.tar.gz`
+and `linux-runtime-placement-discharge-projected-fixed.tar.gz` in the
+December 11 raw-release handoff.
+
 A fresh Linux loop control on `b969ec9a6` filled 257,687,552 bytes and 61
 files, then Writeback stopped at 3,145,728 bytes and no complete file on
 copy two. The separate Strict one-operand capture reproduced the same
@@ -23949,6 +28903,72 @@ and dataset creation, and leaves raw free-space inventory, protected locations,
 and checkpoint selection with session three. Mounted admission needs the raw
 planner to distinguish clean no-fit from an uncertain write, and to account
 for control records separately from the space held for ordinary data writes.
+
+**Landed — clean export after the mixed copy reaches Data pressure.**
+`ab1ff516` lets a small ordinary singleton filesystem checkpoint carry the
+selected inventory before spending the metadata reserve, only when Data
+credit is exhausted and no payload or file grants are held. The coupled
+publisher still checks the exact closure before staging. The regression
+in `f93874ed` checks usable credit and the selected filesystem root,
+reclaim index, dependency and unrelated receipt after reopen.
+
+The previous build refused clean export in both profiles on the 256 MiB
+Linux loop fixture. The exact landed CLI ran the unmodified pinned row in
+Strict and Writeback: the first copy restored 190 files in each profile,
+and the second restored 72 and 71 of those files, respectively. All 190
+kept their inode, mode, owner and ACL. Clean export and fresh read-only
+import preserved all 231 entries exactly, including their bytes and
+metadata. Rocq checked the conditional carry and refusal rules in
+[CoupledFilesystemFallback](../proofs/local-root/CoupledFilesystemFallback.v).
+Separate 64 MiB loop tests injected I/O errors before inventory selection
+and at the second selector barrier; the old owner fenced and a fresh owner
+verified the previous semantic closure before a successful retry. These
+are not whole-guest power-loss tests.
+
+**Landed — a clean checkpoint refusal remains retryable on the same
+mount.** `bcde5d9c` restores the previous commit-group scheduling state
+when publication has not selected a root and the owner is not fenced.
+[MountedCommitPhaseRefusal](../proofs/local-root/MountedCommitPhaseRefusal.v)
+checks the scheduling transition, not the Rust or device behavior. The
+separate regression in `09e847e0` held a sibling payload reservation on a
+64 MiB image. The predecessor left the group in `Sync`; the fix kept the
+old root and durability gate unchanged, preserved accepted work, and
+retried successfully after releasing only the reservation. Fresh read-only
+open recovered the accepted inode and unrelated data. The truncate and
+replacement preselection cuts also passed.
+
+The CLI rebuilt from `09e847e0` ran the unchanged pinned copy on real
+256 MiB Linux loop/FUSE carriers. In both profiles the first copy restored
+190 exact files and the second restored 72 of them. All 190 kept their
+inode, mode, owner and ACL. There were no `EIO` replies, and the 231-entry
+warm and fresh read-only trees matched exactly after clean export. The
+first 4 MiB replacement still stopped at 2.25 MiB. This fix keeps a clean
+refusal retryable; it does not provide more space for the second copy.
+
+**The sustained gate remains open.** Both landed profiles passed the
+isolated 128 KiB write after truncate and owner-loss recovery. Both still
+stopped on copy two in the unchanged six-copy companion, with 26 Strict
+and 25 Writeback paths shorter than the first fill. The first replacement
+still stopped at 3 MiB. Clean export does not prove space is reusable for
+the entire copy. Keep the existing recovery reserve and qualify the next
+control workspace independently of the payload claim.
+
+<a id="independent-offline-refill-after-carry"></a>
+
+The independent offline install of
+`tidefs/tidefs@729a2ecd24a990f71bf4c7c662ef9c1416b32fcb` repeated the unchanged
+six-pass companion. Both 256 MiB loop members wrote 257,687,552 bytes and
+61 complete files on pass one. Pass two reached 210,501,632 bytes and 41
+complete files in each profile, but 26 paths were shorter than on pass
+one. The first replacement still stopped at 3,145,728 bytes. Neither
+profile reached cold recovery. The ordinary clean export result above
+does not clear this release blocker.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed `tidefsctl` | `81bd6c3d29f23f68179e080eb317ed50c5479ae17104e939dabdf6b769ba79af` |
+| Signed offline transfer manifest | `96a47260bd58eab84838361a1c7acf7e6ea09013316e6c7232e4da9d96208394` |
+| Both mounted runs | `a934b6bbb9bf7309f64b594640610a0d2d794fafc99f8cf9bb439e4a56887fb0` |
 
 **Not shipped — full truncate acknowledgement and control handoff.** A
 private run published a zero-length inode but left the same FUSE request's
@@ -28007,6 +33027,31 @@ open disk, and the volume's data matched after export and reopen. This
 is fault-path evidence from debug builds and a signed loopback endpoint,
 not a production latency estimate or a test of concurrent demand.
 
+**Linux ublk rescues two adjacent frames with one S3 range.** With
+`--s3-read-fallback`, one aligned 4 KiB read can fetch both frames when
+neither local route can serve them and they occupy adjacent slots in the
+same pinned auxiliary pack. The owner still permits one in-flight GET
+with a two-second timeout. It verifies both frames and rechecks the cut
+before completing the read. Healthy local reads do not contact S3.
+
+On Linux `7.0.0-44-generic` with a signed loopback endpoint, removing
+the local pack and damaging both member frames made the old reader
+return `EIO` after one 4 KiB GET. The new reader returned the exact block
+with one 8 KiB GET. Corrupting the second frame of that reply returned
+`EIO` and left the caller's buffer unchanged. Single-frame rescue and
+late-reply rejection also passed. This is local recovery evidence, not
+a competitive performance or clustered-carrier result.
+
+**Local ublk consults S3 only when neither local copy can serve the frame.**
+With a missing pack and a signed loopback endpoint withholding its reply,
+four exact direct reads made one range GET on the old build and none on
+the new build. The first read went from 2.06 s to 1.15 ms in that fault
+test. The new build still fetched the one frame needed to rescue a damaged
+member read; a wrong frame returned `EIO`. A late response could not supply
+bytes after the root changed. The VersityGW outage test verified same-device
+reads and exact live and snapshot recovery. This removes an optional wait
+on the local carrier; a necessary remote rescue can still delay its queue.
+
 **Shipped — reserve the S3 range request for a frame that needs rescue.**
 On Linux canonical ublk, a 4 KiB direct read crossed two frames whose
 local packs were missing. The old build fetched the intact first frame
@@ -29331,6 +34376,17 @@ The OpenZFS gate remains open.
 
 <a id="matched-ublk-mirror-prefix-comparison"></a>
 
+**Measured — [sustained mirrored ublk recovery and timing](../validation/sustained-mirror-zvol/README.md#december-12-2026-result).**
+On exact offline-installed `119d340e`, all three named ublk trials and
+all three OpenZFS zvol trials recovered the full 64 MiB image after a VM
+cut at the last of 12,288 acknowledged 4 KiB QD1 writes with `fdatasync`.
+TideFS median was **189.836 writes/s and 5.754 ms p95**, versus **391.627
+writes/s and 2.855 ms** on OpenZFS. The performance gate remains red:
+48.47% of reference throughput, 2.02× reference p95, and 12.73% p95
+variation on TideFS alone. This is not a clustered or physical power-cut
+result. The short timing above, the sustained mixed-carrier cut, and
+warm reads measure different properties.
+
 **Not landed — reuse the bounded mirror prefix for prepared receipt readback.**
 On default Nix installs in Linux `7.0.0-44-generic` KVM, `23b2a0889` removed
 both separate prepared-receipt reads on each member before either selector
@@ -29747,11 +34803,258 @@ win. Target fewer persistence round trips rather than more worker jobs.
 | Paired log SHA-256 | `7986964806fb5536ff968ed25d94f99e62c7b0036163844f83910296c22cfebd` |
 | Fixture Git revision | `445ed962f203418578b133028ebcc8a9e548bc20` (`session6/mirror-selection-fixture`) |
 
-**Taken — session six:** reproduce and reduce the cost of a flush-acknowledged
-4 KiB overwrite on ordinary named ublk. Compare both throughput and p95 on
-the same QA host and media, and verify exact data after reopen. Keep the
+**Open — sustained 4 KiB overwrite and FLUSH cost on ordinary named ublk.**
+Continue under [shared preparation](#shared-storage-implementation). Compare
+throughput and p95 on the same host and media. Check exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
+
+**Installed — a read-only named ublk volume opens after a proven split reservation.**
+The default Nix install from `tidefs/tidefs@a82246bcf` served all 8 MiB of
+the persisted `access.readonly=on` volume on Linux `7.0.0-44-generic`.
+The [guest-cut test](../validation/power-cut/README.md#recover-an-interrupted-receipt-reservation-on-an-ordinary-ublk-mirror)
+checked Linux write refusal, clean export, and unchanged bytes on both
+members. The installed `tidefs/tidefs@b5e0b8bdf` control refused the same
+split before serving a disk. A subsequent writable attach recovered the
+prior root after a second guest cut during repair, acknowledged a new
+write, and reopened the successor. This does not change mounted import
+or admit incomplete rosters.
+
+CLI SHA-256: `0b757cd646107211c9da74b723f43d8073f089f3afae76a362b1cd5a62a7b90a`.
+NAR: `sha256-JOT0zn1d83N+uoovu7PocvS1HWRc33x1PYzJ0w7BezY=`.
+
+An independent stock-Linux run on default Nix `tidefs/tidefs@e05c7965`
+matched that CLI digest. The pre-fix `tidefs/tidefs@3f6081ae` refused
+without a disk. Both member images stayed byte-identical across the
+read-only attempt in both arms. The landed build served all 8 MiB,
+refused writes, exported, recovered after the repair cut, and reopened
+the next acknowledged write. This is separate from the
+[missing receipt copy after mirror rebuild](#offline-rebuilt-grants-missing-receipt).
+Independent run SHA-256:
+`9294080520551036642b49f8959303a6ad768299808467a899bf7080d5bba03e`.
+
+**Installed — a named ublk mirror reopens after a split receipt reservation.**
+On a complete, ordinary raw two-member mirror, the admitted import claim
+lets TideFS finish an interrupted reservation without choosing a new data
+root. It checks matching selected root receipts and the higher marker's
+exact append-tail record and predecessor. It still validates receipt and
+deletion authority against the lower ceiling. Before admitting writes, it
+completes and verifies both copies and burns the whole reservation. Other
+marker conflicts remain fail-closed. `ReceiptCeiling.v` checks the abstract
+admission and generation rules; it does not prove Store replay or device I/O.
+
+The [crash gate](../validation/power-cut/README.md#recover-an-interrupted-receipt-reservation-on-an-ordinary-ublk-mirror)
+passed from exact default Nix install `tidefs/tidefs@27ee42d73` on Linux
+`7.0.0-44-generic`. At the first cut a synchronous write returned `EIO` and
+only the first member had the new ceiling. The control (`tidefs/tidefs@891f2193e`)
+refused the split. The landed build crossed a second cut during the repair
+sync, then read the prior 8 MiB byte-exact, acknowledged a new write, and
+reopened that write after clean export. The synchronous-write and receipt
+witness gates passed on the same install. NAR:
+`sha256-vQ6qPA4xQ2FbE/hmoP4o6WJeMMXO8aAezwzlKiAtykM=`; CLI SHA-256:
+`87167d03ede1f844f2c636955781bbbf3450b01f3de3c4ba4980dddf8b073f31`.
+This covers guest cuts, not host power loss or damaged/missing markers.
+
+**Installed — the first bounded dirty FLUSH uses the shared mirror checkpoint.**
+The ordinary named ublk writer reserves receipt generations only after the
+full checkpoint and other writers' reserved bytes fit on both members. Both
+markers must verify before the existing shared publisher replans and stages
+the checkpoint. `ReceiptCeiling.v` checks those abstract bounds and admission
+rules. The change leaves the steady-state publication barriers in place.
+
+The exact default Nix install from `tidefs/tidefs@b5e0b8bdf` reduced the first
+4 KiB dirty FLUSH after reopen from ten to two member sync calls per member
+in the [matched count check](../validation/standalone-volume-read-progress/README.md#first-dirty-flush-after-reopen).
+The control was installed `tidefs/tidefs@27ee42d73`. Both named volumes
+reopened byte-exact. With an injected reservation-sync `EIO` on either
+member, retry stayed fenced, no successor root was appended, and the next
+owner read the exact prior images. The singleton controls and the mirror
+reservation and repair guest cuts passed on Linux `7.0.0-44-generic`.
+NAR: `sha256-4ncCN4vD/ayei2htnU2IEm+9SDFBYMih+97/zKUve9E=`; CLI SHA-256:
+`f5445017ad026346c47572ed9871111afbdc07bdeeaf4e6dc7c632dbd98e9115`.
+These are sync counts, not latency or sustained performance acceptance.
+
+**Installed — the first standalone singleton ublk FLUSH can use the bounded checkpoint.**
+`tidefs/tidefs@57affab61` funds the receipt-generation reservation and
+checkpoint together, leaving sibling claims and filesystem grants untouched.
+It verifies the new ceiling before appending any new receipt. The two
+checkpoint barriers stay ordered. Mounted, mirrored and grouped publication
+do not refill through this path.
+
+The default Nix install from `tidefs/tidefs@9507aab1d` passed the
+[first-FLUSH gate](../validation/standalone-volume-read-progress/README.md#first-dirty-flush-after-reopen)
+on Linux `7.0.0-44-generic`. In three matched pairs, the first 4 KiB dirty
+FLUSH after reopen made **five member sync calls**, versus **seven** on
+`tidefs/tidefs@cc260e1b4`. Both named volumes reopened byte-exact in each
+run. Injecting `EIO` at the reservation sync fenced a same-descriptor retry;
+no successor root was appended, and the next owner read both prior images.
+Both grouped-FLUSH controls passed again. The checked
+`NativeReceiptReservationReuse` model covers funded reservation, preserved
+outsider credit and fencing on uncertain refill. These are member-call
+counts and a Linux fault test, not sustained timing or a physical power cut.
+
+| Installed evidence | SHA-256 |
+| --- | --- |
+| CLI | `c33517af55cda256734c58648185e8f9dad82b89c47199b66f43cf08283453d8` |
+| Three candidate runs (identical logs) | `7615adb099983a06d83a1a550199cf883d96c8f77c74fe674e9a84b7d92d0f58` |
+| Three control runs (identical logs) | `d043f4fba0bdabafeecb15475c194ed2d42be4ad506544859f304ae5720e0f6e` |
+| Reservation sync fault | `3cbc80d90f24021348517101c514a7f88825dba80663b07f24f23b8060f839fd` |
+
+**Installed — two ready standalone mirrored ublk FLUSHes share one checkpoint.**
+`tidefs/tidefs@fea4f9cf8` extends the existing no-delay pair to a complete
+raw mirror. Each member must fund the checkpoint and leave other claims
+and file reservations intact. The ordinary mirrored publisher still
+orders and verifies its selectors before either caller is acknowledged.
+
+The exact default Nix install from `tidefs/tidefs@a5da55b69` passed the
+[paired FLUSH gate](../validation/standalone-volume-read-progress/README.md#two-ready-flushes-share-one-pool-publication)
+on Linux `7.0.0-44-generic`. Each member wrote one successor instead of
+two on the installed `tidefs/tidefs@1bb0fdafb` control. Both edits and the
+unchanged guard reopened exact. Injecting `EIO` before either member's
+first selector fenced both callers and both retries and recovered the
+predecessor. Injecting it on one member also fenced both callers and
+retries; recovery selected the complete successor in that run. The two
+singleton arms passed. Rocq checked `MountedGroupOwnedPublication` before
+the runtime change.
+
+The [whole-guest cut](../validation/power-cut/README.md#grouped-flush-guest-cut)
+on the same installed build (`tidefs/tidefs@a5da55b69`) killed QEMU after
+both FLUSHes succeeded with the owner and descriptors still live. The
+normal copies and witness on each member agreed at generation 7, one
+step past generation 6. A fresh Linux guest recovered all three 8 MiB
+volumes exactly, including their holes, and exported the pool. The
+singleton arm still passed; the installed `tidefs/tidefs@1bb0fdafb`
+mirror control advanced from 6 to 8, rejecting the one-publication check.
+This does not qualify physical power loss or single-queue OpenZFS-class
+performance.
+
+<a id="independent-offline-paired-flush"></a>
+
+**Independent offline FLUSH refusal and guest cut.** The Linux ublk suite
+passed all five arms on `tidefs/tidefs@a18331a01084e8256ac14ad53f1329b7bdb1f095`.
+Without faults, both ready FLUSHes selected one new generation per member.
+A selector write error on both members returned `EIO` to both callers
+and fenced retries; a fresh owner recovered both prior values. An error
+on just one member also returned `EIO` to both and fenced retries, but a
+fresh owner recovered the complete successor. No arm recovered a mixture
+of the two writes. The singleton controls passed.
+
+The offline CLI from `tidefs/tidefs@4621fb3c68ce9b3445d8139da0f184f2f9711c33`
+repeated the [guest cut](../validation/power-cut/README.md#grouped-flush-guest-cut)
+with the fixture from `tidefs/tidefs@7a8c7f879d683d029539536c7c381e96f7660842`.
+Neither FLUSH replied while the clean sync was held. After both replied,
+the host killed QEMU. Each mirror member independently advanced from
+generation 6 to 7, and all three volumes reopened byte-exact, including
+their holes. The singleton cut passed. These tests do not establish
+physical power-loss durability or performance parity.
+
+| Independent evidence | SHA-256 |
+| --- | --- |
+| Signed offline manifest for the five-arm suite | `41762f15483b8d6dd7467ea09e36b7f9cf4795fcd2db93619d3ba2a5f6d50150` |
+| Five-arm Linux ublk suite | `1a252c0b101836f16193615170e563b20835e60fb70c592c6ae0776fbc7d55f1` |
+| Mirror and singleton guest cut | `3565d8297d476a3ed44801d15090489c7e8c88dedc32131d8ad724218c624bf2` |
+
+**Installed — two ready standalone ublk FLUSHes share one Pool publication.**
+`tidefs/tidefs@4bc022e49` groups at most two bounded dirty flushes for distinct
+volumes on a raw singleton. The first can admit a peer only while waiting for
+the Pool owner; there is no gather timer. The existing publisher prices the
+combined append without spending other claims or persisted filesystem grants.
+A pre-write refusal returns each request to its own path. Neither request
+completes ahead of the selecting barrier.
+
+The default Nix install from `tidefs/tidefs@cc260e1b4` passed the
+[three-volume gate](../validation/standalone-volume-read-progress/README.md#two-ready-flushes-share-one-pool-publication)
+on Linux `7.0.0-44-generic`. With both dirty flushes blocked behind a held
+clean sync, the installed control `tidefs/tidefs@173272823` wrote two new Pool
+roots; the new build wrote one. Both edits and the unchanged guard reopened
+byte-exact. Failing the first normal selector write returned `EIO` to both
+callers and both retries, and reopened both predecessors and the guard.
+The same package passed the held-map sibling-write control and the existing
+8 MiB sparse sibling test after a whole-QEMU cut. The latter does not cut a
+grouped publication. The checked `MountedGroupOwnedPublication` model covers
+whole-group acknowledgment, no retry after uncertainty, and outsider credit;
+it does not prove the allocator, Linux, or media. No QD1 or OpenZFS-class
+performance claim follows from this grouped I/O count.
+
+A separate [whole-VM cut](../validation/power-cut/README.md#grouped-flush-guest-cut)
+on offline-verified `tidefs/tidefs@9e8b90da` observed both successful
+FLUSH replies with the owner and descriptors still live. The selector
+advanced from 6 to 7, and all three 8 MiB volumes reopened byte for byte.
+Both repeats passed. The same fixture on pre-grouping `tidefs/tidefs@d18cfa27`
+advanced from 6 to 8, rejecting the one-publication assertion. The grouped
+fixture log SHA-256 is `67f1b90db824e22f395103e88f40695c210e259d532c0e135e930d73b28b334c`.
+
+| Installed evidence | SHA-256 |
+| --- | --- |
+| CLI | `5548534c46a30b8ac02a299751e9b4042075efec53eca30f31ba1184175db348` |
+| Ready pair | `52eaed05ef4788d5a5be95100f7da1b1dbcbab351b28359ed3ded47cdac5797c` |
+| Selector refusal | `685f548bed4f1145f3227729bd327197714c3133313b8853c50e79342452eee1` |
+| Held-map sibling write | `896cfdf632973d93a3c8b793acd10b1c66fa25e0066675b937ee4171b947d930` |
+| Sparse sibling VM cut | `47e62d7bb0eab9599236af73c329cf8d524b90564661e5cc8c00636bf26b41c4` |
+
+**Not shipped — compact local placement replay encoding.**
+The `tidefs/tidefs@df2a27f61` development trial reduced a two-member receipt
+from 345 to 281 bytes by deriving repeated planner fields before checking the
+original seal. It did not change receipt selection or ordering. The checked
+`ProjectedPlacementReplay` model covers exact reconstruction when the locator
+and planner agree; it does not prove the byte decoder or media behavior.
+
+Three rotated Linux `7.0.0-44-generic` KVM rounds used 160 direct 4 KiB QD1
+writes, each followed by `fdatasync`, on the same pair of 1 GiB virtio-blk
+members. All nine arms cleanly reopened the exact 64 MiB image. Each TideFS
+arm also reopened the independent synced FUSE file.
+
+| Arm | Writes/s, three rounds | p95 ms, three rounds | Median writes/s / p95 ms | Sectors written / flushes per member |
+| --- | --- | --- | --- | --- |
+| Control `tidefs/tidefs@30640772b` | 83.294; 69.017; 77.291 | 14.800; 17.309; 15.349 | 77.291 / 15.349 | 8,600 / 320 |
+| Trial `tidefs/tidefs@df2a27f61` | 63.669; 72.799; 88.922 | 17.475; 16.556; 13.946 | 72.799 / 16.556 | 8,488 / 320 |
+| OpenZFS 2.4.1-1 zvol | 274.850; 264.300; 244.266 | 4.361; 4.486; 5.596 | 264.300 / 4.486 | 3,384–3,432 / 162 |
+
+The trial saved 1.3% of backing sectors and did not improve either median.
+Keep the existing encoding on `master`. The trial and proof remain under
+`session6/compact-replay-wire`. No crash, native-carrier, or allocation/copy
+qualification was run for this trial. Matched log SHA-256:
+`504eb0a4f1c8b2ce0a72efdd070c1a127fd01e79453d0baf1b60782e9bea531a`.
+
+**Not shipped — reusable direct mirror worker.** The trial kept both
+barriers and reused a worker for the right member. On Linux
+`7.0.0-44-generic` in KVM, both TideFS development builds issued 320 backing
+flushes and wrote 8,600 sectors per member across 160 direct 4 KiB synced
+writes on two 1 GiB virtio-blk members. All nine arms reopened the exact
+64 MiB image. TideFS also recovered the independent FUSE file.
+
+| Arm | Writes/s / p95 ms, three rounds | Median writes/s / p95 ms |
+| --- | --- | --- |
+| Control `tidefs/tidefs@fc71fa118` | 74.473 / 16.004; 64.553 / 17.173; 83.274 / 15.072 | 74.473 / 16.004 |
+| Trial `tidefs/tidefs@b3eccf8b4` | 66.349 / 16.913; 29.372 / 108.682; 100.264 / 11.197 | 66.349 / 16.913 |
+| OpenZFS 2.4.1 zvol | 299.213 / 3.988; 18.249 / 214.835; 321.196 / 3.773 | 299.213 / 3.988 |
+
+Round two was noisy across the comparison. The trial lost two of three
+pairs on both metrics, with no reliable benefit. It has no additional
+crash or allocation qualification. Keep the existing worker on `master`;
+the trial is preserved at `session6/mirror-worker-reuse`. Matched log
+SHA-256: `ea14d54aeb6530841f67bd7ce74b9da338c697d848d66d06dffa75c63f9b7f86`.
+
+**Keep the prepared mirror root reader unchanged.** An exact-byte trial
+removed one accounted root read per member (15 to 14 across the ordinary
+shared checkpoint) without changing receipt selection or barriers. Three
+alternating Linux `7.0.0-44-generic` KVM rounds used the same mounted named
+ublk and OpenZFS workload below: 160 direct 4 KiB overwrites, each followed
+by `fdatasync`, on two 1 GiB virtio-blk members. All nine arms reopened the
+exact 64 MiB image. Both TideFS builds issued 320 backing flushes and wrote
+8,600 sectors per member during the timed loop.
+
+| Arm | Runs: writes/s / p95 ms | Median writes/s / p95 ms |
+| --- | --- | --- |
+| Installed `6c47b9c14` | 171.886 / 6.405; 172.730 / 6.431; 164.338 / 6.919 | 171.886 / 6.431 |
+| Installed `6fccc35bf` trial | 173.385 / 6.597; 170.130 / 6.728; 169.422 / 6.613 | 170.130 / 6.613 |
+| OpenZFS 2.4.1 zvol | 319.912 / 3.911; 354.905 / 3.332; 360.976 / 3.230 | 354.905 / 3.332 |
+
+The trial did not improve either median. It has no new crash-boundary
+qualification and stays off `master` at `session6/mirror-exact-root`
+(`f2a8f3e30`). The control delivered 48% of zvol throughput with 1.93×
+its p95. The matched log SHA-256 is
+`2d12f3eae88ea21afac89703a6da63a3b10dff89a2255862533dac3349268b25`.
 
 **Landed — one fewer selector flush per member for mounted mirrored ublk.**
 `92fbfa80b` seals the exact receipt witness during the existing strict
@@ -29912,6 +35215,18 @@ and both volumes reopened exactly. The timeout control still returned
 held read. The [carrier comparison](../validation/standalone-volume-read-progress/README.md#hold-the-span-leaf)
 does not qualify sustained mixed-load tail latency or OpenZFS parity.
 
+**Installed — standalone ublk zero-range admission at the append limit.**
+After 222 synced 64 KiB overwrites on a 16 MiB raw member, the previous
+installed build returned `ENOSPC` from `BLKZEROOUT` while a sibling read
+held a pin. `tidefs/tidefs@daaa06f39` shares the existing write admission turn:
+retry the same range once after the pins drain and the checkpoint turn finishes.
+The exact installed `tidefs/tidefs@bc1e6f5b7` build synced the original ioctl
+without a caller retry. Reopen verified the zeroed allocation, adjacent hole,
+and sibling data. Shrink still refused to remove the mapped allocation. A pin
+held through the budget still returned `ENOSPC` and reopened the predecessor.
+See the [Linux ublk gate](../validation/standalone-volume-read-progress/README.md#zero-a-mapped-range-at-the-append-limit).
+No durability order, mounted or clustered admission, or wire format changed.
+
 **A held standalone leaf read can exhaust reusable append space.**
 On a 16 MiB raw member, the sibling completed 222 synced 64 KiB
 rewrites of the same range, then its next direct write returned
@@ -29931,6 +35246,250 @@ the usage history from 16 records to one. Cold reopen verified the
 selected root and retained usage. This is a deterministic overlap
 schedule at the Pool boundary, not a mounted traffic or timing test.
 Runtime policy is unchanged.
+
+**Ready singleton FLUSH pairs read a five-level single path outside the
+Pool lock.** The pair now shares the serial walk's one-pin,
+four-descendant bound. A third export synced during the held bottom-node
+read; the baseline and a five-level walk with two distinct bottom paths
+waited. Successful pairs published one generation and all three volumes
+reopened byte-for-byte. The changed-birth and selector-failure tests
+preserved both predecessors. Mirrors keep their existing path.
+
+**Ready singleton FLUSH pairs read bounded four-level maps outside the
+Pool lock.** Two paths split at 256 MiB fit the existing four-descendant
+limit. On Linux a third export synced during the held bottom-node read;
+the baseline and a split at 64 GiB that exceeded the limit waited. Each
+successful pair published one generation and all three volumes reopened
+byte-for-byte. The stale-child and selector-failure tests preserved both
+predecessors. Over-budget walks and mirrors keep their existing paths.
+
+**Ready singleton FLUSH pairs also read three-level maps outside the Pool
+lock.** A third export synced during the held bottom-node read; the baseline
+and four-level control waited. The pair published one generation and all
+three volumes reopened byte-for-byte. The existing per-export pin and node
+limits are unchanged. Replacing a bottom node on one of two paths forced a
+guarded reread and declined joint publication; the unaffected export still
+flushed serially. A selector failure fenced both requests and preserved both
+predecessors on reopen.
+
+**Ready singleton FLUSH pairs also read two-level maps outside the Pool
+lock.** A third export synced during the held bottom-node read; the baseline
+and three-level control waited. Both paired FLUSHes published one generation,
+and all three volumes reopened byte-for-byte. A replaced child forced guarded
+validation and declined the pair without publishing either edit. The pin
+limit and mirror path are unchanged.
+
+**Ready singleton FLUSH pairs read flat committed maps outside the Pool
+lock.** On Linux a third export completed a clean FLUSH during a held
+member read; the baseline waited. The pair published one generation and
+all three volumes reopened byte-for-byte. A stale map forces a guarded
+reread. An injected selector failure fenced both requests and preserved
+both predecessors. Over-budget walks and mirrors remain guarded.
+
+**Standalone serial FLUSHes on complete raw mirrors pack bounded dirty
+leaves outside the Pool lock.** On Linux a sibling write synced during
+held packing; the baseline waited. The sibling still waited during the
+guarded map read. Both volumes reopened byte-for-byte, and the mirrored
+selector-failure control still fenced retries and preserved predecessors.
+Pair admission, pin limits and publication order are unchanged.
+
+**Taken — first ready FLUSH preparation during a held member sync (snajpagent).**
+Let the leader of a standalone ready pair prepare a bounded first FLUSH
+while the Pool owner is busy. Keep the follower slot and live joint checks;
+check one publication, exact reopen and selector-failure recovery.
+
+**Serial-only FLUSHes can pack while a sibling holds a member sync.**
+On Linux the single-member baseline waited; the candidate reached packing
+on both a single member and a complete raw mirror. The Pool did not select
+or acknowledge either request while the sync was held, even after packing
+was released. Both volumes reopened byte-for-byte. Ready pairs are unchanged.
+
+**Serial-only FLUSHes no longer take the ready-pair slot.** On Linux, two
+eligible FLUSHes still shared a publication when a wide edit queued between
+them. The candidate selected two generations per member; the singleton
+baseline selected three. All four volumes reopened byte-for-byte. Live
+authority and credit checks still decide whether the pair can publish.
+
+**Serial FLUSHes can pack bounded dirty leaves beyond the map-node budget.**
+On Linux a sibling write synced during packing for four sparse edits on
+both a singleton and a complete raw mirror; the singleton baseline waited.
+The guarded map read still blocked the sibling. Reopen verified the edits,
+neighboring data, and adjacent holes. Joint FLUSH and pin limits are unchanged.
+
+**Serial singleton FLUSHes keep bounded packing off-lock after a declined
+map read.** After a one-shot short read, a sibling write synced during
+held packing on Linux; the baseline waited. The guarded reread still
+authenticated the predecessor, and both volumes reopened byte-for-byte.
+
+**Standalone serial singleton FLUSHes can pack without the Pool lock even
+when the map cannot be pinned.** On Linux a sibling write synced during
+held packing for a five-level split; the baseline waited. The sibling
+still waited during the guarded map read. A damaged map returned `EIO`
+without selection; restoring it let the original edit flush on retry.
+Both volumes reopened byte-for-byte. Existing bounds and mirror paths
+are unchanged.
+
+**Ready FLUSH pairs on complete raw mirrors pack outside the Pool lock.**
+On Linux a third export synced during held packing; the baseline waited.
+The pair did not reply or select early, and each member recorded one
+successor generation. The third export still waited during the guarded
+map read. Selector failures fenced retries; recovery reopened either the
+complete predecessor or the complete successor, never a mix.
+
+**Ready populated singleton FLUSHes pack dirty leaves outside the Pool
+lock.** On Linux a third export synced during the held payload hash; the
+baseline waited. Held pairs did not select a root or
+reply early. The successful pairs published one generation and reopened
+exact bytes. An injected selector failure fenced both requests and reopened
+both predecessors. Committed-map reads and joint selection remain guarded.
+
+**Ready first standalone singleton FLUSHes can encode outside the Pool
+lock.** In the Linux hold, a third export completed FLUSH before either
+of the paired requests replied; on the baseline it waited. The pair still
+published one generation, and all three volumes reopened byte-for-byte.
+An injected selector failure returned `EIO` to both requests, fenced retries,
+and reopened both empty predecessors. Mirror preparation stays guarded.
+
+**Standalone singleton ublk prepares a bounded first FLUSH outside the
+Pool owner.** A sibling wrote and synced during the held encoder on Linux;
+the baseline waited. Neither primary replied early. An injected cold
+receipt sync failure returned `EIO`, fenced retries, and reopened the
+unwritten predecessor. Grouped singleton and mirror FLUSHes still selected
+one successor generation. Live authority and capacity checks are unchanged.
+
+**Standalone payload reads wake a reserved checkpoint before range
+assembly.** Linux held the exact allocation read and then the range
+assembly. The original sibling write synced during assembly on the
+candidate; the baseline waited. The read did not reply early, and both
+volumes reopened byte-for-byte. The existing pin budget and guarded
+fallback are unchanged.
+
+**Standalone flat-map reads wake a reserved checkpoint before span
+decoding.** Once the member read released its pin, the append-limit
+sibling synced while span decoding was still held. The baseline waited.
+The read replied only after release and passed the byte check. Both
+volumes reopened exactly. Live birth checks and mounted reads are unchanged.
+
+**Standalone ublk wakes a reserved checkpoint before leaf decoding.** On
+Linux, an append-limit sibling retried its original write and synced after
+the primary's held member read released its pin, while leaf decoding was
+still held. The baseline waited for decoding. The primary did not reply
+early, and both volumes reopened byte-for-byte. Live birth checks still
+run before the edit is admitted.
+
+**Standalone ublk stages admitted edits outside the Pool owner.** The
+reservation stays charged, and the export stays exclusively borrowed
+through the copy. In the matched Linux copy hold, a sibling wrote and synced
+before the primary write replied; the baseline waited. The append-limit
+zero-range operation still retried after pin release and returned `ENOSPC`
+when the pin stayed held. Reopen verified exact bytes in both cases.
+Clustered staging and publication order are unchanged.
+
+**Standalone ublk reads supplied entirely by staged edits bypass the Pool
+owner.** On Linux, a fully staged 32 KiB read, including a zeroed block,
+returned exact bytes while a sibling's member sync was held. The baseline
+and a read with one uncovered block waited. Both volumes reopened byte-for-byte.
+Uncovered reads and clustered authority keep their existing paths.
+
+**Standalone ublk edits can verify two fresh leaves outside the Pool owner
+within the nine-object budget.** In a six-level map, a sibling wrote and
+synced during the held second-leaf read. The baseline and ten-object control
+waited. Damage to the second leaf refused the write without changing either
+half; after restoration, the same descriptor retried and both volumes
+reopened with exact bytes and holes. The checkpoint handoff is unchanged.
+
+**Standalone ublk edits can verify one fresh leaf outside the Pool owner
+at every supported map depth.** On Linux, a sibling wrote and synced during
+a held six-level span-leaf read; the baseline waited. A damaged leaf refused
+the write. After restoration, the same descriptor retried and both volumes
+reopened byte-exact. The pin is still released before waiting for a checkpoint.
+
+**One fresh leaf in a two-level standalone ublk map can be read outside
+the Pool owner.** The pin is released before waiting for a checkpoint turn,
+and the root, branch, and leaf are checked before admission. On Linux, a
+sibling wrote and synced during the held leaf read. The baseline and
+three-level control waited. A damaged leaf refused the write; restoring it
+allowed the same descriptor to retry and sync. Both volumes reopened exact.
+Two fresh leaves and deeper maps stay guarded.
+
+**Installed — a fresh standalone ublk overwrite lets a sibling sync during its leaf read.**
+`tidefs/tidefs@9339fae9b` uses the existing bounded map-and-leaf pin for
+one fresh leaf of a flat volume map. The edit drops the pin before it
+waits for retirement to reopen admission. It checks the live predecessor
+and both observed births before reserving space. A capacity retry after
+retirement loads the guarded predecessor anew. Durability order is unchanged.
+
+The default Nix install from `tidefs/tidefs@9f7ee564a` passed the
+[held-leaf gate](../validation/standalone-volume-read-progress/README.md#hold-a-committed-leaf-during-a-fresh-overwrite)
+on Linux `7.0.0-44-generic`. A sibling wrote and synced during the held
+4 KiB overwrite; the installed `tidefs/tidefs@9507aab1d` control waited.
+A damaged leaf refused the write with `EIO`. The restored leaf exposed
+the unchanged predecessor, and the same descriptor retried and synced.
+Both volumes reopened byte-exact. At the append limit, `BLKZEROOUT`
+completed when the pin was released and returned `ENOSPC` when it stayed
+held; both cases reopened exact. The checked `DirtyVolumeMap` model covers
+waiting without a pin and guarded repricing after relocation. The Linux
+hold establishes sibling progress, not an uncontended speedup or a power cut.
+
+| Installed evidence | SHA-256 |
+| --- | --- |
+| CLI | `06d684f32306e470c5a7a4a7a040994ca97c53afdab010892faf6cf13128da10` |
+| Held leaf | `dfa51084b106d674f22bef3c2878265c33fe11b7c02042f03d278288a9c1c153` |
+| Guarded control | `2e13b9debd359a6a41cbaa215942292f6e95bd3bc14b3f77d648edd40f159250` |
+| Damaged leaf and retry | `f58d64ada47918774871fa0aa09d9fb62ffcb2ca8fa10515452bc7d00f9380de` |
+| Low-space completion | `5a6f000e1eb68342b93a07d832ed257761187ba841703f3a01bf9b5a6abde480` |
+| Low-space refusal | `0df9815ffb7dcede67f9a2fe363247b77264434e2194dba9268ffcb29de8e253` |
+
+**Standalone ublk FLUSH can read a single path in a five-level map outside
+the Pool lock.** The root and four descendants fill the five-object cap.
+On Linux, a sibling wrote and synced during the held bottom-node read;
+the baseline and same-depth two-path control waited. A damaged node
+returned `EIO` without advancing the selector. Restoring it let the same
+descriptor flush without restaging, and both volumes reopened byte-for-byte.
+Six-level walks remain guarded.
+
+**Standalone ublk FLUSH can read four-level maps within the same five-object
+cap.** Count shared prefixes before pinning. On Linux, a sibling wrote and
+synced during the second bottom-node read for the five-object rewrite. The
+baseline and same-depth six-object control waited. A damaged node refused
+FLUSH without selecting a new root; the same descriptor retried after
+restoration without restaging. Both volumes reopened byte-for-byte.
+
+**Standalone ublk FLUSH can read a three-level predecessor outside the
+Pool owner.** Up to two touched paths use one pin and read at most five map
+objects. All observed identities must still match before publication.
+On Linux, a sibling wrote and synced during the held bottom-node read;
+the baseline and four-level control waited. A damaged node returned `EIO`
+without advancing the selector. Restoring it let the same descriptor flush
+the staged write without restaging. Both volumes reopened byte-exact.
+Capacity checks, publication order, and mirror grouping are unchanged.
+
+**Installed — standalone dirty ublk FLUSH lets a sibling sync during a map read.**
+The [Linux ublk gate](../validation/standalone-volume-read-progress/README.md#hold-the-predecessor-map-during-a-dirty-flush)
+held the exact predecessor map read. The `bc1e6f5b7` control blocked the
+sibling's write and `fsync`; the installed `173272823` let them finish
+while the primary FLUSH was still pending. Both volumes reopened byte-exact.
+With a damaged map, FLUSH returned `EIO` without advancing the selector.
+Restoring the byte let the same descriptor sync the staged overwrite
+without issuing the write again. The same package passed the clean span-leaf
+control and recovered both sibling volumes after a KVM cut following their
+acknowledged sparse flushes.
+
+The shared pinned verifier drops the pin before reacquiring the owner and
+rechecks the import, selected volume and observed node births. It starts no
+new pin during a reserved checkpoint turn. Capacity and durable publication
+stay under the owner; mounted, mirrored and clustered paths are unchanged.
+Rocq checked `DirtyVolumeMap.v` and `LeasedRawRead.v`; the hold and KVM tests
+exercise Linux, not physical power loss or OpenZFS-class throughput.
+
+| Installed evidence | SHA-256 or NAR hash |
+| --- | --- |
+| CLI | `971214776c437748259ed72a09adccec16c65afba03cb20669a4b6a4fbf36d73` |
+| Package NAR | `sha256-GlTDmv5qznRbsuQX9wehvMn7Or52xu4U84tdVWBmq3A=` |
+| Held FLUSH: control | `474d807524d99ccc6fe6a8ecdfa1c19b4f2920c8280c9bb946893d0fa047cf1a` |
+| Held FLUSH: overlap | `896cfdf632973d93a3c8b793acd10b1c66fa25e0066675b937ee4171b947d930` |
+| Damaged map and retry | `bcbc727656880197d00b37b647b4ef102b438b34162c61abe5419964614dc970` |
+| Sparse sibling VM cut | `47e62d7bb0eab9599236af73c329cf8d524b90564661e5cc8c00636bf26b41c4` |
 
 **Clean standalone named ublk reads the map and its span leaf under one pin.**
 The reader verifies at most two small nodes outside the owner. It then
@@ -29957,6 +35516,15 @@ A hole in an absent leaf still returned zeros. Restoring the damaged
 byte and reopening returned exact data. The [carrier test](../validation/standalone-volume-read-progress/README.md#hold-the-span-leaf)
 sets the acceptance boundary for a combined map and leaf read. No runtime
 behavior changed.
+
+**Not shipped — verify a two-level standalone ublk map off-owner.**
+The experiment let a sibling read finish while the primary read held an
+interior node. The control waited. Both builds refused damaged mappings
+and reopened with exact bytes. In the [matched warm comparison](../validation/standalone-volume-read-progress/README.md#hold-an-interior-map-node),
+the candidate reached 16% of OpenZFS zvol throughput at 6.1× its p95
+latency. Timing varied beyond 5%; no speedup is established. The runtime
+and fixture remain at `tidefs/tidefs@c9d43f62f` on
+`experiment/two-level-ublk-map`.
 
 **Clean standalone named ublk reads verify a small level-zero map off-owner.**
 The export pins the exact node and receipt for a fresh read. Before using
@@ -30607,6 +36175,57 @@ sustained mixed refill, native/cluster/S3 qualification, or OpenZFS parity.
 CLI SHA-256: `f01a7b08151c30294ca561cbcc607550025a8de2c6fad1e4f10ca6a16cea99e5`.
 `--mixed-release-reuse`: `f2705b85e69bc5172682215f7982b4f840fe7131319bda953ca2b564d6ae46fa`.
 `--mixed-release-cursor`: `5c8f924354a60c6ac9325a1d012b886f2234268c00c09c2e39cb6dd708bb8abf`.
+
+**A mounted named-volume release funds an allocation on a full mirror.**
+On a fixed pair of 16 MiB raw members, the retained-volume control refused
+an aligned 64 KiB direct write with `ENOSPC`. The previous release path
+fenced itself: a completed deletion had cleared the live slots on both
+members but left retired history, which the inventory planner mistook for
+an unverified pair. The planner now recognizes the named nomination as
+already retired only when neither member has a live or unretired slot for
+the payload or receipt. The Store still retains exact pinned births. A
+split pair still needs the existing omission witness. No format change.
+
+The corrected Linux KVM run selected inventory generation 3 on both
+members. The original ublk attachment synced the same new 64 KiB write,
+overwriting 56,374 bytes of a previously observed victim payload on each
+member. The original FUSE descriptor also synced a new write. A fresh
+boot recovered the volume, file, and file snapshot byte for byte and
+exported cleanly. The separate split-retirement cut, held scrub pin,
+singleton refill and singleton inventory cuts passed. This is one local
+reuse cycle, not sustained mixed churn, external packs, or ublk parity.
+
+Tested source `2b8a1a5cd3cb46b7357445a8fd938a57a2aa0835`; CLI SHA-256
+`35ae45e5a9a0f880bf0f74301265e6a1de3af0ac9eed51407f15e1d141b32caa`;
+20-console manifest SHA-256
+`664f5a9ba4124d309b8f72a645e3770deac67205c3f518c4fe5c20eaeb3404fc`.
+The failing live console SHA-256 was
+`53a78d0f222eb774da6244b595c50455269cf0121511a4625ccda637af93e39f`.
+
+**Mounted two-member mirror resumes deferred named-volume release.**
+The prior build left 22 candidates pending after the original ublk write
+synced. The mounted Pool now budgets each deletion and its successor cursor
+on both members before starting a bounded turn. It keeps foreground append
+credit and detached read pins protected; the existing mirrored deletion
+handoff commits before the cursor advances. No new format or write barrier.
+
+On Linux `7.0.0-44-generic`, the original ublk and FUSE descriptors synced
+and verified new writes after the deferred release. A separate mirror run
+kept an earlier scrub pinned while the later plan drained, then verified all
+16 scrub payloads. A cut after the first member synced retirement recovered
+the acknowledged volume write, prior file and snapshot on a fresh boot.
+The live-success arms also survived fresh boots, as did the singleton
+allocation and split inventory-selector regression. This early mirror test had spare capacity; the full-mirror control above
+demonstrates necessary physical reuse. No ordinary ublk parity, native or clustered claim.
+
+`MirroredRawDeletion` checks the both-member admission and split-cut rules;
+the quote, raw framing and barriers remain runtime assumptions. Tested
+source `cb65e1a0527ce68890c0101249dc4659f3a3495b`, CLI SHA-256
+`885f59c806d2f2911c591ac97668635ee126d4b6303f46d9f5ab4e0079f338f4`,
+17-console manifest SHA-256
+`eecf0ab4265d410b4fad2c3b6c7383c8effdb42dd1d76dceb042e22d20c305d0`.
+Control console SHA-256:
+`382e9b5be74d4c235662de4ee74d81c8f8b9434d6737fc4f5894540983e4f123`.
 
 **Mounted local singleton resumes a deferred named-volume release.** The
 existing mounted idle service now gives a bounded turn to a selected release
@@ -31935,6 +37554,56 @@ and extended the volume. A compatible reader still returned an unused
 grant when its source was absent, and the warm-cache and minority tests
 passed. The serving loop and grant-return rules are unchanged.
 
+**Clustered FUSE cold edit admission.** An append-only voter checks room
+for takeover and its first committed edit together. With six frames left,
+`2b84a4c59` changed the member before failing replay of a six-frame
+overwrite. The [mounted regression](../validation/clustered-filesystem/README.md#follower-replay-capacity)
+now sees the same `NoSpace` with an unchanged image. A five-frame rename
+fits after the one-frame takeover and reopens. The reclaimable follower
+still completed 96 writes through catch-up and leader loss. These were
+process cuts on one Linux host, not a reservation for later edits.
+
+**Taken — session 6952, clustered FUSE enrolled append ceiling.** Bind
+each append-only voter's initial frame limit to filesystem genesis and
+enforce it across election and offline catch-up. Require a definite
+refusal and surviving-pair readback in the skewed capacity run. Scope:
+`tidefs-local-member` enrollment, `tidefs-pool-log` filesystem bootstrap,
+transport and projection, cluster proofs and filesystem validation. This
+does not fund space abandoned in later crashes or change block membership.
+
+**Open — clustered FUSE follower replay capacity.** The [skewed capacity
+test](../validation/clustered-filesystem/README.md#follower-replay-capacity)
+reproduced the failure twice on `54500f85d`. Write eight and `fsync`
+succeeded. All three journals committed index 12, but after stopping the
+voters and reopening only slots 2 and 3, slot 2 failed replay with
+`NoSpace`. This prevented majority service. With all three members small,
+the eighth write returned `ENOSPC` and handback passed. The reclaimable
+follower completed 96 writes including catch-up and leader loss. These are
+process cuts on one Linux host. The [admission design](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)
+and `FilesystemApply.v` cover cumulative charges against fixed limits.
+Durable reservations, renewal and enforcement are not implemented.
+
+**Clustered FUSE mount-wide sync.** The mount now requests `FUSE_HAS_SYNCFS`
+when Linux offers it. On `7.4.0-070400rc6-generic`, `76467a9a9` returned
+zero without sending opcode 50 and a lost rename reply still blocked reads.
+With the fix, kernel traces of [the mounted retry test](../validation/clustered-filesystem/)
+showed opcode 50 and a successful reply after a lost rename, resize or
+overwrite reply. Each edit committed once. On the same mount with only
+one voter, the request returned `EIO`. Cold restart and handback passed;
+unmount without recovery still fenced a replacement. These were three
+voter processes on one kernel. On `6.8.0-147-generic`, `syncfs` still left
+the edit pending. Use explicit `fsync` without verified forwarding.
+
+**Clustered FUSE after a lost growth refusal.** With three Linux voter
+processes, `voter.py --mounted --exhaust-overwrite --exhaust-reply-cut`
+lost the reply to an extension at capacity. On `721450e0b`, even after
+`fsync` resolved the refusal, the next write returned `EIO`. The fix let
+that write reach a new `ENOSPC` decision on the same descriptor. The file
+size, member bytes, cold readback and grant return all checked out. A
+separate lost **committed** resize still blocked writes after two syncs.
+Overwrite and rename retry passed too. This tests process restart on one
+host, not independent machine loss or follower space admission.
+
 **Clustered directory confirmation cost.** In two Linux trace runs on
 `experiment/quorum-fuse-directory-attribution` (`tidefs/tidefs@74868fa44`),
 all 192 timed enumerations made three fresh confirmations: directory open,
@@ -31996,6 +37665,32 @@ feeds virtiofs, which still materializes its existing vector. Its carrier
 and performance were not qualified. Keep the candidate off `master` at
 `tidefs/tidefs@27068c1a9` (`experiment/clustered-fuse-packed-captures`).
 No wire-format or configured cache-limit change landed.
+
+**Measured, not shipped — request-local clustered filesystem reads.**
+The voter prototype answers from the same namespace and payload bytes it
+checks against the committed logical root. It retains nothing across
+requests and changes neither quorum nor the on-disk format. On Linux
+7.0.0-44-generic with real FUSE and three voter processes, eight identical
+17-byte `pread` calls at offset 7 used 184 → 152 successful 4 KiB member
+`pread64` calls (23 → 19 per reply). Both builds clipped reads at EOF,
+refused the read with `EIO` after an unrelated inode was damaged on all
+three test members, and recovered exact bytes on the same descriptor
+when the original bytes were restored. The fixture also checked minority
+refusal, cold recovery and committed handback. Control/candidate trace
+log SHA-256: `d19bfd5cd6df4390d5e09514c6d3f59722063e35811941a6fd5b5a8553f10f91`
+and `3d217d4e47c4e82e886571f7949ad1435aa1e917e9935159af9bb2cc75f6d8ae`.
+The count measures voter system calls, not physical storage reads.
+
+Three alternating pairs without tracing each verified 256 partial reads,
+then passed the same minority/restart/handback sequence. Rates (reads/s)
+were 724.342, 662.542, and 715.464 on the control; 449.563, 346.939, and
+804.387 on the candidate. Corresponding p95 latencies were 1.675, 3.004,
+and 2.757 ms versus 5.769, 10.007, and 1.415 ms. Variation exceeded 5%
+and the candidate median missed both control metrics. This does not
+establish a latency improvement or a causal regression. Keep the
+prototype, proof, and both runners at `tidefs/tidefs@cd7c25c46900`
+(`experiment/cluster-fs-checked-read`). No OpenZFS, virtiofs, node or
+cluster budget qualification follows from this experiment.
 
 Clustered FUSE shares retained directory listings only when all names,
 order, and inode numbers match a fresh quorum observation. The backing
@@ -33645,11 +39340,58 @@ failure, not the successor-writer EIO. The failed disks were retained;
 console archive SHA-256
 `a8d4a3fc545486d59ae825c58f3758ff49ab3a47a30c68fc0b3fb13112fe4f88`.
 
+**Measured, not shipped — standby frame source for managed Linux ublk.**
+After the primary source's committed return, the reader fetched both
+fragments of a cold block from one explicitly provisioned standby. The
+repeat sent no peer payload. Omitting the standby from the reader's route
+made the cold read return `EIO` in the same topology. After both sources
+returned, the same descriptor refused an unrelated cold block without
+opening a peer connection and still returned exact warm data. A distinct
+writer verified all three original blocks and wrote and verified a fourth.
+
+A separate test withheld READY after the primary receive posted. The sink
+returned `EIO`, discarded the receive before returning its grant, and did
+not open the standby route. Both sources returned before the next writer.
+The prototype requires a fresh checked pair for each attempted source and
+changes neither the frame-source handler nor the quorum protocol. The
+Rocq model checks that switching requires a settled pre-post absence and
+separate authority. The runnable prototype is `tidefs/tidefs@133932b8576a`
+(`experiment/cluster-peer-source-route`). These Linux `7.0.0-44-generic`
+software RDMA tests do not qualify latency, arbitrary partitions, physical
+RNICs, or cluster-wide accounting.
+
+| Carrier log | SHA-256 |
+| --- | --- |
+| Standby omitted | `99e2d3418b2e0ef2f4030fe312fca4cad00587d7c9f2b5d2f3460a5b613eccd2` |
+| Standby enabled | `9297024237cf142454e3b85df657a1d77a6a8a4fb1351bd5a412f446705cb4f5` |
+| Primary READY withheld | `6c8c3cd15cd658b33532a98d1c27a8cea9e1683d23bcef47db497770f821544c` |
+
 **Taken — session nine (within #2719):** isolate the canonical frame
 source's control failure before a peer SEND. Scope: source pair/witness
 requests and voter control refusal, not Pool/journal apply, frame residency,
 or the guest block carrier. Keep fresh quorum checks and never retry a
 posted receive or SEND.
+
+**Managed Linux ublk defers peer-cache backing storage until an admitted
+fill.** A zero-frame reader or a reader denied by the host RAM policy
+never allocates the entry table. A reader with a two-frame limit reserves
+two entries on its first retained fill, not the default 32. Disabling
+retention drops the table. The focused cache test checks those capacities.
+The [Linux ublk RXE runs](../validation/clustered-ublk-cut/README.md#read-the-recovered-volume-through-rxe)
+returned exact bytes with host RAM full, with retention disabled, and
+with two frames admitted. Only the admitted reader skipped RXE on the
+warm probe. All still contacted voters and refused reads in minority.
+This does not change the frame cap or qualify latency or cluster-wide RAM.
+
+**Not shipped — protect a reused pair from a cold scan on Linux ublk.**
+With a two-frame reader cap, a one-off cold read evicted a hot pair under
+FIFO. The candidate kept it, saving two peer requests on the next hot
+read, but needed two additional requests after the workload switched
+back. Both made eight peer requests across the eight-read sequence and
+returned exact bytes with fresh voter traffic on each read. The candidate
+still refused a cached read in minority. The code and reproducer are on
+`experiment/peer-cache-scan-admission` (`tidefs/tidefs@cc5fd5c21`). This
+measures request counts, not a latency or throughput gain.
 
 The managed Linux ublk reader now keeps the matching resident fragment
 when it fills the other half of a witnessed block and both fit. In the
@@ -34435,6 +40177,34 @@ Coq 8.20.1 rechecked `AuthenticatedExtentRead.v:a_digest_mismatch_refuses`
 of existing behavior, not a product-code change or physical power-loss
 result. M2 still needs the approved scratch NVMe, independent console and
 controller that can cut power to both the test machine and the device.
+
+### M6: synthesize the complete Join slot
+
+**Taken — FPGA gateware maintainer: mapped file replay and hash timing.**
+Complete the file handoff on the mapped `tidefs_join_slot` and address the
+long BLAKE3 path in `gateware/frame/rtl` without changing verified bytes,
+receipt ordering or the software fallback. Compare both clock period and
+cycles per frame.
+
+**Landed:** `3f23bc01e` preserves the two-bit lifecycle decoder and
+`c1ed3bbc0` exercises rearm after a fault. Before the fix Yosys tied the
+quarantine latch low and SAT found a valid completion in a multi-hot state.
+All five quarantine checks now pass after coarse ECP5 synthesis and on
+both exported netlists with unconstrained register state. A held-result
+fault in the mapped ECP5 simulation failed before the fix and passed
+afterward. The full source RTL replay passed, including Pool recovery and
+guest I/O. Mapped handoff is not yet qualified: a compiled simulation of
+the `xcup` cells refused a fresh head after a stale descriptor. Check the
+same edges against the exported logic before attributing this to the slot.
+
+[Single-slot synthesis](../gateware/frame/README.md#single-slot-fpga-synthesis)
+with Yosys 0.33 mapped 4,462 flip-flops on both targets. The `xcup` flow
+estimated 9,152 logic cells; it did not place or route an Alveo U250.
+The independent ECP5-85F speed-8 trial used 21,731 combinational sites.
+With seed 1, nextpnr-ecp5 0.6 routed the block out of context but **failed
+200 MHz**: estimated 28.17 MHz. The critical path from `mix_state` through
+the compression round to `cv` took 9.7 ns logic and 25.8 ns routing.
+These are not board measurements or throughput results.
 
 ### M6: reject older Join sessions across clean slot handoffs
 

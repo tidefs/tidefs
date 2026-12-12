@@ -1,6 +1,6 @@
 # TideFS: kmod-posix-vfs writeback path validation in QEMU.
 #
-# Builds the kmod-posix-vfs kernel module against a Linux 7.0 kernel,
+# Builds the kmod-posix-vfs kernel module against a pinned stable Linux kernel,
 # boots a QEMU VM, loads the module, mounts a TideFS filesystem through
 # the kernel module, and exercises the full writeback path matrix:
 # dirty_folio single-range, dirty_folio merged-range, write_begin
@@ -14,25 +14,25 @@
 # integrity verification.
 #
 # Dependencies:
-#   - Linux 7.0 kernel with Rust-for-Linux support
+#   - the pinned stable Linux kernel with Rust-for-Linux support
 #   - kmod-posix-vfs .ko produced by out-of-tree build
 #   - Minimal initramfs with busybox, the .ko, and TideFS tools
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
 }:
 
 let
-  linuxPackages_7_0 = pkgs.linuxPackagesFor linuxKernel_7_0;
+  linuxPackagesStable = pkgs.linuxPackagesFor linuxKernelStable;
 
   kmodWritebackScript = pkgs.writeShellScriptBin "tidefs-kmod-writeback-validation" ''
     set -euo pipefail
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
 
     TMPDIR="''${TIDEFS_KMOD_WRITEBACK_TMPDIR:-/tmp/tidefs-kmod-writeback-validation}"
     TIMEOUT_SEC="''${TIDEFS_KMOD_WRITEBACK_TIMEOUT:-300}"
@@ -42,7 +42,7 @@ let
 Usage: tidefs-kmod-writeback-validation [--timeout SECONDS] [--keep-tmp] [--module PATH] [--kernel PATH]
 
 Validate kmod-posix-vfs writeback path (DirtyFolioTracker, write_begin,
-write_end, dirty_folio, writepages) in a reproducible Nix/QEMU Linux 7.0
+write_end, dirty_folio, writepages) in a reproducible Nix/QEMU the pinned stable Linux
 environment. Produces tier-classified validation for kernel writeback behavior.
 
 Options:

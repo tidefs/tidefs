@@ -312,6 +312,7 @@ mod fuse_statfs;
 mod helpers;
 mod inode_authority;
 mod inode_cache;
+pub use inode_cache::{InodeArcActivity, InodeArcResidency};
 mod transaction_inodes;
 mod intent_log;
 mod namespace;
@@ -330,6 +331,7 @@ pub mod receive_merge_planner;
 #[cfg(feature = "replication-io")]
 pub mod receive_persistence;
 mod records;
+mod root_authentication_wire;
 mod reclaim_persistence;
 mod recovery;
 pub mod release_dispatch;
@@ -366,7 +368,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, RwLock};
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
@@ -2034,26 +2036,30 @@ mod background_scrubber_tests {
 #[derive(Debug)]
 struct BackgroundSchedulerRuntime {
     handle: Option<thread::JoinHandle<()>>,
-    cancel: Arc<AtomicBool>,
+    stop_signal: Arc<(Mutex<bool>, std::sync::Condvar)>,
 }
 
 impl BackgroundSchedulerRuntime {
     /// Start the scheduler on a background thread ticking at `tick_interval`.
     ///
     /// The thread runs `scheduler.run_cycle()` in a loop, logging progress
-    /// after each tick. It stops when [`stop()`] is called or when the
-    /// runtime is dropped.
+    /// after each tick. The owning filesystem calls [`stop()`] before it closes.
     ///
     /// [`stop()`]: BackgroundSchedulerRuntime::stop
     fn start(mut scheduler: BackgroundScheduler, tick_interval: Duration) -> Self {
-        let cancel = Arc::new(AtomicBool::new(false));
-        let cancel_clone = Arc::clone(&cancel);
+        let stop_signal = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let worker_stop = Arc::clone(&stop_signal);
 
         let handle = thread::spawn(move || loop {
-            thread::sleep(tick_interval);
-            if cancel_clone.load(Ordering::Relaxed) {
-                break;
+            let (stopped, wake) = &*worker_stop;
+            // Only interrupt the idle wait, not waits inside a service tick.
+            let (stopped, _) = wake
+                .wait_timeout_while(stopped.lock().unwrap(), tick_interval, |stopped| !*stopped)
+                .unwrap();
+            if *stopped {
+                return;
             }
+            drop(stopped);
             let report = scheduler.run_cycle();
             if report.services_ran > 0 {
                 eprintln!(
@@ -2065,7 +2071,7 @@ impl BackgroundSchedulerRuntime {
 
         Self {
             handle: Some(handle),
-            cancel,
+            stop_signal,
         }
     }
 
@@ -2073,8 +2079,10 @@ impl BackgroundSchedulerRuntime {
     ///
     /// Safe to call multiple times; subsequent calls are no-ops.
     fn stop(&mut self) {
-        self.cancel.store(true, Ordering::SeqCst);
         if let Some(handle) = self.handle.take() {
+            let (stopped, wake) = &*self.stop_signal;
+            *stopped.lock().unwrap() = true;
+            wake.notify_one();
             let _ = handle.join();
         }
     }
@@ -2192,6 +2200,9 @@ pub struct PoolDatasetOwner {
     store: PoolRuntime,
     filesystem: Box<FilesystemDatasetEngine>,
     parked_filesystems: BTreeMap<[u8; 16], Box<FilesystemDatasetEngine>>,
+    retired_inode_activity: InodeArcActivity,
+    buffered_read_manifest: RefCell<content::BufferedReadManifest>,
+    dataset_space_scratch: Vec<(DatasetId, (u64, u64))>,
     idle_reclaim: bool,
     write_chunk_workers: content::WriteChunkWorkers,
     scrub_workers: content::ContentVerificationWorkers,
@@ -2426,6 +2437,46 @@ fn read_prepared_inode_reservation(pool: &Pool, keyspace: FilesystemObjectKeyspa
     Ok(end)
 }
 
+impl FilesystemDatasetEngine {
+    fn project_statfs(&self, pool_total: u64, pool_available: u64) -> FileSystemStatfs {
+        let capacity = &self.dataset_capacity;
+        let mut accounting = self.state.space_accounting.clone();
+        accounting.update_pool_counters(PoolPhysicalCountersV1::mounted_authority_from_capacity(
+            capacity.total_bytes(), accounting.counters().total_consumed_bytes(),
+            StatfsResult::DEFAULT_BLOCK_SIZE,
+        ));
+        let statfs = accounting.statfs();
+        let grain = statfs.block_size;
+        let held = capacity.transient_held_bytes();
+        let reserve = capacity.root_reserve_bytes();
+        let logical_free = statfs.blocks_free.saturating_mul(grain).saturating_sub(held);
+        let logical_available = statfs.blocks_avail.saturating_mul(grain)
+            .saturating_sub(held).saturating_sub(reserve);
+        let policy = self.allocator_policy;
+        let total_limit = capacity.total_bytes().min(policy.content_capacity_bytes).min(pool_total);
+        let total_limit = self.quota_hierarchy.as_ref().map_or(total_limit, |hierarchy| {
+            hierarchy.effective_capacity(self.mounted_dataset_id, total_limit,
+                |id| self.quota_parent_map.get(id).copied())
+        });
+        let blocks = statfs.blocks.min(total_limit / grain);
+        let bfree = (logical_free.min(pool_available) / grain).min(blocks);
+        let available = self.state.quota_table.quota_limited_available(
+            &[ROOT_INODE_ID], logical_available.min(pool_available),
+        );
+        let bavail = (available / grain).min(bfree);
+        FileSystemStatfs {
+            blocks, bfree, bavail,
+            files: policy.inode_capacity,
+            ffree: policy.inode_capacity.saturating_sub(self.state.inodes.len() as u64),
+            bsize: grain as u32,
+            namelen: MAX_NAME_BYTES as u32,
+            frsize: grain as u32,
+            fsid_hi: 0,
+            fsid_lo: self.pool_uuid as u32,
+        }
+    }
+}
+
 impl Deref for PoolDatasetOwner {
     type Target = FilesystemDatasetEngine;
 
@@ -2486,10 +2537,47 @@ const OPEN_READ_VIEWS_PER_DATASET: usize = 2;
 const OPEN_READ_VIEWS: usize = ATTACHED_READ_VIEWS + OPEN_READ_VIEWS_PER_DATASET;
 type OpenReadViews = [Option<OpenReadView>; OPEN_READ_VIEWS];
 
+// This view is not admission authority. Readers never enter the writer's
+// critical section, and cannot see accounting from a partially applied turn.
+#[derive(Debug)]
+struct PublishedDatasetSpace {
+    catalog: Arc<DatasetCatalog>,
+    space: Vec<(DatasetId, (u64, u64))>,
+}
+
+struct PoolOwnerTurn<'a> {
+    owner: MutexGuard<'a, PoolDatasetOwner>,
+    published: &'a RwLock<PublishedDatasetSpace>,
+    changed: bool,
+}
+
+impl Deref for PoolOwnerTurn<'_> {
+    type Target = PoolDatasetOwner;
+
+    fn deref(&self) -> &Self::Target {
+        &self.owner
+    }
+}
+
+impl DerefMut for PoolOwnerTurn<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.changed = true;
+        &mut self.owner
+    }
+}
+
+impl Drop for PoolOwnerTurn<'_> {
+    fn drop(&mut self) {
+        if self.changed && !std::thread::panicking() {
+            self.owner.publish_dataset_space(self.published);
+        }
+    }
+}
+
 /// One guard for the selected dataset. Mutable access withdraws open read
 /// views before it can change their namespace, layout or Pool authority.
 pub struct SharedPoolOwnerGuard<'a> {
-    owner: MutexGuard<'a, PoolDatasetOwner>,
+    owner: PoolOwnerTurn<'a>,
     open_reads: &'a Mutex<OpenReadViews>,
 }
 
@@ -2515,7 +2603,7 @@ impl SharedPoolOwnerGuard<'_> {
     ) -> std::result::Result<tidefs_types_vfs_core::StatFs, tidefs_types_vfs_core::Errno> {
         // The accounting refresh changes neither the selected namespace nor
         // raw-record lifetimes. Do not use the revoking DerefMut path here.
-        fuse_statfs::engine_statfs(&mut self.owner).map_err(|error| error.to_errno())
+        fuse_statfs::engine_statfs(&mut self.owner.owner).map_err(|error| error.to_errno())
     }
 
     /// Idle protection planning changes only scratch state. Withdraw the open
@@ -2822,8 +2910,7 @@ impl PendingFsyncManifest {
 #[derive(Clone)]
 pub struct SharedPoolDatasetOwner {
     owner: Arc<Mutex<PoolDatasetOwner>>,
-    committed_catalog: tidefs_pool_runtime::CommittedDatasetCatalog,
-    mountpoints: Arc<Mutex<BTreeMap<[u8; 16], String>>>,
+    published_dataset_space: Arc<RwLock<PublishedDatasetSpace>>,
     dataset: [u8; 16],
     read_cache_budget: tidefs_cache_core::Governor,
     member_read_workers: Arc<std::sync::OnceLock<Option<rayon::ThreadPool>>>,
@@ -2853,7 +2940,7 @@ impl SharedPoolDatasetOwner {
     }
 
     fn with_read_cache_budget(
-        owner: PoolDatasetOwner,
+        mut owner: PoolDatasetOwner,
         read_cache_budget: tidefs_cache_core::Governor,
     ) -> Self {
         let dataset = owner.mounted_dataset_id();
@@ -2861,10 +2948,16 @@ impl SharedPoolDatasetOwner {
             read_cache_budget.clone(),
             dataset.into(),
         );
+        let catalog = owner.store.committed_dataset_catalog().snapshot()
+            .expect("new Pool catalog");
+        let published_dataset_space = Arc::new(RwLock::new(PublishedDatasetSpace {
+            catalog,
+            space: Vec::new(),
+        }));
+        owner.publish_dataset_space(&published_dataset_space);
         Self {
             worker_budget: owner.worker_budget.clone(),
-            committed_catalog: owner.store.committed_dataset_catalog(),
-            mountpoints: Arc::default(),
+            published_dataset_space,
             owner: Arc::new(Mutex::new(owner)),
             read_cache_budget,
             member_read_workers: Arc::new(std::sync::OnceLock::new()),
@@ -2887,13 +2980,13 @@ impl SharedPoolDatasetOwner {
         (self.read_cache_budget.clone(), self.dataset.into())
     }
 
-    fn lock_selected(&self) -> MutexGuard<'_, PoolDatasetOwner> {
+    fn lock_selected(&self) -> PoolOwnerTurn<'_> {
         let mut owner = self
             .owner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         owner.select_attached_filesystem(self.dataset);
-        owner
+        PoolOwnerTurn { owner, published: &self.published_dataset_space, changed: false }
     }
 
     pub fn borrow(&self) -> SharedPoolOwnerGuard<'_> {
@@ -2932,6 +3025,11 @@ impl SharedPoolDatasetOwner {
             return;
         }
         let owner = self.borrow();
+        // The installed inode may still describe a predecessor after an
+        // uncertain publication. Reopen, not a new handle, restores authority.
+        if owner.store.publication_requires_reopen() {
+            return;
+        }
         {
             let mut views = self.open_file_reads.lock().unwrap();
             let slots = &mut views[self.open_read_slots()];
@@ -3045,6 +3143,7 @@ impl SharedPoolDatasetOwner {
     // Broader typed operations withdraw the selected dataset. File ingress,
     // flush and sync can name just the inode whose view is affected.
     // Alternate primary roots, global mutations and reclaim still revoke.
+    #[cfg(test)]
     fn scoped_file_change<T>(
         &self,
         synchronized_file: bool,
@@ -3055,7 +3154,7 @@ impl SharedPoolDatasetOwner {
 
     fn scoped_file_change_locked<T>(
         &self,
-        owner: MutexGuard<'_, PoolDatasetOwner>,
+        owner: PoolOwnerTurn<'_>,
         inode: Option<InodeId>,
         synchronized_file: bool,
         preserve_view: bool,
@@ -3100,8 +3199,14 @@ impl SharedPoolDatasetOwner {
         if !bytes.is_empty() {
             owner.prepare_first_raw_file_write(inode)?;
         }
+        let small = bytes.len() < 4096;
+        let within_chunk = |record: &InodeRecord, grain: u32| {
+            let grain = u64::from(grain);
+            let start = if append { record.size } else { *offset };
+            start % grain + bytes.len() as u64 <= grain
+        };
         let prepared = (|| {
-            if !self.supports_open_read() || !(4096..=128 * 1024).contains(&bytes.len()) {
+            if !self.supports_open_read() || !(2048..=128 * 1024).contains(&bytes.len()) {
                 return None;
             }
             let record = owner.inode(inode).ok()?;
@@ -3109,6 +3214,11 @@ impl SharedPoolDatasetOwner {
                 return None;
             }
             let pending = owner.inode_has_pending_sync_work(inode);
+            if small && (pending || record.size < u64::from(content_chunk_size())
+                || !within_chunk(&record, content_chunk_size()))
+            {
+                return None;
+            }
             let base = if pending {
                 owner.buffered_patch_base(&record)?
             } else {
@@ -3121,8 +3231,9 @@ impl SharedPoolDatasetOwner {
                 base.size >= u64::from(content_chunk_size())
             } else {
                 offset.checked_add(bytes.len() as u64).is_some_and(|end| {
-                    end <= base.size || (!pending && *offset < base.size
-                        && base.size >= u64::from(content_chunk_size()))
+                    let grain = u64::from(content_chunk_size());
+                    end <= base.size || (!small && !pending && base.size >= grain
+                        && (*offset < base.size || write_fits_bounded_eof_gap(base.size, *offset, end, grain)))
                 })
             };
             if !eligible {
@@ -3139,7 +3250,17 @@ impl SharedPoolDatasetOwner {
                 owner: self.lock_selected(),
                 open_reads: &self.open_file_reads,
             };
-            result
+            result.filter(|manifest| {
+                if !small {
+                    return true;
+                }
+                if owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode) {
+                    return false;
+                }
+                let Ok(record) = owner.inode(inode) else { return false; };
+                matches!(owner.mounted_content_reader().current_patch_layout(inode, &record, manifest),
+                    Some(ContentLayout::Chunked(layout)) if within_chunk(&record, layout.chunk_size))
+            })
         } else {
             None
         };
@@ -3163,22 +3284,45 @@ impl SharedPoolDatasetOwner {
         })
     }
 
-    fn borrow_for_shrink(
+    fn borrow_for_resize(
         &self,
         inode: InodeId,
-        size: u64,
+        new_size: Option<u64>,
+        allocation_offset: Option<u64>,
     ) -> (SharedPoolOwnerGuard<'_>, Option<RetainedPatchManifest>) {
+        // Zero truncate may have to drain an earlier acknowledged prefix.
+        // It must not carry a speculative read through that drain.
+        let clean_zero = |owner: &PoolDatasetOwner, record: &InodeRecord| {
+            !owner.filesystem.in_transaction
+                && owner.filesystem.mutation_delta.is_none()
+                && !owner.has_buffered_file_state(inode)
+                && !owner.inode_has_pending_sync_work(inode)
+                && record.nlink != 0
+                && owner.filesystem.allocator_policy.content_capacity_bytes == u64::MAX
+        };
         let owner = self.borrow_mut();
+        let keep_size = new_size.is_none();
         let prepared = (|| {
-            if !self.supports_open_read() || size == 0 {
+            if !self.supports_open_read() {
                 return None;
             }
             let record = owner.inode(inode).ok()?;
-            if !Self::plain_member_file(&owner, &record) || size >= record.size {
+            let size = new_size.unwrap_or(record.size);
+            if allocation_offset.is_some_and(|offset| !Self::clean_allocation_at_eof(&owner, &record, offset, keep_size))
+                || !Self::plain_member_file(&owner, &record) || new_size == Some(record.size)
+                || (size == 0 && !clean_zero(&owner, &record))
+            {
                 return None;
             }
             let base = if owner.has_buffered_file_state(inode) {
-                owner.buffered_patch_base(&record)?
+                if size >= record.size {
+                    return None;
+                }
+                let base = owner.buffered_patch_base(&record)?;
+                if size >= base.size {
+                    return None;
+                }
+                base
             } else {
                 if owner.inode_has_pending_sync_work(inode) || record.nlink == 0
                     || record.size < u64::from(content_chunk_size())
@@ -3187,9 +3331,6 @@ impl SharedPoolDatasetOwner {
                 }
                 &record
             };
-            if size >= base.size {
-                return None;
-            }
             owner.mounted_content_reader().prepare_initial_patch_manifest(base).ok().flatten()
         })();
         let Some(read) = prepared else { return (owner, None); };
@@ -3198,35 +3339,137 @@ impl SharedPoolDatasetOwner {
             return (self.borrow_mut(), None);
         };
         let owner = self.borrow_mut();
-        let (cold, tail) = (|| {
+        if let Some(offset) = allocation_offset {
+            let eligible = owner.inode(inode).is_ok_and(|record| {
+                Self::clean_allocation_at_eof(&owner, &record, offset, keep_size)
+                    && matches!(owner.mounted_content_reader().current_patch_layout(inode, &record, &retained),
+                        Some(ContentLayout::Chunked(layout)) if keep_size || record.size % u64::from(layout.chunk_size) == 0)
+            });
+            if !eligible {
+                return (owner, None);
+            }
+        }
+        if new_size == Some(0) && !owner.inode(inode).is_ok_and(|record| clean_zero(&owner, &record)) {
+            return (owner, None);
+        }
+        let Some((size, cold, tail, confirm)) = (|| {
             let record = owner.inode(inode).ok()?;
+            let size = new_size.unwrap_or(record.size);
             if owner.has_buffered_file_state(inode)
                 || owner.inode_has_pending_sync_work(inode)
                 || !Self::plain_member_file(&owner, &record)
                 || record.nlink == 0
                 || owner.filesystem.allocator_policy.content_capacity_bytes != u64::MAX
-                || size >= record.size
+                || new_size == Some(record.size)
             {
                 return None;
             }
             let reader = owner.mounted_content_reader();
             if owner.filesystem.authenticated_content_allocation_cache.live_entries(&record).is_none() {
-                Some((reader.capture_cold_allocation(&record, &retained, &receipt), None))
+                Some((size, reader.capture_cold_allocation(&record, &retained, &receipt), None, None))
             } else {
-                Some((None, reader.capture_shrink_tail(&record, size, &retained).ok().flatten()))
+                // KEEP_SIZE still rewrites the manifest, but it never changes a tail.
+                let confirm = if new_size.is_none() {
+                    reader.prepare_initial_patch_manifest(&record).ok().flatten()
+                } else {
+                    reader.capture_aligned_resize_confirmation(&record, size, &retained)
+                };
+                let tail = if new_size.is_some() && confirm.is_none() {
+                    reader.capture_warm_resize_tail(&record, size, &retained, &receipt)
+                } else {
+                    None
+                };
+                Some((size, None, tail, confirm))
             }
-        })().unwrap_or_default();
-        if cold.is_none() && tail.is_none() {
-            return (owner, Some(retained));
+        })() else { return (owner, (new_size != Some(0)).then_some(retained)); };
+        if cold.is_none() && tail.is_none() && confirm.is_none() {
+            // A zero truncate without a verification plan stays guarded.
+            return (owner, (size != 0).then_some(retained));
         }
         drop(owner);
         // Failure leaves the original guarded read authoritative.
         if let Some(plan) = cold {
-            let _ = retained.read_cold_allocation(plan, size);
+            if retained.read_cold_allocation(plan, size).is_none() && size == 0 {
+                return (self.borrow_mut(), None);
+            }
         } else if let Some(tail) = tail {
-            let _ = retained.read_shrink_tail(tail);
+            let _ = retained.read_warm_resize_tail(tail, size);
+        } else if let Some(read) = confirm {
+            let _ = retained.confirm_resize_manifest(read, &receipt);
         }
-        (self.borrow_mut(), Some(retained))
+        let owner = self.borrow_mut();
+        if size == 0 && !owner.inode(inode).is_ok_and(|record| clean_zero(&owner, &record)) {
+            return (owner, None);
+        }
+        (owner, Some(retained))
+    }
+
+    fn clean_allocation_at_eof(owner: &PoolDatasetOwner, record: &InodeRecord, offset: u64, keep_size: bool) -> bool {
+        let grain = u64::from(content_chunk_size());
+        record.size >= grain && (keep_size || record.size % grain == 0) && offset >= record.size
+            && owner.filesystem.allocator_policy.content_capacity_bytes == u64::MAX
+            && Self::plain_member_file(owner, record) && record.nlink != 0
+            && !owner.has_buffered_file_state(record.inode_id)
+            && !owner.inode_has_pending_sync_work(record.inode_id)
+    }
+
+    fn prepare_keep_size_range_edit(
+        &self,
+        inode: InodeId,
+        offset: u64,
+        length: u64,
+        require_in_bounds: bool,
+    ) -> (PoolOwnerTurn<'_>, Option<RetainedPatchManifest>, Option<BoundaryRows>) {
+        let owner = self.lock_selected();
+        let read = (|| {
+            if !self.supports_open_read() || length == 0
+                || owner.has_buffered_file_state(inode)
+                || owner.inode_has_pending_sync_work(inode)
+            {
+                return None;
+            }
+            let record = owner.inode(inode).ok()?;
+            if !Self::plain_member_file(&owner, &record) || record.nlink == 0 {
+                return None;
+            }
+            let grain = u64::from(content_chunk_size());
+            let available = record.size.saturating_sub(offset);
+            if available == 0 || (require_in_bounds && length > available) {
+                return None;
+            }
+            let effective_length = length.min(available);
+            let whole_chunks = punch_covers_whole_chunks(offset, effective_length, record.size, grain);
+            let read = owner.mounted_content_reader().prepare_initial_patch_manifest(&record).ok().flatten()?;
+            Some((read, whole_chunks))
+        })();
+        if let Some((read, whole_chunks)) = read {
+            drop(owner);
+            let confirmed = read.read_confirmed().ok().flatten();
+            let owner = self.lock_selected();
+            if let Some((retained, receipt)) = confirmed {
+                if whole_chunks {
+                    (owner, Some(retained), None)
+                } else {
+                    let plan = owner.inode(inode).ok().and_then(|record| {
+                        if owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode) {
+                            return None;
+                        }
+                        owner.mounted_content_reader().capture_punch_edges(&record, &retained, offset, length, &receipt)
+                    });
+                    if let Some(plan) = plan {
+                        drop(owner);
+                        let edges = plan.read(inode);
+                        (self.lock_selected(), edges.as_ref().map(|_| retained), edges)
+                    } else {
+                        (owner, None, None)
+                    }
+                }
+            } else {
+                (owner, None, None)
+            }
+        } else {
+            (owner, None, None)
+        }
     }
 
     fn punch_open_handle(
@@ -3237,11 +3480,33 @@ impl SharedPoolDatasetOwner {
         timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
     ) -> Result<()> {
         use tidefs_inode_attributes::timestamp::TimestampUpdate;
-        self.scoped_file_change(false, |owner| {
-            owner.punch_hole_by_inode(inode, offset, length)?;
+        let (owner, retained, edges) = self.prepare_keep_size_range_edit(inode, offset, length, false);
+        self.scoped_file_change_locked(owner, Some(inode), false, false, |owner| {
+            owner.punch_hole_by_inode(inode, offset, length, retained.as_ref(), edges.as_ref())?;
             if owner.apply_timestamp_update(inode, TimestampUpdate::Write, timestamp).is_err() {
                 // Preserve fallocate's best-effort timestamp update, but do
                 // not keep admissions after a failed secondary mutation.
+                self.open_file_reads.lock().unwrap().fill(None);
+            }
+            Ok(())
+        })
+    }
+
+    fn zero_range_open_handle(
+        &self,
+        inode: InodeId,
+        offset: u64,
+        length: u64,
+        timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
+    ) -> Result<()> {
+        let (owner, retained, edges) = self.prepare_keep_size_range_edit(inode, offset, length, true);
+        self.scoped_file_change_locked(owner, Some(inode), false, false, |owner| {
+            owner.zero_range_by_inode(
+                inode, offset, length, retained.as_ref().map(|manifest| (manifest, edges.as_ref())),
+            )?;
+            if owner.apply_timestamp_update(
+                inode, tidefs_inode_attributes::timestamp::TimestampUpdate::Write, timestamp,
+            ).is_err() {
                 self.open_file_reads.lock().unwrap().fill(None);
             }
             Ok(())
@@ -3534,6 +3799,32 @@ impl SharedPoolDatasetOwner {
         plan.read(workers.as_ref())
     }
 
+    // Select under the owner, perform positioned I/O without it, then
+    // reconcile against the current inode and overlay. This does not move
+    // the FUSE dispatcher to a host-wide execution lane.
+    #[cfg(feature = "root-bound-allocation-trial")]
+    pub(crate) fn read_trial_chunk(
+        &self, inode: InodeId, offset: u64, len: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        let (plan, record) = {
+            let owner = self.borrow();
+            let Some(record) = Self::member_read_record(&owner, inode)? else { return Ok(None); };
+            if owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode) {
+                return Ok(None);
+            }
+            let Some(plan) = owner.mounted_content_reader().prepare_trial_chunk(&record, offset, len)? else { return Ok(None); };
+            (plan, record)
+        };
+        let bytes = plan.read();
+        let owner = self.borrow();
+        if !owner.has_buffered_file_state(inode) && !owner.inode_has_pending_sync_work(inode)
+            && owner.inode(inode).is_ok_and(|current| current == record)
+        {
+            return bytes.map(Some);
+        }
+        owner.read_file_range_by_inode(inode, offset, len).map(Some)
+    }
+
     pub(crate) fn direct_member_read(
         &self,
         inode_id: InodeId,
@@ -3591,6 +3882,33 @@ impl SharedPoolDatasetOwner {
             return Ok(bytes);
         }
         self.borrow().read_file_range_by_inode(inode_id, offset, len)
+    }
+
+    fn query_mounted_data_ranges(&self, inode: InodeId) -> Result<Vec<(u64, u64)>> {
+        let clean = |owner: &PoolDatasetOwner| {
+            !owner.store.publication_requires_reopen()
+                && !owner.has_buffered_file_state(inode)
+                && !owner.inode_has_pending_sync_work(inode)
+        };
+        let owner = self.borrow();
+        let plan = (|| {
+            if !self.supports_open_read() || !clean(&owner) {
+                return None;
+            }
+            let record = owner.inode(inode).ok()?;
+            if record.size < u64::from(content_chunk_size()) || !Self::plain_member_file(&owner, &record) {
+                return None;
+            }
+            owner.mounted_content_reader().prepare_initial_patch_manifest(&record).ok().flatten()
+        })();
+        let Some(plan) = plan else { return owner.mounted_data_ranges(inode); };
+        drop(owner);
+        let retained = plan.read_for_direct_io().ok().flatten();
+        let owner = self.borrow();
+        // The layout is only a hint: the range query still selects live EOF
+        // and the dirty overlay after the member read.
+        let retained = retained.as_ref().filter(|_| clean(&owner));
+        owner.mounted_data_ranges_with_manifest(inode, retained)
     }
 
     /// Publish a mounted ublk flush under the selected authority. Eligible
@@ -3653,6 +3971,7 @@ impl SharedPoolDatasetOwner {
             std::sync::TryLockError::Poisoned(_) => Errno::EIO,
         })?;
         owner.select_attached_filesystem(self.dataset);
+        let owner = PoolOwnerTurn { owner, published: &self.published_dataset_space, changed: false };
         Ok(SharedPoolOwnerGuard { owner, open_reads: &self.open_file_reads })
     }
 
@@ -3683,30 +4002,19 @@ impl SharedPoolDatasetOwner {
         owner.select_attached_filesystem(secondary.dataset);
         let result = owner.close_selected_filesystem(false);
         owner.select_attached_filesystem(previous);
-        owner.parked_filesystems.remove(&secondary.dataset);
-        secondary.set_secondary_mountpoint(None);
-        result
-    }
-
-    /// Publish or withdraw the path of a secondary FUSE carrier.
-    pub fn set_secondary_mountpoint(&self, path: Option<String>) {
-        let mut mountpoints = self.mountpoints.lock().unwrap();
-        if let Some(path) = path {
-            mountpoints.insert(self.dataset, path);
-        } else {
-            mountpoints.remove(&self.dataset);
+        if let Some(engine) = owner.parked_filesystems.remove(&secondary.dataset) {
+            owner.retired_inode_activity.include(&engine.inode_cache.borrow());
         }
+        result
     }
 
     /// Open an independent filesystem against this same live Pool runtime.
     pub fn attach_filesystem(&self, path: &str, read_only: bool) -> Result<Self> {
-        let dataset = self
-            .borrow_mut()
-            .attach_filesystem_engine(path, read_only, &self.read_cache_budget)?;
+        let mut owner = self.borrow_mut();
+        let dataset = owner.attach_filesystem_engine(path, read_only, &self.read_cache_budget)?;
         Ok(Self {
             owner: Arc::clone(&self.owner),
-            committed_catalog: self.committed_catalog.clone(),
-            mountpoints: Arc::clone(&self.mountpoints),
+            published_dataset_space: Arc::clone(&self.published_dataset_space),
             worker_budget: self.worker_budget.clone(),
             read_cache_budget: self.read_cache_budget.clone(),
             member_read_workers: Arc::clone(&self.member_read_workers),
@@ -3794,6 +4102,12 @@ struct RewriteTrimPlan {
     trimmable: Vec<ObjectKey>,
     deferred: Vec<(ObjectKey, ObjectKey)>,
     replaced_data_bytes: u64,
+}
+
+struct UnwrittenReservation<'a> {
+    ancestors: &'a [InodeId],
+    ranges: &'a [(u64, u64)],
+    bytes: u64,
 }
 
 /// Configuration for authenticated filesystem open paths.
@@ -4381,6 +4695,11 @@ fn committed_extent_usage(state: &FileSystemState) -> Result<Option<(u64, u64)>>
     Ok(Some((data, unwritten)))
 }
 
+enum ZeroRangeLayout<'a> {
+    KeepSize(Option<(&'a RetainedPatchManifest, Option<&'a BoundaryRows>)>),
+    Extend(Option<&'a RetainedPatchManifest>),
+}
+
 fn accounted_extent_bytes(
     allocator: &ExtentAllocator,
     inode_id: InodeId,
@@ -4402,6 +4721,13 @@ fn accounted_extent_bytes(
         }
     }
     (data_bytes, reserved_bytes)
+}
+
+// A positioned extension must start in the existing short EOF chunk and
+// may fill at most its immediate successor.
+fn write_fits_bounded_eof_gap(eof: u64, offset: u64, end: u64, grain: u64) -> bool {
+    eof % grain != 0 && eof < offset && offset < end
+        && offset / grain == eof / grain && (end - 1) / grain - eof / grain <= 1
 }
 
 fn data_write_space_delta(
@@ -4545,6 +4871,19 @@ impl PoolDatasetOwner {
         let previous = std::mem::replace(&mut self.filesystem, next);
         self.parked_filesystems
             .insert(previous.mounted_dataset_id, previous);
+    }
+
+    /// Sample each attached ARC once. Only activity survives detach.
+    #[must_use]
+    pub fn inode_arc_stats(&self) -> (InodeArcActivity, InodeArcResidency) {
+        let mut activity = self.retired_inode_activity;
+        let mut residency = InodeArcResidency::default();
+        for engine in std::iter::once(&self.filesystem).chain(self.parked_filesystems.values()) {
+            let cache = engine.inode_cache.borrow();
+            activity.include(&cache);
+            residency.include(&cache);
+        }
+        (activity, residency)
     }
 
     /// Whether this stable dataset has an attached filesystem engine.
@@ -5293,6 +5632,21 @@ impl PoolDatasetOwner {
     /// Borrow the one neutral runtime for a fenced mutation. This keeps the
     /// mounted reopen fence authoritative for non-filesystem carriers while
     /// avoiding a filesystem-shaped forwarding path.
+    #[cfg(feature = "root-bound-allocation-trial")]
+    pub fn enable_detached_filesystem_trial(&mut self) -> Result<()> {
+        if self.filesystem.mounted_dataset_id != ROOT_DATASET_ID
+            || self.filesystem.dedup_enabled || !checkpoint_retirement_enabled(self.store.pool())
+            || self.mounted_mutation_quiescence_failure().is_some()
+        {
+            return Err(FileSystemError::CorruptState { reason: "detached trial requires a quiescent plain root filesystem" });
+        }
+        self.stop_background_scheduler();
+        if self.store.pool().trial_detached_file_enabled() {
+            return Ok(());
+        }
+        Ok(self.store.trial_enable_filesystem_allocation()?)
+    }
+
     pub fn pool_runtime_mut(&mut self, operation: &'static str) -> Result<&mut PoolRuntime> {
         self.ensure_mutation_allowed(operation)?;
         Ok(&mut self.store)
@@ -6595,6 +6949,9 @@ impl PoolDatasetOwner {
             store,
             filesystem: Box::new(filesystem),
             parked_filesystems: BTreeMap::new(),
+            retired_inode_activity: InodeArcActivity::default(),
+            buffered_read_manifest: RefCell::default(),
+            dataset_space_scratch: Vec::new(),
             write_chunk_workers: content::WriteChunkWorkers::with_budget(options.worker_budget.clone()),
             scrub_workers: content::ContentVerificationWorkers::new(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
@@ -8703,7 +9060,7 @@ impl PoolDatasetOwner {
             reclaim_persistence::pending(&self.store, keyspace, candidate)?
         {
             let result = pending.persist(&mut self.store, keyspace);
-            if mounted && self.store.pool().has_single_raw_checkpoint_inventory()
+            if mounted && self.store.can_protect_coupled_raw_root()
                 && matches!(pending, reclaim_persistence::PendingQueue::Paged { .. })
                 && matches!(&result, Err(FileSystemError::PoolRuntime(
                     tidefs_pool_runtime::PoolRuntimeError::Store(StoreError::NoSpace)
@@ -9652,9 +10009,8 @@ impl PoolDatasetOwner {
         ranges
     }
 
-    fn content_range_has_materialized_data(
-        &self,
-        inode_id: InodeId,
+    fn layout_range_has_materialized_data(
+        layout: &ContentLayout,
         record: &InodeRecord,
         offset: u64,
         length: u64,
@@ -9663,7 +10019,6 @@ impl PoolDatasetOwner {
             return Ok(false);
         }
         let effective_length = record.size.saturating_sub(offset).min(length);
-        let layout = self.read_committed_content_layout(inode_id, record)?;
         match layout {
             ContentLayout::Inline(content) => {
                 let start = usize::try_from(offset)
@@ -9688,7 +10043,7 @@ impl PoolDatasetOwner {
                     return Ok(false);
                 };
                 for chunk_index in first_chunk..=last_chunk {
-                    if find_chunk_in_manifest(&manifest, chunk_index)
+                    if find_chunk_in_manifest(manifest, chunk_index)
                         .is_some_and(|chunk_ref| !chunk_ref.is_hole())
                     {
                         return Ok(true);
@@ -10074,6 +10429,35 @@ impl PoolDatasetOwner {
         }
     }
 
+    fn publish_dataset_space(&mut self, published: &RwLock<PublishedDatasetSpace>) {
+        let Some(catalog) = self.store.committed_dataset_catalog().snapshot() else { return };
+        let physical = self.store.unreserved_space(self.dirty_file_reservations());
+        let mut next = std::mem::take(&mut self.dataset_space_scratch);
+        next.clear();
+        if let (false, Ok((total, available))) = (self.store.publication_requires_reopen(), physical) {
+            for engine in std::iter::once(self.filesystem.as_ref())
+                .chain(self.parked_filesystems.values().map(Box::as_ref))
+            {
+                if engine.mutation_requires_reopen || engine.intent_log.requires_reopen() {
+                    continue;
+                }
+                let id = DatasetId::from_bytes(engine.mounted_dataset_id);
+                let usage = engine.state.space_accounting.projected_counters_after_pending()
+                    .total_consumed_bytes();
+                let statfs = engine.project_statfs(total, available);
+                next.push((id, (usage, statfs.bavail.saturating_mul(u64::from(statfs.frsize)))));
+            }
+        }
+        next.sort_unstable_by_key(|row| row.0);
+        if let Ok(mut view) = published.write() {
+            std::mem::swap(&mut view.space, &mut next);
+            let old = std::mem::replace(&mut view.catalog, catalog);
+            drop(view);
+            drop(old);
+        }
+        self.dataset_space_scratch = next;
+    }
+
     /// Capacity for one mounted dataset, with availability constrained by Pool
     /// space and dataset quota rather than attributing all Pool usage to it.
     fn attached_dataset_capacity(&mut self, dataset: DatasetId) -> Result<(u64, u64)> {
@@ -10118,65 +10502,7 @@ impl PoolDatasetOwner {
                 dataset_capacity,
             );
 
-        // The inode table owns the inode count. The allocator audit walks
-        // current and retained file payloads, but none of its byte totals
-        // feed these Pool, dataset and quota counters.
-        let policy = self.filesystem.allocator_policy;
-        let free_inodes = policy
-            .inode_capacity
-            .saturating_sub(self.filesystem.state.inodes.len() as u64);
-        let ancestors = self.quota_ancestor_chain_for_parts(&[]);
-        let authority_free_bytes = self
-            .filesystem
-            .dataset_capacity
-            .free_bytes()
-            .min(physical.available_bytes);
-        let authority_available_bytes = self
-            .filesystem
-            .dataset_capacity
-            .available_bytes()
-            .min(physical.available_bytes);
-        let quota_limited_available_bytes = self
-            .state
-            .quota_table
-            .quota_limited_available(&ancestors, authority_available_bytes);
-        // Derive dataset block counters once, then clamp them to Pool physical
-        // availability below. This replaces the former stale physical mirror.
-        let cs = self.filesystem.dataset_capacity.derive_statfs(
-            policy.inode_capacity,
-            free_inodes,
-            MAX_NAME_BYTES as u32,
-        );
-        let grain_bytes = u64::from(cs.block_size);
-        let total_bytes_limit = self
-            .dataset_capacity
-            .total_bytes()
-            .min(policy.content_capacity_bytes)
-            .min(physical.total_bytes);
-        let free_blocks_limit = if grain_bytes == 0 {
-            0
-        } else {
-            authority_free_bytes / grain_bytes
-        };
-        let avail_blocks_limit = if grain_bytes == 0 {
-            0
-        } else {
-            quota_limited_available_bytes / grain_bytes
-        };
-        let (blocks, bfree, bavail) =
-            self.clamp_statfs_blocks(cs, total_bytes_limit, free_blocks_limit, avail_blocks_limit);
-        Ok(FileSystemStatfs {
-            blocks,
-            bfree,
-            bavail,
-            files: cs.total_inodes,
-            ffree: cs.free_inodes,
-            bsize: cs.block_size,
-            namelen: cs.name_max,
-            frsize: cs.block_size,
-            fsid_hi: 0,
-            fsid_lo: self.filesystem.pool_uuid as u32,
-        })
+        Ok(self.filesystem.project_statfs(physical.total_bytes, physical.available_bytes))
     }
 
     /// The FUSE-wide barrier may reach a clean, administratively degraded
@@ -11607,6 +11933,28 @@ impl PoolDatasetOwner {
             offset,
             length,
         )
+    }
+
+    pub(crate) fn read_buffered_with_retained_manifest(
+        &self, budget: &tidefs_cache_core::Governor, inode: InodeId, offset: u64, length: usize,
+    ) -> Result<Vec<u8>> {
+        let record = self.inode(inode)?;
+        if !self.store.pool().is_read_only() || record.kind() != NodeKind::File
+            || self.has_buffered_file_state(inode)
+            || self.filesystem.state.corrupted_inodes.contains(&inode)
+            || length == 0 || offset >= record.size
+            || (offset == 0 && length as u64 >= record.size)
+        {
+            return self.read_file_range_by_inode(inode, offset, length);
+        }
+        let clipped = length.min(usize::try_from(record.size - offset).unwrap_or(usize::MAX));
+        let reader = self.mounted_content_reader();
+        if let Some(data) = self.buffered_read_manifest.borrow_mut()
+            .read_range(&reader, budget, self.generation(), &record, offset, clipped)?
+        {
+            return Ok(data);
+        }
+        self.read_committed_content_range(inode, &record, offset, length)
     }
 
     fn read_file_range_by_inode_with_target(
@@ -13161,7 +13509,8 @@ impl PoolDatasetOwner {
             // The admission loop can commit already accepted work. Never
             // carry a selection across that commit or trust captured ranges.
             let selected_layout = retained.as_ref().and_then(|manifest| {
-                if self.inode_has_pending_sync_work(inode_id)
+                let pending = self.inode_has_pending_sync_work(inode_id);
+                if pending
                     && (self.buffered_patch_base(&record).is_none()
                         || (offset != record.size && end > committed_record.size))
                 {
@@ -13169,10 +13518,14 @@ impl PoolDatasetOwner {
                 }
                 let layout = self.mounted_content_reader()
                     .current_patch_layout(inode_id, &committed_record, manifest)?;
-                // Growth touching the existing file can reuse a chunked
-                // layout. Reservation prices the live tail at its own grain.
-                (new_size == record.size || (offset <= record.size
-                    && matches!(layout, ContentLayout::Chunked(_))))
+                // Growth touching the existing file or starting in a bounded
+                // EOF gap can reuse a layout. Reservation uses its stored grain.
+                if new_size == record.size {
+                    return Some(layout);
+                }
+                let ContentLayout::Chunked(chunked) = layout else { return None; };
+                (offset <= record.size || (!pending && !self.has_buffered_file_state(inode_id)
+                    && write_fits_bounded_eof_gap(record.size, offset, end, u64::from(chunked.chunk_size))))
                     .then_some(layout)
             });
             let replacement_credit_bytes = self.capacity_replacement_credit_bytes_in_ranges(
@@ -13701,6 +14054,21 @@ impl PoolDatasetOwner {
         reservation
     }
 
+    fn refuse_staged_range_mutation(
+        &mut self,
+        hole_bytes: u64,
+        opened_group: bool,
+        was_recorded: bool,
+    ) {
+        // No inode or extent points to the failed candidate. Release only
+        // this request's capacity; don't roll back the earlier accepted group.
+        self.filesystem.dataset_capacity.record_free(hole_bytes);
+        if opened_group {
+            self.discard_mutation_delta();
+        }
+        self.filesystem.mutation_recorded_commit_group_write = was_recorded;
+    }
+
     pub fn fallocate_file(
         &mut self,
         path: impl AsRef<str>,
@@ -13717,6 +14085,7 @@ impl PoolDatasetOwner {
             path,
             offset,
             length,
+            None,
         )
     }
 
@@ -13725,6 +14094,7 @@ impl PoolDatasetOwner {
         inode_id: InodeId,
         offset: u64,
         length: u64,
+        retained: Option<&mut RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
         let inode_ancestors = self.quota_ancestors_for_inode(inode_id);
         self.fallocate_file_by_inode_with_ancestors(
@@ -13733,6 +14103,7 @@ impl PoolDatasetOwner {
             &format!("inode:{}", inode_id.get()),
             offset,
             length,
+            retained,
         )
     }
 
@@ -13743,102 +14114,17 @@ impl PoolDatasetOwner {
         target: &str,
         offset: u64,
         length: u64,
+        retained: Option<&mut RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
-        self.ensure_mutation_allowed("allocate file range by inode")?;
-        let record = self.inode(inode_id)?.clone();
-        if record.kind() != NodeKind::File {
-            if record.kind() == NodeKind::Dir {
-                return Err(FileSystemError::IsDirectory {
-                    path: target.to_string(),
-                });
-            }
-            return Err(FileSystemError::NotFile {
-                path: target.to_string(),
-                kind: record.kind(),
-            });
-        }
-        if length == 0 {
-            return Ok(record);
-        }
-        self.flush_write_buffer(inode_id)?;
-        let record = self.committed_inode_record(inode_id)?;
-        let end = offset
-            .checked_add(length)
-            .ok_or(FileSystemError::SizeOverflow {
-                requested: u64::MAX,
-            })?;
-        let _end_len =
-            usize::try_from(end).map_err(|_| FileSystemError::SizeOverflow { requested: end })?;
-        let logical_size = self.effective_file_size(inode_id);
-        let reservation_ranges = self.unaccounted_extent_ranges(inode_id, offset, length);
-        let reserve_bytes = reservation_ranges.iter().try_fold(0_u64, |sum, (_, len)| {
-            sum.checked_add(*len).ok_or(FileSystemError::SizeOverflow {
-                requested: u64::MAX,
-            })
-        })?;
-        if end <= logical_size && reserve_bytes == 0 {
-            return Ok(record);
-        }
-
-        // Quota/admission covers only hole bytes that become new UNWRITTEN
-        // reservations. Bytes already represented by DATA/UNWRITTEN extents
-        // have already consumed quota and capacity.
-        if reserve_bytes > 0 {
-            let decision = self.filesystem.state.quota_table.check_delta(
-                inode_ancestors,
-                reserve_bytes,
-                0,
-                || self.pool_free_bytes_for_quota(),
-            );
-            if decision.is_refusal() {
-                return Err(FileSystemError::from(decision));
-            }
-        }
-        if reserve_bytes > 0 {
-            self.begin_range_mutation("allocate file range", reserve_bytes, reserve_bytes)?;
-        }
-        check_crash_hook(CrashInjectionPoint::OpAllocateBeforeSpaceUpdate);
-        if reserve_bytes > 0 {
-            self.filesystem
-                .state
-                .quota_table
-                .apply_delta(inode_ancestors, reserve_bytes, 0);
-        }
-        // Accumulate space delta: fallocate is a reservation
-        if reserve_bytes > 0 {
-            self.filesystem
-                .state
-                .space_accounting
-                .accumulate_delta(SpaceDelta::new_reservation(reserve_bytes));
-            for (range_offset, range_length) in &reservation_ranges {
-                let _ = self.filesystem.extent_allocator.allocate_unwritten_extent(
-                    inode_id.0,
-                    *range_offset,
-                    *range_length,
-                    None,
-                    self.filesystem.commit_group.current_commit_group().0,
-                );
-            }
-            // UNWRITTEN changes the extent map, not the set of buffered file bytes.
-            self.filesystem.state.dirty_extent_maps.insert(inode_id);
-        }
-        let committed = self.committed_inode_record(inode_id)?;
-        let new_size = committed.size.max(end);
-        let _ = self.rewrite_content_with_overlay(inode_id, committed, 0, &[], new_size, true, None)?;
-        let result = self.committed_inode_record(inode_id)?;
-        // Intent-log: record fallocate for crash-recovery replay.
-        let _ = self.filesystem.intent_log_buffer.as_ref().map(|buf| {
-            let _frame = buf.append(
-                tidefs_intent_log::IntentLogRecord::Fallocate {
-                    ino: inode_id.get(),
-                    offset,
-                    length,
-                    mode: 0,
-                },
-                0, // txg_id assigned by TxgCoordinator at drain time
-            );
-        });
-        Ok(result)
+        self.allocate_unwritten_range(
+            inode_id,
+            inode_ancestors,
+            target,
+            offset,
+            length,
+            false,
+            retained,
+        )
     }
 
     pub fn fallocate_keep_size(
@@ -13876,6 +14162,7 @@ impl PoolDatasetOwner {
             path,
             offset,
             length,
+            None,
         )
     }
 
@@ -13884,6 +14171,7 @@ impl PoolDatasetOwner {
         inode_id: InodeId,
         offset: u64,
         length: u64,
+        retained: Option<&mut RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
         let inode_ancestors = self.quota_ancestors_for_inode(inode_id);
         self.reserve_unwritten_by_inode_with_ancestors(
@@ -13892,6 +14180,7 @@ impl PoolDatasetOwner {
             &format!("inode:{}", inode_id.get()),
             offset,
             length,
+            retained,
         )
     }
 
@@ -13902,8 +14191,31 @@ impl PoolDatasetOwner {
         target: &str,
         offset: u64,
         length: u64,
+        retained: Option<&mut RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
-        self.ensure_mutation_allowed("reserve unwritten file range by inode")?;
+        self.allocate_unwritten_range(
+            inode_id,
+            inode_ancestors,
+            target,
+            offset,
+            length,
+            true,
+            retained,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn allocate_unwritten_range(
+        &mut self,
+        inode_id: InodeId,
+        inode_ancestors: &[InodeId],
+        target: &str,
+        offset: u64,
+        length: u64,
+        keep_size: bool,
+        retained: Option<&mut RetainedPatchManifest>,
+    ) -> Result<InodeRecord> {
+        self.ensure_mutation_allowed("allocate unwritten file range by inode")?;
         let record = self.inode(inode_id)?.clone();
         if record.kind() != NodeKind::File {
             if record.kind() == NodeKind::Dir {
@@ -13926,82 +14238,56 @@ impl PoolDatasetOwner {
             .ok_or(FileSystemError::SizeOverflow {
                 requested: u64::MAX,
             })?;
-        let _end_len =
+        let _end =
             usize::try_from(end).map_err(|_| FileSystemError::SizeOverflow { requested: end })?;
-
-        let reservation_ranges = self.unaccounted_extent_ranges(inode_id, offset, length);
-        let reserve_bytes = reservation_ranges.iter().try_fold(0_u64, |sum, (_, len)| {
-            sum.checked_add(*len).ok_or(FileSystemError::SizeOverflow {
-                requested: u64::MAX,
-            })
-        })?;
-
-        // Quota and admission checks cover only holes that will become
-        // UNWRITTEN reservations. Existing DATA/UNWRITTEN extents already
-        // consumed quota and capacity when they were first allocated.
-        if reserve_bytes > 0 {
-            let decision = self.filesystem.state.quota_table.check_delta(
-                inode_ancestors,
-                reserve_bytes,
-                0,
-                || self.pool_free_bytes_for_quota(),
-            );
+        let new_size = if keep_size {
+            record.size
+        } else {
+            record.size.max(end)
+        };
+        // Existing DATA and UNWRITTEN extents already consumed quota and space.
+        let ranges = self.unaccounted_extent_ranges(inode_id, offset, length);
+        let bytes = Self::range_bytes(&ranges)?;
+        if new_size == record.size && bytes == 0 {
+            return Ok(record);
+        }
+        if bytes != 0 {
+            let decision =
+                self.filesystem
+                    .state
+                    .quota_table
+                    .check_delta(inode_ancestors, bytes, 0, || {
+                        self.pool_free_bytes_for_quota()
+                    });
             if decision.is_refusal() {
                 return Err(FileSystemError::from(decision));
             }
         }
-
-        if reserve_bytes > 0 {
-            self.begin_range_mutation("reserve unwritten file range", reserve_bytes, reserve_bytes)?;
-        }
-
-        check_crash_hook(CrashInjectionPoint::OpAllocateBeforeSpaceUpdate);
-
-        // Create UNWRITTEN extents only for holes in the requested range.
-        // Existing DATA extents keep their data authority; existing UNWRITTEN
-        // extents keep their original reservation accounting.
-        for (range_offset, range_length) in &reservation_ranges {
-            let _ = self.filesystem.extent_allocator.allocate_unwritten_extent(
-                inode_id.0,
-                *range_offset,
-                *range_length,
-                None,
-                self.filesystem.commit_group.current_commit_group().0,
-            );
-        }
-
-        if reserve_bytes > 0 {
-            self.filesystem
-                .state
-                .quota_table
-                .apply_delta(inode_ancestors, reserve_bytes, 0);
-        }
-
-        if reserve_bytes > 0 {
-            self.filesystem
-                .state
-                .space_accounting
-                .accumulate_delta(SpaceDelta::new_reservation(reserve_bytes));
-            self.filesystem.state.dirty_extent_maps.insert(inode_id);
-        }
-        let result = if reserve_bytes > 0 {
-            let committed = self.committed_inode_record(inode_id)?;
-            self.rewrite_content_with_overlay(inode_id, committed, 0, &[], record.size, true, None)?
-        } else {
-            record
+        let retained = retained.filter(|_| {
+            SharedPoolDatasetOwner::clean_allocation_at_eof(self, &record, offset, keep_size)
+        });
+        let reservation = UnwrittenReservation {
+            ancestors: inode_ancestors,
+            ranges: &ranges,
+            bytes,
         };
-        // Intent-log: record fallocate with KEEP_SIZE for crash-recovery replay.
-        let _ = self.filesystem.intent_log_buffer.as_ref().map(|buf| {
+        let result =
+            self.rewrite_content_size(inode_id, record, new_size, retained, Some(reservation))?;
+        if let Some(buf) = self.filesystem.intent_log_buffer.as_ref() {
             let _frame = buf.append(
                 tidefs_intent_log::IntentLogRecord::Fallocate {
                     ino: inode_id.get(),
                     offset,
                     length,
-                    mode: FALLOC_FL_KEEP_SIZE as i32,
+                    mode: if keep_size {
+                        FALLOC_FL_KEEP_SIZE as i32
+                    } else {
+                        0
+                    },
                 },
                 0, // txg_id assigned by TxgCoordinator at drain time
             );
-        });
+        }
         Ok(result)
     }
 
@@ -14169,7 +14455,7 @@ impl PoolDatasetOwner {
                 record
             }
         } else {
-            self.rewrite_content_with_overlay(inode_id, record, 0, &[], size, true, retained)?
+            self.rewrite_content_size(inode_id, record, size, retained, None)?
         };
         if !has_pending_content {
             self.truncate_dirty_write_buffer_for_inode(inode_id, size);
@@ -14258,6 +14544,8 @@ impl PoolDatasetOwner {
             store: &mut content_store,
             inode_id,
             old_record: &record,
+            verified_layout: None,
+            verified_edges: [None, None],
             new_record: &updated,
             hole_offset: byte_offset,
             hole_length: effective_length,
@@ -14305,7 +14593,7 @@ impl PoolDatasetOwner {
         let path = path.as_ref();
         let parts = parse_absolute_path(path)?;
         let inode_id = self.resolve_parts(&parts, path)?;
-        self.punch_hole_by_inode_with_target(inode_id, path, offset, length)
+        self.punch_hole_by_inode_with_target(inode_id, path, offset, length, None, None)
     }
 
     pub(crate) fn punch_hole_by_inode(
@@ -14313,12 +14601,16 @@ impl PoolDatasetOwner {
         inode_id: InodeId,
         offset: u64,
         length: u64,
+        retained: Option<&RetainedPatchManifest>,
+        edges: Option<&BoundaryRows>,
     ) -> Result<InodeRecord> {
         self.punch_hole_by_inode_with_target(
             inode_id,
             &format!("inode:{}", inode_id.get()),
             offset,
             length,
+            retained,
+            edges,
         )
     }
 
@@ -14328,6 +14620,8 @@ impl PoolDatasetOwner {
         target: &str,
         offset: u64,
         length: u64,
+        retained: Option<&RetainedPatchManifest>,
+        edges: Option<&BoundaryRows>,
     ) -> Result<InodeRecord> {
         self.ensure_mutation_allowed("punch file hole by inode")?;
         let logical_size = self.effective_file_size(inode_id);
@@ -14353,6 +14647,10 @@ impl PoolDatasetOwner {
             return Ok(self.adjust_for_write_buffer(inode_id, record));
         }
         let effective_length = logical_size.saturating_sub(offset).min(length);
+        let retained = retained.filter(|_| {
+            !self.has_buffered_file_state(inode_id) && !self.inode_has_pending_sync_work(inode_id)
+                && record.nlink != 0 && SharedPoolDatasetOwner::plain_member_file(self, &record)
+        });
         // Hole punch is a new content-version boundary. Materialize the
         // complete accepted write epoch first so the punch cannot publish a
         // manifest from the Pool base while retaining a newer buffered inode
@@ -14404,6 +14702,14 @@ impl PoolDatasetOwner {
         updated.data_version = tick;
         updated.metadata_version = tick;
         Self::advance_subtree_revision(&mut updated);
+        let (verified_layout, verified_edges) = retained.map_or((None, [None, None]), |manifest| {
+            let reader = self.mounted_content_reader();
+            if let Some(edges) = edges {
+                return reader.current_punch_edges(&record, manifest, edges, offset, effective_length)
+                    .map_or((None, [None, None]), |(layout, edges)| (Some(layout), edges));
+            }
+            (reader.current_whole_chunk_punch_layout(&record, manifest, offset, effective_length), [None, None])
+        });
         let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
         let pool_store = self.store.pool_mut().pool_store_mut();
         let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
@@ -14412,6 +14718,8 @@ impl PoolDatasetOwner {
             store: &mut content_store,
             inode_id,
             old_record: &record,
+            verified_layout,
+            verified_edges,
             new_record: &updated,
             hole_offset: offset,
             hole_length: effective_length,
@@ -14439,6 +14747,14 @@ impl PoolDatasetOwner {
     /// Derive the live file's data ranges from its Pool-readable manifest and
     /// exact dirty-buffer overlay.
     pub(crate) fn mounted_data_ranges(&self, inode_id: InodeId) -> Result<Vec<(u64, u64)>> {
+        self.mounted_data_ranges_with_manifest(inode_id, None)
+    }
+
+    fn mounted_data_ranges_with_manifest(
+        &self,
+        inode_id: InodeId,
+        retained: Option<&RetainedPatchManifest>,
+    ) -> Result<Vec<(u64, u64)>> {
         let live = self.inode(inode_id)?;
         if !live.is_file_like() {
             return Err(FileSystemError::NotFile {
@@ -14454,7 +14770,17 @@ impl PoolDatasetOwner {
         let committed = self.committed_inode_record(inode_id)?;
         let mut ranges = Vec::new();
         if committed.size > 0 {
-            match self.read_committed_content_layout(inode_id, &committed)? {
+            let fresh;
+            let layout = match retained.and_then(|manifest| {
+                self.mounted_content_reader().current_patch_layout(inode_id, &committed, manifest)
+            }) {
+                Some(layout) => layout,
+                None => {
+                    fresh = self.read_committed_content_layout(inode_id, &committed)?;
+                    &fresh
+                }
+            };
+            match layout {
                 ContentLayout::Inline(content) => {
                     let content_len = u64::try_from(content.bytes.len()).map_err(|_| {
                         FileSystemError::SizeOverflow {
@@ -14538,16 +14864,9 @@ impl PoolDatasetOwner {
         Ok(None)
     }
 
-    /// Write zeros to a range within the file without changing file size.
-    ///
-    /// Equivalent to `fallocate(FALLOC_FL_ZERO_RANGE)`: bytes in
-    /// [offset, offset+length) are set to zero. Unlike `punch_hole`,
-    /// this writes actual zero bytes (allocating space if needed) rather than
-    /// deallocating chunks. If the range extends beyond the current file size,
-    /// it is clamped to the file size (KEEP_SIZE semantics).
-    ///
-    /// If `offset` is past end-of-file, the call is a no-op and returns the
-    /// current record unchanged.
+    /// Zero the requested range and reserve its holes without changing EOF.
+    /// Equivalent to `fallocate(FALLOC_FL_ZERO_RANGE | FALLOC_FL_KEEP_SIZE)`:
+    /// reservations beyond EOF are retained but are not readable until the file grows.
     pub fn zero_range(
         &mut self,
         path: impl AsRef<str>,
@@ -14557,7 +14876,13 @@ impl PoolDatasetOwner {
         let path = path.as_ref();
         let parts = parse_absolute_path(path)?;
         let inode_id = self.resolve_parts(&parts, path)?;
-        self.zero_range_by_inode_with_target(inode_id, path, offset, length)
+        self.zero_range_by_inode_with_target(
+            inode_id,
+            path,
+            offset,
+            length,
+            ZeroRangeLayout::KeepSize(None),
+        )
     }
 
     pub(crate) fn zero_range_by_inode(
@@ -14565,12 +14890,30 @@ impl PoolDatasetOwner {
         inode_id: InodeId,
         offset: u64,
         length: u64,
+        retained: Option<(&RetainedPatchManifest, Option<&BoundaryRows>)>,
     ) -> Result<InodeRecord> {
         self.zero_range_by_inode_with_target(
             inode_id,
             &format!("inode:{}", inode_id.get()),
             offset,
             length,
+            ZeroRangeLayout::KeepSize(retained),
+        )
+    }
+
+    fn zero_range_extending_by_inode(
+        &mut self,
+        inode_id: InodeId,
+        offset: u64,
+        length: u64,
+        retained: Option<&RetainedPatchManifest>,
+    ) -> Result<InodeRecord> {
+        self.zero_range_by_inode_with_target(
+            inode_id,
+            &format!("inode:{}", inode_id.get()),
+            offset,
+            length,
+            ZeroRangeLayout::Extend(retained),
         )
     }
 
@@ -14580,9 +14923,9 @@ impl PoolDatasetOwner {
         target: &str,
         offset: u64,
         length: u64,
+        layout: ZeroRangeLayout<'_>,
     ) -> Result<InodeRecord> {
         self.ensure_mutation_allowed("zero file range by inode")?;
-        let logical_size = self.effective_file_size(inode_id);
         let record = self.committed_inode_record(inode_id)?;
         if record.kind() != NodeKind::File {
             if record.kind() == NodeKind::Dir {
@@ -14598,153 +14941,197 @@ impl PoolDatasetOwner {
         if length == 0 {
             return Ok(self.adjust_for_write_buffer(inode_id, record));
         }
-        // Clamp to file size — zeroing past EOF is a no-op
-        if offset >= logical_size {
-            return Ok(self.adjust_for_write_buffer(inode_id, record));
-        }
-        let effective_length = (logical_size.saturating_sub(offset)).min(length);
-        if effective_length == 0 {
-            return Ok(self.adjust_for_write_buffer(inode_id, record));
-        }
-        // Zero range is a new content-version boundary. Materialize the
-        // complete accepted write epoch first so the zeroing operation and
-        // later writeback cannot publish from different Pool base records.
+        let end = offset
+            .checked_add(length)
+            .ok_or(FileSystemError::SizeOverflow { requested: u64::MAX })?;
+        // KEEP_SIZE governs EOF only, not the extent range to admit.
+        let keep_size = matches!(layout, ZeroRangeLayout::KeepSize(_));
+        // Finish already accepted target writes before planning a new image.
         self.flush_write_buffer(inode_id)?;
         let record = self.committed_inode_record(inode_id)?;
-        let record_size = record.size;
-        let (data_bytes, _reserved_bytes) =
-            self.accounted_extent_bytes(inode_id, offset, effective_length);
-        let materialized_data =
-            self.content_range_has_materialized_data(inode_id, &record, offset, effective_length)?;
-        let reservation_ranges = self.unaccounted_extent_ranges(inode_id, offset, effective_length);
-        let unaccounted_hole_bytes =
-            reservation_ranges.iter().try_fold(0_u64, |sum, (_, len)| {
-                sum.checked_add(*len).ok_or(FileSystemError::SizeOverflow {
-                    requested: u64::MAX,
-                })
-            })?;
-        let newly_allocated_bytes = unaccounted_hole_bytes;
-        let will_mutate_capacity_or_content =
-            newly_allocated_bytes > 0 || data_bytes > 0 || materialized_data;
-        if will_mutate_capacity_or_content {
-            self.begin_range_mutation(
-                "zero file range",
-                newly_allocated_bytes,
-                newly_allocated_bytes + data_bytes,
-            )?;
-        }
-
-        if data_bytes == 0 && !materialized_data {
-            if newly_allocated_bytes > 0 {
-                let birth_txg = self.filesystem.commit_group.current_commit_group().0;
-                for (range_offset, range_length) in &reservation_ranges {
-                    let _ = self.filesystem.extent_allocator.allocate_unwritten_extent(
-                        inode_id.0,
-                        *range_offset,
-                        *range_length,
-                        None,
-                        birth_txg,
-                    );
+        let grows = !keep_size && end > record.size;
+        let reader = self.mounted_content_reader();
+        let (verified_layout, verified_edges) = match layout {
+            ZeroRangeLayout::KeepSize(Some((manifest, edges)))
+                if end <= record.size
+                    && !self.has_buffered_file_state(inode_id)
+                    && !self.inode_has_pending_sync_work(inode_id)
+                    && record.nlink != 0
+                    && SharedPoolDatasetOwner::plain_member_file(self, &record) =>
+            {
+                if let Some(edges) = edges {
+                    reader
+                        .current_punch_edges(&record, manifest, edges, offset, length)
+                        .map_or((None, [None, None]), |(layout, edges)| {
+                            (Some(layout), edges)
+                        })
+                } else {
+                    (
+                        reader.current_whole_chunk_punch_layout(
+                            &record,
+                            manifest,
+                            offset,
+                            length,
+                        ),
+                        [None, None],
+                    )
                 }
-                self.filesystem
-                    .state
-                    .space_accounting
-                    .accumulate_delta(SpaceDelta::new_reservation(newly_allocated_bytes));
-                self.filesystem.state.dirty_extent_maps.insert(inode_id);
             }
-            self.discard_dirty_write_buffer_range(inode_id, offset, effective_length);
-            self.filesystem
-                .writeback_range_tracker
-                .lock()
-                .expect("locked")
-                .clear_range(inode_id, offset, effective_length);
-            let _ = self.filesystem.intent_log_buffer.as_ref().map(|buf| {
-                let _frame = buf.append(
-                    tidefs_intent_log::IntentLogRecord::Fallocate {
-                        ino: inode_id.get(),
-                        offset,
-                        length: effective_length,
-                        mode: FALLOC_FL_ZERO_RANGE as i32,
-                    },
-                    0,
-                );
-            });
-            if newly_allocated_bytes > 0 {
-                return self.commit_mutation(record);
+            ZeroRangeLayout::Extend(Some(manifest)) => (
+                reader.current_confirmed_resize_layout(&record, manifest),
+                [None, None],
+            ),
+            _ => (None, [None, None]),
+        };
+        let fresh;
+        let old_layout = match verified_layout {
+            Some(layout) => layout,
+            None => {
+                fresh = self.read_committed_content_layout(inode_id, &record)?;
+                &fresh
             }
+        };
+        let materialized_data = Self::layout_range_has_materialized_data(
+            old_layout,
+            &record,
+            offset,
+            length,
+        )?;
+        let (data_bytes, _) = self.accounted_extent_bytes(inode_id, offset, length);
+        let reservation_ranges = self.unaccounted_extent_ranges(inode_id, offset, length);
+        let hole_bytes = Self::range_bytes(&reservation_ranges)?;
+        let new_unwritten =
+            hole_bytes
+                .checked_add(data_bytes)
+                .ok_or(FileSystemError::SizeOverflow {
+                    requested: u64::MAX,
+                })?;
+        let replaces_data = data_bytes != 0 || materialized_data;
+        if !grows && !replaces_data && hole_bytes == 0 {
             return Ok(self.adjust_for_write_buffer(inode_id, record));
         }
 
-        let data_to_unwritten_bytes = data_bytes;
-        let reserved_delta = data_to_unwritten_bytes.saturating_add(newly_allocated_bytes);
-        if data_to_unwritten_bytes > 0 || reserved_delta > 0 {
+        let opened_group = self.filesystem.mutation_delta.is_none();
+        let was_recorded = self.filesystem.mutation_recorded_commit_group_write;
+        self.begin_range_mutation("zero file range", hole_bytes, new_unwritten)?;
+        let (updated, trim, allocation) = if grows || replaces_data {
+            let tick = next_generation_after(self.filesystem.state.generation);
+            let mut updated = record.clone();
+            if grows {
+                updated.size = end;
+            }
+            updated.data_version = tick;
+            updated.metadata_version = tick;
+            Self::advance_subtree_revision(&mut updated);
+            let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
+            let pool_store = self.store.pool_mut().pool_store_mut();
+            let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
+            let staged = punch_hole_content(PunchHoleContent {
+                store: &mut content_store,
+                inode_id,
+                old_record: &record,
+                verified_layout: Some(old_layout),
+                verified_edges,
+                new_record: &updated,
+                hole_offset: offset,
+                hole_length: length,
+                #[cfg(feature = "quorum-write")]
+                quorum_store: self.filesystem.quorum_store.as_mut(),
+                compression_policy: &self.filesystem.content_compression_policy,
+            })
+            .and_then(|written| {
+                self.rewrite_side_state_after_content_write(
+                    inode_id,
+                    old_layout,
+                    record.size == 0,
+                    &updated,
+                    &written,
+                )
+            });
+            let (trim, allocation) = match staged {
+                Ok(staged) => staged,
+                Err(error) => {
+                    self.refuse_staged_range_mutation(hole_bytes, opened_group, was_recorded);
+                    return Err(error);
+                }
+            };
+            let actual = self.bump_generation();
+            debug_assert_eq!(actual, tick);
+            self.mark_inode_metadata_dirty(inode_id);
+            Arc::make_mut(&mut self.filesystem.state.inodes).insert(inode_id, updated.clone());
             self.filesystem
-                .state
-                .space_accounting
-                .accumulate_delta(SpaceDelta {
-                    logical_used_delta: -(data_to_unwritten_bytes as i64),
-                    reserved_delta: reserved_delta as i64,
-                    ..SpaceDelta::ZERO
-                });
+                .inode_cache
+                .borrow_mut()
+                .invalidate(inode_id);
+            self.mark_inode_content_dirty(inode_id);
+            (updated, trim, allocation)
+        } else {
+            (record, RewriteTrimPlan::default(), None)
+        };
+
+        let birth = self.filesystem.commit_group.current_commit_group().0;
+        if replaces_data {
+            let _ = self
+                .extent_allocator
+                .free_extent(inode_id.0, offset, length);
+            let _ = self.filesystem.extent_allocator.allocate_unwritten_extent(
+                inode_id.0,
+                offset,
+                length,
+                None,
+                birth,
+            );
+        } else {
+            for (start, len) in reservation_ranges {
+                let _ = self
+                    .filesystem
+                    .extent_allocator
+                    .allocate_unwritten_extent(inode_id.0, start, len, None, birth);
+            }
         }
-        let birth_txg = self.filesystem.commit_group.current_commit_group().0;
-        let _ = self
-            .extent_allocator
-            .free_extent(inode_id.0, offset, effective_length);
-        let _ = self.filesystem.extent_allocator.allocate_unwritten_extent(
-            inode_id.0,
-            offset,
-            effective_length,
-            None,
-            birth_txg,
-        );
-        self.discard_dirty_write_buffer_range(inode_id, offset, effective_length);
+        self.filesystem
+            .state
+            .space_accounting
+            .accumulate_delta(SpaceDelta {
+                logical_used_delta: -(data_bytes as i64),
+                reserved_delta: new_unwritten as i64,
+                ..SpaceDelta::ZERO
+            });
+        self.filesystem.state.dirty_extent_maps.insert(inode_id);
+        self.discard_dirty_write_buffer_range(inode_id, offset, length);
         self.filesystem
             .writeback_range_tracker
             .lock()
             .expect("locked")
-            .clear_range(inode_id, offset, effective_length);
-        // Intent-log: record zero_range for crash-recovery replay.
-        let _ = self.filesystem.intent_log_buffer.as_ref().map(|buf| {
-            let _frame = buf.append(
+            .clear_range(inode_id, offset, length);
+        if let Some(buf) = &self.filesystem.intent_log_buffer {
+            if grows {
+                let _ = buf.append(
+                    tidefs_intent_log::IntentLogRecord::Truncate {
+                        ino: inode_id.get(),
+                        new_size: updated.size,
+                    },
+                    0,
+                );
+            }
+            let _ = buf.append(
                 tidefs_intent_log::IntentLogRecord::Fallocate {
                     ino: inode_id.get(),
                     offset,
-                    length: effective_length,
-                    mode: FALLOC_FL_ZERO_RANGE as i32,
+                    length,
+                    mode: (FALLOC_FL_ZERO_RANGE
+                        | if keep_size { FALLOC_FL_KEEP_SIZE } else { 0 }) as i32,
                 },
-                0, // txg_id assigned by TxgCoordinator at drain time
+                0,
             );
-        });
-        self.filesystem.state.dirty_extent_maps.insert(inode_id);
-        let tick = self.bump_generation();
-        let mut updated = record.clone();
-        updated.data_version = tick;
-        updated.metadata_version = tick;
-        Self::advance_subtree_revision(&mut updated);
-        let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
-        let pool_store = self.store.pool_mut().pool_store_mut();
-        let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
-        updated.size = record_size;
-        punch_hole_content(PunchHoleContent {
-            store: &mut content_store,
-            inode_id,
-            old_record: &record,
-            new_record: &updated,
-            hole_offset: offset,
-            hole_length: effective_length,
-            #[cfg(feature = "quorum-write")]
-            quorum_store: self.filesystem.quorum_store.as_mut(),
-            compression_policy: &self.filesystem.content_compression_policy,
-        })?;
-        self.mark_inode_metadata_dirty(inode_id);
-        Arc::make_mut(&mut self.filesystem.state.inodes).insert(inode_id, updated.clone());
-        self.filesystem
-            .inode_cache
-            .borrow_mut()
-            .invalidate(inode_id);
-        self.mark_inode_content_dirty(inode_id);
-        self.commit_mutation(updated)
+        }
+        let committed = self.commit_content_rewrite(updated, trim)?;
+        if let Some(entries) = allocation {
+            self.filesystem
+                .authenticated_content_allocation_cache
+                .record_live_entries(&committed, entries);
+        }
+        Ok(committed)
     }
 
     /// Collapse a range of bytes within the file, shifting subsequent data
@@ -16081,18 +16468,16 @@ impl PoolDatasetOwner {
 
     pub fn get_xattr_by_inode(&self, inode_id: InodeId, name: &[u8]) -> Result<Option<Vec<u8>>> {
         self.ensure_xattr_inode_exists(inode_id)?;
-        let record = self.inode(inode_id)?;
-        // Re-encode ACL entries from decoded form back to canonical wire format.
-        const ACL_ACCESS: &[u8] = b"system.posix_acl_access";
-        const ACL_DEFAULT: &[u8] = b"system.posix_acl_default";
-        if name == ACL_ACCESS || name == ACL_DEFAULT {
-            if let Some(raw) = record.xattrs.get(name) {
+        self.with_stored_inode(inode_id, |record| {
+            let raw = record.xattrs.get(name)?;
+            // Return canonical ACL bytes if the stored value decodes.
+            if name == b"system.posix_acl_access" || name == b"system.posix_acl_default" {
                 if let Ok(acl) = tidefs_posix_acl::decode_posix_acl_xattr(raw) {
-                    return Ok(Some(tidefs_posix_acl::encode_posix_acl_xattr(&acl)));
+                    return Some(tidefs_posix_acl::encode_posix_acl_xattr(&acl));
                 }
             }
-        }
-        Ok(record.xattrs.get(name).cloned())
+            Some(raw.clone())
+        })
     }
 
     pub fn list_xattr(&self, path: impl AsRef<str>) -> Result<Vec<u8>> {
@@ -16104,13 +16489,14 @@ impl PoolDatasetOwner {
 
     pub fn list_xattr_by_inode(&self, inode_id: InodeId) -> Result<Vec<u8>> {
         self.ensure_xattr_inode_exists(inode_id)?;
-        let record = self.inode(inode_id)?;
-        let mut out = Vec::new();
-        for name in record.xattrs.keys() {
-            out.extend_from_slice(name);
-            out.push(0);
-        }
-        Ok(out)
+        self.with_stored_inode(inode_id, |record| {
+            let mut out = Vec::new();
+            for name in record.xattrs.keys() {
+                out.extend_from_slice(name);
+                out.push(0);
+            }
+            out
+        })
     }
 
     pub fn remove_xattr(&mut self, path: impl AsRef<str>, name: &[u8]) -> Result<()> {
@@ -16387,24 +16773,45 @@ impl PoolDatasetOwner {
         }
 
         if size > 0 || kind == NodeKind::Symlink {
+            let batch_target = kind == NodeKind::Symlink
+                && !initial_content.is_empty()
+                && initial_content.len() <= content_chunk_size() as usize
+                && !self.filesystem.dedup_enabled
+                && self.store.can_protect_coupled_raw_root()
+                && self.store.pool().has_complete_raw_protection_mirror();
+            #[cfg(feature = "quorum-write")]
+            let batch_target = batch_target && self.filesystem.quorum_store.is_none();
             let result = {
                 let mut dedup = self.filesystem.dedup_index.borrow_mut();
                 let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
                 let pool_store = self.store.pool_mut().pool_store_mut();
                 let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
-                write_chunked_content(
-                    self.filesystem.dedup_enabled,
-                    &mut content_store,
-                    &record,
-                    initial_content,
-                    &mut dedup,
-                    #[cfg(feature = "quorum-write")]
-                    self.filesystem.quorum_store.as_mut(),
-                    &self.filesystem.content_compression_policy,
-                )
+                if batch_target {
+                    content::write_short_symlink_content(
+                        &mut content_store,
+                        &record,
+                        initial_content,
+                        &mut dedup,
+                        &self.filesystem.content_compression_policy,
+                    )
+                } else {
+                    write_chunked_content(
+                        self.filesystem.dedup_enabled,
+                        &mut content_store,
+                        &record,
+                        initial_content,
+                        &mut dedup,
+                        #[cfg(feature = "quorum-write")]
+                        self.filesystem.quorum_store.as_mut(),
+                        &self.filesystem.content_compression_policy,
+                    )
+                }
             };
             if let Err(err) = result {
                 self.rollback_mutation_delta();
+                if batch_target && self.store.publication_requires_reopen() {
+                    self.arm_mutation_reopen_fence();
+                }
                 return Err(err);
             }
         }
@@ -16632,25 +17039,26 @@ impl PoolDatasetOwner {
         Ok(committed)
     }
 
-    fn rewrite_content_with_overlay(
+    fn rewrite_content_size(
         &mut self,
         inode_id: InodeId,
         mut record: InodeRecord,
-        overlay_offset: u64,
-        overlay_bytes: &[u8],
         new_size: u64,
-        allow_holes: bool,
         mut retained: Option<&mut RetainedPatchManifest>,
+        reservation: Option<UnwrittenReservation<'_>>,
     ) -> Result<InodeRecord> {
         let old_record = record.clone();
-        // Only a clean truncate supplies detached capacity verification.
+        // Only a clean resize supplies detached capacity verification.
         // Recheck the whole old image before letting either admission
         // check use it as an ordinary authenticated allocation entry.
         if self.filesystem.allocator_policy.content_capacity_bytes == u64::MAX {
             if let Some(entries) = retained.as_deref_mut().and_then(|m| {
-                self.mounted_content_reader().take_current_cold_allocation(&old_record, m)
+                self.mounted_content_reader()
+                    .take_current_cold_allocation(&old_record, m)
             }) {
-                self.filesystem.authenticated_content_allocation_cache.record_live_entries(&old_record, entries);
+                self.filesystem
+                    .authenticated_content_allocation_cache
+                    .record_live_entries(&old_record, entries);
             }
         }
         let planned_tick = next_generation_after(self.filesystem.state.generation);
@@ -16658,11 +17066,12 @@ impl PoolDatasetOwner {
         planned_record.size = new_size;
         planned_record.data_version = planned_tick;
         planned_record.metadata_version = planned_tick;
-        // The detached layout is only a planning input. The writer still
-        // checks its predecessor while it owns the Pool.
+        // The first detached observation is only a planning input. The
+        // writer admits a separately confirmed layout against the live birth.
         let fresh;
         let old_layout = match retained.as_deref().and_then(|m| {
-            self.mounted_content_reader().current_patch_layout(inode_id, &old_record, m)
+            self.mounted_content_reader()
+                .current_patch_layout(inode_id, &old_record, m)
         }) {
             Some(layout @ ContentLayout::Chunked(_)) => layout,
             _ => {
@@ -16674,98 +17083,133 @@ impl PoolDatasetOwner {
             old_layout,
             &old_record,
             &planned_record,
-            overlay_offset,
-            overlay_bytes,
-            allow_holes,
+            0,
+            &[],
+            true,
         )?;
         #[cfg(feature = "policy-observation")]
         let old_allocation_bytes = self.authenticated_live_content_allocation_bytes(&old_record)?;
         // Pre-check obligation ledger before allocator (Design rule Rule 3: authority is scarce)
         #[cfg(feature = "policy-observation")]
         let allocation_bytes = allocation_bytes(&planned_entries)?;
-        let dirty_allocation_bytes =
-            dirty_overlay_allocation_bytes(old_layout.write_chunk_size(), new_size, overlay_offset, overlay_bytes)?;
         #[cfg(feature = "policy-observation")]
         let new_blocks = allocation_bytes.div_ceil(u64::from(content_chunk_size()));
-        let replaced_data_bytes = if overlay_bytes.is_empty() {
-            0
-        } else {
-            let overlay_len =
-                u64::try_from(overlay_bytes.len()).map_err(|_| FileSystemError::SizeOverflow {
-                    requested: u64::MAX,
-                })?;
-            self.materialized_content_bytes_in_ranges(
-                inode_id,
-                &old_record,
-                &[(overlay_offset, overlay_len)],
-            )?
-        };
         #[cfg(feature = "policy-observation")]
         if allocation_bytes > old_allocation_bytes {
             self.ensure_obligation_capacity("staging_dirty", new_blocks, Some(inode_id))?;
         }
-        self.ensure_content_capacity_with_planned_inode(Some(inode_id), planned_entries.clone())?;
+        self.ensure_content_capacity_with_planned_inode(Some(inode_id), planned_entries)?;
 
-        self.begin_mutation("rewrite file content overlay")?; // was: let previous_state = self.filesystem.state.clone()
-        let tick = self.bump_generation();
-        debug_assert_eq!(tick, planned_tick);
+        let opened_group = self.filesystem.mutation_delta.is_none();
+        let was_recorded = self.filesystem.mutation_recorded_commit_group_write;
+        if let Some(reservation) = &reservation {
+            self.begin_range_mutation("allocate file range", reservation.bytes, reservation.bytes)?;
+        } else {
+            self.begin_mutation("resize file content")?;
+        }
+        let tick = planned_tick;
         record.size = new_size;
         record.data_version = tick;
         record.metadata_version = tick;
         Self::advance_subtree_revision(&mut record);
-        let shrink_tail = retained.as_deref().and_then(|m| {
-            self.mounted_content_reader().current_shrink_tail(&old_record, m)
-        });
-        let result = {
-            let mut dedup = self.filesystem.dedup_index.borrow_mut();
-            let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
-            let pool_store = self.store.pool_mut().pool_store_mut();
-            let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
-            write_chunked_content_with_overlay(WriteChunkedContentOverlay {
-                dedup_enabled: self.filesystem.dedup_enabled,
-                store: &mut content_store,
-                inode_id,
-                old_record: &old_record,
-                new_record: &record,
-                overlay_offset,
-                overlay_bytes,
-                allow_holes,
-                shrink_tail,
-                dedup_index: &mut dedup,
-                #[cfg(feature = "quorum-write")]
-                quorum_store: self.filesystem.quorum_store.as_mut(),
-                compression_policy: &self.filesystem.content_compression_policy,
+        let staged = if old_record.size != 0
+            && new_size == 0
+            && canonical_reclaim_evidence_enabled(self.store.pool())
+        {
+            // The selected inode describes an empty content graph. Queue
+            // the predecessor with that selection; it is not released here.
+            let empty = content::empty_chunked_layout(inode_id, record.data_version);
+            let trimmable =
+                obsolete_extent_keys_after_receipted_full_replace(inode_id, old_layout, &empty)
+                    .into_iter()
+                    .map(|key| self.object_keyspace().scope(key))
+                    .collect();
+            Ok((
+                RewriteTrimPlan {
+                    trimmable,
+                    ..RewriteTrimPlan::default()
+                },
+                Some(BTreeMap::new()),
+            ))
+        } else {
+            let reader = self.mounted_content_reader();
+            let resize_tail = retained
+                .as_deref()
+                .and_then(|m| reader.current_resize_tail(&old_record, m));
+            let confirmed_resize_layout = retained
+                .as_deref()
+                .and_then(|m| reader.current_confirmed_resize_layout(&old_record, m));
+            let result = {
+                let mut dedup = self.filesystem.dedup_index.borrow_mut();
+                let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
+                let pool_store = self.store.pool_mut().pool_store_mut();
+                let mut content_store = FilesystemContentWriteStore::new(pool_store, dataset_id);
+                write_chunked_content_with_overlay(WriteChunkedContentOverlay {
+                    dedup_enabled: self.filesystem.dedup_enabled,
+                    store: &mut content_store,
+                    inode_id,
+                    old_record: &old_record,
+                    new_record: &record,
+                    overlay_offset: 0,
+                    overlay_bytes: &[],
+                    allow_holes: true,
+                    confirmed_resize_layout,
+                    resize_tail,
+                    dedup_index: &mut dedup,
+                    #[cfg(feature = "quorum-write")]
+                    quorum_store: self.filesystem.quorum_store.as_mut(),
+                    compression_policy: &self.filesystem.content_compression_policy,
+                })
+            };
+            result.and_then(|written| {
+                self.rewrite_side_state_after_content_write(
+                    inode_id, old_layout, false, &record, &written,
+                )
             })
         };
-        let content_write = match result {
-            Ok(content_write) => content_write,
-            Err(err) => {
-                self.rollback_mutation_delta();
-                return Err(err);
+        let (rewrite_trim_plan, receipted_allocation_entries) = match staged {
+            Ok(staged) => staged,
+            Err(error) => {
+                if let Some(reservation) = reservation {
+                    self.refuse_staged_range_mutation(
+                        reservation.bytes,
+                        opened_group,
+                        was_recorded,
+                    );
+                } else {
+                    // Truncate may already have changed the extent map.
+                    self.rollback_mutation_delta();
+                }
+                return Err(error);
             }
         };
-        // Build deferred extent trims for old content objects replaced by
-        // this overlay write.  Each (old_key, new_key) pair defers reclaim
-        // of the old object until the replacement receipt is durable.  The
-        // plan is rollback-owned until the new inode selection is durable.
-        // INTENT: rewrite-path extent trimming with receipt durability gating (issue #377)
-        let (mut rewrite_trim_plan, receipted_allocation_entries) = match self
-            .rewrite_side_state_after_content_write(inode_id, old_layout, false, &record, &content_write)
+        let actual = self.bump_generation();
+        debug_assert_eq!(actual, tick);
+        if let Some(UnwrittenReservation {
+            ancestors,
+            ranges,
+            bytes,
+        }) = reservation
         {
-            Ok(side_state) => side_state,
-            Err(err) => {
-                self.rollback_mutation_delta();
-                return Err(err);
+            check_crash_hook(CrashInjectionPoint::OpAllocateBeforeSpaceUpdate);
+            if bytes != 0 {
+                self.filesystem
+                    .state
+                    .quota_table
+                    .apply_delta(ancestors, bytes, 0);
+                self.filesystem
+                    .state
+                    .space_accounting
+                    .accumulate_delta(SpaceDelta::new_reservation(bytes));
+                let birth = self.filesystem.commit_group.current_commit_group().0;
+                for &(offset, length) in ranges {
+                    let _ = self
+                        .filesystem
+                        .extent_allocator
+                        .allocate_unwritten_extent(inode_id.0, offset, length, None, birth);
+                }
+                self.filesystem.state.dirty_extent_maps.insert(inode_id);
             }
-        };
-        rewrite_trim_plan.replaced_data_bytes = replaced_data_bytes;
-
-        if dirty_allocation_bytes > 0 {
-            self.filesystem
-                .dirty_set
-                .record_data_write(inode_id, dirty_allocation_bytes);
-            let _accepted_by_commit_group =
-                self.record_mutation_commit_group_write(dirty_allocation_bytes);
         }
         #[cfg(feature = "policy-observation")]
         self.record_policy_allocation_claim(inode_id, new_blocks, tick);
@@ -16782,7 +17226,6 @@ impl PoolDatasetOwner {
             .borrow_mut()
             .invalidate(inode_id);
         self.mark_inode_content_dirty(inode_id);
-        self.account_rewrite_replaced_data(rewrite_trim_plan.replaced_data_bytes);
         let committed = self.commit_content_rewrite(record, rewrite_trim_plan)?;
         if let Some(entries) = receipted_allocation_entries {
             self.filesystem
@@ -17786,8 +18229,13 @@ impl PoolDatasetOwner {
         // `do_commit` persists all dirty inode records, namespace,
         // extent maps, and content manifests so that the inode and its
         // data survive a crash consistently.
+        let prior = (self.filesystem.mounted_dataset_id == ROOT_DATASET_ID)
+            .then(|| self.store.local_file_sync_start());
         self.do_commit()?;
-        let result = self.finish_mounted_sync();
+        let result = self.store.finish_local_file_sync(prior).map_err(|error| {
+            self.arm_mutation_reopen_fence();
+            FileSystemError::from(error)
+        });
         self.filesystem
             .fsync_stats
             .fsync_do_commit_fallback_count
@@ -18007,6 +18455,13 @@ impl PoolDatasetOwner {
     }
 
     fn do_commit_with_snapshot_admission(&mut self, protect_snapshot_append: bool) -> Result<()> {
+        let group = &self.filesystem.commit_group;
+        let prior_schedule = (
+            group.phase,
+            group.phase_start,
+            group.trigger,
+            group.backpressure_active,
+        );
         let mut published = false;
         let mut replay_undo = None;
         let result = self.do_commit_inner(&mut published, &mut replay_undo, protect_snapshot_append);
@@ -18014,8 +18469,14 @@ impl PoolDatasetOwner {
             if published {
                 // A selected root is not subject to rollback, even if a later readback fails.
                 self.arm_mutation_reopen_fence();
-            } else if let Some(undo) = replay_undo {
-                undo.restore(&mut self.filesystem.state, &mut self.filesystem.extent_allocator);
+            } else if !self.mutation_requires_reopen() {
+                if let Some(undo) = replay_undo {
+                    undo.restore(&mut self.filesystem.state, &mut self.filesystem.extent_allocator);
+                }
+                // Keep accepted work in the same group without signaling durability.
+                let group = &mut self.filesystem.commit_group;
+                (group.phase, group.phase_start, group.trigger, group.backpressure_active) =
+                    prior_schedule;
             }
         }
         result
@@ -19495,28 +19956,32 @@ impl PoolDatasetOwner {
     }
 
     fn inode(&self, inode_id: InodeId) -> Result<InodeRecord> {
-        // 1. Check ARC metadata cache.
-        if let Some(cached) = self.filesystem.inode_cache.borrow_mut().get(inode_id) {
-            return Ok(self.adjust_for_write_buffer(inode_id, cached.inode.clone()));
-        }
-        // 2. Check in-memory BTreeMap (holds inodes loaded during writes).
-        if let Some(inode) = self.filesystem.state.inodes.get(&inode_id) {
-            let record = inode.clone();
-            // The resident namespace already owns the child map. Admitting
-            // inode metadata must not clone or weigh that entire directory.
-            self.filesystem.inode_cache.borrow_mut().insert(
-                inode_id,
-                CachedInode {
-                    inode: record.clone(),
-                    directory: None,
-                },
-            );
-            return Ok(self.adjust_for_write_buffer(inode_id, record));
-        }
-        let cached = self.load_cold_inode(inode_id)?;
-        let record = cached.inode.clone();
-        self.filesystem.inode_cache.borrow_mut().insert(inode_id, cached);
+        let record = self.with_stored_inode(inode_id, InodeRecord::clone)?;
         Ok(self.adjust_for_write_buffer(inode_id, record))
+    }
+
+    // Project only stored fields while the ARC record is borrowed. Callers
+    // that need the visible size must use inode() for buffered extensions.
+    fn with_stored_inode<T>(
+        &self,
+        inode_id: InodeId,
+        project: impl FnOnce(&InodeRecord) -> T,
+    ) -> Result<T> {
+        if let Some(cached) = self.filesystem.inode_cache.borrow_mut().get(inode_id) {
+            return Ok(project(&cached.inode));
+        }
+        let cached = if let Some(inode) = self.filesystem.state.inodes.get(&inode_id) {
+            // The resident namespace already owns the child map.
+            CachedInode {
+                inode: inode.clone(),
+                directory: None,
+            }
+        } else {
+            self.load_cold_inode(inode_id)?
+        };
+        let value = project(&cached.inode);
+        self.filesystem.inode_cache.borrow_mut().insert(inode_id, cached);
+        Ok(value)
     }
 
     fn load_cold_inode(&self, inode_id: InodeId) -> Result<CachedInode> {
@@ -22411,6 +22876,87 @@ mod orphan_index_integration_tests {
     }
 
     #[test]
+    fn mounted_commit_group_retries_after_checkpoint_space_refusal() {
+        let root = tempfile::tempdir().unwrap();
+        let member = root.path().join("member.img");
+        std::fs::File::create(&member)
+            .unwrap()
+            .set_len(64 << 20)
+            .unwrap();
+        let open = |policy| {
+            let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                root.path(),
+                std::slice::from_ref(&member),
+                "tidefs",
+                PoolRedundancyPolicy::default(),
+                StoreOptions::default(),
+                RootAuthenticationKey::demo_key(),
+                policy,
+            )
+            .unwrap();
+            fs.stop_background_scheduler();
+            fs
+        };
+        let mut fs = open(RecoveryPolicy::default());
+        fs.create_file("/keep", 0o640).unwrap();
+        fs.write_file("/keep", 0, &[0x35; 4096]).unwrap();
+        fs.sync_all().unwrap();
+        let prior_root = fs.selected_current_root_summary().unwrap();
+
+        fs.set_auto_commit(false).unwrap();
+        let accepted = fs.create_file("/accepted", 0o600).unwrap();
+        let group = &fs.filesystem.commit_group;
+        let group_id = group.current_commit_group;
+        let pending = (group.dirty_bytes, group.dirty_ops);
+        let durable = fs.filesystem.sync_gate.durable_commit_group();
+        let mut sibling = fs.store.payload_claim();
+        let free = fs.store.physical_capacity().unwrap().available_bytes;
+        assert!(free > 0);
+        sibling.replace(&fs.store, free, free).unwrap();
+
+        let error = fs.sync_all().unwrap_err();
+        assert!(
+            matches!(
+                error,
+                FileSystemError::Store(StoreError::NoSpace)
+                    | FileSystemError::PoolRuntime(tidefs_pool_runtime::PoolRuntimeError::Store(
+                        StoreError::NoSpace
+                    ))
+                    | FileSystemError::PoolRuntime(
+                        tidefs_pool_runtime::PoolRuntimeError::PhysicalNoSpace { .. }
+                    )
+            ),
+            "expected checkpoint space refusal, got {error:?}"
+        );
+        assert_eq!(fs.selected_committed_root_summary().unwrap(), prior_root);
+        assert!(!fs.mutation_requires_reopen());
+        let group = &fs.filesystem.commit_group;
+        assert_eq!(group.current_commit_group, group_id);
+        assert_eq!(fs.filesystem.sync_gate.durable_commit_group(), durable);
+        assert_eq!(group.phase, CommitGroupPhase::Open);
+        assert_eq!((group.dirty_bytes, group.dirty_ops), pending);
+        let live = fs.stat("/accepted").unwrap();
+        assert_eq!(live.inode_id, accepted.inode_id);
+        assert_eq!(live.mode & 0o777, 0o600);
+        assert_eq!(sibling.reserved_bytes(), free);
+
+        drop(sibling);
+        fs.sync_all().unwrap();
+        assert_ne!(fs.selected_current_root_summary().unwrap(), prior_root);
+        assert_eq!(
+            fs.filesystem.sync_gate.durable_commit_group(),
+            CommitGroupId(group_id.0)
+        );
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
+        drop(fs);
+        let fs = open(RecoveryPolicy::ReadOnly);
+        let recovered = fs.stat("/accepted").unwrap();
+        assert_eq!(recovered.inode_id, accepted.inode_id);
+        assert_eq!(recovered.mode & 0o777, 0o600);
+        assert_eq!(fs.read_file("/keep").unwrap(), [0x35; 4096]);
+    }
+
+    #[test]
     fn truncate_selects_old_chunk_reclaim_debt_with_new_eof() {
         check_selected_rewrite_debt(None);
     }
@@ -22493,6 +23039,11 @@ mod orphan_index_integration_tests {
         );
         assert_eq!(fs.selected_current_root_summary().unwrap(), predecessor);
         assert_eq!(fs.read_file("/cut").unwrap(), old_bytes);
+        assert_eq!(
+            fs.filesystem.commit_group.phase,
+            CommitGroupPhase::Open,
+            "a refusal before root selection must not leave the sole owner in Sync"
+        );
         let queued = fs.reclaim_queue.lock().unwrap().entries();
         assert!(
             queued.iter().all(|(key, _)| !chunk_keys.contains(key)),
@@ -22546,12 +23097,19 @@ mod orphan_index_integration_tests {
             fs
         };
         let mut fs = open();
+        // A fresh raw checkpoint selects a paged queue. Keep an authenticated
+        // fallback slot so this exercises the existing inline format instead.
+        let bytes = fs.store.load_dataset_root(fs.object_keyspace().dataset_id(), DatasetRootKind::Filesystem).unwrap();
+        publish_root_commit(
+            fs.store.pool_mut().raw_primary_store_mut(),
+            &decode_root_commit(&bytes).unwrap(),
+            RootAuthenticationKey::demo_key(),
+        ).unwrap();
         fs.create_file("/keep", 0o640).unwrap();
         fs.write_file("/keep", 0, &[0x35; 4096]).unwrap();
         fs.sync_all().unwrap();
         let keyspace = fs.object_keyspace();
         assert!(fs.store.pool().has_single_raw_checkpoint_inventory());
-        assert!(fs.store.filesystem_reclaim_index(keyspace.dataset_id()).unwrap().is_none());
         let already_absent = ReclaimObjectKey([0xc3; 32]);
         {
             let mut queue = fs.filesystem.reclaim_queue.lock().unwrap();
@@ -22565,6 +23123,7 @@ mod orphan_index_integration_tests {
             queue.insert(ReclaimQueueEntry::new(already_absent, -1, QueueFamily::Extent));
         }
         fs.persist_local_reclaim_queue(true).unwrap();
+        assert!(fs.store.filesystem_reclaim_index(keyspace.dataset_id()).unwrap().is_none());
         let done = BTreeSet::from([already_absent]);
         let exact = reclaim_persistence::load(&fs.store, keyspace).unwrap().entries();
         assert!(exact.iter().any(|(key, _)| *key == already_absent));
@@ -22602,13 +23161,20 @@ mod orphan_index_integration_tests {
 
     #[test]
     fn mounted_idle_paged_cleanup_refusal_retains_the_exact_replay_queue() {
+        check_paged_cleanup_refusal(1);
+        check_paged_cleanup_refusal(2);
+    }
+
+    fn check_paged_cleanup_refusal(copies: u8) {
         let root = tempfile::tempdir().unwrap();
-        let member = root.path().join("member.img");
-        std::fs::File::create(&member).unwrap().set_len(16 << 20).unwrap();
+        let members: Vec<_> = (0..copies).map(|i| root.path().join(format!("member-{i}"))).collect();
+        for member in &members {
+            std::fs::File::create(member).unwrap().set_len(16 << 20).unwrap();
+        }
         let open = || {
-            let mut fs = LocalFileSystem::open_with_block_devices(
-                root.path(), std::slice::from_ref(&member), StoreOptions::default(),
-                RootAuthenticationKey::demo_key(),
+            let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                root.path(), &members, "tidefs", PoolRedundancyPolicy::Replicated { copies }, StoreOptions::default(),
+                RootAuthenticationKey::demo_key(), RecoveryPolicy::default(),
             ).unwrap();
             fs.stop_background_scheduler();
             fs
@@ -22616,9 +23182,15 @@ mod orphan_index_integration_tests {
         let mut fs = open();
         fs.create_file("/keep", 0o640).unwrap();
         fs.write_file("/keep", 0, &[0x35; 4096]).unwrap();
+        const GRANT: u64 = 1 << 20;
+        if copies == 2 {
+            fs.create_file("/promise", 0o640).unwrap();
+            fs.fallocate_file("/promise", 0, GRANT).unwrap();
+        }
         fs.sync_all().unwrap();
         let keyspace = fs.object_keyspace();
-        assert!(fs.store.pool().has_single_raw_checkpoint_inventory());
+        assert_eq!(fs.store.pool().has_single_raw_checkpoint_inventory(), copies == 1);
+        assert_eq!(fs.store.pool().has_complete_raw_protection_mirror(), copies == 2);
         let already_absent = ReclaimObjectKey([0xc3; 32]);
         {
             let mut queue = fs.filesystem.reclaim_queue.lock().unwrap();
@@ -22643,19 +23215,25 @@ mod orphan_index_integration_tests {
         let done = BTreeSet::from([already_absent]);
         let exact = reclaim_persistence::load(&fs.store, keyspace).unwrap().entries();
         assert!(exact.iter().any(|(key, _)| *key == already_absent));
-        let mut i = 0_u32;
-        for size in [1 << 20, 128 << 10, 4 << 10, 256] {
-            let bytes = vec![0x51; size];
-            loop {
-                let mut refused = false;
-                match fs.store.pool_mut().put_metadata_with_preflight(
-                    ObjectKey::from_name(i.to_le_bytes()), &bytes, &mut refused,
-                ) {
-                    Ok(()) => i += 1,
-                    Err(tidefs_local_object_store::StoreError::NoSpace) if refused => break,
-                    result => panic!("cannot set up exact physical append refusal: {result:?}"),
+        if copies == 2 {
+            assert_eq!(fs.store.filesystem_reserved_bytes(keyspace.dataset_id()), GRANT);
+            let free = fs.store.pool().pool_stats().available_bytes;
+            fs.store.pool_mut().set_low_watermark_bytes(free - GRANT);
+        } else {
+            let mut i = 0_u32;
+            for size in [1 << 20, 128 << 10, 4 << 10, 256] {
+                let bytes = vec![0x51; size];
+                loop {
+                    let mut refused = false;
+                    match fs.store.pool_mut().put_metadata_with_preflight(
+                        ObjectKey::from_name(i.to_le_bytes()), &bytes, &mut refused,
+                    ) {
+                        Ok(()) => i += 1,
+                        Err(tidefs_local_object_store::StoreError::NoSpace) if refused => break,
+                        result => panic!("cannot set up exact physical append refusal: {result:?}"),
+                    }
+                    assert!(i < 1024, "append pressure should be bounded by member size");
                 }
-                assert!(i < 1024, "append pressure should be bounded by member size");
             }
         }
         let birth = fs.store.pool().raw_member_next_records();
@@ -22668,9 +23246,11 @@ mod orphan_index_integration_tests {
         assert_eq!(reclaim_persistence::load(&fs.store, keyspace).unwrap().entries(), exact);
         fs.ensure_mutation_allowed("another mounted mutation").unwrap();
         assert_eq!(fs.read_file("/keep").unwrap(), &[0x35; 4096]);
+        fs.store.pool_mut().set_low_watermark_bytes(0);
         fs.recovery_policy = RecoveryPolicy::ReadOnly;
         drop(fs);
         let mut fs = open();
+        assert_eq!(fs.store.filesystem_reserved_bytes(keyspace.dataset_id()), if copies == 2 { GRANT } else { 0 });
         assert_eq!(reclaim_persistence::load(&fs.store, keyspace).unwrap().entries(), exact);
         assert_eq!(fs.read_file("/keep").unwrap(), &[0x35; 4096]);
         fs.recovery_policy = RecoveryPolicy::ReadOnly;

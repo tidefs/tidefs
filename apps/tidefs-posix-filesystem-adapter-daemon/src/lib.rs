@@ -1789,9 +1789,16 @@ fn prepare_mount(
             recovery_policy: RecoveryPolicy::ReadOnly,
             block_devices: config.block_devices.as_deref(),
         };
-        let session =
-            PoolDatasetOwner::open_snapshot_export(&config.backing_dir, snapshot_name, open_config)
-                .map_err(|e| format!("open snapshot export `{snapshot_name}`: {e}"))?;
+        #[cfg(target_os = "linux")]
+        let read_cache_budget = tidefs_cache_core::Governor::mounted_read_cache_on_host();
+        #[cfg(not(target_os = "linux"))]
+        let read_cache_budget = tidefs_cache_core::Governor::mounted_read_cache();
+        let admission = read_cache_budget.mounted_read_cache_host_status();
+        let session = PoolDatasetOwner::open_snapshot_export(
+            &config.backing_dir, snapshot_name, open_config, read_cache_budget,
+        )
+        .map_err(|e| format!("open snapshot export `{snapshot_name}`: {e}"))?;
+        eprintln!("snapshot export: cache host admission {admission}");
         let summary = session.summary().clone();
         eprintln!(
             "tidefsctl: opened snapshot export `{}` at generation {} root inode {}",
@@ -2023,7 +2030,7 @@ fn prepare_mount(
 
         // The PoolDatasetOwner already owns the exact typed dataset root.
         #[cfg(target_os = "linux")]
-        let engine = if config.mount_authority.is_cluster_authorized() || config.rebuild_only {
+        let engine = if config.mount_authority.is_cluster_authorized() {
             VfsLocalFileSystem::new(lfs)
         } else {
             VfsLocalFileSystem::from_shared_filesystem(
@@ -2041,6 +2048,13 @@ fn prepare_mount(
                 .set_timestamp_policy(tidefs_inode_attributes::timestamp::TimestampPolicy::Noatime)
                 .map_err(|e| format!("set read-only timestamp policy: {e}"))?;
             engine = engine.with_read_only();
+            #[cfg(target_os = "linux")]
+            if mount && managed_root && !snapshot_export && !config.rebuild_only
+                && !config.mount_authority.is_cluster_authorized()
+                && config.block_devices.as_ref().is_some_and(|members| members.len() == 1)
+            {
+                engine = engine.with_retained_buffered_manifest();
+            }
         } else {
             let timestamp_policy = match config.runtime.mount_options.timestamp_policy {
                 mount_options::TimestampPolicy::StrictAtime => {
@@ -2060,6 +2074,14 @@ fn prepare_mount(
         (engine, tracker, dataset_id)
     };
     let shared_pool_owner = base_engine.shared_pool_owner();
+    #[cfg(feature = "root-bound-allocation-trial")]
+    if std::env::var_os("TIDEFS_QA_DETACHED_FILE_ROOT").is_some() && !effective_mode.read_only {
+        if !mount || config.rebuild_only || snapshot_export || config.mount_authority.is_cluster_authorized() {
+            return Err("detached trial requires a local file-backed filesystem mount".to_string());
+        }
+        shared_pool_owner.borrow_mut().enable_detached_filesystem_trial()
+            .map_err(|error| format!("enable detached file trial: {error}"))?;
+    }
     #[cfg(feature = "cluster")]
     if let Some(deadline_ms) = config.mount_authority.external_mutation_deadline() {
         shared_pool_owner
@@ -2172,6 +2194,7 @@ fn start_mount(
     import_owner: Option<&mut tidefs_pool_import::PoolImportOwner>,
     mount: bool,
     managed_root: bool,
+    exit_on_unmount: bool,
 ) -> Result<StartedMount, String> {
     let snapshot_export = config.snapshot_name.is_some();
     let PreparedMount {
@@ -2335,6 +2358,8 @@ fn start_mount(
                             live_owner::RootCarrierStartup::Managed {
                                 session: session.take(),
                                 path: &config.mountpoint,
+                                exit_on_unmount,
+                                profile: config.coherency_profile,
                             }
                         } else {
                             live_owner::RootCarrierStartup::Legacy
@@ -2610,7 +2635,7 @@ fn run_existing_mount(
         hosted_write_fence,
         #[cfg(feature = "cluster")]
         mut cluster_vfs_rpc_owner,
-    } = match start_mount(&config, import_owner.as_mut(), mount, managed_root) {
+    } = match start_mount(&config, import_owner.as_mut(), mount, managed_root, exit_on_unmount) {
         Ok(started) => started,
         Err(primary_error) => {
             let mut errors = vec![primary_error];
@@ -2648,6 +2673,14 @@ fn run_existing_mount(
             Arc::clone(&shutdown),
         )
     });
+    let wait_for_tick = |millis| {
+        let timeout = std::time::Duration::from_millis(millis);
+        if let Some(owner) = &live_owner {
+            owner.wait_for_shutdown_or_tick(timeout);
+        } else {
+            std::thread::park_timeout(timeout);
+        }
+    };
     while !shutdown.load(Ordering::Relaxed) {
         #[cfg(feature = "cluster")]
         if let Some(worker) = cluster_lease_renewal.as_ref() {
@@ -2674,7 +2707,7 @@ fn run_existing_mount(
         });
         match report {
             None => {
-                std::thread::park_timeout(std::time::Duration::from_millis(500));
+                wait_for_tick(500);
                 mmap_coherency.process_tick(16);
             }
             Some(report)
@@ -2684,14 +2717,14 @@ fn run_existing_mount(
             {
                 // The slice has released the owner. Give ready FUSE work a
                 // scheduling window before the next protection slice.
-                std::thread::park_timeout(std::time::Duration::from_millis(5));
+                wait_for_tick(5);
                 mmap_coherency.process_tick(16);
             }
             Some(_) => std::thread::yield_now(),
         }
         #[cfg(target_os = "linux")]
         if let Some(owner) = &live_owner {
-            owner.poll_managed_root(exit_on_unmount);
+            owner.poll_managed_root();
         }
         #[cfg(not(target_os = "linux"))]
         let _ = exit_on_unmount;

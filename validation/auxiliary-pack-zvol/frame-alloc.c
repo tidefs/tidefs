@@ -31,7 +31,12 @@ static void open_log(void)
 
 static void record_size(size_t size)
 {
-    if (size == TIDEFS_PROBE_BYTES && log_fd >= 0) {
+#ifdef TIDEFS_PROBE_MINIMUM
+    int selected = size >= TIDEFS_PROBE_BYTES;
+#else
+    int selected = size == TIDEFS_PROBE_BYTES;
+#endif
+    if (selected && log_fd >= 0) {
         struct timespec now;
         if (clock_gettime(CLOCK_REALTIME, &now))
             _exit(192);

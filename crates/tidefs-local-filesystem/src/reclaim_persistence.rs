@@ -258,23 +258,27 @@ mod tests {
         assert_eq!(fs.reclaim_queue.lock().unwrap().get(&implicit), synthetic);
         eprintln!("implicit predecessor selected as reclaim debt: {synthetic:?}");
 
+        let predecessor = fs.inode(empty.inode_id).unwrap().clone();
+        let predecessor = keyspace.content(predecessor.inode_id, predecessor.data_version);
+        fs.create_snapshot("before-zero").unwrap();
         let empty = fs.truncate_file("/file", 0).unwrap();
         fs.sync_inode(empty.inode_id).unwrap();
-        assert_eq!(empty.size, 0);
-        let material = keyspace.content(empty.inode_id, empty.data_version);
-        assert!(fs.store.pool().get_with_current_receipt(DeviceIoClass::Data, material)
-            .unwrap().is_some());
+        assert_eq!(fs.read_file("/file").unwrap(), Vec::<u8>::new());
+        let zero = keyspace.content(empty.inode_id, empty.data_version);
+        assert!(fs.store.pool().raw_retirement_slots_empty(zero));
+        let predecessor = ReclaimObjectKey(*predecessor.as_bytes());
+        assert!(load(&fs.store, keyspace).unwrap().get(&predecessor).is_some());
+        assert_eq!(fs.extract_snapshot_file_from_open_pool("before-zero", "/file").unwrap(), vec![0x35; 4096]);
         fs.write_file_by_inode(empty.inode_id, 0, &[0x76; 4096]).unwrap();
         fs.sync_inode(empty.inode_id).unwrap();
-        let material = ReclaimObjectKey(*material.as_bytes());
-        assert!(load(&fs.store, keyspace).unwrap().get(&material).is_some());
         fs.recovery_policy = RecoveryPolicy::ReadOnly;
         drop(fs);
 
-        let fs = open(RecoveryPolicy::ReadOnly);
+        let mut fs = open(RecoveryPolicy::ReadOnly);
         assert_eq!(fs.read_file("/file").unwrap(), vec![0x76; 4096]);
         let selected = load(&fs.store, keyspace).unwrap();
-        assert!(selected.get(&material).is_some(), "a stored empty predecessor needs retirement");
+        assert_eq!(selected.get(&ReclaimObjectKey(*zero.as_bytes())), None);
+        assert_eq!(fs.extract_snapshot_file_from_open_pool("before-zero", "/file").unwrap(), vec![0x35; 4096]);
         assert_eq!(synthetic, None, "no object was ever stored for the initial empty inode");
         assert_eq!(selected.get(&implicit), None);
     }

@@ -1,0 +1,824 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Select and authenticate an ordinary named filesystem and examine its namespace.
+mod content;
+mod create;
+mod directory;
+mod envelope;
+mod fold;
+mod growth;
+mod growth_map;
+mod namespace;
+mod write;
+
+use crate::{
+    blake3,
+    ordinary::{
+        self,
+        catalog::TargetKind,
+        pool_root_wire::{self, Dataset},
+        receipt::{admit_filesystem_writer, admit_pool_root, VerifiedPoolRoot},
+        Member,
+    },
+    root_authentication_wire as wire,
+};
+use core::{cell::UnsafeCell, ffi::c_void, slice, str};
+use kernel::{alloc::KBox, error::code, prelude::*};
+
+unsafe extern "C" {
+    fn tidefs_ordinary_clear_mount_key(key: *mut u8);
+    fn tidefs_ordinary_mac_matches(expected: *const u8, recorded: *const u8) -> bool;
+}
+
+fn key_rejected() -> Error {
+    Error::from_errno(-(kernel::bindings::EKEYREJECTED as i32))
+}
+
+fn split_target(target: &str) -> Result<(&str, &str)> {
+    let (pool, name) = target.split_once('/').ok_or(code::EINVAL)?;
+    if pool.is_empty() || pool.len() > 63 || name.contains('@') {
+        return Err(code::EINVAL);
+    }
+    ordinary::catalog_wire::validate_path(name).map_err(|_| code::EINVAL)?;
+    Ok((pool, name))
+}
+
+fn prepared_commit(
+    held: &VerifiedPoolRoot<'_>,
+    row: usize,
+    reference: Dataset,
+) -> Result<wire::Commit> {
+    let prepared = held.prepared.as_ref().ok_or_else(ordinary::dirty)?;
+    let root = pool_root_wire::Root::decode(&prepared.bytes).map_err(|_| ordinary::dirty())?;
+    let next = root.datasets().nth(row).ok_or_else(ordinary::dirty)?;
+    if next.id != reference.id
+        || next.kind != reference.kind
+        || next.generation
+            != reference
+                .generation
+                .checked_add(1)
+                .ok_or_else(ordinary::dirty)?
+    {
+        return Err(ordinary::dirty());
+    }
+    let bytes = held
+        .objects()
+        .locate(next.key, next.digest, true)?
+        .read(held.member, 192)?;
+    let commit = wire::Commit::decode(bytes.as_slice()).map_err(|_| ordinary::dirty())?;
+    if commit.generation != next.generation {
+        return Err(ordinary::dirty());
+    }
+    Ok(commit)
+}
+
+// A rollover retains the whole selected inventory. The prepared graph can
+// be retried unchanged: its transaction, object keys and placement births
+// are independent of the raw append location. Until both span selectors
+// are durable and read back, an error fences the old writable mount.
+fn publish_graph(
+    member: &Member,
+    base: &mut ordinary::publish::WriteBase,
+    graph: &[ordinary::publish::NewObject],
+    started: &mut bool,
+) -> Result<()> {
+    use ordinary::publish::publish;
+    let mut full = false;
+    let first = publish(member, base, graph, started, &mut full, |_| Ok(()));
+    if !full {
+        return first;
+    }
+    debug_assert!(!*started);
+    ordinary::rollover::rotate(member, base, started, |_, _, _| Ok(None))?;
+    // Keep 'started' set until the caller reloads the writer from media.
+    // A failed retry may have left its cached raw cursor in the old window.
+    publish(member, base, graph, started, &mut false, |_| Ok(()))
+}
+
+fn verify_root_once(
+    member: &Member,
+    target: &str,
+    key: &[u8; 32],
+    writable: bool,
+    owned: bool,
+    fold: Option<(write::Checkpoint, &mut bool)>,
+    create: Option<(&create::Create<'_>, &mut bool)>,
+    grow: Option<(&growth::Extend<'_>, &mut bool)>,
+) -> Result<Option<VerifiedMount>> {
+    let (pool, name) = split_target(target)?;
+    let held = if writable {
+        admit_filesystem_writer(member, pool)?
+    } else {
+        admit_pool_root(member, pool, false)?
+    };
+    let (row, reference) = ordinary::catalog::resolve(
+        held.bytes.as_slice(),
+        name,
+        held.id.device_guid,
+        held.next,
+        TargetKind::Filesystem,
+        writable,
+    )?;
+    let object = held
+        .objects()
+        .locate(reference.key, reference.digest, false)?;
+    let bytes = object.read(member, 192)?;
+    let root = wire::Commit::decode(bytes.as_slice()).map_err(|error| match error {
+        wire::FrameError::Invalid(_) => ordinary::dirty(),
+        wire::FrameError::FutureVersion(_) => ordinary::unsupported(),
+    })?;
+    let auth = root.authentication.as_ref().ok_or_else(key_rejected)?;
+    if auth.record_version != wire::ROOT_AUTHENTICATION_RECORD_VERSION
+        || auth.algorithm_suite != wire::ROOT_AUTHENTICATION_ALGORITHM_SUITE_ID
+        || auth.policy_epoch != wire::ROOT_AUTHENTICATION_POLICY_EPOCH
+    {
+        return Err(ordinary::unsupported());
+    }
+    let mut transcript = [0; wire::TRANSCRIPT_BYTES];
+    let mut at = 0;
+    root.transcript(auth).feed(|bytes| {
+        transcript[at..at + bytes.len()].copy_from_slice(bytes);
+        at += bytes.len();
+    });
+    let actual = blake3::keyed_hash_one_chunk(key, &transcript[..at]).ok_or(code::EIO)?;
+    // SAFETY: both digest pointers refer to 32 initialized bytes for this call.
+    if !unsafe { tidefs_ordinary_mac_matches(actual.as_bytes().as_ptr(), auth.code.as_ptr()) } {
+        return Err(key_rejected());
+    }
+    if root.generation != reference.generation
+        || root.transaction == 0
+        || (root.manifest_entries == 0 && root.manifest_checksum == 0)
+    {
+        return Err(ordinary::dirty());
+    }
+    let objects = held.objects();
+    let head = write::read_head(&objects, reference.id)?;
+    if head != 0 && !owned {
+        return Err(ordinary::unsupported());
+    }
+    let state = envelope::verify(&objects, reference.id, &root, auth)?;
+    let ranges =
+        write::Ranges::read_selected(&objects, reference.id, &root, &state.namespace, head)?;
+    if held.prepared.is_some() {
+        let (_, started) = fold.ok_or_else(ordinary::unsupported)?;
+        if ranges.is_empty() {
+            let next = prepared_commit(&held, row, reference)?;
+            if next.next_inode == root.next_inode && next.inode_count == root.inode_count {
+                growth::recover(&held, row, reference, &root, &next, &state, key, started)?;
+            } else {
+                create::recover(&held, row, reference, &root, &next, &state, key, started)?;
+            }
+        } else {
+            let file = ranges
+                .checkpoint_file(&state.namespace, head, write::Checkpoint::Prepared)?
+                .ok_or_else(ordinary::unsupported)?;
+            fold::recover(&held, row, reference, &root, &state, &file, key, started)?;
+        }
+        return Ok(None);
+    }
+    if let Some((request, started)) = grow {
+        if !owned || !writable || !ranges.is_empty() {
+            return Err(ordinary::unsupported());
+        }
+        let (graph, birth) = growth::plan(&held, reference, &root, &state, request, key, None)?;
+        use ordinary::publish::WriteBase;
+        let mut base = WriteBase::from_held(held, row, reference)?;
+        if base.first_placement_generation()? != birth {
+            return Err(ordinary::dirty());
+        }
+        publish_graph(member, &mut base, &graph, started)?;
+        return Ok(None);
+    }
+    if let Some((request, started)) = create {
+        if !owned || !writable || !ranges.is_empty() {
+            return Err(ordinary::unsupported());
+        }
+        let graph = create::plan(&held, reference, &root, &state, request, key, None)?;
+        use ordinary::publish::WriteBase;
+        let mut base = WriteBase::from_held(held, row, reference)?;
+        publish_graph(member, &mut base, &graph, started)?;
+        return Ok(None);
+    }
+    if let Some((mode, started)) = fold {
+        if let Some(file) = ranges.checkpoint_file(&state.namespace, head, mode)? {
+            if let Some((graph, birth)) = fold::plan(&held, reference, &root, &state, &file, key)? {
+                use ordinary::publish::WriteBase;
+                let mut base = WriteBase::from_held(held, row, reference)?;
+                if base.first_placement_generation()? != birth {
+                    return Err(ordinary::dirty());
+                }
+                publish_graph(member, &mut base, &graph, started)?;
+                return Ok(None);
+            }
+        }
+    }
+    let namespace = state.namespace;
+    if writable {
+        // Only the checked head selects entries. A complete raw record
+        // for its next slot can survive an interrupted append; the writer
+        // replaces both raw keys at that slot before advancing the head.
+        let writer = write::Writer::new(
+            ordinary::append::RawAppend::from_held(&held)?,
+            reference.id,
+            &root,
+            namespace.max_data_version(),
+            head,
+            if ranges.is_empty() { head } else { 0 },
+            ranges,
+        )?;
+        Ok(Some((namespace, write::Ranges::default(), Some(writer))))
+    } else {
+        Ok(Some((namespace, ranges, None)))
+    }
+}
+
+type VerifiedMount = (namespace::Namespace, write::Ranges, Option<write::Writer>);
+
+fn verify_root(
+    member: &Member,
+    target: &str,
+    key: &[u8; 32],
+    writable: bool,
+    owned: bool,
+    fold: (write::Checkpoint, &mut bool),
+) -> Result<VerifiedMount> {
+    if let Some(mount) = verify_root_once(
+        member,
+        target,
+        key,
+        writable,
+        owned,
+        writable.then_some(fold),
+        None,
+        None,
+    )? {
+        return Ok(mount);
+    }
+    // Re-admit the selected image through the same receipt, object and
+    // authentication checks used by cold native reads. The old head stays
+    // in place until the first eligible overwrite reuses its slots.
+    verify_root_once(member, target, key, writable, owned, None, None, None)?
+        .ok_or_else(ordinary::dirty)
+}
+
+unsafe extern "C" {
+    fn tidefs_ordinary_owner_release(owner: *mut c_void);
+    fn tidefs_ordinary_owner_require_recovery(owner: *mut c_void);
+}
+
+struct OwnedMount(*mut c_void);
+
+impl Drop for OwnedMount {
+    fn drop(&mut self) {
+        // SAFETY: this token owns a C registry reservation.
+        unsafe { tidefs_ordinary_owner_release(self.0) }
+    }
+}
+
+struct Mount {
+    namespace: namespace::Namespace,
+    ranges: write::Ranges,
+    // An owned member pointer is pinned by _owned until kill_sb. Only the
+    // writable view uses it for I/O after verification; the C mutex orders
+    // all access to the writer, including reads and inode instantiation.
+    borrowed: *const Member,
+    live: UnsafeCell<Option<Live>>,
+    _member: Option<Member>,
+    _owned: Option<OwnedMount>,
+}
+
+/// The C I/O mutex protects this state and every borrow from its live graph.
+/// Read-only mounts use only the immutable initial namespace.
+struct Live {
+    current: Option<namespace::Namespace>,
+    writer: write::Writer,
+    target: KVVec<u8>,
+    key: [u8; 32],
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        // SAFETY: this is the unique owned 32-byte mount key.
+        unsafe { tidefs_ordinary_clear_mount_key(self.key.as_mut_ptr()) };
+    }
+}
+
+impl Live {
+    fn for_mount(writer: write::Writer, target: &str) -> Result<Self> {
+        let mut name = KVVec::new();
+        name.extend_from_slice(target.as_bytes(), GFP_KERNEL)?;
+        Ok(Self {
+            current: None,
+            writer,
+            target: name,
+            key: [0; 32],
+        })
+    }
+
+    #[inline(never)]
+    fn checkpoint(&mut self, member: &Member, mode: write::Checkpoint) -> Result<()> {
+        let target = str::from_utf8(&self.target).map_err(|_| ordinary::dirty())?;
+        let mut started = false;
+        let selected = verify_root(member, target, &self.key, true, true, (mode, &mut started));
+        if !started {
+            return selected.and(Err(match mode {
+                write::Checkpoint::Fsync(_) => ordinary::unsupported(),
+                _ => code::ENOSPC,
+            }));
+        }
+        match selected {
+            Ok((ns, _, Some(writer))) => {
+                self.current = Some(ns);
+                self.writer = writer;
+                Ok(())
+            }
+            result => {
+                // The old append cursor can no longer be trusted after any
+                // publication write. Keep it fenced even if re-admission
+                // could not allocate or did not return writable custody.
+                self.writer.fence();
+                result.and(Err(ordinary::dirty()))
+            }
+        }
+    }
+}
+
+impl Drop for Mount {
+    fn drop(&mut self) {
+        if let Some(owner) = &self._owned {
+            if self
+                .live
+                .get_mut()
+                .as_ref()
+                .is_some_and(|live| live.writer.is_fenced())
+            {
+                // SAFETY: this mount still owns the reservation. Record the
+                // fence before its destructor releases the final borrow.
+                unsafe { tidefs_ordinary_owner_require_recovery(owner.0) };
+            }
+        }
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_claim_pool(
+    input: *mut c_void,
+    name: *const u8,
+    len: usize,
+    writable: bool,
+    out: *mut *mut c_void,
+) -> i32 {
+    // SAFETY: the C worker pins the file, name and writable output.
+    let rc: Result<()> = unsafe {
+        (|| {
+            let name =
+                str::from_utf8(slice::from_raw_parts(name, len)).map_err(|_| code::EINVAL)?;
+            let member = Member::claim_file(input, writable)?;
+            if writable {
+                fold::check_custody(&admit_filesystem_writer(&member, name)?)?;
+            } else {
+                admit_pool_root(&member, name, false)?;
+            }
+            *out = KBox::into_raw(KBox::new(member, GFP_KERNEL)?).cast();
+            Ok(())
+        })()
+    };
+    rc.map_or_else(|e| e.to_errno(), |()| 0)
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_release_pool(member: *mut c_void) {
+    // SAFETY: registry export owns the unique pointer and there are no borrowers.
+    unsafe { drop(KBox::from_raw(member.cast::<Member>())) };
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_open_owned(
+    member: *const c_void,
+    owner: *mut c_void,
+    name: *const u8,
+    len: usize,
+    key: *const [u8; 32],
+    writable: bool,
+    out: *mut *mut c_void,
+) -> i32 {
+    // Construct the guard before any fallible operation. The caller transfers
+    // exactly one reservation, including if reading or allocating fails.
+    let owned = OwnedMount(owner);
+    let rc: Result<()> = unsafe {
+        (move || {
+            let name =
+                str::from_utf8(slice::from_raw_parts(name, len)).map_err(|_| code::EINVAL)?;
+            let borrowed = member.cast::<Member>();
+            let mut started = false;
+            let (namespace, ranges, writer) = verify_root(
+                &*borrowed,
+                name,
+                &*key,
+                writable,
+                true,
+                (write::Checkpoint::Eligible, &mut started),
+            )
+            .inspect_err(|_| {
+                if started {
+                    tidefs_ordinary_owner_require_recovery(owned.0);
+                }
+            })?;
+            let live = writer
+                .map(|writer| Live::for_mount(writer, name))
+                .transpose()?;
+            let mut mount = KBox::new(
+                Mount {
+                    namespace,
+                    ranges,
+                    borrowed,
+                    live: UnsafeCell::new(live),
+                    _member: None,
+                    _owned: Some(owned),
+                },
+                GFP_KERNEL,
+            )?;
+            if let Some(live) = mount.live.get_mut() {
+                live.key.copy_from_slice(&*key);
+            }
+            *out = KBox::into_raw(mount).cast();
+            Ok(())
+        })()
+    };
+    rc.map_or_else(|e| e.to_errno(), |()| 0)
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_open(
+    input: *mut c_void,
+    name: *const u8,
+    len: usize,
+    key: *const [u8; 32],
+    out: *mut *mut c_void,
+) -> i32 {
+    // SAFETY: the synchronous job pins its inputs and owns a writable out slot.
+    let rc: Result<()> = unsafe {
+        (|| {
+            let name =
+                str::from_utf8(slice::from_raw_parts(name, len)).map_err(|_| code::EINVAL)?;
+            let member = Member::claim_file(input, false)?;
+            let (namespace, ranges, _) = verify_root(
+                &member,
+                name,
+                &*key,
+                false,
+                false,
+                (write::Checkpoint::Eligible, &mut false),
+            )?;
+            *out = KBox::into_raw(KBox::new(
+                Mount {
+                    namespace,
+                    ranges,
+                    borrowed: core::ptr::null(),
+                    live: UnsafeCell::new(None),
+                    _member: Some(member),
+                    _owned: None,
+                },
+                GFP_KERNEL,
+            )?)
+            .cast();
+            Ok(())
+        })()
+    };
+    rc.map_or_else(|e| e.to_errno(), |()| 0)
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_close(mount: *mut c_void) {
+    // SAFETY: only the superblock destructor (or failed context) owns this
+    // pointer after VFS quiesces. Exactly one close owns the original KBox.
+    if !mount.is_null() {
+        unsafe { drop(KBox::from_raw(mount.cast::<Mount>())) };
+    }
+}
+
+impl Mount {
+    // C owns the I/O mutex for every call and consumption of borrowed data.
+    fn current(&self) -> Result<&namespace::Namespace> {
+        let ns = match unsafe { &*self.live.get() } {
+            Some(live) if live.writer.is_fenced() => return Err(code::EIO),
+            Some(live) => live.current.as_ref().unwrap_or(&self.namespace),
+            None => &self.namespace,
+        };
+        Ok(ns)
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_namespace_ready(mount: *const c_void) -> i32 {
+    let state = unsafe { &*mount.cast::<Mount>() };
+    state.current().err().map_or(0, |e| e.to_errno())
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_create(
+    mount: *const c_void,
+    parent: u64,
+    name: *const u8,
+    len: usize,
+    directory: bool,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    stamp: i64,
+    child_out: *mut u64,
+    child_attr: *mut namespace::Attr,
+    parent_attr: *mut namespace::Attr,
+) -> i32 {
+    // C pins the inputs and serializes the writer and namespace readers.
+    let result: Result<()> = unsafe {
+        (|| {
+            let state = &*mount.cast::<Mount>();
+            let live = (&mut *state.live.get()).as_mut().ok_or(code::EROFS)?;
+            if live.writer.is_fenced() {
+                return Err(code::EIO);
+            }
+            let member = &*state.borrowed;
+            let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;
+            let request = create::Create {
+                kind: if directory {
+                    create::Kind::Directory
+                } else {
+                    create::Kind::Regular
+                },
+                parent,
+                name: slice::from_raw_parts(name, len),
+                mode,
+                uid,
+                gid,
+                stamp,
+            };
+            let mut started = false;
+            let operation = (|| {
+                if verify_root_once(
+                    member,
+                    target,
+                    &live.key,
+                    true,
+                    true,
+                    None,
+                    Some((&request, &mut started)),
+                    None,
+                )?
+                .is_some()
+                    || !started
+                {
+                    return Err(ordinary::dirty());
+                }
+                let (ns, _, writer) =
+                    verify_root_once(member, target, &live.key, true, true, None, None, None)?
+                        .ok_or_else(ordinary::dirty)?;
+                let writer = writer.ok_or_else(ordinary::dirty)?;
+                let child = ns.lookup(parent, request.name)?;
+                let attr = ns.attr(child)?;
+                let parent_metadata = ns.attr(parent)?;
+                live.current = Some(ns);
+                live.writer = writer;
+                *child_out = child;
+                *child_attr = attr;
+                *parent_attr = parent_metadata;
+                Ok(())
+            })();
+            if operation.is_err() && started {
+                live.writer.fence();
+            }
+            operation
+        })()
+    };
+    result.map_or_else(|e| e.to_errno(), |()| 0)
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_attr(
+    mount: *const c_void,
+    n: u64,
+    out: *mut namespace::Attr,
+) -> i32 {
+    // SAFETY: the C caller pins the mount and holds its I/O mutex. A
+    // writable inode can be evicted and re-instantiated after a checkpoint.
+    let state = unsafe { &*mount.cast::<Mount>() };
+    let attr = match unsafe { &*state.live.get() } {
+        Some(live) if live.writer.is_fenced() => Err(code::EIO),
+        Some(live) => live
+            .current
+            .as_ref()
+            .unwrap_or(&state.namespace)
+            .attr(n)
+            .map(|mut attr| {
+                if let Some(timestamp) = live.writer.latest_timestamp(n) {
+                    attr.set_write_times(timestamp);
+                }
+                attr
+            }),
+        None => state.namespace.attr(n),
+    };
+    match attr {
+        Ok(attr) => {
+            unsafe { *out = attr };
+            0
+        }
+        Err(e) => e.to_errno(),
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_lookup(
+    mount: *const c_void,
+    parent: u64,
+    name: *const u8,
+    len: usize,
+    out: *mut u64,
+) -> i32 {
+    let state = unsafe { &*mount.cast::<Mount>() };
+    let name = unsafe { slice::from_raw_parts(name, len) };
+    match state.current().and_then(|ns| ns.lookup(parent, name)) {
+        Ok(n) => {
+            unsafe { *out = n };
+            0
+        }
+        Err(e) => e.to_errno(),
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_dirent(
+    mount: *const c_void,
+    parent: u64,
+    index: usize,
+    n: *mut u64,
+    kind: *mut u32,
+    ptr: *mut *const u8,
+) -> i32 {
+    let state = unsafe { &*mount.cast::<Mount>() };
+    match state.current().and_then(|ns| ns.dirent(parent, index)) {
+        Ok(Some((target, ty, name))) => {
+            unsafe {
+                *n = target;
+                *kind = ty;
+                *ptr = name.as_ptr();
+            }
+            name.len() as i32
+        }
+        Ok(None) => 0,
+        Err(e) => e.to_errno(),
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_segment(
+    mount: *const c_void,
+    n: u64,
+    offset: u64,
+    len: usize,
+    ptr: *mut *const u8,
+) -> isize {
+    // SAFETY: C pins the superblock and holds its ordinary writable I/O
+    // lock when there is a writer. Published bytes are never changed.
+    let state = unsafe { &*mount.cast::<Mount>() };
+    let result = match unsafe { &*state.live.get() } {
+        Some(live) => live.writer.segment(
+            live.current.as_ref().unwrap_or(&state.namespace),
+            n,
+            offset,
+            len,
+        ),
+        None => state.ranges.segment(&state.namespace, n, offset, len),
+    };
+    match result {
+        Ok((data, n)) => {
+            unsafe { *ptr = data.map_or(core::ptr::null(), |b| b.as_ptr()) };
+            n as isize
+        }
+        Err(e) => e.to_errno() as isize,
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_write(
+    mount: *const c_void,
+    inode: u64,
+    offset: u64,
+    bytes: *const u8,
+    len: usize,
+    timestamp: u64,
+) -> i32 {
+    // SAFETY: the C caller pins the bounded buffer and the exclusive mount
+    // reservation, and orders every writer access under its I/O mutex.
+    if timestamp > i64::MAX as u64 {
+        return code::EOVERFLOW.to_errno();
+    }
+    let result = unsafe {
+        (|| {
+            let state = &*mount.cast::<Mount>();
+            let live = (&mut *state.live.get()).as_mut().ok_or(code::EROFS)?;
+            let member = &*state.borrowed;
+            let before = live.current.as_ref().unwrap_or(&state.namespace);
+            if live
+                .writer
+                .at_checkpoint_limit(before, inode, offset, len)?
+            {
+                live.checkpoint(member, write::Checkpoint::Eligible)?;
+            }
+            live.writer.overwrite(
+                member,
+                live.current.as_ref().unwrap_or(&state.namespace),
+                inode,
+                offset,
+                slice::from_raw_parts(bytes, len),
+                timestamp,
+            )
+        })()
+    };
+    result.map_or_else(|e| e.to_errno(), |()| 0)
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_grow(
+    mount: *const c_void,
+    inode: u64,
+    offset: u64,
+    bytes: *const u8,
+    len: usize,
+    timestamp: u64,
+    attr: *mut namespace::Attr,
+) -> i32 {
+    // The C caller serializes I/O and pins the write buffer and inode.
+    let result: Result<()> = unsafe {
+        (|| {
+            let state = &*mount.cast::<Mount>();
+            let live = (&mut *state.live.get()).as_mut().ok_or(code::EROFS)?;
+            if live.writer.is_fenced() {
+                return Err(code::EIO);
+            }
+            let member = &*state.borrowed;
+            let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;
+            let (_, _, prior) = live
+                .current
+                .as_ref()
+                .unwrap_or(&state.namespace)
+                .growth_base(inode, offset)?;
+            let request = growth::Extend {
+                inode,
+                offset,
+                timestamp: timestamp.max(prior),
+                bytes: slice::from_raw_parts(bytes, len),
+            };
+            let mut started = false;
+            let operation = (|| {
+                if verify_root_once(
+                    member,
+                    target,
+                    &live.key,
+                    true,
+                    true,
+                    None,
+                    None,
+                    Some((&request, &mut started)),
+                )?
+                .is_some()
+                    || !started
+                {
+                    return Err(ordinary::dirty());
+                }
+                let (ns, _, writer) =
+                    verify_root_once(member, target, &live.key, true, true, None, None, None)?
+                        .ok_or_else(ordinary::dirty)?;
+                let writer = writer.ok_or_else(ordinary::dirty)?;
+                *attr = ns.attr(inode)?;
+                live.current = Some(ns);
+                live.writer = writer;
+                Ok(())
+            })();
+            if operation.is_err() && started {
+                live.writer.fence();
+            }
+            operation
+        })()
+    };
+    result.map_or_else(|e| e.to_errno(), |()| 0)
+}
+
+#[no_mangle]
+unsafe extern "C" fn tidefs_ordinary_fsync_file(
+    mount: *const c_void,
+    inode: u64,
+    datasync: bool,
+) -> i32 {
+    // SAFETY: C pins the superblock and member under the mount I/O mutex.
+    let result = unsafe {
+        (|| {
+            let state = &*mount.cast::<Mount>();
+            if let Some(live) = (&mut *state.live.get()).as_mut() {
+                if live.writer.needs_checkpoint(inode, datasync)? {
+                    live.checkpoint(&*state.borrowed, write::Checkpoint::Fsync(inode))?;
+                }
+            }
+            Ok(())
+        })()
+    };
+    result.map_or_else(|e: kernel::error::Error| e.to_errno(), |()| 0)
+}

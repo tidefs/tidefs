@@ -7,7 +7,7 @@
 # local host kernel.
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
   tidefsPackage,
   xfstests,
   tidefsPosixVfsKmod ? null,
@@ -34,14 +34,14 @@ Usage: tidefs-k7-vfs-xfstests-validation [--timeout SECONDS] [--per-test-timeout
        [--disk-size-mb MB] [--keep-tmp] [--isolate-rows] [--module PATH]
        [--tests "generic/001 ..."|"generic/001-013"] [--output JSON] [--require-all-pass]
 
-Run real upstream xfstests-check inside a NixOS VM booted with Linux 7.0 and a
+Run real upstream xfstests-check inside a NixOS VM booted with the pinned Linux kernel and a
 loaded tidefs_posix_vfs.ko. Nix builds the runner artifacts, then QEMU starts
 outside the Nix build sandbox. The requested xfstests rows are written in
 JSON validation with pass/product-fail/harness-fail/environment-refusal/skip/
 unsupported/deferred classification.
 
 Options:
-  --module PATH              tidefs_posix_vfs.ko built for the Linux 7.0 guest
+  --module PATH              tidefs_posix_vfs.ko built for the pinned stable Linux guest
                              (default: Nix-built module matching this VM kernel)
   --tests "T1 T2 ..."        Qualified group/number rows, same-group numeric ranges,
                              or named tidefs/probe rows
@@ -162,7 +162,7 @@ EOF
           test: "tidefs-k7-vfs-xfstests-validation",
           version: 4,
           harness: "nixos-vm-outside-nix-sandbox-upstream-xfstests",
-          scope: "kernel-vfs-linux-7.0",
+          scope: "kernel-vfs-pinned-linux",
           execution_boundary: "qemu-launched-outside-nix-build-sandbox",
           local_host_kernel_used: false,
           requested_tests: $tests[0],
@@ -210,7 +210,7 @@ EOF
           test: "tidefs-k7-vfs-xfstests-validation",
           version: 4,
           harness: "nixos-vm-outside-nix-sandbox-upstream-xfstests",
-          scope: "kernel-vfs-linux-7.0",
+          scope: "kernel-vfs-pinned-linux",
           execution_boundary: "qemu-launched-outside-nix-build-sandbox",
           local_host_kernel_used: false,
           requested_tests: $tests[0],
@@ -272,7 +272,7 @@ EOF
           test: "tidefs-k7-vfs-xfstests-validation",
           version: 4,
           harness: "nixos-vm-outside-nix-sandbox-upstream-xfstests",
-          scope: "kernel-vfs-linux-7.0",
+          scope: "kernel-vfs-pinned-linux",
           execution_boundary: "qemu-launched-outside-nix-build-sandbox",
           local_host_kernel_used: false,
           requested_tests: $tests[0],
@@ -375,7 +375,7 @@ EOF
     fi
 
     if [ -z "$KO_PATH_ARG" ]; then
-      reason="--module PATH is required; build tidefs_posix_vfs.ko for the Linux 7.0 guest before running xfstests"
+      reason="--module PATH is required; build tidefs_posix_vfs.ko for the pinned stable Linux guest before running xfstests"
       echo "ERROR: $reason" >&2
       write_refusal_json "$reason" "$JSON_OUT"
       exit 2
@@ -394,7 +394,7 @@ EOF
     echo "=== TideFS Kernel VFS xfstests Validation (NixOS) ==="
     echo "  Repo:       $REPO_ROOT"
     echo "  Source:     $REPO_SOURCE_ROOT"
-    echo "  Kernel:     ${linuxKernel_7_0.version}"
+    echo "  Kernel:     ${linuxKernelStable.version}"
     echo "  Module:     $KO_PATH"
     echo "  xfstests:   upstream xfstests-check from generated NixOS VM"
     echo "  Boundary:   QEMU launched outside Nix build sandbox"
@@ -500,7 +500,7 @@ validation = {
     "test": "tidefs-k7-vfs-xfstests-validation",
     "version": 4,
     "harness": "nixos-vm-outside-nix-sandbox-upstream-xfstests",
-    "scope": "kernel-vfs-linux-7.0",
+    "scope": "kernel-vfs-pinned-linux",
     "requested_tests": requested,
     "execution_boundary": "qemu-launched-outside-nix-build-sandbox",
     "local_host_kernel_used": False,

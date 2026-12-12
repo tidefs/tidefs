@@ -36,7 +36,7 @@ static void transfer(int fd, void *buf, size_t size, int output, uint64_t block)
         size -= (size_t)n;
     }
 }
-static int fault_read, require_eio;
+static int fault_read, require_eio, long_fragments;
 static unsigned request(const char *path, unsigned op, uint64_t block) {
     struct sockaddr_un addr = {.sun_family = AF_UNIX};
     if (strlen(path) >= sizeof(addr.sun_path)) fail("socket path too long", block);
@@ -83,6 +83,8 @@ static void pattern(uint64_t block) {
         s ^= s << 13; s ^= s >> 7; s ^= s << 17;
         expected[i] = (unsigned char)s;
     }
+    if (long_fragments && block >= FIRST && block < FIRST + 32)
+        memset(expected + BLOCK - 64, 0, 64);
 }
 /* Check the Linux DATA completion itself, not a later flush or socket EOF. */
 static int refuse_direct_write(const char *disk, uint64_t block) {
@@ -478,6 +480,7 @@ static int check_last_peer_cell(const char *path, short expected) {
 }
 
 int main(int argc, char **argv) {
+    long_fragments = getenv("TIDEFS_FIXTURE_LONG_FRAGMENTS") != NULL;
     if (argc == 3 && !strcmp(argv[1], "write-zeroout"))
         return zeroout(argv[2], 0);
     if (argc == 3 && !strcmp(argv[1], "read-zeroout"))

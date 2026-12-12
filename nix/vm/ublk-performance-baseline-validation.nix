@@ -1,6 +1,6 @@
 # TideFS: ublk single-node throughput/latency performance baseline.
 #
-# Boots a Linux 7.0 QEMU guest with a ublk block device and measures:
+# Boots a pinned stable Linux QEMU guest with a ublk block device and measures:
 #   1. Queue-depth latency budget (randrw 70/30, iodepth 1..64)
 #      -> p50/p95/p99 latency percentiles and throughput (MiB/s) per depth
 #   2. Flush/FUA write overhead (plain vs fsync vs FUA writes)
@@ -10,12 +10,12 @@
 # Close standard: measured runtime performance evidence with command/log/output
 # paths (fio JSON output, KPIs, validation manifest).
 #
-# Environment refusal: in environments without /dev/kvm or Linux 7.0,
+# Environment refusal: in environments without /dev/kvm or the pinned stable Linux,
 # produces REFUSAL-classified validation rows.
 
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
   tidefsPackage,
 }:
 
@@ -26,12 +26,12 @@ let
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
     LDD_BIN="${pkgs.lib.getBin pkgs.glibc}/bin/ldd"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     GZIP="${pkgs.gzip}/bin/gzip"
     FIO="${pkgs.fio}/bin/fio"
     BC="${pkgs.bc}/bin/bc"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
     TIDEFSCTL="${tidefsPackage}/bin/tidefsctl"
     UBLK_DAEMON="${tidefsPackage}/bin/tidefs-block-volume-adapter-daemon"
 
@@ -43,7 +43,7 @@ let
       cat <<USAGE
 Usage: tidefs-ublk-perf-baseline [--timeout SECONDS] [--disk-size-mb MB] [--keep-tmp]
 
-Single-node ublk throughput/latency performance baseline in a Linux 7.0 QEMU
+Single-node ublk throughput/latency performance baseline in a pinned stable Linux QEMU
 guest. Runs fio queue-depth latency measurement (iodepth 1..64) and flush/FUA
 overhead measurement, then writes validation to stdout and an validation JSON file.
 
@@ -204,8 +204,8 @@ echo ""
 
 KVER=$(uname -r 2>/dev/null || echo unknown)
 case "$KVER" in
-  7.*) echo "linux_7_0_kernel: pass ($KVER)" ;;
-  *)   echo "BLOCKED: linux_7_0_kernel -- expected Linux 7.0 guest kernel, got $KVER"; exit 1 ;;
+  ${linuxKernelStable.modDirVersion}) echo "pinned_linux_kernel: pass ($KVER)" ;;
+  *)   echo "BLOCKED: pinned_linux_kernel -- expected the pinned stable Linux guest kernel, got $KVER"; exit 1 ;;
 esac
 
 PASSED=0; FAILED=0; BLOCKED=0

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tidefs_block_volume_adapter_daemon::storage_backend::{
-    BackendError, BlockVolumeStorageBackend, PoolVolumeBackend, SharedPoolRuntime,
+    BackendError, BlockVolumeStorageBackend, PoolVolumeBackend, StandalonePoolRuntime,
 };
 use tidefs_block_volume_adapter_daemon::DataQueueWorker;
 use tidefs_cluster::{ClusterLeaseGrant, ClusterLeaseSession, EpochId, PoolLeaseToken, WriteFence};
@@ -137,7 +137,7 @@ fn standalone_checkpoint_turn_parks_new_reads_without_owning_the_pool() {
     let (mut owner, _) = runtime(&dir);
     create_volume(&mut owner, "reader", 35);
     create_volume(&mut owner, "flusher", 36);
-    let runtime = SharedPoolRuntime::new(Mutex::new(owner));
+    let runtime = Arc::new(StandalonePoolRuntime::new(owner));
     let mut reader = PoolVolumeBackend::open_shared(Arc::clone(&runtime), "reader", false).unwrap();
     reader.write_blocks(0, &[0x35; 4096], 4096).unwrap();
     reader.flush().unwrap();
@@ -179,7 +179,7 @@ fn volume_export_backend_is_exclusive_and_drop_releases_pin() {
         .dataset_catalog()
         .lookup("vol")
         .expect("volume identity");
-    let runtime = SharedPoolRuntime::new(Mutex::new(runtime));
+    let runtime = Arc::new(StandalonePoolRuntime::new(runtime));
 
     let backend = PoolVolumeBackend::open_shared(Arc::clone(&runtime), "vol", false)
         .expect("open first Pool volume export");
@@ -222,7 +222,7 @@ fn volume_export_failed_clustered_open_preserves_live_owner() {
     let (mut runtime, _device) = runtime(&dir);
     create_volume(&mut runtime, "vol", 18);
     let lease = clustered_lease(&runtime, runtime.pool().pool_guid());
-    let runtime = SharedPoolRuntime::new(Mutex::new(runtime));
+    let runtime = Arc::new(StandalonePoolRuntime::new(runtime));
 
     let backend = PoolVolumeBackend::open_clustered_shared(
         Arc::clone(&runtime),
@@ -453,6 +453,168 @@ fn mounted_pool_capacity_refusal_preserves_root_and_reservations() {
 }
 
 #[test]
+fn leased_pool_queue_zeroout_honors_nounmap_after_reopen() {
+    leased_zeroout_modes(false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires root and a disposable Linux host with ublk"]
+fn leased_pool_linux_zeroout_honors_nounmap_after_reopen() {
+    leased_zeroout_modes(true);
+}
+
+fn leased_zeroout_modes(linux_disk: bool) {
+    use tidefs_pool_runtime::PoolRuntimeError;
+    use tidefs_ublk_abi::{UBLK_IO_F_NOUNMAP, UBLK_IO_OP_WRITE_ZEROES};
+
+    const BLOCK: usize = 4096;
+    const CAPACITY: u64 = 4 * 1024 * 1024;
+    const TAIL: u64 = CAPACITY / BLOCK as u64 - 1;
+    for nounmap in [true, false] {
+        // BLKZEROOUT asks Linux for NOUNMAP. The flag-clear control is sent
+        // directly through the queue worker rather than emulated with DISCARD.
+        if linux_disk && !nounmap {
+            continue;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (mut owner, device) = runtime(&dir);
+        create_volume(&mut owner, "vol", 38);
+        let lease = clustered_lease(&owner, owner.pool().pool_guid());
+        let mut backend = PoolVolumeBackend::open_renewable_clustered(
+            owner,
+            "vol",
+            false,
+            grant_for(lease, Duration::from_secs(60)),
+            Box::new(MockLeaseSession {
+                events: Arc::default(),
+                fail_renewal: false,
+            }),
+        )
+        .unwrap();
+        backend
+            .write_blocks(TAIL as usize - 1, &[0x5a; 2 * BLOCK], BLOCK)
+            .unwrap();
+        backend.flush().unwrap();
+
+        #[cfg(target_os = "linux")]
+        if linux_disk {
+            leased_linux_zeroout(&mut backend, TAIL * BLOCK as u64, BLOCK as u64);
+        }
+        if !linux_disk {
+            let mut worker = DataQueueWorker::new(0, backend.geometry());
+            let mut zero = descriptor(UBLK_IO_OP_WRITE_ZEROES, TAIL * 8, 8, 0);
+            if nounmap {
+                zero.op_flags |= UBLK_IO_F_NOUNMAP;
+            }
+            assert_eq!(
+                worker
+                    .process_one(&mut backend, 1, &zero)
+                    .unwrap()
+                    .io_cmd
+                    .result,
+                0
+            );
+            assert_eq!(
+                worker
+                    .process_one(&mut backend, 2, &descriptor(UBLK_IO_OP_FLUSH, 0, 0, 0))
+                    .unwrap()
+                    .io_cmd
+                    .result,
+                0
+            );
+        }
+        drop(backend);
+
+        let mut owner = PoolRuntime::open_block_devices(
+            dir.path(),
+            &[device],
+            "tank",
+            PoolRedundancyPolicy::default(),
+            &StoreOptions::default(),
+        )
+        .unwrap();
+        let volume = owner.open_volume("vol").unwrap();
+        assert_eq!(
+            volume.read_blocks(&owner, TAIL - 1, 1).unwrap(),
+            [0x5a; BLOCK]
+        );
+        assert_eq!(volume.read_blocks(&owner, TAIL, 1).unwrap(), [0; BLOCK]);
+        // Both modes read as zero. Only the deallocating mode permits shrink.
+        let shrink = owner.resize_volume("vol", CAPACITY - BLOCK as u64);
+        if nounmap {
+            assert!(
+                matches!(
+                    shrink,
+                    Err(PoolRuntimeError::InvalidVolume(
+                        "shrink would remove mapped tail blocks; discard the tail first"
+                    ))
+                ),
+                "NOUNMAP released the tail mapping: {shrink:?}"
+            );
+        } else {
+            assert!(
+                shrink.is_ok(),
+                "ordinary zeroout kept the tail mapped: {shrink:?}"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn leased_linux_zeroout(backend: &mut PoolVolumeBackend, offset: u64, length: u64) {
+    use std::os::fd::AsRawFd;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    use tidefs_block_volume_adapter_daemon::ublk_control_open::{
+        run_attached_ublk_device, NamedUblkError,
+    };
+
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let (_requests, stop) = mpsc::channel();
+    let (ready, disk) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let server = scope.spawn(|| {
+            run_attached_ublk_device(
+                backend,
+                Arc::clone(&shutdown),
+                stop,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                1,
+                8,
+                5,
+                &mut |id| {
+                    let _ = ready.send(id);
+                },
+            )
+        });
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let id = disk.recv_timeout(Duration::from_secs(8))?;
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(format!("/dev/ublkb{id}"))?;
+            const BLKZEROOUT: libc::c_ulong = 0x127f;
+            let range = [offset, length];
+            // BLKZEROOUT reads two u64 byte quantities from this live array.
+            if unsafe { libc::ioctl(file.as_raw_fd(), BLKZEROOUT, range.as_ptr()) } != 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            file.sync_all()?;
+            Ok(())
+        })();
+        shutdown.store(true, Ordering::Release);
+        match server.join().unwrap() {
+            Ok(_) => result.unwrap(),
+            Err(NamedUblkError::Carrier(error) | NamedUblkError::StartupRefused(error)) => {
+                panic!("real ublk service failed: {error}; ioctl result: {result:?}")
+            }
+        }
+    });
+}
+
+#[test]
 fn clustered_pool_volume_backend_fences_every_io_operation() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (mut runtime, _device) = runtime(&dir);
@@ -493,6 +655,10 @@ fn clustered_pool_volume_backend_fences_every_io_operation() {
     ));
     assert!(matches!(
         backend.write_zeroes(0, 1, 4096),
+        Err(BackendError::ClusterAuthorityExpired)
+    ));
+    assert!(matches!(
+        backend.write_zeroes_no_unmap(0, 1, 4096),
         Err(BackendError::ClusterAuthorityExpired)
     ));
     let mut captured_renewal = lease;

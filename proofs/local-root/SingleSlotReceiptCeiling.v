@@ -45,6 +45,23 @@ Section SingleSlot.
     rewrite (Bound _ X), (Bound _ Y), Eq. reflexivity.
   Qed.
 
+  (* After import validates inventory, an exact slot probe observes either
+     no row or the sole row at the subject's bound key. An unrelated receipt
+     at that key is not a successor, even if its generation is higher. *)
+  Lemma deletion_successor_from_one_slot rows subject prior candidate :
+    correctly_bound rows ->
+    (forall r, In r rows /\ location r = bound_key subject <-> candidate = Some r) ->
+    forall r,
+      (In r rows /\ object r = subject /\ prior < generation r) <->
+      (candidate = Some r /\ object r = subject /\ prior < generation r).
+  Proof.
+    intros Bound Slot r. unfold correctly_bound in Bound.
+    rewrite Forall_forall in Bound. split.
+    - intros (Present & Subject & Newer). repeat split; try assumption.
+      apply Slot. split; [exact Present|]. now rewrite (Bound _ Present), Subject.
+    - intros (Found & Subject & Newer). apply Slot in Found. tauto.
+  Qed.
+
   Definition full_generation_consistency rows :=
     forall a b, In a rows -> In b rows -> generation a = generation b -> a = b.
 
@@ -64,3 +81,5 @@ Section SingleSlot.
         intros x y X Y. apply Check; now right.
   Qed.
 End SingleSlot.
+
+Print Assumptions deletion_successor_from_one_slot.

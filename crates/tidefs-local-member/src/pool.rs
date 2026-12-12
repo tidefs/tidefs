@@ -896,19 +896,23 @@ impl PendingTakeover {
         let repair_rescue = layout.format == crate::MemberFormat::Replayable
             && pinned
             && scanned.missing_copies() == Some(1);
+        let pack_bank = layout.format == crate::MemberFormat::PackBank;
+        let one_missing = scanned.missing_copies() == Some(1);
+        let pack_repair = include!("takeover_pack_repair.inc");
         let allocator_slot = if append_fits(space.post_takeover_append_bytes, mutation_frames) {
             None
         } else {
             // No client pins survive the exclusive open. Both retained roots
             // must verify before a pure handoff can spend a dead prefix slot.
-            if !matches!(
+            let existing_reuse = matches!(
                 layout.format,
                 crate::MemberFormat::Reclaimable | crate::MemberFormat::Replayable
-            )
+            );
+            if !include!("takeover_reuse.inc")
                 || mutation_frames != 0
                 || first_free >= next
                 || next != layout.backup()
-                || (!repair_rescue
+                || (!(repair_rescue || pack_repair)
                     && (scanned.missing_copies() != Some(0)
                         || !crate::root::may_rotate(g, &scanned.pairs)))
             {
@@ -945,7 +949,17 @@ impl PendingTakeover {
         if let Some(batch) = &mut intent {
             batch.repair_unreadable(writer.reader())?;
         }
-        writer.prepare_takeover(&scanned)?;
+        if allocator_slot.is_some() && pack_repair {
+            // Ordinary takeover does not need the predecessor's backup if
+            // its primary is exact. Prefix reuse requires both complete pairs.
+            let reader = writer.reader();
+            reader.repair_missing(&scanned)?;
+            let repaired = reader.retained_roots(g.get())?;
+            repaired.check_repair(&scanned)?;
+            writer.prepare_takeover(&repaired)?;
+        } else {
+            writer.prepare_takeover(&scanned)?;
+        }
         if seal_allocator && repair_rescue {
             // Before spending the marked slot, reread the repaired pair
             // under the same lock. Repair may not change either root.
@@ -2066,19 +2080,9 @@ impl ReadOnlyVolume {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PackReadOrder {
-    PackFirst,
-    PackThenMember,
-    PackThenMemberWithOffer,
-    MemberFirst,
-}
-
 /// Exclusive fixed-size export. No reopen/replay of old kernel requests.
 pub struct AttachedVolume {
     remote_busy: std::sync::Weak<()>,
-    remote_unavailable: Option<(std::sync::Weak<crate::S3Mirror>, std::time::Instant)>,
-    remote_missing: [Option<volume_pack::MissingPack>; 2],
     remote_reads: (u64, u64),
     owner: LocalPool,
     packed: Option<PackedVolume>,
@@ -2220,8 +2224,6 @@ impl AttachedVolume {
                 packed: None,
                 pack_reads: (0, 0),
                 remote_busy: Default::default(),
-                remote_unavailable: None,
-                remote_missing: Default::default(),
                 remote_reads: (0, 0),
             },
             geometry,
@@ -2235,35 +2237,34 @@ impl AttachedVolume {
         self.capacity
     }
     pub fn read(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
-        self.read_completed(offset, len, |_, _, _, _| None)
+        self.read_completed(offset, len, |_, _, _| None)
     }
-    fn read_completed(
+    fn read_completed<'reply>(
         &mut self,
         offset: u64,
         len: usize,
-        mut substitute: impl FnMut(&PackedVolume, RootStamp, u64, &crate::FrameRef) -> Option<Vec<u8>>,
+        mut substitute: impl FnMut(&PackedVolume, RootStamp, &crate::PackedFrame) -> Option<&'reply [u8]>,
     ) -> Result<Vec<u8>, Error> {
-        let with = |p: &PackedVolume, root, q, f: &crate::FrameRef, _| {
-            Ok::<_, std::convert::Infallible>(substitute(p, root, q, f))
+        let with = |p: &PackedVolume, root, row: &crate::PackedFrame, _: Option<&crate::PackedFrame>| {
+            Ok::<_, std::convert::Infallible>(substitute(p, root, row))
         };
-        match self.read_using(offset, len, |_, _, _| PackReadOrder::PackFirst, with)? {
+        match self.read_using(offset, len, false, with)? {
             std::ops::ControlFlow::Continue(bytes) => Ok(bytes),
             std::ops::ControlFlow::Break(never) => match never {},
         }
     }
     // A copy miss may suspend this request. It is not a storage error or a hole.
-    fn read_using<B>(
+    fn read_using<'reply, B>(
         &mut self,
         offset: u64,
         len: usize,
-        mut order: impl FnMut(&PackedVolume, RootStamp, &crate::PackedFrame) -> PackReadOrder,
+        member_before_probe: bool,
         mut miss: impl FnMut(
             &PackedVolume,
             RootStamp,
-            u64,
-            &crate::FrameRef,
-            bool,
-        ) -> Result<Option<Vec<u8>>, B>,
+            &crate::PackedFrame,
+            Option<&crate::PackedFrame>,
+        ) -> Result<Option<&'reply [u8]>, B>,
     ) -> Result<std::ops::ControlFlow<B, Vec<u8>>, Error> {
         enum Stop<B> {
             Storage(Error),
@@ -2298,17 +2299,6 @@ impl AttachedVolume {
                 };
                 if let Some((copy, pack_reader)) = &mut packed {
                     if let Some(row) = copy.matching_frame(q, &p.frame) {
-                        let route = order(copy, stamp, row);
-                        let mut member_error = None;
-                        if route == PackReadOrder::MemberFirst {
-                            match reader.with_frame(p, |bytes| append_piece(out, bytes, piece.clone())) {
-                                Ok(appended) => {
-                                    self.pack_reads.1 = self.pack_reads.1.saturating_add(1);
-                                    return Ok(appended?);
-                                }
-                                Err(error) => member_error = Some(error),
-                            }
-                        }
                         if let Ok(appended) = copy.with_frame(pack_reader, q, row, &v.chunks, end,
                             |bytes| append_piece(out, bytes, piece.clone()))
                         {
@@ -2317,24 +2307,32 @@ impl AttachedVolume {
                         }
                         // A failed member read is only final if neither exact
                         // pack candidate can satisfy this request.
-                        if matches!(route, PackReadOrder::PackThenMember | PackReadOrder::PackThenMemberWithOffer) {
+                        let member_error = if member_before_probe {
                             match reader.with_frame(p, |bytes| append_piece(out, bytes, piece.clone())) {
                                 Ok(appended) => {
-                                    let appended = appended?;
-                                    if route == PackReadOrder::PackThenMemberWithOffer {
-                                        // Keep looking for a frame that actually needs the one GET.
-                                        let _ = miss(copy, stamp, q, &p.frame, false).map_err(Stop::Pending)?;
-                                    }
                                     self.pack_reads.1 = self.pack_reads.1.saturating_add(1);
-                                    return Ok(appended);
+                                    return Ok(appended?);
                                 }
-                                Err(error) => member_error = Some(error),
+                                Err(error) => Some(error),
                             }
-                        }
-                        if let Some(bytes) =
-                            miss(copy, stamp, q, &p.frame, true).map_err(Stop::Pending)?
+                        } else { None };
+                        // Only the two frames of one aligned block can share
+                        // a rescue. The same binding already covers both.
+                        let second = if member_error.is_some() && stamp == copy.stamp()
+                            && len == FRAME_BYTES && offset % BLOCK == 0
+                            && q == offset / CHUNK && q + 1 == (end - 1) / CHUNK
                         {
-                            return Ok(append_piece(out, &bytes, piece)?);
+                            v.chunks.get(&(q + 1)).and_then(|next| {
+                                let other = copy.matching_frame(q + 1, &next.frame)?;
+                                (row.adjacent_at(other, 1)
+                                    && copy.with_frame(pack_reader, q + 1, other, &v.chunks, end, |_| ()).is_err()
+                                    && reader.with_frame(next, |_| ()).is_err()).then_some(other)
+                            })
+                        } else {
+                            None
+                        };
+                        if let Some(bytes) = miss(copy, stamp, row, second).map_err(Stop::Pending)? {
+                            return Ok(append_piece(out, bytes, piece)?);
                         }
                         self.pack_reads.1 = self.pack_reads.1.saturating_add(1);
                         if let Some(error) = member_error {

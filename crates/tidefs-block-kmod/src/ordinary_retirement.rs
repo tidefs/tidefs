@@ -4,7 +4,7 @@
 //! both the live graph and its retained predecessor exclude it.
 use super::{
     blake3, dirty,
-    ordinary_receipt::{read_plain, WriteBase},
+    ordinary_receipt::read_plain,
     ordinary_rollover::row_header,
     ordinary_root,
     placement_receipt_wire::ReceiptCursor,
@@ -17,6 +17,7 @@ use super::{
     volume_root_wire::{self as volume, Volume},
     Member,
 };
+use crate::ordinary::publish::WriteBase;
 use kernel::{
     prelude::*,
     rbtree::{RBTree, RBTreeNode},

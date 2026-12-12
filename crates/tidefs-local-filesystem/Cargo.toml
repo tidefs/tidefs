@@ -14,6 +14,7 @@ description = "TideFS local filesystem: userspace product core pending kernel ex
 
 [dependencies]
 blake3 = "=1.5.5"
+hashbrown = { version = "0.15", default-features = false, features = ["inline-more"] }
 zstd = { version = "0.13", default-features = false, optional = true }
 lz4_flex = { version = "0.11", optional = true }
 tidefs-dataset-feature-flags = { workspace = true }
@@ -75,6 +76,7 @@ thiserror = "2"
 
 [features]
 default = []
+root-bound-allocation-trial = ["tidefs-pool-runtime/root-bound-allocation-trial"]
 encryption = ["dep:tidefs-encryption"]
 replication-io = ["dep:tidefs-send-stream", "dep:tidefs-receive-stream"]
 quorum-write = ["dep:tidefs-quorum-write-runtime"]

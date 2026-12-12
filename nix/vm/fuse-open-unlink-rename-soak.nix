@@ -1,13 +1,13 @@
 # TideFS: FUSE open-unlink and rename-over-open soak validation.
 #
-# Mounts a TideFS FUSE filesystem inside a Linux 7.0 QEMU VM, runs repeated
+# Mounts a TideFS FUSE filesystem inside a pinned stable Linux QEMU VM, runs repeated
 # open-unlink, rename-over-open, and rename-overwrite-open cycles, and produces
 # tier-classified validation rows.
 #
 # Validation tier: Tier 3 mounted userspace/QEMU FUSE runtime.
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
   tidefsPackage,
 }:
 
@@ -17,9 +17,9 @@ let
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
     TIDEFSCTL="${tidefsPackage}/bin/tidefsctl"
 
     TMPDIR="''${TIDEFS_OPEN_UNLINK_RENAME_TMPDIR:-/tmp/tidefs-fuse-open-unlink-rename-soak}"

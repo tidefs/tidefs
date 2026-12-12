@@ -1,6 +1,83 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 #[cfg(test)]
 use super::*;
+
+struct SchedulerTickProbe {
+    entered: std::sync::mpsc::Sender<Instant>,
+    release: std::sync::mpsc::Receiver<()>,
+}
+
+impl BackgroundService for SchedulerTickProbe {
+    fn name(&self) -> &'static str {
+        "scheduler-tick-probe"
+    }
+
+    fn priority(&self) -> ServicePriority {
+        ServicePriority::Critical
+    }
+
+    fn has_work(&self) -> bool {
+        true
+    }
+
+    fn tick(&mut self, _: &ServiceBudget) -> std::result::Result<TickReport, ServiceError> {
+        self.entered.send(Instant::now()).unwrap();
+        self.release.recv_timeout(Duration::from_secs(5)).unwrap();
+        Ok(TickReport::default())
+    }
+}
+
+#[test]
+fn background_scheduler_stop_wakes_idle_wait_without_running_a_tick() {
+    let (entered, ticks) = std::sync::mpsc::channel();
+    let (_release, wait) = std::sync::mpsc::channel();
+    let mut scheduler = BackgroundScheduler::new(ServiceBudget::DEFAULT_TICK);
+    scheduler.register(Box::new(SchedulerTickProbe { entered, release: wait }));
+    let mut runtime = BackgroundSchedulerRuntime::start(scheduler, Duration::from_secs(10));
+    let started = Instant::now();
+    runtime.stop();
+    runtime.stop();
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "stop waited for the idle timeout"
+    );
+    assert!(matches!(
+        ticks.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    ));
+}
+
+#[test]
+fn background_scheduler_stop_joins_an_active_tick() {
+    let (entered, ticks) = std::sync::mpsc::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let mut scheduler = BackgroundScheduler::new(ServiceBudget::DEFAULT_TICK);
+    scheduler.register(Box::new(SchedulerTickProbe { entered, release: wait }));
+    let started = Instant::now();
+    let interval = Duration::from_millis(100);
+    let mut runtime = BackgroundSchedulerRuntime::start(scheduler, interval);
+    let first = ticks.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(first.duration_since(started) >= interval);
+    let stop = Arc::clone(&runtime.stop_signal);
+    let (done, joined) = std::sync::mpsc::channel();
+    let closer = thread::spawn(move || {
+        runtime.stop();
+        done.send(()).unwrap();
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !*stop.0.lock().unwrap() {
+        assert!(Instant::now() < deadline, "stop did not signal the scheduler");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let still_running = joined.recv_timeout(Duration::from_millis(100));
+    release.send(()).unwrap();
+    closer.join().unwrap();
+    assert_eq!(still_running, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+    assert!(matches!(
+        ticks.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    ));
+}
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -405,6 +482,52 @@ fn detached_two_materialized_chunks_use_one_lease_and_reject_a_stale_image() {
     assert!(fs.mounted_content_reader().reuse_patch_predecessor(inode, &base, retired).is_none());
     expected[offset..offset + grain].copy_from_slice(&patch);
     assert_eq!(fs.read_file("/file").unwrap(), expected);
+}
+
+#[test]
+fn punch_hole_rejects_a_pinned_boundary_after_same_chunk_rewrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let member = dir.path().join("member.img");
+    fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+    let mut fs = LocalFileSystem::open_with_block_devices(
+        dir.path(), &[member], StoreOptions::default(), RootAuthenticationKey::demo_key(),
+    ).unwrap();
+    fs.stop_background_scheduler();
+    let inode = fs.create_file("/file", 0o600).unwrap().inode_id;
+    let grain = content_chunk_size() as usize;
+    let offset = grain + grain / 4;
+    let length = grain / 4;
+    let mut expected = vec![0x31; 3 * grain];
+    fs.write_file_by_inode(inode, 0, &expected).unwrap();
+    fs.sync_inode(inode).unwrap();
+
+    let old = fs.committed_inode_record(inode).unwrap();
+    let reader = fs.mounted_content_reader();
+    let (manifest, receipt) = reader.prepare_initial_patch_manifest(&old).unwrap().unwrap()
+        .read_confirmed().unwrap().unwrap();
+    let plan = reader.capture_punch_edges(&old, &manifest, offset as u64, length as u64, &receipt)
+        .expect("pin the exact old chunk and parent");
+
+    expected[grain..2 * grain].fill(0x52);
+    fs.write_file_by_inode(inode, grain as u64, &expected[grain..2 * grain]).unwrap();
+    fs.sync_inode(inode).unwrap();
+    let live = fs.committed_inode_record(inode).unwrap();
+    assert_eq!(live.size, old.size);
+    assert_ne!(live.data_version, old.data_version);
+    assert!(!fs.has_buffered_file_state(inode) && !fs.inode_has_pending_sync_work(inode));
+
+    let edges = plan.read(inode).expect("the outstanding lease still verifies the old bytes");
+    assert!(fs.mounted_content_reader().current_punch_edges(
+        &live, &manifest, &edges, offset as u64, length as u64,
+    ).is_none());
+    fs.punch_hole_by_inode(inode, offset as u64, length as u64, Some(&manifest), Some(&edges)).unwrap();
+    fs.sync_inode(inode).unwrap();
+    expected[offset..offset + length].fill(0);
+    drop(fs);
+    let reopened = LocalFileSystem::open_with_block_devices(
+        dir.path(), &[dir.path().join("member.img")], StoreOptions::default(), RootAuthenticationKey::demo_key(),
+    ).unwrap();
+    assert_eq!(reopened.read_file("/file").unwrap(), expected);
 }
 
 #[test]

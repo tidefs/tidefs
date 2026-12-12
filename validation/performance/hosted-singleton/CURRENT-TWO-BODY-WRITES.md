@@ -70,3 +70,71 @@ behavior. The independent release removes the fixture's circular wait.
 | Linux `tidefsctl` | `933d45660c5415c6eca4e9a36d7c0b004bc05f8af22c3d2d90aca867ab13891f` |
 | Provider | `1a7fce8578966769e7e2415a28d4ff2cc96f6f6930e3bbf691fe5da3f48a06ab` |
 | Retained log manifest | `fcb374fa2a60e08cb32fd68976fbe221efeebe1e582711886f5c3c2e612b9be3` |
+
+## Reuse across mounted owner loss
+
+The next private candidate allocated disjoint ranges from a Pool-owned
+allocation group instead of burning two fixed slots. The group excluded
+all detached locators still present in raw inventory history, including
+retained records. A posted worker held exclusive custody of its range
+until it reported terminal completion. The allocator did not interpret
+bytes found in an unreferenced range as a committed object.
+
+On one disposable 128 MiB Linux Pool, B reached stable media and `fsync`
+returned while A's worker was held before its data barrier. After the
+owner died, takeover refused until the provider released the old import
+lock. A cold mount then read B and the unchanged guard; A remained empty.
+The fixture took a snapshot and replaced B's live contents. Three more
+owners used A's same 65,804-byte range with births 12,293, 16,389 and
+20,485, up from 4,100. The first two retries were cut before selection;
+the last synced and survived owner loss. Snapshot rollback restored B's
+exact original bytes and left A empty in the restored view.
+
+This test proves reuse of an **unselected** allocation while preserving
+committed and snapshot contents. It does not show reclamation of a
+previously selected range after retirement, near-full steady state, or
+bounded replay on a large Pool. The trial uses a private format and a
+fixture-gated write provider. Its guard read uses the ordinary mount path,
+not the shared read pool. No runtime change or performance claim follows.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private runtime | `4019f9ac48d99dbd7df753cb87196c59380fde79` |
+| Mounted fixture | `4439c93f71afffbe284686bebf7cf5387b5e6696` |
+| Rocq exclusion and terminal custody model | `06418ebf249b413d8c8dac9a72e55b91eba8f406` |
+| Linux CLI | `573ee43e2323b9a69d0a7af1bc7f7426ddaee3c26e344be4e6b35a6abac0e4d5` |
+| Linux provider | `55a0bb8c033f7ebd7231b8e7837dd4d965ff935d7770b39ae21c51c378e5261f` |
+| Successful run log | `25e38ebc7d33d34ecf340563d19abbae8eaa16ab57cc16c3b655d3730e8fb2c8` |
+
+
+## Previously selected range was not reused
+
+The next private candidate refreshed the protection set after a verified
+raw inventory change, without dropping in-flight grants. The mounted
+fixture selected both bodies, saved a snapshot, and truncated B. While
+the snapshot existed, a new full write used a different range and
+snapshot scrub verified the retained bytes.
+
+After snapshot deletion, the owner synced 90 one-MiB pressure files but
+still used raw inventory epoch 2. A second run unlinked ten of the
+pressure files and left an eight-second idle interval. The result was
+unchanged. Reading the first run's stopped image found the exact 112-byte
+locator still in its append stream, with about 30.6 MiB of append space
+remaining. A follow-up used the receipt's exact target to verify a detached
+body during retirement. That change did not produce the required selection
+in the same mounted workload. These runs do not establish which admission
+condition kept the checkpoint from selecting or that all workloads fail.
+
+Do not promote this path or lower the raw checkpoint threshold to make
+the fixture pass. The [design](../../../docs/design/foreground-storage-redesign.md#select-a-bounded-mapping-update-not-a-new-member-inventory)
+keeps raw inventory rollover for control storage. A mounted retire and
+reuse must be driven by the allocation state selected with the Pool root.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Private exact-target candidate | `e7305a1ef99246eebf9850a38e81b35dcbbebc0b` |
+| Mounted fixture with idle interval | `abcd91a8afd0a318f709922eef712f58eb735ba9` |
+| Rocq selection model | `7eb869fadc35ab793c522fdfafd2d0c127724252` |
+| Linux candidate CLI | `6788aab94927af9f9b1f71c28c5ad3254bd2e9684c5dc6f2b6778c3d55694a72` |
+| First run's stopped-image observations | `b41d801c9883ec5978c065a1ce2bbe103504c481d3a1f606c72d407917e2e7ff` |
+| Final mounted refusal to qualify | `40478d1dfc6f2138b5ffa43d54eaa20d927cfcdce1ba586797446afa11be3ce9` |

@@ -31,4 +31,12 @@ Theorem only_verified_success_publishes_truncate o :
   pending (isolate o VerifiedSelection VerifiedSelection) = [] /\
   fenced (isolate o VerifiedSelection UncertainSelection) = true.
 Proof. unfold isolate, finish. repeat split; unfold visible; simpl; repeat rewrite app_nil_r; reflexivity. Qed.
+(* Detached reads may finish after a new prefix arrives. The live guard,
+   not the earlier clean observation, decides whether the result is usable. *)
+Definition retain_zero_plan (o : @Owner operation) {Plan : Type} (plan : option Plan) :=
+  match pending o with [] => plan | _ => None end.
+
+Theorem new_prefix_withdraws_zero_plan (o : @Owner operation) Plan (plan : option Plan) :
+  pending o <> [] -> retain_zero_plan o plan = None.
+Proof. destruct o as [s [|p ps] f]; simpl; intuition. Qed.
 End Truncate.

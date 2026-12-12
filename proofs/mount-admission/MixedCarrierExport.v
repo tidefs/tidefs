@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool.
+From Stdlib Require Import Bool List PeanoNat.
 
 (* The delegated attachment may be reserved (not yet started), serving,
    or draining: it owns its reservation until cleanup returns custody.
@@ -168,3 +168,123 @@ Proof. destruct transport_ok, destroy_result as [[]|]; simpl; intuition congruen
 Print Assumptions duplicate_destroy_preserves_first_result.
 Print Assumptions normal_disconnect_cannot_erase_a_failed_fuse_destroy.
 Print Assumptions fuse_join_success_requires_transport_and_destroy.
+
+(* An explicit remount can finish a detached root's close, but cannot take
+   over a still-mounted path or override the owner's exit-on-unmount policy. *)
+Definition may_finish_detached_root exit_on_unmount thread_finished path_mounted :=
+  negb exit_on_unmount && negb (must_check_unmount thread_finished path_mounted).
+
+Definition may_remount_detached_root prior_failed exit_on_unmount thread_finished path_mounted close_ok :=
+  negb prior_failed && may_finish_detached_root exit_on_unmount thread_finished path_mounted && close_ok.
+
+Theorem remount_requires_detach_and_clean_close prior exit finished mounted close :
+  may_remount_detached_root prior exit finished mounted close = true ->
+  prior = false /\ exit = false /\ finished = true /\ mounted = false /\ close = true.
+Proof.
+  unfold may_remount_detached_root, may_finish_detached_root, must_check_unmount.
+  destruct prior, exit, finished, mounted, close; cbn; intuition discriminate.
+Qed.
+
+Theorem clean_detached_root_can_remount :
+  may_remount_detached_root false false true false true = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions remount_requires_detach_and_clean_close.
+Print Assumptions clean_detached_root_can_remount.
+
+(* Remount considers only the row for the requested dataset. Exit-on-unmount
+   governs the owner's managed root, not an independently mounted child. *)
+Definition may_replace_fuse_carrier same_dataset root exit prior finished mounted close :=
+  same_dataset && may_remount_detached_root prior (root && exit) finished mounted close.
+
+Theorem remount_finishes_only_the_requested_detached_carrier same root exit prior finished mounted close :
+  may_replace_fuse_carrier same root exit prior finished mounted close = true ->
+  same = true /\ prior = false /\ finished = true /\ mounted = false /\ close = true.
+Proof.
+  unfold may_replace_fuse_carrier. intros H. apply andb_true_iff in H as [Same H].
+  apply remount_requires_detach_and_clean_close in H. tauto.
+Qed.
+
+Theorem child_remount_preserves_the_root_exit_policy exit :
+  may_replace_fuse_carrier true false exit false true false true = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions remount_finishes_only_the_requested_detached_carrier.
+Print Assumptions child_remount_preserves_the_root_exit_policy.
+
+(* An inventory observation reports a registered path only if that exact
+   Linux mount still serves it. This observation does not close the carrier
+   or change the separately committed dataset row. *)
+Definition observed_mount (registered visible : option nat) (finished : bool) :=
+  match registered, visible with
+  | Some expected, Some actual => negb finished && Nat.eqb expected actual
+  | _, _ => false
+  end.
+
+Theorem reported_mount_needs_live_identity registered visible finished :
+  observed_mount registered visible finished = true ->
+  finished = false /\ exists id, registered = Some id /\ visible = Some id.
+Proof.
+  destruct registered as [r|], visible as [v|], finished; cbn; try discriminate.
+  intros H. apply PeanoNat.Nat.eqb_eq in H. subst v. eauto.
+Qed.
+
+Print Assumptions reported_mount_needs_live_identity.
+
+(* The owner retains the import profile while the root is detached.
+   A child carrier does not inherit that profile. *)
+Definition replacement_profile {P : Type} (root : bool) (imported : option P) :=
+  if root then imported else None.
+
+Theorem root_replacement_preserves_imported_profile {P} (p : P) :
+  replacement_profile true (Some p) = Some p.
+Proof. reflexivity. Qed.
+
+Theorem child_replacement_keeps_its_own_profile {P} (imported : option P) :
+  replacement_profile false imported = None.
+Proof. reflexivity. Qed.
+
+Print Assumptions root_replacement_preserves_imported_profile.
+Print Assumptions child_replacement_keeps_its_own_profile.
+
+(* An owner can observe aliases in its own mount table. Check every managed
+   carrier before removing any. This snapshot does not constrain a later
+   external mount or what a different namespace can see. *)
+Definition export_alias_preflight (visible_aliases : list bool) :=
+  forallb negb visible_aliases.
+
+Theorem no_detach_when_any_visible_alias aliases :
+  In true aliases -> export_alias_preflight aliases = false.
+Proof.
+  intros H. destruct (export_alias_preflight aliases) eqn:E; [ | reflexivity ].
+  apply forallb_forall with (x := true) in E; [ discriminate | exact H ].
+Qed.
+
+Print Assumptions no_detach_when_any_visible_alias.
+
+
+(* Path detach is not FUSE termination. The request keeps the same carrier
+   on a wait timeout, including its eventual join and destroy result. A
+   timeout does not advance label export, record a close failure, or abort
+   the still-running carrier. An absent path can use the same wait on retry. *)
+Inductive LocalPath := Original | Absent | OtherMount.
+Inductive AdminDrain := RefusePath | RetainCarrier | TakeJoin.
+
+Definition admin_detached_drain path (finished : bool) :=
+  match path with
+  | Original | OtherMount => RefusePath
+  | Absent => if finished then TakeJoin else RetainCarrier
+  end.
+
+Theorem only_detached_and_finished_can_join path finished :
+  admin_detached_drain path finished = TakeJoin <->
+    path = Absent /\ finished = true.
+Proof. destruct path, finished; cbn; intuition congruence. Qed.
+
+Theorem wait_timeout_retains_until_finished :
+  admin_detached_drain Absent false = RetainCarrier /\
+  admin_detached_drain Absent true = TakeJoin.
+Proof. auto. Qed.
+
+Print Assumptions only_detached_and_finished_can_join.
+Print Assumptions wait_timeout_retains_until_finished.

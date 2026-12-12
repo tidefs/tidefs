@@ -79,8 +79,14 @@ pub enum FilesystemCommand {
         target: String,
         /// Existing empty directory
         mountpoint: PathBuf,
+        /// Select the explicitly imported kernel owner rather than userspace
+        #[arg(long, value_enum, default_value_t = super::pool::ImportOwner::Userspace)]
+        owner: super::pool::ImportOwner,
         #[arg(long)]
         read_only: bool,
+        /// Use the native range-writes mode on a kernel-owned Pool.
+        #[arg(long, conflicts_with = "read_only")]
+        range_writes: bool,
         #[arg(long)]
         json: bool,
     },
@@ -650,7 +656,40 @@ pub fn handle_filesystem(cmd: FilesystemCommand) {
         }
         FilesystemCommand::ProbeCanonicalFuse(args) => super::mount::run_canonical_fuse_probe(args),
         FilesystemCommand::ProbeSelectedRoot(args) => super::mount::run_selected_root_fixture(args),
-        FilesystemCommand::Mount { target, mountpoint, read_only, json } => {
+        FilesystemCommand::Mount { target, mountpoint, read_only, range_writes, json, owner } => {
+            if matches!(owner, super::pool::ImportOwner::Kernel) {
+                let _guard = super::authz::require_local_only("filesystem mount");
+                let result = if read_only || range_writes {
+                    super::kernel_pool::mount(&target, &mountpoint, range_writes)
+                } else {
+                    Err(std::io::Error::other("kernel filesystem mount requires --read-only or --range-writes"))
+                };
+                match result {
+                    Ok(()) => {
+                        if json {
+                            println!("{}", serde_json::json!({"ok": true, "target": target, "owner": "kernel", "read_only": read_only}));
+                        } else {
+                            let mode = if read_only { "read-only" } else { "range-writes" };
+                            println!("mounted {target} {mode} by kernel at {}", mountpoint.display());
+                        }
+                    }
+                    Err(error) => {
+                        if json {
+                            println!("{}", serde_json::json!({"ok": false, "target": target, "owner": "kernel", "error": error.to_string()}));
+                        } else {
+                            eprintln!("tidefsctl filesystem mount: {error}");
+                        }
+                        process::exit(1);
+                    }
+                }
+                return;
+            }
+
+            if range_writes {
+                eprintln!("tidefsctl filesystem mount: --range-writes requires --owner kernel");
+                process::exit(1);
+            }
+
             let path = std::path::absolute(&mountpoint).unwrap_or_else(|error| {
                 eprintln!("tidefsctl filesystem mount: resolve {}: {error}", mountpoint.display());
                 process::exit(1);

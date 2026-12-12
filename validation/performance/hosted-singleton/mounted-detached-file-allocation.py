@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+import argparse
+import hashlib
+import json
+import mmap
+import os
+from pathlib import Path
+import secrets
+import struct
+import subprocess as sp
+import time
+
+parser = argparse.ArgumentParser(description="Exercise exact slot turnover on disposable FUSE media.")
+parser.add_argument('cli', type=Path)
+parser.add_argument('scratch', type=Path)
+cases = parser.add_mutually_exclusive_group()
+cases.add_argument('--cut', choices=['cut-first', 'cut-second'])
+cases.add_argument('--scrub', action='store_true')
+parser.add_argument('--shim', type=Path)
+args = parser.parse_args()
+if args.cut and (not args.shim or not args.shim.is_absolute() or not args.shim.is_file()):
+    parser.error('--cut requires an absolute --shim path to the selector interposer')
+cli, scratch = args.cli.resolve(), args.scratch.resolve()
+root = scratch / ('filesystem-' + secrets.token_hex(4))
+root.mkdir()
+point = root / 'mount'
+point.mkdir()
+member = root / 'member'
+with member.open('xb') as f:
+    f.truncate(128 << 20)
+name = 'qadetached' + secrets.token_hex(4)
+env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
+env.update(TIDEFS_CONTENT_CHUNK_SIZE=str(128 << 10), TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='14' * 32)
+owner = None
+
+def ctl(*args):
+    p = sp.run([cli, *args], env=env, stdin=sp.DEVNULL, capture_output=True, timeout=15)
+    if p.returncode:
+        raise RuntimeError(f'{args}: {p.stderr.decode()}\n{p.stdout.decode(errors="replace")}')
+    return p.stdout
+
+def mounted():
+    return any(s.split()[4] == str(point) for s in Path('/proc/self/mountinfo').read_text().splitlines())
+
+def mount(phase, *options, inject=False):
+    global owner
+    assert not mounted() and owner is None
+    log = root / (phase + '.log')
+    owner_env = dict(env)
+    if inject:
+        owner_env.update(LD_PRELOAD=str(args.shim), TIDEFS_SELECTOR_QA_MEMBER=str(member),
+                         TIDEFS_SELECTOR_QA_ARM=str(root / 'arm'), TIDEFS_SELECTOR_QA_MODE=args.cut)
+    with log.open('xb') as out:
+        owner = sp.Popen([cli, 'pool', 'import', name, '--foreground', '--mountpoint', point,
+                          '-o', 'noatime', *options, '--devices', member], env=owner_env,
+                         stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT)
+    end = time.monotonic() + 15
+    while owner.poll() is None and time.monotonic() < end:
+        if mounted():
+            try:
+                ctl('pool', 'status', name)
+            except RuntimeError as err:
+                if 'live Pool owner busy or unavailable' not in str(err):
+                    raise
+                time.sleep(.025)
+                continue
+            print('mounted', phase, 'pid', owner.pid, Path(f'/proc/{owner.pid}/cmdline').read_bytes().split(b'\0')[0], flush=True)
+            return
+        time.sleep(.025)
+    raise AssertionError(log.read_text())
+
+def export():
+    global owner
+    ctl('pool', 'export', name)
+    assert owner.wait(timeout=12) == 0 and not mounted()
+    owner = None
+
+def write(path, data):
+    with (point / path).open('wb') as f:
+        assert f.write(data) == len(data)
+        f.flush()
+        os.fsync(f.fileno())
+
+def locations(data):
+    # The body frame has no append-window epoch. Match the entire 128 KiB
+    # payload, not a filename/length or an offset printed by the writer.
+    candidates = []
+    with member.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        offset = 0
+        while (at := media.find(data, offset)) >= 0:
+            offset = at + len(data)
+            start = at - 44 - 96
+            header = media[start:start + 96]
+            if header.startswith(b'VLOSREC1') and media[at-44:at-36] == b'VFSCHNK1':
+                birth, length = struct.unpack_from('<QQ', header, 16)
+                epoch = struct.unpack_from('<Q', header, 88)[0]
+                if epoch == 0 and length == 44 + len(data):
+                    candidates.append((start, birth))
+    return candidates
+
+def scrub(*command, clean):
+    p = sp.run([cli, *command, '--json'], env=env, stdin=sp.DEVNULL,
+               capture_output=True, timeout=15)
+    report = json.loads(p.stdout)
+    assert p.returncode == (0 if clean else 1), (report, p.stderr)
+    assert report['pass'] == clean and report['state_source'] == 'live-owner', report
+    assert report['repair_attempted'] is False, report
+    print('scrub', command, report, flush=True)
+    return report
+
+
+def corrupt_and_restore(record, check):
+    # Damage one byte in the body, not the selector, parent or sibling.
+    offset = record + 96 + 44 + 17
+    with member.open('r+b', buffering=0) as f:
+        original = os.pread(f.fileno(), 1, offset)
+        assert len(original) == 1
+        assert os.pwrite(f.fileno(), bytes([original[0] ^ 1]), offset) == 1
+        os.fsync(f.fileno())
+        try:
+            check()
+        finally:
+            assert os.pwrite(f.fileno(), original, offset) == 1
+            os.fsync(f.fileno())
+
+
+A, B, C = [hashlib.shake_256(tag).digest(128 << 10) for tag in (b'a', b'b', b'c')]
+print('fixture', root, name, flush=True)
+try:
+    ctl('pool', 'create', name, '--file-devices', '--no-mount', '--devices', member)
+    env['TIDEFS_QA_DETACHED_FILE_ROOT'] = '1'
+    mount('write')
+    write('file', A)
+    result = locations(A)
+    assert len(result) == 1, (result, (root / 'write.log').read_text())
+    first, first_birth = result[0]
+    print('first', first, first_birth, flush=True)
+    assert (point / 'file').read_bytes() == A
+    ctl('snapshot', 'create', name + '@hold')
+    write('file', b'')
+    write('other', B)
+    assert locations(A) == result
+    held = locations(B)
+    assert len(held) == 1 and held[0][0] == first + 132 * 1024, held
+    assert ctl('snapshot', 'extract', name + '@hold', '/file') == A
+    export()
+    # After remount the surviving typed snapshot must still own the slot.
+    mount('retained-reopen', inject=bool(args.cut))
+    assert ctl('snapshot', 'extract', name + '@hold', '/file') == A
+    assert (point / 'other').read_bytes() == B
+    if args.scrub:
+        target = ('snapshot', 'scrub', name + '@hold')
+        scrub(*target, clean=True)
+        def damaged_snapshot():
+            report = scrub(*target, clean=False)
+            assert report.get('scan_error'), report
+            assert (point / 'other').read_bytes() == B
+        corrupt_and_restore(first, damaged_snapshot)
+        scrub(*target, clean=True)
+    preserved = args.cut == 'cut-first'
+    if args.cut:
+        (root / 'arm').touch(exist_ok=False)
+        removal = sp.run([cli, 'snapshot', 'destroy', name + '@hold'], env=env,
+                         stdin=sp.DEVNULL, capture_output=True, timeout=15)
+        assert removal.returncode != 0, 'interrupted destroy returned success'
+        code = owner.wait(timeout=12)
+        assert code == (192 if preserved else 193), (code, removal.stderr)
+        owner = None
+        (root / 'arm').unlink()
+        if mounted():
+            sp.run(['umount', '--lazy', '--no-canonicalize', point], timeout=10, check=True)
+        assert not mounted()
+        print('cut', args.cut, code, flush=True)
+        mount('after-cut', '--read-only')
+        assert (point / 'file').read_bytes() == b'' and (point / 'other').read_bytes() == B
+        listing = ctl('snapshot', 'list', name).splitlines()
+        assert any(line.startswith(b"snapshot 'hold' (") for line in listing) == preserved, listing
+        if preserved:
+            assert ctl('snapshot', 'extract', name + '@hold', '/file') == A
+        export()
+        mount('writable-after-cut')
+    else:
+        ctl('snapshot', 'destroy', name + '@hold')
+    write('file', C)
+    [(now, birth)] = locations(C)
+    expected = first + (2 * 132 * 1024 if preserved else 0)
+    assert now == expected and birth > first_birth, (now, birth, expected, first_birth)
+    if preserved:
+        assert ctl('snapshot', 'extract', name + '@hold', '/file') == A
+    print('reused', now, birth, 'retained sibling', held[0], flush=True)
+    if args.scrub:
+        target = ('pool', 'scrub', name)
+        clean = scrub(*target, clean=True)
+        assert clean['blocks_clean'] >= 4, clean
+        def damaged_live_file():
+            report = scrub(*target, clean=False)
+            assert report['blocks_unreadable'] + report['blocks_corrupt'] == 1, report
+            assert report['findings'][0]['block_id']['kind'] == 'content-chunk', report
+            assert (point / 'other').read_bytes() == B
+        corrupt_and_restore(now, damaged_live_file)
+        scrub(*target, clean=True)
+    export()
+    mount('released-reopen')
+    assert (point / 'file').read_bytes() == C and (point / 'other').read_bytes() == B
+    assert locations(A) == (result if preserved else [])
+    export()
+    print('ordinary FUSE fsync, snapshot, exact slot turnover, and clean reopen verified', flush=True)
+finally:
+    if owner is not None:
+        if mounted():
+            try:
+                ctl('pool', 'export', name)
+            except Exception:
+                sp.run(['umount', '-l', point], timeout=10, check=False)
+        if owner.poll() is None:
+            owner.terminate()
+            try:
+                owner.wait(timeout=8)
+            except sp.TimeoutExpired:
+                owner.kill()
+                owner.wait(timeout=8)
+        if (root / 'write.log').exists():
+            for log in sorted(root.glob('*.log')):
+                print(log.name, log.read_text(errors='replace')[-6000:], flush=True)
+    assert not mounted()

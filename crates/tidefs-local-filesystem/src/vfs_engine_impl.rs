@@ -177,6 +177,7 @@ pub(crate) fn map_errno(err: &FileSystemError) -> Errno {
 pub struct VfsLocalFileSystem {
     fs: SharedPoolDatasetOwner,
     read_only: bool,
+    retain_buffered_manifest: bool,
     path_cache: RefCell<BTreeMap<InodeId, String>>,
     file_handle_table: RefCell<FileHandleTable>,
     active_dir_handles: RefCell<BTreeMap<DirHandleId, InodeId>>,
@@ -212,6 +213,7 @@ impl VfsLocalFileSystem {
         Self {
             fs,
             read_only: false,
+            retain_buffered_manifest: false,
             path_cache: RefCell::new(path_cache),
             file_handle_table: RefCell::new(FileHandleTable::new()),
             active_dir_handles: RefCell::new(BTreeMap::new()),
@@ -221,6 +223,12 @@ impl VfsLocalFileSystem {
             timestamp_policy: TimestampPolicy::Relatime,
             sync_guarantee: SyncGuarantee::Local,
         }
+    }
+
+    /// Retain one checked manifest for ordinary buffered reads on a read-only singleton.
+    pub fn with_retained_buffered_manifest(mut self) -> Self {
+        self.retain_buffered_manifest = true;
+        self
     }
 
     /// Scope all path resolution to a dataset directory within the pool.
@@ -1385,7 +1393,7 @@ impl VfsLocalFileSystem {
                         self.live_dataset_create(pool, &args, wants_json, units)
                     }
                     LivePoolAdminCommand::DatasetList => {
-                        self.fs.list_live_datasets(request, self.live_mountpoint.as_deref())
+                        self.fs.list_live_datasets(request, self.live_mountpoint.as_deref(), &BTreeMap::new())
                     }
                     LivePoolAdminCommand::DatasetResize => {
                         self.live_dataset_resize(pool, &args, wants_json, units)
@@ -3351,6 +3359,10 @@ fn mounted_scrub_digest(digest: tidefs_local_object_store::IntegrityDigest64) ->
 
 fn mounted_scrub_placement_json(evidence: &crate::types::MountedContentPlacementEvidence) -> Value {
     match evidence {
+        #[cfg(feature = "root-bound-allocation-trial")]
+        crate::types::MountedContentPlacementEvidence::DetachedBirth { generation } => {
+            json!({"state": "detached-birth", "generation": generation})
+        }
         crate::types::MountedContentPlacementEvidence::SparseHole => {
             json!({"state": "sparse-hole"})
         }
@@ -3469,12 +3481,12 @@ fn mounted_scrub_finding_text(violation: &crate::scrub::ScrubViolation) -> Strin
 }
 
 impl SharedPoolDatasetOwner {
-    /// List the committed catalog without acquiring the FUSE engine or waiting
-    /// for the Pool writer. Space values are optional observations.
+    /// List one published catalog/accounting view without taking the Pool writer lock.
     pub fn list_live_datasets(
         &self,
         request: &LivePoolAdminRequest,
         initial_mountpoint: Option<&str>,
+        mountpoints: &BTreeMap<[u8; 16], String>,
     ) -> LivePoolAdminResponse {
         let pool = request.pool.as_str();
         let units = request.byte_units;
@@ -3484,13 +3496,12 @@ impl SharedPoolDatasetOwner {
             Ok(value) => value,
             Err(err) => return live_admin_error(1, err),
         };
-        let Some(catalog) = self.committed_catalog.snapshot() else {
-            return live_admin_error(1, "live dataset catalog lock poisoned");
+        let Ok(view) = self.published_dataset_space.read() else {
+            return live_admin_error(1, "live dataset space view poisoned");
         };
-        let mountpoints = match self.mountpoints.lock() {
-            Ok(paths) => paths.clone(),
-            Err(_) => return live_admin_error(1, "live dataset mounts lock poisoned"),
-        };
+        let catalog = Arc::clone(&view.catalog);
+        let space = view.space.clone();
+        drop(view);
         let mountpoint = |id: &DatasetId| {
             mountpoints.get(id.as_bytes()).map(String::as_str).or_else(|| {
                 if id.as_bytes() == &self.dataset { initial_mountpoint } else { None }
@@ -3499,31 +3510,19 @@ impl SharedPoolDatasetOwner {
         let entries: Vec<_> = catalog.list_all().into_iter()
             .filter(|(_, _, kind, _, _, _)| type_filter.is_none_or(|filter| filter == *kind))
             .collect();
-        let mut capacity = BTreeMap::new();
-        match self.try_borrow_checked() {
-            Ok(mut fs) => {
-                // A catalog commit can win the race with the capacity sample.
-                // Never attach measurements from that newer view to these rows.
-                if self.committed_catalog.snapshot().is_some_and(|current| Arc::ptr_eq(&current, &catalog)) {
-                    for (_, id, kind, _, _, _) in &entries {
-                        if *kind == DatasetType::Filesystem && fs.filesystem_is_attached(*id) {
-                            if let Ok(stats) = fs.attached_dataset_capacity(*id) {
-                                capacity.insert(*id, stats);
-                            }
-                        }
-                    }
-                }
+        let capacity = |id: &DatasetId, kind| {
+            if kind != DatasetType::Filesystem || mountpoint(id).is_none() {
+                return (None, None);
             }
-            Err(Errno::EBUSY) => {}
-            Err(_) => return live_admin_error(1, "live owner Pool lock poisoned"),
-        }
+            space.binary_search_by_key(id, |row| row.0).ok()
+                .map_or((None, None), |index| (Some(space[index].1.0), Some(space[index].1.1)))
+        };
         if wants_json {
             let values: Vec<_> = entries
                 .iter()
                 .map(|(path, id, dataset_type, _, _, _)| {
                     let mountpoint = mountpoint(id);
-                    let (row_used_bytes, row_available_bytes) = capacity
-                        .get(id).map_or((None, None), |&(used, available)| (Some(used), Some(available)));
+                    let (row_used_bytes, row_available_bytes) = capacity(id, *dataset_type);
                     json!({
                         "pool": pool,
                         "name": tidefs_dataset_lifecycle::qualified_dataset_name(pool, path),
@@ -3531,6 +3530,7 @@ impl SharedPoolDatasetOwner {
                         "type": dataset_type.to_string(),
                         "used": row_used_bytes,
                         "available": row_available_bytes,
+                        "space_sample": row_used_bytes.map(|_| "published"),
                         "mountpoint": mountpoint,
                         "id": id.to_string(),
                         "sync": catalog.sync_guarantee(path).ok().map(|value| value.to_string()),
@@ -3557,8 +3557,7 @@ impl SharedPoolDatasetOwner {
 
         let rows = entries.iter().map(|(path, id, dataset_type, _, _, _)| {
             let mountpoint = mountpoint(id);
-            let (used, available) = capacity
-                .get(id).map_or((None, None), |&(used, available)| (Some(used), Some(available)));
+            let (used, available) = capacity(id, *dataset_type);
             tidefs_vfs_engine::DatasetInventoryRow {
                 name: tidefs_dataset_lifecycle::qualified_dataset_name(pool, path),
                 kind: dataset_type.to_string(),
@@ -3741,6 +3740,15 @@ impl SharedPoolDatasetOwner {
     ) -> LivePoolAdminResponse {
         let max_records = args.get("max_records").and_then(Value::as_u64);
         let max_bytes = args.get("max_bytes").and_then(Value::as_u64);
+        if let Some(error) = tidefs_vfs_engine::integrity_check_limit_error(max_records, max_bytes) {
+            return if wants_json {
+                live_admin_report_json(2, json!({
+                    "pool": pool, "pass": false, "state_source": "live-owner", "error": error,
+                }))
+            } else {
+                live_admin_error(2, error)
+            };
+        }
         let backing_dir_arg = live_admin_optional_arg(args, "backing_dir").map(ToString::to_string);
         let device_arg_count = args
             .get("devices")
@@ -3818,8 +3826,8 @@ impl SharedPoolDatasetOwner {
                 "owner_state": "mounted PoolDatasetOwner",
                 "offline_inputs_ignored": backing_dir_arg.is_some() || device_arg_count > 0,
                 "requested_limits": {
-                    "max_records": max_records,
-                    "max_bytes": max_bytes,
+                    "max_records": null,
+                    "max_bytes": null,
                     "applied": false,
                     "reason": "current live verifier API is full-scope",
                 },
@@ -3917,18 +3925,6 @@ impl SharedPoolDatasetOwner {
                 out,
                 "\n  offline args: ignored by live owner (backing_dir={} devices={device_arg_count})",
                 backing_dir_arg.as_deref().unwrap_or("-"),
-            );
-        }
-        if max_records.is_some() || max_bytes.is_some() {
-            let _ = write!(
-                out,
-                "\n  limits:       requested max_records={} max_bytes={} (not applied; live verifier is full-scope)",
-                max_records
-                    .map(|value| value.to_string())
-                    .unwrap_or_else(|| "-".to_string()),
-                max_bytes
-                    .map(|value| units.display(value).to_string())
-                    .unwrap_or_else(|| "-".to_string()),
             );
         }
         if verifier.production_fsck_required {
@@ -6877,6 +6873,16 @@ impl VfsLocalFileSystem {
         if live.enforce_access_mode && !open_flags_allow_read(live.open_flags) {
             return Err(Errno::EBADF);
         }
+        #[cfg(feature = "root-bound-allocation-trial")]
+        if self.timestamp_policy == TimestampPolicy::Noatime && size == 128 * 1024 {
+            if let Some(bytes) = self.fs.read_trial_chunk(fh.inode_id, offset, size as usize)
+                .map_err(|error| map_errno(&error))?
+            {
+                let current = self.validate_file_handle(fh)?;
+                if current.generation != live.generation { return Err(Errno::EBADF); }
+                return Ok(bytes);
+            }
+        }
         let direct = live.open_flags & tidefs_posix_semantics::O_DIRECT != 0;
         if direct && self.timestamp_policy == TimestampPolicy::Noatime {
             if let Some(bytes) = self.fs.read_open_range(
@@ -6887,6 +6893,10 @@ impl VfsLocalFileSystem {
         }
         let result = if direct {
             self.fs.direct_member_read(fh.inode_id, offset, size as usize)
+        } else if self.read_only && self.retain_buffered_manifest {
+            self.fs.borrow().read_buffered_with_retained_manifest(
+                &self.fs.read_cache_budget, fh.inode_id, offset, size as usize,
+            )
         } else {
             self.fs.borrow().read_file_range_by_inode(fh.inode_id, offset, size as usize)
         };
@@ -7096,7 +7106,7 @@ impl VfsEngine for VfsLocalFileSystem {
         }
 
         let (mut fs, mut retained) = if attr.valid & FATTR_SIZE != 0 {
-            self.fs.borrow_for_shrink(inode, attr.size)
+            self.fs.borrow_for_resize(inode, Some(attr.size), None)
         } else {
             (self.fs.borrow_mut(), None)
         };
@@ -7912,27 +7922,32 @@ impl VfsEngine for VfsLocalFileSystem {
             return self.fs.punch_open_handle(inode, offset, length, self.timestamp_policy)
                 .map_err(|error| map_errno(&error));
         }
-        let mut fs = self.fs.borrow_mut();
+        if op == (Op::Zero { keep_size: true }) {
+            return self.fs.zero_range_open_handle(inode, offset, length, self.timestamp_policy)
+                .map_err(|error| map_errno(&error));
+        }
+        let (mut fs, mut retained) = match op {
+            Op::Allocate | Op::Zero { keep_size: false } => {
+                self.fs.borrow_for_resize(inode, Some(end), Some(offset))
+            }
+            Op::Reserve => self.fs.borrow_for_resize(inode, None, Some(offset)),
+            _ => (self.fs.borrow_mut(), None),
+        };
         let timestamp = match op {
             Op::Allocate => {
-                fs.fallocate_file_by_inode(inode, offset, length)
+                fs.fallocate_file_by_inode(inode, offset, length, retained.as_mut())
                     .map_err(|e| map_errno(&e))?;
                 TimestampUpdate::Write
             }
             Op::Reserve => {
-                fs.reserve_unwritten_by_inode(inode, offset, length)
+                fs.reserve_unwritten_by_inode(inode, offset, length, retained.as_mut())
                     .map_err(|e| map_errno(&e))?;
                 TimestampUpdate::MetadataChange
             }
             Op::Punch => unreachable!("punch uses the scoped file mutation"),
-            Op::Zero { keep_size } => {
-                if !keep_size {
-                    if end > fs.get_inode_by_id(inode).ok_or(Errno::ENOENT)?.size {
-                        fs.truncate_file_by_inode(inode, end)
-                            .map_err(|e| map_errno(&e))?;
-                    }
-                }
-                fs.zero_range_by_inode(inode, offset, length)
+            Op::Zero { keep_size: true } => unreachable!("keep-size zero uses the mounted range path"),
+            Op::Zero { keep_size: false } => {
+                fs.zero_range_extending_by_inode(inode, offset, length, retained.as_ref())
                     .map_err(|e| map_errno(&e))?;
                 TimestampUpdate::Write
             }
@@ -8147,10 +8162,9 @@ impl VfsEngine for VfsLocalFileSystem {
             return Ok(Vec::new());
         }
         let end = offset.checked_add(length).ok_or(Errno::EINVAL)?;
-        let fs = self.fs.borrow();
         let mut ranges = Vec::new();
-        for (data_start, data_end) in fs
-            .mounted_data_ranges(fh.inode_id)
+        for (data_start, data_end) in self.fs
+            .query_mounted_data_ranges(fh.inode_id)
             .map_err(|e| map_errno(&e))?
         {
             let clipped_start = data_start.max(offset);
@@ -8814,29 +8828,53 @@ mod tests {
     }
 
     #[test]
-    fn live_dataset_list_has_committed_rows_without_a_capacity_sample() {
+    fn live_dataset_list_reads_published_space_without_entering_writer_turn() {
         let (engine, _td) = temp_fs();
+        let engine = engine.with_live_mountpoint("/mnt/tank");
         let mut request = LivePoolAdminRequest::new(LivePoolAdminCommand::DatasetList, "tank");
         request.output = LivePoolAdminOutput::MachineJson;
-        let guard = engine.fs.borrow();
-        let response = engine.live_pool_admin_request(&request).unwrap();
-        assert_eq!(response.exit_code, 0);
-        let LivePoolAdminResponseBody::MachineJson(body) = response.body else {
-            panic!("expected committed rows");
+        let row = || {
+            let response = engine.live_pool_admin_request(&request).unwrap();
+            assert_eq!(response.exit_code, 0);
+            let LivePoolAdminResponseBody::MachineJson(body) = response.body else {
+                panic!("expected committed rows");
+            };
+            let parsed: Value = serde_json::from_str(&body).unwrap();
+            parsed["items"][0].clone()
         };
-        let detail: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(detail["items"][0]["name"], "tank");
-        assert_eq!(detail["items"][0]["used"], Value::Null);
-        assert_eq!(detail["items"][0]["available"], Value::Null);
+        let mut guard = engine.fs.borrow_mut();
+        guard.create_file("/capacity-fixture", 0o644).unwrap();
+        guard.write_file("/capacity-fixture", 0, &[1; 8192]).unwrap();
+        let busy = row();
+        assert_eq!(busy["name"], "tank");
+        assert_eq!(busy["space_sample"], "published");
+        assert_eq!(busy["used"], 0);
+        assert!(busy["available"].is_u64());
+
+        let response = engine.fs.list_live_datasets(&request, None, &BTreeMap::new());
+        let LivePoolAdminResponseBody::MachineJson(body) = response.body else {
+            panic!("expected catalog without mount evidence");
+        };
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        assert!(parsed["items"][0]["used"].is_null());
+        assert!(parsed["items"][0]["available"].is_null());
+        assert!(parsed["items"][0]["space_sample"].is_null());
         drop(guard);
-        let response = engine.live_pool_admin_request(&request).unwrap();
-        assert_eq!(response.exit_code, 0);
-        assert!(matches!(response.body, LivePoolAdminResponseBody::MachineJson(_)));
+        let after = row();
+        assert_eq!(after["space_sample"], "published");
+        assert!(after["used"].as_u64().unwrap() > 0);
+        assert!(after["available"].as_u64().unwrap() <= busy["available"].as_u64().unwrap());
+        engine.fs.borrow_mut().arm_mutation_reopen_fence();
+        let fenced = row();
+        assert_eq!(fenced["name"], "tank");
+        assert!(fenced["used"].is_null());
+        assert!(fenced["available"].is_null());
     }
 
     #[test]
     fn live_dataset_list_reports_capacity_only_for_mounted_dataset() {
         let (engine, _td) = temp_fs();
+        let engine = engine.with_live_mountpoint("/mnt/tank");
         let created = live_dataset_admin(
             &engine,
             "create",
@@ -8899,6 +8937,8 @@ mod tests {
             Value::Null,
             "unmounted filesystem row: {child}"
         );
+        assert_eq!(root["space_sample"], "published");
+        assert!(child["space_sample"].is_null());
         assert!(expected_used > 0);
 
         let human = live_admin(
@@ -10370,6 +10410,22 @@ mod tests {
     }
 
     #[test]
+    fn live_pool_integrity_check_refuses_limits_before_borrowing_filesystem() {
+        let (engine, _td) = temp_fs();
+        let _held = engine.fs.borrow_mut();
+        for args in [json!({"max_records": 0}), json!({"max_bytes": 1})] {
+            let response = live_pool_admin(&engine, "integrity-check", args.clone(), true);
+            assert_eq!(response["ok"], false, "{response}");
+            assert_eq!(response["json"]["pass"], false);
+            assert!(response["json"]["error"].as_str().unwrap().contains("omit both"));
+            assert!(response["json"].get("verifier").is_none());
+            let response = live_pool_admin(&engine, "integrity-check", args, false);
+            assert_eq!(response["exit_code"], 2, "{response}");
+            assert!(response["error"].as_str().unwrap().contains("omit both"));
+        }
+    }
+
+    #[test]
     fn live_pool_integrity_check_uses_mounted_owner_state() {
         let (engine, _td) = temp_fs();
         {
@@ -10387,8 +10443,6 @@ mod tests {
             json!({
                 "backing_dir": "/run/tidefs/pools/ignored-by-owner",
                 "devices": ["/dev/ignored-by-owner"],
-                "max_records": 4,
-                "max_bytes": 4096,
             }),
             true,
         );

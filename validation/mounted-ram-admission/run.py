@@ -49,12 +49,12 @@ class Pool:
         assert p.returncode == 0, (args, p.stdout, p.stderr)
         return p.stdout
 
-    def mount(self, phase, *args):
+    def mount(self, phase, *args, devices=None):
         assert self.owner is None and not mounted(self.mnt)
         log = self.row / f'{phase}.log'
         with log.open('xb') as out:
             self.owner = sp.Popen([self.cli, 'pool', 'import', self.name, '--foreground',
-                                   '--mountpoint', self.mnt, '--devices', self.member, *args], stdin=sp.DEVNULL,
+                                   '--mountpoint', self.mnt, '--devices', *(devices or (self.member,)), *args], stdin=sp.DEVNULL,
                                   stdout=out, stderr=sp.STDOUT, env=self.env)
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline and self.owner.poll() is None:
@@ -78,8 +78,34 @@ class Pool:
             os.fsync(f.fileno())
         self.export()
 
+    def status(self, *, text=False):
+        # Only the JSON form carries the structured owner_busy refusal.
+        args = [self.cli, 'pool', 'status', self.name]
+        if not text:
+            args.append('--json')
+        for _ in range(40):
+            reply = sp.run(args, env=self.env, text=True, capture_output=True, timeout=5)
+            if reply.returncode == 0:
+                return reply.stdout if text else json.loads(reply.stdout)
+            if text:
+                busy = 'live Pool owner busy or unavailable; retry pool status'
+                assert busy in reply.stderr and self.owner.poll() is None, reply.stderr
+            else:
+                status = json.loads(reply.stdout)
+                assert status.get('kind') == 'owner_busy' and status.get('retryable') is True, status
+            time.sleep(.025)
+        raise AssertionError(('status remained busy', reply.stdout, reply.stderr))
+
+    def activity(self, **expected):
+        status = self.status()
+        activity = status['mounted_read_cache']['activity']
+        assert activity is not None, status
+        for key, value in expected.items():
+            assert activity[key] == value, (expected, activity)
+        return activity
+
     def assert_status(self, admission, has_payload):
-        status = json.loads(self.ctl('pool', 'status', self.name, '--json'))
+        status = self.status()
         assert status['mounted_cache_host_admission'] == admission, status
         payload = status['mounted_read_cache']
         inode = status['mounted_inode_cache']
@@ -92,7 +118,8 @@ class Pool:
         else:
             assert 0 < inode['retained_bytes'], inode
             if has_payload:
-                assert payload['datasets'] == [dict(dataset_id=ROOT, retained_bytes=len(self.payload))], payload
+                [row] = payload['datasets']
+                assert row['dataset_id'] == ROOT and len(self.payload) <= row['retained_bytes'] <= len(self.payload) + 1024, payload
             else:
                 assert payload['retained_bytes'] == 0, payload
 
@@ -104,7 +131,19 @@ class Pool:
         return f
 
     def export(self):
-        self.ctl('pool', 'export', self.name)
+        # Draining after a successful unmount can outlast an admin turn.
+        # Only retry this explicit refusal, with the original owner alive.
+        deadline = time.monotonic() + 30
+        while True:
+            reply = sp.run([self.cli, 'pool', 'export', self.name], env=self.env,
+                           text=True, capture_output=True, timeout=60)
+            if reply.returncode == 0:
+                break
+            if (self.owner.poll() is not None or time.monotonic() >= deadline
+                    or f"pool '{self.name}' export refused: FUSE path {self.mnt}" not in reply.stderr
+                    or 'was detached but its carrier is still draining;' not in reply.stderr):
+                raise AssertionError((reply.stdout, reply.stderr))
+            print('waiting for the detached FUSE carrier to drain', flush=True)
         assert self.owner.wait(timeout=45) == 0 and not mounted(self.mnt)
         self.owner = None
 
@@ -184,12 +223,16 @@ def replacement(cli, scratch, expected):
         sp.run(['sync', '-f', pool.mnt], check=True, timeout=120)
         pool.export()
 
-        def retained(want):
-            status = json.loads(pool.ctl('pool', 'status', pool.name, '--json'))
+        def retained(want, overhead=None):
+            status = pool.status()
             assert status['mounted_cache_host_admission'] == 'reserved', status
             data = status['mounted_read_cache']
             assert data['limit_bytes'] == PAYLOAD_LIMIT and data['dataset_limit_bytes'] == PAYLOAD_LIMIT // 2, data
-            assert data['retained_bytes'] == want, (want, data)
+            observed = data['retained_bytes'] - want
+            assert 0 <= observed <= 32 << 10, (want, data)
+            if overhead is not None:
+                assert observed == overhead, (want, data)
+            return observed
 
         pool.mount('replacement')
         with ExitStack() as reads:
@@ -203,23 +246,36 @@ def replacement(cli, scratch, expected):
             for i in range(1, bound):
                 read_file(i)
             before = short + (bound - 1) * regular
-            retained(before)
+            table = retained(before)
+            if expected == 'protect':
+                pool.activity(hits=0, misses=bound, fills=bound, fill_bytes=before,
+                              hit_bytes=0, refused_fills=0, evictions=0)
             # Keep the original FUSE handle and its userspace entry, but
             # drop this file's clean Linux page before the reuse read.
             os.posix_fadvise(hot.fileno(), 0, short, os.POSIX_FADV_DONTNEED)
             assert os.pread(hot.fileno(), short, 0) == contents(0)
-            retained(before)
+            retained(before, table)
             read_file(bound)
-            retained(before if expected == 'protect' else bound * regular)
+            retained(before if expected == 'protect' else bound * regular, table)
+            if expected == 'protect':
+                counters = pool.activity(hits=1, misses=bound + 1, hit_bytes=short,
+                                         fills=bound + 1, fill_bytes=before + regular,
+                                         evictions=1, evicted_bytes=regular, invalidations=0)
+                text = pool.status(text=True)
+                assert all(f'{key}={value}' in text.split() for key, value in counters.items()), text
             with paths[0].open('r+b', buffering=0) as writer:
                 changed = b'z' * short
                 assert writer.write(changed) == short
                 os.fsync(writer.fileno())
             os.posix_fadvise(hot.fileno(), 0, short, os.POSIX_FADV_DONTNEED)
             assert os.pread(hot.fileno(), short, 0) == changed
+            if expected == 'protect':
+                pool.activity(invalidations=1, hits=1, misses=bound + 2, fills=bound + 2)
         pool.export()
         pool.mount('reopen')
-        retained(0)
+        retained(0, 0)
+        if expected == 'protect':
+            assert not any(pool.activity().values())
         assert paths[0].read_bytes() == changed and paths[bound].read_bytes() == contents(bound)
         pool.export()
         print(f'{expected}: exact FUSE reads, refill at the same cap, write invalidation and reopen', flush=True)
@@ -252,7 +308,7 @@ def attribute_budget(cli, scratch):
         b.mount('bypassed', *options)
 
         def weight(pool, admission):
-            status = json.loads(pool.ctl('pool', 'status', pool.name, '--json'))
+            status = pool.status()
             assert status['mounted_cache_host_admission'] == admission, status
             data = status['mounted_inode_cache']
             assert data['retained_bytes'] <= data['dataset_limit_bytes'], data
@@ -315,7 +371,7 @@ def name_budget(cli, scratch):
         b.mount('bypassed', *options)
 
         def weight(pool, admission):
-            status = json.loads(pool.ctl('pool', 'status', pool.name, '--json'))
+            status = pool.status()
             assert status['mounted_cache_host_admission'] == admission, status
             data = status['mounted_inode_cache']
             assert data['retained_bytes'] <= data['dataset_limit_bytes'], data
@@ -372,7 +428,7 @@ def strict_negative_names(cli, scratch):
         policy = configure('one')
 
         def weight():
-            status = json.loads(pool.ctl('pool', 'status', pool.name, '--json'))
+            status = pool.status()
             assert status['mounted_cache_host_admission'] == 'reserved', status
             data = status['mounted_inode_cache']
             assert data['retained_bytes'] <= data['dataset_limit_bytes'], data
@@ -422,7 +478,7 @@ def expired_name_budget(cli, scratch):
         b.mount('bypassed', *options)
 
         def weight(pool, admission):
-            status = json.loads(pool.ctl('pool', 'status', pool.name, '--json'))
+            status = pool.status()
             assert status['mounted_cache_host_admission'] == admission, status
             data = status['mounted_inode_cache']
             assert data['retained_bytes'] <= data['dataset_limit_bytes'], data
@@ -504,17 +560,7 @@ def rollback_observation_limit(cli, scratch, mode):
 
 
 def retained_datasets(pool, category, limit):
-    # Retry only a typed refusal from a concurrent owner turn.
-    for _ in range(40):
-        reply = sp.run([pool.cli, 'pool', 'status', pool.name, '--json'],
-                       env=pool.env, text=True, capture_output=True, timeout=5)
-        status = json.loads(reply.stdout)
-        if reply.returncode == 0:
-            break
-        assert status.get('kind') == 'owner_busy' and status.get('retryable') is True, status
-        time.sleep(.025)
-    else:
-        raise AssertionError(('status remained busy', status))
+    status = pool.status()
     assert status['mounted_cache_host_admission'] == 'reserved', status
     data = status[category]
     assert data['limit_bytes'] == limit and data['dataset_limit_bytes'] == limit // 2, data
@@ -546,7 +592,9 @@ def sibling_budget(cli, scratch):
 
     def retained(expected):
         rows = retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT)
-        assert rows == expected, (expected, rows)
+        assert rows.keys() == expected.keys(), (expected, rows)
+        assert all(want <= rows[key] <= want + (32 << 10) for key, want in expected.items()), (expected, rows)
+        return rows
 
     with ExitStack() as cleanup:
         cleanup.callback(pool.close)
@@ -576,32 +624,89 @@ def sibling_budget(cli, scratch):
         with ExitStack() as noisy:
             with (quiet / 'keep').open('rb', buffering=0) as hot:
                 assert hot.read(len(quiet_data)) == quiet_data
-                retained({dataset: len(quiet_data)})
+                quiet_charge = retained({dataset: len(quiet_data)})[dataset]
                 for i, path in enumerate(paths):
                     fd = noisy.enter_context(path.open('rb', buffering=0))
                     data = contents(i)
                     assert fd.read(len(data)) == data, i
                     if i in (0, count - 1):
-                        retained({ROOT: (i + 1) * size, dataset: len(quiet_data)})
-                retained({ROOT: after_replace, dataset: len(quiet_data)})
+                        assert retained({ROOT: (i + 1) * size, dataset: len(quiet_data)})[dataset] == quiet_charge
+                before = retained({ROOT: after_replace, dataset: len(quiet_data)})
+                assert before[dataset] == quiet_charge
                 os.posix_fadvise(hot.fileno(), 0, len(quiet_data), os.POSIX_FADV_DONTNEED)
                 assert os.pread(hot.fileno(), len(quiet_data), 0) == quiet_data
-                retained({ROOT: after_replace, dataset: len(quiet_data)})
+                assert retained({ROOT: after_replace, dataset: len(quiet_data)}) == before
+                pool.activity(hits=1, hit_bytes=len(quiet_data), fills=count + 2,
+                              evictions=1, evicted_bytes=size)
 
             pool.ctl('fs', 'umount', target)
             assert not mounted(quiet) and mounted(pool.mnt)
             assert_locked(policy / 'slot-0', True)
             retained({ROOT: after_replace})
+            pool.activity(hits=1, hit_bytes=len(quiet_data), fills=count + 2)
             pool.ctl('fs', 'mount', target, quiet, '--read-only')
             assert mounted(quiet)
             retained({ROOT: after_replace})
             with (quiet / 'keep').open('rb', buffering=0) as reopened:
                 assert reopened.read(len(quiet_data)) == quiet_data
+                pool.activity(hits=1, hit_bytes=len(quiet_data), fills=count + 3)
                 retained({ROOT: after_replace, dataset: len(quiet_data)})
         pool.export()
         assert_locked(policy / 'slot-0', False)
     print(f'{count + 1} exact reads: noisy payload {count * size} -> {after_replace} bytes; '
           f'sibling kept {len(quiet_data)} bytes and released them on unmount', flush=True)
+
+
+def table_charge(cli, scratch, control):
+    pool = Pool(cli, Path(tempfile.mkdtemp(prefix='table-charge-', dir=scratch)) / 'pool', b't')
+    size = 4 << 10
+    paths = [pool.mnt / f'table-{i}' for i in range(32)]
+    with ExitStack() as cleanup:
+        cleanup.callback(pool.close)
+        configure('one')
+        pool.seed()
+        pool.mount('fill-files')
+        for i, path in enumerate(paths):
+            assert path.write_bytes(bytes((i + 1,)) * size) == size
+        sp.run(['sync', '-f', pool.mnt], check=True, timeout=120)
+        pool.export()
+        pool.mount('charge', '--options', 'noatime')
+        def charged():
+            rows = retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT)
+            assert not rows or rows.keys() == {ROOT}, rows
+            return rows.get(ROOT, 0)
+        def opened(i, reads):
+            fd = reads.enter_context(paths[i].open('rb', buffering=0))
+            assert fd.read(size) == bytes((i + 1,)) * size, i
+        assert charged() == 0
+        with ExitStack() as first, ExitStack() as rest:
+            opened(0, first)
+            start = charged()
+            for i in range(1, len(paths)):
+                opened(i, rest)
+            peak = charged()
+            assert (start == size and peak == len(paths) * size) if control else (
+                0 < start - size < peak - len(paths) * size), (start, peak)
+            rest.close()
+            # This ordinary root carrier may keep clean copies after close.
+            # Withdraw the cached generations through real mounted writes.
+            for i, path in enumerate(paths[1:], 1):
+                assert path.write_bytes(bytes((i + 33,)) * size) == size
+            after_trim = charged()
+            assert after_trim == size + peak - len(paths) * size, after_trim
+            first.close()
+        assert paths[0].write_bytes(b'z' * size) == size
+        assert charged() == 0
+        with ExitStack() as refill:
+            reopened = refill.enter_context(paths[0].open('rb', buffering=0))
+            assert reopened.read(size) == b'z' * size
+            assert charged() == start
+        print(json.dumps(dict(first=start, full=peak, after_trim=after_trim,
+                              table_bytes=peak - len(paths) * size, drained=0)), flush=True)
+        pool.export()
+        pool.mount('reopen', '--read-only')
+        assert paths[-1].read_bytes() == bytes((len(paths) + 32,)) * size
+        pool.export()
 
 
 def pool_payload_budget(cli, scratch, refill=False):
@@ -613,12 +718,11 @@ def pool_payload_budget(cli, scratch, refill=False):
     small = 4 << 10
     resident = 256 * small if refill else 0
     limit = PAYLOAD_LIMIT // 2
-    count = limit // size
-    assert count * size + request == limit
+    headroom = 24 << 10  # Leave room for each full dataset's retained tables.
     waiting_data = b'w' * request
 
     def batch(directory, seed):
-        weight = limit - (resident if directory == full else 0)
+        weight = limit - headroom - (resident if directory == full else 0)
         for i in range((weight + size - 1) // size):
             length = min(size, weight - i * size)
             yield directory / f'entry-{i}', bytes(((seed + i) % 256,)) * length
@@ -629,7 +733,9 @@ def pool_payload_budget(cli, scratch, refill=False):
 
     def retained(expected):
         rows = retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT)
-        assert rows == expected, (expected, rows)
+        assert rows.keys() == expected.keys(), (expected, rows)
+        assert all(want <= rows[key] <= want + (32 << 10) for key, want in expected.items()), (expected, rows)
+        return rows
 
     with ExitStack() as cleanup:
         cleanup.callback(pool.close)
@@ -667,7 +773,7 @@ def pool_payload_budget(cli, scratch, refill=False):
                 for path, data in batch(directory, seed):
                     fd = reads.enter_context(path.open('rb', buffering=0))
                     assert fd.read(len(data)) == data, path
-                charges[dataset] = limit - (resident if dataset == full_id else 0)
+                charges[dataset] = limit - headroom - (resident if dataset == full_id else 0)
                 retained(charges)
 
             if refill:
@@ -677,20 +783,43 @@ def pool_payload_budget(cli, scratch, refill=False):
                 charges[waiting_id] = resident
                 retained(charges)
 
+            before = retained(charges)
+            assert PAYLOAD_LIMIT - sum(before.values()) < request - (small if refill else 0), before
             pending = other_reads.enter_context((waiting / 'keep').open('rb', buffering=0))
             assert pending.read(request) == waiting_data
-            os.posix_fadvise(pending.fileno(), 0, request, os.POSIX_FADV_DONTNEED)
-            assert os.pread(pending.fileno(), request, 0) == waiting_data
-            retained(charges)
-            print('Pool full: two exact reads from third dataset without changing any charge', flush=True)
+            # No displacement on first touch, not even a local victim.
+            assert retained(charges) == before
+            pool.activity(hits=0, refused_fills=1, sibling_evictions=0)
+
+            def reread():
+                os.posix_fadvise(pending.fileno(), 0, request, os.POSIX_FADV_DONTNEED)
+                assert os.pread(pending.fileno(), request, 0) == waiting_data
+
+            reread()
+            # The donor retains its tables; the receiver may also replace
+            # one 4 KiB entry at the entry-count limit.
+            after = retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT)
+            donors = [key for key in (ROOT, full_id) if before[key] - after[key] == size]
+            assert len(donors) == 1, (before, after)
+            donor = donors[0]
+            assert all(before[key] == after[key] for key in (ROOT, full_id) if key != donor)
+            retained_waiting = request + (resident - small if refill else 0)
+            assert retained_waiting <= after[waiting_id] <= retained_waiting + (32 << 10)
+            filled = pool.activity(hits=0, refused_fills=1, sibling_evictions=1,
+                                   evictions=1 + int(refill),
+                                   evicted_bytes=size + (small if refill else 0))
+            reread()
+            pool.activity(hits=1, hit_bytes=request, fills=filled['fills'],
+                          misses=filled['misses'], sibling_evictions=1)
+            assert retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT) == after
             full_reads.close()
             pool.ctl('fs', 'umount', full_target)
             assert not mounted(full) and mounted(pool.mnt) and mounted(waiting)
             assert_locked(policy / 'slot-0', True)
-            retained({ROOT: limit, **({waiting_id: resident} if refill else {})})
-            os.posix_fadvise(pending.fileno(), 0, request, os.POSIX_FADV_DONTNEED)
-            assert os.pread(pending.fileno(), request, 0) == waiting_data
-            retained({ROOT: limit, waiting_id: request + (resident - small if refill else 0)})
+            assert retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT) == {
+                k: v for k, v in after.items() if k != full_id}
+            reread()
+            pool.activity(hits=2, hit_bytes=2 * request, sibling_evictions=1)
         pool.export()
         assert_locked(policy / 'slot-0', False)
 
@@ -705,15 +834,11 @@ def pool_payload_budget(cli, scratch, refill=False):
             assert path.read_bytes() == data, path
         pool.export()
         assert_locked(policy / 'slot-0', False)
-    if refill:
-        print('PASS: denied refill kept the full working set; after unmount the same descriptor '
-              'replaced one 4 KiB entry with 64 KiB; all three reopened exact', flush=True)
-    else:
-        print('PASS: 32 MiB filled by two datasets; third read without retention, then charged 64 KiB '
-              'on the original descriptor after unmount; all three reopened exact', flush=True)
+    print('PASS: first miss preserved every charge; repeat took one cold sibling entry; '
+          'two exact hits across unmount, all three datasets reopened', flush=True)
 
 
-def sibling_inode_budget(cli, scratch):
+def sibling_inode_budget(cli, scratch, control):
     pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-sibling-inodes-', dir=scratch)) / 'pool', b'i')
     print('fixture:', pool.row, flush=True)
     target, quiet = pool.name + '/quiet', pool.mnt / 'quiet'
@@ -729,6 +854,22 @@ def sibling_inode_budget(cli, scratch):
 
     def inode_weights():
         return retained_datasets(pool, 'mounted_inode_cache', INODE_LIMIT)
+
+    def activity():
+        arc = pool.status()['mounted_inode_cache']['activity']
+        assert arc['hits'] == arc['t1_hits'] + arc['t2_hits'], arc
+        assert max(arc['b1_hits'], arc['b2_hits']) <= arc['misses'], arc
+        return arc
+
+    def residency():
+        inode = pool.status()['mounted_inode_cache']
+        now = inode['residency']
+        charge = now['record_bytes'] + now['table_bytes'] + now['history_bytes']
+        assert 0 < charge <= inode['retained_bytes'], inode
+        assert now['table_bytes'] > 0 and now['t1_entries'] + now['t2_entries'] > 0, now
+        if now['b1_entries'] + now['b2_entries']:
+            assert now['history_bytes'] > 0, now
+        return now
 
     with ExitStack() as cleanup:
         cleanup.callback(pool.close)
@@ -746,39 +887,127 @@ def sibling_inode_budget(cli, scratch):
         sp.run(['sync', '-f', pool.mnt], check=True, timeout=120)
         pool.export()
 
-        pool.mount('pressure', '--options', 'noatime')
+        pool.mount('pressure', '--coherency', 'strict', '--options', 'noatime')
         assert mounted(quiet)
         assert_locked(policy / 'slot-0', True)
         assert os.getxattr(sentinel, key) == value(count)
         before = inode_weights()
         quiet_charge = before[dataset]
         assert quiet_charge >= size, before
+        initial = activity()
+        pressure = []
         for i, path in enumerate(paths):
             assert os.getxattr(path, key) == value(i), i
             rows = inode_weights()
             assert rows[dataset] == quiet_charge and set(rows) == {ROOT, dataset}, rows
+            pressure.append(rows[ROOT])
         # A hundred light names can fit. Requiring a near-full inode charge
         # makes this a byte-pressure test, not just a pair of mounts.
         assert cap - 2 * size < rows[ROOT] <= cap, rows
-        assert os.getxattr(sentinel, key) == value(count)
+        # Reuse the last large record after the allowance filled. Avoid
+        # name walks and check every value, including any uncached replies.
+        expected = value(count - 1)
+        with paths[-1].open('rb', buffering=0) as hot:
+            fd = hot.fileno()
+            assert os.getxattr(fd, key) == expected
+            start = activity()
+            samples = []
+            run_start = time.perf_counter_ns()
+            for _ in range(256):
+                begin = time.perf_counter_ns()
+                actual = os.getxattr(fd, key)
+                samples.append(time.perf_counter_ns() - begin)
+                assert actual == expected
+            elapsed = time.perf_counter_ns() - run_start
+            end = activity()
+            print('repeated attribute:', json.dumps(dict(
+                probes={k: end[k] - v for k, v in start.items()},
+                reads_per_second=round(1e9 * len(samples) / elapsed),
+                p95_us=sorted(samples)[(95 * len(samples) - 1) // 100] / 1000)), flush=True)
+            if control:
+                assert end['hits'] == start['hits'] and end['misses'] > start['misses'], (start, end)
+                assert end['budget_refusals'] > start['budget_refusals']
+            else:
+                assert start['evictions'] > initial['evictions'], (start, initial)
+                assert end['hits'] > start['hits'] and end['misses'] == start['misses'], (start, end)
+                assert end['budget_refusals'] == start['budget_refusals']
+            assert inode_weights()[dataset] == quiet_charge
+        loaded = activity()
+        assert loaded['misses'] > initial['misses'] and loaded['insertions'] > initial['insertions'], loaded
+        with sentinel.open('rb', buffering=0) as opened:
+            # No path walk on either probe: count hits in the child, not
+            # incidental parent lookups while traversing its mountpoint.
+            assert os.getxattr(opened.fileno(), key) == value(count)
+            warm = activity()
+            assert os.getxattr(opened.fileno(), key) == value(count)
+            reused = activity()
+            assert reused['t2_hits'] > warm['t2_hits'] and reused['misses'] == warm['misses'], (warm, reused)
         before_unmount = inode_weights()
+        if not control:
+            both = residency()
         pool.ctl('fs', 'umount', target)
         assert not mounted(quiet) and mounted(pool.mnt)
         assert_locked(policy / 'slot-0', True)
         assert inode_weights() == {ROOT: before_unmount[ROOT]}
+        detached = activity()
+        assert all(detached[k] >= v for k, v in reused.items()), (reused, detached)
+        text = pool.status(text=True)
+        fields = text.split('inode ARC since import: ', 1)[1].splitlines()[0].split()
+        assert all(f'{key}={value}' in fields for key, value in detached.items()), (text, detached)
+        if not control:
+            root_only = residency()
+            assert root_only['record_bytes'] + size <= both['record_bytes'], (both, root_only)
+            assert root_only['t2_entries'] < both['t2_entries'], (both, root_only)
+            fields = text.split('inode ARC now: ', 1)[1].splitlines()[0].split()
+            assert all(f'{k}={v}' in fields for k, v in root_only.items()), (text, root_only)
+            print('inode ARC residency:', json.dumps([both, root_only]), flush=True)
         pool.ctl('fs', 'mount', target, quiet, '--read-only')
         assert mounted(quiet)
-        after_mount = inode_weights()
-        assert os.getxattr(sentinel, key) == value(count)
-        reopened = inode_weights()
-        # Mounting can itself consult the mountpoint on the root filesystem.
-        # The child's refill must not change the root's retained charge.
+        # Resolve the mountpoint before sampling the child refill. Read its
+        # xattr through the open descriptor, with no second parent lookup.
+        with sentinel.open('rb', buffering=0) as opened:
+            after_mount = inode_weights()
+            assert os.getxattr(opened.fileno(), key) == value(count)
+            reopened = inode_weights()
         assert after_mount[ROOT] > cap - 2 * size, (before_unmount, after_mount)
         assert reopened[ROOT] == after_mount[ROOT] and reopened[dataset] >= size, (after_mount, reopened)
+        assert activity()['misses'] > detached['misses']
+        if not control:
+            assert residency()['record_bytes'] >= root_only['record_bytes'] + size
+        print('inode ARC before child detach:', json.dumps(reused), flush=True)
+        # Keep a large value alongside a small one while replacing and
+        # removing the latter. A hit must not return a previous value or list.
+        with paths[-1].open('r+b', buffering=0) as opened:
+            fd = opened.fileno()
+            small = 'user.revision'
+            os.setxattr(fd, small, b'first', flags=os.XATTR_CREATE)
+            assert os.getxattr(fd, small) == b'first'
+            assert {small, key.decode()} <= set(os.listxattr(fd))
+            os.setxattr(fd, small, b'next', flags=os.XATTR_REPLACE)
+            assert os.getxattr(fd, small) == b'next'
+            os.removexattr(fd, small)
+            assert small not in os.listxattr(fd)
+            try:
+                os.getxattr(fd, small)
+            except OSError as exc:
+                assert exc.errno == errno.ENODATA, exc
+            else:
+                raise AssertionError('removed attribute still readable')
+            assert os.getxattr(fd, key) == expected
+
+        # A separate read-only import must return the same authoritative bytes.
+        pool.export()
+        pool.mount('cold', '--read-only', '--coherency', 'strict')
+        assert activity()['misses'] < detached['misses']
+        assert os.getxattr(paths[0], key) == value(0)
+        assert os.getxattr(paths[-1], key) == value(count - 1)
+        assert small not in os.listxattr(paths[-1])
+        assert os.getxattr(sentinel, key) == value(count)
         pool.export()
         assert_locked(policy / 'slot-0', False)
     print(json.dumps(dict(reads=count, inode_limit=cap, before=before, pressure=rows,
-                          before_unmount=before_unmount, after_mount=after_mount, reopened=reopened)), flush=True)
+                          before_unmount=before_unmount, after_mount=after_mount, reopened=reopened,
+                          pressure_series=pressure)), flush=True)
 
 
 def inode_refill_budget(cli, scratch, expected):
@@ -829,14 +1058,18 @@ def inode_refill_budget(cli, scratch, expected):
         time.sleep(5.1)
         assert os.getxattr(roots[0], key) == value(0, root_size)
         os.stat(roots[0])
+        # Open before sampling the charge so the measured read cannot fill
+        # name or getattr reply tables as its TTL expires.
+        incoming = cleanup.enter_context(roots[-1].open('rb', buffering=0))
         for i, path in enumerate(siblings):
             assert os.getxattr(path, key) == value(i + 1025, sibling_size), path
         before = retained_datasets(pool, 'mounted_inode_cache', INODE_LIMIT)
         assert set(before) == {ROOT, *sibling_ids}, before
         assert sum(before.values()) > INODE_LIMIT - sibling_size, before
 
-        assert os.getxattr(roots[-1], key) == value(1024, incoming_size)
+        assert os.getxattr(incoming.fileno(), key) == value(1024, incoming_size)
         after = retained_datasets(pool, 'mounted_inode_cache', INODE_LIMIT)
+        incoming.close()
         assert set(after) == set(before), (before, after)
         assert all(after[id_] == before[id_] for id_ in sibling_ids), (before, after)
         released = before[ROOT] - after[ROOT]
@@ -854,10 +1087,215 @@ def inode_refill_budget(cli, scratch, expected):
     print(f'{expected}: exact FUSE xattrs at the inode allowance and after reopen', flush=True)
 
 
+def snapshot_budget(cli, scratch, expected):
+    work = Path(tempfile.mkdtemp(prefix='snapshot-ram-', dir=scratch))
+    print('fixture:', work, flush=True)
+    with ExitStack() as cleanup:
+        live, saved = Pool(cli, work / 'live', b'l'), Pool(cli, work / 'saved', b's')
+        cleanup.callback(live.close)
+        cleanup.callback(saved.close)
+        live.seed()
+        saved.seed()
+        saved.mount('create-snapshot')
+        saved.ctl('snapshot', 'create', f'{saved.name}@retained')
+        changed = b'x' * len(saved.payload)
+        with saved.file.open('wb', buffering=0) as f:
+            assert f.write(changed) == len(changed)
+            os.fsync(f.fileno())
+        saved.export()
+        slot = configure('one') / 'slot-0'
+        # Snapshot export's explicit store argument currently opens its
+        # fixed member path rather than accepting a device list.
+        store = saved.row / 'store'
+        member = store / '.tidefs-devices' / 'data0.img'
+        member.parent.mkdir(parents=True)
+        os.link(saved.member, member)
+
+        @contextmanager
+        def snapshot(phase, admission):
+            log = saved.row / f'{phase}.log'
+            with log.open('xb') as f:
+                saved.owner = sp.Popen([
+                    cli, 'snapshot', 'export', f'{saved.name}@retained', saved.mnt, '--store', store,
+                ], stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, env=saved.env)
+            deadline = time.monotonic() + 30
+            while not mounted(saved.mnt):
+                assert saved.owner.poll() is None and time.monotonic() < deadline, log.read_text()
+                time.sleep(.025)
+            try:
+                options = sp.check_output(['findmnt', '-rnf', '-M', saved.mnt, '-o', 'OPTIONS'],
+                                          text=True, timeout=5).strip().split(',')
+                assert 'ro' in options, options
+                if expected != 'control':
+                    assert f'snapshot export: cache host admission {admission}' in log.read_text(), log.read_text()
+                with saved.file.open('rb', buffering=0) as f:
+                    assert f.read() == saved.payload
+                    yield f
+            finally:
+                sp.run(['umount', '--no-canonicalize', saved.mnt], check=True, timeout=15)
+                assert saved.owner.wait(timeout=30) == 0 and not mounted(saved.mnt), log.read_text()
+                saved.owner = None
+
+        live.mount('hold-slot')
+        with ExitStack() as reads:
+            live.read(reads, 'reserved')
+            with snapshot('while-slot-held', 'bypassed') as f:
+                assert_locked(slot, True)
+                reads.close()
+                live.export()
+                assert_locked(slot, False)
+                f.seek(0)
+                assert f.read() == saved.payload
+
+        with snapshot('fresh-snapshot', 'reserved'):
+            assert_locked(slot, expected != 'control')
+            live.mount('while-snapshot-open')
+            with ExitStack() as reads:
+                live.read(reads, 'reserved' if expected == 'control' else 'bypassed')
+            live.export()
+        assert_locked(slot, False)
+        saved.mount('live-reopen', '--read-only')
+        assert saved.file.read_bytes() == changed
+        saved.export()
+        assert_locked(slot, False)
+    print(f'{expected}: exact live and snapshot reads; snapshot holds shared slot: {expected != "control"}', flush=True)
+
+
+def rebuild_budget(cli, scratch, control):
+    work = Path(tempfile.mkdtemp(prefix='rebuild-ram-', dir=scratch))
+    with ExitStack() as stack:
+        live, mirror = Pool(cli, work / 'live', b'l'), Pool(cli, work / 'mirror', b'm')
+        stack.callback(mirror.close)
+        stack.callback(live.close)
+        live.seed()
+        missing = mirror.row / 'missing'
+        replacement = mirror.row / 'replacement'
+        for path in (mirror.member, missing, replacement):
+            with path.open('xb') as f:
+                f.truncate(128 << 20)
+        mirror.ctl('pool', 'create', mirror.name, '--file-devices', '--no-mount',
+                   '--redundancy', 'replicated=2', '--devices', missing, mirror.member)
+        mirror.mount('seed', devices=(missing, mirror.member))
+        with mirror.file.open('xb') as f:
+            assert f.write(mirror.payload) == len(mirror.payload)
+            f.flush()
+            os.fsync(f.fileno())
+        members = json.loads(mirror.ctl('device', 'status', mirror.name, '--json'))['members']
+        missing_guid = next(row['device_guid'] for row in members if row['runtime_locator'] == str(missing))
+        mirror.export()
+        missing.rename(mirror.row / 'detached')
+        slot = configure('one') / 'slot-0'
+        live.mount('hold-slot')
+        with ExitStack() as opened:
+            live.read(opened, 'reserved')
+            mirror.mount('degraded-full', '--read-only', '--rebuild-only')
+            admission = 'not_configured' if control else 'bypassed'
+            with ExitStack() as recovering:
+                f = mirror.read(recovering, admission)
+                pid = mirror.owner.pid
+                assert_locked(slot, True)
+                try:
+                    (mirror.mnt / 'forbidden').write_bytes(b'no')
+                except OSError as e:
+                    assert e.errno == errno.EROFS, e
+                else:
+                    raise AssertionError('degraded mount admitted a write')
+                opened.close()
+                live.export()
+                assert_locked(slot, False)
+                assert os.pread(f.fileno(), len(mirror.payload), 0) == mirror.payload
+                assert mirror.owner.pid == pid
+                mirror.assert_status(admission, control)
+            mirror.export()
+
+        mirror.mount('degraded-fresh', '--read-only', '--rebuild-only')
+        with ExitStack() as opened:
+            mirror.read(opened, 'not_configured' if control else 'reserved')
+            assert_locked(slot, not control)
+            live.mount('while-rebuild-holds')
+            live.read(opened, 'reserved' if control else 'bypassed')
+            result = json.loads(mirror.ctl('device', 'rebuild', mirror.name, missing_guid,
+                                           replacement, '--json'))
+            assert result['status'] == 'completed' and result['topology_committed'] is True, result
+            assert result['namespace_read_only'] is True and result['objects_failed'] == 0, result
+            assert result['objects_rebuilt'] == result['verified_receipt_count'] > 0, result
+            assert mirror.file.read_bytes() == mirror.payload
+        live.export()
+        mirror.export()
+        assert_locked(slot, False)
+        mirror.mount('successor', '--read-only', devices=(mirror.member, replacement))
+        assert mirror.file.read_bytes() == mirror.payload
+        mirror.export()
+        assert_locked(slot, False)
+    print(f'PASS: degraded mount retained {64 << 10 if control else 0} payload bytes on a full host; '
+          'exact read-only reads, fresh admission, receipt-backed rebuild and exact reopen', flush=True)
+
+
+def strict_root_remount(cli, scratch, control):
+    work = Path(tempfile.mkdtemp(prefix='strict-root-remount-', dir=scratch))
+    with ExitStack() as stack:
+        root, neighbor = Pool(cli, work / 'root', b'r'), Pool(cli, work / 'neighbor', b'n')
+        stack.callback(neighbor.close)
+        stack.callback(root.close)
+        root.seed()
+        neighbor.seed()
+        slot = configure('one') / 'slot-0'
+        root.mount('strict', '--coherency', 'strict', '--options', 'noatime')
+        pid = root.owner.pid
+        with root.file.open('rb', buffering=0) as f:
+            assert f.read() == root.payload
+            root.assert_status('reserved', False)
+        assert_locked(slot, True)
+        old = root.mnt
+        sp.run(['umount', '--no-canonicalize', old], check=True, timeout=15)
+        assert not mounted(old) and root.owner.poll() is None
+        root.mnt = work / 'replacement'
+        root.mnt.mkdir()
+        root.file = root.mnt / 'payload'
+        root.ctl('filesystem', 'mount', root.name, root.mnt)
+        assert mounted(root.mnt) and not mounted(old)
+        status = json.loads(root.ctl('pool', 'status', root.name, '--json'))
+        assert status['pid'] == pid and status['mountpoint'] == str(root.mnt), status
+        with root.file.open('rb', buffering=0) as f, ExitStack() as reads:
+            assert f.read() == root.payload
+            root.assert_status('reserved', control)
+            assert_locked(slot, True)
+            neighbor.mount('under-remount')
+            neighbor.read(reads, 'bypassed')
+        root.export()
+        assert_locked(slot, False)
+        with ExitStack() as reads:
+            neighbor.read(reads, 'bypassed')
+        neighbor.export()
+        neighbor.mount('after-remount-export')
+        with ExitStack() as reads:
+            neighbor.read(reads, 'reserved')
+        neighbor.export()
+        root.mount('cold-read-only', '--read-only')
+        with ExitStack() as reads:
+            root.read(reads, 'reserved')
+        root.export()
+    print(f'PASS: strict root replacement retained {64 << 10 if control else 0} payload bytes; '
+          'same owner, same host slot, and exact independent reopens', flush=True)
+
+
 def main(cli, scratch, replacement_expected, attributes=False, names=False, siblings=False,
          sibling_inodes=False, pool_payload=False, refused_refill=False, expired_names=False,
-         strict_negative=False, rollback_observations=None, inode_refill=None):
+         strict_negative=False, rollback_observations=None, inode_refill=None, snapshot_ram=None,
+         root_remount=None, rebuild_ram=None, charge=None):
     require_private_runtime()
+    if charge:
+        table_charge(cli, scratch, charge == 'control')
+        return
+    if rebuild_ram:
+        rebuild_budget(cli, scratch, rebuild_ram == 'control')
+        return
+    if root_remount:
+        strict_root_remount(cli, scratch, root_remount == 'control')
+        return
+    if snapshot_ram:
+        snapshot_budget(cli, scratch, snapshot_ram)
+        return
     if inode_refill:
         inode_refill_budget(cli, scratch, inode_refill)
         return
@@ -868,7 +1306,7 @@ def main(cli, scratch, replacement_expected, attributes=False, names=False, sibl
         pool_payload_budget(cli, scratch, refused_refill)
         return
     if sibling_inodes:
-        sibling_inode_budget(cli, scratch)
+        sibling_inode_budget(cli, scratch, sibling_inodes == 'control')
         return
     if siblings:
         sibling_budget(cli, scratch)
@@ -1058,16 +1496,27 @@ if __name__ == '__main__':
                       help='verify payload isolation across two datasets in one live Pool')
     mode.add_argument('--sibling-inodes', action='store_true',
                       help='verify inode weight isolation and release across two mounted datasets')
+    mode.add_argument('--sibling-inodes-control', dest='sibling_inodes', action='store_const', const='control',
+                      help='expect repeated misses on the build before local inode replacement')
+    mode.add_argument('--table-charge', choices=('funded', 'control'),
+                      help='measure retained table charge and release on a mounted dataset')
     mode.add_argument('--pool-payload', action='store_true',
                       help='verify the aggregate payload ceiling across three mounted datasets')
     mode.add_argument('--refused-refill', action='store_true',
                       help='keep an occupied working set when a refill would exceed the Pool ceiling')
     mode.add_argument('--inode-refill', choices=('protected', 'control'),
                       help='check inode replacement when FUSE replies share the allowance')
+    mode.add_argument('--snapshot-ram', choices=('shared', 'control'),
+                      help='check shared host admission for read-only snapshot mounts')
+    mode.add_argument('--rebuild-ram', choices=('shared', 'control'),
+                      help='check host cache admission while a mirror is degraded')
+    mode.add_argument('--strict-root-remount', choices=('preserved', 'control'),
+                      help='check payload retention and host RAM across a strict root remount')
     mode.add_argument('--rollback-observations', choices=('bounded', 'below-limit', 'control'),
                       help='check live rollback below or above the FUSE observation limit')
     args = parser.parse_args()
     main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
          args.replacement, args.attributes, args.names, args.siblings, args.sibling_inodes,
          args.pool_payload, args.refused_refill, args.expired_names, args.strict_negative,
-         args.rollback_observations, args.inode_refill)
+         args.rollback_observations, args.inode_refill, args.snapshot_ram,
+         args.strict_root_remount, args.rebuild_ram, args.table_charge)

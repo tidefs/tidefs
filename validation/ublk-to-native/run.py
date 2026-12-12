@@ -333,7 +333,7 @@ def ordinary_receipt_arms(opts, dst, disk):
     if not (0 < old_generation < generation and 0 < old_birth < birth):
         raise SystemExit('earlier captured selector is not a published predecessor')
     root_key = span[pos + 104:pos + 136]
-    root = reservation = old_root_len = None
+    root = reservation = None
     named = map_root = leaf = data = None
     maps, leaves = {}, {}
     frame = 0
@@ -343,11 +343,9 @@ def ordinary_receipt_arms(opts, dst, disk):
         payload = frame + 96
         if key == root_key and span[payload:payload + 8] == b'TFSPOOL1':
             root = payload
-            root_len = length
         if struct.unpack_from('<Q', span, frame + 16)[0] == old_birth:
             if key != span[pos + 56:pos + 88] or span[payload:payload + 8] != b'TFSPRC3\0':
                 raise SystemExit('earlier selector did not name an intact receipt frame')
-            old_root_len = struct.unpack_from('<Q', span, payload + 60)[0]
         if span[payload:payload + 8] == b'TFSVOL02' and struct.unpack_from('<Q', span, payload + 18)[0] == 8388608:
             named = payload
         # These fixture arms nick one genuine referenced object in each
@@ -381,7 +379,7 @@ def ordinary_receipt_arms(opts, dst, disk):
         ('bad-volume', [(named_fault, bytes([span[named] ^ 0x80]))], named_fault),
         *((f'bad-{kind}', [(294912 + at, bytes([span[at] ^ 0x80]))], 294912 + at)
           for kind, at in (('map', map_root), ('leaf', leaf), ('data', data))),
-        ('mismatched-root', [(offset, older) for offset in offsets], 'length' if old_root_len != root_len else 'digest'),
+        ('mismatched-root', [(offset, older) for offset in offsets], root_fault),
         ('bad-reservation', [(reservation_fault, bytes([span[reservation] ^ 0x80]))], reservation_fault),
         ('no-choice', [(offset, bytes(80)) for offset in offsets], None),
     ):

@@ -10,10 +10,11 @@
 # fsync operations over real pool storage with intent-log crash
 # consistency.  The old bootstrap synthetic-root mode is retired.
 #
-# Tier: Tier 5/6 mounted Linux 7.0 kernel VFS (QEMU guest + kernel
+# Tier: Tier 5/6 mounted the pinned stable Linux kernel VFS (QEMU guest + kernel
 # module load + mounted VFS read/write + no-daemon residency).
 {
   pkgs,
+  linuxKernelStable,
   tidefsPackage,
 }:
 
@@ -25,7 +26,7 @@ let
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="/root/ai/state/tidefs/kernel-dev/shared/linux-7.0/build/arch/x86/boot/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     MODULE_DIR="''${TIDEFS_KERNEL_VFS_MODULE_DIR:-/root/ai/tmp/tidefs-kmod-posix-vfs/module-out}"
     POSIX_VFS_KO="''${TIDEFS_KERNEL_VFS_MODULE_KO:-}"
@@ -45,7 +46,7 @@ Usage: tidefs-kmod-long-haul-soak [--hours HOURS] [--health-interval SECS]
        [--ops-per-phase N] [--pool-disk-mb N] [--keep-tmp]
 
 Kernel POSIX VFS long-haul soak validation.
-Boots Linux 7.0 QEMU, creates a pool on virtio-blk devices, loads
+Boots the pinned stable Linux QEMU, creates a pool on virtio-blk devices, loads
 kmod-posix-vfs, mounts via the kernel VFS module, and runs a mixed
 metadata/data workload (create, mkdir, symlink, rename, unlink, write,
 read, truncate, fsync) with periodic health snapshots.
@@ -486,7 +487,7 @@ INITSCRIPT
   "ops_per_phase": $OPS_PER_PHASE,
   "pool_disk_mb": $POOL_DISK_MB,
   "mode": "pool-backed-kernel-vfs",
-  "validation_tier": "Tier 5/6 mounted Linux 7.0 kernel VFS",
+  "validation_tier": "Tier 5/6 mounted the pinned stable Linux kernel VFS",
   "pass": $PASS_COUNT,
   "fail": $FAIL_COUNT,
   "blocked": $BLOCKED_COUNT,

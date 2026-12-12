@@ -339,6 +339,10 @@ fn repair_receipt_status_from_mounted(
     evidence: &MountedContentPlacementEvidence,
 ) -> RepairMountedReceiptEvidenceStatus {
     match evidence {
+        #[cfg(feature = "root-bound-allocation-trial")]
+        MountedContentPlacementEvidence::DetachedBirth { generation } => {
+            RepairMountedReceiptEvidenceStatus::ReceiptUnavailable { expected_generation: Some(*generation) }
+        }
         MountedContentPlacementEvidence::SparseHole => {
             RepairMountedReceiptEvidenceStatus::SparseHole
         }

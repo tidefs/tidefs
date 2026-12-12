@@ -24,9 +24,8 @@ static int exact_member(int fd, const char *member) {
 
 /* A test-only gate before the real member sync. Do not stop the process:
  * requests on other FUSE sessions and the owner workers stay runnable. */
-static int stall_member(int fd, int second_gate) {
+static int stall_member_path(int fd, int second_gate, const char *member) {
     static atomic_flag taken[2] = {ATOMIC_FLAG_INIT, ATOMIC_FLAG_INIT};
-    const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
     const char *arm = getenv(second_gate ? "TIDEFS_TEST_SYNC_ARM" : "TIDEFS_TEST_STALL_ARM");
     const char *ready = getenv(second_gate ? "TIDEFS_TEST_SYNC_READY" : "TIDEFS_TEST_STALL_READY");
     const char *release = getenv(second_gate ? "TIDEFS_TEST_SYNC_RELEASE" : "TIDEFS_TEST_STALL_RELEASE");
@@ -50,6 +49,10 @@ static int stall_member(int fd, int second_gate) {
     if (byte == 'e' && getenv("TIDEFS_TEST_STALL_FAIL_SYNC")) return 1;
     if (byte != 'g') _exit(192);
     return 0;
+}
+
+static int stall_member(int fd, int second_gate) {
+    return stall_member_path(fd, second_gate, getenv("TIDEFS_TEST_STALL_MEMBER"));
 }
 
 /* Observe only the unique payload witness on the exact member. B's marker
@@ -81,11 +84,35 @@ static void after_member_write(const void *buf, ssize_t written) {
     errno = previous_errno;
 }
 
+static ssize_t selector_write_error(const char *marker_path) {
+    int marker = open(marker_path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (marker < 0 || close(marker)) _exit(191);
+    errno = EIO;
+    return -1;
+}
+
 ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
     ssize_t (*real)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
     if (!real) _exit(199);
     int probe = before_member_write(fd, buf, count);
+    /* Match the first normal selector write, not the prepare witness. */
+    const char *fault = getenv("TIDEFS_TEST_SELECTOR_WRITE_ERROR_MARKER");
+    const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
+    const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
+    static atomic_flag selector_fault = ATOMIC_FLAG_INIT;
+    static atomic_flag peer_fault = ATOMIC_FLAG_INIT;
+    const char *peer = getenv("TIDEFS_TEST_SELECTOR_WRITE_ERROR_PEER");
+    const char *peer_marker = getenv("TIDEFS_TEST_SELECTOR_WRITE_ERROR_PEER_MARKER");
+    int at_selector = arm && count == 80 &&
+        (offset == 282624 || offset == 286720) && !access(arm, F_OK);
+    int match = at_selector && fault && member && exact_member(fd, member);
+    int before = getenv("TIDEFS_TEST_FAIL_BEFORE_SELECTOR") != NULL;
+    if (before && at_selector && peer && peer_marker && exact_member(fd, peer) &&
+        !atomic_flag_test_and_set(&peer_fault)) return selector_write_error(peer_marker);
+    if (before && match && !atomic_flag_test_and_set(&selector_fault)) return selector_write_error(fault);
     ssize_t result = real(fd, buf, count, offset);
+    if (match && !before && result == 80 && !atomic_flag_test_and_set(&selector_fault))
+        return selector_write_error(fault);
     if (probe && result > 0 && (size_t)result == count) after_member_write(buf, result);
     return result;
 }
@@ -93,6 +120,15 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset) {
 ssize_t write(int fd, const void *buf, size_t count) {
     ssize_t (*real)(int, const void *, size_t) = dlsym(RTLD_NEXT, "write");
     if (!real) _exit(199);
+    // Fail before even the header so the other member can hold the only
+    // complete new reservation regardless of guest/device write caching.
+    const unsigned char *header = buf;
+    if (getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && count == 96 &&
+        !memcmp(header, "VLOSREC1", 8) && !memcmp(header + 56, "TFSPRGHW", 8) &&
+        stall_member(fd, 0)) {
+        errno = EIO;
+        return -1;
+    }
     int probe = before_member_write(fd, buf, count);
     ssize_t result = real(fd, buf, count);
     if (probe && result > 0 && (size_t)result == count) after_member_write(buf, result);
@@ -134,6 +170,11 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
         int leaf = !strcmp(manifest, "volume-leaf");
         if (map || leaf || second_receipt || !strcmp(manifest, "receipt")) {
             const char *path = getenv((map || leaf) ? "TIDEFS_TEST_STALL_MAP_OFFSET" : "TIDEFS_TEST_STALL_RECEIPT_OFFSET");
+            const char *peer = map ? getenv("TIDEFS_TEST_STALL_MAP_PEER") : NULL;
+            if (peer && exact_member(fd, peer)) {
+                member = peer;
+                path = getenv("TIDEFS_TEST_STALL_MAP_PEER_OFFSET");
+            }
             const char *magic = map ? "TFSVMAP1" : leaf ? "TFSVSP01" : "TFSPRC3\0";
             const char *bytes = buf;
             size_t start = result >= 104 && !memcmp(bytes + 96, magic, 8) ? 96 : 0;
@@ -144,8 +185,15 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
                 if (!target || fscanf(target, "%llu", &wanted) != 1 || fclose(target)) _exit(197);
                 static atomic_uint reads = 0;
                 if ((unsigned long long)offset + start == wanted
-                    && atomic_fetch_add(&reads, 1) == (unsigned)second_receipt
-                    && stall_member(fd, 0)) _exit(196);
+                    && atomic_fetch_add(&reads, 1) == (unsigned)second_receipt) {
+                    const char *short_marker = map ? getenv("TIDEFS_TEST_SHORT_MAP_MARKER") : NULL;
+                    if (short_marker) {
+                        int marker = open(short_marker, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+                        if (marker < 0 || close(marker)) _exit(197);
+                        return result - 1;
+                    }
+                    if (stall_member_path(fd, 0, member)) _exit(196);
+                }
             }
             return result;
         }
@@ -162,6 +210,11 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
             int64_t seen = -1;
             int64_t payload = offset + start;
             int initial = atomic_compare_exchange_strong(&first, &seen, payload);
+            const char *trace = getenv("TIDEFS_TEST_OLD_MANIFEST_READS");
+            if (trace && (initial || seen == payload)) {
+                int log = open(trace, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+                if (log < 0 || write(log, "r", 1) != 1 || close(log)) _exit(197);
+            }
             if ((!strcmp(manifest, "first") ? initial : !initial && seen == payload)
                 && stall_member(fd, 0)) _exit(196);
         }
@@ -173,10 +226,22 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
     return real(fd, buf, count, offset);
 }
 
+static void count_cold_member_sync(int fd) {
+    const char *path = getenv("TIDEFS_TEST_COLD_SYNC_LOG");
+    const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
+    const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
+    if (!path || !member || !arm || access(arm, F_OK) || !exact_member(fd, member)) return;
+    int saved = errno;
+    int log = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+    if (log < 0 || write(log, "s", 1) != 1 || close(log)) _exit(191);
+    errno = saved;
+}
+
 int fsync(int fd) {
     int (*real)(int) = dlsym(RTLD_NEXT, "fsync");
     if (!real) _exit(193);
-    if (!getenv("TIDEFS_TEST_PLACED_B") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
+    count_cold_member_sync(fd);
+    if (!getenv("TIDEFS_TEST_PLACED_B") && !getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
                                                     || getenv("TIDEFS_TEST_STALL_MANIFEST") != NULL)) {
         errno = EIO;
         return -1;
@@ -187,7 +252,8 @@ int fsync(int fd) {
 int fdatasync(int fd) {
     int (*real)(int) = dlsym(RTLD_NEXT, "fdatasync");
     if (!real) _exit(194);
-    if (!getenv("TIDEFS_TEST_PLACED_B") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
+    count_cold_member_sync(fd);
+    if (!getenv("TIDEFS_TEST_PLACED_B") && !getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && stall_member(fd, getenv("TIDEFS_TEST_STALL_READ") != NULL
                                                     || getenv("TIDEFS_TEST_STALL_MANIFEST") != NULL)) {
         errno = EIO;
         return -1;

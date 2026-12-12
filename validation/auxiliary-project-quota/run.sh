@@ -4,8 +4,8 @@ set -eu
 umask 077
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 case ${1-}:${2-}:${3-} in
-    /*:/*:|/*:/*:race|/*:/*:growth-refusal|/*:/*:growth-refusal-new-root|/*:/*:growth-retry|/*:/*:growth-retry-stale|/*:/*:reuse|/*:/*:reuse-short|/*:/*:reuse-boundary|/*:/*:removed-pack|/*:/*:selective-pressure|/*:/*:selective-pressure-s3|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:detach-missing|/*:/*:detach-refused|/*:/*:live-refusal-detach|/*:/*:unlink-refusal-detach|/*:/*:retire-header|/*:/*:retire-header-refusal|/*:/*:retire-header-s3|/*:/*:link-sync|/*:/*:link-sync-s3|/*:/*:link-readback-s3|/*:/*:shared-project|/*:/*:shared-contract|/*:/*:layered|/*:/*:quota-identity|/*:/*:hard-limits|/*:/*:live-hard-limits|/*:/*:quota-owner|/*:/*:live-quota-owner|/*:/*:payload-fault|/*:/*:busy-directory|/*:/*:anonymous-stage|/*:/*:readonly-tier|/*:/*:readonly-tier-s3|/*:/*:wait-interrupt|/*:/*:wait-interrupt-s3|/*:/*:readonly-unlink|/*:/*:readonly-unlink-s3|/*:/*:readonly-prefix|/*:/*:readonly-prefix-s3|/*:/*:readonly-prefix-stale-s3|/*:/*:verified-payload-s3|/*:/*:mirror-overflow-s3|/*:/*:mirror-stop-put|/*:/*:mirror-stop-get|/*:/*:mirror-stale-put|/*:/*:mirror-stale-get|/*:/*:canonical-slot-reuse|/*:/*:pack-start-refusal) ;;
-    *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|growth-refusal|growth-refusal-new-root|growth-retry|growth-retry-stale|reuse|reuse-short|reuse-boundary|removed-pack|selective-pressure|selective-pressure-s3|reuse-damaged|full|link-space|mirror-capacity|retire-sync|detach-missing|detach-refused|live-refusal-detach|unlink-refusal-detach|retire-header|retire-header-refusal|retire-header-s3|link-sync|link-sync-s3|link-readback-s3|shared-project|shared-contract|layered|quota-identity|hard-limits|live-hard-limits|quota-owner|live-quota-owner|payload-fault|busy-directory|anonymous-stage|readonly-tier|readonly-tier-s3|wait-interrupt|wait-interrupt-s3|readonly-unlink|readonly-unlink-s3|readonly-prefix|readonly-prefix-s3|readonly-prefix-stale-s3|verified-payload-s3|mirror-overflow-s3|mirror-stop-put|mirror-stop-get|mirror-stale-put|mirror-stale-get|canonical-slot-reuse|pack-start-refusal]' >&2; exit 2;;
+    /*:/*:|/*:/*:race|/*:/*:hole-refill|/*:/*:hole-refill-control|/*:/*:growth-refusal|/*:/*:growth-refusal-new-root|/*:/*:growth-retry|/*:/*:growth-retry-stale|/*:/*:reuse|/*:/*:reuse-short|/*:/*:reuse-boundary|/*:/*:removed-pack|/*:/*:selective-pressure|/*:/*:selective-pressure-s3|/*:/*:reuse-damaged|/*:/*:full|/*:/*:link-space|/*:/*:mirror-capacity|/*:/*:retire-sync|/*:/*:detach-missing|/*:/*:detach-refused|/*:/*:live-refusal-detach|/*:/*:unlink-refusal-detach|/*:/*:retire-header|/*:/*:retire-header-refusal|/*:/*:retire-header-s3|/*:/*:link-sync|/*:/*:link-sync-s3|/*:/*:link-readback-s3|/*:/*:shared-project|/*:/*:shared-inodes|/*:/*:shared-contract|/*:/*:layered|/*:/*:quota-identity|/*:/*:hard-limits|/*:/*:live-hard-limits|/*:/*:hard-inode-limits|/*:/*:quota-owner|/*:/*:live-quota-owner|/*:/*:retire-quota-owner|/*:/*:unmarked-quota-owner|/*:/*:legacy-quota-owner|/*:/*:stage-quota-identity|/*:/*:payload-fault|/*:/*:busy-directory|/*:/*:anonymous-stage|/*:/*:anonymous-write-eio|/*:/*:anonymous-sync-eio|/*:/*:anonymous-sync-eio-control|/*:/*:readonly-tier|/*:/*:readonly-tier-s3|/*:/*:wait-interrupt|/*:/*:wait-interrupt-s3|/*:/*:readonly-unlink|/*:/*:readonly-unlink-s3|/*:/*:readonly-prefix|/*:/*:readonly-prefix-s3|/*:/*:readonly-prefix-stale-s3|/*:/*:verified-payload-s3|/*:/*:mirror-overflow-s3|/*:/*:mirror-readback|/*:/*:mirror-stop-put|/*:/*:mirror-stop-get|/*:/*:mirror-stale-put|/*:/*:mirror-stale-get|/*:/*:canonical-slot-reuse|/*:/*:pack-start-refusal) ;;
+    *) echo 'usage: unshare --mount --propagation private sh run.sh /absolute/tidefsctl /absolute/new-scratch [race|hole-refill|hole-refill-control|growth-refusal|growth-refusal-new-root|growth-retry|growth-retry-stale|reuse|reuse-short|reuse-boundary|removed-pack|selective-pressure|selective-pressure-s3|reuse-damaged|full|link-space|mirror-capacity|retire-sync|detach-missing|detach-refused|live-refusal-detach|unlink-refusal-detach|retire-header|retire-header-refusal|retire-header-s3|link-sync|link-sync-s3|link-readback-s3|shared-project|shared-inodes|shared-contract|layered|quota-identity|hard-limits|live-hard-limits|hard-inode-limits|quota-owner|live-quota-owner|retire-quota-owner|unmarked-quota-owner|legacy-quota-owner|stage-quota-identity|payload-fault|busy-directory|anonymous-stage|anonymous-write-eio|anonymous-sync-eio|anonymous-sync-eio-control|readonly-tier|readonly-tier-s3|wait-interrupt|wait-interrupt-s3|readonly-unlink|readonly-unlink-s3|readonly-prefix|readonly-prefix-s3|readonly-prefix-stale-s3|verified-payload-s3|mirror-overflow-s3|mirror-readback|mirror-stop-put|mirror-stop-get|mirror-stale-put|mirror-stale-get|canonical-slot-reuse|pack-start-refusal]' >&2; exit 2;;
 esac
 test "${TIDEFS_TEST_ISOLATED_UBLK-}" = 1
 test "$(id -u)" = 0
@@ -20,7 +20,7 @@ test -x "$1"
 case ${3-} in
     *-s3) case ${TIDEFS_TEST_VERSITYGW-} in /*) test -x "$TIDEFS_TEST_VERSITYGW";; *) exit 2;; esac;;
 esac
-case ${3-} in link-space|readonly-tier|readonly-tier-s3|payload-fault) command -v strace >/dev/null;; esac
+case ${3-} in link-space|readonly-tier|readonly-tier-s3|payload-fault|shared-inodes|hard-inode-limits) command -v strace >/dev/null;; esac
 mkdir -m 700 -- "$2"
 root=$(realpath "$2")
 tier=$root/tier
@@ -36,7 +36,7 @@ trap cleanup EXIT
 truncate -s 64M "$root/tier.img"
 case ${3-} in full) reserved=0;; *) reserved=5;; esac
 case ${3-} in
-    layered|quota-identity|hard-limits|live-hard-limits|quota-owner|live-quota-owner) types=grpquota:prjquota; options=loop,grpquota,prjquota;;
+    layered|quota-identity|hard-limits|live-hard-limits|hard-inode-limits|quota-owner|live-quota-owner|retire-quota-owner|unmarked-quota-owner|legacy-quota-owner|stage-quota-identity) types=grpquota:prjquota; options=loop,grpquota,prjquota;;
     *) types=prjquota; options=loop,prjquota;;
 esac
 mkfs.ext4 -F -b 4096 -m "$reserved" -O quota,project -E "quotatype=$types" "$root/tier.img"
@@ -67,30 +67,39 @@ fi
 mkdir "$tier/a" "$tier/b"
 chattr -p 21 +P "$tier/a"
 cc -Wall -Wextra -Werror -o "$root/quota" "$here/quota.c"
-if [ "${3-}" = shared-project ] || [ "${3-}" = anonymous-stage ] || [ "${3-}" = shared-contract ]; then
+if [ "${3-}" = shared-project ] || [ "${3-}" = shared-inodes ] || [ "${3-}" = anonymous-stage ] || [ "${3-}" = shared-contract ]; then
     chattr -p 21 +P "$tier/b"
-    case ${3-} in shared-contract) shared_kib=32;; *) shared_kib=20;; esac
+    case ${3-} in shared-contract) shared_kib=32;; shared-inodes) shared_kib=64;; *) shared_kib=20;; esac
     "$root/quota" "$dev" 21 "$shared_kib"
+    if [ "${3-}" = shared-inodes ]; then "$root/quota" --inodes "$dev" 21 3; fi
 else
     chattr -p 22 +P "$tier/b"
-    case ${3-} in quota-owner|live-quota-owner) left_kib=20;; reuse|reuse-boundary|full|link-space|detach-missing|detach-refused) left_kib=40;; reuse-damaged) left_kib=52;; reuse-short|removed-pack|selective-pressure|selective-pressure-s3|readonly-prefix*|live-refusal-detach|unlink-refusal-detach) left_kib=28;; *) left_kib=16;; esac
+    case ${3-} in mirror-readback) left_kib=1024;; quota-owner|live-quota-owner|retire-quota-owner|unmarked-quota-owner|legacy-quota-owner|stage-quota-identity) left_kib=20;; reuse|reuse-boundary|full|link-space|detach-missing|detach-refused) left_kib=40;; reuse-damaged) left_kib=52;; anonymous-*-eio*|reuse-short|removed-pack|selective-pressure|selective-pressure-s3|readonly-prefix*|live-refusal-detach|unlink-refusal-detach) left_kib=28;; *) left_kib=16;; esac
     "$root/quota" "$dev" 21 "$left_kib"
     "$root/quota" "$dev" 22 40
 fi
-if [ "${3-}" = layered ] || [ "${3-}" = quota-identity ] || [ "${3-}" = hard-limits ] || [ "${3-}" = live-hard-limits ] || [ "${3-}" = quota-owner ] || [ "${3-}" = live-quota-owner ]; then
-    chgrp 24601 "$tier/a" "$tier/b"
-    chmod g+s "$tier/a" "$tier/b"
-    "$root/quota" --group "$dev" 24601 32
-fi
+case ${3-} in
+    layered|quota-identity|hard-limits|live-hard-limits|hard-inode-limits|quota-owner|live-quota-owner|retire-quota-owner|unmarked-quota-owner|legacy-quota-owner|stage-quota-identity)
+        chgrp 24601 "$tier/a" "$tier/b"
+        chmod g+s "$tier/a" "$tier/b"
+        group_kib=32
+        if [ "${3-}" = retire-quota-owner ]; then group_kib=48; fi
+        "$root/quota" --group "$dev" 24601 "$group_kib";;
+esac
 # Launch with CAP_SYS_RESOURCE. Only TideFS's pack writer should drop it.
 case ${3-} in
+    anonymous-*-eio*)
+        cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-stage-sync.so" "$here/hold-stage-sync.c" -ldl;;
+    mirror-readback)
+        cc -Wall -Wextra -Werror -fPIC -shared -DTIDEFS_COUNT_REALLOC -DTIDEFS_PROBE_MINIMUM \
+            -DTIDEFS_PROBE_BYTES=524288 -o "$root/readback-alloc.so" "$here/../auxiliary-pack-zvol/frame-alloc.c";;
     pack-start-refusal)
         cc -Wall -Wextra -Werror -fPIC -shared -o "$root/refuse-queue-open.so" "$here/refuse-queue-open.c" -ldl;;
     verified-payload-s3)
         cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-mirror-read.so" "$here/hold-mirror-read.c" -ldl;;
     wait-interrupt|wait-interrupt-s3)
         cc -Wall -Wextra -Werror -fPIC -shared -o "$root/wait-signal.so" "$here/wait-signal.c";;
-    race|growth-refusal|growth-refusal-new-root|growth-retry|growth-retry-stale|shared-project|shared-contract|layered|hard-limits|anonymous-stage|removed-pack)
+    race|hole-refill|hole-refill-control|growth-refusal|growth-refusal-new-root|growth-retry|growth-retry-stale|shared-project|shared-contract|layered|hard-limits|anonymous-stage|removed-pack)
         cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-edquot.so" "$here/hold-edquot.c";;
     link-sync|link-sync-s3|link-readback-s3|readonly-prefix*)
         cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-link-sync.so" "$here/hold-link-sync.c" -ldl;;
@@ -99,7 +108,7 @@ case ${3-} in
     retire-sync)
         cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-retire-sync.so" "$here/hold-retire-sync.c" -ldl;;
 esac
-if [ "${3-}" = anonymous-stage ] || [ "${3-}" = quota-identity ] || [ "${3-}" = live-hard-limits ] || [ "${3-}" = live-quota-owner ]; then
+if [ "${3-}" = anonymous-stage ] || [ "${3-}" = quota-identity ] || [ "${3-}" = live-hard-limits ] || [ "${3-}" = hard-inode-limits ] || [ "${3-}" = live-quota-owner ] || [ "${3-}" = unmarked-quota-owner ] || [ "${3-}" = legacy-quota-owner ] || [ "${3-}" = stage-quota-identity ]; then
     cc -Wall -Wextra -Werror -fPIC -shared -o "$root/hold-stage-sync.so" "$here/hold-stage-sync.c" -ldl
 fi
 if [ "$#" -eq 3 ]; then

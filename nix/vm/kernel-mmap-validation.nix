@@ -1,6 +1,6 @@
 # TideFS: kmod-posix-vfs mmap page-fault and msync validation in QEMU.
 #
-# Builds the kmod-posix-vfs kernel module against a Linux 7.0 kernel,
+# Builds the kmod-posix-vfs kernel module against a pinned stable Linux kernel,
 # boots a QEMU VM, loads the module, mounts a TideFS filesystem through
 # the kernel module, and exercises the mmap path:
 #   - page-fault read (MAP_SHARED read fault populates page)
@@ -21,17 +21,17 @@
 # crash, distributed coherency, or release-closure validation.
 #
 # Dependencies:
-#   - Linux 7.0 kernel with Rust-for-Linux support
+#   - the pinned stable Linux kernel with Rust-for-Linux support
 #   - kmod-posix-vfs .ko produced by out-of-tree build
 #   - Minimal initramfs with busybox, tidefsctl, the .ko, and the mmap test binary
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
   tidefsPackage,
 }:
 
 let
-  linuxPackages_7_0 = pkgs.linuxPackagesFor linuxKernel_7_0;
+  linuxPackagesStable = pkgs.linuxPackagesFor linuxKernelStable;
 
   # Self-contained C test binary for mmap operations.
   # Exercises: mmap MAP_SHARED read/write, msync MS_SYNC, munmap.
@@ -560,10 +560,10 @@ CEOF
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     LDD_BIN="${pkgs.lib.getBin pkgs.glibc}/bin/ldd"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
     MMAP_TEST="${mmapTestBin}/bin/tidefs-kmod-mmap-test"
     TIDEFSCTL="${tidefsPackage}/bin/tidefsctl"
 
@@ -576,7 +576,7 @@ Usage: tidefs-kmod-mmap-validation [--timeout SECONDS] [--keep-tmp] [--module PA
 
 Validate kmod-posix-vfs mmap operations (fault-read, fault-write,
 page_mkwrite, msync, munmap, truncate invalidation, and remount
-readback) in a reproducible Nix/QEMU Linux 7.0 environment. Produces
+readback) in a reproducible Nix/QEMU the pinned stable Linux environment. Produces
 tier-classified validation for mmap behavior.
 
 Options:

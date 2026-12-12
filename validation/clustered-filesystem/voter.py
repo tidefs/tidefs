@@ -3,6 +3,7 @@
 """Exercise installed three-voter admission and cold restart on real members."""
 import argparse
 from contextlib import ExitStack
+import ctypes
 import errno
 import json
 import os
@@ -14,7 +15,7 @@ import subprocess as sp
 import time
 from threading import Event
 
-from machine import root_generation, root_slots
+from machine import BLOCK, LABEL_AREA, root_generation, root_slots, windows
 from reply_cut import ObservationStreams, relays
 from seed import DATA, FS, POOL, Lab, durable, fingerprint, require
 
@@ -27,6 +28,12 @@ def wait_for(test, reason, seconds=12):
     while not test():
         require(time.monotonic() < until, reason)
         time.sleep(.05)
+
+
+def syncfs(fd):
+    if ctypes.CDLL(None, use_errno=True).syncfs(fd) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
 
 
 def main():
@@ -44,8 +51,8 @@ def main():
     p.add_argument('--mount-refused', action='store_true',
                    help='require release of an unused grant after the kernel refuses FUSE setup')
     p.add_argument("--mounted", action="store_true", help="exercise real quorum FUSE I/O and clean handback")
-    p.add_argument('--reply-cut', choices=('retry', 'abandon'),
-                   help='drop encrypted mutation replies; retry exactly or refuse unmount return')
+    p.add_argument('--reply-cut', choices=('retry', 'syncfs', 'abandon'),
+                   help='drop encrypted mutation replies; recover by fsync or syncfs, or abandon')
     p.add_argument('--observe-stream', action='store_true',
                    help='test bounded observation TLS reuse and force a warm stream closed')
     edit = p.add_mutually_exclusive_group()
@@ -57,9 +64,18 @@ def main():
                    help='measure durable overwrites of one range, then verify cold handback')
     p.add_argument('--exhaust-overwrite', action='store_true', help='fill the append carrier through Linux pwrite')
     p.add_argument('--exhaust-reply-cut', action='store_true', help='also lose the first capacity refusal reply')
+    p.add_argument('--small-follower', action='store_true',
+                   help='with --exhaust-overwrite, constrain only follower 2 and cold-start without the leader')
+    p.add_argument('--cold-takeover', choices=('overwrite', 'rename'),
+                   help='leave one allocator and five edit frames on a restarting follower')
     p.add_argument('--reclaim-follower', action='store_true',
                    help='run overwrite, cold catch-up and failover on a smaller reclaimable voter')
     args = p.parse_args()
+    if args.cold_takeover and (not args.mounted or args.mount_refused or args.interrupt_waiter
+            or args.overwrite or args.resize or args.rename_preflight or args.shared_directories
+            or args.reply_cut or args.observe_stream or args.exhaust_overwrite or args.measure_overwrite
+            or args.reclaim_follower):
+        p.error('--cold-takeover needs its own --mounted scenario')
     if sum((args.virtiofs, args.virtiofs_lost_reply, args.virtiofs_recall, args.virtiofs_retry)) > 1:
         p.error('select one virtiofs scenario')
     args.virtiofs |= args.virtiofs_lost_reply or args.virtiofs_recall or args.virtiofs_retry
@@ -74,6 +90,9 @@ def main():
         p.error('--reclaim-follower needs its own --mounted scenario')
     if args.exhaust_reply_cut and not args.exhaust_overwrite:
         p.error('--exhaust-reply-cut requires --exhaust-overwrite')
+    if args.small_follower and (not args.exhaust_overwrite or args.exhaust_reply_cut
+                                or args.interrupt_waiter or args.mount_refused):
+        p.error('--small-follower needs its own --mounted --exhaust-overwrite run')
     if args.exhaust_overwrite and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
                                    or args.reply_cut or args.observe_stream or args.measure_overwrite):
         p.error('--exhaust-overwrite needs its own --mounted scenario')
@@ -108,9 +127,11 @@ def main():
         return certs / name
 
     def enroll(i, slot):
-        if args.exhaust_overwrite:
+        if (args.exhaust_overwrite and (not args.small_follower or i == 2)) or (args.cold_takeover and i == 2):
             _, common = lab.member(i)
-            lab.run('pool', 'create', POOL, *common, '--file-devices', '--member-bytes', str((2 << 20) + (64 << 12)))
+            blocks = 59 if args.cold_takeover else 64
+            lab.run('pool', 'create', POOL, *common, '--file-devices',
+                    '--member-bytes', str(2 * LABEL_AREA + blocks * BLOCK))
             lab.run('filesystem', 'create', f'{POOL}/{FS}', *common)
         elif args.reclaim_follower and i == 2:
             _, common = lab.member(i)
@@ -292,7 +313,7 @@ def main():
         if args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry or streams is not None:
             stack.enter_context(relays(SLOTS, helpers['offers_alpn'], cutting, dropped, streams))
         floor = max(boundary(i)['committed']['index'] for i in SLOTS)
-        if args.reclaim_follower:
+        if args.reclaim_follower or args.small_follower or args.cold_takeover:
             for i in (1, 3):
                 start('mounted', i)
             wait_for(lambda: ready(0, (1, 3)), 'large pair failed to elect leader')
@@ -468,14 +489,59 @@ def main():
             return max((root_generation(s) for s, copy in zip(slots[:2], slots[2:])
                         if s == copy), default=0)
 
+        def kill(slot):
+            proc, _ = running.pop(slot)
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=5)
+
+        if args.cold_takeover:
+            member = seeded[2][1][0]
+            base = mirrored_generation(2)
+            source = mount / 'source'
+            expected = DATA[:7] + b'first' + DATA[12:]
+            with source.open('r+b', buffering=0) as opened:
+                fd = opened.fileno()
+                require(os.pwrite(fd, b'first', 7) == 5, 'short first write')
+                os.fsync(fd)
+                wait_for(lambda: mirrored_generation(2) == base + 2, 'first overwrite did not reach follower')
+                kill(2)
+                primary, backup = windows(member)
+                limit = int.from_bytes(primary[40:48], 'little')
+                require(primary == backup and primary[:8] == b'TIDEWIN1'
+                        and member.stat().st_size - LABEL_AREA - limit == 6 * BLOCK,
+                        'expected six frames beyond the abandoned window')
+                before = fingerprint(member)
+                if args.cold_takeover == 'overwrite':
+                    require(os.pwrite(fd, b'other', 7) == 5, 'short second write')
+                    os.fsync(fd)
+                    expected = DATA[:7] + b'other' + DATA[12:]
+                else:
+                    source.rename(mount / 'renamed')
+                    os.fsync(fd)
+                index = max(boundary(s)['committed']['index'] for s in (1, 3))
+                start('catchup', 2)
+                wait_for(lambda: boundary(2)['committed']['index'] >= index, 'follower missed committed edit')
+                if args.cold_takeover == 'overwrite':
+                    kill(2)
+                    refusal(2, 'NoSpace', holders=True)
+                    require(fingerprint(member) == before, 'failed replay changed the member during takeover')
+                else:
+                    wait_for(lambda: mirrored_generation(2) == base + 4, 'exact-fit rename was not mirrored')
+                    kill(2)
+                    start('exact-fit', 2)
+                    wait_for(lambda: ready(0), 'exact-fit rename did not reopen')
+                    require((mount / 'renamed').read_bytes() == expected, 'wrong rename result')
+                require(os.pread(fd, len(expected) + 1, 0) == expected, 'incorrect held file after replay')
+            sp.run(['umount', mount], timeout=10, check=True)
+            require(client.wait(timeout=15) == 0, f'writer did not return after replay: {log.read_text()}')
+            print(f'cold takeover {args.cold_takeover}: verified member, live read and handback', flush=True)
+            return
+
         if args.reclaim_follower:
             base = mirrored_generation(2)
             leader = next(i for i in (1, 3) if reported(i, 'confirmed a fresh majority'))
             large_peer = 4 - leader
-            def kill(slot):
-                proc, _ = running.pop(slot)
-                proc.kill()
-                proc.wait(timeout=5)
 
             def mirrored_small(minimum):
                 reported(2, 'holder service on')
@@ -525,10 +591,15 @@ def main():
         if args.exhaust_overwrite:
             base = {slot: mirrored_generation(slot) for slot in SLOTS}
             require(all(base.values()), 'seed must have mirrored roots')
+            if args.small_follower:
+                leader = next(i for i in (1, 3) if reported(i, 'confirmed a fresh majority'))
+                term = boundary(leader)['committed']['leader_id']
+                survivors = (2, 4 - leader)
             with (mount / 'source').open('r+b', buffering=0) as opened:
                 before = os.fstat(opened.fileno())
                 require(opened.read() == DATA, 'wrong low-space seed')
                 expected = DATA
+                refused = False
                 for i in range(16):
                     patch = (i + 1).to_bytes(4, 'little') + b'QA'
                     previous = max(boundary(slot)['committed']['index'] for slot in SLOTS)
@@ -537,8 +608,10 @@ def main():
                     images = {slot: fingerprint(seeded[slot][1][0]) for slot in SLOTS}
                     if args.exhaust_reply_cut and i == 7:
                         cutting.set()
-                        fail_with(errno.EIO, lambda: os.pwrite(opened.fileno(), patch, 7),
-                                  'a cut refusal reached Linux')
+                        # The lost reply could have advanced EOF. Once fsync
+                        # proves refusal, the next edit needs a fresh decision.
+                        fail_with(errno.EIO, lambda: os.pwrite(opened.fileno(), patch, len(expected)),
+                                  'a cut growth refusal reached Linux')
                         cutting.clear()
                         wait_for(lambda: all(boundary(slot)['committed']['index'] == previous + 1 for slot in SLOTS),
                                  'cut refusal did not commit exactly once')
@@ -546,6 +619,8 @@ def main():
                         fail_with(errno.EIO, lambda: os.pread(opened.fileno(), len(expected), 0),
                                   'unknown refusal did not keep the holder pinned')
                         os.fsync(opened.fileno())
+                        require(os.fstat(opened.fileno()).st_size == len(expected),
+                                'a refused extension changed the file size')
                         require(all(boundary(slot)['committed']['index'] == previous + 1 for slot in SLOTS),
                                 'resolving the lost refusal proposed another record')
                         previous += 1
@@ -555,40 +630,57 @@ def main():
                     except OSError as exc:
                         print(f'write {i + 1}: errno {exc.errno} ({exc.strerror})', flush=True)
                         require(i > 0 and exc.errno == errno.ENOSPC, 'full cluster failed without a definite ENOSPC')
+                        refused = True
                         break
                     require(written == len(patch), 'short write before space exhaustion')
                     os.fsync(opened.fileno())
+                    expected = DATA[:7] + patch + DATA[13:]
+                    if args.small_follower and i == 7:
+                        # The large pair can confirm the edit even if the small
+                        # member cannot apply its own durable journal. Force replay.
+                        wait_for(lambda: all(boundary(s)['committed']['index'] == previous + 1
+                                             for s in SLOTS), 'eighth commit did not reach all journals')
+                        print(f'write 8 synced; cold-starting {survivors} at index {previous + 1}', flush=True)
+                        break
                     # A durable commit index can be persisted before the
                     # follower applies the edit. Wait for its actual root.
                     wait_for(lambda: all(mirrored_generation(slot) == base[slot] + i + 2
                                          for slot in SLOTS), 'edit was not mirrored on each member')
-                    expected = DATA[:7] + patch + DATA[13:]
                 else:
                     raise RuntimeError('did not exhaust append space')
-                wait_for(lambda: all(boundary(slot)['committed']['index'] == previous + 1 for slot in SLOTS),
-                         'refused write was not one committed result')
-                fail_with(errno.ENOSPC, lambda: os.ftruncate(opened.fileno(), len(expected) + 1),
-                          'full truncate did not use a new operation after the refusal')
-                wait_for(lambda: all(boundary(slot)['committed']['index'] == previous + 2 for slot in SLOTS),
-                         'refused truncate was not one committed result')
-                require(all(fingerprint(seeded[slot][1][0]) == images[slot] for slot in SLOTS),
-                        'a refused edit wrote the member')
+                if refused:
+                    wait_for(lambda: all(boundary(slot)['committed']['index'] == previous + 1 for slot in SLOTS),
+                             'refused write was not one committed result')
+                    fail_with(errno.ENOSPC, lambda: os.ftruncate(opened.fileno(), len(expected) + 1),
+                              'full truncate did not use a new operation after the refusal')
+                    wait_for(lambda: all(boundary(slot)['committed']['index'] == previous + 2 for slot in SLOTS),
+                             'refused truncate was not one committed result')
+                    require(all(fingerprint(seeded[slot][1][0]) == images[slot] for slot in SLOTS),
+                            'a refused edit wrote the member')
+                if args.small_follower:
+                    require(all(boundary(s)['committed']['leader_id'] == term for s in SLOTS),
+                            'leadership changed during the capacity run')
+                    stop()
+                    for slot in survivors:
+                        start('full-pair', slot)
+                    wait_for(lambda: ready(term, survivors), 'small follower could not restore quorum')
                 require(os.pread(opened.fileno(), len(expected) + 1, 0) == expected,
-                        'refusal stranded reads or changed bytes')
-                require(os.fstat(opened.fileno()).st_ino == before.st_ino, 'inode changed at ENOSPC')
+                        'capacity run stranded reads or changed bytes')
+                require(os.fstat(opened.fileno()).st_ino == before.st_ino, 'inode changed under capacity pressure')
                 os.fsync(opened.fileno())
             sp.run(['umount', mount], timeout=10, check=True)
             require(client.wait(timeout=15) == 0, f'full holder did not return: {log.read_text()}')
             stop()
             for i in SLOTS:
                 start('full-cold', i)
-            wait_for(lambda: ready(0), 'no fresh majority after capacity refusal')
+            wait_for(lambda: ready(0), 'no fresh majority after capacity run')
             replacement, owner, log = start_mount(2)
             mounted.append((replacement, owner, log))
             require((replacement / 'source').read_bytes() == expected, 'full cluster lost acknowledged bytes')
             sp.run(['umount', replacement], timeout=10, check=True)
             require(owner.wait(timeout=15) == 0, f'full replacement did not return: {log.read_text()}')
-            print('cluster serving and returning the grant after confirmed ENOSPC', flush=True)
+            result = 'confirmed ENOSPC' if refused else 'eight synced overwrites'
+            print(f'cluster serving and returning the grant after {result}', flush=True)
             return
         if args.measure_overwrite:
             with (mount / 'source').open('r+b', buffering=0) as opened:
@@ -781,20 +873,28 @@ def main():
                             'replacement attempt rewrote the sealed filesystem')
                     print(f'unresolved reply {exchanges}: kernel stopped, replacement still fenced', flush=True)
                     return
-                os.fsync(captured if captured is not None else opened.fileno())
-                if captured is not None:
-                    require(os.pread(opened.fileno(), len(expected), 0) == expected,
-                            'directory fsync left the rename request pending')
+                if args.reply_cut == 'syncfs':
+                    via = 'syncfs'
+                    syncfs(opened.fileno())
+                else:
+                    via = 'directory fsync' if captured is not None else 'file fsync'
+                    os.fsync(captured if captured is not None else opened.fileno())
+                # Linux can return zero without forwarding syncfs. Check the
+                # pending holder before any other operation can resolve it.
+                require(os.pread(opened.fileno(), len(expected), 0) == expected,
+                        f'{via} did not restore the pending descriptor')
                 require(all(boundary(i)['committed']['index'] == previous + 1
                             and fingerprint(seeded[i][1][0]) == fingerprints[i] for i in SLOTS),
                         'exact retry appended or republished the mutation')
                 if args.resize:
+                    os.fsync(opened.fileno())
+                    fail_with(errno.EIO, lambda: os.pwrite(opened.fileno(), b'X', 0),
+                              'a second sync cleared the committed resize fence')
                     fail_with(errno.EIO,
                               lambda: os.pwritev(opened.fileno(), [b'APP'], 0, os.RWF_APPEND),
                               'append used the stale kernel EOF after resize recovery')
                     require(os.pread(opened.fileno(), len(expected) + 3, 0) == expected,
                             'refused post-recovery append changed file bytes')
-                via = 'directory fsync' if captured is not None else 'file fsync'
                 print(f'lost reply {exchanges}: {via} did not republish the committed edit', flush=True)
             else:
                 mutate()
@@ -820,6 +920,8 @@ def main():
                 require(exc.errno == errno.EIO, f'minority read returned {exc}')
             else:
                 raise RuntimeError('minority served a retained FD')
+            if args.reply_cut == 'syncfs':
+                fail_with(errno.EIO, lambda: syncfs(opened.fileno()), 'minority acknowledged syncfs')
             if writable:
                 fail_with(errno.EIO, lambda: os.pwrite(opened.fileno(), b'NO', 0), 'minority admitted a write')
             if args.resize:

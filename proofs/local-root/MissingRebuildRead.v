@@ -68,3 +68,113 @@ Print Assumptions no_read_without_strict_authority_and_manifest.
 Print Assumptions ordinary_read_requires_exact_generation.
 Print Assumptions advanced_generation_requires_the_exact_same_payload_transition.
 Print Assumptions verified_rebuild_prefix_can_serve_the_manifest.
+
+(* The recovery-only owner retains the authenticated source allocation. A
+   prepared candidate alone is not a new selection; only an exact, durable
+   candidate and a committed pair of receipts can select the new roster. *)
+Inductive CopyStage := SourceOnly | CandidateSynced | PairSelected.
+Definition prepare_copy (s : CopyStage) (source_exact candidate_synced : bool) :=
+  match s with
+  | SourceOnly => if source_exact && candidate_synced then CandidateSynced else SourceOnly
+  | _ => s
+  end.
+Definition select_copy (s : CopyStage) (receipts_committed : bool) :=
+  match s with
+  | CandidateSynced => if receipts_committed then PairSelected else CandidateSynced
+  | _ => s
+  end.
+Theorem retaining_source_selects_only_a_verified_durable_pair : forall a b c,
+  select_copy (prepare_copy SourceOnly a b) c = PairSelected <->
+    a = true /\ b = true /\ c = true.
+Proof. intros [] [] []; simpl; intuition discriminate. Qed.
+Print Assumptions retaining_source_selects_only_a_verified_durable_pair.
+
+(* Completion is historical status, not an active handoff. A writer may use
+   the normal full-pair checkpoint only on the committed successor roster. *)
+Definition completed_roster (complete stable successor fenced : bool) :=
+  complete && stable && successor && negb fenced.
+Theorem incomplete_rosters_do_not_checkpoint : forall c s r f,
+  completed_roster c s r f = true <-> c = true /\ s = true /\ r = true /\ f = false.
+Proof. intros [] [] [] []; simpl; intuition discriminate. Qed.
+Print Assumptions incomplete_rosters_do_not_checkpoint.
+
+(* Only the surviving member can nominate a root from the immediately
+   preceding pair. The selected, strictly verified root names candidates;
+   a nomination cannot make an object outside that history reclaimable or
+   release anything still reachable in the live or pinned graph. *)
+Definition historical_nomination (complete survivor prior_pair selected verified : bool) :=
+  complete && survivor && prior_pair && selected && verified.
+Definition may_retire_from_predecessor (nomination named protected : bool) :=
+  nomination && named && negb protected.
+Theorem predecessor_nomination_never_overrides_protection : forall c s p a v n r,
+  may_retire_from_predecessor (historical_nomination c s p a v) n r = true <->
+    c = true /\ s = true /\ p = true /\ a = true /\ v = true /\ n = true /\ r = false.
+Proof. intros [] [] [] [] [] [] []; simpl; intuition discriminate. Qed.
+Print Assumptions predecessor_nomination_never_overrides_protection.
+
+(* The normal immutable omission requires at most one birth per slot. The
+   completed rebuild leaves one additional receipt, not another payload. The
+   checker supplies strict frame/replay, both rosters and equal payload; the
+   owner supplies an unreachable name with no protected birth. The inventory
+   may erase precisely these births, not arbitrary history under their keys. *)
+From Coq Require Import List.
+Import ListNotations.
+Definition retained_source_inventory (payload receipts : list nat)
+    (current_body current_copy : nat) (verified free : bool) :=
+  match payload, receipts with
+  | [b], [p; s] => verified && free && (b =? current_body) && (s =? current_copy)
+                    && (b <? p) && (p <? s)
+  | _, _ => false
+  end.
+Theorem retained_source_omits_only_the_checked_births : forall bodies copies b s v free,
+  retained_source_inventory bodies copies b s v free = true ->
+  exists p, bodies = [b] /\ copies = [p;s] /\ b < p < s /\ v = true /\ free = true.
+Proof.
+  intros bodies copies b s v free.
+  destruct bodies as [|body [|? ?]], copies as [|old [|cur [|? ?]]]; simpl; try discriminate.
+  repeat rewrite andb_true_iff. intros [[[[[V F] B] S] L] R].
+  apply Nat.eqb_eq in B, S; apply Nat.ltb_lt in L, R. subst. exists old; auto.
+Qed.
+Print Assumptions retained_source_omits_only_the_checked_births.
+
+(* A selected hold on either member excludes the subject from both plans.
+   If one copy is already absent, its selected inventory must authenticate
+   the missing receipt before the other member may omit its copy. *)
+Definition mirror_release (held_left held_right peer_present omission_verified : bool) :=
+  negb (held_left || held_right) && (peer_present || omission_verified).
+Theorem mirror_release_requires_both_free l r p v :
+  mirror_release l r p v = true <-> l = false /\ r = false /\ (p = true \/ v = true).
+Proof. destruct l,r,p,v; simpl; intuition discriminate. Qed.
+Print Assumptions mirror_release_requires_both_free.
+
+(* A deferred file nomination is not evidence that the file queue can be
+   acknowledged. A deferred named nomination also retains its entire ancestry:
+   one unproved name vetoes a plan even when all other names were checked. *)
+Inductive checkpoint_observation := LiveChecked | PriorRetirement | DeferredHistory.
+Definition handles_name o := match o with DeferredHistory => false | _ => true end.
+Definition completes_file o left right :=
+  match o with LiveChecked => left && right | _ => false end.
+Theorem deferred_name_vetoes_plan observations :
+  In DeferredHistory observations -> forallb handles_name observations = false.
+Proof. induction observations as [|x xs IH]; simpl; [tauto|]. intros [H|H];
+  [subst; reflexivity|rewrite (IH H), andb_false_r; reflexivity]. Qed.
+Theorem completed_file_requires_both_inventories o l r : completes_file o l r = true ->
+  o = LiveChecked /\ l = true /\ r = true.
+Proof. destruct o,l,r; simpl; intuition discriminate. Qed.
+Print Assumptions deferred_name_vetoes_plan.
+Print Assumptions completed_file_requires_both_inventories.
+
+(* Consider both quotes before the first write. When the same immutable
+   name is still present on both members, a failed quote must not turn it
+   into a known split. This is not atomic installation: the first durable
+   selector still needs its omission witness if the second is interrupted. *)
+Definition admit_named_quotes (shared attempted_left attempted_right ready_left ready_right : bool) :=
+  negb (shared && attempted_left && attempted_right) || (ready_left && ready_right).
+Theorem refused_peer_preserves_shared_name l r :
+  l = false \/ r = false -> admit_named_quotes true true true l r = false.
+Proof. destruct l,r; simpl; intuition discriminate. Qed.
+Theorem prior_split_does_not_veto_peer a b l r :
+  admit_named_quotes false a b l r = true.
+Proof. reflexivity. Qed.
+Print Assumptions refused_peer_preserves_shared_name.
+Print Assumptions prior_split_does_not_veto_peer.

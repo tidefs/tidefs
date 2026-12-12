@@ -275,7 +275,7 @@ done:
 }
 
 static int tidefs_rw_init_req(struct blk_mq_tag_set *set, struct request *rq,
-			     unsigned int hctx_idx, unsigned int node)
+			     unsigned int hctx_idx, int node)
 {
 	struct tidefs_rw_request *pdu = blk_mq_rq_to_pdu(rq);
 

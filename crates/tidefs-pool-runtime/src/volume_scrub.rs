@@ -158,7 +158,11 @@ impl VolumeScrub {
                 let Some(&span) = self.payloads.last() else {
                     break;
                 };
-                check_volume_span_length(span, load(span.reference)?)?;
+                if span.pack_page.is_some() {
+                    load_volume_span(&runtime.pool, span)?;
+                } else {
+                    check_volume_span_length(span, load(span.reference)?)?;
+                }
                 self.payloads.pop();
                 self.report.payloads += 1;
             }

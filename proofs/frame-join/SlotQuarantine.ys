@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+# Run from gateware/frame/rtl. Use the actual slot after FSM optimization:
+# checking before recoding would miss loss of the reserved state decoder.
+read_verilog -sv tidefs_*.sv
+synth_ecp5 -top tidefs_join_slot -run begin:map_ram
+
+# For a mapped netlist read the matching simulation cells and the slot,
+# then run `script ... mapped:` instead of synthesizing the RTL again.
+mapped:
+hierarchy -check -top tidefs_join_slot
+proc
+flatten
+opt_clean
+opt_expr
+opt_clean
+check -assert
+# A synthesized flop's power-up value must not exclude the upset under test.
+setattr -unset init w:*
+select -module tidefs_join_slot
+
+# No reachability assumptions on the other registers or the environment.
+# An upset can coincide with a ready consumer, an abort, or a fresh arm.
+sat -verify -seq 1 -set lifecycle 3 \
+    -prove armed_now 0 -prove closed_now 0 -prove released_now 0 \
+    -prove reg_write_ok 0 -prove reg_read_ok 0 -prove reg_read_data 0 \
+    -prove accepted 0 -prove rejected 0 -prove receipt_take 0 -prove receipt_discard 0 \
+    -prove read_offer 0 -prove completion_offer 0 -prove sample[257:256] 0
+
+# Sampling the reserved word sets the fault. The induction step does not
+# constrain the state bits: even a subsequent valid encoding stays fenced.
+sat -verify -seq 2 -set-at 1 lifecycle 3 -set-at 1 sideband[259] 0 \
+    -prove-skip 1 -prove lifecycle_fault 1
+sat -verify -seq 2 -set-at 1 lifecycle_fault 1 -set-at 1 sideband[259] 0 \
+    -prove-skip 1 -prove lifecycle_fault 1
+sat -verify -seq 1 -set lifecycle_fault 1 \
+    -prove armed_now 0 -prove closed_now 0 -prove released_now 0 \
+    -prove reg_write_ok 0 -prove reg_read_ok 0 -prove reg_read_data 0 \
+    -prove accepted 0 -prove rejected 0 -prove receipt_take 0 -prove receipt_discard 0 \
+    -prove read_offer 0 -prove completion_offer 0 -prove sample[257:256] 0
+sat -verify -seq 2 -set-at 1 sideband[259] 1 -prove-skip 1 \
+    -prove lifecycle_fault 0 -prove lifecycle 0

@@ -2,18 +2,15 @@
 //! Prepared immutable graph of a single aligned overwrite. No persistent I/O.
 use super::{
     blake3, dirty,
-    ordinary_volume::{Objects, Usage},
+    ordinary_object::Objects,
+    ordinary_volume::Usage,
     record_wire::name_key,
     volume_keys_wire as keys,
     volume_map_wire::{self as map, Leaf, Node, Reference, Span},
     volume_root_wire::{map_level, Volume, BLOCK, LEAF_BLOCKS},
 };
+use crate::ordinary::publish::{NewObject, ObjectRef};
 use kernel::{error::code, prelude::*};
-
-pub(super) struct NewObject {
-    pub(super) reference: Reference,
-    pub(super) bytes: KVVec<u8>,
-}
 
 pub(super) struct Edit {
     pub(super) objects: KVVec<NewObject>,
@@ -31,13 +28,22 @@ fn remember(
         key: key(&digest),
         digest,
     };
-    objects.push(NewObject { reference, bytes }, GFP_KERNEL)?;
+    objects.push(
+        NewObject {
+            reference: ObjectRef {
+                key: reference.key,
+                digest,
+            },
+            bytes,
+        },
+        GFP_KERNEL,
+    )?;
     Ok(reference)
 }
 
 fn load(objects: &Objects<'_>, reference: Reference, max: u64) -> Result<KVVec<u8>> {
     objects
-        .locate(reference, false)?
+        .locate(reference.key, reference.digest, false)?
         .read(objects.member, max as usize)
 }
 
@@ -55,6 +61,7 @@ fn edit_leaf(
         count: 1,
         offset: 0,
         object_blocks: 1,
+        pack_page: None,
         reference: edit,
     };
     let mut placed = false;

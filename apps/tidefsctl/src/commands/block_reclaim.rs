@@ -41,6 +41,10 @@ pub(super) enum Op {
     CompactOne,
     /// Allow one session-owned pack replacement in a private, unshared store.
     RecycleOne,
+    /// Merge two session-owned bank packs into one unused slot; requires --pack-frames.
+    Coalesce,
+    /// Retire one unreferenced session-owned bank pack without moving any data.
+    RetireOne,
 }
 impl Op {
     fn code(self) -> u8 {
@@ -51,6 +55,8 @@ impl Op {
             Self::Cancel => 3,
             Self::CompactOne => 4,
             Self::RecycleOne => 5,
+            Self::Coalesce => 8,
+            Self::RetireOne => 9,
         }
     }
 }
@@ -64,7 +70,7 @@ pub struct Args {
     /// Attachment ID returned by status. Required for every change.
     #[arg(long,value_parser=super::super::pool::canonical_id)]
     instance: Option<[u8; 16]>,
-    /// Maximum 4 KiB data frames in a new bank pack; only one placement is published per job.
+    /// Maximum 4 KiB data frames in a new bank pack. Only coalesce moves all selected frames.
     #[arg(long,value_parser=clap::value_parser!(u8).range(2..=17))]
     pack_frames: Option<u8>,
     /// Export the live job observation as JSON.
@@ -300,8 +306,8 @@ impl Drop for Server {
         }
     }
 }
-const STATES: [&str; 7] = [
-    "disabled", "idle", "pending", "running", "complete", "blocked", "failed",
+const STATES: [&str; 8] = [
+    "disabled", "idle", "pending", "running", "complete", "blocked", "failed", "fenced",
 ];
 
 fn payload(b: &mut [u8; REPLY], s: NodeReclaimStatus) {
@@ -313,6 +319,7 @@ fn payload(b: &mut [u8; REPLY], s: NodeReclaimStatus) {
         State::Complete => 4,
         State::Blocked => 5,
         State::Failed => 6,
+        State::Fenced => 7,
     };
     b[10] = u8::from(s.paused);
     for (out, n) in
@@ -354,6 +361,8 @@ fn serve_one(
         5 => Some(Action::RecycleOne),
         6 if (2..=17).contains(&q[9]) => Some(Action::CompactOne),
         7 if (2..=17).contains(&q[9]) => Some(Action::RecycleOne),
+        8 if (2..=17).contains(&q[9]) => Some(Action::Coalesce),
+        9 if q[9] == 0 => Some(Action::RetireOne),
         _ => None,
     };
     match op {
@@ -366,7 +375,7 @@ fn serve_one(
             if include!("job_instance.in") {
                 b[8] = 1
             } else {
-                match control.apply_with_frames(a, if q[8] >= 6 { q[9] } else { 1 }) {
+                match control.apply_with_frames(a, if (6..=8).contains(&q[8]) { q[9] } else { 1 }) {
                     Ok(st) => payload(&mut b, st),
                     Err(Error::MemberBusy) => b[8] = 4,
                     Err(_) => b[8] = 3,
@@ -384,11 +393,11 @@ fn hex(b: &[u8]) -> String {
 }
 pub(super) fn client(args: Args) -> io::Result<()> {
     let mut code = args.action.code();
-    if args.pack_frames.is_some() {
-        if !matches!(code, 4 | 5) {
-            return Err(bad("--pack-frames requires compact-one or recycle-one"));
-        }
-        code += 2;
+    match (code, args.pack_frames) {
+        (4 | 5, Some(_)) => code += 2,
+        (8, None) => return Err(bad("coalesce requires --pack-frames")),
+        (8, Some(_)) | (_, None) => (),
+        (_, Some(_)) => return Err(bad("--pack-frames requires compact-one, recycle-one or coalesce")),
     }
     if (code != 0) != args.instance.is_some() {
         return Err(bad(
@@ -426,7 +435,7 @@ pub(super) fn client(args: Args) -> io::Result<()> {
     {
         return Err(bad("invalid reclaim receipt"));
     }
-    let state = STATES.get(b[9] as usize).ok_or(bad("unknown job state"))?;
+    let state = *STATES.get(b[9] as usize).ok_or(bad("unknown job state"))?;
     let paused = b[10] != 0;
     let pid = u32::from_le_bytes(b[12..16].try_into().unwrap());
     let instance = hex(&b[16..32]);
@@ -442,6 +451,9 @@ pub(super) fn client(args: Args) -> io::Result<()> {
         );
     } else {
         println!("Live reclaim on {pool}/{volume} (member {member})\nOwner PID: {pid}\nAttachment instance: {instance}\nJob: {state}, paused: {paused}\nDispatches: {dispatches}, slots examined: {slots}\nAvailable reuse slots: {available} at generation {generation}");
+    }
+    if !args.json && state == "fenced" {
+        println!("Generation is the last confirmed head, not a recovery result.");
     }
     Ok(())
 }

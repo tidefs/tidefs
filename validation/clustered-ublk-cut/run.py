@@ -267,7 +267,7 @@ def stage(opts, report, tmp):
                                       f'second_source={SECOND_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'host_ram={"free" if opts.replacement_reader and slot == 7 else opts.reader_host_ram if slot == 6 else "none"}\n'
-                                      f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_start_stop or opts.same_dataset_peer_ram or opts.replacement_reader or opts.reader_host_ram.startswith(("fuse-", "peer-")))}\n'
+                                      f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.same_dataset_peer_ram or opts.replacement_reader or opts.reader_host_ram.startswith(("fuse-", "peer-")))}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n' + readers)
         with (role / 'role.env').open('a') as role_env:
             if opts.zero_blocks:
@@ -276,6 +276,8 @@ def stage(opts, report, tmp):
                 role_env.write(f'mixed_block={"head" if opts.mixed_zero_head else "tail"}\n')
             if opts.pair_refill:
                 role_env.write('pair_refill=1\n')
+            if opts.peer_resident_bytes:
+                role_env.write('long_fragments=1\n')
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
         with (tmp / f'boot-{slot}.gz').open('xb') as f:
@@ -384,6 +386,8 @@ class Lab:
         self.cut_candidate_service = False
         self.dropped_candidate_service = 0
         self.isolated_voters = set()
+        self.split_raft_source = None
+        self.source_raft_drops = 0
         self.dropped_isolated = Counter()
         self.disks = {p: p.stat().st_ino for p in opts.out.glob('*.raw')}
 
@@ -414,7 +418,7 @@ class Lab:
             serial_input = mode in ('source', 'read-cut', 'read-leader-cut', 'read-minority',
                                     'read-warm-minority', 'read-drain', 'read-issue-cut', 'issue-cut', 'write-minority',
                                     'read-fragment-cut', 'write-leader-cut', 'read-source-kill', 'read-connect-cut',
-                                    'read-source-return', 'read-start-stop', 'read-reply-cut', 'read-fragment-recall', 'read-replacement',
+                                    'read-source-return', 'read-start-stop', 'read-late-host-refusal', 'read-reply-cut', 'read-fragment-recall', 'read-replacement',
                                     'handoff-fragment', 'read-same-dataset-ram', 'write-recall', 'write-successor')
             serial_input |= successor_probe or mode in (
                 'write-return-crash', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner',
@@ -640,7 +644,7 @@ class Lab:
                     if len(frame) < 14:
                         continue
                     roce, segment = roce_packet(frame), tcp_segment(frame)
-                    if (self.opts.source_return or self.opts.minority_read) and slot == 6 and segment and segment[1] == 19203 and segment[2] & 2:
+                    if (self.opts.source_return or self.opts.minority_read or self.opts.peer_resident_bytes) and slot == 6 and segment and segment[1] == 19203 and segment[2] & 2:
                         self.frame_connects += 1
                     tcp = segment if segment and 19202 in segment[:2] else None
                     trace = (self.switch_trace and segment and
@@ -654,6 +658,14 @@ class Lab:
                         if ((self.opts.block_learner or self.opts.block_replace) and dest == 6 and slot <= 3 and
                                 segment and segment[1] == 19201 and segment[2] == 2):
                             self.learner_dials[slot] += 1
+                        # Leave holder RPC and the frame source reachable. Only
+                        # voter-to-voter TCP on the Raft port crosses this cut.
+                        if (self.split_raft_source in (slot, dest) and slot <= 3 and dest <= 3
+                                and segment and 19201 in segment[:2]):
+                            self.source_raft_drops += 1
+                            if trace:
+                                self.trace_forward(slot, dest, segment, frame, 'source-raft-split')
+                            continue
                         if self.cut_candidate_service and dest == 6 and slot <= 3 and tcp and tcp[1] == 19202:
                             self.dropped_candidate_service += 1
                             continue
@@ -729,9 +741,12 @@ class Lab:
                             if (self.opts.writer_handoff or self.opts.return_recovery or self.opts.return_renewal or
                                 self.opts.planned_recall or
                                 self.opts.roster_drift or self.opts.holder_retirement or self.opts.member_rebuild or
-                                self.opts.maintenance_hold or self.opts.block_learner or self.opts.block_replace or self.opts.issue_cut or self.opts.handoff or self.opts.source_return or self.opts.idle_reader_return or self.opts.reader_start_stop or self.opts.reader_host_refusal or
+                                self.opts.maintenance_hold or self.opts.block_learner or self.opts.block_replace or
+                                self.opts.issue_cut or self.opts.handoff or self.opts.source_return or
+                                self.opts.idle_reader_return or self.opts.reader_start_stop or
+                                self.opts.reader_host_refusal or self.opts.late_reader_host_refusal or
                                     self.opts.minority_read or self.opts.source_reply_cut or self.opts.sink_ready_cut or
-                                    self.opts.fragment_recall):
+                                    self.opts.fragment_recall or self.opts.geometry_local):
                                 self.observe_successor_write(slot, dest, tcp)
                     continue
                 chunk = os.read(key.fd, 65536)
@@ -1465,6 +1480,78 @@ def same_dataset_peer_ram(lab, source):
           flush=True)
 
 
+def geometry_media(path):
+    whole, body = hashlib.sha256(), hashlib.sha256()
+    label = 256 << 10
+    size = path.stat().st_size
+    require(size == 192 << 20, 'wrong geometry test member capacity')
+    with path.open('rb') as f:
+        label_bytes = f.read(label)
+        require(len(label_bytes) == label, 'short import label read')
+        whole.update(label_bytes)
+        remain = size - 2*label
+        while remain:
+            block = f.read(min(remain, 1 << 20))
+            require(len(block) > 0, 'short media read')
+            remain -= len(block)
+            body.update(block)
+            whole.update(block)
+        label_bytes = f.read(label)
+        require(len(label_bytes) == label and f.tell() == size and not f.read(1), 'short or changed export label region')
+        whole.update(label_bytes)
+    print(f'HOST: media {path.name} whole={whole.hexdigest()} outside-labels={body.hexdigest()}', flush=True)
+    return body.digest()
+
+
+def geometry_check(lab, votes, leader):
+    opts = lab.opts
+    lab.spawn(4, 'write')
+    lab.wait('initial writer flush and grant return', lambda: 4 not in lab.vm, 120, holders=(4,))
+    require(lab.has(4, f'CUT-EXACT write {opts.blocks} ') and lab.has(4, f'CUT-EXACT read {opts.blocks} ')
+            and lab.has(4, 'CUT-HOLDER-DONE write'), 'no exact initial holder')
+    for slot in votes:
+        lab.take_down(slot, cut=True)
+        lab.lines[slot] = []
+    member = opts.out / 'pool-1.raw'
+    before_cleanup = geometry_media(member)
+    # The cut leaves an ACTIVE label with no reachable owner. Use the already
+    # checked resize refusal to acquire and release the ordinary import owner.
+    lab.spawn(1, 'geometry-local')
+    lab.wait('offline import and clean release', lambda: 1 not in lab.vm, 100, holders=(1,))
+    prep = [line for line in lab.lines[1] if line.startswith('CUT-LOCAL-RESIZE ')]
+    require(prep == ['CUT-LOCAL-RESIZE 134217728 1 quorum', 'CUT-LOCAL-RESIZE 33554432 1 quorum'],
+            f'expected import cleanup without accepted resize: {prep}')
+    prior = geometry_media(member)
+    require(prior == before_cleanup, 'preparing an offline member changed dependency bytes')
+    lab.spawn(1, 'snapshot-local')
+    lab.wait('offline snapshot command', lambda: 1 not in lab.vm, 100, holders=(1,))
+    found = [line for line in lab.lines[1] if line.startswith('CUT-LOCAL-SNAPSHOT ')]
+    require(len(found) == 1, 'missing offline snapshot witness')
+    after = geometry_media(member)
+    unchanged = prior == after
+    print(f'HOST: offline snapshot outside labels unchanged={unchanged}', flush=True)
+    require(found == ['CUT-LOCAL-SNAPSHOT 1 quorum'], f'expected quorum refusal: {found}')
+    require(lab.has(1, 'CUT-LOCAL-SNAPSHOT-NOT-SELECTED'), 'refused snapshot was selected or inventory failed')
+    lab.spawn(1, 'rollback-local')
+    lab.wait('offline rollback command', lambda: 1 not in lab.vm, 100, holders=(1,))
+    found = [line for line in lab.lines[1] if line.startswith('CUT-LOCAL-ROLLBACK ')]
+    rollback_unchanged = after == geometry_media(member)
+    print(f'HOST: offline rollback outside labels unchanged={rollback_unchanged}', flush=True)
+    require(found == ['CUT-LOCAL-ROLLBACK 1 quorum'], f'expected rollback quorum refusal: {found}')
+    require(lab.has(1, 'CUT-LOCAL-ROLLBACK-INVENTORY-EXACT'), 'snapshot inventory did not survive rollback refusal')
+    for slot in votes:
+        lab.lines[slot] = []
+        lab.spawn(slot, 'reopen')
+    lab.wait('original quorum on unchanged member paths', lambda: leader() and all(lab.has(s, 'holder service on') for s in votes), 120)
+    lab.spawn(7, 'after-idle-reader')
+    lab.wait('new Linux writer', lambda: 7 not in lab.vm, 120, holders=(7,))
+    check_successor(lab, 7, 'after-idle-reader', opts.blocks)
+    require(len(lab.boot_ids) == 11, f'missing distinct boots: {lab.boot_ids}')
+    require(unchanged, 'snapshot refusal changed media outside the import/export labels')
+    require(rollback_unchanged, 'rollback refusal changed media outside the import/export labels')
+    print('PASS: offline local resize, snapshot and rollback refused; same three voters, 64 MiB Linux capacity, exact data, later writer and grant return', flush=True)
+
+
 def run(opts, tmp):
     with ExitStack() as stack:
         lab = Lab(opts, tmp, stack)
@@ -1483,6 +1570,9 @@ def run(opts, tmp):
         require(all(lab.has(s, 'CUT-SEED-INSTALLED') for s in votes),
                 'each voter must install and reopen its seed before enrollment')
         original_leader = leader()
+        if opts.geometry_local:
+            geometry_check(lab, votes, leader)
+            return
         if opts.block_learner or opts.block_replace:
             block_learner(lab, votes, original_leader)
             return
@@ -1609,19 +1699,20 @@ def run(opts, tmp):
             require(len(lab.boot_ids) == opts.guests + 3, 'missing independent Linux boots')
             print('PASS: no socket, reader grant traffic, device, or RAM reservation; distinct writer exact', flush=True)
             return
-        if opts.idle_reader_return or opts.reader_start_stop:
-            if opts.reader_start_stop:
+        if opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal:
+            if opts.reader_start_stop or opts.late_reader_host_refusal:
                 lab.wait('source grant before reader startup',
                          lambda: lab.has(source, 'cluster frame source: grant '), 60)
                 lab.cut_attach_pair = True
-                lab.spawn(6, 'read-start-stop', source)
+                mode = 'read-late-host-refusal' if opts.late_reader_host_refusal else 'read-start-stop'
+                lab.spawn(6, mode, source)
                 lab.wait('reader checking its source after acquisition',
                          lambda: lab.attach_pair_slot is not None, 60, holders=(6,))
                 commands = lab.vm[6].stdin
-                commands.write(b'STOP-READER\n')
+                commands.write(b'MASK-CONTROL\n' if opts.late_reader_host_refusal else b'STOP-READER\n')
                 commands.flush()
-                lab.wait('reader recorded shutdown before source routing resumed',
-                         lambda: lab.has(6, 'CUT-READER-SIGNAL'), 10, holders=(6,))
+                marker = 'CUT-READER-CONTROL-MASKED' if opts.late_reader_host_refusal else 'CUT-READER-SIGNAL'
+                lab.wait(marker, lambda: lab.has(6, marker), 60, holders=(6,))
                 lab.cut_attach_pair = False
             else:
                 lab.spawn(6, 'read-idle-return', source)
@@ -1629,7 +1720,22 @@ def run(opts, tmp):
             require(lab.has(6, 'CUT-IDLE-READER-RETURNED') and lab.has(6, 'CUT-READER-CACHE-DRAINED') and
                     any(lab.traffic[s, 6] for s in votes) and not any(lab.roce.values()),
                     'no exact idle return with reachable voters and no frame delivery')
-            if opts.reader_start_stop:
+            if opts.late_reader_host_refusal:
+                def confirmed_grants(marker):
+                    prefix = marker + ' '
+                    [line] = [row for row in lab.lines[6] if row.startswith(prefix)]
+                    report = json.loads(line.removeprefix(prefix))
+                    require(report['status'] == 'confirmed' and report['source'] == 'quorum',
+                            'expected a quorum-confirmed grant view')
+                    return report['grants']
+
+                before = confirmed_grants('CUT-LATE-CONTROL-BEFORE')
+                after = confirmed_grants('CUT-LATE-CONTROL-AFTER')
+                reader = [row for row in before if row['holder'] == READERS[1]]
+                require(len(reader) == 1 and reader[0]['mode'] == 'read' and
+                        after == [row for row in before if row not in reader],
+                        'late refusal did not return only the unused reader grant')
+            if opts.reader_start_stop or opts.late_reader_host_refusal:
                 with lab.vm[source].stdin as commands:
                     commands.write(b'STOP-SOURCE\n')
                 lab.wait('source committed return', lambda: source not in lab.vm, 90, holders=(source,))
@@ -1639,7 +1745,8 @@ def run(opts, tmp):
             lab.wait('distinct writer after unused reader return', lambda: 7 not in lab.vm, 120, holders=(7,))
             check_successor(lab, 7, 'after-idle-reader', opts.blocks)
             require(len(lab.boot_ids) == opts.guests + 3, 'missing independent Linux boots')
-            reason = 'reader stopped during source check' if opts.reader_start_stop else 'no source grant'
+            reason = ('reader refused at the late host check' if opts.late_reader_host_refusal else
+                      'reader stopped during source check' if opts.reader_start_stop else 'no source grant')
             print(f'PASS: {reason}, no reader device or RXE payload; host slot free and distinct writer exact', flush=True)
             return
         if opts.rxe_root:
@@ -1865,7 +1972,25 @@ def run(opts, tmp):
             require(lab.roce[source, 6] and lab.roce[6, source], 'cold sweep did not fetch payload over RXE')
             before, controls = lab.roce.copy(), lab.traffic.copy()
             commands = lab.vm[6].stdin
-            if opts.reader_cache_frames is None:
+            if opts.peer_resident_bytes:
+                require(lab.has(6, 'CUT-EXACT direct-sweep 32') and lab.frame_connects == 32,
+                        'each cold block must fetch its single nonzero frame')
+                oldest = int(opts.peer_resident_bytes == 'bounded')
+                for command, marker, demands in (
+                    (b'PROBE-CACHE\n', 'CUT-CACHE-LAST', 0),
+                    (b'READ-FIRST\n', 'CUT-CACHE-FIRST', oldest),
+                    (b'READ-LAST\n', 'CUT-CACHE-REFILLED', 0),
+                ):
+                    rx, control, connects = lab.roce.copy(), lab.traffic.copy(), lab.frame_connects
+                    commands.write(command)
+                    commands.flush()
+                    lab.wait(marker, lambda: lab.has(6, marker), 90)
+                    require(lab.frame_connects - connects == demands and
+                            (lab.roce != rx) == bool(demands), f'{marker}: incorrect peer refill traffic')
+                    require(any(lab.traffic[s, 6] > control[s, 6] for s in votes),
+                            f'{marker}: missing voter response')
+                    print(f'{marker}: {demands} actual peer demands and fresh voter traffic', flush=True)
+            elif opts.reader_cache_frames is None:
                 commands.write(b'READ-WARM\n')
                 commands.flush()
                 lab.wait('same blocks on the same live reader', lambda: lab.has(6, 'CUT-CACHE-WARM'), 90)
@@ -2033,20 +2158,48 @@ def run(opts, tmp):
                     lab.traffic[6, source] > controls[6, source] and
                     lab.traffic[source, 6] > controls[source, 6], 'no live minority refusal before peer I/O')
             require(not lab.has(source, 'grant returned at committed index'), 'lone source committed return')
-            for s in peers:
-                lab.spawn(s, 'reopen-minority')
-            lab.wait('fresh majority and reopened holder listeners', lambda: leader() and
-                     all(lab.has(s, 'holder service on') for s in peers), 90)
-            commands.write(b'READ-AFTER-MAJORITY\n')
-            commands.flush()
-            lab.wait('warm data and hole on the original direct reader', lambda: lab.has(6, 'CUT-MINORITY-WARM-EXACT'), 60)
-            require(lab.roce == before and lab.frame_connects == connects, 'the restored warm read fetched payload')
-            with commands:
-                commands.write(b'READ-COLD-AGAIN\n')
-            lab.wait('exact restored cold read on the original direct reader',
-                     lambda: lab.has(6, 'CUT-MINORITY-COLD-EXACT'), 60)
-            require(lab.roce[source, 6] > before[source, 6] and lab.roce[6, source] > before[6, source],
-                    'the restored cold block did not use cross-kernel RXE')
+            split = opts.source_raft_split
+            if split:
+                lab.split_raft_source = source
+            try:
+                for s in peers:
+                    lab.spawn(s, 'reopen-minority')
+                lab.wait('fresh majority and reopened holder listeners', lambda: leader() and
+                         all(lab.has(s, 'holder service on') for s in peers), 90)
+                if split:
+                    require(leader() in peers, 'no non-source voter reported a fresh majority')
+                    print(f'SOURCE-RAFT WARM BEGIN {time.monotonic_ns()} source={source}', flush=True)
+                commands.write(b'READ-AFTER-MAJORITY\n')
+                commands.flush()
+                lab.wait('warm data and hole on the original direct reader',
+                         lambda: lab.has(6, 'CUT-MINORITY-WARM-EXACT'), 60)
+                require(lab.roce == before and lab.frame_connects == connects,
+                        'the restored warm read fetched payload')
+                dropped_before_cold = lab.source_raft_drops
+                if split:
+                    require(dropped_before_cold and not lab.has(source, 'confirmed a fresh majority'),
+                            'no observed source Raft cut through the warm read')
+                    if split == 'until-warm':
+                        lab.split_raft_source = None
+                    print(f'SOURCE-RAFT COLD BEGIN {time.monotonic_ns()} cut={split} '
+                          f'dropped={dropped_before_cold}', flush=True)
+                try:
+                    with commands:
+                        commands.write(b'READ-COLD-AGAIN\n')
+                    lab.wait('exact restored cold read on the original direct reader',
+                             lambda: lab.has(6, 'CUT-MINORITY-COLD-EXACT'), 60)
+                    require(lab.roce[source, 6] > before[source, 6] and lab.roce[6, source] > before[6, source],
+                            'the restored cold block did not use cross-kernel RXE')
+                finally:
+                    if split:
+                        dropped = lab.source_raft_drops - dropped_before_cold
+                        exact = lab.has(6, 'CUT-MINORITY-COLD-EXACT')
+                        print(f'SOURCE-RAFT COLD END {time.monotonic_ns()} dropped={dropped} exact={exact}', flush=True)
+                if split == 'until-cold':
+                    require(dropped > 0 and not lab.has(source, 'confirmed a fresh majority'),
+                            'no observed source Raft cut during the cold read')
+            finally:
+                lab.split_raft_source = None
         if opts.warm_minority_read:
             for s in votes:
                 if s != source:
@@ -2335,6 +2488,7 @@ def main():
     parser.add_argument('--blocks', type=int, default=1024, choices=range(1, 1025), metavar='1..1024')
     parser.add_argument('--member-mib', type=int, default=1536, metavar='96..2048',
                         help='capacity of each voter member (not the exported volume)')
+    parser.add_argument('--geometry-local', action='store_true', help='check offline local resize and snapshot refusal and original quorum recovery')
     parser.add_argument('--linux-zeroout', action='store_true',
                         help='check Linux discard refusal and zeroout across a cold voter restart')
     parser.add_argument('--seed-install-interrupt', action='store_true',
@@ -2352,11 +2506,15 @@ def main():
     parser.add_argument('--rxe-source-kill', action='store_true',
                         help='with --rxe-cut, kill the source kernel at its first blocked SEND')
     parser.add_argument('--minority-read', action='store_true', help='cut both non-source voters before a cold read on the live RXE device')
+    parser.add_argument('--source-raft-split', choices=('until-warm', 'until-cold'),
+                        help='restore the source voter Raft link after the first warm or cold recovery read')
     parser.add_argument('--minority-write', action='store_true', help='isolate two live voters before a direct write on the live ublk device')
     parser.add_argument('--writer-leader-cut', action='store_true', help='kill the elected voter between flushed writes on one open direct Linux descriptor')
     parser.add_argument('--warm-minority-read', action='store_true', help='measure exact cold and warm sweeps, then retry a cached block in minority')
     parser.add_argument('--reader-cache-frames', type=int, choices=[0, 1, 2],
                         help='probe exact reads with a zero-, one-, or two-frame cache')
+    parser.add_argument('--peer-resident-bytes', choices=['bounded', 'payload-control'],
+                        help='probe 32 long frames competing for one 128 KiB node RAM cell')
     parser.add_argument('--pair-refill', choices=['preserve', 'fifo-control'],
                         help='check a two-frame refill after a one-fragment mixed-block read')
     parser.add_argument('--reader-host-ram',
@@ -2426,6 +2584,8 @@ def main():
                         help='start a reader without a paired source grant; check return and a distinct writer')
     parser.add_argument('--reader-host-refusal', action='store_true',
                         help='refuse a noncharacter ublk control path before contacting voters')
+    parser.add_argument('--late-reader-host-refusal', action='store_true',
+                        help='mask ublk control after grant acquisition; check exact return and writer handoff')
     parser.add_argument('--reader-start-stop', action='store_true',
                         help='stop the reader while its pre-device source check is pending')
     parser.add_argument('--same-dataset-peer-ram', action='store_true',
@@ -2466,8 +2626,8 @@ def main():
         require(opts.blocks == 2 and opts.rxe_root and not other and
                 opts.reader_host_ram == 'none' and opts.reader_cache_frames is None,
                 '--reader-acquire-cut requires RXE and --blocks 2 without another scenario')
-    if opts.idle_reader_return or opts.reader_start_stop or opts.reader_host_refusal:
-        selected = next(name for name in ('idle_reader_return', 'reader_start_stop', 'reader_host_refusal')
+    if opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.reader_host_refusal:
+        selected = next(name for name in ('idle_reader_return', 'reader_start_stop', 'late_reader_host_refusal', 'reader_host_refusal')
                         if getattr(opts, name))
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name != selected}
@@ -2521,9 +2681,17 @@ def main():
     require(not opts.minority_read or (opts.rxe_root and opts.blocks >= 2 and
                                       not (opts.rxe_cut or opts.handoff or opts.leader_cut or opts.failed_drain or opts.warm_minority_read)),
             '--minority-read requires RXE, at least two blocks and no other fault or handoff option')
-    require(not opts.warm_minority_read or (opts.rxe_root and opts.blocks <= 16 and
+    require(not opts.source_raft_split or (opts.minority_read and opts.blocks == 2 and
+            opts.mixed_zero_head == 'local' and opts.switch_trace),
+            '--source-raft-split requires --minority-read --blocks 2 --mixed-zero-head local and --switch-trace')
+    if opts.peer_resident_bytes:
+        require(opts.warm_minority_read and opts.reader_host_ram == 'free' and opts.blocks == 32 and
+                opts.reader_cache_frames is None and not any(value is True and name != 'warm_minority_read'
+                    for name, value in vars(opts).items()),
+                '--peer-resident-bytes requires RXE warm minority, free host RAM and 32 blocks')
+    require(not opts.warm_minority_read or (opts.rxe_root and (opts.blocks <= 16 or opts.peer_resident_bytes) and
                                            not (opts.rxe_cut or opts.leader_cut or opts.handoff or opts.failed_drain)),
-            '--warm-minority-read requires RXE, at most 16 blocks and no other fault or handoff option')
+            '--warm-minority-read requires RXE and an allowed block count with no other fault or handoff option')
     require(not opts.write_cut or (opts.blocks == 2 and not opts.return_cut),
             '--write-cut requires --blocks 2 without a simultaneous return cut')
     if opts.write_route_cut:
@@ -2559,7 +2727,7 @@ def main():
     require(opts.reader_cache_frames is None or opts.same_dataset_peer_ram or opts.pair_refill or
             (opts.warm_minority_read and opts.blocks >= 2 and not opts.reader_control_cut),
             '--reader-cache-frames requires --warm-minority-read with at least two blocks and no control cut')
-    require(opts.idle_reader_return or opts.reader_start_stop or opts.reader_host_refusal or opts.reader_host_ram == 'none' or opts.reader_cache_frames == 2 or
+    require(opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.reader_host_refusal or opts.reader_host_ram == 'none' or opts.reader_cache_frames == 2 or opts.peer_resident_bytes or
             (opts.reader_host_ram == 'free' and opts.reader_cache_frames == 1),
             '--reader-host-ram requires two frames (free also accepts one frame)')
     require(not opts.reader_host_ram.startswith('fuse-') or not (
@@ -2614,9 +2782,13 @@ def main():
         require(offline_check == 'block_replace' and not opts.rebuild_promoted_member,
                 '--replacement-reader requires --block-replace with RXE and no member rebuild')
         opts.reader_cache_frames = 2
-    opts.guests = (1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.writer_machine_cut or opts.maintenance_hold or opts.block_learner or opts.block_replace else
+    if opts.geometry_local:
+        require(opts.blocks == 2 and opts.member_mib == 192 and not opts.rxe_root and
+                [key for key, value in vars(opts).items() if type(value) is bool and value] == ['geometry_local'],
+                'geometry requires an isolated two-block case and 192 MiB members')
+    opts.guests = (7 if opts.geometry_local else 1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.writer_machine_cut or opts.maintenance_hold or opts.block_learner or opts.block_replace else
                    5 if opts.minority_write or opts.writer_handoff or opts.planned_recall or offline_check else 8 if opts.issue_cut else
-                   7 if opts.reader_host_ram == 'fuse-reader-loss' or opts.same_dataset_peer_ram or opts.idle_reader_return or opts.reader_start_stop or opts.reader_host_refusal or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
+                   7 if opts.reader_host_ram == 'fuse-reader-loss' or opts.same_dataset_peer_ram or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.reader_host_refusal or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')
     require(96 <= opts.member_mib <= 2048, 'member capacity out of range')
     # Account for guest state, retained trial members and staging.
@@ -2628,12 +2800,38 @@ def main():
     opts.out.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(prefix='staging-', dir=opts.out) as temp:
         tmp = Path(temp)
+        if opts.geometry_local:
+            control = tmp / 'unbound-control.raw'
+            with control.open('xb') as f:
+                f.truncate(192 << 20)
+            target = 'tidelocalgeometry/test'
+            quiet(opts.cli, 'pool', 'create', 'tidelocalgeometry', '--no-mount', '--file-devices', '--devices', control)
+            quiet(opts.cli, 'volume', 'create', target, '--size', str(64 << 20), '--devices', control)
+            for size in (128 << 20, 32 << 20):
+                out = json.loads(sp.check_output([opts.cli, 'volume', 'resize', target, '--size', str(size), '--devices', control, '--json']))
+                verified = json.loads(sp.check_output([opts.cli, 'cluster', 'volume-seed', target, '--devices', control]))
+                require(out['ok'] is True and out['size'] == size and verified['volume_bytes'] == size, 'unbound resize control')
+                print(f'HOST: exact unbound resize to {size} bytes after reopening', flush=True)
+            snapshot = target + '@localonly'
+            quiet(opts.cli, 'snapshot', 'create', snapshot, '--devices', control)
+            inventory = sp.check_output([opts.cli, 'snapshot', 'list', 'tidelocalgeometry', '--devices', control], text=True)
+            require("volume snapshot 'test@localonly' source='test' kind=volume" in inventory, f'unbound snapshot control did not reopen: {inventory!r}')
+            print('HOST: unbound snapshot created and listed after reopening', flush=True)
+            quiet(opts.cli, 'volume', 'resize', target, '--size', str(64 << 20), '--devices', control)
+            quiet(opts.cli, 'snapshot', 'rollback', snapshot, '--devices', control)
+            verified = json.loads(sp.check_output([opts.cli, 'cluster', 'volume-seed', target, '--devices', control]))
+            refreshed = sp.check_output([opts.cli, 'snapshot', 'list', 'tidelocalgeometry', '--devices', control], text=True)
+            require(verified['volume_bytes'] == 32 << 20 and refreshed == inventory,
+                    'unbound rollback did not restore the 32 MiB geometry and retain its snapshot')
+            print('HOST: unbound rollback restored 32 MiB and retained the exact snapshot inventory after reopen', flush=True)
         seed = tmp / 'seed.img'
         with seed.open('xb') as f:
             f.truncate(opts.member_mib << 20)
         target = 'tidecutseed/test'
         quiet(opts.cli, 'pool', 'create', 'tidecutseed', '--no-mount', '--file-devices', '--devices', seed)
         quiet(opts.cli, 'volume', 'create', target, '--size', str(64 << 20), '--devices', seed)
+        if opts.geometry_local:
+            quiet(opts.cli, 'snapshot', 'create', target + '@before-enrollment', '--devices', seed)
         report = json.loads(sp.check_output([opts.cli, 'cluster', 'volume-seed', target, '--devices', seed]))
         pool, dataset, genesis = (report[k] for k in ('pool_id', 'dataset_id', 'root'))
         require(all(re.fullmatch(r'[0-9a-f]{32}', v) for v in (pool, dataset)) and

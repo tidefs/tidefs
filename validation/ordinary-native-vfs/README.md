@@ -1,0 +1,122 @@
+# Ordinary native VFS root admission
+
+Run this fixture with a packaged TideFS CLI, Linux 7.0 kernel with built-in
+FUSE, the matching TideFS VFS module, and a static BusyBox:
+
+```sh
+python3 validation/ordinary-native-vfs/run.py "$PWD" "$cli" "$kernel" \
+  "$vfs" "$busybox" "$scratch" "$evidence"
+```
+
+Pass the matching `tidefs_block_kmod.ko` as a final argument to test native
+block publication on the same filesystem and volume member. The fixture
+stops the VM after two acknowledged direct writes and flushes, then checks
+both blocks, the adjacent zero block, and unchanged native filesystem bytes
+on a cold boot. In a separate run it stops the VM after an injected lower
+write failure. It
+checks that the new root and witness reached disk but neither normal
+selector advanced. Native VFS and block must then read the exact selected
+predecessor without changing the member; native write admission must
+refuse. Damage to the staged root must not affect those reads. Damage to
+the selected root must make both native carriers refuse. Both must also
+refuse if all selectors name the old root and the newer append lacks its
+prepared witness.
+
+Use new, empty scratch and evidence directories on a QA host with KVM,
+`cc` with static linking, `cpio`, and `gzip`. The fixture creates a separate 96 MiB disposable member for each case and boots guests without a network device.
+The guest disallows writes to held block devices so the test can check
+exclusive custody.
+
+The first boot uses FUSE to create and export a named filesystem and a
+block volume. The next boot uses native `fsopen`: it rejects missing,
+text, unsealed, and wrong keys, a writable mount request, a live writer,
+an absent name, and a volume name. With the correct sealed key, it
+mounts the filesystem read-only, checks the directory entries and file
+metadata, and reads the full file and a nonzero-offset range. The mount
+refuses writes and a writable remount, and keeps out a raw writer even
+after the mount input descriptors close. Unmount leaves the member
+unchanged.
+
+For the inline directory, six separate boots each damage one selected
+record: the superblock, manifest, inode, directory, file layout, or content
+chunk. For the indexed directory, FUSE creates 161 names and native VFS
+lists them and checks names across the directory. Separate boots damage a
+selected branch and a selected leaf of that directory. Each damaged image
+must refuse the mount without changing the member. The fixture restores
+the bytes between boots. A final boot for each layout reopens that member
+through FUSE and checks the names, file bytes and modes.
+
+The native creation trial runs `mkdir` and `open(O_CREAT | O_TRUNC)` for
+absent names on the live named inline mount. It checks the applied umask,
+parent link count and timestamps, duplicate and non-UTF-8 name refusal, and
+the retained sibling. The regular file has one link, zero length and blocks,
+and immediate EOF. Both native VFS and FUSE must reopen the same inode
+after the VM stops. A lower selector write error must fence the live mount;
+cold read-only access must still see the old graph. Damaging the staged
+parent table must make writable recovery refuse without changing media. A
+separate copy advances only the first normal selector to test recovery at
+that exact prefix; the test does not claim the lower write fault produced it.
+
+The buffered growth trial uses ordinary descriptors on native VFS to write
+an empty file and then extend it without reopening for append. It checks
+size and EOF through the same file descriptor and refuses a positioned
+write beyond EOF. After a VM cut, native VFS and FUSE must read exactly the
+expected bytes. Both attempts also run with an injected selector write
+error. The trial checks old read-only visibility, writable recovery, and
+refusal of a damaged staged chunk without changing the member. A separate
+copy tests a single advanced normal selector.
+
+A third case writes across two unallocated grains and hard-links that file
+into another directory. FUSE and native VFS check read lengths, file and
+hole bytes, EOF, and identity through both names. After damaging the last
+present chunk, the fixture verifies that native VFS refuses the mount
+rather than treating the chunk as another hole. FUSE repeats the checks
+after the fixture restores the chunk.
+
+The inline case also exercises the independent kernel owner. With the
+module loaded and the original FUSE owner stopped on a clean singleton
+block device, the fixture uses these commands (with the existing root
+authentication key configured for the mount):
+
+```sh
+tidefsctl pool import nativeqa --owner kernel --read-only --no-mount --devices /dev/vda
+tidefsctl filesystem mount nativeqa/home /native --owner kernel --read-only
+umount /native
+tidefsctl pool export nativeqa --owner kernel
+```
+
+The fixture repeats the mount and unmount under the same kernel owner,
+checks that import and raw write opens cannot bypass its custody, and
+requires export to fail while a mount is live. It compares all member
+bytes after successful export. Unsupported options fail without starting
+a userspace owner.
+
+The write case uses `--range-writes` instead of `--read-only` on native
+import and mount. It allows up to 32 `O_DSYNC` overwrites, each at most
+4 KiB and within an existing extent. It does not cover durable metadata
+or full `fsync`. A fresh native mount checks the selected range intents
+and reads their data without changing the member. A writable mount can
+continue at the first unpublished slot but cannot reclaim the log. To
+fold the pending intents, export and import with the FUSE owner.
+
+The fixture checks clean handoff, remount at capacity, and VM kill after
+acknowledgment. QEMU `blkdebug` rejects the first lower write, the first
+head write, or the second head write. A fault fences the mounted writer
+and prevents remount under the same kernel import. After a VM kill,
+separate copies check FUSE recovery and writable native recovery. In the
+native copy, a replacement write takes the abandoned slot without
+modifying the preceding raw log. Both native and FUSE read the expected
+bytes after a second VM kill.
+
+The fixture covers uncompressed content, inline transaction manifests,
+and both directory layouts. It does not qualify full native POSIX,
+performance, or physical power loss.
+
+The metadata-sync case writes two overlapping ranges in a small existing
+file, then calls `fsync` on a second open descriptor before the VM cut.
+The cold native and FUSE mounts must recover the exact bytes and the last
+write's nanosecond mtime and ctime. With an error on the first normal
+selector after the witness write, the live owner must fence both sync
+forms and further I/O. A cold read-only boot must leave the member intact
+and report the old committed timestamps; a fresh writable owner must
+repair the prepared checkpoint and recover the new timestamps.

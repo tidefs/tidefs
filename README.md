@@ -233,7 +233,9 @@ userspace owner and mounts the root filesystem. Use `--mountpoint <path>`
 to choose the destination; otherwise the command reports the private
 runtime mountpoint. Use `--no-mount` to start the owner without mounting a
 filesystem. The pool stays imported, answers `pool status`, and can be
-exported without a mount. Repeating an import never changes existing mounts.
+exported without a mount. Repeating an import does not change existing mounts
+or the owner's access mode. If the pool already has a writable owner,
+`pool import --read-only` refuses. Export it before importing read-only.
 `--owner userspace` is the explicit form of the default.
 `--owner kernel` (also `native`) is rejected before opening member devices:
 the existing kernel validation mount does not implement a Pool owner that can
@@ -278,6 +280,47 @@ measurement fails. Text marks the failed measurement unavailable; JSON gives
 it a `null` value and reports the reason under `carrier_statfs_error` or
 `physical_capacity_error`. A successful status query does not certify data
 integrity; use scrub to check it.
+
+On a live FUSE owner, `tidefsctl pool status tank` also reports whole-file
+read-cache activity since import (`mounted_read_cache.activity` with `--json`).
+`hits` and `misses` count daemon probes, not application reads: Linux page
+hits and reads that bypass this cache count as neither. `hit_bytes` counts
+bytes served, even for short reads. `fills` and `fill_bytes` count accepted
+whole-file copies; `refused_fills` counts rejected attempts, not partial
+reads that never attempted a fill. `evictions` and `evicted_bytes` measure
+capacity removals. `sibling_evictions` counts the subset displaced by
+another dataset in the same Pool. `invalidations` counts entries discarded by
+explicit invalidation or a cache clear. Byte counters exclude table overhead.
+
+When a managed mount cannot fund a whole-file copy, the first refused
+fill leaves all datasets untouched. A repeat for the same inode and
+generation can take one unreferenced entry from a larger sibling. The
+victim must cover all extra bytes and leave the donor at least as large
+as the recipient. Busy mounts and unsuitable victims are skipped. The
+read still returns the verified data even when no copy can be retained.
+
+`mounted_inode_cache.activity` reports inode lookups across the Pool's
+filesystems. `t1_hits` (recent) and `t2_hits` (frequent) count resident
+records served. A `b1_hits` or `b2_hits` signal means only a record of a
+previous eviction remained. These lookups count as `misses`, **not**
+`hits`. `budget_refusals` counts rejected inode ARC budget requests,
+not failed filesystem operations. The memory totals also cover other
+inode-related caches; the lookup counters cover only the inode ARC.
+
+Use `mounted_inode_cache.residency` to see what the ARC holds now.
+`t1_entries` and `t2_entries` count recent and frequent records.
+`b1_entries` and `b2_entries` count eviction records, which contain no
+inode data. Add `record_bytes` (estimated record weight), `table_bytes`
+(resident storage and index) and `history_bytes` (eviction buffers) to
+get the ARC charge. Other caches share the inode allowance. Unmounting
+a child removes its records from this snapshot but keeps its activity.
+
+Compare two samples from the same owner to see activity over an interval.
+Counters saturate at the unsigned 64-bit maximum, include detached mounts,
+and reset on a new owner. The inode counters are sampled under the
+Pool owner lock. Whole-file counters are sampled separately per mount;
+if any are unavailable, `mounted_read_cache.activity` is `null`, not a
+partial total. Neither sample is atomic with the memory charges.
 
 Human-readable byte sizes use binary units by default (`KiB`, `MiB`, `GiB`).
 Use `--units decimal` for powers of 1000 (`kB`, `MB`, `GB`), or `--units raw`
@@ -565,6 +608,12 @@ it. Use that profile's `bin/tidefsctl` for the create, status, export, and
 reimport commands above. To test a different revision, use a separate profile.
 For a disconnected receiver, see the
 [offline transfer gate](validation/offline-transfer/README.md).
+
+
+The Linux development and QEMU validation baseline is pinned in
+[`nix/kernel-pin.json`](nix/kernel-pin.json). Build it with
+`nix build .#linuxKernelStable`; the packaged native modules use that same
+kernel. Run `nix run .#kernel-stable-validation` for the guest baseline.
 
 ## Build
 

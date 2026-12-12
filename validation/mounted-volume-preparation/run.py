@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import secrets
 from select import select
+import socket
 import stat
 import struct
 import subprocess as sp
@@ -33,6 +34,8 @@ BOUNDARY = 1 << 20
 RADIX_BOUNDARY = 256 * BOUNDARY
 OUTER_RADIX_BOUNDARY = 256 * RADIX_BOUNDARY
 DEEP_RADIX_BOUNDARY = 256 * OUTER_RADIX_BOUNDARY
+FIFTH_LEVEL_BOUNDARY = 256 * DEEP_RADIX_BOUNDARY
+SIXTH_LEVEL_BOUNDARY = 256 * FIFTH_LEVEL_BOUNDARY
 RADIX_PAIR = b'L' * BLOCK + b'R' * BLOCK
 SHARED_PREFIX_WRITES = (BOUNDARY, 2 * BOUNDARY)
 DISJOINT_PREFIX_WRITES = (3 * OUTER_RADIX_BOUNDARY, 4 * OUTER_RADIX_BOUNDARY)
@@ -46,12 +49,21 @@ DISCARD_FLUSH_START = 3 * BLOCK
 SCAN_PAYLOAD = bytes(2 * BLOCK) + PAYLOAD + bytes(6 * BLOCK)
 SCAN_WIDE = SCAN_PAYLOAD + bytes(47 * BLOCK) + DIRTY_BLOCK
 PLAN_WIDE_START = BOUNDARY - 32 * BLOCK
+PLAN_WIDE_BRANCH_START = RADIX_BOUNDARY - 32 * BLOCK
+PLAN_WIDE_OUTER_START = OUTER_RADIX_BOUNDARY - 32 * BLOCK
+PLAN_WIDE_DEEP_START = DEEP_RADIX_BOUNDARY - 32 * BLOCK
 ZERO_CROSSING = {'mixed': (MIXED_ZERO_START, 2 * BLOCK),
                  'wide': (PLAN_WIDE_START, 64 * BLOCK),
                  'committed': (PLAN_WIDE_START, 64 * BLOCK),
                  'oversized': (PLAN_WIDE_START, 65 * BLOCK)}
 PLAN_WIDE_WRITES = {'plan-wide': SCAN_WIDE, 'plan-wide-fresh': SCAN_WIDE,
+                    'plan-wide-branch-fresh': SCAN_WIDE,
+                    'plan-wide-outer-fresh': SCAN_WIDE,
+                    'plan-wide-deep-fresh': SCAN_WIDE,
                     'plan-wide-oversized': SCAN_WIDE + b'Y' * BLOCK}
+PLAN_WIDE_STARTS = {'plan-wide-branch-fresh': PLAN_WIDE_BRANCH_START,
+                    'plan-wide-outer-fresh': PLAN_WIDE_OUTER_START,
+                    'plan-wide-deep-fresh': PLAN_WIDE_DEEP_START}
 SCAN_WRITES = {'scan': SCAN_PAYLOAD, 'scan-wide': SCAN_WIDE,
                'scan-oversized': SCAN_WIDE + b'Y' * BLOCK}
 SPAN = hashlib.shake_256(b'committed volume allocation').digest(8 * BLOCK)
@@ -344,6 +356,15 @@ def actor(kind, path):
             block_io(fd, extra, PREFIX, write=True)
             block_io(fd, 0, PREFIX + bytes(BLOCK) if empty else bytes(2 * BLOCK))
             block_io(fd, boundary - 2 * BLOCK, bytes(BLOCK) + RADIX_PAIR + bytes(BLOCK))
+        elif kind in ('flush-map-branch', 'flush-map-two-branches', 'flush-map-three-branches'):
+            block_io(fd, 0, PREFIX + bytes(BLOCK))
+            block_io(fd, BOUNDARY, SECOND_PAYLOAD[:BLOCK] + bytes(BLOCK))
+            fcntl.ioctl(fd, BLKDISCARD, struct.pack('=QQ', 0, BLOCK))
+            block_io(fd, 2 * BOUNDARY, PAYLOAD, write=True)
+            if kind != 'flush-map-branch':
+                block_io(fd, RADIX_BOUNDARY + BLOCK, PREFIX, write=True)
+            if kind == 'flush-map-three-branches':
+                block_io(fd, 2 * RADIX_BOUNDARY + BLOCK, PREFIX, write=True)
         elif kind == 'flush-map-flat-rewrite':
             block_io(fd, 0, PREFIX + bytes(BLOCK))
             block_io(fd, BOUNDARY, SECOND_PAYLOAD[:BLOCK] + bytes(BLOCK))
@@ -355,7 +376,8 @@ def actor(kind, path):
             data = CROSS_PAYLOAD + DIRTY_BLOCK if kind == 'cross-large' else CROSS_PAYLOAD
             block_io(fd, CROSS_START, data, write=True)
         elif kind not in ('file', 'copy', *SCAN_WRITES, 'clean', 'clean-error',
-                          'plan-fresh', 'plan-discard-fresh', 'plan-cross-clean', 'plan-wide-fresh'):
+                          'plan-fresh', 'plan-discard-fresh', 'plan-cross-clean', 'plan-wide-fresh',
+                          *PLAN_WIDE_STARTS):
             block_io(fd, 2 * BLOCK, LARGE_PAYLOAD if kind == 'large' else BLOCK_PAYLOADS[kind], write=True)
         print('ready', flush=True)
         assert sys.stdin.buffer.read(1) == b'g'
@@ -371,9 +393,10 @@ def actor(kind, path):
             block_io(fd, CROSS_START - BLOCK, bytes(BLOCK) + PLAN_CROSS_PAYLOAD + bytes(BLOCK))
         elif kind in PLAN_WIDE_WRITES:
             data = PLAN_WIDE_WRITES[kind]
-            block_io(fd, PLAN_WIDE_START, data, write=True)
+            start = PLAN_WIDE_STARTS.get(kind, PLAN_WIDE_START)
+            block_io(fd, start, data, write=True)
             print('written', flush=True)
-            block_io(fd, PLAN_WIDE_START - BLOCK, bytes(BLOCK) + data + bytes(BLOCK))
+            block_io(fd, start - BLOCK, bytes(BLOCK) + data + bytes(BLOCK))
         elif kind.startswith(('plan-discard', 'plan-zeroout')):
             command = BLKZEROOUT if kind.startswith('plan-zeroout') else BLKDISCARD
             crossing = ZERO_CROSSING.get(kind.rsplit('-', 1)[-1])
@@ -412,6 +435,10 @@ def scenario(cli, work, mode):
     assert stat.S_ISCHR(Path('/dev/ublk-control').stat().st_mode)
     assert not list(Path('/sys/class/ublk-char').iterdir())
     destroy_error = mode == 'fuse-destroy-sync-error'
+    integrity_limits = mode == 'pool-integrity-limits'
+    remount = mode in ('fuse-root-remount', 'fuse-root-exit-on-unmount', 'fuse-child-remount')
+    child_remount = mode == 'fuse-child-remount'
+    exit_on_unmount = mode in ('fuse-root-exit-on-unmount', 'fuse-child-remount')
     fuse_abort = mode in ('fuse-abort-root', 'fuse-abort-child')
     mixed_read = mode.startswith('mixed-read-')
     cold = mode.startswith('cold-') or mixed_read
@@ -420,6 +447,8 @@ def scenario(cli, work, mode):
     fallback = mode == 'cold-fallback'
     block_read = mode.startswith('block-read-') or mixed_read
     node_hold = mode.split('-')[3] if mode.startswith('block-read-node-') else None
+    edit_pair_hold = mode.startswith('plan-wide-committed-leaf-')
+    edit_leaf_hold = edit_pair_hold or mode.startswith('plan-committed-leaf-')
     receipt_hold = mode.startswith('block-read-allocation-receipt-')
     pending_read = mode.startswith('block-read-pending-')
     pending_cross = mode.startswith('block-read-pending-cross-')
@@ -443,15 +472,30 @@ def scenario(cli, work, mode):
     cross = mode.startswith('cross-')
     flush_discard = mode.startswith('flush-discard-')
     flat_rewrite = mode.startswith('flush-map-flat-rewrite-')
-    map_wait = mode.startswith('flush-map-flat-rewrite-read-')
+    # Keep the existing dirty image and exact bottom-node hold, but vary
+    # capacity independently so each run exercises the intended map depth.
+    branch_map_floor = 0
+    branch_actor = mode.rsplit('-', 1)[0]
+    for label, floor in (('three-level', OUTER_RADIX_BOUNDARY),
+                         ('four-level', DEEP_RADIX_BOUNDARY),
+                         ('five-level', FIFTH_LEVEL_BOUNDARY)):
+        prefix = f'flush-map-{label}-'
+        if mode.startswith(prefix):
+            branch_map_floor = floor
+            branch_actor = 'flush-map-' + branch_actor.removeprefix(prefix)
+            break
+    branch_hold = branch_actor in ('flush-map-branch', 'flush-map-two-branches', 'flush-map-three-branches')
+    branch_split = branch_actor in ('flush-map-two-branches', 'flush-map-three-branches')
+    third_branch = mode == 'flush-map-three-branches-serial'
+    map_wait = branch_hold or edit_leaf_hold or mode.startswith('flush-map-flat-rewrite-read-')
     two_level_rewrite = mode.startswith('flush-map-two-rewrite-')
     three_level_rewrite = mode.startswith('flush-map-three-rewrite-')
     prefix_rewrite = mode.startswith('flush-map-three-rewrite-prefix-')
-    four_level_map = mode.startswith('flush-map-four-')
+    four_level_map = mode.startswith('flush-map-four-') and not branch_hold
     rewrite_boundary = (DEEP_RADIX_BOUNDARY if four_level_map else
                         OUTER_RADIX_BOUNDARY if three_level_rewrite else RADIX_BOUNDARY)
     deep_extra = RADIX_BOUNDARY if mode.endswith('-over-budget') else BOUNDARY
-    first_map = mode.startswith('flush-map-') and not (mode.endswith('-existing') or '-rewrite-' in mode)
+    first_map = mode.startswith('flush-map-') and not (branch_hold or mode.endswith('-existing') or '-rewrite-' in mode)
     two_level_map = mode.startswith('flush-map-two-')
     fragmented = mode == 'leaves-eight-fragmented'
     # Together with PREFIX, the first leaf has 65 committed spans.
@@ -470,8 +514,21 @@ def scenario(cli, work, mode):
     plan_committed = mode.startswith('plan-committed-')
     plan_cross = mode.startswith('plan-cross-')
     plan_wide = mode.startswith('plan-wide-')
-    wide_kind = ('plan-wide-fresh' if mode.startswith('plan-wide-committed-') else
+    five_level_edit = mode.startswith('plan-wide-committed-leaf-five-level-')
+    six_level_edit = mode.startswith('plan-wide-committed-leaf-six-level-')
+    split_outer = mode.startswith(('plan-wide-committed-leaf-cross-outer-',
+                                   'plan-wide-committed-leaf-five-level-shared-',
+                                   'plan-wide-committed-leaf-six-level-over-budget-'))
+    split_deep = mode.startswith(('plan-wide-committed-leaf-cross-deep-',
+                                  'plan-wide-committed-leaf-five-level-over-budget-'))
+    split_edit_branch = (split_deep or split_outer or six_level_edit
+                         or mode.startswith('plan-wide-committed-leaf-cross-branch-'))
+    wide_kind = ('plan-wide-deep-fresh' if split_deep else
+                 'plan-wide-outer-fresh' if split_outer else
+                 'plan-wide-branch-fresh' if split_edit_branch else
+                 'plan-wide-fresh' if mode.startswith('plan-wide-committed-') else
                  mode if mode in PLAN_WIDE_WRITES else 'plan-wide')
+    wide_start = PLAN_WIDE_STARTS.get(wide_kind, PLAN_WIDE_START)
     plan_zero = mode.startswith(('plan-discard-', 'plan-zeroout-'))
     zero_kind = mode.rsplit('-', 1)[0] if mode.endswith(('-serial', '-overlap', '-plain')) else mode
     zero_crossing = ZERO_CROSSING.get(zero_kind.rsplit('-', 1)[-1]) if plan_zero else None
@@ -501,7 +558,7 @@ def scenario(cli, work, mode):
         with image.open('xb') as f:
             f.truncate(256 << 20)
         saturated = mode.startswith('full-')
-        dual = saturated or mode.startswith('dual-')
+        dual = saturated or mode.startswith('dual-') or mode == 'mixed-signal-drain'
         volumes = ('volume', 'sibling', 'third') if saturated else ('volume', 'sibling') if dual else ('volume',)
         suffixes = ('', '.second', '.third')[:len(volumes)]
         gates = {}
@@ -529,7 +586,7 @@ def scenario(cli, work, mode):
                 time.sleep(.025)
             raise AssertionError('carrier deadline expired')
 
-        def mount(phase, instrument=False, attach=True):
+        def mount(phase, instrument=False, attach=True, read_only=False, drain_deadline=30):
             nonlocal owner
             path = row / (phase + '.owner.log')
             mounted_env = env
@@ -541,7 +598,7 @@ def scenario(cli, work, mode):
                 if block_read and not pending_read:
                     mounted_env.update(TIDEFS_TEST_STALL_READ='1', TIDEFS_TEST_STALL_READ_MIN=str(len(SPAN)))
                 if map_wait or node_hold:
-                    mounted_env.update(TIDEFS_TEST_STALL_MANIFEST=f'volume-{node_hold or "map"}',
+                    mounted_env.update(TIDEFS_TEST_STALL_MANIFEST='volume-leaf' if edit_leaf_hold else f'volume-{node_hold or "map"}',
                                        TIDEFS_TEST_STALL_MAP_OFFSET=str(row / 'map-offset'))
                 if receipt_hold:
                     mounted_env.update(TIDEFS_TEST_STALL_MANIFEST='receipt',
@@ -560,7 +617,9 @@ def scenario(cli, work, mode):
                                    TIDEFS_TEST_DESTROY_MEMBER=member)
             with path.open('xb') as log:
                 owner = sp.Popen([cli, 'pool', 'import', pool, '--foreground',
-                                  '--mountpoint', mnt, '--devices', member], stdin=sp.DEVNULL,
+                                  '--mountpoint', mnt, '--devices', member,
+                                  *(['--read-only'] if read_only else []),
+                                  *(['--exit-on-unmount'] if exit_on_unmount else [])], stdin=sp.DEVNULL,
                                  env=mounted_env, stdout=log, stderr=sp.STDOUT)
             wait_until(lambda: os.path.ismount(mnt) and ctl('pool', 'status', pool).returncode == 0, [owner])
             disks.clear()
@@ -570,7 +629,8 @@ def scenario(cli, work, mode):
             for volume in volumes:
                 previous = set(disks.values())
                 with (row / f'{phase}.{volume}.client.log').open('xb') as log:
-                    client = sp.Popen([cli, 'block', 'attach', pool + '/' + volume, '--queue-depth', '8'],
+                    client = sp.Popen([cli, 'block', 'attach', pool + '/' + volume, '--queue-depth', '8',
+                                       '--drain-deadline-secs', str(drain_deadline)],
                                       env=env, stdout=log, stderr=sp.STDOUT)
                 clients[volume] = client
 
@@ -633,8 +693,441 @@ def scenario(cli, work, mode):
                 sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-o', interposer, Path(__file__).with_name('fail-fuse-destroy.c'), '-ldl'],
                        check=True, timeout=30)
+            if mode == 'named-ublk-drain-deadline':
+                target = pool + '/volume'
+                ok('volume', 'create', target, '--size', str(8 << 20), '--devices', member)
+                mount('invalid', attach=False)
+                # The old binary may serve with 301s. Use a graceful client
+                # stop on that control before testing an overflowing value.
+                with (row / 'invalid-attach.log').open('xb') as log:
+                    client = sp.Popen([cli, 'block', 'attach', target, '--drain-deadline-secs', '301'],
+                                      env=env, stdout=log, stderr=sp.STDOUT)
+                try:
+                    wait_until(lambda: client.poll() is not None or any(Path('/sys/class/ublk-char').iterdir()),
+                               [owner])
+                    assert client.poll() == 1, 'mounted attach admitted a 301-second drain deadline'
+                    assert 'drain deadline must be 1..=300 seconds' in (row / 'invalid-attach.log').read_text()
+                finally:
+                    if client.poll() is None:
+                        client.terminate()
+                        client.wait(timeout=10)
+                        wait_until(lambda: not any(Path('/sys/class/ublk-char').iterdir()), [owner])
+                for seconds in ('0', str((1 << 64) - 1)):
+                    result = ctl('block', 'attach', target, '--drain-deadline-secs', seconds)
+                    assert result.returncode == 1 and 'drain deadline must be 1..=300 seconds' in result.stderr, result
+                assert not list(Path('/sys/class/ublk-char').iterdir())
+                export()
+                before = hashlib.file_digest(image.open('rb'), 'sha256').digest()
+                for seconds in ('0', '301', str((1 << 64) - 1)):
+                    result = ctl('block', 'attach', target, '--devices', member, '--drain-deadline-secs', seconds)
+                    assert result.returncode == 1 and 'drain deadline must be 1..=300 seconds' in result.stderr, result
+                    assert not list(Path('/sys/class/ublk-char').iterdir())
+                assert hashlib.file_digest(image.open('rb'), 'sha256').digest() == before
+                backing = row / 'direct-image'
+                daemon = cli.with_name('tidefs-block-volume-adapter-daemon')
+                result = sp.run([daemon, 'ublk-serve', '--backing-file', backing, '--create',
+                                 '--drain-deadline', str((1 << 64) - 1)],
+                                text=True, capture_output=True, timeout=10)
+                assert result.returncode != 0 and 'drain deadline must be 1..=300 seconds' in result.stderr, result
+                assert not backing.exists() and not list(Path('/sys/class/ublk-char').iterdir())
+                mount('seed', drain_deadline=1)
+                fd = os.open(disks['volume'], os.O_RDWR | os.O_DIRECT)
+                try:
+                    block_io(fd, 0, PREFIX, write=True)
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                export()
+                mount('reopen', drain_deadline=300)
+                fd = os.open(disks['volume'], os.O_RDONLY | os.O_DIRECT)
+                try:
+                    block_io(fd, 0, PREFIX)
+                finally:
+                    os.close(fd)
+                export()
+                print('invalid ublk deadlines left no disk or backing changes; both bounds served and reopened exact bytes',
+                      flush=True)
+                return
+            if mode == 'fuse-bind-export':
+                alias = row / 'alias space'
+                child = row / 'child'
+                for path in (alias, child):
+                    path.mkdir()
+                dataset = pool + '/child'
+                mount('live', attach=False)
+                ok('filesystem', 'create', dataset, '--no-mount')
+                ok('filesystem', 'mount', dataset, child)
+                seed = bytes(range(256)) * 64
+                for carrier in (mnt, child):
+                    (carrier / 'directory').mkdir()
+                    with (carrier / 'directory/file').open('xb', buffering=0) as f:
+                        assert f.write(seed) == len(seed)
+                        os.fsync(f.fileno())
+                for carrier in (mnt, child):
+                    sp.run(['mount', '--bind', carrier / 'directory', alias], check=True, timeout=10)
+                    try:
+                        try:
+                            result = sp.run([cli, 'pool', 'export', pool], env=env,
+                                            text=True, capture_output=True, timeout=4)
+                        except sp.TimeoutExpired as error:
+                            raise AssertionError('export waited for the FUSE bind mount') from error
+                        assert result.returncode == 1, result
+                        assert 'remove the alias' in result.stderr, result
+                        assert owner.poll() is None
+                        assert all(os.path.ismount(path) for path in (mnt, child, alias))
+                        assert (alias / 'file').read_bytes() == seed
+                        # Refusal did not close admission or detach either carrier.
+                        status = ctl('pool', 'status', pool, '--json')
+                        assert status.returncode == 0 and json.loads(status.stdout)['pid'] == owner.pid, status
+                    finally:
+                        sp.run(['umount', alias], check=True, timeout=10)
+                export()
+                mount('reopen', attach=False)
+                ok('filesystem', 'mount', dataset, child)
+                assert all((path / 'directory/file').read_bytes() == seed for path in (mnt, child))
+                export()
+                print('root and child aliases refused export without detach; clean retry recovered exact bytes', flush=True)
+                return
+            if mode == 'fuse-detached-drain':
+                alias, child = row / 'foreign-alias', row / 'child'
+                for path in (alias, child):
+                    path.mkdir()
+                dataset = pool + '/child'
+                seed, successor = b'first\n', b'after timeout\n'
+                for phase, target, request in (
+                    ('root', mnt, ('pool', 'export', pool)),
+                    ('child', child, ('filesystem', 'unmount', dataset)),
+                ):
+                    mount(phase, attach=False)
+                    if target == child:
+                        ok('filesystem', 'create', dataset, '--no-mount')
+                        ok('filesystem', 'mount', dataset, child)
+                    path = target / 'file'
+                    with path.open('wb', buffering=0) as f:
+                        assert f.write(seed) == len(seed)
+                        os.fsync(f.fileno())
+                    # Remove the inherited original in the nested namespace
+                    # so only its bind mount keeps this carrier alive there.
+                    with sp.Popen(['unshare', '--mount', '--propagation', 'private', 'bash', '-ec',
+                                   'mount --bind "$1" "$2"; umount "$1"; cat "$2/file"; '
+                                   'read -r; printf "%s\\n" "after timeout" | dd of="$2/file" conv=fsync status=none; '
+                                   'cat "$2/file"; umount "$2"', 'bash', target, alias],
+                                  stdin=sp.PIPE, stdout=sp.PIPE) as holder:
+                        try:
+                            assert select([holder.stdout], [], [], 10)[0] and holder.stdout.readline() == seed
+                            assert not os.path.ismount(alias)
+                            try:
+                                result = sp.run([cli, *request], env=env, text=True, capture_output=True, timeout=4)
+                            except sp.TimeoutExpired as error:
+                                assert not os.path.ismount(target)
+                                raise AssertionError('admin waited for the foreign FUSE alias') from error
+                            assert result.returncode == 1 and 'carrier is still draining' in result.stderr, result
+                            assert not os.path.ismount(target) and owner.poll() is None
+                            status = ctl('pool', 'status', pool, '--json')
+                            assert status.returncode == 0 and json.loads(status.stdout)['pid'] == owner.pid, status
+                            # A new mount at the old path is not the detached carrier.
+                            sp.run(['mount', '-t', 'tmpfs', 'none', target], check=True, timeout=10)
+                            try:
+                                (target / 'guard').write_bytes(seed)
+                                retry = ctl(*request)
+                                assert retry.returncode == 1 and (target / 'guard').read_bytes() == seed, retry
+                            finally:
+                                sp.run(['umount', target], check=True, timeout=10)
+                            out, _ = holder.communicate(b'release\n', timeout=10)
+                            assert holder.returncode == 0 and out == successor, (holder.returncode, out)
+                        finally:
+                            if holder.poll() is None:
+                                holder.terminate()
+                                try:
+                                    holder.wait(timeout=5)
+                                except sp.TimeoutExpired:
+                                    holder.kill()
+                                    holder.wait(timeout=5)
+                    if target == child:
+                        ok(*request)
+                    export()
+                    mount(phase + '-reopen', attach=False)
+                    if target == child:
+                        ok('filesystem', 'mount', dataset, child)
+                    assert path.read_bytes() == successor
+                    export()
+                print('foreign root and child aliases kept serving; retry exported and reopened exact synced bytes',
+                      flush=True)
+                return
+            if mode == 'mixed-signal-drain':
+                alias = row / 'foreign-alias'
+                alias.mkdir()
+                for volume in volumes:
+                    ok('volume', 'create', pool + '/' + volume, '--size', str(8 << 20), '--devices', member)
+                mount('live')
+                prop = 'perf.write-workers'
+                ok('pool', 'set', pool, f'{prop}=2')
+                manifests = [json.loads(p.read_text()) for p in Path('/run/tidefs/pools').glob('*/owner.json')]
+                endpoint, = (m['socket_path'] for m in manifests if m['pool_name'] == pool)
+
+                def owner_streams():
+                    # Wait for accept, not just connect. Skip fd slots closed
+                    # while procfs enumerates them.
+                    fd_targets = set()
+                    for entry in Path(f'/proc/{owner.pid}/fd').iterdir():
+                        try:
+                            fd_targets.add(os.readlink(entry))
+                        except FileNotFoundError:
+                            continue
+                    streams = set()
+                    for line in Path('/proc/net/unix').read_text().splitlines()[1:]:
+                        fields = line.split(maxsplit=7)
+                        if (len(fields) == 8 and fields[5] == '03' and fields[7] == endpoint
+                                and f'socket:[{fields[6]}]' in fd_targets):
+                            streams.add(fields[6])
+                    return streams
+                with file.open('xb', buffering=0) as f:
+                    assert f.write(b'before\n') == 7
+                    os.fsync(f.fileno())
+                idle_disk, busy_disk = (disks[name] for name in volumes)
+                idle_slot, busy_slot = (Path('/sys/class/ublk-char') / disk.name.replace('ublkb', 'ublkc')
+                                        for disk in (idle_disk, busy_disk))
+                fd = os.open(idle_disk, os.O_RDWR | os.O_DIRECT)
+                try:
+                    block_io(fd, 0, PREFIX, write=True)
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                with socket.socket(socket.AF_UNIX) as late, sp.Popen(['unshare', '--mount', '--propagation', 'private', 'bash', '-ec',
+                               'mount --bind "$1" "$2"; umount "$1"; cat "$2/file"; '
+                               'read -r; printf "after\\n" | dd of="$2/file" conv=fsync status=none; '
+                               'cat "$2/file"; umount "$2"', 'bash', mnt, alias],
+                              stdin=sp.PIPE, stdout=sp.PIPE) as holder:
+                    try:
+                        assert select([holder.stdout], [], [], 10)[0] and holder.stdout.readline() == b'before\n'
+                        assert not os.path.ismount(alias)
+                        fd = os.open(busy_disk, os.O_RDWR | os.O_DIRECT)
+                        try:
+                            before = owner_streams()
+                            late.settimeout(3)
+                            late.connect(endpoint)
+                            wait_until(lambda: owner_streams() - before, [owner, holder])
+                            owner.terminate()
+                            wait_until(lambda: not os.path.ismount(mnt), [owner, holder])
+                            # The idle worker's stop confirms the owner has left
+                            # its accept loop while the other carriers are still held.
+                            deadline = time.monotonic() + 6
+                            while (idle_disk.exists() or idle_slot.exists()) and time.monotonic() < deadline:
+                                assert owner.poll() is None and holder.poll() is None
+                                time.sleep(.025)
+                            assert not idle_disk.exists() and not idle_slot.exists()
+                            assert busy_disk.is_block_device() and busy_slot.exists() and owner.poll() is None
+                            # The request is sent only after the listener stopped.
+                            request = dict(version=1, command='pool_set', pool=pool, output='human',
+                                           args={'assignment': dict(type='string', value=f'{prop}=3')})
+                            late.sendall(json.dumps(request).encode() + b'\n')
+                            with late.makefile('rb') as reply_stream:
+                                late_reply = json.loads(reply_stream.readline())
+                            try:
+                                status = sp.run([cli, 'pool', 'status', pool, '--json'], env=env,
+                                                text=True, capture_output=True, timeout=3)
+                            except sp.TimeoutExpired:
+                                status = None
+                            scan = ctl('pool', 'scan', '--devices', member)
+                            assert scan.returncode == 0 and 'pool_state=ACTIVE' in scan.stdout, scan
+                            block_io(fd, 0, SECOND_PAYLOAD[:BLOCK], write=True)
+                            os.fsync(fd)
+                        finally:
+                            os.close(fd)
+                        out, _ = holder.communicate(b'release\n', timeout=10)
+                        assert holder.returncode == 0 and out == b'after\n', (holder.returncode, out)
+                    finally:
+                        if holder.poll() is None:
+                            holder.kill()
+                            holder.wait(timeout=5)
+                assert owner.wait(timeout=15) == 0
+                assert all(not path.exists() for path in (idle_disk, idle_slot, busy_disk, busy_slot))
+                scan = ctl('pool', 'scan', '--devices', member)
+                assert scan.returncode == 0 and 'pool_state=EXPORTED' in scan.stdout, scan
+                assert status is not None, 'new pool status hung while the owner was draining'
+                assert status.returncode == 1, status
+                reply = json.loads(status.stdout)
+                assert reply['ok'] is False and reply['owner_required'] is True, status
+                mount('reopen')
+                result = ctl('pool', 'get', pool, prop, '--json')
+                assert result.returncode == 0, result
+                value = json.loads(result.stdout)['value']
+                assert file.read_bytes() == b'after\n'
+                for volume, want in zip(volumes, (PREFIX, SECOND_PAYLOAD[:BLOCK])):
+                    fd = os.open(disks[volume], os.O_RDONLY | os.O_DIRECT)
+                    try:
+                        block_io(fd, 0, want)
+                    finally:
+                        os.close(fd)
+                export()
+                assert (late_reply['exit_code'] == 1 and late_reply['body']['kind'] == 'error'
+                        and 'shutting down' in late_reply['body']['value']['message'] and value == 2), (late_reply, value)
+                print('new status and late property edit refused; retained carriers synced and clean reopen matched',
+                      flush=True)
+                return
+            if mode == 'pool-read-only-reimport':
+                seed = bytes(range(256)) * 64
+                mount('live', attach=False)
+                for roster in ((), ('--mountpoint', mnt, '--devices', member)):
+                    result = ctl('pool', 'import', pool, '--read-only', '--json', *roster)
+                    assert result.returncode == 1, ('read-only repeat did not refuse', result)
+                    error = json.loads(result.stdout)
+                    assert error['ok'] is False and 'writable owner' in error['error'], error
+                    result = ctl('pool', 'import', pool, '--json', *roster)
+                    assert result.returncode == 0, result
+                    active = json.loads(result.stdout)
+                    assert active['already_owned'] and active['pid'] == owner.pid, active
+                    assert active['mountpoint'] == str(mnt), active
+                with file.open('xb', buffering=0) as f:
+                    assert f.write(seed) == len(seed)
+                    os.fsync(f.fileno())
+                export()
+                mount('read-only', attach=False, read_only=True)
+                for flags in ((), ('--read-only',), ('--read-only', '--mountpoint', mnt, '--devices', member)):
+                    result = ctl('pool', 'import', pool, '--json', *flags)
+                    assert result.returncode == 0, result
+                    active = json.loads(result.stdout)
+                    assert active['already_owned'] and active['pid'] == owner.pid, active
+                    assert active['mountpoint'] == str(mnt), active
+                assert file.read_bytes() == seed
+                try:
+                    with (mnt / 'write-refused').open('xb'):
+                        pass
+                except OSError as error:
+                    assert error.errno == errno.EROFS, error
+                else:
+                    raise AssertionError('read-only FUSE mount accepted create')
+                export()
+                print('read-only import refused a writable owner; clean read-only reopen kept exact bytes', flush=True)
+                return
+            if remount:
+                alternate = row / 'alternate'
+                alternate.mkdir()
+                first = row / 'first-child' if child_remount else mnt
+                dataset = pool + '/child' if child_remount else pool
+                mount('live', attach=False)
+                if child_remount:
+                    first.mkdir()
+                    ok('filesystem', 'create', dataset, '--no-mount')
+                    ok('filesystem', 'mount', dataset, first)
+                def filesystem_paths():
+                    result = ctl('filesystem', 'list', '--pool', pool, '--json')
+                    assert result.returncode == 0, result
+                    return {row['name']: row['mountpoint'] for row in json.loads(result.stdout)['items']}
+
+                assert filesystem_paths()[dataset] == str(first)
+                seed = bytes(range(256)) * 64
+                with (first / 'file').open('xb', buffering=0) as f:
+                    assert f.write(seed) == len(seed)
+                    os.fsync(f.fileno())
+                result = ctl('filesystem', 'mount', dataset, alternate)
+                assert result.returncode == 1 and 'already' in result.stderr, result
+                assert os.path.ismount(first) and not os.path.ismount(alternate)
+                sp.run(['umount', first], check=True, timeout=10)
+                if exit_on_unmount and not child_remount:
+                    result = ctl('filesystem', 'mount', dataset, alternate)
+                    assert result.returncode != 0 and not os.path.ismount(alternate), result
+                    assert owner.wait(timeout=15) == 0
+                    print('external root unmount honored automatic export', flush=True)
+                    return
+
+                if not child_remount:
+                    def has_no_root():
+                        result = ctl('pool', 'status', pool, '--json')
+                        if result.returncode != 0:
+                            return False
+                        status = json.loads(result.stdout)
+                        return status['pid'] == owner.pid and status['mountpoint'] is None
+
+                    wait_until(has_no_root, [owner])
+                listed = filesystem_paths()
+                assert listed[dataset] is None, ('detached dataset listed as mounted', listed)
+                if child_remount:
+                    assert listed[pool] == str(mnt), listed
+                # A different mount at the old location is never retired by remount.
+                sp.run(['mount', '-t', 'tmpfs', 'none', first], check=True, timeout=10)
+                try:
+                    (first / 'guard').write_bytes(seed)
+                    result = ctl('filesystem', 'mount', dataset, alternate)
+                    assert result.returncode == 1 and 'already' in result.stderr, result
+                    assert (first / 'guard').read_bytes() == seed and not os.path.ismount(alternate)
+                    assert filesystem_paths()[dataset] is None
+                finally:
+                    sp.run(['umount', first], check=True, timeout=10)
+                ok('filesystem', 'mount', dataset, alternate)
+                try:
+                    assert os.path.ismount(alternate) and (alternate / 'file').read_bytes() == seed
+                    assert filesystem_paths()[dataset] == str(alternate)
+                    status = ctl('pool', 'status', pool, '--json')
+                    assert status.returncode == 0, status
+                    state = json.loads(status.stdout)
+                    assert state['pid'] == owner.pid, state
+                    assert state['mountpoint'] == str(mnt if child_remount else alternate), state
+                    export()
+                finally:
+                    if os.path.ismount(alternate):
+                        sp.run(['umount', alternate], check=True, timeout=10)
+                mount('reopen', attach=False)
+                try:
+                    if child_remount:
+                        ok('filesystem', 'mount', dataset, first)
+                    assert (first / 'file').read_bytes() == seed
+                    export()
+                finally:
+                    if child_remount and os.path.ismount(first):
+                        sp.run(['umount', first], check=True, timeout=10)
+                carrier = 'named child' if child_remount else 'root'
+                print(f'same-owner {carrier} remount kept exact bytes; clean export and fresh reopen passed', flush=True)
+                return
+            if integrity_limits:
+                def check_limits(route, source):
+                    for limits in (('--max-records', '0'), ('--max-bytes', '1'),
+                                   ('--max-records', '1', '--max-bytes', '1')):
+                        result = ctl('pool', 'integrity-check', pool, *route, *limits, '--json')
+                        assert result.returncode == 2, (source, limits, result)
+                        report = json.loads(result.stdout)
+                        assert report['pass'] is False and 'omit both' in report['error'], report
+                        assert 'verifier' not in report, report
+                    result = ctl('pool', 'integrity-check', pool, *route, '--max-bytes', '1')
+                    assert result.returncode == 2 and 'omit both' in result.stderr, result
+                    result = ctl('pool', 'integrity-check', pool, *route, '--json')
+                    assert result.returncode == 0, (source, result)
+                    report = json.loads(result.stdout)
+                    assert report['pass'] is True and report['state_source'] == source, report
+                    print(f'{source}: limits refused; full authenticated check passed', flush=True)
+
+                mount('live', attach=False)
+                seed = bytes(range(256)) * 64
+                with file.open('xb', buffering=0) as f:
+                    assert f.write(seed) == len(seed)
+                    os.fsync(f.fileno())
+                check_limits((), 'live-owner')
+                export()
+                with image.open('rb') as f:
+                    before = hashlib.file_digest(f, 'sha256').digest()
+                check_limits(('--devices', member), 'offline-explicit-devices')
+                with image.open('rb') as f:
+                    assert hashlib.file_digest(f, 'sha256').digest() == before
+                mount('reopen', attach=False)
+                assert file.read_bytes() == seed
+                export()
+                print('offline inspection left the member unchanged; mounted reopen exact', flush=True)
+                return
             for volume in volumes:
-                size = RADIX_BOUNDARY + 2 * BLOCK if two_level_map else (12 if leaves > 8 else 8) << 20
+                deep_edit = mode.startswith(('plan-committed-leaf-deep-', 'plan-wide-committed-leaf-deep-'))
+                size = RADIX_BOUNDARY + 2 * BLOCK if two_level_map or deep_edit else (12 if leaves > 8 else 8) << 20
+                if mode == 'plan-committed-leaf-three-level-serial':
+                    size = OUTER_RADIX_BOUNDARY + 2 * BLOCK
+                if mode == 'plan-committed-leaf-four-level-serial':
+                    size = DEEP_RADIX_BOUNDARY + 2 * BLOCK
+                if mode == 'plan-committed-leaf-five-level-serial':
+                    size = FIFTH_LEVEL_BOUNDARY + 2 * BLOCK
+                if split_edit_branch:
+                    size = (SIXTH_LEVEL_BOUNDARY + BOUNDARY if six_level_edit
+                            else FIFTH_LEVEL_BOUNDARY + BOUNDARY if five_level_edit
+                            else wide_start + 32 * BLOCK + BOUNDARY)
+                if branch_hold:
+                    size = max(branch_map_floor, (2 if third_branch else 1) * RADIX_BOUNDARY) + 3 * BLOCK
                 if two_level_rewrite or three_level_rewrite or four_level_map:
                     parents = 256 if mode.endswith('-deeper') else 4 if prefix_rewrite else 2
                     size = parents * rewrite_boundary + 2 * BLOCK
@@ -735,8 +1228,10 @@ def scenario(cli, work, mode):
                 try:
                     if not first_map and not plan_empty:
                         block_io(fd, 0, PREFIX, write=True)
-                    if flat_rewrite:
+                    if flat_rewrite or branch_hold:
                         block_io(fd, BOUNDARY, SECOND_PAYLOAD[:BLOCK], write=True)
+                    if branch_hold:
+                        block_io(fd, RADIX_BOUNDARY, DIRTY_BLOCK, write=True)
                     if two_level_rewrite or three_level_rewrite or (four_level_map and not first_map):
                         block_io(fd, 2 * rewrite_boundary, DIRTY_BLOCK, write=True)
                     if four_level_map and not first_map:
@@ -746,8 +1241,11 @@ def scenario(cli, work, mode):
                     if fragmented:
                         block_io(fd, fragment_start, fragments, write=True)
                     if plan_wide:
-                        block_io(fd, PLAN_WIDE_START, DIRTY_BLOCK, write=True)
-                        block_io(fd, BOUNDARY, DIRTY_BLOCK, write=True)
+                        if split_edit_branch:
+                            # Leave only the right leaf with one span at offset zero.
+                            block_io(fd, 2 * BLOCK, PREFIX, write=True)
+                        block_io(fd, wide_start, DIRTY_BLOCK, write=True)
+                        block_io(fd, wide_start + 32 * BLOCK, DIRTY_BLOCK, write=True)
                     elif zero_crossing:
                         offset, size = zero_crossing
                         block_io(fd, offset - BLOCK, PAIR_PREFIX[:2 * BLOCK], write=True)
@@ -771,11 +1269,14 @@ def scenario(cli, work, mode):
                 finally:
                     os.close(fd)
             if map_wait or node_hold:
-                # The seed created one map; the node-hold fixture has one leaf.
+                # The left child has two entries. In the split rows, hold
+                # the right child, which has one entry and is read second.
                 # Target the frame payload, not a time delay or any member read.
                 with image.open('rb') as member_file, mmap.mmap(member_file.fileno(), 0, access=mmap.ACCESS_READ) as media:
-                    prefix = (b'TFSVSP01' if node_hold == 'leaf' else
-                              b'TFSVMAP1\x01\0\0' + bytes([1 if node_hold else 2, 0, 0]))
+                    # The wide row seeds two spans on the left and one starting at zero on the right.
+                    prefix = (b'TFSVSP01\x01\0\0\0' if edit_pair_hold else
+                              b'TFSVSP01' if node_hold == 'leaf' or edit_leaf_hold else
+                              b'TFSVMAP1\x01\0\0' + bytes([1 if node_hold or branch_split else 2, 0, 0]))
                     at = media.find(prefix)
                     assert at >= 96 and media[at - 96:at - 88] == b'VLOSREC1'
                     assert media.find(prefix, at + 1) == -1
@@ -824,6 +1325,8 @@ def scenario(cli, work, mode):
                 block = start('flush-map-two-rewrite', disks['volume'])
             elif two_level_map:
                 block = start('flush-map-two', disks['volume'])
+            elif branch_hold:
+                block = start(branch_actor, disks['volume'])
             elif flat_rewrite:
                 block = start('flush-map-flat-rewrite', disks['volume'])
             elif first_map:
@@ -880,7 +1383,7 @@ def scenario(cli, work, mode):
                 (row / 'arm').touch(exist_ok=False)
                 go(block)
                 wait_until((row / 'held').exists, [block, owner])
-                if plan_wide:
+                if plan_wide and not edit_pair_hold:
                     assert (row / 'write-range').read_text() == (
                         f'{PLAN_WIDE_START // BLOCK} {len(PLAN_WIDE_WRITES[wide_kind])}'
                     )
@@ -981,7 +1484,9 @@ def scenario(cli, work, mode):
                         block_io(fd, CROSS_START - BLOCK, bytes(BLOCK) + PLAN_CROSS_PAYLOAD + bytes(BLOCK))
                     elif plan_wide:
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
-                        block_io(fd, PLAN_WIDE_START - BLOCK,
+                        if split_edit_branch:
+                            block_io(fd, 2 * BLOCK, PREFIX + bytes(BLOCK))
+                        block_io(fd, wide_start - BLOCK,
                                  bytes(BLOCK) + PLAN_WIDE_WRITES[wide_kind] + bytes(BLOCK))
                     elif zero_crossing:
                         offset, size = zero_crossing
@@ -1027,6 +1532,14 @@ def scenario(cli, work, mode):
                     elif two_level_map:
                         block_io(fd, 0, bytes(2 * BLOCK) if first_map else PREFIX + bytes(BLOCK))
                         block_io(fd, RADIX_BOUNDARY - 2 * BLOCK, bytes(BLOCK) + RADIX_PAIR + bytes(BLOCK))
+                    elif branch_hold:
+                        block_io(fd, 0, bytes(2 * BLOCK))
+                        block_io(fd, BOUNDARY - BLOCK, bytes(BLOCK) + SECOND_PAYLOAD[:BLOCK] + bytes(BLOCK))
+                        block_io(fd, 2 * BOUNDARY - BLOCK, bytes(BLOCK) + PAYLOAD + bytes(BLOCK))
+                        block_io(fd, RADIX_BOUNDARY - BLOCK, bytes(BLOCK) + DIRTY_BLOCK
+                                 + (PREFIX if branch_split else bytes(BLOCK)) + bytes(BLOCK))
+                        if third_branch:
+                            block_io(fd, 2 * RADIX_BOUNDARY, bytes(BLOCK) + PREFIX + bytes(BLOCK))
                     elif flat_rewrite:
                         block_io(fd, 0, bytes(2 * BLOCK))
                         block_io(fd, BOUNDARY - BLOCK, bytes(BLOCK) + SECOND_PAYLOAD[:BLOCK] + bytes(BLOCK))
@@ -1060,8 +1573,9 @@ def scenario(cli, work, mode):
                 if proc and proc.poll() is None:
                     proc.kill()
                     proc.wait(timeout=10)
-            if fuse_abort:
-                for target in (mnt / 'child', mnt):
+            if fuse_abort or mode in ('fuse-bind-export', 'fuse-detached-drain'):
+                targets = (mnt / 'child', mnt) if fuse_abort else (row / 'child', mnt)
+                for target in targets:
                     # lstat/is_mount can fail on an aborted mount. Only these
                     # exact paths belong to this disposable mount namespace.
                     visible = sp.run(['findmnt', '-nr', '--mountpoint', target], capture_output=True, timeout=10)
@@ -1082,7 +1596,11 @@ if __name__ == '__main__':
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument('cli', type=Path)
         parser.add_argument('scratch', type=Path)
-        parser.add_argument('mode', choices=('fuse-destroy-sync-error', 'fuse-abort-root', 'fuse-abort-child',
+        parser.add_argument('mode', choices=('fuse-root-remount', 'fuse-root-exit-on-unmount',
+                                             'fuse-child-remount', 'fuse-bind-export', 'fuse-detached-drain',
+                                             'pool-read-only-reimport', 'named-ublk-drain-deadline', 'mixed-signal-drain',
+                                             'pool-integrity-limits', 'fuse-destroy-sync-error',
+                                             'fuse-abort-root', 'fuse-abort-child',
                                              'plain', 'serial', 'overlap', 'dual-serial', 'dual-overlap',
                                              'flush-map-serial', 'flush-map-overlap', 'flush-map-plain',
                                              'flush-map-existing',
@@ -1101,6 +1619,16 @@ if __name__ == '__main__':
                                              'flush-map-flat-rewrite-serial', 'flush-map-flat-rewrite-overlap',
                                              'flush-map-flat-rewrite-plain',
                                              'flush-map-flat-rewrite-read-serial', 'flush-map-flat-rewrite-read-overlap',
+                                             'flush-map-branch-serial', 'flush-map-branch-overlap',
+                                             'flush-map-two-branches-serial', 'flush-map-two-branches-overlap',
+                                             'flush-map-three-branches-serial',
+                                             'flush-map-three-level-two-branches-serial',
+                                             'flush-map-three-level-two-branches-overlap',
+                                             'flush-map-four-level-two-branches-serial',
+                                             'flush-map-four-level-two-branches-overlap',
+                                             'flush-map-five-level-branch-serial',
+                                             'flush-map-five-level-branch-overlap',
+                                             'flush-map-five-level-two-branches-serial',
                                              'full-serial', 'full-overlap',
                                              'cold-serial', 'cold-overlap', 'cold-fallback',
                                              'cold-clean-serial', 'cold-clean-overlap',
@@ -1154,6 +1682,11 @@ if __name__ == '__main__':
                                              'plan-serial', 'plan-overlap', 'plan-fresh', 'plan-plain',
                                              'plan-empty-serial', 'plan-empty-overlap', 'plan-empty-plain',
                                              'plan-committed-serial', 'plan-committed-overlap', 'plan-committed-plain',
+                                             'plan-committed-leaf-serial', 'plan-committed-leaf-overlap',
+                                             'plan-committed-leaf-deep-serial', 'plan-committed-leaf-deep-overlap',
+                                             'plan-committed-leaf-three-level-serial',
+                                             'plan-committed-leaf-four-level-serial',
+                                             'plan-committed-leaf-five-level-serial',
                                              'plan-cross-serial', 'plan-cross-overlap',
                                              'plan-cross-fresh', 'plan-cross-plain',
                                              'plan-cross-fresh-overlap', 'plan-cross-fresh-plain',
@@ -1162,6 +1695,20 @@ if __name__ == '__main__':
                                              'plan-wide-fresh', 'plan-wide-oversized',
                                              'plan-wide-committed-serial', 'plan-wide-committed-overlap',
                                              'plan-wide-committed-plain',
+                                             'plan-wide-committed-leaf-serial', 'plan-wide-committed-leaf-overlap',
+                                             'plan-wide-committed-leaf-deep-serial', 'plan-wide-committed-leaf-deep-overlap',
+                                             'plan-wide-committed-leaf-cross-branch-serial',
+                                             'plan-wide-committed-leaf-cross-branch-overlap',
+                                             'plan-wide-committed-leaf-cross-outer-serial',
+                                             'plan-wide-committed-leaf-cross-outer-overlap',
+                                             'plan-wide-committed-leaf-cross-deep-serial',
+                                             'plan-wide-committed-leaf-cross-deep-overlap',
+                                             'plan-wide-committed-leaf-five-level-shared-serial',
+                                             'plan-wide-committed-leaf-five-level-shared-overlap',
+                                             'plan-wide-committed-leaf-five-level-over-budget-serial',
+                                             'plan-wide-committed-leaf-six-level-shared-serial',
+                                             'plan-wide-committed-leaf-six-level-shared-overlap',
+                                             'plan-wide-committed-leaf-six-level-over-budget-serial',
                                              'plan-discard-serial', 'plan-discard-overlap',
                                              'plan-discard-fresh', 'plan-discard-plain',
                                              'plan-zeroout-serial', 'plan-zeroout-overlap',

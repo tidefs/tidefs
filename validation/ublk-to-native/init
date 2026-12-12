@@ -77,7 +77,7 @@ ordinary-receipt-*)
         case "$mode" in
         ordinary-receipt-mismatched-root)
             $bb grep -F 'Structure needs cleaning' /refusal
-            expected="ordinary member: Pool root $receipt_fault_offset disagrees with selected receipt";;
+            expected="ordinary member: unwitnessed newer Pool root at $receipt_fault_offset";;
         ordinary-receipt-bad-root|ordinary-receipt-bad-reservation|ordinary-receipt-bad-volume|ordinary-receipt-bad-map|ordinary-receipt-bad-leaf|ordinary-receipt-bad-data)
             $bb grep -F 'Structure needs cleaning' /refusal
             expected="ordinary member: payload checksum mismatch at $receipt_fault_offset";;

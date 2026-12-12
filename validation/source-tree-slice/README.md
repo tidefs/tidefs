@@ -41,3 +41,204 @@ exit as a failed test. Wait for the child to exit from `SIGKILL`, unmount
 the dead FUSE mount, and rerun the foreground import against the same member.
 Run `verify` once, with its default two exact passes. Use
 ordinary `sync`, not `sync-cut`, for an OpenZFS clean-export reference.
+
+## Attribute the cost of a small mirrored extraction
+
+A synthetic 320-path archive reproduced the foreground gap on the same
+Linux `7.0.0-44-generic` guest. This is not the selftests slice. It has
+256 files (64 empty), 32 directories, 32 symlinks, and 3,071,392 file
+bytes. Three alternating pairs used fresh preallocated 384 MiB member
+files, two per mirror. TideFS used its default local FUSE path. OpenZFS
+used standard sync, checksums on, and compression, deduplication, and
+atime updates off. Both ran `tar -xpf`, explicitly synced each file
+and directory, exported cleanly, and passed two exact reopen checks.
+
+| Median of three untraced runs | TideFS | OpenZFS |
+| --- | ---: | ---: |
+| Extract | 1.368 s | 0.065 s |
+| Extract through explicit sync | 1.638 s | 0.100 s |
+| Clean export | 0.097 s | 0.039 s |
+
+In two separate traced TideFS runs, every nonempty file close contained
+one `fdatasync` on each member; empty file closes contained none. The
+192 data closes took 1.71–1.75 s in each trace, of which 0.60–0.61 s
+was inside those member barriers. The 32 symlink creates took another
+1.06–1.07 s and contained 302 `fdatasync` and 148 `fsync` calls across
+the two members in each run. File opens, writes, and metadata calls
+also contributed. Tracing inflated extraction time; use these traces
+to locate work, not to estimate untraced speedups.
+
+The file close path showed no duplicate data barrier per member to
+remove. Start with symlink creation: check whether the target and
+creation attributes can share one publication, keeping inode number
+reservation, ownership and ACL inheritance, the mirror acknowledgment
+floor, and error reporting. Require exact recovery and fault checks
+before claiming a gain. The application sync schedule was matched, not
+the durability or error guarantees of ordinary close. These results do
+not qualify either filesystem for equivalent failure recovery or the
+full archive workload.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| TideFS CLI source | `tidefs/tidefs@d3bf37251` |
+| Synthetic archive | `2c6f1540ca22f701b5b627a7fca38962426f281d92b629cf7cd7da2975190985` |
+| Timing and exact reopen log | `d51bcae7105ebd8fadd117ae0dbf620998451bce8a53d55d31afe0d24c827fcf` |
+| Tar and member syscall traces | `1a223f7b69ff6036027418c72ae844646e241f11d6e6ac546440ba300e5ad365` |
+
+## Check the mounted symlink publication boundary
+
+The private pilot put the final POSIX mode, UID, and GID into the first
+inode record on an auto-committing local mirror. Ordinary FUSE disables
+auto-commit, so the trial used the existing path. Do not enable
+auto-commit just to reach the new path: that would add a foreground
+checkpoint where the mounted policy defers one.
+
+On Linux `7.0.0-44-generic`, a non-root caller created links under a
+setgid directory with a default ACL on fresh two-member, file-backed
+mirrors. Three untraced pairs each created 24 links. The median of
+the run medians was 9.34 ms on the baseline and 9.54 ms on the pilot.
+In a separate eight-link trace per build, each member issued 35
+`pwrite64`, 35 `fdatasync`, and 18 `fsync` calls during the link
+requests on both builds. The pilot did not remove the observed cost.
+
+Clean reopen verified exact link targets, inode numbers, caller UID,
+inherited GID, and the same mode. Linux returned `EOPNOTSUPP` for reading
+the link's access ACL, so this does not verify its stored ACL bytes.
+An owner cut before directory sync recovered none of the 24 links on
+either build; two cuts per build after syncing the parent and root
+directories recovered all 24 exactly. These runs verified the existing
+mounted path, not the pilot path or physical power-loss recovery.
+
+The [content batch](#batch-the-target-and-manifest-on-a-local-mirror)
+below targets these writes instead of forcing a namespace checkpoint.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Baseline and private pilot sources | `tidefs/tidefs@fc2b756d5`, `tidefs/tidefs@370512d5b` |
+| Timing and clean-reopen log | `9b7549b92cc27197e2226d9972280a3becc7c134a32625fec5413c7303ab058e` |
+| Owner-cut log | `1d14302a415235dcdfeb432d5878906dd8f57d59c9ae0e5f10102be84a96bc77` |
+| Writer and member syscall traces | `f4b64e9497c97df9962007f70fbb7eed3c5914f0abb0602515e180bccdabbce9` |
+
+## Batch the target and manifest on a local mirror
+
+Before a new short symlink enters the namespace, the complete local
+mirror writes and verifies its target and manifest in one Pool batch.
+The manifest uses the batch's exact target checksum and receipt
+generation. The batch does not select a filesystem root. Empty and
+multi-chunk targets, deduplication, quorum, and non-admitted pools keep
+the existing path.
+
+On Linux `7.0.0-44-generic`, a non-root caller created 24 links under a
+setgid directory with a default ACL on fresh two-member file-backed
+mirrors. Across three untraced pairs, the median of the run medians
+fell from 9.12 ms to 2.74 ms. In a separate trace of eight creates,
+each member went from 35 to 11 `pwrite64` calls, 35 to 11 `fdatasync`
+calls, and 18 to 2 `fsync` calls. Clean reopen preserved targets,
+inode numbers, modes, and ownership. Linux did not expose the links'
+access ACLs for verification.
+
+Neither build recovered unsynced links in the owner-cut trial. After
+syncing the parent and root directories, both recovered all 24 links
+exactly. Two injected member sync failures on the integrated candidate
+returned `EIO`, left the failed link absent before and after reopen,
+and preserved the previously synced link. Further creates were refused
+until reopen. This is not a physical power-loss test or a matched
+OpenZFS or Ceph comparison.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Matched source pair | `tidefs/tidefs@88b5585ab`, `tidefs/tidefs@5238aa8c3` |
+| Matched timing and owner-cut log | `87a864d0070fc0ac6d96425f6a240f1bd0eed5b69bb1d8640eaff5ddf05` |
+| Matched writer and member syscall traces | `057018e101e26d8ba27ac4121bf5ec7fb218b49fb371f8f9c786e514281d86b3` |
+| Integrated candidate retest and fault log | `5514f2548a24a604730d8e127b9eadedcc9670064e0142eea3dd72d6c6a1bfee` |
+
+## Rerun the small archive after symlink batching
+
+The batch cut extraction through explicit sync by 11% on the same
+320-path archive. We ran three interleaved trials per build and reference
+on fresh two-member file-backed mirrors. The TideFS builds differ
+only by the symlink content batch. OpenZFS uses `sync=standard`.
+
+| Median | TideFS before | TideFS with batch | OpenZFS |
+| --- | ---: | ---: | ---: |
+| Extraction | 1.417 s | 1.217 s | 0.064 s |
+| Extraction through explicit sync | 1.667 s | 1.477 s | 0.100 s |
+
+Each run synced 256 files and 33 directories and verified all names,
+attributes covered by the oracle, file bytes, and link targets twice
+after clean read-only reopen. The application sync schedule matches;
+ordinary-close durability and error guarantees do not. This does not
+qualify the full source-tree workload or physical power-loss recovery.
+
+Separate traces still found one data barrier on each member in 191 of
+192 nonempty closes for each build. One member call fell outside the
+attribution window in each trace. Outside file close, member data syncs
+fell from 303 to 111 and full syncs from 148 to 20 across both members.
+The next target is time spent in regular-file write and close, not
+removing a duplicate close barrier the traces do not show.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Matched TideFS sources | `tidefs/tidefs@119d340e1`, `tidefs/tidefs@b76b61511` |
+| Timing and exact reopen log | `17843854c9bb956ad55db5b8bc6249b3f0bddda8dd36c0d03f4ecb177b195ffa` |
+| Tar and member syscall traces | `b9445e86efef59114b8b1593ddcba1317f26ebbe0341a17ca7127a37830f4a77` |
+
+## Check empty predecessor retirement on mirrors
+
+The private prototype extended the singleton retirement shortcut to a
+complete local mirror. It kept the strict predecessor read and skipped
+retirement only when both members had no live payload or receipt slot.
+It did not change close error handling, member barriers, or root
+publication.
+
+In three interleaved pairs on Linux `7.0.0-44-generic`, median extraction
+was 1.168 s on both builds. Through explicit file and directory sync,
+the medians were 1.436 s on the baseline and 1.412 s on the prototype.
+Both builds verified the same 320 paths and bytes twice after clean
+read-only reopen. The small sync difference does not establish a
+close-path gain. In one trace per build, all 192 nonempty closes still
+contained one write and one data sync per member; call counts were also
+unchanged outside close. Keep the prototype private. These runs verified
+clean reopen, not either build's error or crash path.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Matched baseline and private prototype | `tidefs/tidefs@29aa56731`, `tidefs/tidefs@c098e15eb` |
+| Timing and exact reopen log | `6541033fcf84e45c05342b4b3920bea37f7f37df4dfd6964fa2d4979f8c418da` |
+| Tar and member syscall traces | `10fb36936f1ec3490718eb74530743f38feccc0c5c4d2bdb4ffc0ba57bead380` |
+
+## Measure close phases without syscall tracing
+
+Member sync, not encoding or lock acquisition, dominated regular-file
+close dispatch on the serial 320-path archive. We ran three interleaved
+trials per configuration on the same Linux guest and fresh file-backed
+mirrors. Median extraction was 1.167 s for the stock build, 1.167 s for
+the instrumented build with the probe disabled, and 1.217 s with the
+probe enabled. The enabled probe adds
+measurement and logging overhead; use it for attribution, not speedup
+estimates. Each run synced the same files and directories and verified
+the exact archive twice after clean read-only reopen.
+
+| In-process phase | Sum per run, across 192 nonempty closes |
+| --- | ---: |
+| FUSE close dispatch | 669–685 ms |
+| Member sync, both members | 543–568 ms |
+| Pool append planning and writes | 58–64 ms |
+| Load and verify Pool readback | 28–30 ms |
+| Placement preflight | 7.3–8.0 ms |
+| Guarded chunk preparation | 2.8–3.1 ms |
+| Initial engine and owner lock acquisition | 0.24–0.27 ms |
+
+Member sync includes the member's sync helper, not just the syscall.
+The probe starts inside FUSE dispatch, so it does not measure kernel
+queueing before dispatch or establish how concurrent closes behave.
+The earlier `strace` intervals therefore do not justify optimizing
+pre-barrier preparation or adding workers to this serial workload.
+Any lower-latency path must still return member errors to the close
+that waits for them and preserve the explicit-sync recovery floor.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Stock and private timing sources | `tidefs/tidefs@705050cf3`, `tidefs/tidefs@8fe336f96` |
+| Interleaved timing and reopen log | `e9b6059212700cdd4655a1982923db0128dca4616520701b089c6cf1e990041e` |
+| In-process phase samples | `0e0685aa9bde00796b26c73c533fbddab08e8b7c0f4bed2b556ec206d8c1f51e` |

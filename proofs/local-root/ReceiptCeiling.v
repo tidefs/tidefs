@@ -134,3 +134,108 @@ Qed.
 Print Assumptions projected_receipt_ceiling_preserves_selection.
 Print Assumptions projected_receipt_ceiling_preserves_held_birth.
 Print Assumptions projected_receipt_ceiling_omits_only_unheld_predecessors.
+
+(* Split recovery is restricted to verified ordinary mirrors. An exact older
+   marker on the high member must name the low member's current ceiling.
+   Check the entire receipt inventory against that low ceiling, not the high
+   one: a split is never permission to accept a receipt issued above it.
+   The higher marker must still be the exact raw append tail on its member.
+   The data-root selection and Store replay rules are unchanged. *)
+Definition recoverable_ceiling_split (old high reserve max_batch : nat)
+    (high_parent : option nat) (high_at_tail : bool) (highest_receipt : nat) : bool :=
+  match high_parent with
+  | Some parent => (parent =? old) && (0 <? reserve) &&
+      (old + reserve <=? high) && (high <? old + reserve + max_batch) &&
+      high_at_tail && (highest_receipt <=? old)
+  | None => false
+  end.
+
+Theorem ceiling_split_never_licenses_receipts_above_old old high reserve batch parent tail highest :
+  recoverable_ceiling_split old high reserve batch parent tail highest = true ->
+  parent = Some old /\ tail = true /\ old < high /\ highest <= old.
+Proof.
+  destruct parent as [prior|]; simpl; [|discriminate].
+  intro R. repeat rewrite andb_true_iff in R.
+  destruct R as [[[[[P S] H] _] T] C].
+  apply Nat.eqb_eq in P. apply Nat.ltb_lt in S. apply Nat.leb_le in H, C.
+  subst prior tail. repeat split; try lia.
+Qed.
+
+(* While repairing, only the low copy can change. A cut leaves an accepted
+   split to retry, an unreadable copy to refuse, or two high copies. In the
+   last case reopen skips every generation in either observed reservation. *)
+Inductive ceiling_copy := OldCeiling | HighCeiling | MissingCeiling.
+Definition recover_ceiling low_verified old high :=
+  match low_verified with
+  | OldCeiling => Pending old high
+  | HighCeiling => Ready high
+  | MissingCeiling => Pending old high
+  end.
+
+Theorem interrupted_repair_cannot_reuse_burned_generation low old high first count i :
+  first = S high ->
+  may_stage (recover_ceiling low old high) first count = true ->
+  i < count -> low = HighCeiling /\ high < first + i.
+Proof. intros F H I. destruct low; try discriminate. split; [reflexivity|lia]. Qed.
+
+Print Assumptions ceiling_split_never_licenses_receipts_above_old.
+Print Assumptions interrupted_repair_cannot_reuse_burned_generation.
+(* The cold shortcut buys no new authority: before it writes either marker,
+   both final bounds must fit, including the marker and protected Data credit.
+   After the barrier, the shared publisher still needs the ordinary fresh
+   plan and the settled ceiling. Protected bytes are not spendable by refill. *)
+Definition funded_refill free marker checkpoint protected :=
+  marker + checkpoint + protected <=? free.
+
+Lemma funded_refill_leaves_checkpoint_and_protected free marker checkpoint protected spent :
+  funded_refill free marker checkpoint protected = true -> spent <= marker ->
+  checkpoint + protected <= free - spent.
+Proof. unfold funded_refill. intros H S. apply Nat.leb_le in H. lia. Qed.
+
+Definition may_stage_after_mirror_refill old proposed synced left right
+    fresh_plan first inputs :=
+  fresh_plan && may_stage (reservation_result old proposed synced (cons left (cons right nil)))
+    first (S inputs).
+
+Theorem mirror_refill_requires_both_exact_copies old proposed synced left right plan first inputs :
+  may_stage_after_mirror_refill old proposed synced left right plan first inputs = true ->
+  plan = true /\ synced = true /\ left = Some proposed /\ right = Some proposed /\
+  first + inputs <= proposed.
+Proof.
+  unfold may_stage_after_mirror_refill. intro Stage.
+  apply andb_true_iff in Stage as [Plan Stage].
+  destruct (reservation_result old proposed synced (cons left (cons right nil))) eqn:R;
+    [|discriminate].
+  assert (ceiling = proposed) as ->.
+  { unfold reservation_result in R. destruct (_ && _); congruence. }
+  apply complete_reservation_verifies_every_copy in R as [Sync [_ Copies]].
+  rewrite Forall_forall in Copies.
+  pose proof (Copies left (or_introl eq_refl)) as L.
+  pose proof (Copies right (or_intror (or_introl eq_refl))) as Rt.
+  pose proof (allocated_batch_fits proposed first (S inputs) inputs Stage (Nat.lt_succ_diag_r inputs)).
+  destruct H as [_ Bound]. repeat split; try assumption; now symmetry.
+Qed.
+
+Print Assumptions funded_refill_leaves_checkpoint_and_protected.
+Print Assumptions mirror_refill_requires_both_exact_copies.
+
+(* The admitted nonwriting views share the same old receipt limit. An exact
+   selected root is evidence for reads, not permission to repair or allocate. *)
+Definition readonly_split_root split exact_selected_root old generation :=
+  split && exact_selected_root && (generation <=? old).
+
+Theorem readonly_split_root_stays_within_old_authority
+    old high reserve batch parent tail highest root first count :
+  readonly_split_root
+    (recoverable_ceiling_split old high reserve batch parent tail highest)
+    true old root = true ->
+  root <= old /\ highest <= old /\ may_stage (Pending old high) first count = false.
+Proof.
+  unfold readonly_split_root. intro Accepted.
+  apply andb_true_iff in Accepted as [Split Root].
+  rewrite andb_true_r in Split.
+  apply ceiling_split_never_licenses_receipts_above_old in Split as [_ [_ [_ Highest]]].
+  split; [now apply Nat.leb_le|now split].
+Qed.
+
+Print Assumptions readonly_split_root_stays_within_old_authority.

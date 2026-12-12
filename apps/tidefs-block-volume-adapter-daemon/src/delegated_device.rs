@@ -162,21 +162,10 @@ fn serve_writer<'a>(
         slot: Cell::new(first),
         shutdown: shutdown.clone(),
     };
-    serve_observed(client, h, o, first, &mut dev, shutdown, ready)?;
-    Ok(dev.queue)
-}
-fn serve_observed(
-    client: &Client,
-    h: &Holder,
-    o: GrantOffer,
-    first: u64,
-    dev: &mut dyn BlockVolumeStorageBackend,
-    shutdown: Arc<AtomicBool>,
-    ready: Option<Ready<'_>>,
-) -> io::Result<()> {
     observe_writer_recall(client, h, o, first, shutdown, |stop| {
-        run_delegated_ublk_device(dev, stop, ready).map_err(io::Error::other)
-    })
+        run_delegated_ublk_device(&mut dev, stop, ready, None).map_err(io::Error::other)
+    })?;
+    Ok(dev.queue)
 }
 
 /// Observe recall independently. Stopping is not a consumer-fencing receipt.
@@ -242,3 +231,5 @@ pub use peer_reader::{serve_canonical_peer_reader, PeerSource, StoppedPeerReader
 
 mod managed;
 pub use managed::ManagedEndpoint;
+#[cfg(feature = "delegated-peer-reader")]
+pub use managed::PeerReaderStop;

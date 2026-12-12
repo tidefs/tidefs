@@ -25,6 +25,7 @@ pub(super) struct Span {
     pub count: u16,
     pub offset: u16,
     pub object_blocks: u16,
+    pub pack_page: Option<u16>,
     pub reference: ImmutableObjectRef,
 }
 
@@ -36,6 +37,7 @@ impl Span {
             count: BLOCKS,
             offset: 0,
             object_blocks: BLOCKS,
+            pack_page: None,
             reference,
         }
     }
@@ -121,6 +123,7 @@ pub(super) fn encode(entries: &[Span]) -> Vec<u8> {
         count: entry.count,
         offset: entry.offset,
         object_blocks: entry.object_blocks,
+        pack_page: entry.pack_page,
         reference: volume_map_wire::Reference {
             key: *entry.reference.object_key.as_bytes(),
             digest: entry.reference.digest,
@@ -131,14 +134,14 @@ pub(super) fn encode(entries: &[Span]) -> Vec<u8> {
 }
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Vec<Span>> {
-    let leaf = Leaf::decode(bytes).map_err(PoolRuntimeError::InvalidVolume)?;
+    let leaf = Leaf::decode_layout(bytes, true).map_err(PoolRuntimeError::InvalidVolume)?;
     Ok(leaf.spans().map(span_from_wire).collect())
 }
 
 /// Keep only the span containing this block, but reject an invalid leaf
 /// even if the invalid row follows the selected span.
 pub(super) fn select(bytes: &[u8], block: u16) -> Result<Option<Span>> {
-    let leaf = Leaf::decode(bytes).map_err(PoolRuntimeError::InvalidVolume)?;
+    let leaf = Leaf::decode_layout(bytes, true).map_err(PoolRuntimeError::InvalidVolume)?;
     let selected = leaf
         .spans()
         .map(span_from_wire)
@@ -152,6 +155,7 @@ fn span_from_wire(span: volume_map_wire::Span) -> Span {
         count: span.count,
         offset: span.offset,
         object_blocks: span.object_blocks,
+        pack_page: span.pack_page,
         reference: super::volume_map_child_ref(span.reference),
     }
 }
@@ -179,6 +183,7 @@ mod tests {
             count: 3,
             offset: 0,
             object_blocks: 3,
+            pack_page: None,
             reference: reference(2),
         };
         let mut spans = vec![dense];
@@ -228,6 +233,7 @@ mod tests {
                 count: 1,
                 offset: start,
                 object_blocks: BLOCKS,
+                pack_page: None,
                 reference: reference(start as u8),
             })
             .collect();

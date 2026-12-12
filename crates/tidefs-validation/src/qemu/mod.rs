@@ -282,7 +282,7 @@ fn qemu_ublk_ext4_smoke() {
 /// block (from the target name line up to the next top-level ublk target or
 /// the end of the NixOS test section) and verifies four refusal-guard pieces
 /// within that block:
-/// G1: `boot.kernelPackages` pinned to `linuxKernel_7_0`;
+/// G1: `boot.kernelPackages` pinned to `linuxKernelStable`;
 /// G2: runtime `kernel_ver.startswith("7.")` check;
 /// G3: `environment-refusal` row recorded when the check fails;
 /// G4: `raise Exception` that stops the test.
@@ -347,10 +347,10 @@ fn ublk_qemu_kernel_version_refusal_guard() {
 
         let block: String = lines[start_line..end_line].join("\n");
 
-        // G1: kernel package pinned to linuxKernel_7_0.
+        // G1: kernel package pinned to linuxKernelStable.
         assert!(
-            block.contains("linuxKernel_7_0"),
-            "{target_name}: must reference linuxKernel_7_0"
+            block.contains("linuxKernelStable"),
+            "{target_name}: must reference linuxKernelStable"
         );
 
         // G2: runtime kernel version check.
@@ -375,7 +375,7 @@ fn ublk_qemu_kernel_version_refusal_guard() {
 
     // Standalone nix/vm/ublk-*.nix scripts: runtime kernel version refusal.
     // These scripts embed busybox init scripts that run inside QEMU guests
-    // booted with linuxKernel_7_0; the runtime check guards against a
+    // booted with linuxKernelStable; the runtime check guards against a
     // non-Nix invocation that substitutes a different kernel image.
     let scripts_dir = workspace_scripts_dir();
     let vm_dir = scripts_dir.join("vm");
@@ -409,7 +409,7 @@ fn ublk_qemu_kernel_version_refusal_guard() {
         // G-s3: refusal message on non-7.x.
         assert!(
             content.contains("ENVIRONMENT REFUSAL")
-                || content.contains("BLOCKED: linux_7_0_kernel"),
+                || content.contains("BLOCKED: pinned_linux_kernel"),
             "{label}: must produce refusal/blocked message for non-7.x kernel"
         );
         // G-s4: exit or poweroff that stops the test on non-7.x.

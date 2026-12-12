@@ -1,6 +1,6 @@
 # TideFS: kmod-posix-vfs kernel xfstests smoke harness in QEMU.
 #
-# Builds kmod-posix-vfs as an out-of-tree Linux 7.0 kernel module,
+# Builds kmod-posix-vfs as an out-of-tree the pinned stable Linux kernel module,
 # boots a QEMU VM, loads the module, verifies that nodev/bootstrap mounts
 # fail closed without explicit kernel pool I/O authority, and mounts a
 # formatted virtio pool member through the configured kernel authority path.
@@ -10,28 +10,28 @@
 # xfstests validation lane.
 #
 # Dependencies:
-#   - Linux 7.0 kernel with Rust-for-Linux support (CONFIG_RUST=y)
+#   - the pinned stable Linux kernel with Rust-for-Linux support (CONFIG_RUST=y)
 #   - kmod-posix-vfs .ko produced by out-of-tree Kbuild
 #   - Minimal initramfs with busybox and smoke test tools
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
   tidefsPackage,
 }:
 
 let
-  linuxPackages_7_0 = pkgs.linuxPackagesFor linuxKernel_7_0;
+  linuxPackagesStable = pkgs.linuxPackagesFor linuxKernelStable;
 
   kmodXfstestsSmokeScript = pkgs.writeShellScriptBin "tidefs-kmod-xfstests-smoke" ''
     set -euo pipefail
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     LDD_BIN="${pkgs.lib.getBin pkgs.glibc}/bin/ldd"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
-    KERNEL_VERSION="${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
+    KERNEL_VERSION="${linuxKernelStable.version}"
     TIDEFSCTL="${tidefsPackage}/bin/tidefsctl"
     FSFREEZE="${pkgs.util-linux}/bin/fsfreeze"
 
@@ -43,7 +43,7 @@ let
 Usage: tidefs-kmod-xfstests-smoke [--timeout SECONDS] [--keep-tmp]
        [--tests "generic/001 generic/002 ..."] [--module PATH]
 
-Build kmod-posix-vfs, boot a QEMU VM with Linux 7.0, load the module,
+Build kmod-posix-vfs, boot a QEMU VM with the pinned Linux kernel, load the module,
 verify missing pool-authority mount refusal, then mount a configured
 TideFS pool member and emit a classified pass/fail/blocked report.
 
@@ -143,8 +143,8 @@ EOF
       echo "  MODULE_DIR=$MODULE_DIR"
       CONFIG_RUST_SET=0
       # Check auto.conf from built kernel
-      if [ -f "${linuxKernel_7_0.dev}/include/config/auto.conf" ]; then
-        if grep -q 'CONFIG_RUST=y' "${linuxKernel_7_0.dev}/include/config/auto.conf" 2>/dev/null; then
+      if [ -f "${linuxKernelStable.dev}/include/config/auto.conf" ]; then
+        if grep -q 'CONFIG_RUST=y' "${linuxKernelStable.dev}/include/config/auto.conf" 2>/dev/null; then
           echo "  CONFIG_RUST: y (kernel auto.conf)"
           CONFIG_RUST_SET=1
         else
@@ -154,18 +154,18 @@ EOF
         echo "  CONFIG_RUST: auto.conf not found (kernel may not be built yet)"
       fi
       # Check source config fragment for CONFIG_RUST=y intent
-      if [ -f "${linuxKernel_7_0.dev}/.config" ] && grep -q 'CONFIG_RUST=y' "${linuxKernel_7_0.dev}/.config" 2>/dev/null; then
+      if [ -f "${linuxKernelStable.dev}/.config" ] && grep -q 'CONFIG_RUST=y' "${linuxKernelStable.dev}/.config" 2>/dev/null; then
         echo "  CONFIG_RUST: y in .config (merged config has intent)"
         CONFIG_RUST_SET=1
       fi
       if [ "$CONFIG_RUST_SET" -eq 0 ]; then
-        echo "  BLOCKER: CONFIG_RUST=y must be enabled in nix/vm/kernel-7.0-config"
+        echo "  BLOCKER: CONFIG_RUST=y must be enabled in nix/vm/kernel-stable-config"
         echo "           and the kernel rebuilt for kmod-posix-vfs Kbuild support."
         echo "  WORKAROUND: cargo check/build succeeds with the kmod-bridge userspace shim,"
         echo "           but the resulting code cannot be loaded as a kernel module."
       fi
-      if [ -f "${linuxKernel_7_0.dev}/include/config/auto.conf" ]; then
-        if grep -q 'CONFIG_MODULES=y' "${linuxKernel_7_0.dev}/include/config/auto.conf" 2>/dev/null; then
+      if [ -f "${linuxKernelStable.dev}/include/config/auto.conf" ]; then
+        if grep -q 'CONFIG_MODULES=y' "${linuxKernelStable.dev}/include/config/auto.conf" 2>/dev/null; then
           echo "  CONFIG_MODULES: y"
         else
           echo "  CONFIG_MODULES: NOT SET"
@@ -645,7 +645,7 @@ INITSCRIPT
 
     # Boot QEMU
     echo ""
-    echo "--- Booting QEMU with Linux 7.0 kernel ---"
+    echo "--- Booting QEMU with the pinned Linux kernel kernel ---"
     timeout "$TIMEOUT_SEC" "$QEMU_BIN" \
       -kernel "$KERNEL_IMG" \
       -initrd "$RUN_DIR/initrd.img" \

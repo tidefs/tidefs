@@ -1,0 +1,342 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Arith Bool Lia List.
+Import ListNotations.
+
+(* One selected ledger row. [stream] stands for the exact Pool, dataset,
+   stream birth and protected roster/policy binding, not a mutable name.
+   Each member has its own bounds and recovery-excluded free credit. *)
+Record debt := Debt { stream : nat; sequence : nat; finishing : nat }.
+Record cut := Cut { cut_stream : nat; through : nat }.
+Definition covers d c := (stream d =? cut_stream c) && (sequence d <=? through c).
+Definition retire d covered retired collected :=
+  covers d covered && covers d retired && collected.
+
+Definition owed (rows : list debt) := fold_right (fun d n => finishing d + n) 0 rows.
+Inductive import := Closed | Restored (rows : list debt).
+
+(* [verified] establishes that the rows are all and only the obligations
+   under the selected authority, that their prices are valid, and that
+   the same selected allocator geometry is still held by this owner. *)
+Definition restore verified rows other free :=
+  if verified && (other + owed rows <=? free) then Restored rows else Closed.
+Definition admits recovered other free request :=
+  match recovered with
+  | Closed => false
+  | Restored rows => other + owed rows + request <=? free
+  end.
+
+Theorem admitted_after_reopen_pays_all_drain verified rows other free request :
+  admits (restore verified rows other free) other free request = true ->
+  verified = true /\ other + owed rows + request <= free.
+Proof.
+  unfold restore. destruct verified; simpl; [|discriminate].
+  destruct (other + owed rows <=? free); simpl; [|discriminate].
+  intro H. split; [reflexivity | now apply Nat.leb_le in H].
+Qed.
+
+Theorem underfunded_recovery_never_exposes_capacity verified rows other free request :
+  free < other + owed rows ->
+  admits (restore verified rows other free) other free request = false.
+Proof.
+  intro H. apply Nat.leb_gt in H. unfold restore. now rewrite H, andb_false_r.
+Qed.
+
+Theorem a_matching_sequence_from_another_stream_cannot_retire d covered retired collected :
+  stream d <> cut_stream covered \/ stream d <> cut_stream retired ->
+  retire d covered retired collected = false.
+Proof.
+  intros [H|H]; apply Nat.eqb_neq in H; unfold retire, covers;
+    rewrite H; cbn; repeat rewrite andb_false_r; reflexivity.
+Qed.
+
+Theorem retirement_needs_coverage_retirement_and_custody d covered retired collected :
+  retire d covered retired collected = true ->
+  stream d = cut_stream covered /\ sequence d <= through covered /\
+  stream d = cut_stream retired /\ sequence d <= through retired /\ collected = true.
+Proof.
+  unfold retire, covers. rewrite !andb_true_iff, !Nat.eqb_eq, !Nat.leb_le. tauto.
+Qed.
+
+(* Fresh attempts that leave unreusable occupancy cannot make progress by
+   retrying forever. A known, validated birth can lower the residual credit;
+   an unverified append charges occupancy without lowering that credit. *)
+Definition residual remaining reusable (verified : bool) :=
+  if verified then remaining - reusable else remaining.
+Definition retry_fits free other attempted remaining reusable verified :=
+  other + attempted + residual remaining reusable verified <=? free.
+
+Theorem a_failed_attempt_cannot_refund_finishing_space free other attempted remaining reusable :
+  free < other + attempted + remaining ->
+  retry_fits free other attempted remaining reusable false = false.
+Proof. unfold retry_fits, residual. apply Nat.leb_gt. Qed.
+
+Theorem repeated_fresh_attempts_exhaust_any_fixed_reserve free other remaining size :
+  0 < size -> exists tries,
+    forall reusable, retry_fits free other (tries * size) remaining reusable false = false.
+Proof.
+  intro H. exists (S free). intro reusable.
+  apply a_failed_attempt_cannot_refund_finishing_space. simpl. nia.
+Qed.
+
+Theorem verified_reuse_converts_credit_without_freeing_more free other remaining spent :
+  spent <= remaining ->
+  retry_fits free other spent remaining spent true = retry_fits free other 0 remaining 0 true.
+Proof.
+  intro H. unfold retry_fits, residual.
+  replace (other + spent + (remaining - spent)) with (other + 0 + (remaining - 0)) by lia.
+  reflexivity.
+Qed.
+
+Example reopen_protects_the_finishing_space :
+  admits (restore true [Debt 1 4 5; Debt 2 4 3] 1 10) 1 10 2 = false /\
+  admits (restore true [Debt 1 4 5; Debt 2 4 3] 1 10) 1 10 1 = true.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions admitted_after_reopen_pays_all_drain.
+Print Assumptions underfunded_recovery_never_exposes_capacity.
+Print Assumptions a_matching_sequence_from_another_stream_cannot_retire.
+Print Assumptions retirement_needs_coverage_retirement_and_custody.
+Print Assumptions a_failed_attempt_cannot_refund_finishing_space.
+Print Assumptions repeated_fresh_attempts_exhaust_any_fixed_reserve.
+Print Assumptions verified_reuse_converts_credit_without_freeing_more.
+
+(* An assignment identifies one completion, not a range of numbers that
+   the next owner may allocate. Exactness includes the signed interval,
+   predecessor, closure and physical births (or the reconstruction
+   recipe for a torn, still-unselected prepare). *)
+Definition can_ack_completion
+    assignment_selected generation_excluded funded recoverable_torn : bool :=
+  assignment_selected && generation_excluded && funded && recoverable_torn.
+
+Inductive completion_choice := Predecessor | ExactCompletion | Unresolved.
+Inductive reentry := Fence | ResumeAssigned | RetirementOnly.
+
+Definition recover_completion
+    assignment_exact within_ceiling custody_ended intact repeatable selected :=
+  if assignment_exact && within_ceiling && custody_ended then
+    match selected with
+    | Predecessor => if intact || repeatable then ResumeAssigned else Fence
+    | ExactCompletion => RetirementOnly
+    | Unresolved => Fence
+    end
+  else Fence.
+
+Theorem head_needs_a_repeatable_torn_write_path selected excluded funded :
+  can_ack_completion selected excluded funded false = false.
+Proof. unfold can_ack_completion. now rewrite andb_false_r. Qed.
+
+Theorem ceiling_alone_cannot_resume selected custody intact repeatable :
+  recover_completion false true custody intact repeatable selected = Fence.
+Proof. reflexivity. Qed.
+
+Theorem covered_completion_only_retires intact repeatable :
+  recover_completion true true true intact repeatable ExactCompletion = RetirementOnly.
+Proof. reflexivity. Qed.
+
+Theorem reentry_requires_exact_assignment_and_recoverable_predecessor
+    exact reserved custody intact repeatable selected :
+  recover_completion exact reserved custody intact repeatable selected = ResumeAssigned ->
+  exact = true /\ reserved = true /\ custody = true /\ selected = Predecessor /\
+    (intact = true \/ repeatable = true).
+Proof.
+  unfold recover_completion.
+  destruct exact, reserved, custody, selected; simpl; try discriminate.
+  destruct (intact || repeatable) eqn:H; try discriminate.
+  apply orb_true_iff in H. tauto.
+Qed.
+
+Print Assumptions head_needs_a_repeatable_torn_write_path.
+Print Assumptions ceiling_alone_cannot_resume.
+Print Assumptions covered_completion_only_retires.
+Print Assumptions reentry_requires_exact_assignment_and_recoverable_predecessor.
+
+(* An observation is bound to the exact open owner and recovered root. The
+   owner stands for the admitted member handles, not a path or Pool name. *)
+Record open_authority := OpenAuthority { owner : nat; root_birth : nat }.
+Definition same_authority a b :=
+  (owner a =? owner b) && (root_birth a =? root_birth b).
+
+Inductive startup := Unfunded | Funded (remaining : nat).
+Inductive startup_work := PoolDeletion | VolumeReclaim | NewWriter.
+
+Definition restore_startup expected observed verified free debt :=
+  if same_authority expected observed && verified && (debt <=? free)
+  then Funded (free - debt) else Unfunded.
+
+(* Charge a complete framed operation before issuing any of it. One queue
+   cannot spend a separate copy of the residual budget. *)
+Definition charge_startup s (_ : startup_work) cost : option startup :=
+  match s with
+  | Unfunded => None
+  | Funded remaining =>
+      if cost <=? remaining then Some (Funded (remaining - cost)) else None
+  end.
+
+Theorem no_startup_write_with_an_unverified_hold a b verified free debt work cost next :
+  charge_startup (restore_startup a b verified free debt) work cost = Some next ->
+  owner a = owner b /\ root_birth a = root_birth b /\ verified = true.
+Proof.
+  unfold restore_startup.
+  destruct (same_authority a b && verified && (debt <=? free)) eqn:H;
+    [|discriminate]. intros _. unfold same_authority in H.
+  repeat rewrite andb_true_iff in H. destruct H as [[[A B] V] _].
+  now apply Nat.eqb_eq in A, B.
+Qed.
+
+Theorem startup_charges_share_one_budget a b verified free debt deletion reclaim write final :
+  forall s1 s2,
+    charge_startup (restore_startup a b verified free debt) PoolDeletion deletion = Some s1 ->
+    charge_startup s1 VolumeReclaim reclaim = Some s2 ->
+    charge_startup s2 NewWriter write = Some (Funded final) ->
+    debt + deletion + reclaim + write + final = free.
+Proof.
+  unfold restore_startup.
+  destruct (same_authority a b && verified && (debt <=? free)) eqn:H;
+    [|discriminate]. apply andb_true_iff in H as [_ H]. apply Nat.leb_le in H.
+  intros s1 s2. cbn. destruct (deletion <=? free - debt) eqn:D; [|discriminate].
+  intros [= <-]. cbn. destruct (reclaim <=? free - debt - deletion) eqn:R;
+    [|discriminate]. intros [= <-]. cbn.
+  destruct (write <=? free - debt - deletion - reclaim) eqn:W; [|discriminate].
+  intros [= <-]. apply Nat.leb_le in D, R, W. lia.
+Qed.
+
+Theorem funded_exact_fit_defers_both_cleanup_queues a b verified free :
+  forall cost, 0 < cost ->
+    charge_startup (restore_startup a b verified free free) PoolDeletion cost = None /\
+    charge_startup (restore_startup a b verified free free) VolumeReclaim cost = None.
+Proof.
+  intros cost Positive. unfold restore_startup.
+  destruct (same_authority a b && verified && (free <=? free)); [|now split].
+  rewrite Nat.sub_diag. destruct cost; [lia|now split].
+Qed.
+
+Print Assumptions no_startup_write_with_an_unverified_hold.
+Print Assumptions startup_charges_share_one_budget.
+Print Assumptions funded_exact_fit_defers_both_cleanup_queues.
+
+(* The current singleton has two label witnesses. In this conservative
+   reader model, any surviving legacy witness could authorize an old open.
+   Actual import may reject some mixed states earlier. *)
+Inductive label_witness := LegacyLabel | ProtectedLabel | TornLabel.
+
+Definition old_writer_may_open primary backup :=
+  match primary, backup with
+  | LegacyLabel, _ | _, LegacyLabel => true
+  | _, _ => false
+  end.
+
+Definition may_select_first_debt primary backup exact_readback :=
+  match primary, backup with
+  | ProtectedLabel, ProtectedLabel => exact_readback
+  | _, _ => false
+  end.
+
+Definition lose_one keep_primary primary backup :=
+  if keep_primary : bool then (primary, TornLabel) else (TornLabel, backup).
+
+Theorem first_debt_refuses_old_writer_after_either_copy_loss p b verified keep :
+  may_select_first_debt p b verified = true ->
+  let '(primary, backup) := lose_one keep p b in
+  old_writer_may_open primary backup = false.
+Proof. destruct p, b, keep; simpl; try discriminate; reflexivity. Qed.
+
+Theorem first_debt_requires_both_exactly_read_labels p b verified :
+  may_select_first_debt p b verified = true ->
+  p = ProtectedLabel /\ b = ProtectedLabel /\ verified = true.
+Proof. destruct p, b; simpl; try discriminate; auto. Qed.
+
+Example a_legacy_fallback_can_open_after_losing_the_marked_copy :
+  let '(primary, backup) := lose_one true LegacyLabel ProtectedLabel in
+  old_writer_may_open primary backup = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions first_debt_refuses_old_writer_after_either_copy_loss.
+Print Assumptions first_debt_requires_both_exactly_read_labels.
+
+(* Persistent refusal bits come from the selected owner, not from the
+   mutable state used to regenerate the administrative-offline bit. *)
+Definition rewrite_label_witness persistent_guard :=
+  if persistent_guard : bool then ProtectedLabel else LegacyLabel.
+
+Theorem rewriting_either_guarded_copy_preserves_refusal guard first_copy keep :
+  guard = true ->
+  let new := rewrite_label_witness guard in
+  let p := if first_copy : bool then new else ProtectedLabel in
+  let b := if first_copy then ProtectedLabel else new in
+  let '(primary, backup) := lose_one keep p b in
+  old_writer_may_open primary backup = false.
+Proof. intros ->. destruct first_copy, keep; reflexivity. Qed.
+
+Print Assumptions rewriting_either_guarded_copy_preserves_refusal.
+
+(* Exact identities stand for authenticated references, not generations
+   taken alone. The protected projection binds the dataset root, coverage,
+   roster and policy that an unrelated edit must leave unchanged. *)
+Record stream_hold := StreamHold {
+  descriptor_birth : nat;
+  protected_projection : nat;
+  held_bytes : nat
+}.
+
+Inductive selected_stream :=
+| NoHold
+| Reserved (hold : stream_hold)
+| Assigned (hold : stream_hold) (predecessor : nat)
+| AwaitingRetirement (hold : stream_hold) (completion : nat).
+
+Definition carry_unrelated stream unchanged : option selected_stream :=
+  match stream with
+  | NoHold => Some NoHold
+  | Assigned _ _ => None
+  | Reserved _ | AwaitingRetirement _ _ =>
+      if unchanged : bool then Some stream else None
+  end.
+
+Definition release_hold stream observed_completion retired custody_ended :=
+  match stream with
+  | AwaitingRetirement _ completion =>
+      if (completion =? observed_completion) && retired && custody_ended
+      then NoHold else stream
+  | _ => stream
+  end.
+
+Theorem unrelated_edits_preserve_exact_descriptor stream :
+  forall edits next,
+    fold_left (fun current unchanged =>
+      match current with
+      | Some state => carry_unrelated state unchanged
+      | None => None
+      end) edits (Some stream) = Some next ->
+    next = stream.
+Proof.
+  induction edits as [|unchanged rest IH]; intros next H.
+  - now injection H.
+  - simpl in H. destruct stream; destruct unchanged; simpl in H;
+      try solve [apply IH; exact H];
+      assert (Closed : forall xs : list bool,
+        fold_left (fun current unchanged =>
+          match current with
+          | Some state => carry_unrelated state unchanged
+          | None => None
+          end) xs None = None)
+      by (induction xs; simpl; auto);
+      rewrite Closed in H; discriminate.
+Qed.
+
+Theorem unrelated_edit_cannot_replace_the_assigned_predecessor hold predecessor unchanged :
+  carry_unrelated (Assigned hold predecessor) unchanged = None.
+Proof. reflexivity. Qed.
+
+Theorem releasing_a_selected_hold_requires_exact_retirement stream observed retired ended :
+  stream <> NoHold -> release_hold stream observed retired ended = NoHold ->
+  exists hold, stream = AwaitingRetirement hold observed /\ retired = true /\ ended = true.
+Proof.
+  destruct stream as [|hold|hold predecessor|hold completion]; simpl; try congruence.
+  destruct ((completion =? observed) && retired && ended) eqn:H; [|discriminate].
+  intros _ _. repeat rewrite andb_true_iff in H.
+  destruct H as [[Exact Retired] Ended]. apply Nat.eqb_eq in Exact. subst. eauto.
+Qed.
+
+Print Assumptions unrelated_edits_preserve_exact_descriptor.
+Print Assumptions unrelated_edit_cannot_replace_the_assigned_predecessor.
+Print Assumptions releasing_a_selected_hold_requires_exact_retirement.

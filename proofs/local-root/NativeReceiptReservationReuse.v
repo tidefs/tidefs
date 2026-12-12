@@ -61,3 +61,42 @@ Print Assumptions selectors_require_both_publication_barriers.
 Print Assumptions next_success_has_disjoint_credit.
 Print Assumptions reopen_never_reuses_potentially_exposed_generations.
 Print Assumptions exhausted_at_sentinel.
+
+(* The cold singleton publisher prices the ceiling marker together with
+   the bounded root append and holds the exclusive owner through both.
+   A refused quote has no effects; a verified refill does not select a
+   root. [refill] abstracts the existing marker publication and readback. *)
+Definition funded_refill st marker checkpoint outsiders available through verified :=
+  if marker + checkpoint + outsiders <=? available
+  then refill st through verified
+  else st.
+
+Theorem unpriced_cold_refill_keeps_owner st m c o a high verified :
+  a < m + c + o -> funded_refill st m c o a high verified = st.
+Proof.
+  intro H. unfold funded_refill. now rewrite (proj2 (Nat.leb_gt _ _) H).
+Qed.
+
+Theorem cold_refill_funds_checkpoint_and_protects_outsiders st m c o a high n :
+  live st = true -> used st = durable st -> 0 < n -> used st + n <= high ->
+  m + c + o <= a ->
+  can_stage (funded_refill st m c o a high true) (S (used st)) (used st + n)
+  /\ m + c <= a - o.
+Proof.
+  intros Live Cold Count High Funded. unfold funded_refill.
+  rewrite (proj2 (Nat.leb_le _ _) Funded). unfold refill. rewrite Live. simpl.
+  unfold can_stage. simpl. pose proof (Nat.le_max_l high (durable st)).
+  repeat split; try reflexivity; lia.
+Qed.
+
+Theorem failed_funded_cold_refill_stops_publication st m c o a high first last :
+  m + c + o <= a ->
+  ~ can_stage (funded_refill st m c o a high false) first last.
+Proof.
+  intro H. unfold funded_refill. rewrite (proj2 (Nat.leb_le _ _) H).
+  apply failed_refill_cannot_stage.
+Qed.
+
+Print Assumptions unpriced_cold_refill_keeps_owner.
+Print Assumptions cold_refill_funds_checkpoint_and_protects_outsiders.
+Print Assumptions failed_funded_cold_refill_stops_publication.

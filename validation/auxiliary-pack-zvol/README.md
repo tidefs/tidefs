@@ -63,6 +63,396 @@ attachment before pack I/O; a fresh attachment after restoration read
 exact bytes. These observations do not measure physical NVMe, cold
 read performance, or lifecycle payback.
 
+### Measure fresh-pack payback from attachment
+
+A fresh auxiliary pack reduced caller wait in only one of four matched
+pairs, even though each pack arm reported more than 62,000 frame hits
+and zero pack fallbacks. Keep member service as the default. These runs
+do not justify automatically building a pack for this workload.
+
+On an isolated Linux QA guest, use the same pinned CLI and ext4 scratch
+requirements as the warm comparison:
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u validation/auxiliary-pack-zvol/payback.py \
+  /absolute/path/to/tidefsctl CLI_SHA256 /absolute/path/to/new-scratch
+```
+
+Each pair seeds and syncs an identical 512 KiB working set. Both arms
+receive the same 2,048 aligned 128 KiB direct reads, scheduled 1.5 ms
+apart from carrier readiness. The packed arm starts with an empty
+auxiliary directory; neither arm deliberately warms the read path or
+waits for the pack. The order alternates. The runner checks each read,
+then measures clean detach and checks that no pack files remain. A
+member-only reopen verifies the entire seeded working set after each pair.
+
+| Pair | Caller wait saved by pack, windows 1 / 2 (ms) | Member p95, windows 1 / 2 (µs) | Pack p95, windows 1 / 2 (µs) | Attach-to-detach time saved (ms) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | −37.91 / −66.12 | 578 / 563 | 680 / 671 | +0.17 |
+| 2 | −21.98 / −17.77 | 679 / 632 | 672 / 662 | −20.57 |
+| 3 | +59.42 / +40.00 | 696 / 675 | 596 / 613 | −0.06 |
+| 4 | −46.93 / −30.57 | 583 / 605 | 641 / 638 | −0.04 |
+
+Negative savings mean the pack added wait. Caller wait sums each read's
+planned slot to completion; p95 uses the same interval. Only pair 3 had
+lower wait and no p95 regression in both 1,024-request windows, even
+before applying a positive margin or charging costs outside this reader.
+All 16,384 timed reads returned exact bytes within their slots. The
+pack arms each retired nine packs on clean detach, and guest CPU steal
+was 0–0.16% over the measured lifecycle. Attach-to-detach time includes
+the fixed offered schedule and is not added to the sum of caller wait.
+
+The Linux `7.0.0-44-generic` runs used the optimized CLI built from
+`tidefs/tidefs@9dced56f8` (SHA-256
+`367e07937fd108a50e2a1a39b0448d2f49e3d94d208a70b3ec98ac2c8bf63eab`).
+The raw response times remain in each arm's JSON. The summary SHA-256 is
+`897ad671d1e76924cad50e73fc07a7598d1e6489ab02dfc6f7f8de264590eda7`.
+Fresh packs are not proof of cold media: these runs do not reset the guest
+page cache, identify the first request served from a pack, or measure
+cost imposed on a competing reader or repair operation. They compare two
+routes on the same TideFS build, not a durable tier move or a matched
+OpenZFS or Ceph run.
+
+#### Attribute the I/O a fresh pack leaves on the read path
+
+The fresh-pack trace cut serving-thread positioned reads from about 38.5
+to 13.5 per 128 KiB request. It did not remove the root and metadata
+reads, and the total bytes returned by member and pack reads rose from
+166 to 178 KiB per request. This is a separate syscall trace, not a
+latency result or a count of physical media reads.
+
+To reproduce, use the same pinned CLI and isolated Linux setup as the
+[untraced trial](#measure-fresh-pack-payback-from-attachment):
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u validation/auxiliary-pack-zvol/payback-io.py \
+  /absolute/path/to/tidefsctl CLI_SHA256 /absolute/path/to/new-scratch
+```
+
+Two pairs with opposite arm order completed 8,192 exact requests at the
+same 1.5 ms offered spacing. The runner did not deliberately warm either
+arm or wait for packs. In both packed arms, the first serving-thread
+read from a pack occurred on request 54; requests 1–53 read no pack.
+The carrier reported zero pack fallbacks in both runs. A read served
+from the member before the pack is ready is not a recorded fallback.
+
+| Mean per request, last 1,024 requests of each arm | Member only | Pack |
+| --- | ---: | ---: |
+| Member root reads | 2 | 2 |
+| Member arena reads | 36.50 | 3 |
+| Pack reads starting at offset zero | 0 | 3 |
+| Other pack reads | 0 | 5.49–5.53 |
+| Total read bytes (KiB) | 166.00–166.02 | 178.00–178.02 |
+
+A read starting at zero can include both the pack header and first body
+frame. Across each complete packed attachment, the builder thread read
+131 member frames, wrote and reread 560 KiB of pack data and headers,
+and synced nine anonymous pack files. The trace also recorded normal
+member writes and syncs outside request intervals; these were not
+counted as read-path I/O. It does not account for directory syncs,
+physical writes, or work on unclassified descriptors.
+
+The existing binding-fault fixture confirmed that the three later
+member arena calls include one combined binding read. Damage to either
+binding sector fenced the attachment before pack I/O; after restoration,
+a fresh attachment read exact bytes. This supports preserving the root
+and binding checks, not treating a pack hit as authority. Focus any
+follow-up on removing repeated work while still checking the current
+root and exact referenced bytes. Do not spend copy or placement credit
+based on the lower syscall count alone.
+
+Linux `7.0.0-44-generic`, `strace` 6.8, CLI from `tidefs/tidefs@9dced56f8`
+with the same digest as the untraced trial. The trace summary SHA-256 is
+`1df714131c1a7d8e896203273be5ad061351d1e4382d7501149729d5246c41e4`;
+the separate binding-fault control is
+`3f06609de35c004139c680b7cfe805eedb99854c815b0ede98e0b5f523c2adaf`.
+Timing and CPU payback remain unqualified by these traced runs.
+
+### Compare bounded member body reads
+
+Reading adjacent canonical member frames together improved warm 128 KiB
+reads in every matched pair, but did not meet the OpenZFS target. Keep
+this candidate on `experiment/canonical-member-body-span` at
+`tidefs/tidefs@8d590a71e`; it is not on `master`.
+
+The candidate is limited to the member-only append-only ublk path. It
+reads three to eight consecutive, named frames into at most 32 KiB of
+request-local scratch. It checks the current root and binding before using
+the map, then verifies each frame against its own reference. Gaps end a
+span. A short read, I/O error, or failed frame check discards the span and
+uses exact single-frame reads. No pack routing or replayable member
+behavior changed.
+
+A traced 128 KiB request dropped from 38 to 10 member reads, with the
+same 167,936 bytes read. The 4 KiB sample stayed at six reads and 36,864
+bytes. Injected short and `EIO` spans still returned exact bytes. Both
+builds refused a damaged interior frame and stayed fenced after it was
+restored. A fresh attachment recovered exact data. The focused member
+suite passed 53 tests, and Rocq checked the span bound, frame verification,
+and exact fallback in `proofs/live-packs/MemberBodySpan.v`.
+
+On Linux `7.0.0-44-generic`, the runner rotated the two TideFS builds and
+an OpenZFS zvol through three rounds. Each batch verified 4,096 aligned
+`O_DIRECT` reads at each request size, for 73,728 exact timed reads. Both
+carriers used the same synced 512 KiB working set and warmed it before
+measurement. The zvol used 4 KiB volume blocks, checksums on, compression
+off, and `sync=standard` (OpenZFS userspace `2.2.2-0ubuntu9.5`, module
+`2.4.1-1ubuntu5.1`). Each cell gives IOPS and p95 in milliseconds. Use
+these results for this warm, single-device read workload only.
+
+| Request | Arm | Round 1 | Round 2 | Round 3 | Median |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 4 KiB | Control | 6,247 / 0.1779 | 6,298 / 0.1796 | 6,535 / 0.1653 | 6,298 / 0.1779 |
+| 4 KiB | Span | 6,339 / 0.1797 | 6,438 / 0.1720 | 6,596 / 0.1639 | 6,438 / 0.1720 |
+| 4 KiB | zvol | 13,535 / 0.0847 | 14,098 / 0.0778 | 14,690 / 0.0701 | 14,098 / 0.0778 |
+| 128 KiB | Control | 2,250 / 0.4710 | 2,187 / 0.4676 | 2,236 / 0.4604 | 2,236 / 0.4676 |
+| 128 KiB | Span | 2,907 / 0.3361 | 2,666 / 0.4204 | 2,884 / 0.3370 | 2,884 / 0.3370 |
+| 128 KiB | zvol | 6,956 / 0.1219 | 6,689 / 0.1365 | 7,122 / 0.1162 | 6,956 / 0.1219 |
+
+At 128 KiB the candidate improved median throughput by 29% and reduced
+p95 by 28% against the unchanged TideFS control. It still reached only
+41% of zvol throughput at 2.76× its p95. Zvol p95 spread exceeded the 5%
+noise allowance at both sizes (9.9% and 12.0%); the gap was substantially
+larger than the spread. The small 4 KiB differences do not establish an
+improvement. This does not qualify a larger cache, tier movement, or a
+write-path change.
+
+To reproduce, build the candidate and its control
+`tidefs/tidefs@cbe458a75` with Cargo release profile and `tidefsctl`'s
+`block-volume` feature. Compile `member-span.c` from the experiment
+branch as a shared library. Run on a disposable Linux guest with idle
+ublk, OpenZFS, and ext4 scratch, using the existing fixture requirements:
+
+```sh
+cc -O2 -Wall -Wextra -Werror -fPIC -shared member-span.c -ldl -o fault.so
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u member-span.py \
+  /absolute/path/to/control /absolute/path/to/candidate \
+  /absolute/path/to/fault.so /absolute/path/to/new-scratch
+```
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Control CLI | `4233feb03c723ce9c3b7d74715d7584b4649b6b3ffe45193e2e62fa059d950e1` |
+| Candidate CLI | `c6f544caeb62b725bd910c71ba56a089b9c003e2ea6da59b6ad50858d5e4d1c1` |
+| Matched run | `5534b24792cef4059b2fe4fe873ec7c50238f0554ba2cf206dcc250ac8de7d9e` |
+
+#### Separate backend time after batching member reads
+
+Batching shortened the backend call in all three pairs. The span build
+still spent about 115 µs per request outside the backend, while the
+number of frame-verifier calls stayed unchanged. The trace does not
+establish how much uninstrumented CPU time verification takes.
+
+The runner uses the two TideFS binaries from the bounded-read comparison.
+It traces the client syscall and the server's backend entry and exit in
+a private Linux tracefs instance. A separate pass also brackets each
+call to `tidefs_canonical_frame::verify`. The two traced passes alternate
+order, and each has an untraced batch before and after it. Use a disposable
+Linux guest with idle ublk, ext4 scratch, and tracefs with syscall events
+and uprobes. The executables need their symbols and matching virtual and
+file offsets in executable segments. Run as root in a private mount
+namespace:
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u validation/auxiliary-pack-zvol/span-phases.py \
+  /absolute/path/to/control /absolute/path/to/candidate \
+  /absolute/path/to/new-scratch --samples 1024 --trials 3
+```
+
+On Linux `7.0.0-44-generic`, the runner checked 36,864 warm 128 KiB direct
+reads, including 12,288 traced requests, with exact bytes in every reply.
+Each traced request made one backend call. The table shows medians of the
+three batch means in µs per request. Column medians need not sum to the
+median total.
+
+| Backend-only probe | Client syscall | Before backend | Inside backend | After backend | Outside backend total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Unchanged member | 405.9 | 49.8 | 247.5 | 102.0 | 151.8 |
+| Bounded span | 318.4 | 47.7 | 203.7 | 67.0 | 114.7 |
+
+Across the pairs, the span saved 74–104 µs of client syscall time and
+35–71 µs inside the backend. Before and after the backend include kernel
+work, scheduling, and handoff; the trace does not isolate those costs.
+There was no observed server switch-out inside the backend in these six
+backend-only batches. That does not measure guest steal or time outside
+the backend. The backend-only probe reduced throughput by 4–12% versus
+its untraced neighbors.
+
+Both builds averaged 37.487 calls to the named verifier per request in the
+separate pass. Those calls include metadata and data; root-sector checks
+and any verifier work outside the named function are not counted. Adding
+per-call probes reduced throughput by 30–38%. Do not subtract these
+instrumented times from the backend-only measurement or use them to
+justify a wider span or cached verification. Use a low-overhead CPU
+sample to rank verifier work and a separate carrier probe to split the
+remaining dispatch and completion time. The runtime and cache policy
+remain unchanged. This is not a new zvol comparison.
+
+The summary SHA-256 is
+`dc1ca8af32d47d3feb2346546e9d12ce97a554be8ff5794847864a42b4310e6a`.
+
+#### Split the carrier time around the backend
+
+In the saved span build, the kernel-slot write took about 15 µs of the
+126 µs outside the backend. The two larger intervals were client entry
+to the fetch completion (45 µs) and commit submission to client return
+(43 µs). Eliminating the slot-write syscall alone would not remove either
+interval. Keep the existing payload and completion checks.
+
+This separate run uses the same member-only TideFS binaries and warm
+128 KiB workload as the [backend trace](#separate-backend-time-after-batching-member-reads).
+It joins the exact data-queue descriptor and slot offset to the queue tag,
+then matches that tag and ring to the request's fetch completion and
+`COMMIT_AND_FETCH_REQ` submission. The completion event marks the fetch
+that supplies this request, not completion of this request's read. The
+runner requires one complete slot write, an ordered trace, and exact
+client bytes. It does not instrument the verifier. On an isolated Linux
+QA guest with ublk and tracefs, run:
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u validation/auxiliary-pack-zvol/span-carrier.py \
+  /absolute/path/to/control /absolute/path/to/candidate \
+  /absolute/path/to/new-scratch --samples 1024 --trials 3
+```
+
+On Linux `7.0.0-44-generic`, six batches checked 6,144 exact traced
+requests and another 12,288 untraced reads before and after the probes.
+These are medians of batch means in µs per request. Column medians need
+not sum to the median total.
+
+| Interval | Unchanged member | Bounded span |
+| --- | ---: | ---: |
+| Client entry to fetch completion event | 44.2 | 45.1 |
+| Fetch completion event to backend entry | 6.4 | 6.6 |
+| Backend | 249.3 | 207.2 |
+| Backend exit to slot-write entry | 15.9 | 13.0 |
+| Slot-write syscall | 17.9 | 15.3 |
+| Slot-write return to commit submission | 3.1 | 3.1 |
+| Commit submission to client return | 63.2 | 43.2 |
+| Total outside the backend | 150.4 | 125.7 |
+
+Across three pairs, the span saved 41–45 µs inside the backend. The
+commit-to-return window was 14–20 µs shorter even though the span did
+not change the carrier. Do not assign that difference to faster kernel
+completion: the window includes submission processing, scheduling,
+completion, and client return. The probe reduced throughput by 4–11%
+versus its untraced neighbors. These numbers do not separate kernel CPU
+from wakeup delay, compare with a zvol, or qualify a carrier change.
+
+For this workload, prioritize a matched handoff comparison or
+low-overhead backend CPU sampling before moving to a new slot-transfer
+mechanism. The evidence does not justify removing verification or
+increasing the span. No runtime or cache policy changed. The summary
+SHA-256 is `0c8d7cc28ad9d0e55eebf5f0a1e49e10672541715ad5fd03ac724bf51a03fe0b`.
+
+#### Share one guest CPU for the serial span handoff
+
+Sharing a guest vCPU improved untraced throughput by 11–28% across eight
+matched pairs on the saved span build. Most of the time saved in the
+separate trace fell outside the backend. This is a serial, warm read
+result, not a default affinity policy.
+
+Use the [saved span binary](#compare-bounded-member-body-reads) and the
+same isolated tracefs setup as the [carrier trace](#split-the-carrier-time-around-the-backend).
+Pass two allowed CPUs on different guest cores:
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u validation/auxiliary-pack-zvol/span-affinity.py \
+  /absolute/path/to/candidate \
+  c6f544caeb62b725bd910c71ba56a089b9c003e2ea6da59b6ad50858d5e4d1c1 \
+  /absolute/path/to/new-scratch --cpus 2 4 --samples 2048
+```
+
+The runner keeps the carrier CPU fixed within each pair. It switches
+only the client's affinity and alternates both the carrier CPU and the
+order of the placements. A separate traced batch sits between two
+untraced batches at each placement. The runner checks the client and
+carrier task masks and verifies exact bytes. It does not set kernel-worker
+or host affinity.
+
+On Linux `7.0.0-44-generic`, the two CPU pairs completed 98,304 exact
+warm 128 KiB reads, of which 32,768 were traced. Untraced columns show
+medians of batch IOPS and p95. Trace columns show medians of batch mean
+intervals, in µs per request.
+
+| Guest vCPUs | Placement | Untraced IOPS | Untraced p95 (ms) | Entry to fetch | Backend | Commit to return | Total outside backend |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2/4 | Same | 3,151 | 0.315 | 22.4 | 209.0 | 16.6 | 81.4 |
+| 2/4 | Split | 2,606 | 0.508 | 47.0 | 228.8 | 47.1 | 134.5 |
+| 1/3 | Same | 3,155 | 0.319 | 22.4 | 210.1 | 16.6 | 82.5 |
+| 1/3 | Split | 2,650 | 0.379 | 46.6 | 210.3 | 43.4 | 128.9 |
+
+Same-vCPU placement saved 33–57 µs outside the backend in each traced
+pair. Backend time ranged from 8 µs slower to 33 µs faster; the other
+intervals explain most of the measured difference in every pair. The
+probe changed throughput by −13% to +4% versus the mean of its untraced
+neighbors. The guest-wide steal counter reached 0.3%; neither it nor the
+trace distinguishes wakeups, locality, and hypervisor effects.
+
+Do not adopt pinning from this measurement alone. It does not test
+competing ready requests, aggregate worker capacity, physical CPU
+topology, or a matched OpenZFS zvol. No runtime, authority, or cache
+policy changed. The summary SHA-256 is
+`a35bfae64b657afe975af09371e679c9d1bc85b36cee648f818b7d4cfe1c94be`.
+
+#### Share one guest CPU under independent read load
+
+With a continuously ready peer, sharing the carrier vCPU reduced the
+foreground reader's p95 by 2–17% across eight matched pairs, but reduced
+aggregate bandwidth by 0.5–9.8% in every pair. Keep the affinity default
+unchanged: the two placements favor different workloads.
+
+Use the [saved span binary](#compare-bounded-member-body-reads) on an
+isolated Linux ublk guest with ext4 scratch. The runner attaches two
+separate canonical members. Both carriers and the peer client stay on
+one vCPU. Only the foreground client moves between that vCPU and a
+second guest core. The foreground offers one 4 KiB read every 500 µs;
+the busy peer issues serial 128 KiB reads without pacing. Both working
+sets are warm. In the idle control, both devices stay attached but only
+the foreground has work. Repeat with `--cpus 1 3` for the other pair:
+
+```sh
+TIDEFS_TEST_ISOLATED_UBLK=1 unshare --mount --propagation private \
+  python3 -I -B -u validation/auxiliary-pack-zvol/span-busy-affinity.py \
+  /absolute/path/to/candidate \
+  c6f544caeb62b725bd910c71ba56a089b9c003e2ea6da59b6ad50858d5e4d1c1 \
+  /absolute/path/to/new-scratch --cpus 2 4 --slots 4096
+```
+
+On Linux `7.0.0-44-generic`, all 131,072 foreground reads and 96,224
+peer reads returned exact bytes. The peer ran before, during, and after
+the foreground offer window. Aggregate bandwidth counts exact replies
+from both readers during that same fixed window, not setup or drain.
+Each foreground batch completed all 4,096 reads within the window, but
+some reads took longer than their own 500 µs slot. The table shows
+medians across four batches per case. Foreground p95 measures the time
+from the scheduled offer to completion, including client dispatch.
+
+| Guest vCPUs | Peer | Foreground client | Foreground p95 (ms) | Late reads per 4,096 | Aggregate MiB/s |
+| --- | --- | --- | ---: | ---: | ---: |
+| 2/4 | Idle | Same | 0.245 | 0 | 7.8 |
+| 2/4 | Idle | Split | 0.270 | 0 | 7.8 |
+| 2/4 | Busy | Same | 0.471 | 127.5 | 277.2 |
+| 2/4 | Busy | Split | 0.546 | 342.5 | 294.8 |
+| 1/3 | Idle | Same | 0.246 | 0.5 | 7.8 |
+| 1/3 | Idle | Split | 0.270 | 3 | 7.8 |
+| 1/3 | Busy | Same | 0.470 | 123.5 | 280.4 |
+| 1/3 | Busy | Split | 0.531 | 336.5 | 292.2 |
+
+Same-vCPU placement still missed individual deadlines under load, and
+one pair had more misses despite a lower p95. Use both a foreground
+latency objective and a background throughput floor to judge a shared
+worker policy. This test does not compare OpenZFS or Ceph, characterize
+physical CPUs, or establish that a different worker assignment would
+meet either objective. The summary SHA-256 is
+`f7fd8d725e77c625673b865153d79d8c17cf98ac4903d19c004540aa6ba1a1f4`.
+
 ## Sample warm server CPU
 
 On isolated Linux ublk QA, use this diagnostic with `bpftrace`, `readelf`,
@@ -798,6 +1188,21 @@ issued two (`--rejected-header-attempts 2`). Both returned exact bytes,
 with two member frame reads per damaged header and one for the bad body
 frame. Clean and restored requests used the same pack I/O in both builds.
 This counts backing reads; it does not measure latency.
+
+## Unreadable auxiliary pack headers
+
+Build `short-root.c` as described below, then run `--header-io /path/to/short-root.so 1`
+in the isolated ublk guest. Use `15` for the control build. The fixture
+injects `EIO` into one pack's exact header reads and reads across that pack
+and a healthy neighbor on the same open device. The combined header and
+first-frame read still gets one exact-header retry. Each new request
+checks the header again; clearing the fault restores pack reads without
+reattaching the device.
+
+The fixture separately fails the first body sector after a good header.
+Only that frame falls back to the member. The neighbor uses the same
+checked header. A read-only reopen verifies the member after both faults.
+These are backing call counts, not latency measurements.
 
 ## Missing auxiliary pack names
 

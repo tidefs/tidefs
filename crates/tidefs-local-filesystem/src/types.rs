@@ -99,6 +99,8 @@ impl MountedContentChecksumEvidence {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MountedContentPlacementEvidence {
+    #[cfg(feature = "root-bound-allocation-trial")]
+    DetachedBirth { generation: u64 },
     SparseHole,
     #[cfg(feature = "distributed-repair")]
     ReceiptVerified {
@@ -2202,27 +2204,15 @@ pub(crate) struct TransactionManifestRecord {
     pub(crate) entries: Vec<TransactionManifestEntry>,
 }
 
-pub(crate) const ROOT_COMMIT_MAGIC: [u8; 8] = *b"VFSROOT1";
-pub(crate) const ROOT_COMMIT_RESERVED: u16 = 0;
+pub(crate) use crate::root_authentication_wire::{ROOT_COMMIT_MAGIC, ROOT_COMMIT_RESERVED};
 pub(crate) const ROOT_COMMIT_MIN_TRANSACTION_ID: u64 = 1;
-pub(crate) const ROOT_AUTHENTICATION_MAGIC: [u8; 8] = ROOT_AUTHENTICATION_MAGIC_BYTES;
-pub(crate) const ROOT_AUTHENTICATION_ROOT_DOMAIN: &[u8] =
-    // Distinguish the current transcript even from an older root with the
-    // same numeric format version. Recovery accepts only this transcript.
-    b"tidefs.local-filesystem.root-authentication.bound-manifest-root";
-pub(crate) const ROOT_AUTHENTICATION_SUPERBLOCK_DOMAIN: &[u8] =
-    b"tidefs.local-filesystem.root-authentication.superblock.v1";
-pub(crate) const ROOT_AUTHENTICATION_MANIFEST_DOMAIN: &[u8] =
-    b"tidefs.local-filesystem.root-authentication.manifest.v1";
-
-pub(crate) const SUPERBLOCK_MAGIC: [u8; 8] = *b"VLFSHEAD";
-pub(crate) const INODE_MAGIC: [u8; 8] = *b"VFSINOD1";
-pub(crate) const DIRECTORY_MAGIC: [u8; 8] = *b"VFSDIRS1";
-pub(crate) const CONTENT_MAGIC: [u8; 8] = *b"VFSDATA1";
-pub(crate) const CONTENT_MANIFEST_MAGIC: [u8; 8] = *b"VFSCMAN1";
-pub(crate) const CONTENT_MANIFEST_SPARSE_MAGIC: [u8; 8] = *b"VFSCMAN2";
-pub(crate) const CONTENT_CHUNK_MAGIC: [u8; 8] = *b"VFSCHNK1";
-pub(crate) const TRANSACTION_MANIFEST_MAGIC: [u8; 8] = *b"VLFSPLAN";
+pub(crate) use crate::root_authentication_wire::{
+    DIRECTORY_MAGIC, INODE_MAGIC, ROOT_AUTHENTICATION_MANIFEST_DOMAIN,
+    ROOT_AUTHENTICATION_SUPERBLOCK_DOMAIN, SUPERBLOCK_MAGIC, TRANSACTION_MANIFEST_MAGIC,
+};
+pub(crate) use crate::root_authentication_wire::{
+    CONTENT_MAGIC, CONTENT_MANIFEST_MAGIC, CONTENT_MANIFEST_SPARSE_MAGIC, CONTENT_CHUNK_MAGIC,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u16)]

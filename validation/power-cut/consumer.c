@@ -3,14 +3,18 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/fs.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #define FRAME 4096
@@ -527,13 +531,32 @@ static void volume_sibling(const char *operation, const char *path, const char *
     CHECK(close(fd) == 0);
 }
 
-static void volume_receipt_check(const char *path, const char *value)
+// Keep the original descriptor open until the host cuts the whole guest.
+// This consumer must not issue its own flush or close to make the write durable.
+static void volume_dsync(const char *path, int fail)
 {
-    CHECK(strlen(value) == 1);
+    int fd = open(path, O_RDWR | O_DIRECT | O_DSYNC | O_NOFOLLOW);
+    CHECK(fd >= 0);
+    _Alignas(FRAME) unsigned char page[FRAME];
+    memset(page, 'M', sizeof page);
+    ssize_t rc = pwrite(fd, page, sizeof page, 0);
+    if (fail) {
+        CHECK(rc == -1 && errno == EIO);
+        puts("M2:ublk-dsync-write-eio");
+    } else {
+        CHECK(rc == sizeof page);
+        puts("M2:ublk-dsync-write-acked");
+    }
+    CHECK(fflush(stdout) == 0);
+    for (;;) pause();
+}
+
+static void volume_check_sparse(const char *path, unsigned char data, unsigned char guard)
+{
     int fd = open(path, O_RDONLY | O_DIRECT | O_NOFOLLOW);
     CHECK(fd >= 0);
     for (off_t block = 0; block < 8388608 / FRAME; block++)
-        map_page(fd, block * FRAME, block == 0 ? value[0] : block == 8 ? value[0] + 1 : 0, 0);
+        map_page(fd, block * FRAME, block == 0 ? data : block == 8 ? guard : 0, 0);
     CHECK(close(fd) == 0);
 }
 
@@ -556,6 +579,88 @@ static void volume_receipt_peer(const char *path, unsigned char choices[3][80], 
     }
     CHECK(memcmp(choices[0], zero, 8) != 0 && memcmp(choices[0] + 8, zero, 8) != 0);
     CHECK(close(fd) == 0);
+}
+
+static pid_t group_sync_actor(int fd, int replies)
+{
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (child == 0) {
+        CHECK(write(replies, "i", 1) == 1);
+        CHECK(fsync(fd) == 0);
+        CHECK(write(replies, "s", 1) == 1);
+        _exit(0);
+    }
+    return child;
+}
+
+static void volume_group(const char *const paths[3], int cut, const char *peer)
+{
+    const unsigned char seed[3] = {'A', 'K', 'U'};
+    const unsigned char edit[3] = {'E', 'O', 0};
+    int fd[3];
+    for (size_t i = 0; i < 3; i++) {
+        fd[i] = open(paths[i], (cut ? O_RDWR : O_RDONLY) | O_DIRECT | O_NOFOLLOW);
+        CHECK(fd[i] >= 0);
+        uint64_t capacity;
+        CHECK(ioctl(fd[i], BLKGETSIZE64, &capacity) == 0 && capacity == 8388608);
+        for (off_t block = 0; block < 8388608 / FRAME; block++) {
+            unsigned char want = block == 0 ? seed[i] : block == 8 ? seed[i] + 1 :
+                block == 2 && !cut ? edit[i] : 0;
+            map_page(fd[i], block * FRAME, want, 0);
+        }
+        if (!cut) CHECK(close(fd[i]) == 0);
+    }
+    if (!cut) return;
+
+    map_page(fd[0], 2 * FRAME, edit[0], 1);
+    map_page(fd[1], 2 * FRAME, edit[1], 1);
+    const char *members[] = {"/dev/vda", peer};
+    for (size_t i = 0; i < (peer ? 2 : 1); ++i) {
+        unsigned char choices[3][80];
+        volume_receipt_peer(members[i], choices, 0);
+        uint64_t generation;
+        memcpy(&generation, choices[0], sizeof generation);
+        printf("M2:group-pair-predecessor-%zu %llu\n", i, (unsigned long long)le64toh(generation));
+    }
+    CHECK(fflush(stdout) == 0);
+
+    int gate = open("/stall-release", O_RDWR | O_CLOEXEC);
+    CHECK(gate >= 0);
+    int arm = open("/stall-arm", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    CHECK(arm >= 0 && close(arm) == 0);
+    // The guard owns the real member sync until both dirty callers are queued.
+    // A reply pipe for each caller proves that neither finished during that hold.
+    int results[3][2];
+    pid_t children[3];
+    for (size_t i = 0; i < 3; ++i) CHECK(pipe2(results[i], O_CLOEXEC) == 0);
+    children[2] = group_sync_actor(fd[2], results[2][1]);
+    char byte;
+    CHECK(read(results[2][0], &byte, 1) == 1 && byte == 'i');
+    unsigned tries = 0;
+    while (access("/stall-ready", F_OK) == -1) {
+        CHECK(errno == ENOENT && ++tries < 250);
+        CHECK(nanosleep(&(struct timespec){.tv_nsec = 20 * 1000 * 1000}, NULL) == 0);
+    }
+    for (size_t i = 0; i < 2; ++i) {
+        children[i] = group_sync_actor(fd[i], results[i][1]);
+        CHECK(read(results[i][0], &byte, 1) == 1 && byte == 'i');
+    }
+    struct pollfd dirty[2] = {{.fd = results[0][0], .events = POLLIN},
+                              {.fd = results[1][0], .events = POLLIN}};
+    CHECK(poll(dirty, 2, 250) == 0);
+    puts("M2:group-pair-no-early-reply");
+    CHECK(write(gate, "g", 1) == 1 && close(gate) == 0);
+    for (size_t i = 0; i < 3; ++i) {
+        int status;
+        CHECK(waitpid(children[i], &status, 0) == children[i] &&
+              WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        CHECK(read(results[i][0], &byte, 1) == 1 && byte == 's');
+    }
+    puts("M2:group-pair-acked");
+    CHECK(fflush(stdout) == 0);
+    // Keep the original three open descriptors and the owner live at the cut.
+    for (;;) pause();
 }
 
 static size_t damage_selected_body(int raw, unsigned char *image, size_t size,
@@ -1133,6 +1238,82 @@ static void pressure(const char *phase, const char *path)
     free(expected);
 }
 
+static void fill_mixed_page(char *page, unsigned pattern)
+{
+    for (unsigned i = 0; i < FRAME; ++i)
+        page[i] = (char)((i * 13 + (i >> 5) + pattern) % 251);
+}
+
+static void check_mixed_page(const char *surface, unsigned slot, const char *page, unsigned pattern)
+{
+    char expected[FRAME];
+    fill_mixed_page(expected, pattern);
+    if (memcmp(page, expected, FRAME) == 0) return;
+    for (unsigned i = 0; i < FRAME; ++i) {
+        if (page[i] == expected[i]) continue;
+        fprintf(stderr, "M2:fuse-mixed-io-mismatch %s page=%u byte=%u actual=%u expected=%u\n",
+                surface, slot, i, (unsigned char)page[i], (unsigned char)expected[i]);
+        exit(1);
+    }
+}
+
+static void mixed_file_io(const char *point, int seed)
+{
+    const unsigned pages = 4;
+    const unsigned final[] = {13, 27, 38, 49};
+    int dir = open(point, O_RDONLY | O_DIRECTORY);
+    CHECK(dir >= 0);
+    int fd = openat(dir, "mixed", seed ? O_RDWR | O_CREAT | O_EXCL : O_RDONLY, 0600);
+    CHECK(fd >= 0);
+    _Alignas(FRAME) char page[FRAME];
+    if (seed) {
+        for (unsigned i = 0; i < pages; ++i) {
+            fill_mixed_page(page, i + 1);
+            CHECK(pwrite(fd, page, FRAME, i * FRAME) == FRAME);
+        }
+        CHECK(fsync(fd) == 0 && fsync(dir) == 0);
+        char *mapped = mmap(NULL, pages * FRAME, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        CHECK(mapped != MAP_FAILED);
+        int direct = openat(dir, "mixed", O_RDWR | O_DIRECT);
+        CHECK(direct >= 0 && (fcntl(direct, F_GETFL) & O_DIRECT));
+        for (unsigned i = 0; i < pages; ++i)
+            check_mixed_page("mapping-before-edits", i, mapped + i * FRAME, i + 1);
+
+        fill_mixed_page(page, final[0]);
+        CHECK(pwrite(fd, page, FRAME, 0) == FRAME);
+        check_mixed_page("buffered-write-to-mapping", 0, mapped, final[0]);
+        fill_mixed_page(mapped + FRAME, 19);
+        CHECK(pread(direct, page, FRAME, 0) == FRAME);
+        check_mixed_page("buffered-write-to-direct-read", 0, page, final[0]);
+        CHECK(pread(direct, page, FRAME, FRAME) == FRAME);
+        check_mixed_page("mapped-write-to-direct-read", 1, page, 19);
+
+        // Replace a cached mapped page and preserve a separate dirty page.
+        fill_mixed_page(mapped + 3 * FRAME, final[3]);
+        for (unsigned i = 1; i < 3; ++i) {
+            fill_mixed_page(page, final[i]);
+            CHECK(pwrite(direct, page, FRAME, i * FRAME) == FRAME);
+            check_mixed_page("direct-write-to-mapping", i, mapped + i * FRAME, final[i]);
+            CHECK(pread(fd, page, FRAME, i * FRAME) == FRAME);
+            check_mixed_page("direct-write-to-buffered-read", i, page, final[i]);
+        }
+        check_mixed_page("direct-write-preserved-dirty-neighbor", 3, mapped + 3 * FRAME, final[3]);
+        CHECK(msync(mapped, pages * FRAME, MS_SYNC) == 0);
+        CHECK(fsync(fd) == 0 && fsync(dir) == 0);
+        puts("M2:fuse-mixed-io-acked-with-mapping-held");
+        CHECK(fflush(stdout) == 0);
+        // No close, unmap, or export before the host cuts the guest.
+        for (;;) pause();
+    }
+    struct stat attr;
+    CHECK(fstat(fd, &attr) == 0 && attr.st_size == pages * FRAME);
+    for (unsigned i = 0; i < pages; ++i) {
+        CHECK(pread(fd, page, FRAME, i * FRAME) == FRAME);
+        check_mixed_page("cold-read", i, page, final[i]);
+    }
+    CHECK(close(fd) == 0 && close(dir) == 0);
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc >= 3);
@@ -1149,6 +1330,9 @@ int main(int argc, char **argv)
         CHECK(close(dir) == 0);
     } else if (strcmp(argv[1], "expect-erofs") == 0 && argc == 3) {
         CHECK(open(argv[2], O_WRONLY | O_CREAT | O_EXCL, 0600) == -1 && errno == EROFS);
+    } else if (argc == 3 && (!strcmp(argv[1], "fuse-mixed-io-seed") ||
+                              !strcmp(argv[1], "fuse-mixed-io-cold"))) {
+        mixed_file_io(argv[2], !strcmp(argv[1], "fuse-mixed-io-seed"));
     } else if (strncmp(argv[1], "fuse-pressure-", 14) == 0 && argc == 3)
         pressure(argv[1], argv[2]);
     else if (strcmp(argv[1], "owner-loss-fuse") == 0 && argc == 3)
@@ -1167,6 +1351,10 @@ int main(int argc, char **argv)
         map_page(9, 0, next, 1);
         map_page(9, 8 * FRAME, next + 1, 1);
         CHECK(fsync(9) == 0);
+    } else if (((argc == 5 || argc == 6) && !strcmp(argv[1], "volume-group-cut")) ||
+               (argc == 5 && !strcmp(argv[1], "volume-group-check"))) {
+        const char *paths[3] = {argv[2], argv[3], argv[4]};
+        volume_group(paths, !strcmp(argv[1], "volume-group-cut"), argc == 6 ? argv[5] : NULL);
     } else if (strcmp(argv[1], "volume-sparse-batch-write") == 0 && argc == 4)
         volume_sparse_batch(argv[2], argv[3], 1);
     else if (strcmp(argv[1], "volume-sparse-batch-check") == 0 && argc == 4)
@@ -1187,8 +1375,10 @@ int main(int argc, char **argv)
               strcmp(argv[1], "volume-receipt-clean-healthy") == 0) && (argc == 4 || argc == 5))
         volume_receipt_mate(argv[2], argv[3], argc == 5 ? argv[4] : NULL, 0,
                             strcmp(argv[1], "volume-receipt-clean-lost") == 0);
-    else if (strcmp(argv[1], "volume-receipt-check") == 0 && argc == 4)
-        volume_receipt_check(argv[2], argv[3]);
+    else if (strcmp(argv[1], "volume-receipt-check") == 0 && argc == 4) {
+        CHECK(strlen(argv[3]) == 1);
+        volume_check_sparse(argv[2], argv[3][0], argv[3][0] + 1);
+    }
     else if (strcmp(argv[1], "volume-receipt-first-lost") == 0 && argc == 3)
         volume_receipt_first_lost(argv[2]);
     else if (strcmp(argv[1], "volume-receipt-final-recovered") == 0 && argc == 3) {
@@ -1221,7 +1411,27 @@ int main(int argc, char **argv)
         CHECK(close(fd) == 0);
     } else if (strncmp(argv[1], "volume-scrub-", 13) == 0 && argc == 4)
         volume_scrub_test(argv[1], argv[2], argv[3]);
-    else if (strncmp(argv[1], "volume-sibling-", 15) == 0 && argc == 4)
+    else if (!strcmp(argv[1], "member-sync") && argc == 3) {
+        int fd = open(argv[2], O_RDWR | O_NOFOLLOW);
+        CHECK(fd >= 0);
+        CHECK(fsync(fd) == 0);
+        CHECK(close(fd) == 0);
+    } else if (!strcmp(argv[1], "volume-dsync") && argc == 4) {
+        CHECK(!strcmp(argv[3], "healthy") || !strcmp(argv[3], "fault"));
+        volume_dsync(argv[2], !strcmp(argv[3], "fault"));
+    } else if (!strcmp(argv[1], "expect-readonly-block") && argc == 3) {
+        int fd = open(argv[2], O_RDWR | O_DIRECT | O_NOFOLLOW);
+        if (fd < 0) {
+            CHECK(errno == EROFS || errno == EPERM);
+        } else {
+            _Alignas(FRAME) unsigned char page[FRAME] = {0};
+            CHECK(pwrite(fd, page, sizeof page, 0) == -1 && (errno == EROFS || errno == EPERM));
+            CHECK(close(fd) == 0);
+        }
+    } else if (!strcmp(argv[1], "volume-dsync-check") && argc == 4) {
+        CHECK(!strcmp(argv[3], "healthy") || !strcmp(argv[3], "fault"));
+        volume_check_sparse(argv[2], !strcmp(argv[3], "fault") ? 'G' : 'M', 'H');
+    } else if (strncmp(argv[1], "volume-sibling-", 15) == 0 && argc == 4)
         volume_sibling(argv[1], argv[2], argv[3]);
     else if (strcmp(argv[1], "volume-fence-signal-held") == 0 && argc == 3) {
         int flags = fcntl(9, F_GETFL);

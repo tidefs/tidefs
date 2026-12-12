@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# TideFS K7-04B: Linux 7.0 out-of-tree Rust-for-Linux kmod hot loop.
+# TideFS K7-04B: the pinned stable Linux out-of-tree Rust-for-Linux kmod hot loop.
 #
 # This is the per-edit development loop for external Rust-for-Linux kernel
 # modules. It complements, not replaces, the full Nix/QEMU acceptance gate
-# (`nix run .#"kernel-7.0-validation"`).
+# (`nix run .#"kernel-stable-validation"`).
 #
 # Workflow:
-#   1) Prepare a Linux 7.0 build tree for out-of-tree module builds.
+#   1) Prepare a pinned stable Linux build tree for out-of-tree module builds.
 #   2) Edit kmod/smoke_module/rust_tidefs_smoke.rs (or your own module).
 #   3) Build with the hot loop: nix/kmod-hot-loop.sh build
 #   4) Smoke-test in disposable QEMU: nix/kmod-hot-loop.sh smoke
@@ -23,11 +23,14 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+KERNEL_PIN="$REPO_ROOT/nix/kernel-pin.json"
+kernel_pin() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$KERNEL_PIN" "$1"; }
+PINNED_LINUX=$(kernel_pin version)
 
 # ---- defaults -----------------------------------------------------------
 
 TIDEFS_KMOD_TMPDIR="${TIDEFS_KMOD_TMPDIR:-/root/ai/state/tidefs/kernel-dev/hot-loop}"
-KERNEL_TREE="${KERNEL_TREE:-${LINUX_SRC:-${TIDEFS_KMOD_TMPDIR}/linux-7.0/source}}"
+KERNEL_TREE="${KERNEL_TREE:-${LINUX_SRC:-${TIDEFS_KMOD_TMPDIR}/linux-$PINNED_LINUX/source}}"
 KERNEL_BUILD="${KERNEL_BUILD:-${LINUX_BUILD:-}}"
 QEMU_KERNEL="${QEMU_KERNEL:-}"
 QEMU_INITRD="${QEMU_INITRD:-}"
@@ -134,7 +137,7 @@ require_kernel_feature() {
       echo "  ${feature}=y exists in .config but not auto.conf; the prepared Kbuild metadata is stale or unavailable." >&2
     fi
     echo "  Do not patch the shared kernel config from a module build." >&2
-    echo "  Re-bootstrap the Linux 7.0 shared baseline/toolchain, then rerun 'nix/kmod-hot-loop.sh prepare' or pass fresh KERNEL_TREE/KERNEL_BUILD paths." >&2
+    echo "  Re-bootstrap the pinned stable Linux shared baseline/toolchain, then rerun 'nix/kmod-hot-loop.sh prepare' or pass fresh KERNEL_TREE/KERNEL_BUILD paths." >&2
     exit 1
   fi
 }
@@ -146,7 +149,7 @@ usage() {
 Usage: kmod-hot-loop.sh <command> [options]
 
 Commands:
-  prepare    Prepare a Linux 7.0 kernel build tree for out-of-tree module
+  prepare    Prepare a pinned stable Linux kernel build tree for out-of-tree module
              builds. Downloads/extracts if needed, runs modules_prepare.
   build      Build the smoke module (or set SMOKE_MODULE_DIR) against the
              prepared kernel tree with O= and MO= when provided.
@@ -165,7 +168,7 @@ Commands:
 
 
 Options:
-  --kernel-tree DIR    Path to prepared Linux 7.0 build tree
+  --kernel-tree DIR    Path to prepared the pinned stable Linux build tree
                        (default: $KERNEL_TREE)
   --kernel-build DIR   Optional out-of-tree Linux build dir used with O=DIR
                        (default: ${KERNEL_BUILD:-<unset>})
@@ -281,8 +284,8 @@ cmd_prepare() {
     fi
     mkdir -p "$KERNEL_BUILD"
     if [ ! -f "$KERNEL_BUILD/.config" ]; then
-      if [ -f "$REPO_ROOT/nix/vm/kernel-7.0-config" ]; then
-        cp "$REPO_ROOT/nix/vm/kernel-7.0-config" "$KERNEL_BUILD/.config"
+      if [ -f "$REPO_ROOT/nix/vm/kernel-stable-config" ]; then
+        cp "$REPO_ROOT/nix/vm/kernel-stable-config" "$KERNEL_BUILD/.config"
       fi
     fi
     if [ ! -f "$KERNEL_BUILD/.config" ]; then
@@ -308,10 +311,10 @@ cmd_prepare() {
     fi
     # Try building the kernel package and extracting its dev output
     # which includes the prepared build tree for external modules.
-    if [ "$nix_kernel_dev" != "skip" ] && nix build "$REPO_ROOT#packages.x86_64-linux.kernel7Validation" --no-link --max-jobs 1 --cores "$KERNEL_JOBS" 2>/dev/null; then
-      echo "  Kernel 7.0 validation package built; extracting dev output..."
+    if [ "$nix_kernel_dev" != "skip" ] && nix build "$REPO_ROOT#packages.x86_64-linux.linuxKernelStable.dev" --no-link --max-jobs 1 --cores "$KERNEL_JOBS" 2>/dev/null; then
+      echo "  Pinned kernel validation package built; extracting dev output..."
       local nix_store_kernel
-      nix_store_kernel=$(nix eval --raw "$REPO_ROOT#packages.x86_64-linux.linuxKernel_7_0.dev" 2>/dev/null || true)
+      nix_store_kernel=$(nix eval --raw "$REPO_ROOT#packages.x86_64-linux.linuxKernelStable.dev" 2>/dev/null || true)
       if [ -n "$nix_store_kernel" ] && [ -d "$nix_store_kernel" ]; then
         echo "  Linking kernel dev tree from Nix store: $nix_store_kernel"
         mkdir -p "$(dirname "$KERNEL_TREE")"
@@ -333,17 +336,17 @@ cmd_prepare() {
     echo "  Nix kernel dev extraction not available; falling back to regular source tree."
   fi
 
-  # Manual preparation: look for or download Linux 7.0 source.
-  local kver="7.0"
+  # Manual preparation: look for or download the pinned stable Linux source.
+  local kver="$PINNED_LINUX"
   local ksrc="$TIDEFS_KMOD_TMPDIR/linux-${kver}.tar.xz"
 
   # If kernel tree dir exists with Kconfig but not fully prepared, run modules_prepare
   if [ -f "$KERNEL_TREE/Kconfig" ]; then
     echo "  Kernel source found; configuring and preparing..."
     if [ ! -f "$KERNEL_TREE/.config" ]; then
-      if [ -f "$REPO_ROOT/nix/vm/kernel-7.0-config" ]; then
+      if [ -f "$REPO_ROOT/nix/vm/kernel-stable-config" ]; then
         echo "  Using TideFS kernel config fragment..."
-        cp "$REPO_ROOT/nix/vm/kernel-7.0-config" "$KERNEL_TREE/.config"
+        cp "$REPO_ROOT/nix/vm/kernel-stable-config" "$KERNEL_TREE/.config"
         make -C "$KERNEL_TREE" olddefconfig 2>&1 | tail -5
       else
         make -C "$KERNEL_TREE" defconfig 2>&1 | tail -5
@@ -355,11 +358,11 @@ cmd_prepare() {
     return 0
   fi
 
-  # Try to find an existing Linux 7.0 source tree
+  # Try to find an existing the pinned stable Linux source tree
   local candidate_dirs=(
-    /usr/src/linux-7.0
+    /usr/src/linux-$kver
     /usr/src/linux
-    "$TIDEFS_KMOD_TMPDIR/linux-source-7.0"
+    "$TIDEFS_KMOD_TMPDIR/linux-source-$kver"
   )
   for d in "${candidate_dirs[@]}"; do
     if [ -f "$d/Kconfig" ]; then
@@ -372,29 +375,30 @@ cmd_prepare() {
     fi
   done
 
-  # Download and extract Linux 7.0
+  # Download and extract the pinned stable Linux
   echo "  Downloading Linux ${kver} source..."
   mkdir -p "$TIDEFS_KMOD_TMPDIR"
-  local url="https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-${kver}.tar.xz"
+  local url
+  url=$(kernel_pin url)
   if ! curl -fL --connect-timeout 30 "$url" -o "$ksrc" 2>/dev/null; then
     echo ""
     echo "  ERROR: Cannot download Linux ${kver} from kernel.org."
     echo ""
-    echo "  Linux 7.0 may not yet be released. The kmod hot loop requires a"
-    echo "  prepared Linux 7.0 kernel build tree at: $KERNEL_TREE"
+    echo "  The kmod hot loop requires a"
+    echo "  prepared Linux ${kver} kernel build tree at: $KERNEL_TREE"
     echo ""
     echo "  Options:"
     echo "    1) Point at an existing tree:"
-    echo "       kmod-hot-loop.sh prepare --kernel-tree /path/to/linux-7.0"
+    echo "       kmod-hot-loop.sh prepare --kernel-tree /path/to/linux-${kver}"
     echo "    2) Build via Nix and extract:"
-    echo "       nix build --max-jobs 1 --cores $KERNEL_JOBS .#packages.x86_64-linux.linuxKernel_7_0"
-    echo "    3) Wait for the Linux 7.0 release and re-run prepare."
+    echo "       nix build --max-jobs 1 --cores $KERNEL_JOBS .#packages.x86_64-linux.linuxKernelStable"
     echo ""
-    echo "  The full Nix/QEMU gate ('nix run .#\"kernel-7.0-validation\"')"
+    echo "  The full Nix/QEMU gate ('nix run .#\"kernel-stable-validation\"')"
     echo "  remains the publication/admission acceptance target."
     exit 1
   fi
 
+  printf '%s  %s\n' "$(kernel_pin sha256)" "$ksrc" | sha256sum --strict -c -
   echo "  Extracting..."
   tar -xf "$ksrc" -C "$TIDEFS_KMOD_TMPDIR"
   # Find the extracted directory
@@ -408,8 +412,8 @@ cmd_prepare() {
   fi
 
   # Configure and prepare
-  if [ -f "$REPO_ROOT/nix/vm/kernel-7.0-config" ]; then
-    cp "$REPO_ROOT/nix/vm/kernel-7.0-config" "$KERNEL_TREE/.config"
+  if [ -f "$REPO_ROOT/nix/vm/kernel-stable-config" ]; then
+    cp "$REPO_ROOT/nix/vm/kernel-stable-config" "$KERNEL_TREE/.config"
     make -C "$KERNEL_TREE" olddefconfig 2>&1 | tail -5
   else
     make -C "$KERNEL_TREE" defconfig 2>&1 | tail -5
@@ -496,7 +500,7 @@ cmd_smoke() {
     elif [ -f "$KERNEL_TREE/arch/x86/boot/bzImage" ]; then
       kernel_img="$KERNEL_TREE/arch/x86/boot/bzImage"
     elif command -v nix &>/dev/null && [ "${TIDEFS_KMOD_ALLOW_NIX_KERNEL_BOOTSTRAP:-0}" = "1" ]; then
-      kernel_img=$(nix build "$REPO_ROOT#packages.x86_64-linux.linuxKernel_7_0" --no-link --print-out-paths --max-jobs 1 --cores "$KERNEL_JOBS" 2>/dev/null || true)
+      kernel_img=$(nix build "$REPO_ROOT#packages.x86_64-linux.linuxKernelStable" --no-link --print-out-paths --max-jobs 1 --cores "$KERNEL_JOBS" 2>/dev/null || true)
       if [ -n "$kernel_img" ]; then
         kernel_img="${kernel_img}/bzImage"
       fi
@@ -507,7 +511,7 @@ cmd_smoke() {
     echo ""
     echo "  ERROR: No QEMU kernel image available."
     echo ""
-    echo "  The smoke step requires a Linux 7.0 kernel image (bzImage) to boot"
+    echo "  The smoke step requires a pinned stable Linux kernel image (bzImage) to boot"
     echo "  in QEMU. Provide one via:"
     echo ""
     echo "    --qemu-kernel /path/to/bzImage"
@@ -516,7 +520,7 @@ cmd_smoke() {
     echo "  If this is a one-time baseline bootstrap, build or hydrate the shared"
     echo "  kernel image first. Hidden Nix kernel builds are disabled in smoke by"
     echo "  default; set TIDEFS_KMOD_ALLOW_NIX_KERNEL_BOOTSTRAP=1 only for bootstrap:"
-    echo "    TIDEFS_KMOD_ALLOW_NIX_KERNEL_BOOTSTRAP=1 nix build --max-jobs 1 --cores $KERNEL_JOBS .#packages.x86_64-linux.linuxKernel_7_0"
+    echo "    TIDEFS_KMOD_ALLOW_NIX_KERNEL_BOOTSTRAP=1 nix build --max-jobs 1 --cores $KERNEL_JOBS .#packages.x86_64-linux.linuxKernelStable"
     echo ""
     echo "  No host module loading is performed."
     exit 1
@@ -825,7 +829,7 @@ cmd_build_all() {
     echo ""
   else
     echo "  SKIP: Kernel tree not prepared; run 'kmod-hot-loop.sh prepare' first."
-    echo "  Smoke module .ko requires a prepared Linux 7.0 kernel build tree."
+    echo "  Smoke module .ko requires a prepared Linux ${kver} kernel build tree."
     echo ""
   fi
 

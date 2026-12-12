@@ -84,6 +84,12 @@ impl ExactChunkSource {
     pub(crate) fn capture(runtime: &PoolRuntime, captured: &Arc<FilesystemRootReplacement>, credit: MoveCredit) -> Result<Self> {
         let source = runtime.filesystem_replacement_source(captured)
             .ok_or_else(|| refuse("rebake source capture is stale or foreign"))?;
+        // Even exact restage takes one barrier per seal. The funded
+        // canonical publisher costs four writes and two separate barriers.
+        // These floors prove only that a shortage is final for this attempt.
+        if credit.staging.data_barriers < 2 || credit.commit.writes < 4 || credit.commit.data_barriers < 2 {
+            return Err(refuse("rebake cannot fund its remaining seals and selection"));
+        }
         let transport = runtime.pool().replacement_read_source()?
             .ok_or_else(|| refuse("detached rebake source unavailable"))?;
         Ok(Self { credit, captured: Arc::clone(captured), source, transport })
@@ -641,7 +647,7 @@ impl Validated {
             -> tidefs_local_object_store::Result<Option<(Vec<u8>, PlacementReceipt, RawReceiptIdentity)>>,
     ) -> Result<Self> {
         let mut evidence = Vec::new();
-        let mut read = |key, metadata| {
+        let mut read = |grant: &mut Grant, key, metadata| {
             let body = if metadata {
                 &mut grant.metadata
             } else {
@@ -653,7 +659,7 @@ impl Validated {
             Ok((bytes, receipt))
         };
         let reference = staged.reference();
-        let (bytes, _) = read(reference.object_key, true)?;
+        let (bytes, _) = read(grant, reference.object_key, true)?;
         let root = decode_root_commit(&bytes)?;
         if blake3::hash(&bytes).as_bytes() != &reference.digest
             || root.generation != reference.semantic_generation
@@ -670,8 +676,26 @@ impl Validated {
                 if part == TransactionEnvelopePart::Page {
                     return Err(refuse("rebake does not read paged manifests"));
                 }
-                read(key, true).map(|row| Some(row.0))
+                read(grant, key, true).map(|row| Some(row.0))
             })?;
+        // Each signed row needs a body and at least two receipt reads.
+        // The envelope already read the superblock. Charge exact costs at issue.
+        use TransactionManifestObjectRole::*;
+        let (mut metadata_reads, mut content_reads) = (0, 0);
+        for row in &manifest.entries {
+            match row.role {
+                TransactionSuperblock => (),
+                TransactionInode | TransactionDirectory | DirectoryPage
+                | TransactionSnapshotCatalogEntry | TransactionExtentMap => metadata_reads += 1,
+                VersionedContent | VersionedContentChunk => content_reads += 1,
+            }
+        }
+        if grant.metadata.reads < metadata_reads
+            || grant.content.reads < content_reads
+            || grant.control.reads < 2 * (metadata_reads + content_reads)
+        {
+            return Err(refuse("rebake read grant cannot cover signed rows"));
+        }
         let superblock = decode_candidate_superblock(&root, &superblock_bytes)?;
         if superblock
             .inode_allocation_bitmap
@@ -686,7 +710,7 @@ impl Validated {
         for row in &manifest.entries {
             if let Some(bytes) =
                 validate_pool_transaction_metadata_entry_with(row, &root, keyspace, |key, _| {
-                    read(key, true).map(|row| row.0)
+                    read(grant, key, true).map(|row| row.0)
                 })?
             {
                 objects.insert(row.object_key, bytes);
@@ -711,7 +735,7 @@ impl Validated {
             &materialized,
             &manifest,
             &superblock_bytes,
-            |inode| content_rows(inode, keyspace, &signed, |key| read(key, false)),
+            |inode| content_rows(inode, keyspace, &signed, |key| read(grant, key, false)),
             keyspace,
         )?;
         let mut state = materialized.state;
@@ -773,7 +797,7 @@ pub(crate) fn try_select_and_install_file(
     if demand.load(Ordering::Acquire) {
         return Ok(None);
     }
-    // Avoid the broad DerefMut invalidation. Withdraw only this inode below.
+    // Keep clean refusals above the selector from withdrawing any view.
     let owner = &mut *guard.owner;
     owner.ensure_mutation_allowed("install signed rebake")?;
     let successor = validated.staged.reference();
@@ -832,8 +856,9 @@ pub(crate) fn try_select_and_install_file(
     let committed_key = state.committed_inode_keys.get_mut(&inode).ok_or_else(|| refuse("missing live inode key slot"))?;
     let mut cache = fs.inode_cache.try_borrow_mut().map_err(|_| refuse("rebake inode cache is borrowed"))?;
 
-    // Close only this inode's admission. Existing detached readers retain
-    // custody; no new view can publish while this owner borrow remains live.
+    // Unlike an append-only staging step, selection closes detached
+    // admission for every attached dataset. Already pinned reads keep
+    // custody. Publishing a new view needs the same Pool owner borrow.
     if !shared.supports_open_read() {
         return Err(refuse("rebake read view scope unavailable"));
     }
@@ -846,11 +871,7 @@ pub(crate) fn try_select_and_install_file(
         if demand.load(Ordering::Acquire) {
             return Ok(None);
         }
-        for slot in &mut views[shared.open_read_slots()] {
-            if slot.as_ref().is_some_and(|view| view.dataset == shared.dataset && view.read.record.inode_id == inode) {
-                *slot = None;
-            }
-        }
+        views.fill(None);
     }
     let outcome = validated.select(&mut owner.store)?;
     let displaced = if outcome == FilesystemReplacementOutcome::Selected {

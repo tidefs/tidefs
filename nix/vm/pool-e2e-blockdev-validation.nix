@@ -1,13 +1,13 @@
 # TideFS: pool end-to-end block-device validation (#6102).
 #
-# Boots a Linux 7.0 QEMU guest with two raw virtio-blk disks and exercises:
+# Boots a pinned stable Linux QEMU guest with two raw virtio-blk disks and exercises:
 # pool create -> first root mount -> dataset -> owner-creating mount/import ->
 # status -> file I/O -> unmount/export -> owner-creating re-mount/import -> persistence.
 #
 # Validation tier: QEMU guest.
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
   tidefsPackage,
 }:
 
@@ -17,10 +17,10 @@ let
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     GZIP="${pkgs.gzip}/bin/gzip"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
     TIDEFSCTL="${tidefsPackage}/bin/tidefsctl"
 
     TMPDIR="''${TIDEFS_POOL_E2E_TMPDIR:-/tmp/tidefs-pool-e2e-blockdev-validation}"
@@ -32,7 +32,7 @@ let
       cat <<USAGE
 Usage: tidefs-pool-e2e-blockdev-validation [--timeout SECONDS] [--disk-size-mb MB] [--keep-tmp]
 
-Full operator flow on two virtio-blk disks in a Linux 7.0 QEMU guest:
+Full operator flow on two virtio-blk disks in a pinned stable Linux QEMU guest:
   pool create -> first root mount -> dataset create/list ->
   owner-creating FUSE mount/import -> status -> file write/fsync/read/rename/delete ->
   unmount/export -> owner-creating re-mount/import -> persistence.

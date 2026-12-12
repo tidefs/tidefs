@@ -1,15 +1,15 @@
 # TideFS: kernel block-kmod queue-depth saturation and fairness validation.
 #
-# Builds tidefs_block_kmod.ko against Linux 7.0, boots a QEMU guest,
+# Builds tidefs_block_kmod.ko against the pinned stable Linux, boots a QEMU guest,
 # loads the module, runs concurrent read/write stress with bounded-latency
 # measurement, and verifies that saturation rejections are correctly signalled.
 #
-# Validation tier: Tier 5 Linux 7.0 kernel block I/O.
+# Validation tier: Tier 5 the pinned stable Linux kernel block I/O.
 #
 # Kernel block queue-depth saturation and fairness.
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
 }:
 
 let
@@ -20,7 +20,7 @@ let
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="/root/ai/state/tidefs/kernel-dev/shared/linux-7.0/build/arch/x86/boot/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     MODULE_OUT="''${TIDEFS_KERNEL_BLOCK_MODULE_DIR:-/root/ai/tmp/tidefs-block-kmod/module-out}"
     BLOCK_KO="''${TIDEFS_KERNEL_BLOCK_MODULE_KO:-}"
@@ -405,13 +405,13 @@ INITSCRIPT
 {
   "test": "kernel-block-queue-depth-saturation-and-fairness",
   "date": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-  "validation_tier": "Tier 5 Linux 7.0 kernel block I/O",
+  "validation_tier": "Tier 5 the pinned stable Linux kernel block I/O",
   "pass": $PASS_COUNT,
   "fail": $FAIL_COUNT,
   "blocked": $BLOCKED_COUNT,
   "commit": "$COMMIT",
   "worktree_dirty": $DIRTY,
-  "kernel": "Linux 7.0",
+  "kernel": "the pinned stable Linux",
   "module": "tidefs_block_kmod.ko",
   "backend": "in-memory bring-up; pool-backed path still requires kernel pool-core integration",
   "result": "concurrent read/write integrity, bounded latency, mixed I/O fairness, dmesg integrity"

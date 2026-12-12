@@ -1099,6 +1099,7 @@ fn parse_ublk_serve_args(
     let block_count = serve_number_or(block_count, "--block-count", 262144)?;
     let discard_granularity = serve_number_or(discard_granularity, "--discard-granularity", 1)?;
     let drain_deadline_secs = serve_number_or(drain_deadline, "--drain-deadline", 30)?;
+    ublk_control_open::validate_ublk_drain_deadline(drain_deadline_secs)?;
     let nr_hw_queues = nr_hw_queues
         .map(parse_queue_count)
         .transpose()?

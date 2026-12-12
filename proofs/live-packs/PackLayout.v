@@ -57,11 +57,11 @@ Proof.
   intro R. apply copy_read_sound in R. tauto.
 Qed.
 
-(* One rejected header can be remembered in a request. A failed transfer or
-   body check cannot condemn a different frame, and the next request is fresh. *)
-Inductive pack_failure := HeaderRejected | ReadFailed | FrameRejected.
+(* Only an unreadable or rejected exact header can rule out a receipt
+   for this request. A wide transfer or body failure is not header evidence. *)
+Inductive pack_failure := HeaderRejected | HeaderUnreadable | WideReadFailed | BodyFailed.
 Definition remember_rejection (key : nat * nat) failure :=
-  match failure with HeaderRejected => Some key | _ => None end.
+  match failure with HeaderRejected | HeaderUnreadable => Some key | _ => None end.
 Definition skip_header (rejected : option (nat * nat)) pin pack :=
   match rejected with
   | Some (p, id) => (pin =? p) && (pack =? id)
@@ -70,12 +70,12 @@ Definition skip_header (rejected : option (nat * nat)) pin pack :=
 
 Theorem skip_only_same_rejected_header key failure pin pack :
   skip_header (remember_rejection key failure) pin pack = true <->
-  key = (pin, pack) /\ failure = HeaderRejected.
+  key = (pin, pack) /\ (failure = HeaderRejected \/ failure = HeaderUnreadable).
 Proof.
   destruct key as [p id], failure; simpl; try (split; intuition discriminate).
-  rewrite andb_true_iff, !Nat.eqb_eq. split.
-  - intros [-> ->]. auto.
-  - intros [H _]. now inversion H.
+  all: rewrite andb_true_iff, !Nat.eqb_eq; split.
+  all: try (intros [-> ->]; auto).
+  all: intros [H _]; now inversion H.
 Qed.
 
 Theorem fresh_request_rechecks_header pin pack : skip_header None pin pack = false.
@@ -282,19 +282,14 @@ Proof. reflexivity. Qed.
 Print Assumptions strict_seal_requires_both_observations.
 Print Assumptions legacy_seal_needs_no_quota_observation.
 
-(* Treat a changed, absent or unreadable admitted marker as a failed
-   observation. This models only an observed cut, not an admin fence. *)
-Definition seal_under_owner (marked at_create at_link : bool) :=
-  negb marked || (at_create && at_link).
+(* Every attachment checks the observed owner state at both boundaries.
+   An unmarked admission pins absence, not permission to ignore a new
+   marker. This does not freeze metadata between the two observations. *)
+Definition seal_under_owner (at_create at_link : bool) := at_create && at_link.
 
 Theorem admitted_marker_change_prevents_link at_create at_link :
-  seal_under_owner true at_create at_link = true <->
+  seal_under_owner at_create at_link = true <->
     at_create = true /\ at_link = true.
-Proof. simpl; apply andb_true_iff. Qed.
-
-Theorem unmarked_owner_check_is_compatible at_create at_link :
-  seal_under_owner false at_create at_link = true.
-Proof. reflexivity. Qed.
+Proof. apply andb_true_iff. Qed.
 
 Print Assumptions admitted_marker_change_prevents_link.
-Print Assumptions unmarked_owner_check_is_compatible.

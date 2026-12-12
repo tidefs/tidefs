@@ -1,6 +1,6 @@
 # TideFS: FUSE namespace-scale stress validation.
 #
-# Boots a Linux 7.0 QEMU guest, creates a TideFS pool, mounts via FUSE, runs
+# Boots a pinned stable Linux QEMU guest, creates a TideFS pool, mounts via FUSE, runs
 # large-directory-tree and multi-object creation workloads, measures
 # cold-cache/warm-cache directory traversal, and produces tier-classified JSON
 # validation rows.
@@ -8,7 +8,7 @@
 # Validation tier: Tier 3 mounted userspace/QEMU FUSE runtime.
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
   tidefsPackage,
 }:
 
@@ -19,9 +19,9 @@ let
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
     LDD_BIN="${pkgs.lib.getBin pkgs.glibc}/bin/ldd"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
     TIDEFSCTL="${tidefsPackage}/bin/tidefsctl"
 
     TMPDIR="''${TIDEFS_NS_SCALE_TMPDIR:-/tmp/tidefs-namespace-scale-stress}"
@@ -673,7 +673,7 @@ INITSCRIPT
 {
   "test": "fuse-namespace-scale-stress",
   "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-  "kernel_version": "Linux 7.0",
+  "kernel_version": "${linuxKernelStable.modDirVersion}",
   "mode": "fuse",
   "backend": "virtio-blk",
   "validation_tier": "MountedUserspace",

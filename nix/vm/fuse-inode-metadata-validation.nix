@@ -26,7 +26,7 @@
 #   - QEMU for guest execution
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
   tidefsPackage,
 }:
 
@@ -293,8 +293,8 @@ CEOF
     CPIO="${pkgs.cpio}/bin/cpio"
     XZ_BIN="${pkgs.xz}/bin/xz"
     TIMEOUT_BIN="${pkgs.coreutils}/bin/timeout"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
     TIDEFSCTL="${tidefsPackage}/bin/tidefsctl"
     METADATA_TEST="${fuseInodeMetadataTestBin}/bin/tidefs-fuse-inode-metadata-test"
 
@@ -313,7 +313,7 @@ CEOF
 Usage: tidefs-fuse-inode-metadata-validation [--timeout SECONDS] [--validation-dir DIR] [--keep-tmp]
 
 Validate FUSE userspace inode metadata operations (getattr, setattr, stat,
-chmod, chown, utimens) inside a Linux 7.0 QEMU guest, with clean/readback
+chmod, chown, utimens) inside a pinned stable Linux QEMU guest, with clean/readback
 validation and explicit blockers for mutation-window crash and committed-root
 verification rows.
 
@@ -1046,7 +1046,7 @@ INITSCRIPT
   "commit": "$SOURCE_COMMIT_JSON",
   "artifact_scope": "$ARTIFACT_SCOPE_JSON",
   "kernel_version": "$KERNEL_VERSION_JSON",
-  "kernel_package": "linuxKernel_7_0",
+  "kernel_package": "linuxKernelStable",
   "qemu_status": $QEMU_STATUS,
   "done_marker_seen": $DONEC,
   "passed": $PASSED,

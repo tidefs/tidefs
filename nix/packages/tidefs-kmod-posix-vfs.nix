@@ -1,13 +1,13 @@
 {
   pkgs,
   lib,
-  linuxKernel_7_0,
+  linuxKernelStable,
   rustToolchain,
   bindgen,
 }:
 
 let
-  kernel = linuxKernel_7_0;
+  kernel = linuxKernelStable;
   kernelSource = "${kernel.dev}/lib/modules/${kernel.modDirVersion}/source";
   kernelBuild = "${kernel.dev}/lib/modules/${kernel.modDirVersion}/build";
 in
@@ -30,6 +30,33 @@ kernel.stdenv.mkDerivation rec {
       # generated .inc files) directly via #[path], outside the kmod crate.
       || rel == "crates/tidefs-canonical-frame"
       || lib.hasPrefix "crates/tidefs-canonical-frame/" rel
+      || rel == "crates/tidefs-dataset-catalog"
+      || rel == "crates/tidefs-dataset-catalog/src"
+      || rel == "crates/tidefs-dataset-catalog/src/catalog_wire.rs"
+      || rel == "crates/tidefs-local-filesystem"
+      || rel == "crates/tidefs-local-filesystem/src"
+      || rel == "crates/tidefs-local-filesystem/src/root_authentication_wire.rs"
+      || rel == "crates/tidefs-local-object-store"
+      || rel == "crates/tidefs-local-object-store/src"
+      || rel == "crates/tidefs-local-object-store/src/store"
+      || rel == "crates/tidefs-local-object-store/src/placement_receipt_wire.rs"
+      || rel == "crates/tidefs-local-object-store/src/pool_keys_wire.rs"
+      || rel == "crates/tidefs-local-object-store/src/record_wire.rs"
+      || rel == "crates/tidefs-local-object-store/src/store/raw_inventory_wire.rs"
+      || rel == "crates/tidefs-local-object-store/src/store/raw_member_wire.rs"
+      || rel == "crates/tidefs-local-object-store/src/store/raw_receipt_wire.rs"
+      || rel == "crates/tidefs-local-object-store/src/store/raw_span_wire.rs"
+      || rel == "crates/tidefs-placement-planner"
+      || rel == "crates/tidefs-placement-planner/src"
+      || rel == "crates/tidefs-placement-planner/src/replay_seal_wire.rs"
+      || rel == "crates/tidefs-pool-runtime"
+      || rel == "crates/tidefs-pool-runtime/src"
+      || rel == "crates/tidefs-pool-runtime/src/pool_root_wire.rs"
+      || rel == "crates/tidefs-pool-runtime/src/volume_keys_wire.rs"
+      || rel == "crates/tidefs-types-pool-label-core"
+      || rel == "crates/tidefs-types-pool-label-core/src"
+      || rel == "crates/tidefs-types-pool-label-core/src/label_wire.rs"
+      || rel == "crates/tidefs-types-pool-label-core/src/pool_label_signature.rs"
       || rel == "crates/tidefs-kmod-posix-vfs"
       || lib.hasPrefix "crates/tidefs-kmod-posix-vfs/" rel;
   };
@@ -88,7 +115,7 @@ kernel.stdenv.mkDerivation rec {
   '';
 
   meta = {
-    description = "TideFS POSIX VFS kernel module built against the Nix Linux 7.0 guest kernel";
+    description = "TideFS POSIX VFS kernel module built against the Nix the pinned stable Linux guest kernel";
     license = lib.licenses.gpl2Only;
     platforms = [ "x86_64-linux" ];
   };

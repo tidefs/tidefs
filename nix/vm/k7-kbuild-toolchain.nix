@@ -1,7 +1,7 @@
-# TideFS K7-KBUILD-TOOLCHAIN-001: Reproducible Linux 7.0 Rust Kbuild toolchain.
+# TideFS K7-KBUILD-TOOLCHAIN-001: Reproducible stable Linux Rust Kbuild toolchain.
 #
 # Provides a Nix derivation that exposes rustc 1.88, matching rust-src,
-# bindgen, clang, and ld.lld for Linux 7.0 Rust-for-Linux Kbuild.
+# bindgen, clang, and ld.lld for the pinned stable Linux Rust-for-Linux Kbuild.
 # Workers run this from a clean TideFS worktree to enter a build-ready state
 # without hidden operator shell paths.
 #
@@ -10,7 +10,7 @@
 #   # or: nix build .#k7-kbuild-toolchain && result/bin/k7-kbuild-toolchain-prepare
 #
 # Produces a script that:
-#   1. Verifies rustc 1.88, rust-src version match, bindgen >= 0.65.1,
+#   1. Verifies rustc 1.88, rust-src version match, bindgen >= 0.71.1,
 #      clang, and ld.lld are on PATH.
 #   2. Exports the necessary Kbuild environment variables.
 #   3. Reports readiness or missing prerequisites.
@@ -86,7 +86,7 @@ let
     fi
 
     echo "Checking bindgen..."
-    check_cmd "bindgen" "0.65.1"
+    check_cmd "bindgen" "0.71.1"
 
     echo "Checking clang..."
     check_cmd "clang" "any"
@@ -99,7 +99,7 @@ let
     if [ "$errors" -eq 0 ]; then
         echo "All prerequisites found via Nix toolchain."
         echo ""
-        echo "Exported environment for Linux 7.0 Kbuild:"
+        echo "Exported environment for the pinned stable Linux Kbuild:"
         echo "  RUSTC=$(command -v rustc)"
         echo "  BINDGEN=$(command -v bindgen)"
         echo "  CLANG=$(command -v clang)"
@@ -143,7 +143,7 @@ pkgs.runCommand "k7-kbuild-toolchain" {
     scriptPath = "${k7KbuildToolchainPrepare}/bin/k7-kbuild-toolchain-prepare";
   };
   meta = {
-    description = "Reproducible Linux 7.0 Rust Kbuild toolchain preparation for TideFS kernel module workers";
+    description = "Reproducible stable Linux Rust Kbuild toolchain preparation for TideFS kernel module workers";
     license = pkgs.lib.licenses.mit;
     platforms = [ "x86_64-linux" ];
   };

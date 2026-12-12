@@ -42,6 +42,13 @@ impl Fixture {
         Self::with_slots(arena, None)
     }
     fn with_slots(arena: u64, slots: Option<u8>) -> (Self, serde_json::Value) {
+        Self::with_slots_and_capacity(arena, slots, 20480)
+    }
+    fn with_slots_and_capacity(
+        arena: u64,
+        slots: Option<u8>,
+        capacity: u64,
+    ) -> (Self, serde_json::Value) {
         assert_eq!(
             std::env::var("TIDEFS_TEST_ISOLATED_UBLK").as_deref(),
             Ok("1")
@@ -61,13 +68,16 @@ impl Fixture {
             sock,
             size: 2 * LABEL_AREA_BYTES + arena * 4096,
         };
-        let volume = this.provision_with_slots(slots);
+        let volume = this.provision_capacity(slots, capacity);
         (this, volume)
     }
     fn provision(&self) -> serde_json::Value {
         self.provision_with_slots(None)
     }
     fn provision_with_slots(&self, slots: Option<u8>) -> serde_json::Value {
+        self.provision_capacity(slots, 20480)
+    }
+    fn provision_capacity(&self, slots: Option<u8>, capacity: u64) -> serde_json::Value {
         let member = &self.member;
         let tier = &self.tier;
         let size = self.size;
@@ -103,12 +113,13 @@ impl Fixture {
                 "canonical-member-external-pack"
             }
         );
+        let capacity = capacity.to_string();
         let args = [
             "volume",
             "create",
             &target,
             "--size",
-            "20480",
+            &capacity,
             "--canonical-member",
             &mem,
             "--devices",

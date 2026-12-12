@@ -7,9 +7,10 @@
 //! cache authority table is at `docs/cache-authority-model.md`.
 //!
 use crate::directory_table::DirectoryTable;
-use std::collections::{HashMap, VecDeque};
+use hashbrown::HashMap;
 #[cfg(test)]
 use std::collections::BTreeMap;
+use std::collections::{hash_map::RandomState, VecDeque};
 
 use tidefs_cache_core::{
     budget_category_for_cache_level, BudgetCategory, BudgetPartitionKey, CacheBudgetLevel, Governor,
@@ -90,10 +91,17 @@ enum Cell {
 #[derive(Debug, Default)]
 struct Residents {
     cells: Vec<Cell>,
-    index: HashMap<InodeId, Slot>,
+    index: InodeIndex,
     free: Option<Slot>,
-    index_limit: usize,
     lanes: [Ends; 2],
+}
+
+type InodeIndex = HashMap<InodeId, Slot, RandomState>;
+
+struct ResidentRefill {
+    cells: Option<Vec<Cell>>,
+    index: Option<InodeIndex>,
+    bytes: u64,
 }
 
 impl Residents {
@@ -104,7 +112,7 @@ impl Residents {
     }
 
     fn find(&self, inode: InodeId) -> Option<Slot> {
-        if self.index_limit != 0 {
+        if self.index.capacity() != 0 {
             return self.index.get(&inode).copied();
         }
         self.cells
@@ -168,7 +176,73 @@ impl Residents {
         }
     }
 
-    fn insert_new(&mut self, inode: InodeId, cached: CachedInode, weight: u64, limit: usize) {
+    fn bytes(&self) -> u64 {
+        resident_backing_bytes(self.cells.capacity(), &self.index)
+    }
+
+    fn prepare_refill(
+        &self,
+        current: usize,
+        victims: usize,
+        limit: usize,
+    ) -> Option<ResidentRefill> {
+        let adds_cell = self.free.is_none() && victims == 0;
+        let final_slots = self.cells.len() + usize::from(adds_cell);
+        let cells = if self.cells.capacity() < final_slots {
+            let mut cells = Vec::new();
+            let reserve = self
+                .cells
+                .len()
+                .saturating_mul(4)
+                .max(4)
+                .min(limit.max(final_slots));
+            cells.try_reserve_exact(reserve).ok()?;
+            Some(cells)
+        } else {
+            None
+        };
+        let final_count = current - victims + 1;
+        let index = if final_slots > Self::LINEAR_LIMIT && self.index.capacity() <= current {
+            // Tombstones may require rehashing even when a victim leaves.
+            // A private replacement guarantees room without mutating either lane.
+            let mut index = InodeIndex::with_hasher(self.index.hasher().clone());
+            let reserve = current
+                .saturating_mul(4)
+                .max(24)
+                .min(limit)
+                .max(final_count);
+            index.try_reserve(reserve).ok()?;
+            Some(index)
+        } else {
+            None
+        };
+        let bytes = resident_backing_bytes(
+            cells.as_ref().unwrap_or(&self.cells).capacity(),
+            index.as_ref().unwrap_or(&self.index),
+        );
+        Some(ResidentRefill {
+            cells,
+            index,
+            bytes,
+        })
+    }
+
+    fn install_refill(&mut self, refill: ResidentRefill) {
+        if let Some(mut cells) = refill.cells {
+            cells.append(&mut self.cells);
+            self.cells = cells;
+        }
+        if let Some(mut index) = refill.index {
+            for (i, cell) in self.cells.iter().enumerate() {
+                if let Cell::Used(entry) = cell {
+                    index.insert(entry.inode, Slot::new(i + 1).expect("nonzero slot"));
+                }
+            }
+            self.index = index;
+        }
+    }
+
+    fn insert_new(&mut self, inode: InodeId, cached: CachedInode, weight: u64) {
         let lane = ResidentLane::T1;
         let cell = Cell::Used(ArcEntry {
             inode,
@@ -190,29 +264,16 @@ impl Residents {
             slot
         } else {
             let len = self.cells.len();
-            if len == self.cells.capacity() {
-                let size = len.saturating_mul(4).max(4).min(limit.max(len + 1));
-                self.cells.reserve_exact(size - len);
-            }
+            assert!(len < self.cells.capacity(), "resident cell not funded");
             self.cells.push(cell);
             Slot::new(len + 1).expect("new slot is nonzero")
         };
-        if self.index_limit != 0 {
-            let len = self.index.len();
-            if len == self.index_limit {
-                self.index_limit = len.saturating_mul(4).min(limit.max(len + 1));
-                self.index.reserve(self.index_limit - len);
-            }
+        if self.index.capacity() != 0 {
+            assert!(
+                self.index.len() < self.index.capacity(),
+                "inode index not funded"
+            );
             self.index.insert(inode, slot);
-        } else if self.cells.len() > Self::LINEAR_LIMIT {
-            self.index_limit = 24.min(limit.max(self.cells.len()));
-            self.index.reserve(self.index_limit);
-            for (i, cell) in self.cells.iter().enumerate() {
-                if let Cell::Used(e) = cell {
-                    self.index
-                        .insert(e.inode, Slot::new(i + 1).expect("nonzero slot"));
-                }
-            }
         }
         self.link_newest(slot, lane);
     }
@@ -228,19 +289,16 @@ impl Residents {
         self.free = Some(slot);
         entry
     }
+}
 
-    fn clear(&mut self) {
-        self.index.clear();
-        self.cells.clear();
-        self.free = None;
-        self.lanes = [Ends::default(), Ends::default()];
-    }
+fn resident_backing_bytes(slot_capacity: usize, index: &InodeIndex) -> u64 {
+    (slot_capacity * size_of::<Cell>() + index.allocation_size()) as u64
 }
 
 #[derive(Debug)]
 struct Ghosts {
     entries: VecDeque<(InodeId, u64)>,
-    // Historical resident weight, not a governor charge.
+    // Historical weight tunes ARC. Only the buffer itself spends RAM credit.
     weight: u64,
 }
 
@@ -256,9 +314,35 @@ impl Ghosts {
         self.entries.len()
     }
 
-    fn remember(&mut self, inode: InodeId, weight: u64) {
+    fn buffer_bytes(&self) -> u64 {
+        (self.entries.capacity() * size_of::<(InodeId, u64)>()) as u64
+    }
+
+    fn remember(&mut self, inode: InodeId, weight: u64, admit: impl FnOnce(u64) -> bool) {
+        if self.len() == self.entries.capacity() {
+            let mut next = VecDeque::new();
+            // Measure the actual capacity before making the allocation resident.
+            if next.try_reserve_exact((2 * self.len()).max(4)).is_err() {
+                return;
+            }
+            let bytes = (next.capacity() * size_of::<(InodeId, u64)>()) as u64;
+            if !admit(bytes - self.buffer_bytes()) {
+                return;
+            }
+            next.append(&mut self.entries);
+            self.entries = next;
+        }
         self.entries.push_front((inode, weight));
         self.weight += weight;
+    }
+
+    fn release_if_empty(&mut self) -> u64 {
+        if !self.entries.is_empty() {
+            return 0;
+        }
+        let bytes = self.buffer_bytes();
+        self.entries = VecDeque::new();
+        bytes
     }
 
     fn pop_oldest(&mut self) {
@@ -285,9 +369,87 @@ impl Ghosts {
         });
     }
 
-    fn clear(&mut self) {
+    fn clear(&mut self) -> u64 {
         self.entries.clear();
         self.weight = 0;
+        self.release_if_empty()
+    }
+}
+
+/// Current inode ARC contents. Ghosts keep keys and weights, not records.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct InodeArcResidency {
+    t1_entries: usize,
+    t2_entries: usize,
+    b1_entries: usize,
+    b2_entries: usize,
+    record_bytes: u64,
+    table_bytes: u64,
+    history_bytes: u64,
+}
+
+impl InodeArcResidency {
+    pub(crate) fn include(&mut self, cache: &InodeCache) {
+        self.t1_entries += cache.resident.ends(ResidentLane::T1).len;
+        self.t2_entries += cache.resident.ends(ResidentLane::T2).len;
+        self.b1_entries += cache.b1.len();
+        self.b2_entries += cache.b2.len();
+        self.record_bytes += cache.resident_bytes;
+        self.table_bytes += cache.resident.bytes();
+        self.history_bytes += cache.b1.buffer_bytes() + cache.b2.buffer_bytes();
+    }
+}
+
+impl std::fmt::Display for InodeArcResidency {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "t1_entries={} t2_entries={} b1_entries={} b2_entries={} \
+             record_bytes={} table_bytes={} history_bytes={}",
+            self.t1_entries, self.t2_entries, self.b1_entries, self.b2_entries,
+            self.record_bytes, self.table_bytes, self.history_bytes
+        )
+    }
+}
+
+/// Pool-wide inode ARC probes. History signals are misses, not hits.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub struct InodeArcActivity {
+    hits: u64,
+    misses: u64,
+    t1_hits: u64,
+    t2_hits: u64,
+    b1_hits: u64,
+    b2_hits: u64,
+    insertions: u64,
+    evictions: u64,
+    budget_refusals: u64,
+}
+
+impl InodeArcActivity {
+    // Read the existing counters only at status or detach, not on lookups.
+    pub(crate) fn include(&mut self, cache: &InodeCache) {
+        self.hits = self.hits.saturating_add(cache.hits);
+        self.misses = self.misses.saturating_add(cache.misses);
+        self.t1_hits = self.t1_hits.saturating_add(cache.t1_hits);
+        self.t2_hits = self.t2_hits.saturating_add(cache.t2_hits);
+        self.b1_hits = self.b1_hits.saturating_add(cache.b1_hits);
+        self.b2_hits = self.b2_hits.saturating_add(cache.b2_hits);
+        self.insertions = self.insertions.saturating_add(cache.insertions);
+        self.evictions = self.evictions.saturating_add(cache.evictions);
+        self.budget_refusals = self.budget_refusals.saturating_add(cache.admission_rejected_budget);
+    }
+}
+
+impl std::fmt::Display for InodeArcActivity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "hits={} misses={} t1_hits={} t2_hits={} b1_hits={} b2_hits={} \
+             insertions={} evictions={} budget_refusals={}",
+            self.hits, self.misses, self.t1_hits, self.t2_hits, self.b1_hits, self.b2_hits,
+            self.insertions, self.evictions, self.budget_refusals
+        )
     }
 }
 
@@ -299,6 +461,7 @@ pub(crate) struct InodeCache {
     b2: Ghosts,
     adaptive_p: u64,
     resident_bytes: u64,
+    denied: Option<InodeId>,
     hits: u64,
     misses: u64,
     insertions: u64,
@@ -311,7 +474,6 @@ pub(crate) struct InodeCache {
     b2_hits: u64,
     evictions_from_t1: u64,
     evictions_from_t2: u64,
-    #[allow(dead_code)] // INTENT: inode cache types for planned hot-inode lookup acceleration
     admission_rejected_budget: u64,
     admission_rejected_reserve: u64,
     admission_rejected_dirty_state: u64,
@@ -377,6 +539,7 @@ impl InodeCache {
             b2: Ghosts::new(),
             adaptive_p: 0,
             resident_bytes: 0,
+            denied: None,
             hits: 0,
             misses: 0,
             insertions: 0,
@@ -441,15 +604,6 @@ impl InodeCache {
         }
     }
 
-    fn resize_budget(&mut self, old_bytes: u64, new_bytes: u64) -> bool {
-        if new_bytes > old_bytes {
-            self.admit_budget(new_bytes - old_bytes)
-        } else {
-            self.release_budget(old_bytes - new_bytes);
-            true
-        }
-    }
-
     fn entry_capacity(&self) -> usize {
         self.policy.max_entries
     }
@@ -461,6 +615,10 @@ impl InodeCache {
     }
     fn total_resident(&self) -> usize {
         self.resident.ends(ResidentLane::T1).len + self.resident.ends(ResidentLane::T2).len
+    }
+
+    fn resident_charge(&self) -> u64 {
+        self.resident_bytes + self.resident.bytes()
     }
 
     fn total_resident_weight(&self) -> u64 {
@@ -491,6 +649,11 @@ impl InodeCache {
         self.adaptive_p = self.adaptive_p.saturating_sub(delta);
     }
 
+    fn release_empty_history(&mut self) {
+        let released = self.b1.release_if_empty() + self.b2.release_if_empty();
+        self.release_budget(released);
+    }
+
     fn enforce_ghost_cap(&mut self) {
         let limit = 2 * self.weight_capacity();
         while self.total_resident_weight() + self.total_ghost_weight() > limit {
@@ -513,7 +676,7 @@ impl InodeCache {
         }
     }
 
-    fn refill_victims(&mut self, incoming: u64, evict: bool) -> Option<u64> {
+    fn refill_victims(&mut self, incoming: u64, evict: bool) -> Option<(u64, usize)> {
         // Walk each lane oldest-first without moving any entries. The
         // preferred lane can change as the planned resident weight falls.
         let [t1, t2] = &self.resident.lanes;
@@ -522,12 +685,13 @@ impl InodeCache {
         let mut unvisited = remaining;
         let before = self.resident_bytes;
         let mut weight = 0;
+        let mut victims = 0;
         loop {
             let resident = before - weight;
             if remaining[0] + remaining[1] < self.entry_capacity()
                 && resident <= self.weight_capacity() - incoming
             {
-                return Some(weight);
+                return Some((weight, victims));
             }
             let first = usize::from(
                 remaining[0] == 0 || (resident < self.adaptive_p.max(1) && remaining[1] != 0),
@@ -568,28 +732,71 @@ impl InodeCache {
             };
             let slot = take(first).or_else(|| take(1 - first))?;
             weight += self.resident.entry(slot).weight;
+            victims += 1;
             if !evict {
                 continue;
             }
-            let entry = self.resident.entry(slot);
-            let lane = entry.recency.lane;
-            let ArcEntry { inode, weight: len, cached, .. } = self.resident.remove(slot);
-            drop(cached);
-            match lane {
-                ResidentLane::T1 => {
-                    self.evictions_from_t1 = self.evictions_from_t1.saturating_add(1);
-                    self.b1.remember(inode, len);
-                }
-                ResidentLane::T2 => {
-                    self.evictions_from_t2 = self.evictions_from_t2.saturating_add(1);
-                    self.b2.remember(inode, len);
+            self.evict_slot(slot);
+        }
+    }
+
+    fn evict_slot(&mut self, slot: Slot) {
+        let entry = self.resident.entry(slot);
+        let lane = entry.recency.lane;
+        let ArcEntry { inode, weight: len, cached, .. } = self.resident.remove(slot);
+        drop(cached);
+        let ghosts = match lane {
+            ResidentLane::T1 => {
+                self.evictions_from_t1 = self.evictions_from_t1.saturating_add(1);
+                &mut self.b1
+            }
+            ResidentLane::T2 => {
+                self.evictions_from_t2 = self.evictions_from_t2.saturating_add(1);
+                &mut self.b2
+            }
+        };
+        // History may spend spare credit, never the incoming resident's
+        // charge. A denied history fill does not undo a funded replacement.
+        ghosts.remember(inode, len, |growth| {
+            self.budget.as_ref().is_none_or(|(governor, dataset)| {
+                governor
+                    .admit_for_partition(*dataset, Self::budget_category(), growth)
+                    .is_ok()
+            })
+        });
+        self.resident_bytes = self.resident_bytes.saturating_sub(len);
+        self.evictions = self.evictions.saturating_add(1);
+        self.enforce_ghost_cap();
+        self.enforce_ghost_entry_cap();
+        self.release_empty_history();
+    }
+
+    // Tables and other caches can exhaust the dataset allowance before
+    // the ARC reaches its own weight limit. On repeated refusal, reuse one
+    // funded slot. An unlucky scan must not walk the whole working set.
+    fn pressure_victim(&self, incoming: u64) -> Option<Slot> {
+        let [recent, frequent] = &self.resident.lanes;
+        let lanes = if self.resident_bytes < self.adaptive_p {
+            [frequent, recent]
+        } else {
+            [recent, frequent]
+        };
+        for lane in lanes {
+            let mut next = lane.oldest;
+            for _ in 0..4 {
+                let Some(slot) = next else { break };
+                let entry = self.resident.entry(slot);
+                next = entry.recency.newer;
+                if entry.weight >= incoming
+                    && entry.weight <= incoming.saturating_mul(2)
+                    && !entry.dirty_state.is_dirty()
+                    && !matches!(entry.reserve_guard, ReserveGuardClass::Hard | ReserveGuardClass::Pinned)
+                {
+                    return Some(slot);
                 }
             }
-            self.resident_bytes = self.resident_bytes.saturating_sub(len);
-            self.evictions = self.evictions.saturating_add(1);
-            self.enforce_ghost_cap();
-            self.enforce_ghost_entry_cap();
         }
+        None
     }
 
     // ── Public API ──────────────────────────────────────────────────────
@@ -618,6 +825,7 @@ impl InodeCache {
             self.enforce_ghost_cap();
         }
 
+        self.release_empty_history();
         self.misses = self.misses.saturating_add(1);
         None
     }
@@ -630,7 +838,7 @@ impl InodeCache {
             let old_size = entry.weight;
             let recency = entry.recency;
             if (self.resident_bytes - old_size).saturating_add(entry_size) > self.policy.max_bytes
-                || !self.resize_budget(old_size, entry_size)
+                || (entry_size > old_size && !self.admit_budget(entry_size - old_size))
             {
                 // A failed refresh must not serve the predecessor entry.
                 self.remove(inode_id);
@@ -647,6 +855,7 @@ impl InodeCache {
                 .saturating_add(entry_size);
             self.resident
                 .move_to_newest(slot, recency, ResidentLane::T2);
+            self.release_budget(old_size.saturating_sub(entry_size));
             return;
         }
 
@@ -655,41 +864,73 @@ impl InodeCache {
             return;
         }
 
-        let Some(victim_bytes) = self.refill_victims(entry_size, false) else {
+        let Some((victim_bytes, victims)) = self.refill_victims(entry_size, false) else {
             self.admission_bypasses = self.admission_bypasses.saturating_add(1);
             return;
         };
-        // Keep the victim credit charged to this dataset until the growth
-        // is funded. The governor may deny space used by another cache even
-        // when replacing the selected victims fits the local ARC.
-        let growth = entry_size.saturating_sub(victim_bytes);
-        if growth != 0 && !self.admit_budget(growth) {
+        let Some(mut refill) =
+            self.resident
+                .prepare_refill(self.total_resident(), victims, self.entry_capacity())
+        else {
+            self.admission_bypasses = self.admission_bypasses.saturating_add(1);
             return;
-        }
-        // The governor cannot modify either ARC lane under this borrow.
-        if victim_bytes != 0 {
+        };
+        // Account for capacity, not live slots. An unsuccessful fill leaves
+        // the tables and the working set as they were before admission.
+        let before = self.resident_charge();
+        let mut after = self.resident_bytes - victim_bytes + entry_size + refill.bytes;
+        let growth = after.saturating_sub(before);
+        if growth != 0 && !self.admit_budget(growth) {
+            if victims != 0 || self.denied.replace(inode_id) != Some(inode_id) {
+                return;
+            }
+            let Some(slot) = self.pressure_victim(entry_size) else {
+                return;
+            };
+            let Some(reuse) = self.resident.prepare_refill(self.total_resident(), 1, self.entry_capacity()) else {
+                return;
+            };
+            after = self.resident_bytes - self.resident.entry(slot).weight + entry_size + reuse.bytes;
+            if after > before {
+                return;
+            }
+            refill = reuse;
+            self.evict_slot(slot);
+        } else if victims != 0 {
             let evicted = self.refill_victims(entry_size, true);
-            assert_eq!(evicted, Some(victim_bytes), "funded ARC victims changed");
+            assert_eq!(
+                evicted,
+                Some((victim_bytes, victims)),
+                "funded ARC victims changed"
+            );
         }
-        self.release_budget(victim_bytes.saturating_sub(entry_size));
-        self.resident_bytes = self.resident_bytes.saturating_add(entry_size);
-        let limit = self.entry_capacity();
-        self.resident
-            .insert_new(inode_id, cached, entry_size, limit);
+        self.denied = None;
+        let expected = refill.bytes;
+        self.resident.install_refill(refill);
+        self.resident_bytes += entry_size;
+        self.resident.insert_new(inode_id, cached, entry_size);
+        debug_assert_eq!(self.resident.bytes(), expected);
+        self.release_budget(before.saturating_sub(after));
         self.insertions = self.insertions.saturating_add(1);
         self.enforce_ghost_cap();
         self.enforce_ghost_entry_cap();
+        self.release_empty_history();
     }
 
     pub(crate) fn remove(&mut self, inode_id: InodeId) {
+        if self.denied == Some(inode_id) {
+            self.denied = None;
+        }
         if let Some(slot) = self.resident.find(inode_id) {
             let ArcEntry { weight, .. } = self.resident.remove(slot);
             self.resident_bytes = self.resident_bytes.saturating_sub(weight);
-            self.release_budget(weight);
+            let backing = self.release_empty_residents();
+            self.release_budget(weight + backing);
             return;
         }
         self.b1.forget(inode_id);
         self.b2.forget(inode_id);
+        self.release_empty_history();
     }
 
     pub(crate) fn invalidate(&mut self, inode_id: InodeId) {
@@ -703,21 +944,34 @@ impl InodeCache {
         let Some(slot) = self.resident.find(inode_id) else {
             self.b1.forget(inode_id);
             self.b2.forget(inode_id);
+            self.release_empty_history();
             return None;
         };
         let ArcEntry { cached, weight, .. } = self.resident.remove(slot);
         self.resident_bytes = self.resident_bytes.saturating_sub(weight);
+        let backing = self.release_empty_residents();
+        self.release_budget(backing);
         let charge = self.budget.as_ref().map(|(governor, partition)| (governor.clone(), *partition, weight));
         Some(DisplacedCachedInode { cached: Some(cached), charge })
     }
 
+    fn release_empty_residents(&mut self) -> u64 {
+        if self.total_resident() != 0 {
+            return 0;
+        }
+        let bytes = self.resident.bytes();
+        self.resident = Residents::default();
+        bytes
+    }
+
     pub(crate) fn clear(&mut self) {
-        self.resident.clear();
-        self.b1.clear();
-        self.b2.clear();
+        self.denied = None;
+        let backing = self.resident.bytes();
+        self.resident = Residents::default();
+        let history = self.b1.clear() + self.b2.clear();
         self.adaptive_p = 0;
         let bytes = std::mem::take(&mut self.resident_bytes);
-        self.release_budget(bytes);
+        self.release_budget(bytes + backing + history);
     }
 
     #[allow(dead_code)] // INTENT: inode cache types for planned hot-inode lookup acceleration
@@ -748,7 +1002,7 @@ impl InodeCache {
         CacheLatticeReport {
             spec: INODE_CACHE_SPEC,
             total_entries: r,
-            total_bytes: self.resident_bytes,
+            total_bytes: self.resident_charge() + self.b1.buffer_bytes() + self.b2.buffer_bytes(),
             entries_by_domain: {
                 let mut a = [0usize; MemoryDomain::COUNT];
                 a[MemoryDomain::AdapterServingHot as usize] = r;
@@ -856,7 +1110,7 @@ mod tests {
 
     fn inode_governor() -> Governor {
         Governor::new(tidefs_cache_core::GovernorConfig {
-            total_budget_bytes: 4096,
+            total_budget_bytes: 128 << 10,
             data_cache_fraction: 0.0,
             meta_cache_fraction: 0.0,
             dirty_bytes_fraction: 0.0,
@@ -881,7 +1135,7 @@ mod tests {
             let weight = i + 128;
             match i % 7 {
                 0..=3 => {
-                    ghosts.remember(id, weight);
+                    ghosts.remember(id, weight, |_| true);
                     rows.insert(0, (id, weight));
                 }
                 4 => {
@@ -908,6 +1162,136 @@ mod tests {
     }
 
     #[test]
+    fn refused_index_growth_spends_no_credit_or_resident_slot() {
+        let governor = inode_governor();
+        let category = BudgetCategory::InodeState;
+        let dataset = partition_key(1);
+        let sibling = partition_key(2);
+        let mut cache = InodeCache::new(policy());
+        cache.set_governor(governor.clone(), dataset);
+        let limit = governor.partition_limit(dataset, category);
+        for id in 1..=8 {
+            cache.insert(InodeId::new(id), cached(id));
+        }
+        assert!(cache.get(InodeId::new(1)).is_some());
+        assert_eq!(cache.resident.index.allocation_size(), 0);
+        let before = cache.resident_charge();
+        let cells = cache.resident.cells.capacity();
+        let entry = approx_entry_size(&cached(9));
+        let attributes = limit - before - entry;
+        governor
+            .admit_for_partition(dataset, category, attributes)
+            .unwrap();
+        governor
+            .admit_for_partition(sibling, category, limit)
+            .unwrap();
+
+        cache.insert(InodeId::new(9), cached(9));
+        assert_eq!(cache.admission_rejected_budget, 1);
+        assert_eq!(cache.total_resident(), 8);
+        assert_eq!(cache.resident.cells.capacity(), cells);
+        assert_eq!(cache.resident.index.allocation_size(), 0);
+        assert_eq!(cache.resident_charge(), before);
+        assert_eq!(
+            governor.partition_used(dataset, category),
+            before + attributes
+        );
+        assert_eq!(governor.partition_used(sibling, category), limit);
+        assert!(cache.resident.find(InodeId::new(9)).is_none());
+        assert_eq!(cache.resident.ends(ResidentLane::T1).len, 7);
+        assert_eq!(cache.resident.ends(ResidentLane::T2).len, 1);
+
+        governor.release_for_partition(dataset, category, attributes);
+        cache.insert(InodeId::new(9), cached(9));
+        assert!(cache.resident.index.allocation_size() > 0);
+        assert_eq!(
+            governor.partition_used(dataset, category),
+            cache.resident_charge()
+        );
+        assert_eq!(governor.partition_used(sibling, category), limit);
+        assert_eq!(cache.lattice_report().total_bytes, cache.resident_charge());
+        let backing = cache.resident.bytes();
+        for id in 1..=8 {
+            cache.invalidate(InodeId::new(id));
+        }
+        assert_eq!(governor.partition_used(dataset, category), backing + entry);
+        cache.invalidate(InodeId::new(9));
+        assert_eq!(cache.resident.bytes(), 0);
+        assert_eq!(governor.partition_used(dataset, category), 0);
+        assert_eq!(governor.category_used(category), limit);
+    }
+
+    #[test]
+    fn mounted_ghost_buffers_stay_charged_until_freed() {
+        let governor = inode_governor();
+        let category = BudgetCategory::InodeState;
+        let home = partition_key(1);
+        let quiet = partition_key(2);
+        let mut cache = InodeCache::new(InodeCachePolicy {
+            max_entries: 2,
+            ..policy()
+        });
+        cache.set_governor(governor.clone(), home);
+        let bytes = approx_entry_size(&cached(1));
+        governor
+            .admit_for_partition(quiet, category, bytes)
+            .unwrap();
+        let check = |cache: &InodeCache| {
+            let history = cache.b1.buffer_bytes() + cache.b2.buffer_bytes();
+            assert_eq!(
+                governor.partition_used(home, category),
+                cache.resident_charge() + history
+            );
+            assert_eq!(governor.partition_used(quiet, category), bytes);
+        };
+        for id in 1..=4 {
+            cache.insert(InodeId::new(id), cached(id));
+        }
+        assert_eq!(cache.b1.len(), 2);
+        let charged = cache.b1.buffer_bytes();
+        assert!(charged > 0);
+        check(&cache);
+        cache.invalidate(InodeId::new(1));
+        assert_eq!(cache.b1.buffer_bytes(), charged);
+        check(&cache);
+        assert!(cache.get(InodeId::new(2)).is_none());
+        assert_eq!(cache.b1.buffer_bytes(), 0);
+        check(&cache);
+        let priority = cache.adaptive_p;
+        cache.insert(InodeId::new(5), cached(5));
+        assert!(cache.b1.buffer_bytes() > 0);
+        assert!(priority > 0);
+        check(&cache);
+        cache.clear();
+        check(&cache);
+        assert_eq!(governor.partition_used(home, category), 0);
+    }
+
+    #[test]
+    fn mounted_ghost_refusal_keeps_the_funded_replacement() {
+        let governor = inode_governor();
+        let category = BudgetCategory::InodeState;
+        let home = partition_key(1);
+        let mut cache = InodeCache::new(InodeCachePolicy {
+            max_entries: 1,
+            ..policy()
+        });
+        cache.set_governor(governor.clone(), home);
+        cache.insert(InodeId::new(1), cached(1));
+        let resident = cache.resident_charge();
+        let cap = governor.partition_limit(home, category);
+        governor
+            .admit_for_partition(home, category, cap - resident)
+            .unwrap();
+        cache.insert(InodeId::new(2), cached(2));
+        assert!(cache.get(InodeId::new(2)).is_some());
+        assert_eq!(cache.b1.buffer_bytes(), 0);
+        assert_eq!(governor.partition_used(home, category), cap);
+        drop(cache);
+        assert_eq!(governor.partition_used(home, category), cap - resident);
+    }
+
+    #[test]
     fn governor_charges_inode_entries_to_inode_state() {
         let governor = inode_governor();
         let mut cache = InodeCache::new(policy());
@@ -917,6 +1301,7 @@ mod tests {
         let entry_size = approx_entry_size(&entry);
 
         cache.insert(id, entry);
+        let entry_size = entry_size + cache.resident.bytes();
         assert_eq!(
             governor.category_used(BudgetCategory::InodeState),
             entry_size
@@ -938,6 +1323,7 @@ mod tests {
         let entry_size = approx_entry_size(&entry);
 
         cache.insert(id, entry);
+        let entry_size = entry_size + cache.resident.bytes();
         assert_eq!(
             governor.partition_used(partition, BudgetCategory::InodeState),
             entry_size
@@ -966,6 +1352,7 @@ mod tests {
         let weight = approx_entry_size(&entry);
         a.insert(InodeId::new(1), entry);
         b.insert(InodeId::new(1), cached(1));
+        let weight = weight + b.resident.bytes();
         drop(a);
         assert_eq!(
             governor.partition_used(partition_key(1), BudgetCategory::InodeState),
@@ -995,7 +1382,7 @@ mod tests {
         cache.insert(hot, cached(2));
         assert!(cache.get(hot).is_some());
 
-        let resident = cache.resident_bytes;
+        let resident = cache.resident_charge();
         let shared_attr_weight = cap - resident;
         governor
             .admit_for_partition(dataset, category, shared_attr_weight)
@@ -1031,7 +1418,7 @@ mod tests {
         assert_eq!(cache.total_ghosts(), 1);
         assert_eq!(
             governor.partition_used(dataset, category),
-            resident + growth
+            resident + growth + cache.b1.buffer_bytes()
         );
         assert_eq!(governor.partition_used(sibling, category), cap);
     }
@@ -1244,7 +1631,7 @@ mod tests {
             assert!(cache.resident.cells.len() <= 48);
         }
         assert_eq!(cache.resident.cells.len(), 48);
-        assert_ne!(cache.resident.index_limit, 0);
+        assert_ne!(cache.resident.index.allocation_size(), 0);
         cache.clear();
         let id = InodeId::new(199);
         cache.insert(id, cached(199));

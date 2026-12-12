@@ -210,6 +210,40 @@ This test does not simulate loss of power to the host or drives.
 Retain the four consoles, the interrupted survivor and candidate images,
 and `media.sha256` for each row.
 
+## Ordinary FUSE: mix buffered, direct, and mapped I/O
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" builtin "$ARTIFACTS" --ordinary-fuse-mixed-io
+```
+
+This mode requires KVM and does not use ublk. The first guest mounts a
+fresh 128 MiB raw member with `--coherency writeback --writeback-cache`.
+A buffered write must become visible in a shared mapping, and aligned
+`O_DIRECT` reads must see pending buffered and mapped edits. Direct writes
+must refresh both buffered and mapped views without losing a dirty page
+outside the written ranges.
+
+The host cuts QEMU after `msync(MS_SYNC)` and file and directory `fsync`
+return, while the mapping and both file descriptors are still open. A fresh
+read-only mount checks the length and all 16 KiB, then exports. This checks
+one ordered local workload and guest loss, not concurrent write ordering or
+physical power loss.
+
+The installed `f755ac7a91359b4f13f45789201713fcec16d09d` build passed on
+Linux `7.0.0-44-generic` in a two-vCPU KVM guest. The seed guest emitted
+`fuse-mixed-io-acked-with-mapping-held` before the cut. The cold guest
+emitted `fuse-mixed-io-cold-exact` and exported cleanly. The same package
+also passed `--mixed-loss-to-ublk`: the stale disk rejected I/O, the new
+standalone disk returned the expected bytes and exported, and a cold
+FUSE reopen verified the independent guard file and exported.
+
+| Artifact | Digest |
+| --- | --- |
+| Installed `tidefsctl` (SHA-256) | `893848e0085a7982780f8120de6c2c7631b916f86f2ceab8015a7acbc33c3f49` |
+| Installed NAR (SRI) | `sha256-TKW0WwV2B9ElzK1alByZGFNIuDM/Qw71+tdweO9rE6A=` |
+| `ordinary-fuse-mixed-io.log` (SHA-256) | `2b118798dd610fda1996cd779f0bb5c272273ef4b94a302ef0c81ff4831b0220` |
+| `mixed-loss-to-ublk.log` (SHA-256) | `51cb9766a2360b52416daad02c288459b1cda92daae05a7ba3e1e18eefb009e8` |
+
 ## Ordinary FUSE: cut before the Pool-root receipt
 
 ```sh
@@ -319,6 +353,20 @@ before the kill. The FUSE file must still sync. After the last block
 opener closes, require the disk and control slot to disappear. Export
 normally, boot a second guest, and verify both changed pages and all
 untouched bytes. This check needs a kernel with `TRY_STOP_DEV`.
+
+## Recover standalone ublk after FUSE owner loss
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" --mixed-loss-to-ublk
+```
+
+The guest syncs a FUSE file and a mounted ublk volume, kills the shared
+owner, and holds the old block descriptor open. It leaves boot-local
+ownership records alone. An explicit `block attach --devices` must serve the
+synced volume on a new incarnation while the old descriptor still rejects
+I/O. The standalone owner exports; a fresh guest checks the exact file and
+volume through FUSE and ublk. This tests same-boot process loss, not physical
+power loss.
 
 ## Local owner handoff while the old export reply drains
 
@@ -788,11 +836,29 @@ export cleanly. After the second kill the new disk must have a different
 Linux disk sequence. This test leaves the guest running; it does not cut
 power or qualify a partially acknowledged I/O request.
 
+The recovery gate also refuses a different name without changing either
+boot-local record, before letting the original volume recover.
+
+Use `--ordinary-ublk-startup cross-name` to cut the VM after a standalone
+volume sync. On the next boot the Pool is ACTIVE but has no claim. Attach a
+missing name and check that no disk, claim, or media change survives refusal.
+The correct name then reopens every volume byte and exports cleanly.
+
 Use `--ordinary-ublk-startup host-refused` to hide the real control node
 in the guest. Two attaches must refuse without creating an import claim,
 startup record, or disk, and the member hash must stay unchanged. Restore
 the node, verify the previously synced pages, then write, sync, detach,
 and reattach to verify the new pages.
+
+Use `--ordinary-ublk-startup released-record` to kill a standalone owner
+just before it removes its published record, after Linux deletes the disk
+and the Pool releases its claim. Sync a file through FUSE, then kill the
+FUSE owner without rebooting. An unrelated disk reusing the old number
+must stay exact and keep its disk sequence when attach refuses. Once that
+disk closes, attach must allocate a fresh disk and read the full 8 MiB
+volume exactly. Check clean export and then the FUSE file in a fresh guest.
+`released-record-blocked` checks the old package's refusal after the slot
+is gone. These are owner cuts, not a physical power-loss test.
 
 Use `--ordinary-ublk-startup queue-refused` to reject zero and out-of-range
 queue settings. A standalone refusal must not change the member, label,
@@ -845,6 +911,97 @@ Sync both volumes, kill QEMU after both syncs return, then read all written
 pages and the zero guards on a fresh boot. The Pool must export cleanly.
 This tests sparse write admission and sibling reservation isolation, not
 sustained space reuse or performance.
+
+<a id="standalone-ublk-dsync"></a>
+
+### Cut after a synchronous ublk write succeeds or returns `EIO`
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" \
+  --ordinary-ublk-siblings dsync
+```
+
+Both arms hold a backing-member sync while an aligned `O_DIRECT | O_DSYNC`
+overwrite is pending. One releases the sync normally; the other injects
+`EIO` before submitting it. The host cuts the whole guest after the write
+returns, before the writer closes or calls `fsync`. A fresh attach verifies
+all 8 MiB: the new page after success or the prior page after this early
+failure, plus the same guard page and zeros in every unwritten page. This
+exercises the synchronous-write path, not native FUA. It does not require
+a late failed barrier to roll back a publication that already reached media.
+
+### Recover an interrupted receipt reservation on an ordinary ublk mirror
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" \
+  --ordinary-ublk-siblings mirror-ceiling
+```
+
+The fixture lets the first member append its new receipt ceiling, but fails
+before writing the second marker. The synchronous ublk write returns `EIO`.
+The fixture forces the first member's marker to disk and cuts the guest with
+the writer still open. On the next boot it holds the lagging member's repair
+sync and cuts the guest before a new ublk device is served. A fresh attach
+checks the full prior 8 MiB image, including a guard page and sparse zeros,
+then acknowledges a new write. The final boot checks the new pages and
+exports cleanly. The older build refuses the deliberately split markers.
+
+This gate tests ordinary named attachment to a complete two-member mirror
+with an exact prior root on both members. It does not authorize reconstruction
+from missing or corrupt markers, or test host power loss.
+
+Use `--ordinary-ublk-siblings mirror-ceiling-readonly` to check a second,
+read-only volume before repairing the split. The guest reads the full image,
+checks write refusal and exports. The host checks both member images are
+unchanged before running the writable recovery and successor checks.
+`mirror-ceiling-readonly-refusal` tests an older CLI that cannot serve the
+read-only volume at this boundary.
+
+<a id="standalone-ublk-admin-close"></a>
+
+### Keep the Pool claim until standalone admin I/O stops
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" \
+  --ordinary-ublk-siblings admin-close
+```
+
+The fixture syncs a named volume and reattaches it read-only so shutdown
+has no writable final flush to hide the race. It holds a live volume scrub
+inside a member read, then exports the pool. Once Linux removes the disk,
+the import claim must still exist and the export client must still wait.
+After release, the scrub stops with the shutdown diagnostic, export
+completes, and a fresh attach verifies the seeded data.
+
+<a id="grouped-flush-guest-cut"></a>
+
+### Cut after two grouped standalone FLUSH replies
+
+```sh
+python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ARTIFACTS" \
+  --ordinary-ublk-siblings group-cut
+```
+
+The fixture seeds three 8 MiB named volumes on one raw member and stages
+one direct 4 KiB overwrite on each of the first two. A clean `fsync` on
+the third volume holds a real member sync. Neither dirty request may
+reply during the hold. After release, the host waits for both successes
+and kills QEMU while all descriptors and the owner remain live. It then
+checks that the two normal selectors and the witness agree and advanced
+exactly once. A fresh guest attaches all three volumes and reads every
+page using direct I/O, including the two edits, all holes, and the
+unchanged guard volume.
+
+To run the same gate on a complete raw mirror, use `group-mirror-cut`
+instead of `group-cut`. The runner reads the predecessor and the three
+post-cut selector copies on each member separately. Each member must
+select once. The fresh guest imports both members, reads all three
+volumes, and checks that the owner exports the pool on shutdown.
+
+The Rocq model assumes one initial selection, no unrelated publisher,
+and recovery through the selected root. The fixture checks the selector
+and the real recovered bytes separately. This test does not measure
+throughput or establish physical power-loss durability.
 
 ## Pending host requests across owner loss
 
@@ -920,19 +1077,25 @@ The unfunded release must append nothing. Cold reopen checks the exact
 surviving volume names, both write prefixes and a full guard block in a
 retained named volume.
 
-### Mounted release behind an oversized plan
+### Large mounted named-volume release
 
 Run `--mixed-release-cursor --mixed-release-oversized` on a disposable
-128 MiB singleton. It queues a release whose plan exceeds the idle scan
-budget, then a smaller release, while the primary ublk holds an unsynced
-write. Neither destroy may hand off any objects at that point. After
-syncing the primary, the mounted worker must retire objects from the
-smaller plan; then the same file and block descriptors must sync and read
-back additional data. The host kills the guest and a new boot verifies
-those bytes and the saved file snapshot before export. This does not
-exercise live retirement of the oversized plan itself or prove physical
-reuse under pressure; the separate 16 MiB test below does that for one
-bounded plan.
+128 MiB singleton, or add `--mixed-release-mirror` for a two-member mirror.
+It releases a volume with more objects than one idle scan can check, then
+releases a smaller victim while the primary ublk holds an unsynced write.
+The Pool selects several bounded plans but hands off no objects while the
+write holds credit. After the write syncs, both pending counts must reach
+zero. The original file and block descriptors then sync and verify more
+data. A separate boot verifies those bytes and the saved file snapshot.
+This tests live drain, not physical reuse under pressure; the 16 MiB test
+below checks that separately for a bounded plan.
+
+Add `--mixed-release-seal-cut before` or `--mixed-release-seal-cut first`
+to the singleton to stop at the next serial descriptor. The first test
+stops before writing either span selector; the second stops after the first
+selector's real `fdatasync`. The host verifies the expected selector pair
+(`2/2` or `2/3`) before a separate boot checks the acknowledged prefix,
+untouched holes, saved file snapshot, and absent released volumes.
 
 Use `--mixed-release-cursor --mixed-release-scrub` to park the head on a
 real read pin instead of the scan limit. The installed owner pauses a live
@@ -943,7 +1106,32 @@ can resume and verify all 16 payload references. The pin and the original
 file and block descriptors stay open through that release. A separate boot
 checks the surviving live data and file snapshot after the guest cut.
 
+### Deferred release on a mounted two-member mirror
+
+Add `--mixed-release-mirror` to `--mixed-release-cursor` to run the same
+held-write workload with two direct raw members. Add `--mixed-release-scrub`
+to keep an earlier release pinned until the later release drains. The
+original FUSE and ublk descriptors verify new writes before the guest cut;
+a fresh guest verifies the live file, primary volume and file snapshot.
+
+Use `--mixed-release-mirror-cut` instead of `--mixed-release-scrub` to kill
+QEMU after the first member syncs the retirement prefix but before the
+second member retires its copies and the owner selects the successor
+cursor. The separate boot verifies the acknowledged primary volume,
+prior file bytes and snapshot, confirms that the victim name is gone, and
+exports the Pool. The mirror cases have spare space: they establish live
+retirement and recovery, not that retirement was necessary for the new write.
+
 ### Physical reuse after mounted named-volume release
+
+Add `--mixed-release-mirror` to `--mixed-release-reuse` for a matched pair
+of fixed 16 MiB raw members. Require an `ENOSPC` refusal before admission
+with the victim retained. On a separate pair, require both inventories
+to advance without reopening, and check that the new 64 KiB payload
+physically overlaps a previously observed victim payload on each member.
+The cold guest checks the live volume, file and snapshot. Use the separate mirror
+retirement cut above to cut earlier, during the split deletion handoff.
+
 
 Run `--mixed-release-reuse` on a disposable 16 MiB singleton member. Both
 arms sync 120 direct 64 KiB writes to a separate victim volume, then 97 to
@@ -971,7 +1159,10 @@ The host checks the selector generations on the killed member (`2/2` and
 untouched holes, the live file and its snapshot before completing the
 allocation. The test checks the repaired or advanced selector pair and a
 third boot verifies the new bytes. The allocation after each cut uses a
-new attachment; the uncut release arm separately proves same-handle reuse.
+new attachment; the uncut release arm separately proves same-handle reuse. Add
+`--mixed-release-mirror` for the same two cuts on fixed 16 MiB members.
+The host requires member B to stay at `2/2` at both cuts. In each mode,
+the new payload has to overlap a pre-release victim birth on every member.
 
 ### Cut at the receipt decision
 

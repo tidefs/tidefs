@@ -1,166 +1,594 @@
-# Pool-Wide Redundancy and Placement Contract
+# Dataset policy and Pool-wide placement
 
-> TFR-019 authority classification: Current spec (scoped). See `docs/DOCUMENTATION_AUTHORITY_REGISTER.md`.
+**Design target for the [four modes](ARCHITECTURE.md#four-mode-product-architecture).**
+A dataset is a filesystem or volume in the existing catalog. Its placement
+policy travels with its stable identity. A node offers devices. The Pool
+allocates across the eligible devices. Neither a device group, a node, a
+mount, nor a block driver chooses how many copies a dataset gets.
 
-Maturity: **implemented** with pool-level property tests.
+For example, on the same three disks, a build tree can request one copy
+and a volume two. A second filesystem can request two too. Any eligible
+pair can hold a mirrored allocation. Attaching the volume through a live
+FUSE owner, a standalone owner, or a different block transport changes
+neither its policy nor its receipts. Adding a fourth disk changes future
+choices, not the meaning of any committed byte. This example is an
+acceptance test to build, **not an available configuration**.
 
-This document is the source of truth for how TideFS pools place objects across
-devices, replacing the earlier fixed device-group model. Every object or logical
-stripe allocation selects its physical targets from all eligible pool devices
-according to the configured redundancy policy, failure-domain rules, health,
-capacity, and epoch.
+## Where the implementation differs
 
-## 1. Motivation
+Source baseline: `tidefs/tidefs@1b0d1475a`. Follow the decision across the
+callers. Moving just the CLI option would leave conflicting authorities.
 
-Before this contract, a pool administrator would preconfigure a device as
-`DeviceKind::Mirror` or `DeviceKind::ParityRaidN`, and that fixed topology
-dictated where data landed. This stranded capacity: adding a device required
-reconfiguring an explicit group, and the pool could not freely spread work
-across all hardware.
+| Decision | Existing code | Required change |
+| --- | --- | --- |
+| Choose protection | [Pool create](../apps/tidefsctl/src/commands/pool.rs) and [cluster](../apps/tidefsctl/src/commands/cluster.rs) parse similar layouts. The [catalog](../crates/tidefs-dataset-catalog/src/lib.rs) has per-dataset `SyncGuarantee` and properties. | Share layout parsing and validation. Resolve protection in the catalog. A sync requirement cannot stand in for physical layout or vice versa. |
+| Price and place | [Pool](../crates/tidefs-local-object-store/src/pool/mod.rs) reads `PoolProperties.redundancy_policy` in `plan_pool_wide_placement_with_credit`, `receipt_from_decision` and preflight checks. [Buffered file admission](../crates/tidefs-local-filesystem/src/write_buffer_space.rs) prices growth from Pool width. | Pass the same resolved requirement through quote, reserve, install and verification. Keep framing, device eligibility and physical credit in Pool. |
+| Publish | [Filesystem](../crates/tidefs-local-filesystem/src/lib.rs) checks raw mirror shape. [Volume flush and restore](../crates/tidefs-pool-runtime/src/lib.rs) test Pool geometry to choose a batch. | Both submit dependencies to one publisher. Separate **physical feasibility of a batch** from **protection of each dependency**. Losing a fast path cannot change either promise. |
+| Verify and recover | [Volume scrub](../crates/tidefs-pool-runtime/src/volume_scrub.rs) captures one Pool layout. The [receipt](LOCAL_DISTRIBUTED_RECEIPT_AUTHORITY.md) records the actual object policy and targets. | Scrub each object against the selected reference, policy at birth and actual receipt. Do not claim every copy was checked after a logical read. |
+| Distribute | A [replicated volume binding](../crates/tidefs-pool-runtime/src/replicated_volume.rs) describes a fixed Raft domain per Pool. | Bind consensus and physical evidence to the same mutation. A committed voter operation is not a count of independent durable data copies. |
 
-The pool-wide model (GitHub issue [#17]) makes the pool the unit of placement
-authority:
+Preserve the Pool tests for placement spread (`pool_wide_placement_`),
+width, old receipts after device addition, corrupt replay refusal, generation
+ordering and evacuation. Extend them with two policies on one roster, then
+exercise the same cases through the installed carriers. Those tests describe
+the physical layer. They do not establish dataset policy support.
 
-- There is one set of byte-addressable pool devices.
-- Each allocation consults the pool redundancy policy.
-- Placement is deterministic and receipt-backed.
-- Device add/remove changes the eligible set for new allocations without
-  breaking reads of old data.
+### Share the checkpoint decision before changing the format
 
-## 2. Redundancy Policy
+Start with one imported local Pool. Hold a successful unsynced file write
+while flushing a named volume, then exchange the roles. The first writer
+must still be able to sync. Either writer can lose the opportunity to batch
+without losing space already promised to it. This is a joint check of the
+existing placement path, not a request to commit the two writes together.
 
-The pool exposes a single `PoolRedundancyPolicy`, specified in
-`crates/tidefs-local-object-store/src/pool/mod.rs`:
+At `9c175f0c6` the two paths already meet in [PoolRuntime](../crates/tidefs-pool-runtime/src/lib.rs)
+at `try_select_shared_checkpoint`. **Reuse that call.** The gap is what
+each caller decides before and after it:
 
-```rust
-pub enum PoolRedundancyPolicy {
-    Replicated { copies: u8 },
-    Erasure { data_shards: u8, parity_shards: u8 },
-}
+| Caller | Keep with the caller | Move into the shared decision |
+| --- | --- | --- |
+| [Filesystem persistence](../crates/tidefs-local-filesystem/src/persistence.rs) | Build the root update, transaction metadata and exact reclaim candidate. Bound the scratch copy of the queue. Distinguish unchanged snapshots from a multi-root change. | `try_combined` and `try_publish_combined_filesystem_checkpoint` test singleton eligibility. Preserve the restriction on the current combined operation. A generic mirror capability does not qualify its reclaim handoff. |
+| [Volume writeback](../crates/tidefs-pool-runtime/src/lib.rs) | Check the predecessor, pack dirty leaves, encode the new map and volume root. Keep clean sync, quorum apply and dirty local publication distinct. | The `batch` and `mirror_batch` branches test layout, watermark and size before `publish_volume_writeback`. Pass a bounded dependency list to the same decision. Do not equate its byte count with the framed physical cost. |
+
+**One change through both callers.** Keep the current fixed protection
+and on-disk records. Pass the operation kind, predecessor, borrowed immutable
+dependencies, root size, protected claims and who retires the predecessor.
+Runtime owns the claims and authority restrictions. [Pool](../crates/tidefs-local-object-store/src/pool/mod.rs)
+owns roster, generation room, placement, framing, contiguous append space and
+the readback bound. A small volume batch can still exceed the shared limit
+once the Pool root and receipts are included. Keep cheap rejections ahead of
+expensive encoding, but use one definition of each physical limit. Delete
+the duplicate shape decisions in these callers when switching them over.
+
+Treat the result at the boundary of **this attempt**:
+
+- **Not eligible, no write started:** retain the predecessor and every
+  claim. The caller can use its existing separate preparation only if that
+  path independently funds the same operation. A prior receipt refill is
+  not undone by declining a later batch.
+- **Selected and verified:** install the successor once. Settle only its
+  covered claims and answer each waiter at its own durability requirement.
+- **Error:** propagate the cause. Never route an error through the decline
+  branch. If the result is uncertain, fence and reopen before retrying.
+
+Use the [per-member quote](design/pool-writeback-and-reuse.md#keep-every-accepted-write-payable)
+for both paths. In particular, account for the difference between the file
+grant floor and workspace in `reserve_volume_edit` and the other pending
+payloads passed as `protected_data` at flush. Trace where each obligation
+remains covered. Neither adding the same grant twice nor assuming the first
+capacity check still holds is safe. This is a source-level question to test,
+not an attribution of a recovery failure.
+
+**What would reject the change?** On the same installed build exercise
+both sides of the physical bound, including a request whose payload fits
+but whose framed batch does not. Confirm which path actually ran. Reject a
+missing guard byte, lost grant, retry after a started error, or a successful
+sync that cannot be recovered. Compare usable capacity, sync latency and
+member work against the previous build with identical protection. A higher
+batch rate alone is not a win. Do not expose a per-dataset knob until the
+[mixed-policy readers and writers](design/mixed-dataset-recovery.md) agree.
+
+## Bind the promise before admitting work
+
+Use the existing [property registry](../crates/tidefs-dataset-properties/src/lib.rs),
+`DatasetCatalog`, and [durability layout](../crates/tidefs-durability-layout/src/lib.rs).
+Store one validated placement value, not separately inheritable numbers
+that can combine into an unintended layout. Distinguish:
+
+- **Required:** full copies or erasure geometry, eligible storage classes
+  and locations, distinct device identities, separation level, and the
+  failures the dataset must survive. Mirror copies are complete replicas.
+  A k+m layout needs k distinct valid indices to decode. A required site
+  boundary cannot be satisfied by two nodes in one site.
+- **Acknowledgement:** retain the dataset sync requirement and the exact
+  operation's durability floor. Initially require the complete promised
+  placement at the durable boundary. Refuse unsupported combinations.
+  Buffered acceptance, durable recovery, and ability to continue writing
+  after a loss are three different results.
+- **Preferences:** read locality, balance, media cost, latency and bandwidth
+  can rank legal choices only. Workers, cache space, queue depth, and a
+  planner's current performance are not durability properties.
+
+At creation, take an explicit value or **copy** the nearest configured
+ancestor's effective value. For the root, use the create request or the
+explicitly reported default of one copy. Persist the resolved value and its
+origin with the dataset, not just an instruction to walk today's parent
+paths. Use the same rule for offline and live creation. Changing a parent,
+renaming, remounting or moving a writer never silently changes existing
+children. A malformed or unresolved policy is an error, not a default.
+The ordinary property resolver may discard inherited entries on serialization;
+use a materialized value for this field. Pool creation can seed the root;
+remove the independent Pool data-policy override at cutover.
+
+`PoolRuntime` binds the selected catalog entry, Pool identity, `DatasetId`,
+policy revision, predecessor, topology epoch and writer incarnation at
+admission. Resolve once per immutable view. Pass references to that view
+through grouped operations, not strings or an extra lookup per block. A
+revision changes on a policy edit, not on normal writes. Keep it distinct
+from a root generation, receipt generation, placement epoch and writer term.
+Check the exact inputs again at publication. Reprice stale work before
+accepting it. Drain or fence already accepted work under its original
+obligations. Never reinterpret it under a cheaper revision.
+
+### Create and inspect the same dataset online and offline
+
+**Proposed interface, not available today.** Use the existing `--property`
+on `filesystem create` and `volume create`. Start with one create-only key,
+`layout.placement`. For the first [three-member case](design/mixed-dataset-recovery.md#make-the-first-mixed-pool-recoverable),
+use `--property layout.placement=single` for a scratch filesystem and
+`--property layout.placement=replicated=2` for a volume. The latter requires
+two complete copies on distinct physical devices, not two paths to one disk
+or tolerance of a node failure. Keep `--sync local` on both. It neither
+chooses the copy count nor permits a one-copy durable acknowledgement for
+the volume. Do not infer a remote guarantee from two local disks.
+
+| Request | Owner decision |
+| --- | --- |
+| Explicit value | Parse the layout with the common layout parser. Check supported geometry, scope and feasibility. Refuse an unsupported value even when an ancestor supplies a legal default. |
+| Property omitted | Resolve once under the selected parent. For a top-level child use the root dataset's binding. Preserve the exact catalog path: `tank/x` and `tank/root/x` are distinct. Store the source ID and source revision with a copied value. |
+| Empty, `-`, duplicate, conflicting or unknown value | Reject before reserving space. Neither a property clear nor an unrecognized request means omission. Do not allow generic `set` or inheritance reset to bypass the protected transition. |
+| Parent removed, recreated or changed during admission | Check the parent ID, revision and target vacancy again at selection. Refuse a stale request rather than creating under the replacement's policy. |
+
+The [CLI parser](../apps/tidefsctl/src/parser.rs) splits at the first `=`.
+Keep the rest as one value. Pass explicit versus omitted intent through
+[offline create](../apps/tidefsctl/src/commands/dataset.rs) and
+[live create](../crates/tidefs-local-filesystem/src/vfs_engine_impl.rs).
+Validate at the accepting owner even for a request that bypasses the CLI.
+Resolve in the common catalog transaction before either engine constructs
+the first root. Keep the canonical-member route's property refusal until it
+can honor that same transaction. An unavailable live owner is not permission
+to open a second writer. If the reply is lost, inspect the selected ID and
+binding; finding a matching name alone cannot establish success.
+
+Serve `get layout.placement`, `get all` and `list-props` through the same
+[property rows](../crates/tidefs-local-filesystem/src/operator_properties.rs)
+for both kinds. Return the active value read-only, with dataset ID, policy
+revision and explicit, root-default or copied origin. Keep the source of the
+observation (live owner or offline root) distinct from that origin. Do not
+run ordinary inheritance again or emit a registry default for missing data.
+Return the same meaning in text and JSON. Keep `sync.guarantee` separate.
+
+Reading this property must not require a scrub. Report requested changes
+and observed health separately, with the view and verification scope. A
+missing disk can leave `replicated=2` active but degraded. Without current
+coverage evidence report unknown, not healthy. A successful read from one
+replica says nothing about the other. If the binding itself cannot be
+authenticated, fail the query rather than reporting an inferred policy.
+
+## Protect what makes the data reachable
+
+Give each selected view a set of allowed failures, including no loss. For
+any dependency `x`, apply this rule:
+
+```text
+required(x) = union of the failure cases of every retained view that needs x
+for each case in required(x): x must still be recoverable in that case
 ```
 
-- **Replicated**: stores `copies` full replicas on distinct eligible devices.
-- **Erasure**: stores one erasure-coded stripe with `data_shards + parity_shards`
-  physical shard targets across distinct eligible devices.
+Union the **cases**, not the failed devices within unrelated cases. Surviving
+either of two individual failures need not mean surviving both at once.
+Check the complete data path: authenticated bootstrap and selection records,
+catalog path, typed root, map, receipts, data, and any log or replay state
+needed to recover an acknowledged operation. Check required residency and
+access constraints as well. If a shared dependency cannot satisfy both
+views, split it where safe or refuse the combination. Don't use the maximum
+copy count as a proxy for these checks.
 
-The redundancy policy is part of `PoolProperties` and is persisted in the pool
-label so that every open/re-import restores the same policy.
+Pool labels must identify the Pool, topology and how to find and verify
+the selected root **before** reading a dataset policy. Protect this bootstrap
+and the common root for every dependent view, including retained snapshots.
+An empty Pool still needs a readable bootstrap. Publish stronger coverage
+before or with the first reference that needs it. Never acknowledge a
+protected write behind a weaker locator, selector, reservation record or
+intent log. Keep the bootstrap independent of the root filesystem's data
+policy. Charge common metadata once, with its own progress reserve.
 
-## 3. Placement Planner
+A missing private dependency of a weaker sibling must not force a rollback
+of the Pool. Authenticate the common state first, then isolate the unavailable
+view and retain its space and pins. Allow independent reads only with proof
+of separation. If the allocator, selector, shared replay, or writer fence is
+uncertain, block mutation across that scope. If even read independence
+cannot be established, refuse the affected import. Until recovery can make
+this distinction, **refuse mixed-policy creation** rather than promise
+isolation it cannot deliver. See the [three-member cutover](design/mixed-dataset-recovery.md)
+for the catalog and receipt binding, missing selector cases and what a
+read-only inspector can establish when a disk disappears during selection.
 
-Placement uses a deterministic keyed hash-ring planner
-(`HashRingPlacementPlanner` in `crates/tidefs-placement-planner`) that:
+[DatasetProtection.v](../proofs/local-root/DatasetProtection.v) uses the
+[existing loss and distinct-index model](../proofs/local-root/EcFailureEnvelope.v).
+`exact_shared_obligations` proves that checking common dependencies against
+the union and private dependencies against their own cases is equivalent to
+checking each view end to end. `combine_groups` permits grouping those checks
+by subtree. The examples distinguish two disks at one site from two sites,
+and keep a snapshot's obligation after the live view changes. These proofs
+assume complete dependency lists, accurate topology, valid fragments and
+correct failure masks. They do not prove actual discovery, full-width writes,
+consensus, atomic selection, media persistence or the Rust implementation.
 
-1. Collects all eligible (healthy, online, matching I/O class) pool devices.
-2. Computes a BLAKE3-derived score per device for each shard/replica slot,
-   keyed by object identity and placement key.
-3. Selects the required number of distinct devices respecting failure-domain
-   anti-affinity constraints.
-4. Produces a `PlacementDecision` that includes the list of device targets
-   and a `PlacementReplayReceipt` for tamper-proof replay verification.
+Implement that rule incrementally. Keep authenticated counts by obligation
+class in the selected subtree. Update counts on first and last references
+in the same transaction as the reference change. A common page inherits
+its dependents' obligations. Reuse an unchanged summary only under its exact
+identity and validated topology. Bound admitted policy classes and case
+expansion by available metadata and verification credit. For ordinary
+single-level separation count distinct domains directly. For a stripe
+surviving any one site, check the worst loss of indices in any site. For
+combined failures require exact coverage or a proved conservative reduction.
+A truncated enumeration proves nothing. Never walk every dataset or every
+possible failed node set on a normal write.
 
-The planner is deterministic: same (object_id, policy, device set, epoch)
-always produces the same targets. It uses virtual-node hash-ring mapping
-(16 vnodes per GiB of capacity), weighted by device health and available
-capacity.
+### Check one recovery route end to end
 
-## 4. Placement Receipts
+Surviving data does not guarantee service after a site loss. Suppose a
+locator has copies at A and C, and the payload at B and C. Lose C. If A
+and B can still exchange votes but cannot fetch each other's stored bytes,
+the locator survives, the payload survives and two voters can communicate.
+Neither candidate can open the view. This is a combined site and storage
+link failure. Test it separately from losing C with both routes intact.
 
-Each write through the pool-wide path persists a `PlacementReceipt`
-(`crates/tidefs-local-object-store/src/pool/mod.rs`) containing:
+For each failure scenario where the dataset requires service, find **one
+candidate that can finish recovery**. A candidate identifies an owner and
+one compatible plan at an exact committed frontier. Different scenarios
+may use different candidates. For each candidate check:
 
-- The object key.
-- The epoch in which the allocation was made.
-- The redundancy policy and failure domain level.
-- The ordered list of physical `PlacementReceiptTarget` entries, each keyed by
-  persistent device GUID.
-- The BLAKE3 digest of the logical payload.
-- A sealed planner replay receipt for offline verification.
+1. Can this owner establish the decision through the surviving voters,
+   fence its predecessor and reach all the voters needed to resume service?
+2. With lost **and inaccessible** members removed, can it verify every
+   shared and private dependency? Count distinct valid shard indices per
+   object. Include any permitted relays in the route and its cost.
+3. Can the required participants finish takeover and replay with their
+   reserved space? Check all unapplied edits, not just the first one.
+   Require the proposed [fixed-roster reservations](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits).
+   A choice among recovery candidates does not relax admission on any voter.
 
-Receipts are the durable locator authority. A read consults the receipt to
-find the device targets rather than recomputing placement against a possibly
-changed topology.
+Check alternative complete paths separately. A usable snapshot without
+its required journal suffix cannot be combined with a suffix based on a
+different snapshot. When one operation requires multiple views, use the
+same plan and price the combined work. A candidate that could take over is
+not a grant. At recovery, establish actual authority and revalidate the
+selected route before serving. Without a viable route, refuse the service
+promise. Report physical survival separately. Do not select older data.
 
-## 5. Read Path (Receipt Authority)
+**Cost.** On a small roster, scan the affected dependencies directly. For
+repeated checks, assign one bit per candidate in a fixed order. At a leaf
+set the bits for candidates that can reach enough verified parts. Intersect
+the masks up the tree, then intersect with authority and funding masks.
+Test for a nonempty result **last**. With `r` candidates this costs `r` bits
+per cached subtree per scenario. Each child costs `ceil(r / word_bits)`
+word intersections. Reuse unchanged subtrees only under the same verified
+placement, topology, access rules, candidate order and failure scenario.
+Invalidate affected summaries on any change, including loss of a route.
+Keep voter and funding checks current outside those cached data masks.
+If the table would exceed budget, scan on demand or decline qualification.
+Do not silently skip a scenario or poll the fleet on each write.
 
-The `Pool::get` method follows a strict authority chain:
+[RecoveryRoutes.v](../proofs/local-root/RecoveryRoutes.v) checks the subtree
+intersection and proves that a passing candidate covers both paths under
+the physical loss. It assumes correct route, takeover and funding inputs.
+It does not prove election, replay capacity, service time or site isolation.
 
-1. Attempt to load the persisted placement receipt for the key.
-2. If a valid receipt exists and its replay authority matches (the sealed
-   planner receipt matches the stored locator), route the read to the
-   device GUIDs listed in the receipt.
-3. For replicated placement: try each target in order until a payload whose
-   digest matches the receipt's `payload_digest` is found.
-4. For erasure placement: collect sufficient data shards from receipt
-   targets and decode.
-5. If no receipt exists (pre-receipt data), fall back to a sequential scan
-   of eligible devices.
+## Turn intent into a durable placement
 
-This guarantees that reads honour the placement decision recorded at write
-time, even after the pool topology has changed (devices added/removed, epoch
-bumped).
+1. **Inventory.** Nodes provide stable device identities and incarnations,
+   geometry, verified persistence capabilities, health, usable extents,
+   allocation limits and current service load. Membership supplies the
+   admitted device-to-node, rack and site mapping and fencing epoch. Collapse
+   aliases. Unknown topology cannot establish separation. The [local
+   admission rule](../proofs/local-root/LocalPoolFailureDomain.v) knows only
+   device identity. Local requests for node or site protection must fail,
+   not start a cluster service.
+2. **Choose.** Use one [planner](../crates/tidefs-placement-planner/src/lib.rs)
+   over the resolved layout and eligible inventory. Apply [hard limits](#find-targets-without-scanning-the-fleet)
+   before ranking and recheck the complete assignment. A ring's second pass
+   can return `separation_maintained = false`; that is not permission to
+   reuse a required domain. Include exact shard roles. Verify device identity
+   after resolving a route. Never multiply a cluster replica count by a
+   node's default mirror width. Nested coding requires an explicit layout
+   and its own end-to-end failure check.
+3. **Fund.** Quote each target's actual aligned payload, framing, receipts,
+   changed map and catalog paths, selection, replay and release work. Hold
+   the per-device ranges and generation credit as [one admissible set](design/pool-writeback-and-reuse.md#keep-every-accepted-write-payable)
+   before accepting bytes. For a two-copy write on disks with 9 and 1 free units,
+   at most 1 unit fits before overhead, not 5. Price a reservation against
+   the same placement rules as its eventual spend. Distinguish quota,
+   exhausted space, missing protection, stale authority and uncertain I/O
+   in status, even when a carrier maps two failures to the same errno.
+4. **Install.** Bind each immutable reference to its protection revision
+   and exact object identity. The receipt binds logical digest, geometry,
+   target identities and roles, physical births and placement epoch. Carry
+   the binding once in an authenticated parent or batch where possible.
+   Revalidate the receipt against that binding, not the current default.
+   A receipt locates bytes. A reservation, prepared receipt or copy completion
+   cannot select them. Preserve the [ordered publisher](design/pool-writeback-and-reuse.md)
+   and the [writeback and log rules](design/transaction-writeback.md).
+5. **Reply and recover.** Require the operation's full dependency cut and
+   durable selection or an admitted replay path with equal protection.
+   Clustered work also needs the committed decision and current writer fence.
+   A failed or lost reply can follow selection: fence uncertainty, reconcile
+   by operation identity, and do not assume the predecessor won. On reopen
+   follow the selected references and verify the actual placement. Never
+   replan old reads, scan for substitute bytes for a required receipt, or
+   hide a broken selected root by returning an older generation.
 
-## 6. Epoch and Device Lifecycle
+Keep physical lookup and authorization distinct. A reader may choose a
+nearby verified replica or decode sufficient valid shards. Scrub must report
+missing, damaged and unchecked targets. Repair must prove the replacement
+meets the policy and preserves every retained view before changing locators.
+Read-only inspection never repairs. Quorum without placement, or surviving
+bytes without current serving authority, cannot authorize a writer.
 
-Each pool tracks a monotonic `placement_epoch`. The epoch increments when:
+### Report what scrub actually checked
 
-- A device is added (`add_device`).
-- A device is removed (`remove_device` / `safe_remove_device`).
-- A device is replaced (`replace_device`).
+Keep the [volume walk](../crates/tidefs-pool-runtime/src/volume_scrub.rs)
+and [file walk](../crates/tidefs-local-filesystem/src/content.rs) responsible
+for their own logical structure. A volume payload referenced by two leaves
+can count twice in the walk. Neither that count nor a file receipt alone
+proves that two physical copies passed. Preserve the [Pool mirror check](../crates/tidefs-local-object-store/src/pool/mod.rs)
+that requires both distinct targets and the expected digest. Move the
+choice of checks from the Pool default to each pinned reference.
 
-Old receipts carry the epoch of their original allocation. The read path
-resolves receipt targets by device GUID, so receipts remain readable across
-epochs as long as the target device is still present. New allocations use
-the current epoch and the current full eligible device set.
+Start each object with its authenticated receipt and expected role list.
+Reject a missing or contradictory binding before reasoning about targets.
+Keep one result per exact slot, keyed by receipt identity, role, member
+incarnation and physical birth. A repeated completion cannot fill another
+slot. Report verified, damaged, missing and unchecked separately. A timeout
+is unchecked, not proof of damage. Preserve the I/O error. If a parent
+cannot be decoded, report the unwalked subtree as incomplete, not zero
+missing targets. A completed check describes the pinned view, not a newer
+live root or the state of a disk after the check.
 
-This decouples durability (old receipts stay valid) from new placement
-(new allocations use the expanded/reduced device set).
+For each required failure case, including no loss, remove the affected
+slots. Count distinct usable shard indices twice: first among verified
+slots, then among verified **or unchecked** slots. For a mirror every copy
+has the same index and the decode threshold is one.
 
-## 7. Guarantees and Tests
+| Result against the decode threshold | What the report can say |
+| --- | --- |
+| Verified count reaches it | Enough verified inputs for this case. Still check reconstructed bytes and the rest of the dependency path. |
+| Even the second count falls short | Insufficient inputs from this placement in this case. A hypothetical loss is not a present outage. |
+| Otherwise | Unknown. Finish checking the remaining slots or report incomplete coverage. |
 
-The following properties are verified by pool-level tests in
-`crates/tidefs-local-object-store/src/pool/mod.rs`:
+[PartialScrub.v](../proofs/local-root/PartialScrub.v) checks both bounds for
+one fixed receipt. They are exact for the shard-count test when each unknown
+can independently pass or fail. Project a device or site loss onto **all**
+its slots. One good mirror copy and one unchecked copy suffice now but not
+to prove survival of losing the good one. Full scrub success requires every
+expected target and logical check to pass, not just enough for decode.
 
-| Property | Test |
-|---|---|
-| All eligible devices receive allocations over many writes | `pool_wide_placement_uses_all_eligible_devices_over_many_allocations` |
-| Erasure placement uses all eligible devices | `pool_wide_placement_erasure_uses_all_eligible_devices` |
-| No fixed device subset owns all stripes | `pool_wide_placement_no_fixed_device_subset_owns_all_stripes` |
-| Redundancy policy determines target width | `redundancy_policy_determines_placement_target_width` |
-| Old receipts readable after device add | `placement_epoch_add_device_leaves_old_receipt_readable_and_new_allocations_expand` |
-| Receipt-backed reads survive topology change | `corrupt_replay_receipt_blocks_topology_fallback_read` |
-| Receipt generation monotonic across rewrites | `receipt_generation_prefers_newer_same_epoch_rewrite` |
-| Safe device removal evacuates receipt-backed objects | `safe_remove_device_evacuates_objects` |
+Use small slot masks per active object. Stream a bounded number of objects;
+batch physical reads by member and offset within the existing service limits.
+If the exact-result cache fills, reread and count the extra I/O. Report
+logical references, target checks and actual reads separately. Do not claim
+a global unique-byte total from a bounded cache.
 
-The placement planner crate (`tidefs-placement-planner`) independently verifies:
+**Repair is a separate write.** Before spending space, bind the verified
+source and damaged target to the selected receipt. Stage a replacement at a
+fresh birth. Under the selecting owner, compare the exact old binding again
+and recheck topology, writer authority and retained views before publication.
+An overwrite with identical bytes and a new receipt still invalidates the
+proposal. Discard stale work only after terminal I/O and reconciliation of
+any uncertain selection. Follow [retirement by physical birth](../proofs/local-root/EcRepairRetirement.v)
+for the old targets. Report the new placement only after selection and
+verification; do not rewrite the original scrub result as clean.
 
-- Keyed placement uses all eligible devices over many allocations.
-- Target width follows the redundancy policy (Mirror/N, Erasure k+m).
-- Deterministic seeds produce deterministic placements.
-- Different seeds produce different placements.
+## Find targets without scanning the fleet
 
-## 8. Cross-Cutting Contracts
+The [planner](../crates/tidefs-placement-planner/src/lib.rs) currently builds
+and sorts a ring of up to 4,096 positions per eligible device in `build_ring`.
+The [Pool](../crates/tidefs-local-object-store/src/pool/mod.rs) also has a
+short path for a fresh single target. Keep the cheap case. For the general
+case, separate **can this assignment work?** from **which legal assignment
+do we prefer?** The following is the target algorithm for new placements,
+not a different reader or a claim about current cluster support.
 
-- **Distributed rebuild/backfill**: `PlacementReceipt::shared_receipt_ref()`
-  projects a local receipt into a `PlacementReceiptRef` for distributed
-  rebuild planning (`tidefs-rebuild-planner`).
-- **Transport**: `PutWithReceipt` protocol carries placement receipts
-  across nodes for distributed receipt transfer
-  (`tidefs-flow-commit-coordinator`).
-- **Reclaim**: Obsolete receipts are enqueued as dead-object entries with
-  replacement receipt evidence for asynchronous space reclamation.
-- **Pool import/export**: Device GUIDs survive export/re-import cycles,
-  making receipt targets durable across pool lifecycle events.
-- **Failure domains**: Placement respects the failure domain hierarchy
-  (Device/Node/Rack/Datacenter) specified in the pool label, ensuring
-  anti-affinity at the configured separation level.
+### Exact case: nested limits and interchangeable targets
 
-## 9. What Was Replaced
+Work on one verified allocation view. Collapse aliases before counting.
+After funding common costs, suppose each disk can take one part of any size
+up to its quoted limit. The limit includes framing, alignment and the actual
+usable run; it is not total free space. All parts have the same requirements
+and no two choices compete for a further shared resource. Ignore ineligible
+disks. If fit has gaps, use exact per-request eligibility, not a maximum.
 
-Before this contract, the pool accepted per-device topology shapes
-(`DeviceKind::Mirror`, `DeviceKind::ParityRaid1/2/3`) that decided data
-placement at device-configuration time. Those variants still exist for
-physical device-level mirroring/parity within a single `Device`, but the
-pool no longer uses them as placement policy. The pool redundancy policy
-(`PoolRedundancyPolicy`) is the single source of truth for object/stripe
-placement decisions.
+Build a hierarchy of disjoint children, such as site, rack, node and disk.
+Set an upper bound on the number of parts per domain. For distinct sites,
+cap each site at one. For `4+2` with six distinct indices recoverable from
+any four and a requirement to survive any one site loss, cap each site at
+two. No extra copies count toward this calculation. A policy covering other
+losses needs [the full loss check](design/foreground-storage-redesign.md#check-erasure-placement-against-the-losses-the-policy-names).
+
+For a requested size `s`, a disk contributes one slot if it fits, zero
+otherwise. A domain contributes `min(cap, sum(child slots))`. Group many
+siblings in a balanced binary tree using the maximum supported request
+width as the cap on artificial branches. Clamp larger real caps to that
+width too. Keep all real domain boundaries. Never consult a narrower index
+to reject a wider request.
+A request for `w` targets fits exactly when the root contributes at least `w`
+slots. For each branch receiving `n` parts with child counts `L` and `R`:
+
+```text
+low  = max(0, n - R)          # left must take at least this many
+high = min(n, L)
+left = clamp(preferred_left, low, high)
+right = n - left
+```
+
+Skip zero requests. Repeat down to the actual member identities. Assign
+the distinct shard indices in canonical order and verify the resulting
+receipt plan. For example, sites A, B and C with disk limits `[9,9]`, `[6]`
+and `[4]` can place three site-separated copies of size 4. At size 5 three
+disks still fit, but only two sites do. More attempts on the ring cannot help.
+
+### Avoid a scan for every size
+
+A singleton needs just the normal eligibility check. For a small roster use
+a flat array in topology order and compute counts bottom up. For a large
+active class, cache a short descending array of limits at each branch.
+Merge the two child arrays, keeping only the largest `cap` entries, **including
+ties**. The number of entries at least `s` is exactly the slot count. In the
+example, the top array is `[9,6,4]`, not `[9,9,6]`. One changed disk affects
+only its ancestor path. A change to a shared receipt cost or membership can
+invalidate a whole class; don't reuse an old negative answer.
+
+With maximum indexed width `W` and tree height `h`, a changed leaf costs
+`O(W h)` to refresh. A request visits at most `O(w h)` nodes, with a binary
+search of at most `W` entries per child. A short linear search may be cheaper.
+Budget up to `W` entries per internal node per active class. Share an index
+only across equivalent caps, eligibility and cost functions. Don't build
+one per dataset, size or object. Use [measured payback](design/adaptive-storage.md#control-the-total-cost-not-one-counter)
+including refresh work, misses, memory and writes per topology revision.
+Validate the built index against the same immutable view before replacing
+the scan. Eviction removes no reservation. A very wide request still pays
+for every selected target.
+
+For a first preference, split proportionally to committed usable weights,
+rounding the fraction by a deterministic hash of placement key, branch and
+placement epoch. Use checked integer products and explicit tie rules. With
+zero total weight use the slot proportions. Clamp every split. Do not mix
+live queue samples independently at each replica. Fix canonical tree shape,
+weights and seed for a decision, or replicate the exact verified assignment.
+Test skew after clamping, repair concentration, and the cost of changing
+weights. This rule makes no claim of optimal balance or minimal movement.
+
+[TargetSearch.v](../proofs/local-root/TargetSearch.v) checks the count,
+constructive split for any preference, distinct targets on a unique roster,
+and equivalence to the truncated arrays given a sorted, multiplicity-preserving
+merge. Its recursive picker is a specification. The indexed implementation
+must skip empty branches and use cached child counts to get the stated work
+bound. The proof does not check physical aliases, the merge implementation,
+role symmetry, pricing, real failure independence or reservation races.
+
+### When a count cannot decide
+
+- **Different roles.** If parity can go only on A but data fits A or B,
+  assigning data to A first can strand parity. For independent role-to-disk
+  eligibility with nested caps, use an integral flow: source to one vertex
+  per part with unit capacity, eligible edges to disks, then unit disk
+  edges up the capped hierarchy to the sink. Require flow equal to the full width. Residual
+  paths can move data to B. A short flow on a truncated candidate graph
+  is not proof of impossibility.
+- **Crossing constraints.** A power feed crossing racks, a correlated loss
+  set, or several objects competing for the last append run invalidates the
+  simple recurrence. Use counts as upper bounds only when they relax the
+  constraints. Try the most restricted remaining part first. Record the
+  remaining candidates, tentative debits and undo point per depth. Prune
+  only on a proved violation. Validate complete assignments, including
+  required unions of losses, metadata and the physical plan. Bound each
+  slice by memory, candidates and time. Worst-case search can be exponential.
+  Refuse unsupported policy complexity at policy admission, not after
+  accepting a write.
+- **Partial or stale evidence.** Resume from a bounded cursor on the same
+  revision or restart on a new one. An incomplete search or stale remote
+  advertisement is neither an allocation nor `ENOSPC`. A remote summary
+  may show capacity already delegated to this owner. Otherwise obtain exact
+  grants, revalidate the entire plan and bind it to publication. Release
+  provisional holds on proven abort. Resolve uncertainty before reusing them.
+  Never require another unbounded search to finish an accepted write.
+
+Distinguish a physically full member from an impossible protection rule by
+checking structural eligibility separately. Do not infer permanent failure
+from missing topology, a transiently fenced device, or exhausted planning
+credit. An exact rejection applies only to that view and request shape.
+
+## Change policy without rewriting history
+
+Start with creation only. Refuse edits to populated datasets until the
+following transition works through both engines. Report requested, active,
+and observed protection separately through `tidefsctl` and runtime state.
+Show the blocking constraint, affected views and remaining migration work.
+
+- **Prepare:** persist the target revision and cursor against the active
+  root. Keep the old promise. During convergence, new writes must satisfy
+  both policies, or quiesce writes before beginning. Refuse if staging,
+  recovery and retirement cannot be funded together.
+- **Move:** copy and verify bounded regions. Check exact source generation
+  and policy at install. If an overlapping write won, discard the stale
+  proposal after terminal I/O and reconsider just that region. A staged copy
+  is unreachable until selected. A partially converted graph must retain
+  the active guarantee after every crash. An incompatible move needs separate
+  private staging, not a period of weaker protection.
+- **Activate:** select the new policy and the completely covered live root
+  together. After a cut, resume the selected transition or observe its
+  completion. Never infer completion from an empty worker queue. Cancellation
+  before activation keeps the old promise. Reversing an activated change is
+  another protected transition.
+- **Retire:** snapshots keep the original binding. A clone can share only
+  qualifying immutable references. A stronger clone or restore must copy
+  insufficiently protected objects before publication or refuse. Keep prior
+  receipts, pins and physical ranges through readers, replay, snapshots,
+  clones and outstanding workers. Deduplication must preserve every owner's
+  constraints or use separate objects. Recompute the common obligation only
+  when the last dependent reference leaves.
+
+### Finish a live upgrade without restarting the walk
+
+For the first one-copy to two-copy trial, pin the exact live root at prepare.
+Walk its immutable dependencies in a deterministic order, including maps,
+receipts and replay. Persist a bounded traversal cursor under the selected
+transition, not a second list of every block. Bind the walk to the dataset,
+source root, target revision and topology. Drain prior writers or prove that
+their pending installs obey the transition. Charge the pinned graph and
+the peak overlap. If that cannot fit, refuse before starting.
+
+The cursor separates old references already settled from those still to
+check. Enforce two rules at the common publication boundary:
+
+1. A live edit may keep an exact current reference or remove it. Any new
+   reference must satisfy both policies, even if it reuses old bytes through
+   a clone, replay or deduplication. Reattaching an old snapshot reference
+   behind the cursor counts as new. Do not equate references by digest alone.
+2. Advance only after checking that the exact occurrence now meets the target
+   or no longer belongs to the live view. Use a stable logical key and
+   version, not a physical page slot. Replacing a parent does not establish
+   that its children disappeared. When a map splits, prove that all retained
+   slices remain tracked or qualify them as new. Select the cursor with the
+   changed root or later against its verified successor, never ahead of it.
+
+Suppose a snapshot holds block `x` and a worker copies `x` while the writer
+replaces it with `y`. Reject the stale install. Check `y` under both policies.
+The live walk can now pass `x`; the snapshot still owns its old copy. Restoring
+`x` without qualifying it would make an empty cursor lie about coverage.
+
+[PolicyUpgrade.v](../proofs/local-root/PolicyUpgrade.v) proves that every
+unqualified live occurrence stays in the unvisited suffix across arbitrary
+such edits. At the end, the live view and retained views satisfy their own
+loss cases **provided** common dependencies cover the target and retained
+views remain protected. The proof assumes complete enumeration, stable
+reference identity, correct admission checks and fixed failure domains.
+It does not prove a disk cursor or worker progress. Stop on lost evidence or
+topology change. Recheck shared coverage and physical health before selecting
+activation. Until that selection, report the old policy as active, even at
+zero remaining entries. Report snapshot protection and reclaim separately.
+
+A topology change is not a policy edit. Check the projected loss envelope
+for planned evacuation, rebuild, and rebalancing before removing the old
+target. On actual loss, report diminished protection, preserve the original
+requirement, and block new writes that cannot meet it. Rebuilding does not
+make partial protection the new default.
+
+Implement the cutover under the [unreleased authority rule](UNRELEASED_AUTHORITY_POLICY.md#core-rule).
+Change writers, readers, recovery, native and guest consumers, tests and
+fixtures together. Remove replaced Pool data-policy decisions. Retain the
+separate bootstrap and physical roster checks. Do not add a format version,
+a second reader, or a new storage mode. Take work from the
+[product backlog](PRODUCT_BACKLOG.md#delivery-order).

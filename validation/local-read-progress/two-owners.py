@@ -4,6 +4,7 @@
 
 import argparse
 from contextlib import ExitStack
+import fcntl
 import os
 from pathlib import Path
 from select import select
@@ -46,7 +47,7 @@ class Pool:
 
     def mount(self, phase, *flags, **env):
         with (self.row / f'{phase}.log').open('xb') as log:
-            self.owner = sp.Popen([self.cli, 'pool', 'mount', self.name, self.mnt,
+            self.owner = sp.Popen([self.cli, 'pool', 'import', self.name, '--foreground', '--mountpoint', self.mnt,
                                    '--active-worker-limit', '2', *flags, '--devices', self.member],
                                   stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT, env=self.env | env)
         deadline = time.monotonic() + 15
@@ -97,7 +98,7 @@ class Pool:
         self.ready.unlink(missing_ok=True)
         kind = 'read' if self.payload == PAYLOAD else 'read-replaced'
         self.reader = sp.Popen([sys.executable, Path(__file__).with_name('run.py'), 'actor',
-                                kind, self.child / 'payload'], env=self.env,
+                                kind, self.child / 'payload', '0', '0', str(len(self.payload)), ''], env=self.env,
                                stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
         assert select([self.reader.stdout], [], [], 5)[0]
         assert self.reader.stdout.readline() == b'open\n'
@@ -172,15 +173,15 @@ def setup_policy(policy):
     directory = runtime / 'worker-slots'
     directory.mkdir(mode=0o755)
     (directory / 'limit').write_text({'zero': '0', 'invalid': 'oops'}.get(policy, '2') + '\n')
-    if policy in ('join', 'kill', 'missing'):
+    if policy in ('join', 'kill', 'headroom', 'missing'):
         (directory / 'slot-0').touch(exist_ok=False)
-    if policy in ('join', 'kill'):
+    if policy in ('join', 'kill', 'headroom'):
         (directory / 'slot-1').touch(exist_ok=False)
+    return directory
 
 
 def main(cli, scratch, policy):
-    if policy:
-        setup_policy(policy)
+    slots = setup_policy(policy) if policy else None
     env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
     env.pop('LD_PRELOAD', None)
     with tempfile.TemporaryDirectory(prefix='two-worker-owners-', dir=scratch) as root:
@@ -196,13 +197,31 @@ def main(cli, scratch, policy):
                 for pool in (a, b):
                     cleanup.callback(pool.close)
                     pool.prepare()
-                a.start_read()
-                if policy in ('zero', 'invalid', 'missing'):
+                if policy == 'headroom':
+                    # Model an optional permit in a different owner. Do not
+                    # enable rebake or make its member perform any I/O.
+                    assert slots is not None
+                    with (slots / 'slot-0').open('rb') as held, (slots / 'slot-1').open('rb') as free:
+                        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        a.start_read()
+                        a.finish_read(worker=False)
+                        b.start_read()
+                        b.finish_read(worker=False)
+                        # The two-slot refusals must not strand the free slot.
+                        fcntl.flock(free, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    b.open_reader()
+                    b.start_read()
+                    b.wait_worker()
+                    b.finish_read()
+                    a.recover(kill=False)
+                elif policy in ('zero', 'invalid', 'missing'):
+                    a.start_read()
                     a.finish_read(worker=False)
                     b.start_read()
                     b.finish_read(worker=False)
                     a.recover(kill=False)
                 else:
+                    a.start_read()
                     a.wait_worker()
                     b.start_read()
                     if policy:
@@ -238,7 +257,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
-    parser.add_argument('--node-policy', choices=('join', 'kill', 'zero', 'invalid', 'missing'))
+    parser.add_argument('--node-policy', choices=('join', 'kill', 'headroom', 'zero', 'invalid', 'missing'))
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error('run as root in a disposable Linux FUSE guest')

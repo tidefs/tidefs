@@ -1,7 +1,7 @@
 # TideFS K7-VAL: kmod-posix-vfs out-of-tree kernel module Makefile.
 #
 # Usage (from repo root):
-#   KDIR=/path/to/linux-7.0-source O=/path/to/linux-7.0-build \
+#   KDIR=/path/to/linux-source O=/path/to/linux-build \
 #     MO=/path/to/module-out/posix-vfs KBUILD_JOBS=8 \
 #     make -j8 -C crates/tidefs-kmod-posix-vfs
 #
@@ -17,7 +17,7 @@ tidefs_posix_vfs-y := tidefs_posix_vfs_main.o tidefs_posix_vfs_shim.o
 OBJECT_FILES_NON_STANDARD_tidefs_posix_vfs_main.o := y
 else
 # Outside kbuild: delegate to the kernel build system
-KDIR ?= /root/ai/state/tidefs/kernel-dev/hot-loop/linux-7.0/build
+KDIR ?= /lib/modules/$(shell uname -r)/build
 KBUILD_JOBS ?= 8
 LLVM ?= 1
 O ?=

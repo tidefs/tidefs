@@ -106,15 +106,16 @@ const RAW_RETIREMENT_ATTEMPTS_PER_FRONTIER: usize = 8;
 #[derive(Debug)]
 struct RawCheckpointAttempts {
     frontier: (u64, u64),
-    retirements: Vec<[u8; 32]>,
+    ordinary_spent: bool,
+    requests: Vec<[u8; 32]>,
 }
 
 // Only the attempt made by this caller can be refunded; a prior no-fit
 // at the same frontier must still suppress repetition.
 pub(crate) struct RawCheckpointAttempt {
     frontier: (u64, u64),
-    previous: bool,
-    retirement: Option<[u8; 32]>,
+    previous_ordinary: Option<bool>,
+    request: Option<[u8; 32]>,
 }
 
 /// A tentative inventory under the caller's exclusive Pool ownership.
@@ -126,6 +127,7 @@ pub(crate) struct RawCheckpointPlan {
     index: StoreIndex,
     retained_retirements: BTreeSet<u64>,
     mirror_omissions: RawMirrorOmissions,
+    group: raw_inventory::AllocationGroup,
     completed: Vec<ReclaimObjectKey>,
     omitted_keys: Vec<ObjectKey>,
     omitted: usize,
@@ -148,6 +150,7 @@ enum RawReceiptLocationCheck {
 
 #[cfg(test)]
 thread_local! {
+    pub(crate) static BLOCK_STORE_OPEN_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static FAIL_BATCH_READBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     #[cfg(target_os = "linux")]
     static SHORT_CHECKPOINT_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -255,7 +258,7 @@ type StoreHistory = BTreeMap<ObjectKey, Vec<ObjectLocation>>;
 // Exact encoded receipt digest, keyed by logical immutable object. A witness
 // owns no physical range and does not authorize ordinary reads or repair.
 pub(crate) type RawMirrorOmissions = BTreeMap<ObjectKey, [u8; 32]>;
-type BlockIndexScan = (StoreIndex, StoreHistory, BTreeSet<u64>, u64, u64, RawMirrorOmissions);
+type BlockIndexScan = (StoreIndex, StoreHistory, BTreeSet<u64>, u64, u64, RawMirrorOmissions, raw_inventory::AllocationGroup);
 type IndexCheckpoint = Option<(StoreIndex, StoreHistory, u64)>;
 
 pub(crate) use raw_receipt_wire::BlockStoreIdentity;
@@ -292,6 +295,8 @@ const _: () = assert!(DESTROY_INTENT_OFFSET >=
     BLOCK_DEVICE_DATA_REGION_OFFSET + BLOCK_DATA_FORMAT_HEADER_SIZE);
 
 mod raw_framing_window;
+#[cfg(feature = "root-bound-allocation-trial")]
+pub(crate) mod raw_allocation_group;
 mod raw_inventory;
 mod raw_inventory_wire;
 mod raw_member_wire;
@@ -1126,6 +1131,7 @@ pub struct LocalObjectStore {
     // Exact PUT births authorized by committed raw Pool retirement, not by ordinary DELETE.
     retired_raw_births: BTreeSet<u64>,
     raw_mirror_omissions: RawMirrorOmissions,
+    raw_allocation_group: raw_inventory::AllocationGroup,
     receipt_bound_physical_lifetimes: BTreeMap<ReclaimObjectKey, ReceiptBoundPhysicalLifetime>,
     pub(crate) next_sequence: u64,
     replay: ReplayReport,
@@ -1922,12 +1928,16 @@ impl LocalObjectStore {
         pool_bound: bool,
         framing_read: RawPositionedIo,
     ) -> Result<BlockIndexScan> {
-        let (mut index, mut history, mut retired_raw_births, next_sequence, mirror_omissions) = checkpoint
+        let (mut index, mut history, mut retired_raw_births, next_sequence, mirror_omissions, group) = checkpoint
             .map(raw_inventory::decode)
             .transpose()?
             .unwrap_or_default();
         let canonical_receipt_key = crate::pool::canonical_root_receipt_key();
         let mut next_sequence = next_sequence.max(1);
+        if group.as_ref().is_some_and(|g| sealed.iter().chain(std::iter::once(&(active.start..active.end)))
+            .any(|range| range.start < g.end && g.start < range.end)) {
+            return Err(StoreError::InvalidOptions { reason: "raw replay intersects the detached allocation group" });
+        }
         let sealed_count = sealed.len();
         let mut cursor = active.start;
         let mut window = (pool_bound && matches!(framing_read, RawPositionedIo::Recovery))
@@ -2054,7 +2064,7 @@ impl LocalObjectStore {
                 });
             }
         }
-        Ok((index, history, retired_raw_births, next_sequence, cursor, mirror_omissions))
+        Ok((index, history, retired_raw_births, next_sequence, cursor, mirror_omissions, group))
     }
 
     fn raw_receipt_birth(
@@ -3232,7 +3242,9 @@ impl LocalObjectStore {
         }
         let receipt_selection =
             raw_receipt_selection::Selection::recover(&file, &device_path, header.identity)?;
-        let (mut index, history, retired_raw_births, next_sequence, current_offset, raw_mirror_omissions) =
+        #[cfg(test)]
+        BLOCK_STORE_OPEN_SCANS.with(|count| count.set(count.get() + 1));
+        let (mut index, history, retired_raw_births, next_sequence, current_offset, raw_mirror_omissions, raw_allocation_group) =
             Self::scan_block_device_for_index(
                 &file,
                 &device_path,
@@ -3288,6 +3300,7 @@ impl LocalObjectStore {
             history,
             retired_raw_births,
             raw_mirror_omissions,
+            raw_allocation_group,
             receipt_bound_physical_lifetimes,
             next_sequence,
             replay: ReplayReport::default(),
@@ -3658,6 +3671,7 @@ impl LocalObjectStore {
             history,
             retired_raw_births: BTreeSet::new(),
             raw_mirror_omissions: BTreeMap::new(),
+            raw_allocation_group: None,
             receipt_bound_physical_lifetimes,
             current_io_class: IoClass::AsyncData,
             next_sequence,
@@ -6743,6 +6757,21 @@ impl LocalObjectStore {
         self.history.get(&key).map_or(&[], Vec::as_slice)
     }
 
+    /// No current slot and no historical birth without a replayed raw
+    /// retirement. Ordinary deletes leave history but do not prove this.
+    pub(crate) fn raw_slot_retired_or_missing(&self, key: ObjectKey) -> bool {
+        self.location_of(key).is_none()
+            && self.version_locations(key).iter()
+                .all(|birth| self.retired_raw_births.contains(&birth.sequence))
+    }
+
+    /// Unlike `raw_slot_retired_or_missing`, this says nothing about older
+    /// history. Use only to defer a nomination, never as omission authority.
+    pub(crate) fn raw_slot_ends_in_retirement(&self, key: ObjectKey) -> bool {
+        self.location_of(key).is_none() && self.version_locations(key).last()
+            .is_some_and(|birth| self.retired_raw_births.contains(&birth.sequence))
+    }
+
     /// Receipt births admissible as historical Pool evidence on this member.
     /// A staged canonical receipt is not evidence, even with a durable frame.
     /// Stop at a reclaimed or corrupt ancestor rather than interpreting an
@@ -7612,6 +7641,10 @@ impl LocalObjectStore {
     /// payload checksum, footer, integrity trailer, location identity and
     /// configured read checksum from these persisted bytes.
     pub(crate) fn load_prepublication_batch_readback(&mut self) -> Result<()> {
+        self.load_prepublication_readback(RecordKind::Put, RawPositionedIo::Recovery)
+    }
+
+    fn load_prepublication_readback(&mut self, kind: RecordKind, read: RawPositionedIo) -> Result<()> {
         #[cfg(test)]
         if self.prepublication_readback_range.is_some()
             && FAIL_BATCH_READBACK.with(|armed| armed.replace(false))
@@ -7621,10 +7654,6 @@ impl LocalObjectStore {
                 io::Error::other("injected batch readback failure"),
             ));
         }
-        self.load_prepublication_readback(RecordKind::Put, RawPositionedIo::Recovery)
-    }
-
-    fn load_prepublication_readback(&mut self, kind: RecordKind, read: RawPositionedIo) -> Result<()> {
         self.prepublication_readback_bytes.clear();
         self.prepublication_readback_records.clear();
         let mut first_error = None;
@@ -8567,6 +8596,17 @@ impl LocalObjectStore {
         self.has_synchronous_record_appends()
             && self.can_use_raw_prefix_barrier(self.next_sequence)
             && self.fits_raw_checkpoint_prefix(encoded_upper_bound)
+    }
+
+    /// Root-only retirement may cross a serial span seal. Each existing
+    /// phase barrier can seal once. The bytes are still read back in the
+    /// same replay epoch (zero), and the root prices its own barriers.
+    pub(crate) fn serial_raw_deletion_seal_reserve(&self, phases: u64, successor_barriers: u64) -> Option<u64> {
+        (self.has_synchronous_record_appends()
+            && self.can_use_raw_prefix_barrier(self.next_sequence)
+            && self.raw_receipt_selection.is_some_and(|choice| !choice.needs_repair()))
+            .then_some(())?;
+        self.raw_span?.serial_seal_reserve(phases, successor_barriers)
     }
 
     /// Read and authenticate the installed batch, then prove it covers the
@@ -10340,7 +10380,8 @@ impl LocalObjectStore {
     }
 
     pub(crate) fn raw_online_checkpoint_needed(&self) -> bool {
-        self.raw_checkpoint_attempts().is_none() && self.raw_online_checkpoint_has_pressure(raw_span::TARGET)
+        self.raw_checkpoint_attempts().is_none_or(|attempt| !attempt.ordinary_spent)
+            && self.raw_online_checkpoint_has_pressure(raw_span::TARGET)
     }
 
     pub(crate) fn raw_read_pins_active(&self) -> bool {
@@ -10353,7 +10394,7 @@ impl LocalObjectStore {
 
     fn raw_request_checkpoint_due(&self, demand: u64) -> bool {
         self.raw_checkpoint_attempts().is_none_or(|attempt| {
-            attempt.retirements.len() < RAW_RETIREMENT_ATTEMPTS_PER_FRONTIER
+            attempt.requests.len() < RAW_RETIREMENT_ATTEMPTS_PER_FRONTIER
         }) && !self.raw_read_pins_active() && self.raw_online_checkpoint_has_pressure(demand)
     }
 
@@ -10399,15 +10440,23 @@ impl LocalObjectStore {
     pub(crate) fn begin_raw_online_checkpoint(
         &mut self, retirement: Option<[u8; 32]>,
     ) -> Option<RawCheckpointAttempt> {
-        self.begin_raw_checkpoint_for_request(retirement, raw_span::TARGET)
+        self.begin_raw_checkpoint_attempt(retirement, raw_span::TARGET, true)
     }
 
-    pub(crate) fn begin_raw_checkpoint_for_request(
-        &mut self, retirement: Option<[u8; 32]>, demand: u64,
+    pub(crate) fn begin_raw_grant_checkpoint(
+        &mut self, request: [u8; 32], demand: u64,
     ) -> Option<RawCheckpointAttempt> {
-        if let Some(request) = retirement {
+        // A no-fit for this exact demand does not establish that the
+        // ordinary checkpoint, with different retirement evidence, cannot fit.
+        self.begin_raw_checkpoint_attempt(Some(request), demand, false)
+    }
+
+    fn begin_raw_checkpoint_attempt(
+        &mut self, request: Option<[u8; 32]>, demand: u64, spend_ordinary: bool,
+    ) -> Option<RawCheckpointAttempt> {
+        if let Some(request) = request {
             if !self.raw_request_checkpoint_due(demand.max(raw_span::TARGET))
-                || self.raw_checkpoint_attempts().is_some_and(|attempt| attempt.retirements.contains(&request))
+                || self.raw_checkpoint_attempts().is_some_and(|attempt| attempt.requests.contains(&request))
             {
                 return None;
             }
@@ -10416,21 +10465,28 @@ impl LocalObjectStore {
         }
         let active = self.raw_span?;
         let frontier = (self.next_sequence, active.epoch());
-        let previous = self.raw_checkpoint_attempts().is_some();
-        if !previous {
-            self.raw_checkpoint_attempt = Some(RawCheckpointAttempts { frontier, retirements: Vec::new() });
+        let previous_ordinary = self.raw_checkpoint_attempts().map(|attempt| attempt.ordinary_spent);
+        if previous_ordinary.is_none() {
+            self.raw_checkpoint_attempt = Some(RawCheckpointAttempts {
+                frontier, ordinary_spent: false, requests: Vec::new(),
+            });
         }
-        self.raw_checkpoint_attempt.as_mut().unwrap().retirements.extend(retirement);
-        Some(RawCheckpointAttempt { frontier, previous, retirement })
+        let history = self.raw_checkpoint_attempt.as_mut().unwrap();
+        history.ordinary_spent |= spend_ordinary;
+        history.requests.extend(request);
+        Some(RawCheckpointAttempt { frontier, previous_ordinary, request })
     }
 
     pub(crate) fn refund_raw_checkpoint_attempt(&mut self, attempt: RawCheckpointAttempt) {
         let history = self.raw_checkpoint_attempt.as_mut().expect("begun checkpoint attempt");
         assert_eq!(history.frontier, attempt.frontier);
-        if !attempt.previous {
+        let Some(previous) = attempt.previous_ordinary else {
             self.raw_checkpoint_attempt = None;
-        } else if let Some(request) = attempt.retirement {
-            assert_eq!(history.retirements.pop(), Some(request));
+            return;
+        };
+        history.ordinary_spent = previous;
+        if let Some(request) = attempt.request {
+            assert_eq!(history.requests.pop(), Some(request));
         }
     }
 
@@ -10454,7 +10510,16 @@ impl LocalObjectStore {
         retire_store_usage: bool,
     ) -> Result<Option<RawCheckpointPlan>> {
         self.plan_raw_checkpoint_with_omissions(protected_exact_locations, online, latest,
-            unreachable, verified_ceiling, retire_store_usage, self.raw_mirror_omissions.clone(), None)
+            unreachable, verified_ceiling, retire_store_usage, self.raw_mirror_omissions.clone(), &BTreeMap::new(), None)
+    }
+
+    pub(crate) fn raw_named_birth_held(&self, key: ObjectKey) -> bool {
+        let logical = ReclaimObjectKey(*key.as_bytes());
+        self.snapshot_extent_pin_set.is_pinned(&logical)
+            || self.dead_object_reclaim_queue.entry(&logical).is_some()
+            || self.version_locations(key).iter().any(|location| {
+                self.dead_object_reclaim_queue.entry(&receipt_bound_physical_lifetime_id(key, *location)).is_some()
+            })
     }
 
     pub(crate) fn raw_mirror_omissions(&self) -> &RawMirrorOmissions {
@@ -10469,7 +10534,7 @@ impl LocalObjectStore {
             .ok_or(StoreError::InvalidOptions { reason: "mirror omissions require a settled raw inventory" })?;
         let (_, _, checkpoint) = active.verify_checkpoint_predecessor(
             &self.current_file, &self.root, self.capacity_bytes())?;
-        let (_, _, _, _, actual) = raw_inventory::decode(checkpoint.ok_or(
+        let (_, _, _, _, actual, _) = raw_inventory::decode(checkpoint.ok_or(
             StoreError::InvalidOptions { reason: "mirror omission inventory is absent" })?)?;
         if actual != self.raw_mirror_omissions {
             return Err(StoreError::InvalidOptions { reason: "selected raw mirror omissions changed" });
@@ -10487,6 +10552,7 @@ impl LocalObjectStore {
         verified_ceiling: Option<ObjectLocation>,
         retire_store_usage: bool,
         mut mirror_omissions: RawMirrorOmissions,
+        verified_rebuild_receipts: &BTreeMap<ObjectKey, ObjectLocation>,
         grant_demand: Option<u64>,
     ) -> Result<Option<RawCheckpointPlan>> {
         self.ensure_writable("plan raw member inventory")?;
@@ -10515,37 +10581,29 @@ impl LocalObjectStore {
             ));
         }
         let mut omitted_keys = Vec::new();
+        let mut retired_live_pair = false;
         for &(key, receipt) in unreachable {
             // Pair removal is indivisible. Do not orphan any held birth or
             // consume a lower queue row without its own release evidence.
             if [key, receipt].into_iter().any(|key| {
-                let logical = ReclaimObjectKey(*key.as_bytes());
-                self.snapshot_extent_pin_set.is_pinned(&logical)
-                    || self.dead_object_reclaim_queue.entry(&logical).is_some()
-                    || self.history.get(&key).is_some_and(|versions| {
-                        versions.iter().any(|location| {
-                            exact.contains(location)
-                                || self
-                                    .dead_object_reclaim_queue
-                                    .entry(&receipt_bound_physical_lifetime_id(key, *location))
-                                    .is_some()
-                        })
-                    })
+                self.raw_named_birth_held(key) || self.version_locations(key).iter().any(|loc| exact.contains(loc))
             }) {
                 continue;
             }
-            // Only exact, currently selected immutable pairs, or a wholly
-            // absent pair on retry. Do not erase unverified raw history.
-            if self.history.get(&key).map_or(0, Vec::len)
-                != usize::from(self.index.read().unwrap().contains_key(&key))
-                || self.history.get(&receipt).map_or(0, Vec::len)
-                    != usize::from(self.index.read().unwrap().contains_key(&receipt))
-                || self.index.read().unwrap().contains_key(&key) != self.index.read().unwrap().contains_key(&receipt)
-            {
-                continue;
-            }
+            // No unverified history may disappear. A retained rebuild source
+            // has one exact extra receipt before its indexed successor.
+            let indexed = (self.location_of(key), self.location_of(receipt));
+            let eligible = match (self.version_locations(key), self.version_locations(receipt)) {
+                ([], []) => indexed == (None, None),
+                ([body], [copy]) => indexed == (Some(*body), Some(*copy)),
+                ([body], [old, current]) => indexed == (Some(*body), Some(*current))
+                    && body.sequence < old.sequence && old.sequence < current.sequence
+                    && verified_rebuild_receipts.get(&key) == Some(old),
+                _ => false,
+            };
+            if !eligible { continue; }
             for k in [key, receipt] {
-                projected.remove(&k);
+                retired_live_pair |= projected.remove(&k).is_some();
                 projected_index.remove(&k);
             }
             omitted_keys.push(key);
@@ -10607,7 +10665,8 @@ impl LocalObjectStore {
         let Some(payload_len) = inventory_layout.encoded_len(&projected, &mirror_omissions) else {
             return Ok(None);
         };
-        let payload_len = payload_len as u64;
+        let group = self.raw_allocation_group.clone();
+        let payload_len = payload_len as u64 + if group.is_some() { 16 } else { 0 };
         let staging = active.checkpoint_staging_gaps(
             self.current_offset,
             limit,
@@ -10636,18 +10695,20 @@ impl LocalObjectStore {
                     let len = Self::checked_record_total_len_u64(record.payload_len);
                     (record.record_offset..record.record_offset + len, !pinned && !exact.contains(record))
                 })
-            }).collect();
+            }).chain(group.iter().cloned().map(|range| (range, false))).collect();
             let pressure_floor = if let Some(width) = required {
                 Some(width)
-            } else if !omitted_keys.is_empty() && self.initial_raw_append_exhausted() {
+            } else if retired_live_pair && self.pool_member_append_capacity()
+                .is_some_and(|(capacity, left)| data_append_credit(capacity, left) == 0)
+            {
                 let capacity = limit.saturating_sub(Self::block_device_data_start());
                 let credit = |width: u64| {
                     data_append_credit(capacity, width.saturating_sub(RECORD_HEADER_LEN_U64))
                 };
                 let overhead = limit - credit(limit);
-                // A few bytes above reserve cannot carry ordinary file
-                // writes. Apply the same useful floor to the direct plan
-                // as to the one-time activation copy.
+                // Reopen an exhausted data window, including after a prior
+                // checkpoint. Only exact physical retirement can justify
+                // this copy, not an already absent queue acknowledgement.
                 (credit(direct) < raw_span::ACTIVATION_DATA_FLOOR)
                     .then_some(overhead + raw_span::ACTIVATION_DATA_FLOOR)
             } else {
@@ -10702,20 +10763,21 @@ impl LocalObjectStore {
         }
         // Relocation changes addresses, not the set of fixed-width rows.
         // Only the inventory that will be installed needs encoding or a digest.
-        let payload = raw_inventory::encode(
+        let payload = raw_inventory::encode_with_group(
             inventory_layout,
             &projected_index,
             &projected,
             &retained_retirements,
             self.next_sequence,
             &mirror_omissions,
+            &group,
         )?.filter(|bytes| bytes.len() as u64 == payload_len)
             .ok_or(StoreError::InvalidOptions {
                 reason: "final raw checkpoint differs from its planned inventory length",
             })?;
         let transition = active.checkpoint_transition(descriptor, window, payload)?;
         Ok(Some(RawCheckpointPlan {
-            transition, projected, index: projected_index, retained_retirements, mirror_omissions,
+            transition, projected, index: projected_index, retained_retirements, mirror_omissions, group,
             completed, omitted_keys, omitted, copies, online, epoch: active.epoch(),
             frontier: (self.current_offset, self.next_sequence),
         }))
@@ -10754,7 +10816,7 @@ impl LocalObjectStore {
             return Ok((0, 0));
         }
         let RawCheckpointPlan {
-            transition, projected, index: projected_index, retained_retirements, mirror_omissions,
+            transition, projected, index: projected_index, retained_retirements, mirror_omissions, group,
             completed, omitted_keys, omitted, copies, online, ..
         } = plan;
         let lifetimes = build_receipt_bound_physical_lifetime_index(&projected)?;
@@ -10824,6 +10886,7 @@ impl LocalObjectStore {
         self.history = projected;
         self.retired_raw_births = retained_retirements;
         self.raw_mirror_omissions = mirror_omissions;
+        self.raw_allocation_group = group;
         self.receipt_bound_physical_lifetimes = lifetimes;
         Ok((checkpoint_bytes, omitted))
     }
@@ -10870,7 +10933,7 @@ impl LocalObjectStore {
         if online {
             self.verify_live_checkpoint_receipt_selector()?;
         }
-        let (mut index, history, retired, sequence, end, omissions) = Self::scan_block_device_for_index(
+        let (mut index, history, retired, sequence, end, omissions, group) = Self::scan_block_device_for_index(
             &self.current_file,
             &self.root,
             sealed,
@@ -10891,6 +10954,7 @@ impl LocalObjectStore {
             || history != self.history
             || retired != self.retired_raw_births
             || omissions != self.raw_mirror_omissions
+            || group != self.raw_allocation_group
             || sequence != self.next_sequence
         {
             return Err(self.raw_checkpoint_prefix_changed(online));
@@ -10987,13 +11051,9 @@ impl LocalObjectStore {
             let birth = receipt.sequence.checked_sub(1).ok_or_else(invalid)?;
             let history = self.version_locations(key);
             let i = history.binary_search_by_key(&birth, |root| root.sequence).map_err(|_| invalid())?;
-            let root = history[i];
-            if root.record_offset.checked_add(Self::checked_record_total_len_u64(root.payload_len))
-                != Some(receipt.record_offset)
-            {
-                return Err(invalid());
-            }
-            root
+            // Inventory relocation preserves the exact birth, not physical
+            // adjacency. Pool verifies this frame against the selected receipt.
+            history[i]
         } else {
             return Err(invalid());
         };
@@ -11081,6 +11141,7 @@ impl LocalObjectStore {
                     })?;
                 Ok(record.record_offset..end)
             })
+            .chain(self.raw_allocation_group.iter().cloned().map(Ok))
             .collect()
     }
 
@@ -12656,8 +12717,8 @@ impl LocalObjectStore {
         Ok(record)
     }
 
-    /// Project only a settled selector with adjacent live payload and receipt
-    /// frames. A newer unselected payload is not a reason to search history.
+    /// Project a settled selector with consecutive indexed payload and receipt
+    /// births. A newer unselected payload is not a reason to search history.
     pub(crate) fn raw_replacement_predecessor_locations(
         &self, key: ObjectKey,
     ) -> Option<(ObjectLocation, ObjectLocation)> {
@@ -12666,11 +12727,50 @@ impl LocalObjectStore {
         }
         let chosen = self.raw_receipt_selection?.receipt()?;
         let (payload, receipt) = self.raw_evidence_locations(key, crate::pool::canonical_root_receipt_key())?;
+        // Inventory relocation preserves births but can move either frame
+        // independently. The caller verifies the exact indexed frames
+        // against the selector and receipt; never search hidden history here.
         (receipt.sequence == chosen.sequence
-            && payload.sequence.checked_add(1) == Some(receipt.sequence)
-            && payload.record_offset.checked_add(Self::checked_record_total_len_u64(payload.payload_len))
-                == Some(receipt.record_offset))
+            && payload.sequence.checked_add(1) == Some(receipt.sequence))
             .then_some((payload, receipt))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn relocate_indexed_root_for_test(&mut self, root: ObjectKey) -> ObjectLocation {
+        // Force one legal copy geometry, then exercise the actual install,
+        // readback, selector and inventory replay rather than editing the index.
+        let active = self.raw_span.unwrap();
+        let from = self.index_location(&root).unwrap();
+        let frame = Self::checked_record_total_len_u64(from.payload_len).next_multiple_of(raw_span::ALIGN);
+        let limit = self.capacity_bytes();
+        let gaps = active.checkpoint_staging_gaps(self.current_offset, limit,
+            self.raw_checkpoint_locations(&self.history).unwrap()).unwrap();
+        let gap = gaps.last().unwrap();
+        let at = gap.end - frame;
+        let to = ObjectLocation { record_offset: at, payload_offset: at + RECORD_HEADER_LEN_U64, ..from };
+        let mut projected = self.history.clone();
+        let versions = projected.get_mut(&root).unwrap();
+        assert_eq!(versions.last(), Some(&from));
+        *versions.last_mut().unwrap() = to;
+        let mut index = self.index.read().unwrap().clone();
+        assert_eq!(index.insert(root, to), Some(from));
+        let retained_retirements = self.retired_raw_births.clone();
+        let mirror_omissions = self.raw_mirror_omissions.clone();
+        let payload = raw_inventory::encode(raw_inventory::Layout::for_member(limit), &index,
+            &projected, &retained_retirements, self.next_sequence, &mirror_omissions).unwrap().unwrap();
+        let descriptor = at - raw_span::Active::checkpoint_metadata_bytes(payload.len() as u64).unwrap();
+        assert!(descriptor >= gap.start);
+        let window = raw_span::Active::checkpoint_window(limit, payload.len() as u64, descriptor,
+            self.raw_checkpoint_locations(&projected).unwrap()).unwrap();
+        let transition = active.checkpoint_transition(descriptor, window, payload).unwrap();
+        let plan = RawCheckpointPlan {
+            transition, projected, index, retained_retirements, mirror_omissions, group: None,
+            completed: Vec::new(), omitted_keys: Vec::new(), omitted: 0,
+            copies: vec![(from, to)], online: true, epoch: active.epoch(),
+            frontier: (self.current_offset, self.next_sequence),
+        };
+        assert!(self.install_raw_checkpoint(plan, &mut Vec::new(), None).unwrap().0 > 0);
+        to
     }
 
     pub(crate) fn raw_replacement_selection_digest(&self) -> Option<[u8; 32]> {
@@ -16282,6 +16382,99 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_import_matches_the_receipt_birth_then_repairs_the_independent_selectors() {
+        let dir = tempdir().unwrap();
+        let image = create_blank_block_image(&dir);
+        let old_image = dir.path().join("older-inventory.img");
+        let id = block_test_identity();
+        let options = StoreOptions::test_fast;
+        let open = |path: &Path| LocalObjectStore::open_block_device_writable_existing(path, options(), id);
+        let inspect = |path: &Path| LocalObjectStore::open_block_device_read_only_existing(
+            path, options(), id.pool_guid, id.device_guid,
+        );
+        let receipt = crate::pool::canonical_root_receipt_key();
+        let guard = ObjectKey::from_name(b"guard across both inventories");
+        let read_slots = |disk: &File| {
+            use super::raw_receipt_wire::OFFSETS;
+            use super::raw_span_wire::SELECTOR_LEN;
+            let spans = [raw_span::SELECTOR, raw_span::SELECTOR + raw_span::ALIGN].map(|offset| {
+                let mut bytes = [0; SELECTOR_LEN];
+                disk.read_exact_at(&mut bytes, offset).unwrap();
+                bytes
+            });
+            let receipts = std::array::from_fn::<_, { OFFSETS.len() }, _>(|slot| {
+                raw_receipt_selection::Selection::read_slot(disk, slot)
+            });
+            (spans, receipts)
+        };
+
+        OpenOptions::new().write(true).open(&image).unwrap().set_len(64 << 20).unwrap();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let mut writer = open(&image).unwrap();
+        writer.put(guard, b"retained guard").unwrap();
+        writer.put_pool_internal(receipt, b"predecessor").unwrap();
+        writer.sync_strict_pool_authority().unwrap();
+        assert!(writer.checkpoint_raw_inventory(&[]).unwrap().0 > 0);
+        let old = read_slots(&writer.current_file);
+        let old_birth = writer.index_location(&receipt).unwrap().sequence;
+        let old_epoch = writer.raw_span.unwrap().epoch();
+        drop(writer);
+        std::fs::copy(&image, &old_image).unwrap();
+
+        let check = |store: &LocalObjectStore, expected: &[u8], birth, epoch| {
+            assert_eq!(store.get(receipt).unwrap().as_deref(), Some(expected));
+            assert_eq!(store.get(guard).unwrap().as_deref(), Some(&b"retained guard"[..]));
+            assert_eq!(store.index_location(&receipt).unwrap().sequence, birth);
+            assert_eq!(store.raw_span.unwrap().epoch(), epoch);
+        };
+        check(&inspect(&old_image).unwrap(), b"predecessor", old_birth, old_epoch);
+
+        let mut writer = open(&image).unwrap();
+        writer.put_pool_internal(receipt, b"successor").unwrap();
+        writer.sync_strict_pool_authority().unwrap();
+        assert!(writer.checkpoint_raw_inventory(&[]).unwrap().0 > 0);
+        let new = read_slots(&writer.current_file);
+        let new_birth = writer.index_location(&receipt).unwrap().sequence;
+        let new_epoch = writer.raw_span.unwrap().epoch();
+        assert!(new_birth > old_birth && new_epoch > old_epoch);
+        drop(writer);
+        check(&inspect(&image).unwrap(), b"successor", new_birth, new_epoch);
+
+        let swap_receipts = |disk: &File, slots: &[_; 3]| {
+            for (slot, bytes) in slots.iter().enumerate() {
+                raw_receipt_selection::Selection::overwrite_slot(disk, slot, bytes);
+            }
+        };
+        let disk = OpenOptions::new().read(true).write(true).open(&old_image).unwrap();
+        swap_receipts(&disk, &new.1);
+        let mixed = read_slots(&disk);
+        // Even three agreeing receipt slots cannot select a missing birth.
+        for error in [inspect(&old_image).err().unwrap(), open(&old_image).err().unwrap()] {
+            assert!(matches!(error, StoreError::InvalidOptions {
+                reason: "selected raw canonical receipt birth is absent",
+            }));
+        }
+        assert_eq!(read_slots(&disk), mixed);
+
+        let disk = OpenOptions::new().read(true).write(true).open(&image).unwrap();
+        swap_receipts(&disk, &old.1);
+        // A later inventory can still serve an older selected birth it retains.
+        check(&inspect(&image).unwrap(), b"predecessor", old_birth, new_epoch);
+
+        disk.write_all_at(&[0; raw_span_wire::SELECTOR_LEN], raw_span::SELECTOR).unwrap();
+        raw_receipt_selection::Selection::overwrite_slot(&disk, 0, &[0; raw_receipt_wire::LEN]);
+        let torn = read_slots(&disk);
+        check(&inspect(&image).unwrap(), b"predecessor", old_birth, new_epoch);
+        assert_eq!(read_slots(&disk), torn);
+        let mut writer = open(&image).unwrap();
+        check(&writer, b"predecessor", old_birth, new_epoch);
+        writer.sync_strict_pool_authority().unwrap();
+        assert_eq!(read_slots(&disk), (new.0, old.1));
+        drop(writer);
+        check(&inspect(&image).unwrap(), b"predecessor", old_birth, new_epoch);
+    }
+
+    #[test]
     fn leased_raw_reads_hold_their_birth_until_checkpoint_can_run() {
         let dir = tempdir().unwrap();
         let image = create_blank_block_image(&dir);
@@ -17009,6 +17202,69 @@ mod block_device_open_tests {
     }
 
     #[test]
+    fn raw_checkpoint_ordinary_turn_survives_a_grant_refusal() {
+        let dir = tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        #[cfg(target_os = "linux")]
+        let image = match std::env::var_os("TIDEFS_TEST_GRANT_CHECKPOINT_MEMBER") {
+            Some(path) => {
+                use std::os::unix::fs::FileTypeExt;
+                let path = PathBuf::from(path);
+                assert!(path.metadata().unwrap().file_type().is_block_device());
+                path
+            }
+            None => image,
+        };
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&image, id).unwrap();
+        let options = block_options(48 << 20);
+        let mut store = LocalObjectStore::open_block_device_writable_existing(
+            &image, options.clone(), id,
+        ).unwrap();
+        let discarded = ObjectKey::from_name(b"released before a grant refusal");
+        let guard = ObjectKey::from_name(b"retained through the ordinary checkpoint");
+        store.put(discarded, &vec![0xb2; 40 << 20]).unwrap();
+        store.put(guard, b"retained bytes").unwrap();
+        store.delete_and_retire_raw_current(discarded).unwrap();
+        store.sync_strict_pool_authority().unwrap();
+        let birth = store.next_sequence;
+        let epoch = store.raw_span.unwrap().epoch();
+        let impossible = store.capacity_bytes();
+        let request = [7; 32];
+        let digest = || {
+            let mut reader = File::open(&image).unwrap().take(64 << 20);
+            let mut hasher = blake3::Hasher::new();
+            io::copy(&mut reader, &mut hasher).unwrap();
+            hasher.finalize()
+        };
+        let before = digest();
+        assert!(store.begin_raw_grant_checkpoint(request, impossible).is_some());
+        assert!(store.plan_raw_checkpoint_with_omissions(&[], true, &[], &[], None, false,
+            BTreeMap::new(), &BTreeMap::new(), Some(impossible)).unwrap().is_none());
+        assert!(store.begin_raw_grant_checkpoint(request, impossible).is_none());
+        assert_eq!(digest(), before);
+        assert!(store.raw_online_checkpoint_needed(), "the failed grant did not price ordinary turnover");
+
+        let interrupted = store.begin_raw_online_checkpoint(None).unwrap();
+        store.refund_raw_checkpoint_attempt(interrupted);
+        assert!(store.begin_raw_grant_checkpoint(request, impossible).is_none());
+        assert!(store.checkpoint_raw_online().unwrap() > 0);
+        assert_eq!(store.next_sequence, birth);
+        assert!(store.raw_span.unwrap().epoch() > epoch);
+        let new = ObjectKey::from_name(b"ordinary write after a grant refusal");
+        store.put(new, b"newly durable bytes").unwrap();
+        store.sync_strict_pool_authority().unwrap();
+        drop(store);
+        let cold = LocalObjectStore::open_block_device_read_only_existing(
+            &image, options, id.pool_guid, id.device_guid,
+        ).unwrap();
+        assert!(cold.version_locations_of(discarded).is_empty());
+        assert_eq!(cold.get(guard).unwrap().as_deref(), Some(&b"retained bytes"[..]));
+        assert_eq!(cold.get(new).unwrap().as_deref(), Some(&b"newly durable bytes"[..]));
+    }
+
+    #[test]
     fn raw_checkpoint_incomplete_read_keeps_prior_attempts_at_the_same_frontier() {
         let dir = tempdir().unwrap();
         let image = dir.path().join("member.img");
@@ -17301,6 +17557,239 @@ mod block_device_open_tests {
         for key in retained {
             assert_eq!(cold.get(key).unwrap().unwrap(), bytes);
         }
+    }
+
+    #[test]
+    fn raw_checkpoint_reopens_exhausted_inventory_with_scattered_copies() {
+        let dir = tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        let mut member = image;
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_SCATTERED_RETIREMENT_MEMBER") {
+            use std::os::unix::fs::FileTypeExt;
+            member = PathBuf::from(path);
+            assert!(member.metadata().unwrap().file_type().is_block_device());
+        }
+        let id = block_test_identity();
+        let options = block_options(64 << 20);
+        LocalObjectStore::initialize_block_device_bootstrap(&member, id).unwrap();
+        let open = || LocalObjectStore::open_block_device_writable_existing(&member, options.clone(), id).unwrap();
+        let cold = || LocalObjectStore::open_block_device_read_only_existing(&member, options.clone(), id.pool_guid, id.device_guid).unwrap();
+        let writer = open();
+        let step = 384 * 1024;
+        let at = |tile: u64| raw_span::DATA_START + raw_span::ALIGN + tile * step;
+        let descriptor = at(10);
+        let mut index = StoreIndex::default();
+        let mut history = StoreHistory::default();
+        let mut fixture = |name: &'static [u8], start: u64, end: u64, fill: u8| {
+            let key = ObjectKey::from_name(name);
+            let payload = vec![fill; (end - start - RECORD_OVERHEAD_BYTES) as usize];
+            let loc = ObjectLocation { key, segment_id: 0, record_offset: start,
+                payload_offset: start + RECORD_HEADER_LEN_U64, payload_len: payload.len() as u64,
+                sequence: writer.next_sequence + index.len() as u64, payload_checksum: checksum64(&payload) };
+            let header = RecordHeader { format_version: RECORD_FORMAT_VERSION, raw_window_epoch: 0,
+                raw_receipt_parent: None, raw_receipt_prepared: false, kind: RecordKind::Put,
+                sequence: loc.sequence, key, payload_len: loc.payload_len, payload_checksum: loc.payload_checksum,
+                compression_algorithm: 0 };
+            LocalObjectStore::write_inventory_only_put(&writer.current_file, &member, loc, header, &payload).unwrap();
+            index.insert(key, loc);
+            history.insert(key, vec![loc]);
+            loc
+        };
+        // Construct a cold-readable inventory with two bridges and one
+        // separately releasable pair. The two out-of-window copy lanes
+        // cannot hold both complete bridge frames in one contiguous pack.
+        let old_body = fixture(b"old body", at(0), at(2), 0x11);
+        let left = fixture(b"left bridge", at(2), at(3), 0x22);
+        let old_receipt = fixture(b"old receipt", at(3), at(6), 0x33);
+        let right = fixture(b"right bridge", at(6), at(7), 0x44);
+        let fixed = fixture(b"fixed window fence", descriptor + 2 * raw_span::ALIGN, at(12), 0x55);
+        fixture(b"lane separator A", at(14), at(15), 0x66);
+        fixture(b"lane separator B", at(16), at(17), 0x77);
+        fixture(b"end of member", at(18), writer.capacity_bytes(), 0x88);
+        let next = writer.next_sequence + index.len() as u64;
+        let layout = raw_inventory::Layout::for_member(writer.capacity_bytes());
+        let inventory = raw_inventory::encode(layout, &index, &history, &BTreeSet::new(), next, &BTreeMap::new()).unwrap().unwrap();
+        assert_eq!(raw_span::Active::checkpoint_metadata_bytes(inventory.len() as u64), Some(2 * raw_span::ALIGN));
+        let transition = writer.raw_span.unwrap().checkpoint_transition(descriptor, at(12)..at(13), inventory).unwrap();
+        transition.stage(&writer.current_file, &member, RawPositionedIo::Recovery).unwrap();
+        writer.current_file.sync_data().unwrap();
+        transition.publish(&writer.current_file, &member, RawPositionedIo::Recovery).unwrap();
+        drop(writer);
+
+        let mut owner = open();
+        let tail = ObjectKey::from_name(b"retained current replay prefix");
+        owner.put(tail, b"prior durable write").unwrap();
+        owner.sync_strict_pool_authority().unwrap();
+        let predecessor = owner.raw_span.unwrap();
+        assert_ne!(predecessor.epoch(), 0);
+        assert!(!predecessor.has_empty_checkpoint(owner.current_offset));
+        let (capacity, left_before) = owner.pool_member_append_capacity().unwrap();
+        assert_eq!(data_append_credit(capacity, left_before), 0);
+        let retiring = [(old_body.key, old_receipt.key)];
+        let declined = owner.plan_raw_checkpoint(&[fixed, right], true, &[], &retiring, None, false).unwrap().unwrap();
+        assert!(!declined.copies.iter().any(|(source, _)| *source == right));
+        assert!(data_append_credit(capacity, (declined.transition.next.end - declined.transition.next.start)
+            .saturating_sub(RECORD_HEADER_LEN_U64)) < raw_span::ACTIVATION_DATA_FLOOR);
+        let selected = owner.plan_raw_checkpoint(&[fixed], true, &[], &retiring, None, false).unwrap().unwrap();
+        let moved: BTreeMap<_, _> = selected.copies.iter().copied().collect();
+        assert_eq!(moved.keys().copied().collect::<BTreeSet<_>>(), [left, right].into());
+        let staging = predecessor.checkpoint_staging_gaps(owner.current_offset, owner.capacity_bytes(), owner.raw_checkpoint_locations(&owner.history).unwrap()).unwrap();
+        let lane = |record: ObjectLocation| staging.iter().position(|span| span.contains(&record.record_offset)).unwrap();
+        assert_ne!(lane(moved[&left]), lane(moved[&right]));
+        let before = cold();
+        assert_eq!(before.location_of(old_body.key), Some(old_body));
+        assert_eq!(before.location_of(old_receipt.key), Some(old_receipt));
+        assert_eq!(before.location_of(left.key), Some(left));
+        assert_eq!(before.location_of(right.key), Some(right));
+        drop(before);
+        let mut released = Vec::new();
+        assert!(owner.install_raw_checkpoint(selected, &mut released, None).unwrap().0 > 0);
+        assert_eq!(released, [old_body.key]);
+        let (_, remaining) = owner.pool_member_append_capacity().unwrap();
+        assert!(data_append_credit(capacity, remaining) >= raw_span::ACTIVATION_DATA_FLOOR);
+        let replacement = ObjectKey::from_name(b"admitted in the newly selected window");
+        let bytes = vec![0x99; raw_span::ACTIVATION_DATA_FLOOR as usize / 2];
+        owner.put(replacement, &bytes).unwrap();
+        owner.sync_strict_pool_authority().unwrap();
+        drop(owner);
+        let after = cold();
+        assert!(after.raw_span.unwrap().epoch() > predecessor.epoch());
+        assert!(after.version_locations_of(old_body.key).is_empty());
+        assert!(after.version_locations_of(old_receipt.key).is_empty());
+        assert_eq!(after.location_of(fixed.key), Some(fixed));
+        for (src, fill) in [(left, 0x22), (right, 0x44)] {
+            assert_eq!(after.location_of(src.key), Some(moved[&src]));
+            assert_eq!(after.get(src.key).unwrap().unwrap(), vec![fill; src.payload_len as usize]);
+        }
+        assert_eq!(after.get(tail).unwrap().as_deref(), Some(b"prior durable write".as_slice()));
+        assert_eq!(after.get(replacement).unwrap().unwrap(), bytes);
+        eprintln!("RAW-SCATTERED-RETIREMENT-LOOP-PASS");
+    }
+
+    #[test]
+    fn raw_checkpoint_stages_descriptor_in_a_smaller_gap() {
+        let dir = tempdir().unwrap();
+        let image = dir.path().join("member.img");
+        File::create(&image).unwrap().set_len(64 << 20).unwrap();
+        let mut member = image;
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_SCATTERED_RETIREMENT_MEMBER") {
+            use std::os::unix::fs::FileTypeExt;
+            member = PathBuf::from(path);
+            assert!(member.metadata().unwrap().file_type().is_block_device());
+        }
+        let id = block_test_identity();
+        let options = block_options(64 << 20);
+        LocalObjectStore::initialize_block_device_bootstrap(&member, id).unwrap();
+        let open = || LocalObjectStore::open_block_device_writable_existing(&member, options.clone(), id).unwrap();
+        let cold = || LocalObjectStore::open_block_device_read_only_existing(&member, options.clone(), id.pool_guid, id.device_guid).unwrap();
+        let writer = open();
+        let step = 384 * 1024;
+        let at = |tile: u64| raw_span::DATA_START + tile * step;
+        let descriptor = at(12);
+        let replay = at(22);
+        let mut index = StoreIndex::default();
+        let mut history = StoreHistory::default();
+        let mut fixture = |name: &'static [u8], start: u64, end: u64, fill: u8| {
+            let key = ObjectKey::from_name(name);
+            let payload = vec![fill; (end - start - RECORD_OVERHEAD_BYTES) as usize];
+            let loc = ObjectLocation { key, segment_id: 0, record_offset: start,
+                payload_offset: start + RECORD_HEADER_LEN_U64, payload_len: payload.len() as u64,
+                sequence: writer.next_sequence + index.len() as u64, payload_checksum: checksum64(&payload) };
+            let header = RecordHeader { format_version: RECORD_FORMAT_VERSION, raw_window_epoch: 0,
+                raw_receipt_parent: None, raw_receipt_prepared: false, kind: RecordKind::Put,
+                sequence: loc.sequence, key, payload_len: loc.payload_len, payload_checksum: loc.payload_checksum,
+                compression_algorithm: 0 };
+            LocalObjectStore::write_inventory_only_put(&writer.current_file, &member, loc, header, &payload).unwrap();
+            index.insert(key, loc);
+            history.insert(key, vec![loc]);
+            loc
+        };
+        let old_body = fixture(b"old body", at(0), at(2), 0x11);
+        let bridges = [
+            (fixture(b"bridge A", at(2), at(3), 0x21), 0x21),
+            (fixture(b"bridge B", at(4), at(5), 0x22), 0x22),
+            (fixture(b"bridge C", at(6), at(7), 0x23), 0x23),
+            (fixture(b"bridge D", at(8), at(9), 0x24), 0x24),
+        ];
+        let old_receipt = fixture(b"old receipt", at(9), at(11), 0x33);
+        let fixed = [
+            fixture(b"fixed window fence", at(11), descriptor, 0x55),
+            fixture(b"after current inventory", descriptor + 2 * raw_span::ALIGN, at(13), 0x60),
+            fixture(b"lane separator A", at(14), at(15), 0x61),
+            fixture(b"lane separator B", at(16), at(17), 0x62),
+            fixture(b"lane separator C", at(18), at(19), 0x63),
+            fixture(b"before tiny metadata gap", at(20), at(21), 0x64),
+            fixture(b"before replay", at(21) + 2 * raw_span::ALIGN, replay, 0x65),
+            fixture(b"end of member", replay + raw_span::ALIGN, writer.capacity_bytes(), 0x66),
+        ];
+        let next = writer.next_sequence + index.len() as u64;
+        let layout = raw_inventory::Layout::for_member(writer.capacity_bytes());
+        let inventory = raw_inventory::encode(layout, &index, &history, &BTreeSet::new(), next, &BTreeMap::new()).unwrap().unwrap();
+        assert_eq!(raw_span::Active::checkpoint_metadata_bytes(inventory.len() as u64), Some(2 * raw_span::ALIGN));
+        let transition = writer.raw_span.unwrap().checkpoint_transition(descriptor, replay..replay + raw_span::ALIGN, inventory).unwrap();
+        transition.stage(&writer.current_file, &member, RawPositionedIo::Recovery).unwrap();
+        writer.current_file.sync_data().unwrap();
+        transition.publish(&writer.current_file, &member, RawPositionedIo::Recovery).unwrap();
+        drop(writer);
+
+        let mut owner = open();
+        let tail = ObjectKey::from_name(b"retained current replay prefix");
+        owner.put(tail, b"prior durable write").unwrap();
+        owner.sync_strict_pool_authority().unwrap();
+        let predecessor = owner.raw_span.unwrap();
+        assert_ne!(predecessor.epoch(), 0);
+        assert!(!predecessor.has_empty_checkpoint(owner.current_offset));
+        let (capacity, left_before) = owner.pool_member_append_capacity().unwrap();
+        assert_eq!(data_append_credit(capacity, left_before), 0);
+        let retiring = [(old_body.key, old_receipt.key)];
+        // Each whole frame needs a 384 KiB lane. The descriptor plus inventory
+        // fit in the two-sector gap, too small for any of the four copies.
+        let target = at(0)..at(11);
+        let required = (target.end - target.start) - (capacity / 32).min(raw_span::TARGET) - RECORD_HEADER_LEN_U64;
+        let plan = |held: &[ObjectLocation]| owner.plan_raw_checkpoint_with_omissions(
+            held, true, &[], &retiring, None, false, BTreeMap::new(), &BTreeMap::new(), Some(required),
+        ).unwrap();
+        let mut pins = fixed.to_vec();
+        pins.push(bridges[0].0);
+        assert!(plan(&pins).is_none(), "a pinned bridge is not a copy source");
+        let selected = plan(&fixed).expect("the narrower descriptor gap leaves all four copy lanes whole");
+        assert_eq!((selected.transition.next.start, selected.transition.next.end), (target.start, target.end));
+        let selector = selected.transition.next.selector_bytes();
+        assert_eq!(u64::from_le_bytes(selector[16..24].try_into().unwrap()), at(21));
+        let moved: BTreeMap<_, _> = selected.copies.iter().copied().collect();
+        assert_eq!(moved.keys().copied().collect::<BTreeSet<_>>(), bridges.iter().map(|(loc, _)| *loc).collect());
+        let before = cold();
+        assert_eq!(before.location_of(old_body.key), Some(old_body));
+        assert_eq!(before.location_of(old_receipt.key), Some(old_receipt));
+        for (src, _) in bridges { assert_eq!(before.location_of(src.key), Some(src)); }
+        drop(before);
+        let mut released = Vec::new();
+        assert!(owner.install_raw_checkpoint(selected, &mut released, None).unwrap().0 > 0);
+        assert_eq!(released, [old_body.key]);
+        let (_, remaining) = owner.pool_member_append_capacity().unwrap();
+        assert!(data_append_credit(capacity, remaining) >= required);
+        let replacement = ObjectKey::from_name(b"admitted in the newly selected window");
+        let bytes = vec![0x99; (required - RECORD_OVERHEAD_BYTES) as usize];
+        owner.put(replacement, &bytes).unwrap();
+        assert_eq!(owner.location_of(replacement).unwrap().record_offset, target.start);
+        assert_eq!(data_append_credit(capacity, owner.pool_member_append_capacity().unwrap().1), 0);
+        owner.sync_strict_pool_authority().unwrap();
+        drop(owner);
+        let after = cold();
+        assert!(after.raw_span.unwrap().epoch() > predecessor.epoch());
+        assert!(after.version_locations_of(old_body.key).is_empty());
+        assert!(after.version_locations_of(old_receipt.key).is_empty());
+        for loc in fixed { assert_eq!(after.location_of(loc.key), Some(loc)); }
+        for (src, fill) in bridges {
+            assert_eq!(after.location_of(src.key), Some(moved[&src]));
+            assert_eq!(after.get(src.key).unwrap().unwrap(), vec![fill; src.payload_len as usize]);
+        }
+        assert_eq!(after.get(tail).unwrap().as_deref(), Some(b"prior durable write".as_slice()));
+        assert_eq!(after.get(replacement).unwrap().unwrap(), bytes);
+        eprintln!("RAW-CHECKPOINT-SMALL-DESCRIPTOR-GAP-PASS");
     }
 
     #[test]

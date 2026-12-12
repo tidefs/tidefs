@@ -22,6 +22,95 @@ builds on the same guest. Each invocation checks five full scans and
 reports their individual durations and median. This is not a repair or
 OpenZFS comparison.
 
+## Separate the owner hold from the member pin
+
+In three alternating pairs on Linux FUSE, `pool scrub --json` scanned an
+8 MiB file and a separate 256 KiB guard on a read-only singleton mount.
+Each run used a fresh file member. A foreground client read the guard with
+`O_DIRECT`; the no-hold open-and-read control took 2.58–3.30 ms.
+
+| Scrub hold | Already-open guard read | Fresh open and guard read |
+| --- | --- | --- |
+| At the first manifest read, after the syscall returned | Exact before release in all three runs (1.75–1.88 ms) | Waited for release in all three runs |
+| On a scrub worker, before its payload read | Waited for release in all three runs | Waited for release in all three runs |
+
+The probe offered the already-open read first and gave each request up to
+500 ms before releasing the scrub. The worker arm can therefore include
+dispatch wait behind the already-open request for the fresh open. Every
+run reported all 68 blocks clean without repair, and a fresh read-only
+import returned both files byte-for-byte after file and directory `fsync`
+in setup.
+
+The owner stayed borrowed in both arms. In this baseline, the worker wave
+took an exclusive member pin. That pin refused a new detached read pin
+even before the worker submitted its payload read. A separate worker
+alone did not remove either wait. This was a userspace hold, not a device
+stall or throughput comparison.
+
+Linux `7.0.0-44-generic`, release build `tidefs/tidefs@846628646`.
+Trial log SHA-256:
+`b4a99f3b032763a0456cb4e863243501450c818b72de0066a01de8bff5aeae4a`.
+
+## Share the pin in a read-only import
+
+An ordinary read-only singleton import now uses one of the two existing
+shared pins for a scrub worker wave. The Pool owner still selects and
+verifies the exact receipts and joins the wave in report order. A writable
+import keeps the exclusive pin, as does any eligible path outside the
+ordinary read-only scope. No worker or read-admission slot was added.
+
+In three matched Linux FUSE pairs, the already-open 256 KiB direct read
+returned exact bytes in 1.75–1.84 ms while the scrub worker was held before
+its payload read. All three exclusive-pin controls waited for release.
+Fresh opens still waited, and the writable control still blocked both
+requests. All seven scans reported 68 clean blocks; fresh import verified
+both files byte-for-byte. The separate damage check reported both corrupt
+chunks in order, left the member unchanged, and passed after the fixture
+restored the bytes.
+
+This removes a software exclusion for one eligible read. The Pool owner
+still blocks fresh admission, the two shared pins can both be occupied,
+and the probe does not show isolation on a stalled or busy device.
+
+Candidate release build: `tidefs/tidefs@6900448a4`. Trial log SHA-256:
+`d9c3f042fcebe8438cf6f204a682da25a52a7c40bf10b8dd4c9076bab4b636d1`.
+
+## Measure read deadlines while scrub runs
+
+On the shared-pin build, one client repeatedly read exact 256 KiB ranges
+through an already-open `O_DIRECT` handle. Six rotated sets at each offer
+period compared foreground alone, foreground plus repeated live scrubs,
+and scrub alone. Each arm ran for about two seconds on a fresh 128 MiB
+direct-I/O loop member backed by guest ext4. The fixture dropped clean
+buffered pages on that member every 100 ms in all arms to exercise the
+guest block path. It measured latency from the scheduled offer, including
+delay from an earlier request. It counted full 82-block clean scrubs
+completed inside the offer window, separately from the last scan that could
+finish after it. In mixed runs, at most one read per run was issued outside
+a scrub command's elapsed interval.
+
+| Offer period | Median run p99, alone → mixed | Deadline misses per run, alone → mixed | In-window clean scans, scrub alone → mixed |
+| --- | --- | --- | --- |
+| 5 ms (400 reads) | 3.00 → 3.16 ms | 0 → 0 | 19–20 → 19–24 |
+| 3 ms (666 reads) | 3.07 → 3.08 ms | 5–24 → 5–18 | 19–20 → 19–26 |
+
+At 5 ms, mixed p99 rose in five of six pairs. At 3 ms, both arms missed
+deadlines and the paired changes varied. Loop counters recorded about
+42 MiB read in foreground-only runs versus 203–204 MiB in mixed runs,
+with no block writes in the measured interval. These are aggregate guest
+counts, not per-command overlap or host media service times. Every arm
+reopened both files byte-for-byte after file and directory `fsync` in setup.
+
+Already-open reads and complete scrubs made progress together on this
+guest. The tighter deadline failed even without scrub. Do not treat either
+row as a queue-isolation guarantee or use it to fund an optional rebake
+barrier. The forced cache turnover, preopened reads, and single guest
+do not establish production latency or parity with OpenZFS or Ceph.
+
+Linux `7.0.0-44-generic`, release build `tidefs/tidefs@6900448a4`.
+Trial log SHA-256:
+`30b552fb7769b1c8a98fbc520c481e58667beaacddffb3d88a8c2d0c449eeaca`.
+
 ## Verify compressed reads and scrub
 
 With a release binary built with `data-policy`, pass `--codec zstd` or

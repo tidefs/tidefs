@@ -54,6 +54,8 @@ impl TransactionMetadataStore for LocalObjectStore {
 }
 
 mod manifest_pages;
+#[cfg(feature = "root-bound-allocation-trial")]
+mod detached_protection;
 use manifest_pages::VerifiedPages;
 
 pub(crate) use manifest_pages::requires_pages as manifest_requires_pages;
@@ -623,16 +625,20 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
             reason: "device lifecycle snapshot predecessor is not retained by filesystem state",
         });
     }
+    #[cfg(feature = "root-bound-allocation-trial")]
+    let trial = runtime.pool().trial_detached_file_enabled();
+    #[cfg(not(feature = "root-bound-allocation-trial"))]
+    let trial = false;
     // A verified, unchanged snapshot is inherited by the Pool root. Only
     // a snapshot installation or rewrite needs the multi-root path.
-    let try_combined = !protect_snapshot_append
+    let try_combined = !trial && !protect_snapshot_append
         && source_dataset_id == tidefs_pool_runtime::ROOT_DATASET_ID
         && expected_snapshot_predecessors.is_empty()
         && snapshot_roots.is_empty()
         && mounted_reclaim_queue.is_some()
         && crate::checkpoint_retirement_enabled(runtime.pool())
         && runtime.can_protect_ordinary_root();
-    if protect_snapshot_append || try_combined {
+    if trial || protect_snapshot_append || try_combined {
         maybe_inject_sync_failure_after_boundary(
             runtime.pool().raw_primary_store(),
             FilesystemCommitBoundary::TransactionObjectsWritten,
@@ -745,9 +751,20 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         }
         None => None,
     };
-    runtime.publish_metadata_with_roots_and_reclaim(
-        &updates, reclaim, protect_snapshot_append.then_some(entries.as_slice()),
-    )?;
+    #[cfg(feature = "root-bound-allocation-trial")]
+    if trial {
+        if source_dataset_id != tidefs_pool_runtime::ROOT_DATASET_ID || !crate::checkpoint_retirement_enabled(runtime.pool()) {
+            return Err(FileSystemError::CorruptState { reason: "detached file trial cannot protect alternate roots" });
+        }
+        let protection = detached_protection::project(runtime, source_dataset_id, &updates,
+            &successor_manifest, &runtime.trial_filesystem_allocation_rows(), root_authentication_key)?;
+        runtime.trial_publish_filesystem_allocation(&updates, reclaim, &entries, &protection.live, &protection.retained)?;
+    }
+    if !trial {
+        runtime.publish_metadata_with_roots_and_reclaim(
+            &updates, reclaim, protect_snapshot_append.then_some(entries.as_slice()),
+        )?;
+    }
     Ok(FilesystemStatePublication {
         root: signed,
         inode_writes: writes.inodes,
@@ -2217,8 +2234,20 @@ mod prior_manifest_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn signed_serial_rebake_successor_cannot_replenish_staging_credit() {
-        signed_serial_rebake_cold_open(RebakeCase::SuccessorStageShort);
+    fn signed_serial_rebake_refuses_a_short_staging_barrier_grant_before_copy() {
+        signed_serial_rebake_cold_open(RebakeCase::StagingBarrierShort);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn signed_serial_rebake_refuses_a_short_commit_write_grant_before_copy() {
+        signed_serial_rebake_cold_open(RebakeCase::CommitWriteShort);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn signed_serial_rebake_refuses_a_short_commit_barrier_grant_before_copy() {
+        signed_serial_rebake_cold_open(RebakeCase::CommitBarrierShort);
     }
 
     #[cfg(target_os = "linux")]
@@ -2244,7 +2273,9 @@ mod prior_manifest_tests {
         DependencyBarrier,
         CanonicalDamage,
         ValidationReadShort,
-        SuccessorStageShort,
+        StagingBarrierShort,
+        CommitWriteShort,
+        CommitBarrierShort,
         DemandAtCollection,
         StagedLayoutReborn,
     }
@@ -2368,8 +2399,14 @@ mod prior_manifest_tests {
         // The setup can reserve an inode and change the canonical Pool
         // root. Finish it before admitting the move on this live owner.
         drop(fs);
+        let selector_guard = vec![0x95; 256 * 1024];
         let sibling_root = {
             let mut owner = primary.borrow_mut();
+            if case == RebakeCase::Select {
+                owner.create_file("/selector-guard", 0o600).unwrap();
+                owner.write_file("/selector-guard", 0, &selector_guard).unwrap();
+                owner.sync_all().unwrap();
+            }
             if case != RebakeCase::ForegroundFsync {
                 owner.begin_transaction().unwrap();
                 owner.create_file("/pending", 0o600).unwrap();
@@ -2415,6 +2452,14 @@ mod prior_manifest_tests {
             control: ReplacementReadCredit { reads: 192, bytes: 1 << 20 },
             final_read: ReplacementReadCredit { reads: 6, bytes: 64 << 10 },
         };
+        let staging_grant = ReplacementCommitCredit {
+            read: ReplacementReadCredit { reads: 512, bytes: 16 << 20 },
+            writes: 4, write_bytes: 8 << 20, data_barriers: 4,
+        };
+        let funded_commit = ReplacementCommitCredit {
+            read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
+            writes: 4, write_bytes: 128 << 10, data_barriers: 2,
+        };
         if case == RebakeCase::Select {
             let frontier = runtime.pool().raw_member_next_records();
             let mut changed_inode = old_inode.clone();
@@ -2422,7 +2467,7 @@ mod prior_manifest_tests {
             let mut short = copy_only;
             short.content.bytes -= 1;
             eprintln!("signed-rebake-source: clean refusals begin");
-            let diagnostic = |reads| MoveCredit { reads, staging: Default::default(), commit: Default::default() };
+            let diagnostic = |reads| MoveCredit { reads, staging: staging_grant, commit: funded_commit };
             for (record, index, reads, reason) in [
                 (&changed_inode, source.chunk_index, copy_only, "live inode differs from signed rebake source"),
                 (&old_inode, 0, copy_only, "rebake source is a hole"),
@@ -2454,24 +2499,50 @@ mod prior_manifest_tests {
             assert_eq!(runtime.pool().raw_member_next_records(), frontier);
             assert_eq!(runtime.dataset_root(id), Some(&old_reference));
         }
-        let staging_grant = ReplacementCommitCredit {
-            read: ReplacementReadCredit { reads: 512, bytes: 16 << 20 },
-            writes: 4, write_bytes: 8 << 20, data_barriers: 4,
+        let mut staging = staging_grant;
+        let mut commit = funded_commit;
+        let call_short = match case {
+            RebakeCase::StagingBarrierShort => { staging.data_barriers = 1; true }
+            RebakeCase::CommitWriteShort => { commit.writes = 3; true }
+            RebakeCase::CommitBarrierShort => { commit.data_barriers = 1; true }
+            _ => false,
         };
-        let funded_commit = ReplacementCommitCredit {
-            read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
-            writes: 4, write_bytes: 128 << 10, data_barriers: 2,
-        };
-        let staging = if case == RebakeCase::SuccessorStageShort {
-            ReplacementCommitCredit { data_barriers: 1, ..staging_grant }
-        } else {
-            staging_grant
-        };
-        let read_source = ExactChunkSource::capture(runtime, &before, MoveCredit {
-            reads: move_credit, staging, commit: funded_commit,
-        }).unwrap();
+        let credit = MoveCredit { reads: move_credit, staging, commit };
+        if call_short {
+            let frontier = runtime.pool().raw_member_next_records();
+            let stats = runtime.pool().stats();
+            let version = old_inode.data_version + 1;
+            let proposed = [keyspace.content_chunk(inode, version, source.chunk_index),
+                            keyspace.content(inode, version)];
+            eprintln!("signed-rebake-source: capture floor refusal begin");
+            let result = ExactChunkSource::capture(runtime, &before, credit);
+            eprintln!("signed-rebake-source: capture floor refusal end");
+            assert!(matches!(result, Err(FileSystemError::CorruptState {
+                reason: "rebake cannot fund its remaining seals and selection",
+            })), "capture must refuse before handing off a source");
+            assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+            let after = runtime.pool().stats();
+            assert_eq!(stats.total_write_ops, after.total_write_ops);
+            assert_eq!(stats.total_read_ops, after.total_read_ops);
+            assert!(!runtime.publication_requires_reopen());
+            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            drop(fs);
+            primary.detach_filesystem(child).unwrap();
+            primary.into_inner().close_mounted().unwrap();
+            let fs = open_child_read_only().unwrap();
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
+            assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
+            assert_eq!(fs.read_file("/data").unwrap(), expected);
+            for key in proposed {
+                assert!(fs.pool_runtime().pool().raw_primary_store().location_of(key).is_none());
+            }
+            return;
+        }
+        let read_source = ExactChunkSource::capture(runtime, &before, credit).unwrap();
         let budget = runtime.pool().worker_budget().clone();
-        let hold = if matches!(case, RebakeCase::Select | RebakeCase::SourceReborn) {
+        let hold_final_read = case == RebakeCase::Select
+            && std::env::var_os("TIDEFS_TEST_SIGNED_REBAKE_HOLD_FINAL_READ").is_some();
+        let hold = if !hold_final_read && matches!(case, RebakeCase::Select | RebakeCase::SourceReborn) {
             std::env::var_os("TIDEFS_TEST_STALL_EXACT_READ_OFFSET").map(|offset| {
                 std::fs::write(offset, source_location.record_offset.to_string()).unwrap();
                 let gate = std::fs::OpenOptions::new().read(true).write(true)
@@ -2795,14 +2866,11 @@ mod prior_manifest_tests {
             assert_eq!(runtime.pool().raw_member_next_records(), frontier);
         }
         let refusal = match case {
-            RebakeCase::SuccessorStageShort => Some("rebake successor could not be staged"),
             RebakeCase::StagedLayoutReborn => Some("rebake records changed before successor seal"),
             _ => None,
         };
         let before_stage = runtime.pool().stats();
-        if case == RebakeCase::SuccessorStageShort {
-            eprintln!("signed-rebake-move: short successor begin");
-        } else if case == RebakeCase::StagedLayoutReborn {
+        if case == RebakeCase::StagedLayoutReborn {
             eprintln!("signed-rebake-signer: birth refusal begin");
         }
         if refusal.is_none() {
@@ -2815,13 +2883,9 @@ mod prior_manifest_tests {
             eprintln!("signed-rebake-seal: successor ns={seal_ns}");
         }
         if let Some(reason) = refusal {
-            if case == RebakeCase::SuccessorStageShort {
-                eprintln!("signed-rebake-move: short successor end");
-            } else {
-                eprintln!("signed-rebake-signer: birth refusal end");
-                assert_eq!(runtime.pool().stats().total_read_ops, before_stage.total_read_ops);
-                assert_eq!(runtime.pool().stats().total_write_ops, before_stage.total_write_ops);
-            }
+            eprintln!("signed-rebake-signer: birth refusal end");
+            assert_eq!(runtime.pool().stats().total_read_ops, before_stage.total_read_ops);
+            assert_eq!(runtime.pool().stats().total_write_ops, before_stage.total_write_ops);
             assert!(matches!(stage, Err(FileSystemError::CorruptState { reason: actual }) if actual == reason));
             assert_eq!(runtime.pool().raw_member_next_records(), frontier);
             assert_eq!(runtime.dataset_root(id), Some(&old_reference));
@@ -3170,11 +3234,13 @@ mod prior_manifest_tests {
             } else if let Some((before_validation, writes)) = short_start {
                 let (result, left) = checked.expect("terminal short validation");
                 assert!(matches!(result, Err(FileSystemError::CorruptState {
-                    reason: "dependency unavailable within rebake grant",
+                    reason: "rebake read grant cannot cover signed rows",
                 })));
                 assert_eq!(validation_start.content.reads + 1, validation_cost.content.reads);
-                assert_eq!(left.content.reads, 0);
-                assert!(left.content.bytes >= validation_cost.content.bytes);
+                assert_eq!(left.content, validation_start.content);
+                // Only the typed root, superblock, and inline manifest were read.
+                assert_eq!(validation_start.metadata.reads - left.metadata.reads, 3);
+                assert_eq!(validation_start.control.reads - left.control.reads, 6);
                 assert_eq!(left.final_read, validation_start.final_read);
                 assert_eq!(frontier, before_validation);
                 assert_eq!(before.total_write_ops, writes);
@@ -3229,6 +3295,8 @@ mod prior_manifest_tests {
         ).used;
         let baseline = inode_bytes(partition);
         let sibling_partition = primary.read_cache_budget().1;
+        let sibling_inode = (case == RebakeCase::Select)
+            .then(|| primary.borrow().stat("/selector-guard").unwrap().inode_id);
         let sibling_credit = inode_bytes(sibling_partition);
         let shared_inodes = {
             let owner = child.borrow();
@@ -3315,9 +3383,120 @@ mod prior_manifest_tests {
         } else {
             None
         };
-        eprintln!("signed-funded-rebake: commit begin");
-        let (outcome, displaced) = try_select_and_install_file(&child, &mut validated, old_reference, inode, &demand)
+        let sibling_view = sibling_inode.map(|sibling| {
+            primary.publish_open_read(sibling, 10, 1);
+            let views = primary.open_file_reads.lock().unwrap();
+            let view = views.iter().flatten().find(|view| view.dataset == *ROOT_DATASET_ID.as_bytes()
+                && view.read.record.inode_id == sibling).expect("sibling detached view");
+            let pin = view.read.source.pin().expect("admit the sibling read before selection");
+            (sibling, pin, view.read.record.clone())
+        });
+        let write_fault = std::env::var_os("TIDEFS_TEST_SELECTOR_WRITE_ERROR_MARKER");
+        let runtime_fault = std::env::var_os("TIDEFS_TEST_SELECTOR_RUNTIME_ERROR").is_some();
+        if case == RebakeCase::Select && (write_fault.is_some() || runtime_fault) {
+            assert!(!hold_final_read && !(write_fault.is_some() && runtime_fault));
+            let (sibling, pin, _) = sibling_view.expect("sibling view before selection");
+            let arm = write_fault.as_ref().map(|marker| {
+                assert!(!std::path::Path::new(marker).exists());
+                let arm = std::env::var_os("TIDEFS_TEST_STALL_ARM").unwrap();
+                std::fs::File::create_new(&arm).unwrap();
+                arm
+            });
+            if runtime_fault {
+                child.borrow_mut().pool_runtime_mut("arm Runtime-only root failure").unwrap()
+                    .fail_next_root_sync_for_test(std::io::Error::from_raw_os_error(5));
+                // The broad mutating borrow dropped both views. Rebind the
+                // exact old inodes while the owner is still healthy.
+                child.publish_open_read(inode, 9, 1);
+                primary.publish_open_read(sibling, 10, 1);
+                assert_eq!(child.open_file_reads.lock().unwrap().iter().flatten().count(), 2);
+            }
+            eprintln!("signed-rebake-selector: fault begin runtime_only={runtime_fault}");
+            let result = try_select_and_install_file(&child, &mut validated, old_reference, inode, &demand);
+            let Err(FileSystemError::PublishOutcomeUncertain {
+                source: StoreError::Io { source: error, .. }, ..
+            }) = result else {
+                panic!("expected uncertain selector publication");
+            };
+            assert_eq!(error.raw_os_error(), Some(5));
+            if let Some((marker, arm)) = write_fault.zip(arm) {
+                assert!(std::path::Path::new(&marker).exists());
+                std::fs::remove_file(arm).unwrap();
+            }
+            {
+                let owner = child.borrow();
+                let runtime = owner.pool_runtime();
+                assert!(runtime.publication_requires_reopen());
+                if runtime_fault {
+                    assert!(!runtime.pool().mutation_requires_reopen());
+                    assert!(runtime.pool().detached_member_source().unwrap().is_some());
+                }
+                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+            }
+            assert!(!has_view());
+            // A fresh handle must not recreate either withdrawn view in the old owner.
+            child.publish_open_read(inode, 19, 1);
+            primary.publish_open_read(sibling, 20, 1);
+            assert!(!has_view(), "fenced owner republished a detached view");
+            assert!(child.read_open_range(inode, 19, 1, offset, len).unwrap().is_none());
+            assert!(primary.read_open_range(sibling, 20, 1, 0, len).unwrap().is_none());
+            eprintln!("signed-rebake-selector: fault end; both new views refused");
+            drop(pin);
+            drop(old_read);
+            // Do not sync or clean-close this owner. Resolve authority on reopen.
+            drop(child);
+            drop(primary);
+            let fs = open_child_read_only().unwrap();
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&staged));
+            assert_eq!(fs.stat("/data").unwrap(), new_inode);
+            assert_eq!(fs.read_file("/data").unwrap(), expected);
+            assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
+            drop(fs);
+            assert_eq!(open(RecoveryPolicy::ReadOnly).read_file("/selector-guard").unwrap(), selector_guard);
+            eprintln!("signed-rebake-selector: read-only successor and guard verified");
+            return;
+        }
+        let mut select = || try_select_and_install_file(&child, &mut validated, old_reference, inode, &demand)
             .unwrap().expect("quiet signed install");
+        eprintln!("signed-funded-rebake: commit begin");
+        let (outcome, displaced) = if hold_final_read {
+            let (sibling, pin, record) = sibling_view.expect("selector hold uses a pre-admitted sibling");
+            let root_frame = child.borrow().pool_runtime().pool().raw_primary_store()
+                .location_of(staged.object_key).unwrap().record_offset;
+            std::fs::write(std::env::var_os("TIDEFS_TEST_STALL_EXACT_READ_OFFSET").unwrap(), root_frame.to_string()).unwrap();
+            let gate = std::fs::OpenOptions::new().read(true).write(true)
+                .open(std::env::var_os("TIDEFS_TEST_STALL_RELEASE").unwrap()).unwrap();
+            let held = std::path::PathBuf::from(std::env::var_os("TIDEFS_TEST_STALL_READY").unwrap());
+            assert!(!held.exists());
+            std::fs::File::create_new(std::env::var_os("TIDEFS_TEST_STALL_ARM").unwrap()).unwrap();
+            std::thread::scope(|scope| {
+                let check = scope.spawn(|| {
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+                    while !held.exists() {
+                        assert!(std::time::Instant::now() < deadline, "selector did not reach typed-root read");
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    let observed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        assert!(child.read_open_range(inode, 9, 1, offset, len).unwrap().is_none());
+                        assert!(primary.read_open_range(sibling, 10, 1, 0, len).unwrap().is_none());
+                        let plan = MemberReadPlan::prepare_detached(pin,
+                            FilesystemObjectKeyspace::new(ROOT_DATASET_ID), sibling, &record, 0, len)
+                            .unwrap().expect("pre-admitted sibling read");
+                        assert_eq!(plan.read(None).unwrap().unwrap(), selector_guard);
+                        eprintln!("signed-funded-rebake: held selector refused new pins; existing sibling pin read exact bytes");
+                    }));
+                    std::io::Write::write_all(&mut &gate, b"g").unwrap();
+                    observed.unwrap();
+                });
+                let outcome = select();
+                check.join().unwrap();
+                outcome
+            })
+        } else {
+            drop(sibling_view);
+            select()
+        };
+        assert!(!has_view(), "selection cannot retain a Pool-wide detached view");
         let commit = validated.remaining_commit();
         eprintln!("signed-funded-rebake: commit end {commit:?}");
         assert_eq!(outcome, FilesystemReplacementOutcome::Selected);
@@ -3329,10 +3508,19 @@ mod prior_manifest_tests {
             cache.report().resident_bytes
         };
         assert!(resident_after < resident_before);
-        assert_eq!(inode_bytes(partition), charged);
+        let detached_weight = resident_before - resident_after;
+        let after_unlink = inode_bytes(partition);
+        assert!(
+            after_unlink < charged,
+            "empty resident table must return its backing"
+        );
+        assert!(
+            after_unlink >= detached_weight,
+            "displaced inode must retain its charge"
+        );
         assert_eq!(inode_bytes(sibling_partition), sibling_credit);
         drop(displaced);
-        assert_eq!(inode_bytes(partition), charged - (resident_before - resident_after));
+        assert_eq!(inode_bytes(partition), after_unlink - detached_weight);
         assert_eq!(inode_bytes(sibling_partition), sibling_credit);
         assert_eq!(commit.writes, 0);
         assert_eq!(commit.data_barriers, 0);
@@ -3415,6 +3603,7 @@ mod prior_manifest_tests {
         }
         if case == RebakeCase::Select {
             assert_eq!(runtime.pool().get(DeviceIoClass::Data, sign_guard).unwrap().as_deref(), Some(&b"signing guard"[..]));
+            assert_eq!(open(RecoveryPolicy::ReadOnly).read_file("/selector-guard").unwrap(), selector_guard);
         }
         assert_eq!(runtime.pool().get(DeviceIoClass::Data, foreground_key).unwrap().as_deref(), Some(&b"foreground guard"[..]));
         assert_eq!(runtime.dataset_root(id), Some(&staged));

@@ -50,10 +50,13 @@ tracing = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process"] }
+tidefs-linux-fsverity = { path = "../tidefs-linux-fsverity" }
 tidefs-pool-scan = { workspace = true }
 
 [features]
 default = []
+root-sync-fault = []
+root-bound-allocation-trial = []
 cluster-import = ["dep:tidefs-cluster"]
 distributed-repair = [
     "cluster-import",

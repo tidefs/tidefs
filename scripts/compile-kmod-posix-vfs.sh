@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # TideFS K7-VAL: Compile validation script for kmod-posix-vfs.
 #
-# Attempts to build the kmod-posix-vfs crate as a Linux 7.0 kernel module
+# Attempts to build the kmod-posix-vfs crate as a pinned stable Linux kernel module
 # and records the raw build output, exit code, and environment fingerprint.
 # This validation run discovers the real gap between current code and a
 # successful kernel build for the May 25 kernel delivery gate.
@@ -20,8 +20,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+KERNEL_PIN="$REPO_ROOT/nix/kernel-pin.json"
+kernel_pin() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$KERNEL_PIN" "$1"; }
+PINNED_LINUX=$(kernel_pin version)
 TIDEFS_KMOD_TMPDIR="${TIDEFS_KMOD_TMPDIR:-/root/ai/state/tidefs/kernel-dev/hot-loop}"
-KERNEL_TREE="${KERNEL_TREE:-${LINUX_SRC:-${TIDEFS_KMOD_TMPDIR}/linux-7.0/source}}"
+KERNEL_TREE="${KERNEL_TREE:-${LINUX_SRC:-${TIDEFS_KMOD_TMPDIR}/linux-$PINNED_LINUX/source}}"
 KERNEL_BUILD="${KERNEL_BUILD:-}"
 MODULE_OUT="${MODULE_OUT:-${TIDEFS_KMOD_TMPDIR}/module-out/posix-vfs}"
 if [ -z "${CARGO_TARGET_DIR:-}" ]; then
@@ -76,7 +79,7 @@ usage() {
 Usage: compile-kmod-posix-vfs.sh [options]
 
 Options:
-  --kernel-tree DIR    Path to Linux 7.0 source or prepared build tree
+  --kernel-tree DIR    Path to the pinned stable Linux source or prepared build tree
                        (default: $KERNEL_TREE)
   --kernel-build DIR   Optional out-of-tree Linux build dir used with O=DIR
   --module-out DIR     External module output dir used with MO=DIR
@@ -194,8 +197,8 @@ run_validation() {
   if command -v nix &>/dev/null; then
     echo "nix version: $(nix --version 2>/dev/null || echo unknown)"
     local nkern_hash
-    nkern_hash=$(nix eval --raw "$REPO_ROOT#packages.x86_64-linux.linuxKernel_7_0.drvPath" 2>/dev/null || echo "unavailable")
-    echo "linuxKernel_7_0 drv: $nkern_hash"
+    nkern_hash=$(nix eval --raw "$REPO_ROOT#packages.x86_64-linux.linuxKernelStable.drvPath" 2>/dev/null || echo "unavailable")
+    echo "linuxKernelStable drv: $nkern_hash"
   else
     echo "nix: NOT FOUND"
   fi
@@ -229,7 +232,7 @@ run_validation() {
 
   KERNEL_READY=0
   if [ "$SKIP_PREPARE" -eq 0 ]; then
-    echo "Preparing Linux 7.0 kernel build tree at $BUILD_DIR..."
+    echo "Preparing the pinned stable Linux kernel build tree at $BUILD_DIR..."
     if [ -n "$KERNEL_BUILD" ] && [ -f "$KERNEL_TREE/Makefile" ]; then
       if kernel_auto_conf_ready; then
         echo "  External kernel build metadata already present; not running olddefconfig/syncconfig/modules_prepare."
@@ -238,7 +241,7 @@ run_validation() {
         echo "  KERNEL_BUILD was supplied, but prepared metadata is missing at:"
         echo "  $BUILD_DIR/include/config/auto.conf"
         echo "  This script will not mutate an external/shared kernel build. Bootstrap the"
-        echo "  shared Linux 7.0 baseline first, then rerun with linux-prepare paths."
+        echo "  shared the pinned stable Linux baseline first, then rerun with linux-prepare paths."
       fi
     elif [ -f "$REPO_ROOT/nix/kmod-hot-loop.sh" ]; then
       bash "$REPO_ROOT/nix/kmod-hot-loop.sh" prepare --kernel-tree "$KERNEL_TREE" 2>&1 || {

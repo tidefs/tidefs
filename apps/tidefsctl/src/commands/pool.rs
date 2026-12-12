@@ -35,7 +35,7 @@ pub enum ImportOwner {
     /// Start the local userspace owner (FUSE for filesystems)
     #[value(alias = "fuse")]
     Userspace,
-    /// Refuse: a kernel Pool lifecycle is not implemented
+    /// Hold a clean read-only ordinary singleton Pool in the native kernel
     #[value(alias = "native")]
     Kernel,
 }
@@ -192,7 +192,7 @@ pub enum PoolCommand {
         #[arg(value_parser = parse_pool_name)]
         pool_name: String,
 
-        /// Select the owner when importing; kernel/native is not available
+        /// Select the userspace or native kernel owner.
         #[arg(long, value_enum, default_value = "userspace")]
         owner: ImportOwner,
 
@@ -227,9 +227,13 @@ pub enum PoolCommand {
         #[command(flatten)]
         lease: super::mount::ClusterImportArgs,
 
-        /// Request read-only import; this does not remount a live pool
+        /// Import read-only; refuses if the pool already has a writable owner
         #[arg(long = "read-only")]
         read_only: bool,
+
+        /// Allow bounded synchronous range writes in a kernel-owned filesystem.
+        #[arg(long, conflicts_with = "read_only")]
+        range_writes: bool,
 
         /// Import lock directory to pass to the owner
         #[arg(long = "lock-dir")]
@@ -248,6 +252,10 @@ pub enum PoolCommand {
     Export {
         /// Pool name to export
         pool_name: String,
+
+        /// Select the explicitly imported kernel owner rather than userspace
+        #[arg(long, value_enum, default_value_t = ImportOwner::Userspace)]
+        owner: ImportOwner,
 
         /// Devices for offline export; omit to export through the live pool owner
         #[arg(short = 'd', long = "devices", num_args = 1..)]
@@ -277,11 +285,11 @@ pub enum PoolCommand {
         #[arg(long = "json")]
         json: bool,
 
-        /// Maximum number of records to check
+        /// Unsupported for a full Pool integrity check; omit this option
         #[arg(long = "max-records")]
         max_records: Option<u64>,
 
-        /// Maximum bytes to check
+        /// Unsupported for a full Pool integrity check; omit this option
         #[arg(long = "max-bytes")]
         max_bytes: Option<tidefs_vfs_engine::ByteSize>,
 
@@ -468,6 +476,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             #[cfg(feature = "cluster")]
             lease,
             read_only,
+            range_writes,
             lock_dir,
             encryption_envelope,
             json,
@@ -484,6 +493,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             #[cfg(feature = "cluster")]
             lease,
             read_only,
+            range_writes,
             lock_dir,
             encryption_envelope,
             json,
@@ -546,7 +556,8 @@ pub fn handle_pool(cmd: PoolCommand) {
             pool_name,
             devices,
             force,
-        } => handle_pool_export(pool_name, devices, force),
+            owner,
+        } => handle_pool_export(pool_name, devices, force, owner),
         PoolCommand::Destroy {
             pool_name,
             devices,
@@ -984,6 +995,7 @@ fn handle_pool_import(
     #[cfg(feature = "cluster")]
     lease: super::mount::ClusterImportArgs,
     read_only: bool,
+    range_writes: bool,
     lock_dir: Option<PathBuf>,
     encryption_envelope: Option<PathBuf>,
     json: bool,
@@ -991,12 +1003,38 @@ fn handle_pool_import(
     let _guard = super::authz::require_local_only("pool import");
 
     if matches!(owner, ImportOwner::Kernel) {
-        let error = "kernel Pool import is not implemented; no owner was started or changed";
-        if json {
-            println!("{}", serde_json::json!({"ok": false, "pool_name": pool_name, "owner": "kernel", "error": error}));
+        let result = if no_mount && (read_only || range_writes) && !foreground && !exit_on_unmount && !rebuild_only
+            && mountpoint.is_none() && lock_dir.is_none() && encryption_envelope.is_none() {
+            match devices.as_deref() {
+                Some([member]) => super::kernel_pool::import(&pool_name, member, range_writes),
+                _ => Err(std::io::Error::other("kernel Pool import requires exactly one block device")),
+            }
         } else {
-            eprintln!("tidefsctl pool import: {error}");
+            Err(std::io::Error::other("kernel Pool import requires --no-mount and either --read-only or --range-writes, without userspace options"))
+        };
+        match result {
+            Ok(()) => {
+                if json {
+                    println!("{}", serde_json::json!({"ok": true, "pool_name": pool_name, "owner": "kernel", "read_only": read_only}));
+                } else {
+                    let mode = if read_only { "read-only" } else { "range-writes" };
+                    println!("pool imported {mode} by kernel: {pool_name}");
+                }
+                return;
+            }
+            Err(error) => {
+                if json {
+                    println!("{}", serde_json::json!({"ok": false, "pool_name": pool_name, "owner": "kernel", "error": error.to_string()}));
+                } else {
+                    eprintln!("tidefsctl pool import: {error}");
+                }
+                process::exit(1);
+            }
         }
+    }
+
+    if range_writes {
+        eprintln!("tidefsctl pool import: --range-writes requires --owner kernel");
         process::exit(1);
     }
 
@@ -1424,6 +1462,14 @@ fn handle_pool_integrity_check(
     max_bytes: Option<u64>,
     devices: Option<Vec<PathBuf>>,
 ) {
+    if let Some(error) = tidefs_vfs_engine::integrity_check_limit_error(max_records, max_bytes) {
+        if json {
+            println!("{}", serde_json::json!({"pool": pool, "pass": false, "error": error}));
+        } else {
+            eprintln!("tidefsctl: {error}");
+        }
+        process::exit(2);
+    }
     let device_paths = devices.filter(|devices| !devices.is_empty());
     let live_args = super::live_owner::live_admin_args([
         (
@@ -1443,14 +1489,6 @@ fn handle_pool_integrity_check(
                 ),
                 None => LivePoolAdminArg::Null,
             },
-        ),
-        (
-            "max_records",
-            super::live_owner::live_admin_optional_u64(max_records),
-        ),
-        (
-            "max_bytes",
-            super::live_owner::live_admin_optional_u64(max_bytes),
         ),
     ]);
 
@@ -1546,9 +1584,9 @@ fn handle_pool_integrity_check(
     };
     let passed = report.passed();
     if json {
-        print_offline_integrity_json(&pool, device_paths.len(), max_records, max_bytes, &report);
+        print_offline_integrity_json(&pool, device_paths.len(), &report);
     } else {
-        print_offline_integrity_text(&pool, device_paths.len(), max_records, max_bytes, &report);
+        print_offline_integrity_text(&pool, device_paths.len(), &report);
     }
     if !passed {
         process::exit(1);
@@ -1575,8 +1613,6 @@ fn exit_offline_integrity_error(pool: &str, device_count: usize, json: bool, err
 fn print_offline_integrity_text(
     pool: &str,
     device_count: usize,
-    max_records: Option<u64>,
-    max_bytes: Option<u64>,
     report: &OfflinePoolIntegrityReport,
 ) {
     let verifier = &report.verifier;
@@ -1620,17 +1656,6 @@ fn print_offline_integrity_text(
         crate::output::bytes(report.filesystem.object_store.live_bytes),
         report.filesystem.object_store.segment_count,
     );
-    if max_records.is_some() || max_bytes.is_some() {
-        println!(
-            "  limits:        requested max_records={} max_bytes={} (not applied; authenticated Pool verifier is full-scope)",
-            max_records
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "-".to_string()),
-            max_bytes
-                .map(|value| crate::output::bytes(value).to_string())
-                .unwrap_or_else(|| "-".to_string()),
-        );
-    }
     for issue in &verifier.issues {
         println!(
             "    - severity={} slot={:?} tx={:?} {}",
@@ -1660,8 +1685,6 @@ fn print_offline_integrity_text(
 fn print_offline_integrity_json(
     pool: &str,
     device_count: usize,
-    max_records: Option<u64>,
-    max_bytes: Option<u64>,
     report: &OfflinePoolIntegrityReport,
 ) {
     let verifier = &report.verifier;
@@ -1717,8 +1740,8 @@ fn print_offline_integrity_json(
         "inspection_state": "read-only",
         "device_count": device_count,
         "requested_limits": {
-            "max_records": max_records,
-            "max_bytes": max_bytes,
+            "max_records": null,
+            "max_bytes": null,
             "applied": false,
             "reason": "authenticated Pool verifier is full-scope",
         },
@@ -1781,8 +1804,22 @@ fn print_offline_integrity_json(
 // pool export
 // ---------------------------------------------------------------------------
 
-fn handle_pool_export(pool_name: String, devices: Option<Vec<PathBuf>>, force: bool) {
+fn handle_pool_export(pool_name: String, devices: Option<Vec<PathBuf>>, force: bool, owner: ImportOwner) {
     let _guard = super::authz::require_local_only("pool export");
+
+    if matches!(owner, ImportOwner::Kernel) {
+        let result = if devices.is_some() || force {
+            Err(std::io::Error::other("kernel Pool export does not accept --devices or --force"))
+        } else {
+            super::kernel_pool::export(&pool_name)
+        };
+        if let Err(error) = result {
+            eprintln!("tidefsctl pool export: {error}");
+            process::exit(1);
+        }
+        println!("pool exported by kernel: {pool_name}");
+        return;
+    }
 
     let device_paths = match devices {
         Some(d) if !d.is_empty() => d,

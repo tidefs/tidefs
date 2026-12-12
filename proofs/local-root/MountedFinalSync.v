@@ -34,3 +34,29 @@ Theorem clean_retry_requires_a_successful_barrier :
   forall succeeded, retry (finish (commit Dirty) succeeded) = Acknowledged ->
   succeeded = true.
 Proof. destruct succeeded; simpl; congruence. Qed.
+
+(* The owner consumes the exact selection only in the operation that obtained
+   it. A contaminated suffix needs the original barrier. An uncertain final
+   reread fences; it is not a reason to run the ordinary success path. *)
+Inductive completion := Reuse | OriginalBarrier | Fence.
+Definition scoped_finish (local fresh same clean verified : bool) :=
+  if local && fresh && same && clean
+  then if verified then Reuse else Fence
+  else OriginalBarrier.
+
+Theorem reuse_requires_fresh_local_exact_clean_verified : forall local fresh same clean verified,
+  scoped_finish local fresh same clean verified = Reuse ->
+  local = true /\ fresh = true /\ same = true /\ clean = true /\ verified = true.
+Proof. intros [] [] [] [] []; simpl; try discriminate; auto. Qed.
+
+Theorem dirty_store_keeps_the_original_barrier : forall local fresh same verified,
+  scoped_finish local fresh same false verified = OriginalBarrier.
+Proof. intros [] [] [] []; reflexivity. Qed.
+
+Theorem uncertain_recheck_fences_the_owner :
+  scoped_finish true true true true false = Fence /\ retry (finish NeedsFinalBarrier false) = Refused.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions reuse_requires_fresh_local_exact_clean_verified.
+Print Assumptions dirty_store_keeps_the_original_barrier.
+Print Assumptions uncertain_recheck_fences_the_owner.

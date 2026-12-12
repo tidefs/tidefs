@@ -281,7 +281,7 @@ pub(crate) fn route_or_refuse_active_for_uuid_with_format_and_args(
     }
 }
 
-/// Route an explicit owner-creating mount only when a live owner is reachable.
+/// Route an explicit owner-creating request only when a live owner is reachable.
 ///
 /// A cached owner record or `ACTIVE` device label is not import ownership.
 /// When no endpoint is reachable, the caller must proceed to `pool_import` so

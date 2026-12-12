@@ -47,3 +47,26 @@ End Funding.
 Print Assumptions funded_or_empty.
 Print Assumptions no_larger_funded_prefix.
 Print Assumptions preserve_unsubmitted_suffix.
+
+(* One committed singleton handoff has an ordered suffix. The exact
+   append quote counts only names still selected after reopening. *)
+Definition committed_replay_bytes (frame : nat) (names : list nat) :=
+  frame * length names.
+
+Lemma replay_cut_never_increases_quote frame names cut :
+  committed_replay_bytes frame (skipn cut names) <= committed_replay_bytes frame names.
+Proof.
+  unfold committed_replay_bytes. rewrite length_skipn.
+  apply Nat.mul_le_mono_l. lia.
+Qed.
+
+Lemma replay_suffix_keeps_handoff_last (names : list nat) handoff cut :
+  cut <= length names ->
+  skipn cut (names ++ [handoff]) = skipn cut names ++ [handoff].
+Proof.
+  revert names. induction cut as [|cut IH]; intros [|name names] H; simpl in *;
+    try reflexivity; try lia. apply IH. lia.
+Qed.
+
+Print Assumptions replay_cut_never_increases_quote.
+Print Assumptions replay_suffix_keeps_handoff_last.

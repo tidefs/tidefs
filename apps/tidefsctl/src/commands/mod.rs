@@ -18,6 +18,7 @@ pub mod kernel;
 mod live_owner;
 #[cfg(feature = "receive-merge")]
 pub mod merge;
+mod kernel_pool;
 pub mod mount;
 mod offline_pool;
 pub mod pool;

@@ -7,7 +7,6 @@
 //! When a client knows the pool UUID, the request carries it and this owner
 //! must prove the UUID matches before serving live cached state.
 
-#[cfg(feature = "block-volume")]
 use std::collections::BTreeMap;
 use std::fs;
 #[cfg(feature = "block-volume")]
@@ -20,6 +19,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::time::Instant;
+
+use crate::coherency_profile::CoherencyProfile;
+use crate::read_cache::ReadCacheStats;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -30,6 +34,7 @@ use tidefs_block_volume_adapter_daemon::storage_backend::{
 #[cfg(feature = "block-volume")]
 use tidefs_block_volume_adapter_daemon::ublk_control_open::{
     check_attached_export_host, run_attached_ublk_device, validate_named_export_queues,
+    validate_ublk_drain_deadline,
     NamedUblkError, StandaloneExportRequest,
 };
 use tidefs_dataset_lifecycle::{DatasetCatalog, DatasetType};
@@ -41,6 +46,9 @@ use tidefs_vfs_engine::{
 };
 #[cfg(test)]
 use tidefs_vfs_engine::{LivePoolAdminErrorKind, LivePoolAdminOutput, LivePoolAdminResponseBody};
+
+#[cfg(target_os = "linux")]
+const FUSE_ADMIN_DRAIN_WAIT: Duration = Duration::from_secs(1);
 
 pub type LiveOwnerEngine = Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>;
 
@@ -98,8 +106,22 @@ struct LiveOwnerEndpoint {
 }
 
 impl LiveOwnerHandle {
+    pub(crate) fn wait_for_shutdown_or_tick(&self, timeout: Duration) {
+        if let Some((gate, ready)) = &self.export_completion.state.local_shutdown_wake {
+            // Only local admin shutdown notifies this wait. Other shutdown
+            // sources still get observed by the existing periodic checks.
+            let (_guard, _) = ready
+                .wait_timeout_while(gate.lock().unwrap(), timeout, |_| {
+                    !self.shutdown.load(Ordering::Acquire)
+                })
+                .unwrap();
+        } else {
+            thread::park_timeout(timeout);
+        }
+    }
+
     #[cfg(target_os = "linux")]
-    pub(crate) fn poll_managed_root(&self, exit_on_unmount: bool) {
+    pub(crate) fn poll_managed_root(&self) {
         let Some(mounts) = &self.export_completion.state.secondary else { return };
         let Ok(mounts) = mounts.try_lock() else { return };
         // A requested unmount holds the inventory lock through removal.
@@ -107,7 +129,7 @@ impl LiveOwnerHandle {
         // a failed root session always requires teardown.
         if mounts.mounts.iter().any(|mount| {
             mount.primary_read_only.is_some()
-                && (mount.session.carrier_failed() || (exit_on_unmount && mount.session.guard.is_finished()))
+                && (mount.session.carrier_failed() || (mounts.exit_on_unmount && mount.session.guard.is_finished()))
         }) {
             self.shutdown.store(true, Ordering::Release);
         }
@@ -122,7 +144,7 @@ impl LiveOwnerHandle {
                 let mut mounts = mounts
                     .lock()
                     .map_err(|_| "secondary filesystem mount lock poisoned".to_string())?;
-                let unmount_result = mounts.unmount_all();
+                let unmount_result = mounts.unmount_all(None);
                 combine_completion_results(mounts.close_result(), unmount_result)
             },
         );
@@ -148,13 +170,13 @@ impl LiveOwnerHandle {
         note_block_export_serving(&self.block_export, original, &self.shutdown, device);
     }
 
-    /// The original disk no longer owns its backend. Stop new attachments
-    /// and return custody of every sibling before the Pool labels can change.
+    /// Return all standalone carrier and admin custody before changing labels.
     #[cfg(feature = "block-volume")]
-    pub fn drain_standalone_siblings(&self) -> Result<(), String> {
+    pub fn drain_standalone(&self) -> Result<(), String> {
         stop_active_block_exports(&self.block_export);
         let original = self.block_export.original.as_deref().expect("standalone owner has an original disk");
         clear_block_export(&self.block_export, original, &self.shutdown, None);
+        self.export_completion.state.standalone_admin.close_and_wait();
         wait_for_block_export_stop(&self.block_export)
     }
 
@@ -198,13 +220,68 @@ struct PoolExportCompletion {
     state: Arc<PoolExportCompletionState>,
 }
 
+// The shutdown flag closes dispatch, not the lifetime of work admitted before
+// it was set. Count that work through its last use of the owner runtime.
+#[cfg(feature = "block-volume")]
+#[derive(Default)]
+struct StandaloneAdminActivity {
+    state: Mutex<StandaloneAdminState>,
+    idle: Condvar,
+}
+
+#[cfg(feature = "block-volume")]
+#[derive(Default)]
+struct StandaloneAdminState {
+    closed: bool,
+    active: usize,
+}
+
+#[cfg(feature = "block-volume")]
+impl StandaloneAdminActivity {
+    fn admit(&self, shutdown: &AtomicBool) -> Option<StandaloneAdminRequest<'_>> {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.closed || shutdown.load(Ordering::Acquire) {
+            return None;
+        }
+        state.active += 1;
+        Some(StandaloneAdminRequest(self))
+    }
+
+    fn close_and_wait(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.closed = true;
+        drop(
+            self.idle
+                .wait_while(state, |state| state.active != 0)
+                .unwrap_or_else(|p| p.into_inner()),
+        );
+    }
+}
+
+#[cfg(feature = "block-volume")]
+struct StandaloneAdminRequest<'a>(&'a StandaloneAdminActivity);
+
+#[cfg(feature = "block-volume")]
+impl Drop for StandaloneAdminRequest<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.active -= 1;
+        if state.closed && state.active == 0 {
+            self.0.idle.notify_one();
+        }
+    }
+}
+
 struct PoolExportCompletionState {
     result: Mutex<Option<Result<(), String>>>,
     ready: Condvar,
+    local_shutdown_wake: Option<(Mutex<()>, Condvar)>,
     #[cfg(feature = "block-volume")]
     standalone_stop: Option<Mutex<std::sync::mpsc::Sender<StandaloneExportRequest>>>,
+    #[cfg(feature = "block-volume")]
+    standalone_admin: StandaloneAdminActivity,
     #[cfg(target_os = "linux")]
-    secondary: Option<Mutex<SecondaryFilesystemMounts>>,
+    secondary: Option<Arc<Mutex<SecondaryFilesystemMounts>>>,
 }
 
 impl PoolExportCompletion {
@@ -213,8 +290,11 @@ impl PoolExportCompletion {
             state: Arc::new(PoolExportCompletionState {
                 result: Mutex::new(None),
                 ready: Condvar::new(),
+                local_shutdown_wake: None,
                 #[cfg(feature = "block-volume")]
                 standalone_stop: None,
+                #[cfg(feature = "block-volume")]
+                standalone_admin: StandaloneAdminActivity::default(),
                 #[cfg(target_os = "linux")]
                 secondary: None,
             }),
@@ -224,26 +304,50 @@ impl PoolExportCompletion {
     fn for_fuse_mount(
         mountpoint: Option<&Path>,
         primary: &SharedPoolDatasetOwner,
-        managed_root: bool,
+        root_profile: Option<CoherencyProfile>,
+        exit_on_unmount: bool,
         initial: Option<SecondaryFilesystemMount>,
     ) -> Result<Self, String> {
         let mut completion = Self::new();
+        let state = Arc::get_mut(&mut completion.state).expect("new export completion is private");
+        state.local_shutdown_wake = Some((Mutex::new(()), Condvar::new()));
         #[cfg(target_os = "linux")]
         {
             let primary_mount = mountpoint.map(FuseExportUnmount::capture).transpose()?;
-            let state =
-                Arc::get_mut(&mut completion.state).expect("new export completion is private");
-            state.secondary = Some(Mutex::new(SecondaryFilesystemMounts {
-                primary: primary.clone(),
-                primary_mount,
-                managed_root,
-                mounts: initial.into_iter().collect(),
-                first_close_error: None,
-            }));
+            let registry = Arc::new_cyclic(|this| {
+                let mut mounts = SecondaryFilesystemMounts {
+                    primary: primary.clone(),
+                    primary_mount,
+                    root_profile,
+                    exit_on_unmount,
+                    mounts: Vec::new(),
+                    pressure: this.clone(),
+                    next_donor: 0,
+                    retired_reads: Some(ReadCacheStats::default()),
+                    first_close_error: None,
+                };
+                if let Some(mount) = initial {
+                    mounts.attach(mount);
+                }
+                Mutex::new(mounts)
+            });
+            state.secondary = Some(registry);
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = (&mut completion, mountpoint, primary, managed_root, initial);
+        let _ = (mountpoint, primary, root_profile, exit_on_unmount, initial);
         Ok(completion)
+    }
+
+    fn accept_shutdown(&self, shutdown: &AtomicBool) {
+        if let Some((gate, ready)) = &self.state.local_shutdown_wake {
+            // Serialize publication with entry into the idle wait. The
+            // caller only gets here after the ordinary shutdown checks.
+            let _guard = gate.lock().unwrap();
+            shutdown.store(true, Ordering::Release);
+            ready.notify_one();
+        } else {
+            shutdown.store(true, Ordering::Release);
+        }
     }
 
     fn request_shutdown(&self, shutdown: &AtomicBool) -> Result<(), String> {
@@ -272,19 +376,22 @@ impl PoolExportCompletion {
             if shutdown.load(Ordering::Acquire) {
                 return Ok(());
             }
+            // Check every carrier before detaching any of them. A visible
+            // alias keeps the FUSE session alive after its original unmount.
+            mounts.refuse_visible_aliases()?;
             // Serialize export and attachment even when there is no primary FUSE session.
-            if let Err(error) = mounts.unmount_all() {
+            if let Err(error) = mounts.unmount_all(Some(Instant::now() + FUSE_ADMIN_DRAIN_WAIT)) {
                 return combine_completion_results(mounts.close_result(), Err(error));
             }
             if let Some(primary) = &mounts.primary_mount {
-                if let Err(error) = primary.unmount() {
+                if let Err(error) = primary.unmount(false) {
                     return combine_completion_results(mounts.close_result(), Err(error));
                 }
             }
-            shutdown.store(true, Ordering::Release);
+            self.accept_shutdown(shutdown);
             return Ok(());
         }
-        shutdown.store(true, Ordering::Release);
+        self.accept_shutdown(shutdown);
         Ok(())
     }
 
@@ -319,7 +426,42 @@ impl PoolExportCompletion {
 #[derive(Clone)]
 struct FuseExportUnmount {
     path: PathBuf,
-    mount_id: u64,
+    identity: FuseMountIdentity,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct FuseMountIdentity {
+    id: u64,
+    device: (u32, u32),
+}
+
+#[cfg(target_os = "linux")]
+fn mountinfo_rows(table: &[u8]) -> impl Iterator<Item = (&[u8], &[u8], &[u8], &[u8])> {
+    table.split(|byte| *byte == b'\n').filter_map(|row| {
+        let mut fields = row.split(|byte| *byte == b' ');
+        let id = fields.next()?;
+        let device = fields.nth(1)?;
+        let path = fields.nth(1)?;
+        fields.find(|field| *field == b"-")?;
+        Some((id, device, path, fields.next()?))
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn is_fuse_type(kind: &[u8]) -> bool {
+    kind == b"fuse" || kind.starts_with(b"fuse.")
+}
+
+#[cfg(target_os = "linux")]
+fn mountinfo_number<T: std::str::FromStr>(field: &[u8]) -> Option<T> {
+    std::str::from_utf8(field).ok()?.parse().ok()
+}
+
+#[cfg(target_os = "linux")]
+fn mountinfo_device(field: &[u8]) -> Option<(u32, u32)> {
+    let mut parts = field.splitn(2, |byte| *byte == b':');
+    Some((mountinfo_number(parts.next()?)?, mountinfo_number(parts.next()?)?))
 }
 
 #[cfg(target_os = "linux")]
@@ -328,17 +470,17 @@ impl FuseExportUnmount {
         let path = path
             .canonicalize()
             .map_err(|e| format!("resolve FUSE mount for export: {e}"))?;
-        let mount_id = Self::visible_mount_id(&path)?;
-        Ok(Self { path, mount_id })
+        let identity = Self::visible_mount(&path)?;
+        Ok(Self { path, identity })
     }
 
     fn is_visible(&self) -> bool {
-        Self::visible_mount_id(&self.path).is_ok_and(|id| id == self.mount_id)
+        Self::visible_mount(&self.path).is_ok_and(|identity| identity == self.identity)
     }
 
-    fn visible_mount_id(path: &Path) -> Result<u64, String> {
+    fn visible_mount(path: &Path) -> Result<FuseMountIdentity, String> {
         let table = fs::read("/proc/self/mountinfo").map_err(|e| format!("read mountinfo: {e}"))?;
-        Self::mount_id_from_table(path, &table)
+        Self::mount_from_table(path, &table)
     }
 
     fn mountinfo_path(path: &Path) -> Vec<u8> {
@@ -365,31 +507,47 @@ impl FuseExportUnmount {
         }))
     }
 
-    fn mount_id_from_table(path: &Path, table: &[u8]) -> Result<u64, String> {
+    fn mount_from_table(path: &Path, table: &[u8]) -> Result<FuseMountIdentity, String> {
         let escaped = Self::mountinfo_path(path);
-        let identify = || {
-            let mut found = None;
-            for row in table.split(|byte| *byte == b'\n') {
-                let mut fields = row.split(|byte| *byte == b' ');
-                let Some(id) = fields.next() else { continue };
-                if fields.nth(3) != Some(escaped.as_slice()) {
-                    continue;
-                }
-                let mount_type = fields
-                    .find(|field| *field == b"-")
-                    .and_then(|_| fields.next())?;
-                if found.is_some() || !(mount_type == b"fuse" || mount_type.starts_with(b"fuse.")) {
-                    return None;
-                }
-                found = Some(std::str::from_utf8(id).ok()?.parse::<u64>().ok()?);
+        let mut rows = mountinfo_rows(table).filter(|(_, _, mountpoint, _)| *mountpoint == escaped);
+        let identity = rows.next().and_then(|(id, device, _, kind)| {
+            if !is_fuse_type(kind) || rows.next().is_some() {
+                return None;
             }
-            found
-        };
-        identify().ok_or_else(|| format!("{} is not a single visible FUSE mount", path.display()))
+            Some(FuseMountIdentity { id: mountinfo_number(id)?, device: mountinfo_device(device)? })
+        });
+        identity.ok_or_else(|| format!("{} is not a single visible FUSE mount", path.display()))
     }
 
-    fn unmount(&self) -> Result<(), String> {
-        if Self::visible_mount_id(&self.path)? != self.mount_id {
+    fn refuse_visible_alias(&self, table: &[u8]) -> Result<(), String> {
+        let escaped = Self::mountinfo_path(&self.path);
+        for (id, device, path, kind) in mountinfo_rows(table) {
+            // Bind mounts of the whole filesystem or a subtree have the
+            // same superblock device, not necessarily the same mount ID.
+            if is_fuse_type(kind) && mountinfo_device(device) == Some(self.identity.device)
+                && (path != escaped || mountinfo_number(id) != Some(self.identity.id))
+            {
+                return Err(format!(
+                    "FUSE mount at {} also appears at {}; remove the alias before unmounting",
+                    self.path.display(), String::from_utf8_lossy(path),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn unmount(&self, allow_absent: bool) -> Result<(), String> {
+        let table = fs::read("/proc/self/mountinfo").map_err(|e| format!("read mountinfo: {e}"))?;
+        self.refuse_visible_alias(&table)?;
+        if allow_absent {
+            let escaped = Self::mountinfo_path(&self.path);
+            if !mountinfo_rows(&table).any(|(_, _, path, _)| path == escaped) {
+                // A former request or an external unmount may have detached
+                // this path without ending the FUSE session.
+                return Ok(());
+            }
+        }
+        if Self::mount_from_table(&self.path, &table)? != self.identity {
             return Err(format!(
                 "FUSE mount at {} was replaced; refusing export",
                 self.path.display()
@@ -482,11 +640,12 @@ impl SecondaryFilesystemMount {
         dataset: &str,
         path: &Path,
         requested_read_only: bool,
-        root: bool,
+        root_profile: Option<CoherencyProfile>,
     ) -> Result<Self, String> {
         use crate::fuse_vfs_adapter::FuseVfsAdapter;
         use tidefs_local_filesystem::vfs_engine_impl::VfsLocalFileSystem;
 
+        let root = root_profile.is_some();
         let selected = if root {
             owner.clone()
         } else {
@@ -523,6 +682,9 @@ impl SecondaryFilesystemMount {
                 .with_dataset_id(id)
                 .with_writeback_cache_disabled()
                 .with_timestamp_policy(crate::mount_options::TimestampPolicy::NoAtime);
+            if let Some(profile) = root_profile {
+                adapter = adapter.with_coherency_profile(profile);
+            }
             if read_only {
                 adapter = adapter.with_read_only();
             }
@@ -563,7 +725,6 @@ impl SecondaryFilesystemMount {
         })();
         match mount {
             Ok((session, unmount, engine, dataset_id, read_only, dataset_replacement)) => {
-                selected.set_secondary_mountpoint(Some(unmount.path.display().to_string()));
                 Ok(Self {
                     owner: selected,
                     dataset_id,
@@ -583,18 +744,35 @@ impl SecondaryFilesystemMount {
         }
     }
 
-    fn unmount_if_attached(&self) -> Result<(), String> {
-        // A terminal FUSE error may stop the thread without removing the
-        // mount. Only remove the mount if its exact identity still matches.
-        if !self.session.guard.is_finished() || FuseExportUnmount::path_is_mountpoint(&self.unmount.path)? {
-            self.unmount.unmount()?;
+    fn prepare_close(&self, wait_until: Option<Instant>) -> Result<(), String> {
+        self.unmount.unmount(true)?;
+        if let Some(wait_until) = wait_until {
+            // A normal unmount removes the path, not necessarily the last
+            // kernel reference. Do not take the session from the registry
+            // until its thread can be joined without waiting for an alias.
+            while !self.session.guard.is_finished() {
+                let left = wait_until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(format!(
+                        "FUSE path {} was detached but its carrier is still draining; release any remaining mounts or references and retry",
+                        self.unmount.path.display()
+                    ));
+                }
+                thread::sleep(left.min(Duration::from_millis(10)));
+            }
         }
         Ok(())
     }
 
-    fn close(self, primary: &SharedPoolDatasetOwner) -> Result<(), String> {
-        self.owner.set_secondary_mountpoint(None);
+    fn close(
+        self,
+        primary: &SharedPoolDatasetOwner,
+        retired_reads: &mut Option<ReadCacheStats>,
+    ) -> Result<(), String> {
         let session = self.session.join().map_err(|error| format!("FUSE carrier: {error}"));
+        // Fold once, after the last callback and before releasing the registry.
+        *retired_reads = retired_reads.zip(self.dataset_replacement.read_cache_stats())
+            .map(|(retired, last)| retired.plus(last));
         // Leave the directory in place for reopen. Return storage custody even
         // on a failed join; the carrier error still prevents a clean export.
         let close = if let Some(read_only) = self.primary_read_only {
@@ -616,15 +794,84 @@ impl SecondaryFilesystemMount {
 struct SecondaryFilesystemMounts {
     primary: SharedPoolDatasetOwner,
     primary_mount: Option<FuseExportUnmount>,
-    managed_root: bool,
+    root_profile: Option<CoherencyProfile>,
+    exit_on_unmount: bool,
     mounts: Vec<SecondaryFilesystemMount>,
+    retired_reads: Option<ReadCacheStats>,
+    pressure: std::sync::Weak<Mutex<Self>>,
+    next_donor: usize,
     // Once detached, the carrier can't retry its final close. Keep the error
-    // in the Pool owner's custody until shutdown, even if a later mount succeeds.
+    // in the Pool owner's custody until shutdown, even after closing siblings.
     first_close_error: Option<String>,
 }
 
 #[cfg(target_os = "linux")]
+impl crate::read_cache::PoolVictims for SecondaryFilesystemMounts {
+    fn try_fund(&mut self, recipient: tidefs_cache_core::BudgetPartitionKey, growth: usize) -> bool {
+        // Bound work even on an owner serving thousands of datasets. The
+        // requesting cache is locked, so its own slot is naturally skipped.
+        for _ in 0..self.mounts.len().min(4) {
+            let index = self.next_donor % self.mounts.len();
+            self.next_donor = index + 1;
+            let mount = &self.mounts[index];
+            if mount.dataset_replacement.try_donate(recipient, growth) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[cfg(target_os = "linux")]
 impl SecondaryFilesystemMounts {
+    fn read_cache_stats(&self, admin: &LiveOwnerAdmin) -> Option<ReadCacheStats> {
+        let mut total = self.retired_reads?;
+        // The managed root is already in mounts (or currently unmounted).
+        // Only a separate primary carrier needs the original adapter.
+        if self.primary_mount.is_some() {
+            total = total.plus(admin.primary_read_cache_stats()?);
+        }
+        for mount in &self.mounts {
+            total = total.plus(mount.dataset_replacement.read_cache_stats()?);
+        }
+        Some(total)
+    }
+
+    fn attach(&mut self, mount: SecondaryFilesystemMount) {
+        mount.dataset_replacement.set_pressure(self.pressure.clone());
+        self.mounts.push(mount);
+    }
+
+    fn visible_dataset_paths(&self) -> (Option<String>, BTreeMap<[u8; 16], String>) {
+        let mut paths = BTreeMap::new();
+        if self.mounts.is_empty() && self.primary_mount.is_none() {
+            return (None, paths);
+        }
+        let Ok(table) = fs::read("/proc/self/mountinfo") else { return (None, paths); };
+        let visible = |mount: &FuseExportUnmount| {
+            FuseExportUnmount::mount_from_table(&mount.path, &table)
+                .is_ok_and(|identity| identity == mount.identity)
+        };
+        for mount in &self.mounts {
+            if !mount.session.guard.is_finished() && visible(&mount.unmount) {
+                paths.insert(mount.dataset_id, mount.unmount.path.display().to_string());
+            }
+        }
+        let primary = self.primary_mount.as_ref()
+            .filter(|mount| visible(mount))
+            .map(|mount| mount.path.display().to_string());
+        (primary, paths)
+    }
+
+    fn refuse_visible_aliases(&self) -> Result<(), String> {
+        let mut carriers = self.primary_mount.iter().chain(self.mounts.iter().map(|mount| &mount.unmount)).peekable();
+        if carriers.peek().is_none() {
+            return Ok(());
+        }
+        let table = fs::read("/proc/self/mountinfo").map_err(|e| format!("read mountinfo: {e}"))?;
+        carriers.try_for_each(|mount| mount.refuse_visible_alias(&table))
+    }
+
     fn sole_writable_root_is_serving(&self) -> bool {
         let [root] = self.mounts.as_slice() else { return false };
         self.first_close_error.is_none()
@@ -647,7 +894,7 @@ impl SecondaryFilesystemMounts {
         } else {
             return Ok(None);
         };
-        if FuseExportUnmount::visible_mount_id(&parent_mount.path)? != parent_mount.mount_id {
+        if FuseExportUnmount::visible_mount(&parent_mount.path)? != parent_mount.identity {
             return Err(format!("parent filesystem '{parent}' is no longer mounted"));
         }
         let mut directory = parent_mount.path.clone();
@@ -687,16 +934,16 @@ impl SecondaryFilesystemMounts {
         for path in paths {
             let mount = self.automatic_mountpoint(&path).and_then(|mountpoint| {
                 let Some(mountpoint) = mountpoint else { return Ok(None); };
-                SecondaryFilesystemMount::open(&self.primary, manifest, &path, &mountpoint, manifest.read_only, false).map(Some)
+                SecondaryFilesystemMount::open(&self.primary, manifest, &path, &mountpoint, manifest.read_only, None).map(Some)
             });
             match mount {
                 Ok(None) => {
                     eprintln!("filesystem '{}/{path}' not mounted: its parent is not mounted", manifest.pool_name);
                 }
 
-                Ok(Some(mount)) => self.mounts.push(mount),
+                Ok(Some(mount)) => self.attach(mount),
                 Err(error) => {
-                    let unmount_result = self.unmount_all();
+                    let unmount_result = self.unmount_all(None);
                     let cleanup = combine_completion_results(self.close_result(), unmount_result)
                         .err()
                         .map(|error| {
@@ -713,15 +960,15 @@ impl SecondaryFilesystemMounts {
         Ok(())
     }
 
-    /// Return only refusals to unmount, which can be retried. Once unmounted,
-    /// join and close the carrier even when a sibling's close already failed.
-    fn unmount_all(&mut self) -> Result<(), String> {
+    /// A finite wait is for admin requests only. Once the owner has committed
+    /// to teardown it must drain before returning storage custody.
+    fn unmount_all(&mut self, wait_until: Option<Instant>) -> Result<(), String> {
         while let Some(mount) = self.mounts.last() {
-            mount.unmount_if_attached()?;
+            mount.prepare_close(wait_until)?;
             let mount = self.mounts.pop().expect("secondary mount just checked");
             let dataset = mount.dataset.clone();
             let carrier = if mount.primary_read_only.is_some() { "root" } else { "secondary" };
-            if let Err(error) = mount.close(&self.primary) {
+            if let Err(error) = mount.close(&self.primary, &mut self.retired_reads) {
                 self.first_close_error.get_or_insert_with(|| {
                     format!("close {carrier} filesystem '{dataset}': {error}")
                 });
@@ -735,10 +982,48 @@ impl SecondaryFilesystemMounts {
             .map_err(|error| format!("filesystem '{dataset}': {error}"))?;
         let index = self.mounts.iter().position(|mount| mount.dataset_id == *id.as_bytes())
             .ok_or_else(|| format!("filesystem '{dataset}' has no independently mounted carrier"))?;
-        let mount = &self.mounts[index];
-        mount.unmount_if_attached()?;
+        self.mounts[index].prepare_close(Some(Instant::now() + FUSE_ADMIN_DRAIN_WAIT))?;
+        self.close_mount(index, dataset)
+    }
+
+    fn finish_detached_carrier(
+        &mut self,
+        dataset: &str,
+        root: bool,
+        shutdown: &AtomicBool,
+    ) -> Result<(), String> {
+        self.close_result()?;
+        let index = if root {
+            self.mounts.iter().position(|mount| mount.primary_read_only.is_some())
+        } else {
+            let id = self.primary.borrow().dataset_catalog().mount_lookup(dataset).ok();
+            id.and_then(|id| self.mounts.iter().position(|mount| mount.dataset_id == *id.as_bytes()))
+        };
+        let Some(index) = index else { return Ok(()); };
+        let carrier = &self.mounts[index];
+        // Unlike explicit unmount, remount never detaches a visible path.
+        if !carrier.session.guard.is_finished()
+            || FuseExportUnmount::path_is_mountpoint(&carrier.unmount.path)?
+        {
+            return Err(if root {
+                "root mount already exists".into()
+            } else {
+                format!("filesystem '{dataset}' already mounted")
+            });
+        }
+        if root && self.exit_on_unmount {
+            return Err("pool owner is shutting down after root unmount".into());
+        }
+        self.close_mount(index, dataset).inspect_err(|_| {
+            if root {
+                shutdown.store(true, Ordering::Release);
+            }
+        })
+    }
+
+    fn close_mount(&mut self, index: usize, dataset: &str) -> Result<(), String> {
         let mount = self.mounts.remove(index);
-        if let Err(error) = mount.close(&self.primary) {
+        if let Err(error) = mount.close(&self.primary, &mut self.retired_reads) {
             let error = format!("close filesystem '{dataset}': {error}");
             self.first_close_error.get_or_insert_with(|| error.clone());
             return Err(error);
@@ -772,7 +1057,12 @@ pub fn start_fuse_owner(
 
 pub(crate) enum RootCarrierStartup<'a> {
     Legacy,
-    Managed { session: Option<fuser::BackgroundSession>, path: &'a Path },
+    Managed {
+        session: Option<fuser::BackgroundSession>,
+        path: &'a Path,
+        exit_on_unmount: bool,
+        profile: CoherencyProfile,
+    },
 }
 
 pub(crate) fn start_local_fuse_owner(
@@ -783,9 +1073,9 @@ pub(crate) fn start_local_fuse_owner(
     shutdown: Arc<AtomicBool>,
     startup: RootCarrierStartup<'_>,
 ) -> Result<LiveOwnerHandle, String> {
-    let (managed_root, mountpoint, initial) = match startup {
-        RootCarrierStartup::Legacy => (false, Some(config.mountpoint.as_path()), None),
-        RootCarrierStartup::Managed { session, path } => {
+    let (root_profile, mountpoint, exit_on_unmount, initial) = match startup {
+        RootCarrierStartup::Legacy => (None, Some(config.mountpoint.as_path()), false, None),
+        RootCarrierStartup::Managed { session, path, exit_on_unmount, profile } => {
             #[cfg(target_os = "linux")]
             let initial = if let Some(session) = session {
                 let unmount = match FuseExportUnmount::capture(path) {
@@ -795,7 +1085,6 @@ pub(crate) fn start_local_fuse_owner(
                         return Err(error);
                     }
                 };
-                pool_owner.set_secondary_mountpoint(Some(unmount.path.display().to_string()));
                 Some(SecondaryFilesystemMount {
                     owner: pool_owner.clone(),
                     dataset_id: [0; 16],
@@ -814,10 +1103,12 @@ pub(crate) fn start_local_fuse_owner(
                 let _ = (session, path);
                 None
             };
-            (true, None, initial)
+            (Some(profile), None, exit_on_unmount, initial)
         }
     };
-    let completion = PoolExportCompletion::for_fuse_mount(mountpoint, &pool_owner, managed_root, initial)?;
+    let completion = PoolExportCompletion::for_fuse_mount(
+        mountpoint, &pool_owner, root_profile, exit_on_unmount, initial,
+    )?;
     start_fuse_owner_with_export(
         config, engine, dataset_replacement, pool_owner, shutdown, completion,
         #[cfg(feature = "block-volume")]
@@ -949,7 +1240,7 @@ fn start_owner(
     if let Err(error) = write_manifest(&manifest_path, &manifest) {
         #[cfg(target_os = "linux")]
         if let Some(mounts) = &export_completion.state.secondary {
-            let _ = mounts.lock().map(|mut mounts| mounts.unmount_all());
+            let _ = mounts.lock().map(|mut mounts| mounts.unmount_all(None));
         }
         cleanup_endpoint(&socket_path, &manifest_path);
         return Err(error);
@@ -1001,6 +1292,9 @@ fn start_owner(
                 }
             }
         }
+        // A connected client owns its stream. Close only the listener so
+        // later connections cannot queue while admitted clients drain.
+        drop(listener);
         #[cfg(feature = "block-volume")]
         stop_active_block_exports(&thread_block_export);
         for client in clients.drain(..) {
@@ -1203,6 +1497,30 @@ fn dispatch_request(
     if let Err(response) = validate_request_pool_identity(&request, manifest) {
         return response;
     }
+    // Accepting a stream does not admit its request. Check after reading and
+    // validating the request, without interrupting dispatch already underway.
+    if shutdown.load(Ordering::Acquire) {
+        return LivePoolAdminResponse::error(1, "pool owner is shutting down");
+    }
+
+    // Export itself waits for label handoff, and attach/detach use the
+    // block roster. Joining those here would wait on the teardown itself.
+    #[cfg(feature = "block-volume")]
+    let _standalone_admin_request = if matches!(admin, LiveOwnerAdmin::StandaloneBlock { .. })
+        && !matches!(
+            request.command,
+            LivePoolAdminCommand::PoolExport
+                | LivePoolAdminCommand::BlockAttach
+                | LivePoolAdminCommand::VolumeAttach
+                | LivePoolAdminCommand::VolumeDetach
+        ) {
+        match export_completion.state.standalone_admin.admit(shutdown) {
+            Some(guard) => Some(guard),
+            None => return LivePoolAdminResponse::error(1, "pool owner is shutting down"),
+        }
+    } else {
+        None
+    };
 
     #[cfg(target_os = "linux")]
     let mounted_mutation = match request.command {
@@ -1241,7 +1559,7 @@ fn dispatch_request(
             let Ok(mounts) = mounts.lock() else {
                 return LivePoolAdminResponse::error(1, "secondary filesystem mount lock poisoned");
             };
-            if let Some(operation) = mounted_mutation.filter(|_| mounts.managed_root) {
+            if let Some(operation) = mounted_mutation.filter(|_| mounts.root_profile.is_some()) {
                 // Preserve the typed refusal for an explicitly read-only import.
                 if let Some(response) = read_only_pool_repair_gate(&request, manifest) {
                     return response;
@@ -1282,23 +1600,35 @@ fn dispatch_request(
     };
 
     #[cfg(target_os = "linux")]
+    let mut read_stats = None;
+    #[cfg(not(target_os = "linux"))]
+    let read_stats = matches!(request.command, LivePoolAdminCommand::PoolStatus)
+        .then(|| admin.primary_read_cache_stats()).flatten();
+    #[cfg(target_os = "linux")]
     let current_manifest = if matches!(request.command, LivePoolAdminCommand::PoolStatus | LivePoolAdminCommand::PoolImport) {
         if let Some(mounts) = &export_completion.state.secondary {
             match mounts.try_lock() {
-                Ok(mounts) if mounts.managed_root => {
-                    let mut current = manifest.clone();
-                    current.mountpoint = mounts.mounts.iter()
-                        .find(|mount| mount.primary_read_only.is_some() && !mount.session.guard.is_finished())
-                        .map_or_else(String::new, |mount| mount.unmount.path.display().to_string());
-                    Some(current)
+                Ok(mounts) => {
+                    if matches!(request.command, LivePoolAdminCommand::PoolStatus) {
+                        read_stats = mounts.read_cache_stats(admin);
+                    }
+                    mounts.root_profile.map(|_| {
+                        let mut current = manifest.clone();
+                        current.mountpoint = mounts.mounts.iter()
+                            .find(|mount| mount.primary_read_only.is_some() && !mount.session.guard.is_finished())
+                            .map_or_else(String::new, |mount| mount.unmount.path.display().to_string());
+                        current
+                    })
                 }
-                Ok(_) => None,
                 Err(std::sync::TryLockError::WouldBlock) => return pool_status_owner_busy(),
                 Err(std::sync::TryLockError::Poisoned(_)) => {
                     return LivePoolAdminResponse::error(1, "filesystem mount lock poisoned");
                 }
             }
         } else {
+            if matches!(request.command, LivePoolAdminCommand::PoolStatus) {
+                read_stats = admin.primary_read_cache_stats();
+            }
             None
         }
     } else {
@@ -1309,7 +1639,7 @@ fn dispatch_request(
 
     match request.command {
         LivePoolAdminCommand::PoolStatus => pool_status(
-            &request, manifest, admin,
+            &request, manifest, admin, read_stats,
             #[cfg(feature = "block-volume")]
             block_export,
         ),
@@ -1370,10 +1700,26 @@ fn dispatch_request(
             snapshot_scrub(&request, admin, export_completion, shutdown)
         }
         LivePoolAdminCommand::DatasetList => match admin {
-            LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner.list_live_datasets(
-                &request,
-                (!manifest.mountpoint.is_empty()).then_some(manifest.mountpoint.as_str()),
-            ),
+            LiveOwnerAdmin::Fuse { pool_owner, .. } => {
+                #[cfg(target_os = "linux")]
+                if let Some(registry) = &export_completion.state.secondary {
+                    let (primary, paths) = match registry.try_lock() {
+                        Ok(mounts) => mounts.visible_dataset_paths(),
+                        // Catalog inventory need not wait for mount or export
+                        // to finish. Do not report paths we cannot observe.
+                        Err(std::sync::TryLockError::WouldBlock) => (None, BTreeMap::new()),
+                        Err(std::sync::TryLockError::Poisoned(_)) => {
+                            return LivePoolAdminResponse::error(1, "filesystem mount lock poisoned");
+                        }
+                    };
+                    return pool_owner.list_live_datasets(&request, primary.as_deref(), &paths);
+                }
+                pool_owner.list_live_datasets(
+                    &request,
+                    (!manifest.mountpoint.is_empty()).then_some(manifest.mountpoint.as_str()),
+                    &BTreeMap::new(),
+                )
+            }
             #[cfg(feature = "block-volume")]
             LiveOwnerAdmin::StandaloneBlock { .. } => delegate_admin_request(&request, admin),
         },
@@ -2271,6 +2617,8 @@ fn block_attach_request_args(
     let nr_hw_queues = request_arg_u16(args, "nr_hw_queues")?.unwrap_or(1);
     let queue_depth = request_arg_u16(args, "queue_depth")?.unwrap_or(64);
     let drain_deadline_secs = request_arg_u64(args, "drain_deadline_secs")?.unwrap_or(30);
+    validate_ublk_drain_deadline(drain_deadline_secs)
+        .map_err(|error| LivePoolAdminError::malformed(error.to_string()))?;
     Ok((volume, nr_hw_queues, queue_depth, drain_deadline_secs))
 }
 
@@ -2973,17 +3321,28 @@ fn pool_status_owner_busy() -> LivePoolAdminResponse {
     )
 }
 
+impl LiveOwnerAdmin {
+    fn primary_read_cache_stats(&self) -> Option<ReadCacheStats> {
+        match self {
+            Self::Fuse { dataset_replacement, .. } => dataset_replacement.read_cache_stats(),
+            #[cfg(feature = "block-volume")]
+            Self::StandaloneBlock { .. } => None,
+        }
+    }
+}
+
 fn pool_status(
     request: &LivePoolAdminRequest,
     manifest: &LiveOwnerManifest,
     admin: &LiveOwnerAdmin,
+    read_stats: Option<ReadCacheStats>,
     #[cfg(feature = "block-volume")] block_export: &SharedBlockExport,
 ) -> LivePoolAdminResponse {
     if let Err(err) = validate_request_arg_names(&request.args, &[]) {
         return live_admin_typed_error(err);
     }
 
-    let (topology, reopen_required, carrier_statfs, capacity, read_cache_budget) = match admin {
+    let (topology, reopen_required, carrier_statfs, capacity, read_cache_budget, inode_stats, release_debt) = match admin {
         LiveOwnerAdmin::Fuse { pool_owner, .. } => {
             // The engine's statfs would acquire this owner internally. Take
             // the owner just once, without waiting behind member I/O, and
@@ -3001,6 +3360,8 @@ fn pool_status(
                 statfs,
                 owner.pool_runtime().physical_capacity(),
                 Some(pool_owner.read_cache_budget().0),
+                Some(owner.inode_arc_stats()),
+                owner.pool_runtime().volume_reclaim_debt(),
             )
         }
         #[cfg(feature = "block-volume")]
@@ -3011,6 +3372,8 @@ fn pool_status(
                 None,
                 runtime.physical_capacity(),
                 None,
+                None,
+                runtime.volume_reclaim_debt(),
             ),
             Err(std::sync::TryLockError::WouldBlock) => return pool_status_owner_busy(),
             Err(std::sync::TryLockError::Poisoned(_)) => {
@@ -3052,6 +3415,10 @@ fn pool_status(
     if request.output.wants_json() {
         let mut status =
             pool_status_json(manifest, carrier_statfs, physical_capacity, &topology, access);
+        status["volume_reclaim"] = json!({
+            "pending_plans": release_debt.pending_plans,
+            "pending_objects": release_debt.pending_objects,
+        });
         #[cfg(feature = "block-volume")]
         {
             status["block_attachments"] = json!(attachments.iter().map(|(name, device)| json!({
@@ -3070,6 +3437,12 @@ fn pool_status(
                 "retained_bytes": used, "limit_bytes": limit,
                 "dataset_limit_bytes": dataset_limit, "datasets": datasets,
             });
+            if category == DataCache {
+                status[name]["activity"] = json!(read_stats);
+            } else if let Some((activity, residency)) = inode_stats {
+                status[name]["activity"] = json!(activity);
+                status[name]["residency"] = json!(residency);
+            }
         }
         LivePoolAdminResponse::ok_machine_json(status.to_string())
     } else {
@@ -3081,6 +3454,11 @@ fn pool_status(
             &topology,
             access,
         );
+        {
+            use std::fmt::Write;
+            let _ = write!(text, "\n  volume reclaim: pending_plans={} pending_objects={}",
+                release_debt.pending_plans, release_debt.pending_objects);
+        }
         #[cfg(feature = "block-volume")]
         for (name, device) in attachments {
             use std::fmt::Write;
@@ -3095,6 +3473,16 @@ fn pool_status(
             let Some((used, limit, dataset_limit, rows)) = cache_status(category) else { continue };
             use std::fmt::Write;
             let _ = write!(text, "\n  {name}: {used}/{limit} bytes, {dataset_limit} bytes per dataset");
+            if category == DataCache {
+                if let Some(stats) = read_stats {
+                    let _ = write!(text, "\n    activity since import: {stats}");
+                } else {
+                    text.push_str("\n    activity since import: unavailable");
+                }
+            } else if let Some((activity, residency)) = inode_stats {
+                let _ = write!(text, "\n    inode ARC since import: {activity}");
+                let _ = write!(text, "\n    inode ARC now: {residency}");
+            }
             for row in rows {
                 let _ = write!(text, "\n    {}: {} bytes", row.partition, row.used);
             }
@@ -3262,8 +3650,15 @@ fn already_owned(
     operation: &str,
     manifest: &LiveOwnerManifest,
 ) -> LivePoolAdminResponse {
-    if let Err(err) = validate_pool_import_request_args(&request.args) {
-        return live_admin_typed_error(err);
+    let read_only = match pool_import_request_read_only(&request.args) {
+        Ok(read_only) => read_only,
+        Err(err) => return live_admin_typed_error(err),
+    };
+    if read_only && !manifest.read_only {
+        return LivePoolAdminResponse::error(
+            1,
+            "pool is already imported with a writable owner; export it before importing read-only",
+        );
     }
 
     if let Ok(Some(path)) = request_arg_str(&request.args, "mountpoint") {
@@ -3397,10 +3792,10 @@ fn create_dataset_request(
         if result.exit_code != 0 {
             return result;
         }
-        match SecondaryFilesystemMount::open(&mounts.primary, manifest, dataset, &mountpoint, false, false) {
+        match SecondaryFilesystemMount::open(&mounts.primary, manifest, dataset, &mountpoint, false, None) {
             Ok(mount) => {
                 let path = mount.unmount.path.display().to_string();
-                mounts.mounts.push(mount);
+                mounts.attach(mount);
                 append_created_mountpoint(result, &path)
             }
             Err(error) => LivePoolAdminResponse::error(
@@ -3508,9 +3903,9 @@ fn mount_secondary_filesystem_request(
         if let Err(error) = inspect_mount_directory(path, true) {
             return LivePoolAdminResponse::error(1, error);
         }
-        let root = mounts.managed_root && dataset == "root";
-        if root && (mounts.first_close_error.is_some() || mounts.mounts.iter().any(|mount| mount.primary_read_only.is_some())) {
-            return LivePoolAdminResponse::error(1, "root mount already exists or a previous carrier close failed");
+        let root_profile = if dataset == "root" { mounts.root_profile } else { None };
+        if let Err(error) = mounts.finish_detached_carrier(dataset, root_profile.is_some(), shutdown) {
+            return LivePoolAdminResponse::error(1, error);
         }
         return match SecondaryFilesystemMount::open(
             &mounts.primary,
@@ -3518,11 +3913,11 @@ fn mount_secondary_filesystem_request(
             dataset,
             path,
             read_only,
-            root,
+            root_profile,
         ) {
             Ok(mount) => {
                 let path = mount.unmount.path.display().to_string();
-                mounts.mounts.push(mount);
+                mounts.attach(mount);
                 if request.output.wants_json() {
                     LivePoolAdminResponse::ok_machine_json(json!({"ok": true, "pool_name": manifest.pool_name, "dataset": dataset, "mountpoint": path}).to_string())
                 } else {
@@ -3757,17 +4152,17 @@ fn validate_request_arg_names(
     Ok(())
 }
 
-fn validate_pool_import_request_args(args: &LivePoolAdminArgs) -> Result<(), LivePoolAdminError> {
+fn pool_import_request_read_only(args: &LivePoolAdminArgs) -> Result<bool, LivePoolAdminError> {
     validate_request_arg_names(
         args,
         &["read_only", "lock_dir", "encryption_envelope", "devices", "mountpoint"],
     )?;
-    request_arg_bool(args, "read_only")?;
+    let read_only = request_arg_bool(args, "read_only")?.unwrap_or(false);
     request_arg_str(args, "lock_dir")?;
     request_arg_str(args, "encryption_envelope")?;
     request_arg_string_array(args, "devices")?;
     request_arg_str(args, "mountpoint")?;
-    Ok(())
+    Ok(read_only)
 }
 
 fn validate_pool_export_request_args(args: &LivePoolAdminArgs) -> Result<(), LivePoolAdminError> {
@@ -4044,6 +4439,11 @@ mod tests {
             ("vol", 2, 128, 45)
         );
         assert!(block_attach_request_args(&LivePoolAdminArgs::default()).is_err());
+        let mut args = args;
+        for deadline in [0, 301, u64::MAX] {
+            args.0.insert("drain_deadline_secs".into(), LivePoolAdminArg::U64(deadline));
+            assert!(block_attach_request_args(&args).is_err());
+        }
     }
 
     #[cfg(feature = "block-volume")]
@@ -4138,7 +4538,9 @@ mod tests {
                 b"filesystem-root",
             )
             .unwrap();
-        let runtime = Arc::new(Mutex::new(runtime));
+        let runtime = Arc::new(
+            tidefs_block_volume_adapter_daemon::storage_backend::StandalonePoolRuntime::new(runtime),
+        );
 
         let mut property = LivePoolAdminRequest::new(LivePoolAdminCommand::DatasetGet, "tank");
         property.output = LivePoolAdminOutput::MachineJson;
@@ -4263,7 +4665,9 @@ mod tests {
             )
             .unwrap();
         runtime.create_volume_snapshot("vol@seed").unwrap();
-        let runtime = Arc::new(Mutex::new(runtime));
+        let runtime = Arc::new(
+            tidefs_block_volume_adapter_daemon::storage_backend::StandalonePoolRuntime::new(runtime),
+        );
         let shutdown = Arc::new(AtomicBool::new(false));
         let runtime_dir = dir.path().join("runtime");
         let owner = start_block_owner(
@@ -5104,16 +5508,16 @@ mod tests {
         let path = Path::new("/mnt/with space");
         let fuse = b"42 20 0:18 / /mnt/with\\040space rw - fuse tidefs rw\n";
         assert_eq!(
-            FuseExportUnmount::mount_id_from_table(path, fuse).unwrap(),
-            42
+            FuseExportUnmount::mount_from_table(path, fuse).unwrap(),
+            FuseMountIdentity { id: 42, device: (0, 18) }
         );
         let foreign = b"43 20 0:19 / /mnt/with\\040space rw - tmpfs tmpfs rw\n";
-        assert!(FuseExportUnmount::mount_id_from_table(path, foreign).is_err());
+        assert!(FuseExportUnmount::mount_from_table(path, foreign).is_err());
         assert!(
-            FuseExportUnmount::mount_id_from_table(path, &[fuse.as_slice(), foreign].concat())
+            FuseExportUnmount::mount_from_table(path, &[fuse.as_slice(), foreign].concat())
                 .is_err()
         );
-        assert!(FuseExportUnmount::mount_id_from_table(path, b"").is_err());
+        assert!(FuseExportUnmount::mount_from_table(path, b"").is_err());
     }
 
     #[test]

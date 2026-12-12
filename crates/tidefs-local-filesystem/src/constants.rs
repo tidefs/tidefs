@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 /// Format v6 adds placement receipt generation to content chunk references.
 /// Format v5 and earlier do not carry receipt refs on extents.
-pub const FILESYSTEM_FORMAT_VERSION: u16 = 6;
+pub use crate::root_authentication_wire::{
+    FILESYSTEM_FORMAT_VERSION, FILESYSTEM_ROOT_SLOT_COUNT, ROOT_AUTHENTICATION_ALGORITHM_SUITE_ID,
+    ROOT_AUTHENTICATION_POLICY_EPOCH, ROOT_AUTHENTICATION_RECORD_VERSION,
+};
 pub const CURRENT_FORMAT_VERSION: u16 = FILESYSTEM_FORMAT_VERSION;
 /// Oldest format version this code can read (backward-compat window).
 pub const FORMAT_COMPAT_WINDOW_MIN: u16 = 1;
@@ -9,7 +12,7 @@ pub const ROOT_PATH: &str = "/";
 pub const MAX_NAME_BYTES: usize = 255;
 pub const PATH_MAX_BYTES: usize = 4096;
 pub const DEFAULT_FILE_PERMISSIONS: u32 = 0o644;
-pub const CONTENT_INLINE_CHECKSUM_ENCODING_VERSION: u16 = 1;
+pub use crate::root_authentication_wire::CONTENT_INLINE_CHECKSUM_ENCODING_VERSION;
 pub const DEFAULT_DIRECTORY_PERMISSIONS: u32 = 0o755;
 pub const DEFAULT_SYMLINK_PERMISSIONS: u32 = 0o777;
 pub(crate) const RETIRED_V0390_FIXED_SUPERBLOCK_OBJECT_NAME: &str =
@@ -22,7 +25,7 @@ pub const DATASET_CATALOG_OBJECT_NAME: &str = "tidefs.local-filesystem.v1.datase
 pub const POOL_PROPERTIES_OBJECT_NAME: &str = "tidefs.local-filesystem.v1.pool-properties";
 pub const FILESYSTEM_INODE_OBJECT_PREFIX: &str = "tidefs.local-filesystem.v1.inode";
 pub const FILESYSTEM_DIRECTORY_OBJECT_PREFIX: &str = "tidefs.local-filesystem.v1.directory";
-pub const FILESYSTEM_CONTENT_OBJECT_PREFIX: &str = "tidefs.local-filesystem.v1.content";
+pub use crate::root_authentication_wire::FILESYSTEM_CONTENT_OBJECT_PREFIX;
 pub const FILESYSTEM_ORPHAN_INDEX_OBJECT_NAME: &str = "tidefs.local-filesystem.v1.orphan-index";
 
 // Chunk size is now runtime-configurable via content_chunk_size() below.
@@ -69,9 +72,8 @@ pub const DEFAULT_LOCAL_FILESYSTEM_CONTENT_CAPACITY_BYTES: u64 = 64 * 1024 * 102
 // Admission ceiling, not a reservation: the inode bitmap grows with allocated IDs.
 // A default local pool must accommodate a source tree of more than 100,000 inodes.
 pub const DEFAULT_LOCAL_FILESYSTEM_INODE_CAPACITY: u64 = 1_048_576;
-pub const FILESYSTEM_ROOT_SLOT_COUNT: u64 = 4;
 pub const FILESYSTEM_ROOT_OBJECT_PREFIX: &str = "tidefs.local-filesystem.v1.root-slot";
-pub const FILESYSTEM_TRANSACTION_OBJECT_PREFIX: &str = "tidefs.local-filesystem.v1.transaction";
+pub use crate::root_authentication_wire::FILESYSTEM_TRANSACTION_OBJECT_PREFIX;
 pub const PRODUCTION_RECOVERY_DOCTRINE: &str = "automatic previous-or-new committed-root selection; production recovery never requires an operator fsck repair pass";
 pub const FORMAL_NO_PRODUCTION_FSCK_FAILURE_MODEL: &str = "TideFS storage item 004 formal failure model: sync semantics, write reordering, torn writes, lost writes, media corruption, and explicit-error behavior all converge to previous root, new root, or explicit integrity/media error without production fsck";
 pub const RECOVERY_AUDIT_IS_NOT_FSCK: &str = "recovery audit reports validation only; it must not guess repairs, rewrite namespace truth, or become a production fsck requirement";
@@ -85,11 +87,8 @@ pub const ROOT_AUTHENTICATION_ENV_VAR: &str = "TIDEFS_ROOT_AUTHENTICATION_KEY_HE
 pub const ROOT_AUTHENTICATION_KEY_LEN: usize = 32;
 pub const ROOT_AUTHENTICATION_CODE_LEN: usize = 32;
 pub const ROOT_AUTHENTICATION_DIGEST_LEN: usize = 32;
-pub const ROOT_AUTHENTICATION_RECORD_VERSION: u16 = 1;
-pub const ROOT_AUTHENTICATION_ALGORITHM_SUITE_ID: u16 = 1;
-pub const ROOT_AUTHENTICATION_POLICY_EPOCH: u64 = 1;
 pub const ROOT_AUTHENTICATION_MAGIC_ASCII: &str = "VFSRATH1";
-pub const ROOT_AUTHENTICATION_MAGIC_BYTES: [u8; 8] = *b"VFSRATH1";
+pub const ROOT_AUTHENTICATION_MAGIC_BYTES: [u8; 8] = crate::root_authentication_wire::AUTH_MAGIC;
 pub const LOCAL_SNAPSHOT_ROLLBACK_SPEC: &str = "TideFS storage item 108 local snapshots and rollback: named snapshots are authenticated committed-root references in the superblock catalog, rollback publishes a new authenticated root from the snapshot state, and safe reclamation protects snapshot roots";
 pub const SNAPSHOT_CATALOG_MAGIC_ASCII: &str = "VFSSNAP1";
 pub const SNAPSHOT_CATALOG_MAGIC_BYTES: [u8; 8] = *b"VFSSNAP1";
@@ -114,15 +113,12 @@ pub const ONLINE_VERIFIER_IS_NOT_FSCK: &str = "online verification reports issue
 pub const POSIX_SUBSET_SPEC: &str = "TideFS storage item 104 POSIX subset: first FUSE work must use an explicit included, blocked, deferred, or unsupported syscall and semantic matrix before claiming userspace mount capability";
 pub const POSIX_SUBSET_POLICY_VERSION: u16 = 1;
 
-pub const FILESYSTEM_INTENT_LOG_OBJECT_PREFIX: &str = "tidefs.local-filesystem.v1.intent-log";
+pub use crate::root_authentication_wire::FILESYSTEM_INTENT_LOG_OBJECT_PREFIX;
 pub const INTENT_LOG_MAGIC_ASCII: &str = "VFSILOG1";
-pub const INTENT_LOG_MAGIC_BYTES: [u8; 8] = *b"VFSILOG1";
-/// Version 3 binds replayable data to its exact committed-root base and inode
-/// predecessor version. Pre-release version 2 records are rejected, not migrated.
-pub const INTENT_LOG_ENTRY_VERSION: u16 = 3;
+pub use crate::root_authentication_wire::{INTENT_LOG_ENTRY_VERSION, INTENT_LOG_MAGIC_BYTES};
 
 pub const FORMAT_VERSION_EXTENSION_MAGIC_ASCII: &str = "VFSFMTV1";
-pub const FORMAT_VERSION_EXTENSION_MAGIC_BYTES: [u8; 8] = *b"VFSFMTV1";
+pub use crate::root_authentication_wire::FORMAT_VERSION_EXTENSION_MAGIC_BYTES;
 
 pub const DEFAULT_AUTO_COMPACTION_WASTE_THRESHOLD: f64 = 0.25;
 /// Default cap on deferred (non-auto-commit) mutations before the

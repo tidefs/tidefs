@@ -208,6 +208,23 @@ Theorem detached_cannot_join_exclusive_or_exceed_two :
   acquire_detached Exclusive = None /\ acquire_detached Two = None.
 Proof. now split. Qed.
 
+(* The scrub-specific caller keeps the owner through selection and join.
+   Only an ordinary read-only Pool with a read-only singleton member uses
+   the shared transition; receipt and frame checks are unchanged. *)
+Definition scrub_uses_shared pool_ro member_ro rebuild_only :=
+  pool_ro && member_ro && negb rebuild_only.
+
+Theorem shared_scrub_requires_read_only_authority pool_ro member_ro rebuild_only :
+  scrub_uses_shared pool_ro member_ro rebuild_only = true ->
+  pool_ro = true /\ member_ro = true /\ rebuild_only = false.
+Proof.
+  unfold scrub_uses_shared. rewrite !andb_true_iff, negb_true_iff. tauto.
+Qed.
+
+Theorem held_shared_scrub_leaves_one_peer_slot g :
+  pin_step (g, One) (g, Two) /\ acquire_detached Two = None.
+Proof. split; [apply pin_detached |]; reflexivity. Qed.
+
 (* The owner selects published locations. The pinned positions supply a
    strict receipt and the whole allocation before any block is returned. *)
 Definition deferred_receipt_read published pinned receipt_ok digest_ok payload_ok :=
@@ -531,6 +548,19 @@ Proof.
     exists (edit :: staged). simpl. now rewrite Rest, Content.
 Qed.
 
+(* A fully covered local read needs neither a media lease nor owner admission. *)
+Definition local_pending_reply (local : bool) block edits :=
+  if local then read_pending_blocks block edits else None.
+
+Theorem local_pending_reply_uses_only_admitted_bytes local block edits bytes :
+  local_pending_reply local block edits = Some bytes ->
+  local = true /\ exists staged, edits = map Some staged /\
+    bytes = concat (map (staged_read_bytes block) staged).
+Proof.
+  destruct local; [|discriminate]. intros H. split; [reflexivity|].
+  now apply pending_block_read_requires_exact_coverage.
+Qed.
+
 (* Standalone range dispatch uses the same bounded plan as mounted ublk.
    A plan holds the exact leases until materialization. Failed plan/read
    results are not data; the fallback reacquires the guarded Pool path. *)
@@ -740,9 +770,9 @@ Theorem predecessor_pin_keeps_checkpoint_exclusive :
   acquire_detached Exclusive = None.
 Proof. repeat split; reflexivity. Qed.
 
-(* Proposed standalone admission, not the current runtime: the same gate
-   covers a new detached read and a guarded read or continuation issuing
-   more media I/O. A closed turn does not cancel already admitted I/O. *)
+(* Standalone admission: the same gate covers new detached or guarded
+   reads and continuations that issue more media I/O. A closed turn does
+   not cancel already admitted I/O. *)
 Inductive checkpoint_turn := OpenTurn | DrainTurn.
 
 Inductive turn_step : (checkpoint_turn * (nat * pin_state)) ->
@@ -777,6 +807,34 @@ Theorem expired_turn_preserves_custody g pins :
 Proof. reflexivity. Qed.
 
 Print Assumptions expired_turn_preserves_custody.
+
+(* Data writes and zero-range edits share the admission rule. A space
+   refusal has not staged an edit. The checkpoint turn must finish before
+   the unchanged request can be readmitted once against the current inventory. *)
+Inductive edit_admission := EditAdmitted | EditNoSpace | EditFailed.
+Inductive turn_outcome := NoTurn | TurnExpired | TurnFailed | TurnFinished.
+
+Definition retry_admission (first : edit_admission) (due : bool)
+    (turn : turn_outcome) : bool :=
+  match first, due, turn with
+  | EditNoSpace, true, TurnFinished => true
+  | _, _, _ => false
+  end.
+
+Theorem retry_requires_space_refusal_and_finished_turn first due turn :
+  retry_admission first due turn = true <->
+    first = EditNoSpace /\ due = true /\ turn = TurnFinished.
+Proof.
+  destruct first, due, turn; simpl; split; try discriminate; try tauto;
+    intros [H [D T]]; discriminate.
+Qed.
+
+Theorem expired_turn_does_not_readmit_edit first due :
+  retry_admission first due TurnExpired = false.
+Proof. now destruct first, due. Qed.
+
+Print Assumptions retry_requires_space_refusal_and_finished_turn.
+Print Assumptions expired_turn_does_not_readmit_edit.
 
 (* A current-format indexed record has one contiguous header, payload and
    framing range. The platform distributes a complete positioned read into

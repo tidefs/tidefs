@@ -63,6 +63,10 @@ pub struct CanonicalAttachOptions {
     #[cfg(target_os = "linux")]
     #[arg(long, requires = "pack_quota_identity", value_name = "PROJECT_KIB:GROUP_KIB", value_parser = pack_quota_max_kib)]
     pack_quota_max_kib: Option<tidefs_local_member::PackQuotaCeilings>,
+    /// Also check active hard inode limits at attach, before staging, and before linking.
+    #[cfg(target_os = "linux")]
+    #[arg(long, requires = "pack_quota_max_kib", value_name = "PROJECT_INODES:GROUP_INODES", value_parser = pack_quota_max_inodes)]
+    pack_quota_max_inodes: Option<tidefs_local_member::PackQuotaCeilings>,
     /// Require the pack directory to be marked for this Pool, volume and quota identity.
     #[cfg(target_os = "linux")]
     #[arg(long, requires = "pack_quota_identity")]
@@ -77,7 +81,7 @@ pub struct CanonicalAttachOptions {
     /// Mirror sealed packs to a path-style S3 bucket/prefix without changing the commit path.
     #[arg(long, requires_all = ["pack_copy_dir", "s3_region", "s3_netrc"])]
     s3_mirror: Option<String>,
-    /// Try a signed, verified S3 frame before local member fallback on a lost pack.
+    /// Try a signed, verified S3 frame when neither the local pack nor member can supply it.
     #[arg(long, requires = "s3_mirror")]
     s3_read_fallback: bool,
     /// SigV4 region of the mirror endpoint.
@@ -106,7 +110,18 @@ fn pack_quota_identity(value: &str) -> Result<tidefs_local_member::PackQuotaIden
 
 #[cfg(target_os = "linux")]
 fn pack_quota_max_kib(value: &str) -> Result<tidefs_local_member::PackQuotaCeilings, &'static str> {
-    let error = "expected nonzero decimal limits in KiB as PROJECT_KIB:GROUP_KIB";
+    pack_quota_ceiling_pair(value, "expected nonzero decimal limits in KiB as PROJECT_KIB:GROUP_KIB")
+}
+
+#[cfg(target_os = "linux")]
+fn pack_quota_max_inodes(value: &str) -> Result<tidefs_local_member::PackQuotaCeilings, &'static str> {
+    pack_quota_ceiling_pair(value, "expected nonzero decimal inode limits as PROJECT_INODES:GROUP_INODES")
+}
+
+#[cfg(target_os = "linux")]
+fn pack_quota_ceiling_pair(value: &str, error: &'static str)
+    -> Result<tidefs_local_member::PackQuotaCeilings, &'static str>
+{
     let (project, group) = value.split_once(':').ok_or(error)?;
     Ok(tidefs_local_member::PackQuotaCeilings {
         project: project.parse().map_err(|_| error)?,
@@ -139,7 +154,7 @@ pub enum BlockCommand {
         #[arg(long, default_value_t = 64)]
         queue_depth: u16,
 
-        /// Drain deadline in seconds for graceful shutdown
+        /// Drain deadline in seconds for graceful shutdown (1..=300)
         #[arg(long, default_value_t = 30)]
         drain_deadline_secs: u64,
     },
@@ -477,22 +492,18 @@ fn attach_canonical(
     let [path] = devices else {
         return Err("canonical attach requires exactly one --devices path".into());
     };
-    if nr_hw_queues != 1
-        || !(1..=64).contains(&queue_depth)
-        || !(1..=300).contains(&drain_deadline_secs)
-    {
-        return Err(
-            "canonical attach requires one queue, depth 1..64, and a drain deadline of 1..300 seconds"
-                .into(),
-        );
+    if nr_hw_queues != 1 || !(1..=64).contains(&queue_depth) {
+        return Err("canonical attach requires one queue and depth 1..64".into());
     }
+    daemon::ublk_control_open::validate_ublk_drain_deadline(drain_deadline_secs)
+        .map_err(|error| error.to_string())?;
     let (p, v) = target.split_once('/').ok_or("expected POOL_ID/VOLUME_ID")?;
     use super::pool::canonical_id as id;
     let (pool_id, member_id, volume_id) = (id(p)?, id(member)?, id(v)?);
     #[cfg(target_os = "linux")]
-    let require_pack_quota_owner = canonical.require_pack_quota_owner;
+    let strict_pack_directory = canonical.require_pack_quota_owner || canonical.pack_quota_max_inodes.is_some();
     #[cfg(not(target_os = "linux"))]
-    let require_pack_quota_owner = false;
+    let strict_pack_directory = false;
     use daemon::storage_backend::CanonicalVolumeBackend;
     use tidefs_block_volume_adapter_daemon as daemon;
     // Refuse an invalid destination or target before taking over the member.
@@ -525,14 +536,14 @@ fn attach_canonical(
             #[cfg(target_os = "linux")]
             let directory = tidefs_local_member::PackDirectory::open_for_volume(
                 path, pool_id, volume_id, canonical.pack_quota_identity,
-                canonical.pack_quota_max_kib, require_pack_quota_owner,
+                canonical.pack_quota_max_kib, canonical.pack_quota_max_inodes, canonical.require_pack_quota_owner,
             );
             #[cfg(not(target_os = "linux"))]
             let directory = tidefs_local_member::PackDirectory::open(path);
             match directory {
                 Ok(dir) => Ok(Some((Arc::new(dir), target))),
                 Err(tidefs_local_member::Error::MemberBusy)
-                    if canonical.pack_follow && mirror.is_none() && !require_pack_quota_owner =>
+                    if canonical.pack_follow && mirror.is_none() && !strict_pack_directory =>
                 {
                     eprintln!("auxiliary pack directory busy: {}; pack copying disabled for this attachment", path.display());
                     Ok(None)
@@ -653,6 +664,9 @@ fn attach_canonical(
             if report.link_readback_failures != 0 {
                 eprintln!("auxiliary pack link readback failures: {}", report.link_readback_failures);
             }
+            if report.anonymous_io_failures != 0 {
+                eprintln!("auxiliary pack unnamed write or sync failures: {}", report.anonymous_io_failures);
+            }
             if report.readonly_bypasses != 0 {
                 eprintln!("auxiliary pack read-only create refusals: {}", report.readonly_bypasses);
             }
@@ -692,6 +706,9 @@ fn handle_attach(
         nr_hw_queues, queue_depth,
     )
     .map_err(|error| error.to_string())?;
+
+    tidefs_block_volume_adapter_daemon::ublk_control_open::validate_ublk_drain_deadline(drain_deadline_secs)
+        .map_err(|error| error.to_string())?;
 
     let live_args = super::live_owner::live_admin_args([
         ("volume", LivePoolAdminArg::String(target.dataset.clone())),
@@ -772,23 +789,21 @@ fn handle_attach(
             // Keep the stale Pool claim until it is atomically replaced.
             (Some(predecessor), disk)
         } else {
-            super::live_owner::route_or_refuse_active_for_uuid_with_args(
-                "block",
-                "attach",
-                &target.pool,
-                config.pool_uuid,
-                false, // An ACTIVE label alone does not establish a live owner.
-                live_args,
+            // The owner could have become reachable since the first scan.
+            // Its cached endpoint cannot arbitrate a new import; the Pool
+            // claim below excludes a live owner or a retained I/O provider.
+            super::live_owner::route_reachable_owner_for_uuid_with_args(
+                "block", "attach", &target.pool, config.pool_uuid, live_args,
             );
             if active_label {
-                // A published disk without a carrier claim has unresolved
-                // custody. An unclaimed startup did not allocate a disk.
-                standalone_owner.require_no_published_record().map_err(|error| {
-                    format!(
-                        "refuse fresh ublk attach for {}/{}: {error}",
-                        target.pool, target.dataset
-                    )
-                })?;
+                standalone_owner
+                    .require_replaceable_startup_record()
+                    .map_err(|error| {
+                        format!(
+                            "refuse fresh ublk attach for {}/{}: {error}",
+                            target.pool, target.dataset
+                        )
+                    })?;
             }
             (None, None)
         }
@@ -796,7 +811,7 @@ fn handle_attach(
 
     use tidefs_block_volume_adapter_daemon::signal_shutdown::install_signal_shutdown_thread;
     use tidefs_block_volume_adapter_daemon::storage_backend::{
-        BlockVolumeStorageBackend, PoolVolumeBackend, SharedPoolRuntime,
+        BlockVolumeStorageBackend, PoolVolumeBackend, StandalonePoolRuntime,
     };
     use tidefs_block_volume_adapter_daemon::ublk_control_open::{
         run_standalone_ublk_device, NamedUblkError, PoolUblkDisk, PublishUblkDisk,
@@ -869,7 +884,7 @@ fn handle_attach(
             ));
         }
     };
-    let runtime = SharedPoolRuntime::new(std::sync::Mutex::new(runtime));
+    let runtime = Arc::new(StandalonePoolRuntime::new(runtime));
     let backend_result =
         PoolVolumeBackend::open_shared(Arc::clone(&runtime), &target.dataset, false);
     let mut backend = match backend_result {
@@ -1020,7 +1035,7 @@ fn handle_attach(
         ),
     };
     drop(backend);
-    let siblings_result = live_owner.drain_standalone_siblings();
+    let siblings_result = live_owner.drain_standalone();
     drop(runtime);
     let endpoint_result = live_owner.retire_endpoint();
     let carrier_released = carrier_result.is_ok() || unpublished_removed || removed_fresh_refusal;

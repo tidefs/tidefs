@@ -13,7 +13,7 @@
 #   crash-consistency        Gated (requires persistent storage infrastructure)
 #
 # Dependencies:
-#   - Linux 7.0 kernel with FUSE support (fuse.ko)
+#   - the pinned stable Linux kernel with FUSE support (fuse.ko)
 #   - tidefsctl canonical pool lifecycle binary
 #   - QEMU with KVM acceleration
 #   - busybox for initrd userspace
@@ -22,7 +22,7 @@
 # produces REFUSAL-classified validation rows.
 {
   pkgs,
-  linuxKernel_7_0 ? null,
+  linuxKernelStable ? null,
   tidefsPackage ? null,
   useHostTools ? false,
 }:
@@ -49,13 +49,13 @@ let
       PATCHELF="${pkgs.patchelf}/bin/patchelf"
     '';
   defaultKernelImage =
-    if linuxKernel_7_0 == null
+    if linuxKernelStable == null
     then ""
-    else "${linuxKernel_7_0}/bzImage";
+    else "${linuxKernelStable}/bzImage";
   defaultModuleDir =
-    if linuxKernel_7_0 == null
+    if linuxKernelStable == null
     then ""
-    else "${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}";
+    else "${linuxKernelStable}/lib/modules/${linuxKernelStable.version}";
   defaultTidefsctl =
     if tidefsPackage == null
     then ""
@@ -80,7 +80,7 @@ ${toolSetup}
 Usage: tidefs-fuse-writeback-validation [--tidefsctl-bin PATH] [--kernel-img PATH] [--module-dir DIR] [--timeout SECONDS] [--keep-tmp]
 
 Produce tier-classified FUSE writeback-cache validation in a
-reproducible Nix/QEMU Linux 7.0 environment. Exercises dirty-page tracking,
+reproducible Nix/QEMU the pinned stable Linux environment. Exercises dirty-page tracking,
 writeback flush, and cache coherence with committed-root verification.
 
 Validation tiers:
@@ -92,7 +92,7 @@ Validation tiers:
 Options:
   --tidefsctl-bin PATH Use this already-built canonical lifecycle binary
                        (or set TIDEFS_FUSE_WBC_TIDEFSCTL_BIN)
-  --kernel-img PATH    Use this already-built Linux 7.0 bzImage
+  --kernel-img PATH    Use this already-built the pinned stable Linux bzImage
                        (or set TIDEFS_FUSE_WBC_KERNEL_IMG)
   --module-dir DIR     Use this already-built Linux module directory when
                        FUSE is modular; omit when FUSE is built into the kernel
@@ -327,7 +327,7 @@ MNT=/mnt/tidefs
 
 # ── Boot detection: use persistent guest block disk ──────────────────
 # The host creates a raw ext2 image and attaches it as a real QEMU disk.
-# The Linux 7.0 validation kernel has virtio-blk and ext4 built in, so this
+# The the pinned stable Linux validation kernel has virtio-blk and ext4 built in, so this
 # consumes the host-attached raw disk as /dev/vda without copying the image
 # into the initrd.
 # First boot: format if needed, init boot counter, run all tiers,

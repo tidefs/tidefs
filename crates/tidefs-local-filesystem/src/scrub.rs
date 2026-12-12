@@ -1051,7 +1051,7 @@ fn scrub_plain_wave(
     if !(4..=8).contains(&keys.len()) || keys.iter().map(|key| key.2).sum::<u64>() < 512 * 1024 {
         return None;
     }
-    let plan = pool.prepare_member_reads(&keys).ok()??;
+    let plan = pool.prepare_member_scrub_reads(&keys).ok()??;
     let (workers, _permit) = workers.admit()?;
     let chunks: Vec<_> = wave.iter().filter(|chunk| !chunk.is_hole()).collect();
     let mut rows = plan.read_map(Some(workers), |i, bytes, receipt| {

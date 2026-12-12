@@ -97,3 +97,22 @@ nested `digest` span on misses; subtract `digest` before estimating memo
 lookup and copying costs. `outside` counts reads and digest calls outside
 the three inspections. These are diagnostic wall times, not additive CPU
 or physical I/O measurements.
+
+## Ordinary named Pool path
+
+Add `--ordinary` to run a separate comparison on the current ordinary
+Pool format. Both arms use the same 256 MiB range starting 1 MiB into a fresh
+raw image. OpenZFS opens a pre-created partition; TideFS sees the range as
+a whole virtual device because native custody refuses partition aliases.
+Each arm seeds and exports one 4 KiB file before the measured boot (TideFS
+via FUSE). The measuring guest reopens the existing filesystem, then runs 96
+512-byte `O_DSYNC` overwrites and `fdatasync` calls without remounting. The
+batch includes native range-log rollovers; two of the eight file sectors
+are never overwritten. The host kills QEMU after the final acknowledgment.
+Cold native VFS and FUSE both check the recovered TideFS file; the OpenZFS
+arm uses cold OpenZFS import and verifies the same bytes and length.
+
+This mode also requires `sfdisk` on the host. It compares synchronous call
+latency and throughput, not the cost
+of final export or long-run storage maintenance. It does not replace
+xfstests, the canonical comparison, or a physical power-cut test.

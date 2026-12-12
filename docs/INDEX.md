@@ -14,7 +14,9 @@ statement.
 - Unreleased compatibility and control formats:
   [unreleased authority](UNRELEASED_AUTHORITY_POLICY.md) and
   [control-format policy](CONTROL_FORMAT_AND_JSON_POLICY.md).
-- Architecture and decisions: [architecture](ARCHITECTURE.md) and the
+- Architecture and decisions: [architecture](ARCHITECTURE.md),
+  [dataset policy and Pool placement](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md),
+  [adaptive storage](design/adaptive-storage.md), and the
   [ADR index](adr/README.md).
 - Mounted, kernel, and operator surfaces:
   [FUSE adapter assumptions](FUSE_ADAPTER_CONTRACT_ASSUMPTIONS.md),
@@ -30,4 +32,4 @@ statement.
 - Publication and release: [claims guardrails](CLAIMS_GATE_POLICY.md) and
   [release-candidate evidence](RELEASE_CANDIDATE_EVIDENCE_CONTRACT.md).
 
-Use the live issue to select any narrower subsystem document under `docs/`.
+Use the [product backlog](PRODUCT_BACKLOG.md#delivery-order) to select work.

@@ -221,6 +221,32 @@ Print Assumptions unselected_release_starts_no_reclaim.
 Print Assumptions selected_release_defers_reclaim_with_live_credit.
 Print Assumptions selected_release_allows_reclaim_without_live_credit.
 
+(* One coupled singleton turn quotes both retirement and root selection.
+   A refusal must keep the same cursor and cannot retry unpriced deletion. *)
+Definition priced_release_turn (credit held retirement root cursor advance : nat) : nat * nat :=
+  if held + retirement + root <=? credit
+  then (credit - retirement - root, cursor + advance)
+  else (credit, cursor).
+
+Lemma release_at_held_floor_stays_pending held retirement root cursor advance :
+  0 < retirement + root ->
+  priced_release_turn held held retirement root cursor advance = (held, cursor).
+Proof.
+  intro positive. unfold priced_release_turn.
+  assert ((held + retirement + root <=? held) = false) as blocked by (apply Nat.leb_gt; lia).
+  now rewrite blocked.
+Qed.
+
+Lemma priced_release_preserves_held_credit credit held retirement root cursor advance :
+  held <= credit -> held <= fst (priced_release_turn credit held retirement root cursor advance).
+Proof.
+  intro funded. unfold priced_release_turn.
+  destruct (held + retirement + root <=? credit) eqn:fit; cbn; [apply Nat.leb_le in fit|]; lia.
+Qed.
+
+Print Assumptions release_at_held_floor_stays_pending.
+Print Assumptions priced_release_preserves_held_credit.
+
 (* A verified sparse map presents the highest mapped block, independently of
    its payload. The removed interval is a hole iff that block is below the
    new end. Retained snapshots have their own immutable maps and geometry. *)

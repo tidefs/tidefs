@@ -9,7 +9,6 @@ use std::{
 
 #[path = "volume_remote.rs"]
 mod remote;
-pub(super) use remote::MissingPack;
 
 struct Cut {
     owner: NonZeroU64,
@@ -296,6 +295,28 @@ impl VolumePackPlan {
                 && old.cut.owner == self.cut.owner
                 && old.cut.pool == self.cut.pool
                 && old.cut.id == self.cut.id
+        })
+    }
+
+    /// Keep matching rows after an insertion before or between them. A
+    /// refusal while rebuilding an installed row (including a damaged pack)
+    /// is not growth. The caller has checked this plan's current cut.
+    pub(crate) fn refusal_only_adds_rows(&self, v: &AttachedVolume, count: usize) -> bool {
+        let Some(old) = self.reuse_source(v) else {
+            return false;
+        };
+        let start = self.done.len();
+        let failed = &self.rows[start..start + count];
+        let (Some((first, _)), Some((last, _))) = (failed.first(), failed.last()) else {
+            return false;
+        };
+        if old.rows.is_empty() || old.rows.range(first..=last).next().is_some() {
+            return false;
+        }
+        let mut current = self.rows.iter();
+        old.rows.iter().all(|(ordinal, prior)| {
+            current.find(|(q, _)| q >= ordinal)
+                .is_some_and(|(q, place)| q == ordinal && place.frame == prior.frame)
         })
     }
 

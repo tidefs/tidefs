@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List PeanoNat Bool.
+From Stdlib Require Import List PeanoNat Bool Lia.
 Require Import Holder CachePublish PairLookup.
 Import ListNotations.
 (* The checked witness supplies the exact fragment identities. None means
@@ -67,6 +67,26 @@ Proof.
   - apply Nat.eqb_eq in E. subst. destruct limit; [inversion Positive | apply Nat.le_refl].
   - apply Nat.eqb_neq in E. apply Nat.lt_eq_cases in Bound as [Less | Equal]; auto; contradiction.
 Qed.
+
+(* The entry table starts empty. It expands only at an admitted fill and
+   is dropped when retention is disabled. A nonzero limit alone allocates
+   nothing; raising the limit need not move existing entries yet. *)
+Definition table_after_fill open staged duplicate limit capacity :=
+  if allocate_fill open staged duplicate limit then Nat.max limit capacity else capacity.
+Definition table_after_limit limit capacity :=
+  if limit =? 0 then 0 else capacity.
+
+Theorem bypass_never_allocates_table open staged duplicate :
+  table_after_fill open staged duplicate 0 0 = 0.
+Proof. now destruct open, staged, duplicate. Qed.
+
+Theorem fill_without_publication_keeps_table staged duplicate limit capacity :
+  table_after_fill false staged duplicate limit capacity = capacity.
+Proof. reflexivity. Qed.
+
+Theorem disabling_retention_releases_table capacity :
+  table_after_limit 0 capacity = 0.
+Proof. reflexivity. Qed.
 
 (* A one-frame cache keeps a resident fragment already used by this exact
    block. Otherwise it admits at most the first verified staged miss. *)
@@ -300,3 +320,19 @@ Proof. intros Ne G; cbv zeta. split.
    apply complete_block_exact. split; [reflexivity|]. split; [|exact G].
    constructor; [|constructor;[|constructor]]; unfold captured; simpl;
    rewrite Nat.eqb_refl; repeat rewrite orb_true_r; reflexivity. Qed.
+
+(* One funded table covers every slot. A fill publishes only after evictions
+   leave room for the incoming verified payload; the byte charge is not a
+   count of wire frames. Capture and publication authority are unchanged. *)
+Definition resident_room cell table kept bytes :=
+  (table <=? cell) && (bytes <=? cell - table) &&
+  (kept <=? cell - table - bytes).
+
+Theorem resident_fill_stays_within_cell cell table kept bytes :
+  resident_room cell table kept bytes = true -> table + kept + bytes <= cell.
+Proof.
+  unfold resident_room. repeat rewrite andb_true_iff.
+  intros [[T B] K]. apply Nat.leb_le in T, B, K. lia.
+Qed.
+
+Print Assumptions resident_fill_stays_within_cell.

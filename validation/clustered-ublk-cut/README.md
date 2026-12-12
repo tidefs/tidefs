@@ -46,6 +46,30 @@ A passing console ends with `PASS: 1024 exact blocks after all three voter
 machines restarted`. Do not count a Cargo-built CLI as installed-package
 evidence; pass the actual package output without stripping or modifying it.
 
+To check the fixed geometry of an enrolled volume, add `--geometry-local
+--blocks 2 --member-mib 192` without RXE or another scenario. The unbound
+control grows and shrinks, and the runner verifies each size after reopen.
+After a real writer syncs and returns its grant, the runner stops all three
+voters and attempts both resizes on the first offline member. Require the
+quorum-specific refusal and unchanged bytes outside the Pool import and
+export labels. All three original voters must reopen. A fresh Linux ublk
+writer then checks the original 64 MiB size, reads the exact old data,
+syncs another block, and returns its grant. This is a fixed-geometry
+refusal check, not an online or coordinated quorum resize.
+
+The same run creates and lists a snapshot on the unbound control. After
+both resize attempts have released the offline import owner, it runs
+`snapshot create` on the enrolled member. Require the quorum refusal, no
+selected snapshot, and exact member bytes outside the labels. The final
+voter reopen and Linux ublk write also follow this refusal. This does not
+exercise a coordinated quorum snapshot. The enrolled seed also keeps a
+snapshot from before enrollment. After the writer returns its grant, a
+local `snapshot rollback` must refuse to replace the enrolled root,
+preserve the snapshot inventory and non-label bytes, and let the original
+voters reopen. The unbound control grows and then restores the captured
+32 MiB geometry, retaining its snapshot. This does not exercise a
+coordinated quorum restore.
+
 Run the same command with `--seed-install-interrupt --blocks 1 --member-mib
 192` to check interrupted provisioning on one disposable Linux voter. The
 runner kills the installed installer at the payload sync, then checks that
@@ -725,6 +749,17 @@ recovery from a host failure after device startup.
 
 ### Return an unused reader grant
 
+With `--rxe-root` and `--blocks 2`, use `--late-reader-host-refusal` to
+mask the real ublk control path after the reader acquires its grant but
+before it can finish checking its source. The reader reserves host RAM,
+refuses the device before allocation, then frees the reservation and
+commits its grant return. The runner compares quorum-confirmed grant
+lists before and after the refusal: only the unused reader disappears.
+It checks that no device or socket remains and no peer payload moved.
+After the source returns separately, a distinct writer verifies both
+existing blocks and syncs and reads back a third. The same test on the
+previous build leaves the exact reader grant committed.
+
 With `--rxe-root` and `--blocks 2`, use `--idle-reader-return` to leave
 the source grant absent after restarting the voter quorum. The reader
 must receive a quorum refusal without attempting host RAM admission,
@@ -915,6 +950,23 @@ reader verifies the warm block and hole without new payload traffic, then
 recovers the cold block over RXE on the same descriptor. A queued writer
 verifies the old data and writes a new block after both reader grants return.
 
+For the first cold read during Raft rejoin, add `--mixed-zero-head local`,
+`--source-raft-split until-warm`, and `--switch-trace NEW_FILE` to the
+`--minority-read --blocks 2` run. The switch leaves holder RPC and the
+frame source reachable while it cuts voter-to-voter Raft traffic to the
+source. The other two voters must recover a fresh majority. After the
+warm data and hole read, the switch restores the source's Raft link and
+immediately requests the cold block on the same descriptor. The first
+attempt must return exact bytes over RXE. The runner does not retry it.
+
+For the matched control, use `--source-raft-split until-cold` and a fresh
+trace path. The source remains cut from Raft through the first cold read;
+the trace must show dropped Raft packets in that interval. Both runs still
+require genuine minority refusal with an unchanged buffer and no peer fetch,
+then exact grant return and writer handoff after recovery. Keep the two
+results separate. A passing `until-cold` run does not pass the rejoin gate.
+The switch trace shows packets, not which authenticated decision was made.
+
 Use `--warm-minority-read --blocks 8` with `--rxe-root` to read the same
 blocks twice over one managed ublk attachment. The cold pass must exchange
 RoCEv2 traffic; the warm pass must return exact bytes without any new
@@ -941,6 +993,20 @@ exact bytes without opening a peer connection. Both reads still get a
 voter response. The test then checks cold refusal after source return,
 an exact warm read, and a successor write. Use `--pair-refill fifo-control`
 with the old binary to require one peer fetch on each of the two rereads.
+
+### Check the 128 KiB peer-cache cell
+
+With `--rxe-root`, use `--blocks 32 --warm-minority-read --reader-host-ram
+free --peer-resident-bytes bounded`. Each test block has one nonzero
+4,032-byte fragment and a zero tail. The direct Linux sweep must fetch 32
+fragments. The newest block stays warm, rereading the oldest fetches its
+single nonzero fragment, and the newest stays warm again. Every probe
+requires fresh voter traffic; a final direct read must return `EIO` with
+one voter left, without fetching payload. Use `--peer-resident-bytes
+payload-control` with the old binary to reproduce the warm oldest block.
+This tests retention and authority, not latency or process RSS.
+
+### Cut and restore voter routes
 
 Add `--reader-control-cut` to the warm case to drop only the reader's TCP
 routes to the voters before the final kernel cut. The read must return

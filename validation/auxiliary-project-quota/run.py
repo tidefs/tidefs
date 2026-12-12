@@ -23,6 +23,8 @@ import threading
 
 CLI, ROOT, DEVICE = sys.argv[1:4]
 RACE = sys.argv[4:] == ['race']
+HOLE_REFILL = sys.argv[4:] in (['hole-refill'], ['hole-refill-control'])
+HOLE_CONTROL = sys.argv[4:] == ['hole-refill-control']
 GROWTH_RACE = sys.argv[4:] == ['growth-refusal-new-root']
 GROWTH_STALE = sys.argv[4:] == ['growth-retry-stale']
 GROWTH_RETRY = sys.argv[4:] == ['growth-retry'] or GROWTH_STALE
@@ -37,6 +39,7 @@ SHORT_REUSE = sys.argv[4:] == ['reuse-short'] or REUSE_BOUNDARY
 FULL = sys.argv[4:] == ['full']
 LINK_SPACE = sys.argv[4:] == ['link-space']
 MIRROR = sys.argv[4:] == ['mirror-capacity']
+MIRROR_READBACK = sys.argv[4:] == ['mirror-readback']
 MIRROR_STOP_PUT = sys.argv[4:] in (['mirror-stop-put'], ['mirror-stale-put'])
 MIRROR_STALE = sys.argv[4:] in (['mirror-stale-put'], ['mirror-stale-get'])
 MIRROR_STOP = MIRROR_STOP_PUT or MIRROR_STALE or sys.argv[4:] == ['mirror-stop-get']
@@ -54,16 +57,23 @@ HEADER_REFUSAL = sys.argv[4:] == ['retire-header-refusal']
 HEADER_S3 = sys.argv[4:] == ['retire-header-s3']
 RETIRE_HEADER = sys.argv[4:] == ['retire-header'] or HEADER_REFUSAL or HEADER_S3
 SHARED = sys.argv[4:] == ['shared-project']
+SHARED_INODES = sys.argv[4:] == ['shared-inodes']
 CONTRACT = sys.argv[4:] == ['shared-contract']
 LAYERED = sys.argv[4:] == ['layered']
 IDENTITY = sys.argv[4:] == ['quota-identity']
 HARD_LIMITS = sys.argv[4:] == ['hard-limits']
-LIVE_HARD_LIMITS = sys.argv[4:] == ['live-hard-limits']
+HARD_INODE_LIMITS = sys.argv[4:] == ['hard-inode-limits']
+LIVE_HARD_LIMITS = sys.argv[4:] == ['live-hard-limits'] or HARD_INODE_LIMITS
 QUOTA_OWNER = sys.argv[4:] == ['quota-owner']
-LIVE_QUOTA_OWNER = sys.argv[4:] == ['live-quota-owner']
+RETIRE_QUOTA_OWNER = sys.argv[4:] == ['retire-quota-owner']
+LEGACY_QUOTA_OWNER = sys.argv[4:] == ['legacy-quota-owner']
+UNMARKED_QUOTA_OWNER = sys.argv[4:] == ['unmarked-quota-owner'] or LEGACY_QUOTA_OWNER
+STAGE_QUOTA_IDENTITY = sys.argv[4:] == ['stage-quota-identity']
+LIVE_QUOTA_OWNER = sys.argv[4:] == ['live-quota-owner'] or UNMARKED_QUOTA_OWNER
 PAYLOAD_FAULT = sys.argv[4:] == ['payload-fault']
 BUSY = sys.argv[4:] == ['busy-directory']
 ANONYMOUS = sys.argv[4:] == ['anonymous-stage']
+STAGE_EIO = sys.argv[4:] in (['anonymous-write-eio'], ['anonymous-sync-eio'], ['anonymous-sync-eio-control'])
 READONLY_S3 = sys.argv[4:] == ['readonly-tier-s3']
 READONLY_TIER = sys.argv[4:] == ['readonly-tier'] or READONLY_S3
 PREFIX_STALE = sys.argv[4:] == ['readonly-prefix-stale-s3']
@@ -75,8 +85,8 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, LIVE_QUOTA_OWNER, PAYLOAD_FAULT, BUSY,
-                               ANONYMOUS, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP))
+assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RETIRE_QUOTA_OWNER, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, BUSY,
+                               ANONYMOUS, STAGE_EIO, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
 SYS_RESOURCE = 1 << 24
@@ -120,6 +130,8 @@ class Volume:
         self.common = ['--canonical-member', '08' * 16, '--devices', self.image]
         self.offline('pool', 'create', self.pool, '--file-devices', '--member-bytes', '16777216')
         size = '45056' if MIRROR_OVERFLOW and dataset == 'a' else '16384'
+        if MIRROR_READBACK and dataset == 'a':
+            size = '524288'
         if REMOVED_PACK and dataset == 'a':
             size = '24576'
         self.floor = self.offline('volume', 'create', self.target, '--size', size)['generation']
@@ -135,7 +147,8 @@ class Volume:
     def attached(self, tag, follow=False, readonly=False, crash=False, gate=None, link_trace=None,
                  mirror=(), retire_gate=None, pack_dir=None, stage_gate=None, create_trace=None,
                  link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False, mirror_read_gate=None, link_readback=False, stop_timeout=20,
-                 quota_identity=None, stage_release=None, quota_max_kib=None, require_quota_owner=False, pack_trace=None):
+                 quota_identity=None, stage_release=None, quota_max_kib=None, require_quota_owner=False,
+                 pack_trace=None, alloc_probe=None, quota_max_inodes=None, stage_fail=None):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -148,6 +161,8 @@ class Volume:
             args += ['--pack-quota-identity', quota_identity]
         if quota_max_kib is not None:
             args += ['--pack-quota-max-kib', quota_max_kib]
+        if quota_max_inodes is not None:
+            args += ['--pack-quota-max-inodes', quota_max_inodes]
         if require_quota_owner:
             args += ['--require-pack-quota-owner']
         if readonly:
@@ -176,6 +191,8 @@ class Volume:
                        TIDEFS_TEST_STAGE_GATE=str(stage_gate))
             if stage_release is not None:
                 env['TIDEFS_TEST_STAGE_RELEASE'] = str(stage_release)
+            if stage_fail is not None:
+                env['TIDEFS_TEST_STAGE_FAIL'] = stage_fail
         if link_sync_gate is not None:
             assert env is None
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-link-sync.so'),
@@ -197,6 +214,10 @@ class Volume:
         if interrupt_wait:
             assert env is None
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'wait-signal.so'))
+        if alloc_probe is not None:
+            assert env is None
+            env = dict(os.environ, LD_PRELOAD=str(ROOT / 'readback-alloc.so'),
+                       TIDEFS_FRAME_ALLOC_LOG=str(alloc_probe))
         with log.open('xb') as fd:
             child = sp.Popen(args, stdout=fd, stderr=sp.STDOUT, stdin=sp.DEVNULL, env=env)
         try:
@@ -386,6 +407,54 @@ def growth_refusal(left, right):
     print('PASS: repeated EDQUOT preserved the verified prefix; added pack after quota increase', flush=True)
 
 
+def hole_refill(left, right):
+    gate = ROOT / 'edquot'
+    gate.mkdir()
+    tail = 2 * BLOCK
+    with left.attached('hole', follow=True, gate=gate) as (a, alog), \
+            right.attached('hole', follow=True) as (b, _):
+        suffix = until(lambda: next(iter(left.packs()), None), alog.read_text)
+        assert_pack_reads(suffix, a, 0x21, tail)
+        inode = suffix.stat().st_ino
+        sibling = installed(right, b, 0x32)
+        seq = left.diskseq, right.diskseq
+        assert (quota(21), quota(22)) == (4 * BLOCK, 4 * BLOCK)
+        write(a, 0x78)
+        try:
+            until((gate / 'refused').exists, alog.read_text)
+            assert left.packs() == {suffix} and quota(21) == 4 * BLOCK
+            exact(a, 0x78)
+        finally:
+            (gate / 'release').touch()
+        if HOLE_CONTROL:
+            until(lambda: suffix not in left.packs(), alog.read_text)
+            print('Observed control retire the unchanged suffix after EDQUOT', flush=True)
+        else:
+            until((gate / 'retry-refused').exists, alog.read_text)
+            assert left.packs() == {suffix} and suffix.stat().st_ino == inode and quota(21) == 4 * BLOCK
+            assert_pack_reads(suffix, a, 0x21, tail)
+        exact(a, 0x78)
+        exact(a, 0, BLOCK)
+        exact(a, 0x21, tail)
+        assert_pack_reads(sibling, b, 0x32)
+        set_limit(21, 28)
+        if not HOLE_CONTROL:
+            (new,) = until(lambda: left.packs() - {suffix}, alog.read_text)
+            assert_pack_reads(new, a, 0x78)
+            assert suffix.stat().st_ino == inode and quota(21) == 7 * BLOCK
+            assert_pack_reads(suffix, a, 0x21, tail)
+        assert (left.diskseq, right.diskseq) == seq
+    assert not left.packs() and not right.packs() and (quota(21), quota(22)) == (BLOCK, BLOCK)
+    with left.attached('hole-reopen', readonly=True) as (a, _):
+        exact(a, 0x78)
+        exact(a, 0, BLOCK)
+        exact(a, 0x21, tail)
+    with right.attached('hole-reopen', readonly=True) as (b, _):
+        exact(b, 0x32)
+    print(alog.read_text(), end='', flush=True)
+    print(f'PASS: {"retired" if HOLE_CONTROL else "preserved"} the unchanged suffix under EDQUOT; both members reopened exact', flush=True)
+
+
 def quota_publication_race(left, right):
     gate = ROOT / 'edquot'
     gate.mkdir()
@@ -478,6 +547,58 @@ def shared_project(left, right):
             exact(disk, value)
     print('PASS: shared project 8 -> 20 KiB; unlink kept 20 KiB, close restored capacity; '
           'waiting ublk device installed without write or reattach; both members reopened exact', flush=True)
+
+
+def shared_inode_quota(left, right):
+    project = left.project
+    assert right.project == project
+    trace = ROOT / 'inode-quota-creates'
+
+    def charges(inodes, blocks):
+        raw = sp.check_output([ROOT / 'quota', '--inodes', DEVICE, str(project)], text=True, timeout=10)
+        assert tuple(map(int, raw.split())) == (3, inodes), raw
+        assert project_charge(project) == (64, blocks * BLOCK)
+
+    def refused():
+        return sum('O_TMPFILE' in line and str(right.directory) in line and '= -1 EDQUOT' in line
+                   for log in ROOT.glob(trace.name + '.*') for line in log.read_text().splitlines())
+
+    charges(2, 2)
+    with contextlib.ExitStack() as contender, contextlib.ExitStack() as pins:
+        with left.attached('inode-quota', follow=True) as (a, alog):
+            pack = installed(left, a, 0x21)
+            pinned = pins.enter_context(pack.open('rb'))
+            charges(3, 5)
+            b, blog = contender.enter_context(right.attached('inode-quota', follow=True, create_trace=trace))
+            seq = right.diskseq
+            until(refused, blog.read_text)
+            assert left.packs() == {pack} and not right.packs()
+            charges(3, 5)
+            exact(b, 0x32)
+        # Unlink freed the name, not the inode or its storage charge.
+        assert os.fstat(pinned.fileno()).st_nlink == 0
+        assert not left.packs() and not right.packs()
+        charges(3, 5)
+        before = refused()
+        until(lambda: refused() > before, blog.read_text)
+        exact(b, 0x32)
+        charges(3, 5)
+        print('warm and after unlink: O_TMPFILE refused at 3/3 inodes with only 20/64 KiB charged', flush=True)
+        pins.close()
+        installed(right, b, 0x32)
+        assert right.diskseq == seq
+        charges(3, 5)
+        exact(b, 0x32)
+    assert ' retired=1 ' in alog.read_text()
+    assert re.search(r'auxiliary pack reads=[1-9]\d* fallbacks=0 retired=1 ', blog.read_text()), blog.read_text()
+    assert re.search(r' quota_bypasses=(?:[2-9]|[1-9]\d+) error=None', blog.read_text()), blog.read_text()
+    assert not left.packs() and not right.packs()
+    charges(2, 2)
+    for vol, value in ((left, 0x21), (right, 0x32)):
+        with vol.attached('inode-quota-reopen', readonly=True) as (disk, _):
+            exact(disk, value)
+    print('PASS: last close released the shared inode; same ublk device verified a pack; both members reopened exact',
+          flush=True)
 
 
 def layered_quota(left, right, *, strict=False):
@@ -605,13 +726,66 @@ def live_hard_limits(left, right):
     control = os.environ.get('TIDEFS_TEST_ATTACH_ONLY_CEILINGS') == '1'
     policy = dict(follow=True, quota_identity='21:24601', quota_max_kib='16:32')
     slots = set(Path('/sys/class/ublk-char').iterdir())
+    initial, raised = (2, 4) if HARD_INODE_LIMITS else (16, 28)
 
-    def limit(project_kib):
-        sp.run([ROOT / 'quota', DEVICE, '21', str(project_kib)], check=True, timeout=10)
-        assert project_charge(21)[0] == project_kib
+    def limit(value):
+        if HARD_INODE_LIMITS:
+            inode_limit(value)
+        else:
+            sp.run([ROOT / 'quota', DEVICE, '21', str(value)], check=True, timeout=10)
+            assert project_charge(21)[0] == value
 
     def check_refusal(log):
-        assert 'hard quotas exceed declared ceilings: project 28/16 KiB, group 32/32 KiB' in log.read_text(), log.read_text()
+        error = ('hard inode quotas exceed declared ceilings: project 4/2, group 4/4'
+                 if HARD_INODE_LIMITS else
+                 'hard quotas exceed declared ceilings: project 28/16 KiB, group 32/32 KiB')
+        assert error in log.read_text(), log.read_text()
+
+    def inode_limit(value, group=False):
+        args = ['--group'] if group else []
+        raw = sp.check_output([ROOT / 'quota', *args, '--inodes', DEVICE,
+                               '24601' if group else '21', str(value)], text=True, timeout=10)
+        assert int(raw.split()[0]) == value, raw
+
+    def project_inodes():
+        raw = sp.check_output([ROOT / 'quota', '--inodes', DEVICE, '21'], text=True, timeout=10)
+        return tuple(map(int, raw.split()))
+
+    if HARD_INODE_LIMITS:
+        policy['quota_max_inodes'] = '2:4'
+        before = hashlib.sha256(left.image.read_bytes()).digest()
+        base = [CLI, 'block', 'attach', left.target, *left.common, '--pack-follow',
+                '--pack-copy-dir', left.directory, '--pack-bytes', '12288',
+                '--pack-quota-identity', '21:24601']
+        inode_args = ['--pack-quota-max-inodes', '2:4']
+        checks = [*base, '--pack-quota-max-kib', '16:32', *inode_args]
+
+        def refuse(args, expected):
+            child = sp.run(args, stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=15)
+            assert child.returncode != 0 and expected in child.stdout, child.stdout
+            assert set(Path('/sys/class/ublk-char').iterdir()) == slots
+            assert not left.packs() and hashlib.sha256(left.image.read_bytes()).digest() == before
+            print(child.stdout.strip(), flush=True)
+
+        refuse([*base, *inode_args], '--pack-quota-max-kib')
+        refuse([*base, '--pack-quota-max-kib', '16:32', '--pack-quota-max-inodes', '0:4'],
+               'expected nonzero decimal inode limits')
+        refuse(checks, 'project 21 has no hard inode limit')
+        inode_limit(2)
+        refuse(checks, 'group 24601 has no hard inode limit')
+        inode_limit(8, group=True)
+        refuse(checks, 'project 2/2, group 8/4')
+        inode_limit(4, group=True)
+        inode_limit(4)
+        refuse(checks, 'project 4/2, group 4/4')
+        inode_limit(2)
+        fd = os.open(left.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            refuse(checks, 'member storage: MemberBusy')
+        finally:
+            os.close(fd)
+        print('PASS: missing, excessive and busy inode policy refused before ublk export', flush=True)
 
     staged, release = ROOT / 'quota-stage', ROOT / 'quota-release'
     with left.attached('quota-link-drift', stage_gate=staged, stage_release=release, **policy) as (a, log):
@@ -620,20 +794,24 @@ def live_hard_limits(left, right):
             until(lambda: staged.is_file() and staged.stat().st_size != 0, log.read_text)
             assert tuple(map(int, staged.read_text().split())) == (3 * BLOCK, 3 * BLOCK)
             assert project_charge(21) == (16, 4 * BLOCK) and not left.packs()
-            limit(28)
+            if HARD_INODE_LIMITS:
+                assert project_inodes() == (2, 2)
+            limit(raised)
         finally:
             release.touch()
         if control:
             installed(left, a, 0x21)
         else:
-            until(lambda: project_charge(21) == (28, BLOCK), log.read_text)
+            until(lambda: project_charge(21) == (16 if HARD_INODE_LIMITS else 28, BLOCK), log.read_text)
             assert not left.packs()
+            if HARD_INODE_LIMITS:
+                assert project_inodes() == (4, 1)
         exact(a, 0x21)
         assert left.diskseq == seq
     if not control:
         check_refusal(log)
-    assert project_charge(21) == (28, BLOCK) and not left.packs()
-    limit(16)
+    assert project_charge(21) == (16 if HARD_INODE_LIMITS else 28, BLOCK) and not left.packs()
+    limit(initial)
 
     trace = ROOT / 'quota-creates'
     with left.attached('quota-create-drift', create_trace=trace, **policy) as (a, log):
@@ -643,7 +821,7 @@ def live_hard_limits(left, right):
         workers = [task for task in tasks.iterdir()
                    if (task / 'comm').read_text().strip() == 'tidefs-pack-cop']
         assert len(workers) == 1, workers
-        limit(28)
+        limit(raised)
         write(a, 0x43)
         if control:
             installed(left, a, 0x43, old=old)
@@ -656,9 +834,13 @@ def live_hard_limits(left, right):
         check_refusal(log)
     attempts = [line for path in ROOT.glob(trace.name + '.*') for line in path.read_text().splitlines()
                 if 'O_TMPFILE' in line and str(left.directory) in line]
-    assert len(attempts) == (2 if control else 1), attempts
-    assert project_charge(21) == (28, BLOCK) and not left.packs()
-    limit(16)
+    # The attach-only worker can retry after changing the live root.
+    if control:
+        assert len(attempts) >= 2, attempts
+    else:
+        assert len(attempts) == 1, attempts
+    assert project_charge(21) == (16 if HARD_INODE_LIMITS else 28, BLOCK) and not left.packs()
+    limit(initial)
     with left.attached('quota-restored', **policy) as (a, _):
         installed(left, a, 0x43)
         assert project_charge(21) == (16, 4 * BLOCK)
@@ -859,23 +1041,29 @@ def live_quota_owner(left, right):
     marker = 'user.tidefs.pack-quota-owner'
     owner = f'v1:{left.target.replace("/", ":")}:21:24601'.encode()
     foreign = f'v1:{right.target.replace("/", ":")}:21:24601'.encode()
+    unmarked = UNMARKED_QUOTA_OWNER
     control = os.environ.get('TIDEFS_TEST_ATTACH_ONLY_OWNER') == '1'
     limit = '20:32'
     slots = set(Path('/sys/class/ublk-char').iterdir())
     denied = 'auxiliary pack quota owner mismatch'
-    policy = dict(follow=True, quota_identity='21:24601', quota_max_kib=limit)
-    os.setxattr(left.directory, marker, owner, flags=os.XATTR_CREATE)
-    assert project_charge(21) == (20, 2 * BLOCK)
+    strict = dict(quota_identity='21:24601', quota_max_kib=limit)
+    policy = dict(follow=True, **({} if LEGACY_QUOTA_OWNER else strict))
+    if not unmarked:
+        os.setxattr(left.directory, marker, owner, flags=os.XATTR_CREATE)
+    before_stage = BLOCK if unmarked else 2 * BLOCK
+    assert project_charge(21) == (20, before_stage)
 
     staged, release = ROOT / 'owner-stage', ROOT / 'owner-release'
-    with left.attached('owner-link-drift', require_quota_owner=True,
+    with left.attached('owner-link-drift', require_quota_owner=not unmarked,
                        stage_gate=staged, stage_release=release, **policy) as (a, log):
         seq = left.diskseq
         try:
             until(lambda: staged.is_file() and staged.stat().st_size != 0, log.read_text)
             assert tuple(map(int, staged.read_text().split())) == (3 * BLOCK, 3 * BLOCK)
-            assert project_charge(21) == (20, 5 * BLOCK) and not left.packs()
-            os.setxattr(left.directory, marker, foreign, flags=os.XATTR_REPLACE)
+            assert project_charge(21) == (20, before_stage + 3 * BLOCK) and not left.packs()
+            os.setxattr(left.directory, marker, foreign,
+                        flags=os.XATTR_CREATE if unmarked else os.XATTR_REPLACE)
+            assert project_charge(21) == (20, 5 * BLOCK)
         finally:
             release.touch()
         if control:
@@ -888,10 +1076,20 @@ def live_quota_owner(left, right):
     if not control:
         assert denied in log.read_text(), log.read_text()
     assert not left.packs() and os.getxattr(left.directory, marker) == foreign
-    os.setxattr(left.directory, marker, owner, flags=os.XATTR_REPLACE)
+    if unmarked:
+        quota_args = [] if LEGACY_QUOTA_OWNER else ['--pack-quota-identity', '21:24601',
+                                                    '--pack-quota-max-kib', limit]
+        refused = sp.run([CLI, 'block', 'attach', left.target, *left.common, '--pack-follow',
+                          '--pack-copy-dir', left.directory, '--pack-bytes', '12288',
+                          *quota_args],
+                         stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=15)
+        assert refused.returncode != 0 and denied in refused.stdout, refused.stdout
+        assert set(Path('/sys/class/ublk-char').iterdir()) == slots
+        os.removexattr(left.directory, marker)
+    else:
+        os.setxattr(left.directory, marker, owner, flags=os.XATTR_REPLACE)
 
-    # A marker that was present at attach is binding even without the flag
-    # that requires one. The second arm removes it before the next stage.
+    # The second arm changes the admitted marker state before staging.
     trace = ROOT / 'owner-creates'
 
     def creates():
@@ -907,7 +1105,11 @@ def live_quota_owner(left, right):
         assert len(workers) == 1, workers
         before = len(creates())
         assert before > 0, 'trace missed the initial pack creation'
-        os.removexattr(left.directory, marker)
+        if unmarked:
+            os.setxattr(left.directory, marker, foreign, flags=os.XATTR_CREATE)
+        else:
+            os.removexattr(left.directory, marker)
+        before_detach = project_charge(21)
         write(a, 0x43)
         if control:
             installed(left, a, 0x43, old=old)
@@ -923,18 +1125,133 @@ def live_quota_owner(left, right):
         assert new_attempts, 'attach-only control did not attempt a new pack'
     else:
         assert not new_attempts, new_attempts
-    assert not left.packs() and project_charge(21) == (20, BLOCK)
-    os.setxattr(left.directory, marker, owner, flags=os.XATTR_CREATE)
-    with left.attached('owner-restored', require_quota_owner=True, **policy) as (a, _):
+    if control:
+        assert not left.packs()
+    else:
+        assert left.packs() == {old} and project_charge(21) == before_detach
+        assert 'auxiliary pack detach retirement stopped:' in log.read_text()
+    if unmarked:
+        os.removexattr(left.directory, marker)
+    # This fixture owns the old pack. Restore the original admission before
+    # removing it explicitly; a fresh worker does not claim an existing name.
+    if not unmarked:
+        os.setxattr(left.directory, marker, owner, flags=os.XATTR_CREATE)
+    if not control:
+        old.unlink()
+    if unmarked:
+        os.setxattr(left.directory, marker, owner, flags=os.XATTR_CREATE)
+    with left.attached('owner-restored', follow=True, require_quota_owner=True, **strict) as (a, _):
         installed(left, a, 0x43)
         assert project_charge(21) == (20, 5 * BLOCK)
     for vol, value in ((left, 0x43), (right, 0x32)):
         with vol.attached('owner-drift-reopen', readonly=True) as (disk, _):
             exact(disk, value)
     assert not left.packs() and not right.packs() and set(Path('/sys/class/ublk-char').iterdir()) == slots
-    print(f'PASS: observed {len(new_attempts)} anonymous creates after marker removal, '
+    print(f'PASS: observed {len(new_attempts)} anonymous creates after marker change, '
           f'{"published" if control else "discarded"} the synced stage after marker drift, '
           'and independently reopened exact member bytes', flush=True)
+
+
+def retire_quota_owner(left, right):
+    marker = 'user.tidefs.pack-quota-owner'
+    owner = f'v1:{left.target.replace("/", ":")}:21:24601'.encode()
+    foreign = f'v1:{right.target.replace("/", ":")}:21:24601'.encode()
+    policy = dict(follow=True, quota_identity='21:24601', quota_max_kib='20:48',
+                  require_quota_owner=True)
+    os.setxattr(left.directory, marker, owner, flags=os.XATTR_CREATE)
+    before = project_charge(21)
+    with right.attached('retire-owner-neighbor', follow=True) as (b, _):
+        sibling = installed(right, b, 0x32)
+        seq = right.diskseq
+        with left.attached('retire-owner-drift', **policy) as (a, log):
+            pack = installed(left, a, 0x21)
+            inode, payload = pack.stat().st_ino, pack.read_bytes()
+            charged = project_charge(21)
+            assert charged == (before[0], before[1] + len(payload))
+            os.setxattr(left.directory, marker, foreign, flags=os.XATTR_REPLACE)
+            assert project_charge(21) == charged
+            exact(a, 0x21)
+        report = log.read_text()
+        print(report, end='', flush=True)
+        assert 'shutdown phase: backend flush complete' in report
+        retained = pack.exists()
+        print(f'OWNER-RETIRE retained={retained} charge={project_charge(21)}', flush=True)
+        assert retained, 'previous owner unlinked a pack after the marker changed'
+        assert left.packs() == {pack} and pack.stat().st_ino == inode and pack.read_bytes() == payload
+        assert project_charge(21) == charged and os.getxattr(left.directory, marker) == foreign
+        assert 'auxiliary pack detach retirement stopped:' in report and 'auxiliary pack quota owner mismatch' in report
+        assert ' retired=0 ' in report
+        assert_pack_reads(sibling, b, 0x32)
+        assert right.diskseq == seq
+        with left.attached('retire-owner-reopen', readonly=True) as (a, _):
+            exact(a, 0x21)
+            exact(a, 0, BLOCK)
+    with right.attached('retire-neighbor-reopen', readonly=True) as (b, _):
+        exact(b, 0x32)
+    print('PASS: changed marker preserved the exact pack and quota charge; both volumes reopened exact', flush=True)
+
+
+def stage_quota_identity(left, right):
+    marker = 'user.tidefs.pack-quota-owner'
+    group, foreign = 24601, 24602
+    owner = f'v1:{left.target.replace("/", ":")}:21:{group}'.encode()
+    os.setxattr(left.directory, marker, owner, flags=os.XATTR_CREATE)
+    policy = dict(follow=True, quota_identity=f'21:{group}', quota_max_kib='20:32',
+                  require_quota_owner=True)
+    control = os.environ.get('TIDEFS_TEST_CREATE_ONLY_STAGE_ID') == '1'
+
+    def charge(id):
+        raw = sp.check_output([ROOT / 'quota', '--group', DEVICE, str(id)], text=True, timeout=10)
+        return tuple(map(int, raw.split()))
+
+    sp.run([ROOT / 'quota', '--group', DEVICE, str(foreign), '16'], check=True, timeout=10)
+    base = charge(group)[1]
+    assert charge(foreign) == (16, 0) and project_charge(21) == (20, 2 * BLOCK)
+    gate, release = ROOT / 'identity-stage', ROOT / 'identity-release'
+    with left.attached('stage-identity', stage_gate=gate, stage_release=release, **policy) as (disk, log):
+        seq = left.diskseq
+        try:
+            until(lambda: gate.is_file() and gate.stat().st_size != 0, log.read_text)
+            assert tuple(map(int, gate.read_text().split())) == (3 * BLOCK, 3 * BLOCK)
+            assert charge(group) == (32, base + 3 * BLOCK) and not left.packs()
+            # The worker is stopped after the actual sync. Locate its only
+            # open file on this new auxiliary directory and change that inode.
+            stage, = (fd for fd in Path(f'/proc/{left.pid}/fd').iterdir()
+                      if os.path.realpath(fd).startswith(str(left.directory) + '/'))
+            saved = stage.stat()
+            assert saved.st_nlink == 0 and saved.st_gid == group
+            os.chown(stage, -1, foreign)
+            assert stage.stat().st_ino == saved.st_ino and stage.stat().st_gid == foreign
+            assert charge(group) == (32, base) and charge(foreign) == (16, 3 * BLOCK)
+            assert project_charge(21) == (20, 5 * BLOCK)
+            assert os.getxattr(left.directory, marker) == owner and left.directory.stat().st_gid == group
+            exact(disk, 0x21)
+        finally:
+            release.touch()
+
+        if control:
+            pack = installed(left, disk, 0x21)
+            assert pack.stat().st_ino == saved.st_ino and pack.stat().st_gid == foreign
+            assert charge(foreign) == (16, 3 * BLOCK)
+        else:
+            until(lambda: charge(foreign) == (16, 0), log.read_text)
+            assert not left.packs() and project_charge(21) == (20, 2 * BLOCK)
+        exact(disk, 0x21)
+        assert left.diskseq == seq
+
+    report = log.read_text()
+    if not control:
+        assert 'auxiliary pack quota identity mismatch' in report and ' got project 21 and group 24602' in report, report
+        assert 'auxiliary pack reads=0 ' in report, report
+    assert not left.packs() and charge(group) == (32, base) and charge(foreign) == (16, 0)
+    with left.attached('stage-identity-restored', **policy) as (disk, _):
+        pack = installed(left, disk, 0x21)
+        assert pack.stat().st_gid == group and charge(group) == (32, base + 3 * BLOCK)
+    for vol, value in ((left, 0x21), (right, 0x32)):
+        with vol.attached('stage-identity-reopen', readonly=True) as (disk, _):
+            exact(disk, value)
+    print(f'PASS: group charge moved after sync; {"published" if control else "discarded"} the same inode, '
+          'and a fresh attachment used the configured group with exact bytes', flush=True)
 
 
 def quota_identity(left, right):
@@ -1379,6 +1696,63 @@ def readonly_tier(left, right):
         print('PASS: mirrored follow recovered from EROFS on the same ublk; exact cold live and snapshot', flush=True)
     else:
         print('PASS: local follow recovered from EROFS on the same ublk; strict copy did not retry', flush=True)
+
+
+def anonymous_io_failure(left, right):
+    phase = 'write' if sys.argv[4] == 'anonymous-write-eio' else 'sync'
+    control = sys.argv[4].endswith('-control')
+    gate, faults = ROOT / 'stage-fault', ROOT / 'stage-fault.failed'
+    tail = 2 * BLOCK
+
+    def observed_faults():
+        return faults.read_text().splitlines() if faults.exists() else []
+
+    with left.attached('stage-io', follow=True, stage_gate=gate, stage_fail=phase) as (a, alog), \
+            right.attached('stage-io', follow=True) as (b, blog):
+        head = installed(left, a, 0x21)
+        sibling = installed(right, b, 0x32)
+        old = head.stat().st_ino, sibling.stat().st_ino
+        seq = left.diskseq, right.diskseq
+        worker = Path(f'/proc/{left.pid}/task', pack_thread(left.pid))
+        gate.touch()
+        write(a, 0x42, tail)
+        try:
+            count = 1 if control else 2
+            until(lambda: len(observed_faults()) >= count, alog.read_text)
+            row = f'{phase} {0 if phase == "write" else 3 * BLOCK}'
+            assert observed_faults() == [row] * count, observed_faults()
+            assert left.packs() == {head} and quota(21) == 4 * BLOCK
+            assert_pack_reads(head, a, 0x21)
+            exact(a, 0x42, tail)
+            exact(a, 0, BLOCK)
+            assert_pack_reads(sibling, b, 0x32)
+        finally:
+            gate.unlink()
+        if control:
+            until(lambda: not worker.exists(), alog.read_text)
+            assert left.packs() == {head} and observed_faults() == [row]
+        else:
+            new, = until(lambda: left.packs() - {head}, alog.read_text)
+            assert_pack_reads(new, a, 0x42, tail)
+            assert quota(21) == 7 * BLOCK
+        assert_pack_reads(head, a, 0x21)
+        assert_pack_reads(sibling, b, 0x32)
+        assert (head.stat().st_ino, sibling.stat().st_ino) == old
+        assert (left.diskseq, right.diskseq) == seq
+    assert not left.packs() and not right.packs() and (quota(21), quota(22)) == (BLOCK, BLOCK)
+    stats = alog.read_text()
+    if control:
+        assert 'error=Some' in stats and 'Input/output error' in stats, stats
+    else:
+        assert f'auxiliary pack unnamed write or sync failures: {count}' in stats and ' error=None' in stats, stats
+    for volume, initial in ((left, 0x21), (right, 0x32)):
+        with volume.attached('stage-io-cold', readonly=True) as (disk, _):
+            exact(disk, initial)
+            exact(disk, 0, BLOCK)
+            exact(disk, 0x42 if volume is left else 0, tail)
+    print(stats, blog.read_text(), sep='', end='', flush=True)
+    print(f'PASS: {phase} EIO x{count}; {"control worker stopped" if control else "same attachment recovered"}; '
+          'kept original packs, quota and exact cold bytes', flush=True)
 
 
 def anonymous_stage(left, right):
@@ -2167,6 +2541,120 @@ def mirror_stop(left, right):
     print(f'PASS: held {phase} abandoned; local shutdown and cold live and snapshot exact', flush=True)
 
 
+def mirror_readback(left, right):
+    size = 128 * BLOCK
+    pattern = b''.join(bytes([i]) * BLOCK for i in range(size // BLOCK))
+    with left.attached('readback-seed') as (disk, _), mmap.mmap(-1, size) as page:
+        page[:] = pattern
+        assert os.pwritev(disk, [page], 0) == size
+        os.fsync(disk)
+
+    saved = {}
+    gets = []
+    lock = threading.Lock()
+    final = threading.Event()
+    release = threading.Event()
+
+    class Gateway(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def headers_for(self, status, size):
+            self.send_response(status)
+            self.send_header('Content-Length', str(size))
+            self.end_headers()
+
+        def do_PUT(self):
+            assert self.headers['Authorization'].startswith('AWS4-HMAC-SHA256 ')
+            assert self.headers['If-None-Match'] == '*'
+            length = int(self.headers['Content-Length'])
+            assert 0 < length < 2 * size
+            body = self.rfile.read(length)
+            assert len(body) == length
+            assert self.headers['x-amz-content-sha256'] == hashlib.sha256(body).hexdigest()
+            with lock:
+                code = 412 if self.path in saved else 200
+                assert saved.setdefault(self.path, body) == body and len(saved) == 1
+            self.headers_for(code, 0)
+
+        def do_GET(self):
+            assert self.headers['Authorization'].startswith('AWS4-HMAC-SHA256 ')
+            assert self.headers.get('Range') is None
+            with lock:
+                body = saved[self.path]
+                gets.append(self.path)
+                attempt = len(gets)
+            if attempt == 1:
+                # Clean exit and 200, but short; the status is not a body suffix.
+                self.headers_for(200, len(body) - 1)
+                self.wfile.write(body[:-1])
+            elif attempt == 2:
+                self.headers_for(200, len(body))
+                self.wfile.write(body[:-1] + bytes([body[-1] ^ 1]))
+            elif attempt == 3:
+                self.headers_for(200, len(body))
+                self.wfile.write(body[:-1])
+            elif attempt == 4:
+                self.headers_for(206, len(body))
+                self.wfile.write(body)
+            else:
+                final.set()
+                if release.wait(8):
+                    self.headers_for(200, len(body))
+                    for i in range(0, len(body), 8191):
+                        self.wfile.write(body[i:i + 8191])
+
+    stats = ROOT / 'readback-allocations'
+    with tempfile.TemporaryDirectory(prefix='tidefs-mirror-readback-') as credentials, \
+            ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as server:
+        netrc = Path(credentials) / 'netrc'
+        netrc.write_text(f'machine 127.0.0.1 login {secrets.token_hex(16)} password {secrets.token_hex(16)}\n')
+        t = threading.Thread(target=server.serve_forever)
+        t.start()
+        try:
+            port = server.server_address[1]
+            mirror = ['--s3-region', 'us-east-1', '--s3-mirror', f'http://127.0.0.1:{port}/bucket',
+                      '--s3-netrc', netrc]
+            with right.attached('readback-sibling', follow=True) as (b, _):
+                sibling = installed(right, b, 0x32)
+                with left.attached('readback', follow=True, mirror=mirror, pack_bytes=2 * size,
+                                   alloc_probe=stats) as (a, log):
+                    assert final.wait(15), log.read_text()
+                    (path, body), = saved.items()
+                    (local,) = left.packs()
+                    assert body == local.read_bytes() and path == f'/bucket/{local.name}'
+                    assert_pack_reads(local, a, 64, offset=64 * BLOCK)
+                    before = time.time_ns()
+                    release.set()
+                    # Wait for the upload worker to settle before shutting it down.
+                    # Successful reaping follows body EOF; wait below for CLI credit.
+                    def no_curl():
+                        return not any((task / 'children').read_text() for task in
+                                       Path(f'/proc/{left.pid}/task').iterdir())
+                    until(no_curl, log.read_text)
+                    exact(a, 127, 127 * BLOCK)
+                    assert_pack_reads(sibling, b, 0x32)
+                assert len(gets) == 5, gets
+                report = log.read_text()
+                expected = f' remote_verified_bytes={len(body) // 1024} KiB remote_failures=4 '
+                assert expected in report, report
+                with left.attached('readback-cold', readonly=True) as (a, _), mmap.mmap(-1, size) as page:
+                    assert os.preadv(a, [page], 0) == size and page[:] == pattern
+            stamps = [stamp for stamp, in struct.iter_unpack('=Q', stats.read_bytes())]
+            large = sum(stamp >= before for stamp in stamps)
+            print(f'exact {len(body)}-byte mirror once after four refusals; '
+                  f'allocations >= {size} bytes during final GET: {large}', flush=True)
+            if os.environ.get('TIDEFS_TEST_BUFFERED_READBACK') == '1':
+                assert large > 0, 'control never allocated a receive buffer'
+            else:
+                assert large == 0, 'mirror readback allocated a pack-sized buffer'
+            print('PASS: observed the expected readback allocation behavior', flush=True)
+        finally:
+            release.set()
+            server.shutdown()
+            t.join()
+
+
 def mirror_overflow(left, right):
     # 11 4 KiB sectors cover 12 canonical 4032-byte chunks. One chunk per pack.
     values = range(0x21, 0x21 + 11)
@@ -2568,11 +3056,12 @@ def pack_start_refusal(volume):
     print('PASS: late refusal allocated nothing; fresh carrier reused quota and reopened exact', flush=True)
 
 
-left, right = Volume('a', '07', 21), Volume('b', '09', 21 if SHARED or ANONYMOUS or CONTRACT else 22)
+left, right = Volume('a', '07', 21), Volume('b', '09', 21 if SHARED or SHARED_INODES or ANONYMOUS or CONTRACT else 22)
 for v, value in ((left, 0x21), (right, 0x32)):
     with v.attached('seed') as (disk, _):
-        write(disk, value)
-        exact(disk, value)
+        offset = 2 * BLOCK if HOLE_REFILL and v is left else 0
+        write(disk, value, offset)
+        exact(disk, value, offset)
         if (REUSE or PREFIX or DETACH_REFUSE or LIVE_REFUSAL_DETACH or UNLINK_REFUSAL_DETACH) and v is left:
             write(disk, 0x42, 2 * BLOCK)
             exact(disk, 0x42, 2 * BLOCK)
@@ -2582,6 +3071,10 @@ for v, value in ((left, 0x21), (right, 0x32)):
 
 if INTERRUPT:
     interrupted_wait(left, right)
+    sys.exit(0)
+
+if MIRROR_READBACK:
+    mirror_readback(left, right)
     sys.exit(0)
 
 if MIRROR_STOP:
@@ -2614,6 +3107,10 @@ if SLOT_REUSE:
 
 if READONLY_TIER:
     readonly_tier(left, right)
+    sys.exit(0)
+
+if STAGE_EIO:
+    anonymous_io_failure(left, right)
     sys.exit(0)
 
 if ANONYMOUS:
@@ -2652,6 +3149,10 @@ if SHARED:
     shared_project(left, right)
     sys.exit(0)
 
+if SHARED_INODES:
+    shared_inode_quota(left, right)
+    sys.exit(0)
+
 if CONTRACT:
     contract_shared_project(left, right)
     sys.exit(0)
@@ -2676,8 +3177,16 @@ if QUOTA_OWNER:
     quota_owner(left, right)
     sys.exit(0)
 
+if RETIRE_QUOTA_OWNER:
+    retire_quota_owner(left, right)
+    sys.exit(0)
+
 if LIVE_QUOTA_OWNER:
     live_quota_owner(left, right)
+    sys.exit(0)
+
+if STAGE_QUOTA_IDENTITY:
+    stage_quota_identity(left, right)
     sys.exit(0)
 
 if IDENTITY:
@@ -2706,6 +3215,10 @@ if SHORT_REUSE:
 
 if REUSE:
     follow_reuse(left, right)
+    sys.exit(0)
+
+if HOLE_REFILL:
+    hole_refill(left, right)
     sys.exit(0)
 
 if GROWTH_REFUSAL:

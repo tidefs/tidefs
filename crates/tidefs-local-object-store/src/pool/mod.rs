@@ -15,12 +15,19 @@
 //!   pool-wide redundancy placement
 
 pub mod commit_group;
+#[cfg(feature = "root-bound-allocation-trial")]
+mod detached_file;
+#[cfg(feature = "root-bound-allocation-trial")]
+pub use detached_file::{DetachedBody, DetachedFileRead, DETACHED_FILE_BIRTH, MAX_DETACHED_BODY, DETACHED_SLOT_BYTES};
 pub mod transform_pipeline;
 #[cfg(target_os = "linux")]
 mod private_append;
 #[cfg(target_os = "linux")]
 pub use private_append::PendingDataAppend;
-
+#[cfg(target_os = "linux")]
+mod sealed_pack;
+#[cfg(target_os = "linux")]
+pub use sealed_pack::PreparedNamedPack;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -1586,7 +1593,14 @@ fn decode_inventory_receipt(receipt_key: ObjectKey, raw: &[u8]) -> Result<Placem
     Ok(receipt)
 }
 
+#[cfg(test)]
+thread_local! {
+    static FULL_RECEIPT_INVENTORY_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn discover_placement_receipt_inventory(devices: &[Device]) -> Result<PlacementReceiptInventory> {
+    #[cfg(test)]
+    FULL_RECEIPT_INVENTORY_SCANS.with(|count| count.set(count.get() + 1));
     let mut inventory = PlacementReceiptInventory::default();
     let mut receipts_by_generation = BTreeMap::new();
     for device in devices {
@@ -2075,7 +2089,7 @@ struct PreparedMemberRead {
 
 enum PreparedReadReceipt {
     Observed(PlacementReceipt),
-    Expected(PlacementReceipt),
+    Expected { receipt: PlacementReceipt, confirm_after_payload: bool },
     PublishedDigest { key: ObjectKey, digest: [u8; 32], epoch: u64, member: [u8; 16] },
     FromManifest { key: ObjectKey, generation: u64, epoch: u64, member: [u8; 16] },
 }
@@ -2290,7 +2304,7 @@ fn verify_detached_payload(payload: &[u8], receipt: &PlacementReceipt) -> Result
 /// The receipt cap and the combined member-read budget are separate.
 pub const DETACHED_MEMBER_METADATA_LIMIT: u64 = 8 * 1024;
 
-/// One pin for the published root node and at most one authenticated child.
+/// One pin for the published root and bounded paths selected from it.
 /// Neither the raw index nor the read result grants visibility authority.
 pub struct PreparedMemberNodeWalk {
     raw: crate::store::RawReadSource,
@@ -2317,6 +2331,11 @@ impl ObservedMemberNode {
 }
 
 impl PreparedMemberNodeWalk {
+    /// Two paths share six interior slots in addition to the root and two
+    /// span leaves, regardless of map depth.
+    pub const MAX_PATH_LEVEL: u8 = 5;
+    pub const MAX_PATH_INTERIOR: usize = 6;
+
     fn read_node(&self, birth: RawReceiptIdentity, digest: [u8; 32]) -> Result<Option<(ObservedMemberNode, Vec<u8>)>> {
         if birth.payload.payload_len > DETACHED_MEMBER_METADATA_LIMIT || birth.receipt.payload_len > 4096 {
             return Ok(None);
@@ -2343,20 +2362,81 @@ impl PreparedMemberNodeWalk {
         Ok(Some((ObservedMemberNode { birth, checksum }, bytes)))
     }
 
-    /// Verify only the root under the shared pin. The owner must recheck
-    /// the returned observation before using the bytes.
-    pub fn read_root(self) -> Option<(ObservedMemberNode, Vec<u8>)> {
-        self.read_node(self.root, self.digest).ok()?
-    }
-
     /// Select a child only from verified root bytes. An absent edge performs
     /// no child I/O. Both observations require owner revalidation on return.
     pub fn read(
         self,
         select_child: impl FnOnce(&[u8]) -> Option<Option<(ObjectKey, [u8; 32])>>,
     ) -> Option<(ObservedMemberNode, Option<(ObservedMemberNode, Vec<u8>)>)> {
+        let (root, [child, _]) = self.read_children(|bytes| Some([select_child(bytes)?, None]))?;
+        Some((root, child))
+    }
+
+    /// Verify at most two edges selected from the same verified root image.
+    pub fn read_children(
+        self,
+        select_children: impl FnOnce(&[u8]) -> Option<[Option<(ObjectKey, [u8; 32])>; 2]>,
+    ) -> Option<(ObservedMemberNode, [Option<(ObservedMemberNode, Vec<u8>)>; 2])> {
         let (root, bytes) = self.read_node(self.root, self.digest).ok()??;
-        let Some((key, digest)) = select_child(&bytes)? else { return Some((root, None)); };
+        Some((root, self.read_selected_children(select_children(&bytes)?, &[])?))
+    }
+
+    fn read_selected_children(
+        &self,
+        selected: [Option<(ObjectKey, [u8; 32])>; 2],
+        interior: &[Option<ObservedMemberNode>],
+    ) -> Option<[Option<(ObservedMemberNode, Vec<u8>)>; 2]> {
+        let mut children = [None, None];
+        for (result, reference) in children.iter_mut().zip(selected) {
+            if let Some((key, digest)) = reference {
+                if interior.iter().flatten().any(|node| node.birth.payload.key == key) {
+                    return None;
+                }
+                *result = Some(self.read_edge(key, digest)?);
+            }
+        }
+        Some(children)
+    }
+
+    /// Read two paths under the fixed node budget. At each level,
+    /// select children only from each path's verified parent.
+    pub fn read_two_paths(
+        self,
+        level: u8,
+        mut select: impl FnMut(&[u8], u8, [bool; 2], (ObjectKey, [u8; 32])) -> Option<[Option<(ObjectKey, [u8; 32])>; 2]>,
+    ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; Self::MAX_PATH_INTERIOR], [Option<(ObservedMemberNode, Vec<u8>)>; 2])> {
+        if level > Self::MAX_PATH_LEVEL { return None; }
+        let (root, bytes) = self.read_node(self.root, self.digest).ok()??;
+        let mut selected = select(&bytes, level, [true; 2], (self.root.payload.key, self.digest))?;
+        drop(bytes);
+        let mut interior: [Option<ObservedMemberNode>; Self::MAX_PATH_INTERIOR] = std::array::from_fn(|_| None);
+        let mut count = 0;
+        for level in (0..level).rev() {
+            let shared = selected[0].is_some() && selected[0] == selected[1];
+            let mut next = [None, None];
+            for (index, reference) in selected.into_iter().enumerate() {
+                let Some((key, digest)) = reference else { continue; };
+                if count == interior.len() { return None; }
+                if interior[..count].iter().flatten().any(|node| node.birth.payload.key == key) {
+                    return None;
+                }
+                let (node, bytes) = self.read_edge(key, digest)?;
+                interior[count] = Some(node);
+                count += 1;
+                let children = select(&bytes, level, [index == 0, shared || index == 1], (key, digest))?;
+                if shared {
+                    next = children;
+                    break;
+                }
+                next[index] = children[index];
+            }
+            selected = next;
+        }
+        let leaves = self.read_selected_children(selected, &interior[..count])?;
+        Some((root, interior, leaves))
+    }
+
+    fn read_edge(&self, key: ObjectKey, digest: [u8; 32]) -> Option<(ObservedMemberNode, Vec<u8>)> {
         if key == Pool::canonical_root_key() || crate::is_pool_placement_scan_internal_key(key)
             || crate::store::is_strict_pool_authority_key(key) || key == self.root.payload.key
         {
@@ -2364,8 +2444,7 @@ impl PreparedMemberNodeWalk {
         }
         let (payload, receipt) = self.raw.receipt_pair(key, placement_receipt_object_key(key))?;
         let birth = RawReceiptIdentity { payload, receipt, ..self.root };
-        let child = self.read_node(birth, digest).ok()??;
-        Some((root, Some(child)))
+        self.read_node(birth, digest).ok()?
     }
 }
 
@@ -2535,6 +2614,16 @@ impl PreparedMemberReads {
         Ok(Some(PendingMemberFileRead { plan: self, frames }))
     }
 
+    /// Also re-observe the expected parent receipt after its payload, so
+    /// the caller can use this batch as a strict second parent observation.
+    pub fn with_metadata_confirmation(mut self) -> Option<Self> {
+        let PreparedMemberRead {
+            receipt: PreparedReadReceipt::Expected { confirm_after_payload, .. }, ..
+        } = self.plans.last_mut()? else { return None; };
+        *confirm_after_payload = true;
+        Some(self)
+    }
+
     /// Execute exact positioned reads and check the same receipt copy again.
     /// Each result stays in request order, including when a record fails.
     pub fn read(self, workers: Option<&rayon::ThreadPool>) -> Option<Vec<Result<Vec<u8>>>> {
@@ -2561,7 +2650,7 @@ impl PreparedMemberReads {
             } else {
                 let Some(copy) = self.accounting.observe(self.lease.read(&plan.copy))? else { return Ok(None); };
                 decoded = match &plan.receipt {
-                    PreparedReadReceipt::Expected(receipt) => {
+                    PreparedReadReceipt::Expected { receipt, .. } => {
                         let current = decode_strict_receipt(&copy, receipt.object_key)?;
                         if current != *receipt { return Ok(None); }
                         current
@@ -2599,7 +2688,9 @@ impl PreparedMemberReads {
                 return Ok(None);
             };
             verify_detached_payload(&payload, receipt)?;
-            if observed.is_some() {
+            if observed.is_some() || matches!(plan.receipt,
+                PreparedReadReceipt::Expected { confirm_after_payload: true, .. })
+            {
                 let Some(copy) = self.accounting.observe(self.lease.read(&plan.copy))? else { return Ok(None); };
                 confirm_observed_read_receipt(&copy, receipt)?;
             }
@@ -2625,6 +2716,8 @@ impl PreparedMemberReads {
 #[derive(Debug)]
 pub struct Pool {
     config: PoolConfig,
+    #[cfg(target_os = "linux")]
+    named_packs: Option<sealed_pack::Directory>,
     worker_budget: crate::worker_budget::WorkerBudget,
     #[cfg(any(feature = "distributed-repair", test))]
     parity_workers: parity_workers::ParityWorkers,
@@ -2680,6 +2773,9 @@ pub struct Pool {
     placement_epoch: u64,
     /// Topology epoch currently reflected by durable pool labels.
     persisted_label_epoch: Option<u64>,
+    /// Persistent incompatibility flags from the selected label family.
+    /// Administrative offline is derived from current device state instead.
+    persistent_label_incompat: u64,
     /// Next monotonic receipt generation for distinguishing same-topology
     /// rewrites of the same logical object.
     next_placement_receipt_generation: u64,
@@ -2691,6 +2787,8 @@ pub struct Pool {
     receipt_generation_authority_state: ReceiptGenerationAuthorityState,
     canonical_root_selection_uncertain: bool,
     /// Shared fail-closed gate consulted by public raw-store mutations.
+    #[cfg(feature = "root-bound-allocation-trial")]
+    detached_file: detached_file::State,
     raw_store_mutation_allowed: Arc<RawMutationGate>,
     /// Pending removal result established after this Pool instance evacuated
     /// the target. The target remains attached until the mounted owner has
@@ -3626,6 +3724,71 @@ fn receipt_generation_high_water_for_devices(
     })
 }
 
+/// Observed ceiling under one admitted import claim. A split can validate
+/// existing receipts only through the lower value. The higher value is a
+/// reservation to finish and burn, not authority to accept newer receipts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OpenReceiptCeiling {
+    Uniform(u64),
+    Interrupted { old: u64, high: u64 },
+}
+
+impl OpenReceiptCeiling {
+    fn observe(devices: &[Device], pool_guid: [u8; 16], allow_split: bool) -> Result<Self> {
+        let conflict = || StoreError::InvalidOptions {
+            reason: "placement receipt generation high-water markers conflict across devices",
+        };
+        let [left, right] = devices else {
+            return receipt_generation_high_water_for_devices(devices, pool_guid).map(Self::Uniform);
+        };
+        if !allow_split {
+            return receipt_generation_high_water_for_devices(devices, pool_guid).map(Self::Uniform);
+        }
+        let a = require_receipt_generation_high_water(left, pool_guid)?.reserved_through;
+        let b = require_receipt_generation_high_water(right, pool_guid)?.reserved_through;
+        if a == b {
+            return Ok(Self::Uniform(a));
+        }
+        let (old, high, higher) = if a < b { (a, b, right) } else { (b, a, left) };
+        // A small reservation can extend the old ceiling by a window and
+        // at most the bounded request's excess. Leave other formats and
+        // larger or exhausted requests on the ordinary fail-closed path.
+        const WINDOW: u64 = pool_keys_wire::GENERATION_RESERVATION_SIZE;
+        if !(WINDOW..WINDOW + 128).contains(&(high - old)) || high == u64::MAX {
+            return Err(conflict());
+        }
+        let (Some(left_store), Some(right_store), Some(store)) = (
+            left.single_raw_receipt_store(), right.single_raw_receipt_store(),
+            higher.single_raw_receipt_store(),
+        ) else { return Err(conflict()); };
+        let key = receipt_generation_high_water_key();
+        let locations = store.version_locations(key);
+        let [.., parent, latest] = locations else { return Err(conflict()); };
+        if store.location_of(key) != Some(*latest)
+            || latest.sequence.checked_add(1) != store.raw_member_next_record()
+            || decode_receipt_generation_high_water(&store.get_at_location(*parent)?)?
+                != (ReceiptGenerationHighWater { pool_guid, reserved_through: old })
+        {
+            return Err(conflict());
+        }
+        // Do not combine reservation repair with a mixed-root selection or
+        // allow a blank choice to turn this into fresh Pool bootstrap.
+        let (Some(a), Some(b)) = (
+            left_store.read_raw_canonical_choice()?, right_store.read_raw_canonical_choice()?,
+        ) else { return Err(conflict()); };
+        if a.bytes != b.bytes {
+            return Err(conflict());
+        }
+        Ok(Self::Interrupted { old, high })
+    }
+
+    fn receipt_limit(self) -> u64 {
+        match self {
+            Self::Uniform(n) | Self::Interrupted { old: n, .. } => n,
+        }
+    }
+}
+
 fn max_valid_placement_receipt_generation(devices: &[Device]) -> Result<u64> {
     let [device] = devices else {
         return Ok(discover_placement_receipt_inventory(devices)?.max_generation);
@@ -4300,21 +4463,24 @@ pub struct RawNamedRetirement<'pool> {
 impl RawNamedRetirement<'_> {
     /// A complete semantic scan may nominate immutable keys. File queue
     /// acknowledgements are returned independently of named retirement.
-    pub fn select(
+    pub fn select<E: From<StoreError>>(
         self,
         named: &BTreeSet<ObjectKey>,
         latest: Option<ObjectKey>,
         files: &[ObjectKey],
         permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
-    ) -> Result<(u64, Vec<ObjectKey>)> {
+        verify_pack_ranges: impl FnOnce(&Pool) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(u64, Vec<ObjectKey>), E> {
         if self.pool.has_single_raw_checkpoint_inventory() {
-            self.pool.select_raw_checkpoint_retirement(Some(self.canonical), named, latest, files, permits_file_payload)
+            self.pool.select_raw_checkpoint_retirement(
+                Some(self.canonical), named, latest, files, permits_file_payload, verify_pack_ranges,
+            )
         } else {
             // The mirror does not remove older births of the mutable legacy
             // file queue. It may retire independently verified immutable keys.
             self.pool.select_raw_mirror_named_retirement(
                 self.canonical, self.older_replacements, named, files, permits_file_payload,
-            )
+            ).map_err(Into::into)
         }
     }
 }
@@ -4469,6 +4635,8 @@ impl Pool {
             config,
             properties,
             read_only: false,
+            #[cfg(target_os = "linux")]
+            named_packs: None,
             standalone_volume_probe: false,
             missing_member_rebuild_only: false,
             missing_member_rebuild_active: false,
@@ -4489,6 +4657,7 @@ impl Pool {
             device_label_indices,
             placement_epoch: 1,
             persisted_label_epoch: None,
+            persistent_label_incompat: features::POOL_LABEL_V1,
             next_placement_receipt_generation,
             reserved_placement_receipt_generation_through,
             receipt_generation_authority_state: ReceiptGenerationAuthorityState::Converged,
@@ -4496,6 +4665,8 @@ impl Pool {
             #[cfg(any(feature = "distributed-repair", test))]
             parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
+            #[cfg(feature = "root-bound-allocation-trial")]
+            detached_file: Default::default(),
             raw_store_mutation_allowed,
             pending_device_removal: None,
             pending_removal_space_projection: None,
@@ -4665,6 +4836,7 @@ impl Pool {
         } else {
             (BTreeMap::new(), None)
         };
+        let admitted_volume = admitted_files.is_some();
         let mut properties = properties;
         if mode.has_read_only_namespace() {
             if !config.root_path.is_dir() {
@@ -4966,6 +5138,12 @@ impl Pool {
                         reason: "pool GUID mismatch across devices",
                     });
                 }
+                Some(_) if (saved_features_incompat ^ label.features_incompat)
+                    & !features::DEVICE_ADMIN_OFFLINE_INCOMPAT != 0 => {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "persistent incompatibility flags differ across pool labels",
+                    });
+                }
                 Some(_) => {}
             }
             // Collect device health state for restoration after import.
@@ -5186,20 +5364,44 @@ impl Pool {
             (0..config.devices.len()).map(|_| None).collect()
         };
 
-        // Preflight opens a non-mutating Store view over duplicate handles.
-        // Activation rescans the original handles, not the preflight index.
-        let preflight_reserved_through = if mode.opens_writable_devices() {
+        // Only a named carrier with an exact import claim and complete
+        // raw mirror may accept a marker-only cut. Read-only views keep the
+        // lower limit; only the writable serving view may repair the split.
+        let allow_split = admitted_volume
+            && matches!(mode, PoolOpenMode::StandaloneVolumeProbe
+                | PoolOpenMode::ReadOnlyExisting | PoolOpenMode::Writable)
+            && !label_is_encrypted
+            && selected_lifecycle.is_none()
+            && expected_device_count == 2
+            && device_guids == durable_device_guids
+            && device_label_indices == [0, 1]
+            && properties.redundancy_policy == PoolRedundancyPolicy::replicated(2)
+            && config.devices.iter().all(|member| member.class == DeviceClass::Data);
+        // A plain singleton under the caller's import claim can validate on
+        // its original handle. Existing block Store replay does not write,
+        // and a singleton cannot repair a split receipt ceiling. Keep the
+        // separate preflight on other carriers, including path-based opens.
+        let held_plain_singleton = mode == PoolOpenMode::Writable
+            && admitted_volume
+            && !locked
+            && !label_is_encrypted
+            && selected_lifecycle.is_none()
+            && expected_device_count == 1
+            && device_guids == durable_device_guids
+            && device_label_indices == [0]
+            && properties.redundancy_policy == PoolRedundancyPolicy::replicated(1)
+            && options.replica_count() == 0
+            && matches!(config.devices.as_slice(), [member]
+                if member.class == DeviceClass::Data
+                    && member.encryption.is_none() && member.compression.is_none());
+        let preflight_ceiling = if mode.opens_writable_devices() && !held_plain_singleton {
             let preflight_devices =
                 open_devices_preflight_existing(&config, options, &identities, &held)?;
-            let reserved_through =
-                receipt_generation_high_water_for_devices(&preflight_devices, pg)?;
+            let ceiling = OpenReceiptCeiling::observe(&preflight_devices, pg, allow_split)?;
             if !locked {
-                validate_receipts_within_generation_high_water(
-                    &preflight_devices,
-                    reserved_through,
-                )?;
+                validate_receipts_within_generation_high_water(&preflight_devices, ceiling.receipt_limit())?;
             }
-            Some(reserved_through)
+            Some(ceiling)
         } else {
             None
         };
@@ -5216,11 +5418,8 @@ impl Pool {
                 open_devices_read_only_existing(&config, options, &identities, admitted_files)?
             }
         };
-        let reserved_placement_receipt_generation_through =
-            receipt_generation_high_water_for_devices(&devices, pg)?;
-        if preflight_reserved_through
-            .is_some_and(|preflight| preflight != reserved_placement_receipt_generation_through)
-        {
+        let ceiling = OpenReceiptCeiling::observe(&devices, pg, allow_split)?;
+        if preflight_ceiling.is_some_and(|preflight| preflight != ceiling) {
             return Err(StoreError::InvalidOptions {
                 reason: "placement receipt generation high-water changed during pool import",
             });
@@ -5228,15 +5427,22 @@ impl Pool {
         // Without the key, placement receipts remain encrypted frames. The
         // raw-only high-water marker is still fully validated above, while
         // semantic receipt validation is deferred to a key-bearing reopen.
-        // A locked import has no generation allocator and its raw mutation
-        // gate remains closed, so deferral cannot publish or reuse a
-        // generation.
+        let receipt_limit = ceiling.receipt_limit();
         if !locked {
-            validate_receipts_within_generation_high_water(
-                &devices,
-                reserved_placement_receipt_generation_through,
-            )?;
+            validate_receipts_within_generation_high_water(&devices, receipt_limit)?;
         }
+        let (reserved_placement_receipt_generation_through, verified_deletions) = match ceiling {
+            OpenReceiptCeiling::Interrupted { old, high } if mode == PoolOpenMode::Writable => {
+                // No Pool allocator or mutation capability exists yet. Check
+                // deletion authority against the old ceiling before publishing
+                // the one missing marker. The existing barrier syncs and
+                // verifies both members, including the observed high copy.
+                let deletions = discover_pending_deletions(&devices, &device_guids, pg, old)?;
+                publish_receipt_generation_high_water(&mut devices, pg, old, high)?;
+                (high, Some(deletions))
+            }
+            _ => (receipt_limit, None),
+        };
         let next_placement_receipt_generation = match mode {
             PoolOpenMode::Writable | PoolOpenMode::MissingMemberRebuild if !locked => {
                 reserved_placement_receipt_generation_through
@@ -5303,6 +5509,8 @@ impl Pool {
             config,
             properties,
             read_only: mode.has_read_only_namespace(),
+            #[cfg(target_os = "linux")]
+            named_packs: None,
             standalone_volume_probe: mode == PoolOpenMode::StandaloneVolumeProbe,
             missing_member_rebuild_only: mode == PoolOpenMode::MissingMemberRebuild,
             missing_member_rebuild_active: false,
@@ -5323,6 +5531,7 @@ impl Pool {
             device_label_indices,
             placement_epoch: selected_topology_generation,
             persisted_label_epoch: Some(selected_topology_generation),
+            persistent_label_incompat: saved_features_incompat & !features::DEVICE_ADMIN_OFFLINE_INCOMPAT,
             next_placement_receipt_generation,
             reserved_placement_receipt_generation_through,
             receipt_generation_authority_state: ReceiptGenerationAuthorityState::Converged,
@@ -5330,6 +5539,8 @@ impl Pool {
             #[cfg(any(feature = "distributed-repair", test))]
             parity_workers: parity_workers::ParityWorkers::with_budget(options.worker_budget.clone()),
             worker_budget: options.worker_budget.clone(),
+            #[cfg(feature = "root-bound-allocation-trial")]
+            detached_file: Default::default(),
             raw_store_mutation_allowed,
             pending_device_removal: None,
             pending_removal_space_projection: None,
@@ -5363,7 +5574,9 @@ impl Pool {
         // authority. They expose no data I/O or generation allocator, so
         // defer semantic discovery to the first key-bearing reopen just as we
         // already do for placement receipts above.
-        if !pool.locked {
+        if let Some(deletions) = verified_deletions {
+            pool.pending_deletions = deletions;
+        } else if !pool.locked {
             pool.pending_deletions = discover_pending_deletions(
                 &pool.devices,
                 &pool.device_guids,
@@ -5373,7 +5586,7 @@ impl Pool {
         }
 
         if mode == PoolOpenMode::Writable && !pool.locked {
-            pool.reconcile_pending_deletions_on_open();
+            pool.reconcile_pending_deletions_on_open()?;
         }
         if matches!(mode, PoolOpenMode::Writable | PoolOpenMode::StandaloneVolumeProbe) {
             restore_device_removal_evidence(&mut pool)?;
@@ -5468,6 +5681,51 @@ impl Pool {
         } else {
             Ok(())
         }
+    }
+
+    #[cfg(feature = "root-bound-allocation-trial")]
+    pub fn trial_body_group(&self) -> Result<Option<([u8; 16], std::ops::Range<u64>)>> {
+        if !self.has_single_raw_checkpoint_inventory() || !self.devices[0].is_online_direct_member() {
+            return Err(StoreError::InvalidOptions { reason: "detached allocation trial requires one direct member" });
+        }
+        Ok(self.devices[0].store().trial_body_group())
+    }
+
+    #[cfg(feature = "root-bound-allocation-trial")]
+    pub fn trial_verify_allocation_selectors(&mut self) -> Result<()> {
+        self.trial_body_group()?;
+        self.ensure_writable("verify detached allocation selectors")?;
+        self.devices[0].store_mut().trial_verify_allocation_selectors()
+    }
+
+    #[cfg(feature = "root-bound-allocation-trial")]
+    pub fn trial_reserve_body_group(&mut self) -> Result<()> {
+        self.trial_body_group()?;
+        self.ensure_writable("reserve detached allocation group")?;
+        if self.config.devices[0].backing != DeviceBacking::RegularFileDev {
+            return Err(StoreError::InvalidOptions { reason: "detached allocation trial requires a file member" });
+        }
+        self.validate_receipt_generation_high_water()?;
+        self.devices[0].store_mut().trial_reserve_body_group()
+    }
+
+    #[cfg(feature = "root-bound-allocation-trial")]
+    pub fn trial_write_body(&mut self, slot: u8, key: ObjectKey, bytes: &[u8]) -> Result<(u64, u64)> {
+        self.trial_body_group()?.ok_or(StoreError::NoSpace)?;
+        self.ensure_writable("write detached allocation")?;
+        let birth = self.allocate_placement_receipt_generation()?;
+        let sum = self.devices[0].store_mut().trial_write_body(slot, birth, key, bytes)?;
+        Ok((birth, sum))
+    }
+
+    #[cfg(feature = "root-bound-allocation-trial")]
+    pub fn trial_read_body(&self, slot: u8, birth: u64, key: ObjectKey, len: u64, sum: u64,
+                           digest: &[u8; 32]) -> Result<Vec<u8>> {
+        self.trial_body_group()?.ok_or(StoreError::NoSpace)?;
+        if birth > self.reserved_placement_receipt_generation_through {
+            return Err(StoreError::InvalidOptions { reason: "detached body is beyond the durable birth ceiling" });
+        }
+        self.devices[0].store().trial_read_body(slot, birth, key, len, sum, digest)
     }
 
     /// Return the persistent pool GUID.
@@ -5592,7 +5850,7 @@ impl Pool {
                 | features::DEVICE_LAYOUT_V1
                 | features::TOPOLOGY_ROSTER_V1,
             features_incompat: {
-                let mut flags = features::POOL_LABEL_V1;
+                let mut flags = self.persistent_label_incompat | features::POOL_LABEL_V1;
                 if self.devices.iter().any(|d| d.is_encrypted()) {
                     flags |= features::ENCRYPTION_INCOMPAT;
                 }
@@ -8787,16 +9045,146 @@ impl Pool {
         self.clear_pending_deletion_handoff(pending)
     }
 
-    fn reconcile_pending_deletions_on_open(&mut self) {
+    fn reconcile_pending_deletions_on_open(&mut self) -> Result<()> {
+        // Open already validated the full receipt inventory on these exact
+        // members. A direct singleton has only one current physical slot
+        // for a subject's receipt, so don't rescan unrelated receipts for
+        // every committed handoff. Other carriers can have competing copies.
+        let single_slot =
+            matches!(self.devices.as_slice(), [device] if device.has_single_raw_receipt_slot());
         let pending = self.pending_deletions.values().cloned().collect::<Vec<_>>();
         for handoff in pending {
-            if let Err(error) = self.reconcile_one_pending_deletion(&handoff) {
+            let result = if single_slot && handoff.phase == PendingDeletionPhase::Committed {
+                self.reconcile_single_slot_deletion_on_open(&handoff)
+            } else {
+                self.reconcile_one_pending_deletion(&handoff)
+            };
+            if let Err(error) = result {
+                // A failed post-append check fences the owner. Stop before
+                // the opener can publish labels or return a serving Pool.
+                if self.mutation_requires_reopen() {
+                    return Err(error);
+                }
                 eprintln!(
                     "tidefs: pending deletion for {:?} remains replayable after reopen: {error}",
                     handoff.receipt.object_key
                 );
             }
         }
+        Ok(())
+    }
+
+    fn reconcile_single_slot_deletion_on_open(
+        &mut self,
+        pending: &PoolPendingDeletion,
+    ) -> Result<bool> {
+        let subject = pending.receipt.object_key;
+        let key = placement_receipt_object_key(subject);
+        let current = self.devices[0]
+            .get(key)?
+            .map(|wire| decode_inventory_receipt(key, &wire))
+            .transpose()?;
+        if self.try_replay_raw_retirement(pending, current.as_ref())? {
+            return Ok(true);
+        }
+        let newer = current.filter(|receipt| {
+            receipt.object_key == subject && receipt.generation > pending.receipt.generation
+        });
+        self.reconcile_committed_pending_deletion_with_successor(pending, newer)
+    }
+
+    /// Finish an exact committed raw retirement without publishing any
+    /// unrelated reclaim metadata. False is a pre-append refusal; callers
+    /// protecting an ingest hold must not use the unpriced legacy path.
+    fn try_replay_raw_retirement(
+        &mut self,
+        pending: &PoolPendingDeletion,
+        current: Option<&PlacementReceipt>,
+    ) -> Result<bool> {
+        let subject = pending.receipt.object_key;
+        let receipt_key = placement_receipt_object_key(subject);
+        if !pending.retire_raw
+            || pending.class != IoClass::Data
+            || pending.phase != PendingDeletionPhase::Committed
+            || subject == Self::canonical_root_key()
+            || crate::is_pool_placement_scan_internal_key(subject)
+            || crate::store::is_pool_pending_deletion_key(subject)
+            || !self.has_single_raw_checkpoint_inventory()
+            || self.device_guids != self.durable_device_guids
+            || self.device_label_indices.as_slice() != [0]
+            || self.label_lifecycle.is_some()
+            || !self.devices[0].is_online_direct_member()
+            || pending.receipt_carrier_guids != self.device_guids
+            || pending.receipt.policy != self.properties.redundancy_policy
+            || pending.receipt.epoch != self.placement_epoch
+            || pending.receipt.targets.len() != 1
+            || pending.receipt.targets[0].device_guid != self.device_guids[0]
+            || current.is_some_and(|receipt| receipt != &pending.receipt)
+        {
+            return Ok(false);
+        }
+        self.ensure_writable("replay committed raw retirement")?;
+        let handoff_key = pending.object_key();
+        let store = self.devices[0].store();
+        let payload_present = store.location_of(subject).is_some();
+        if store.location_of(handoff_key).is_none()
+            || (payload_present && store.raw_evidence_locations(subject, receipt_key).is_none())
+        {
+            return Ok(false);
+        }
+        let keys = [
+            payload_present.then_some(subject),
+            current.map(|_| receipt_key),
+            Some(handoff_key),
+        ];
+        let mut retire = [handoff_key; 3];
+        let mut count = 0;
+        for key in keys.into_iter().flatten() {
+            retire[count] = key;
+            count += 1;
+        }
+        let retire = &retire[..count];
+        let bytes = LocalObjectStore::checked_record_total_len_u64(0) * count as u64;
+        let Some(first) = store.raw_member_next_record() else {
+            return Ok(false);
+        };
+        if !store.can_append_raw_deletion_prefix(bytes)
+            || first.checked_add(count as u64).is_none_or(|end| end == u64::MAX)
+        {
+            return Ok(false);
+        }
+        if payload_present
+            && !self.devices[0].get(subject)?.is_some_and(|payload| {
+                payload.len() as u64 == pending.receipt.payload_len
+                    && digest32(&payload) == pending.receipt.targets[0].stored_digest
+            })
+        {
+            return Ok(false);
+        }
+
+        let store = self.devices[0].store_mut();
+        let result = (|| {
+            store.begin_prepublication_append_batch();
+            for &key in retire {
+                if !store.delete_and_retire_raw_current(key)? {
+                    return Err(StoreError::InvalidOptions {
+                        reason: "committed retirement lost its admitted raw slot",
+                    });
+                }
+            }
+            store.sync_prepublication_batch()?;
+            store.verify_raw_retirement_prefix(first, retire)
+        })();
+        store.clear_prepublication_batch_readback();
+        if let Err(error) = result {
+            self.set_receipt_generation_authority_state(
+                ReceiptGenerationAuthorityState::RecoveryRequired,
+            );
+            self.canonical_root_selection_uncertain = true;
+            return Err(error);
+        }
+        self.pending_deletions.remove(&handoff_key);
+        Ok(true)
     }
 
     fn obsolete_physical_placements(
@@ -10428,7 +10816,15 @@ impl Pool {
             && !self.missing_member_rebuild_only
             && !self.missing_member_rebuild_active
             && self.replacement.is_none()
-            && self.replacement_evidence.is_none()
+            // A completed rebuild is retained for status after reimport. It
+            // is not an active handoff on the verified successor pair.
+            && self.replacement_evidence.as_ref().is_none_or(|e| {
+                !e.old_member_present && e.state == ReplacementRebuildStatusState::Completed
+                    && e.evidence_stable && self.device_guids.len() == 2
+                    && e.topology_epoch == self.placement_epoch
+                    && self.persisted_label_epoch == Some(e.topology_epoch)
+                    && self.durable_device_guids.get(e.device_index) == Some(&e.new_device_guid)
+            })
             && self.device_removal_marker.is_none()
             && self.allocation_fenced_device_guid.is_none()
             && self.pending_deletion_for_subject(class, key).is_none()
@@ -10441,7 +10837,8 @@ impl Pool {
     /// incomplete roster, or an explicit post-publication clear is not
     /// evidence of initialization. Ordinary object reads remain strict.
     fn has_unselected_canonical_genesis(&self, class: IoClass, key: ObjectKey, indices: &[usize]) -> bool {
-        self.has_complete_raw_canonical_roster(class, key, indices)
+        self.replacement_evidence.is_none()
+            && self.has_complete_raw_canonical_roster(class, key, indices)
             && self.devices.iter().all(|member| member.store().has_unselected_raw_genesis())
     }
 
@@ -10640,17 +11037,55 @@ impl Pool {
         ObjectKey::from_bytes32(pool_keys_wire::canonical_root_key())
     }
 
-    /// Conservatively price a bounded filesystem checkpoint on the existing
-    /// raw singleton. The caller must retain this owner and publish the same
+    /// Conservatively price a bounded combined checkpoint on a raw singleton
+    /// or complete raw mirror. The caller must retain this owner and publish the same
     /// bytes with `protected_data` if admitted. A false result has not written
     /// a receipt, dependency, or selector.
-    pub fn can_append_combined_filesystem_checkpoint(
+    pub fn can_append_combined_raw_checkpoint(
         &self,
         entries: &[(ObjectKey, &[u8])],
         root_len: usize,
         protected_data: u64,
     ) -> Result<bool> {
-        self.can_append_checkpoint_after_retirement(entries, root_len, protected_data, None)
+        self.can_append_checkpoint_after_retirement(entries, root_len, protected_data, None, false)
+    }
+
+    /// A cheap hint; the funded refill rechecks all shape and credit rules.
+    #[must_use]
+    pub fn checkpoint_needs_receipt_refill(&self, dependencies: usize) -> bool {
+        self.checkpoint_refill_last(dependencies).is_some()
+    }
+
+    fn checkpoint_refill_last(&self, dependencies: usize) -> Option<u64> {
+        self.next_placement_receipt_generation
+            .checked_add(dependencies as u64)
+            .filter(|&last| {
+                last != u64::MAX && last > self.reserved_placement_receipt_generation_through
+            })
+    }
+
+    /// If a bounded direct raw checkpoint is short of receipt generations,
+    /// fund the full append and an extra marker on every member first. The
+    /// ordinary shared publisher rechecks the plan after the marker barrier.
+    pub fn refill_receipts_for_raw_checkpoint(
+        &mut self,
+        entries: &[(ObjectKey, &[u8])],
+        len: usize,
+        protected_data: u64,
+        uncertain: &mut bool,
+    ) -> Result<()> {
+        let Some(last) = self.checkpoint_refill_last(entries.len()) else {
+            return Ok(());
+        };
+        if !self.can_append_checkpoint_after_retirement(entries, len, protected_data, None, true)? {
+            return Ok(());
+        }
+        *uncertain = true;
+        self.extend_receipt_generation_reservation(
+            pool_keys_wire::generation_reservation_end(last),
+        )?;
+        *uncertain = false;
+        Ok(())
     }
 
     fn can_append_checkpoint_after_retirement(
@@ -10659,42 +11094,43 @@ impl Pool {
         root_len: usize,
         protected_data: u64,
         retirement: Option<u64>,
+        allow_receipt_refill: bool,
     ) -> Result<bool> {
         const MAX_FRAMED_BYTES: u64 = 256 * 1024;
         let key = Self::canonical_root_key();
         let count = entries.len() + 1;
+        let bounded_combined = retirement.is_none();
+        let refill = bounded_combined && allow_receipt_refill;
+        let empty_retirement = retirement.is_some() && entries.is_empty();
+        let roster: &[usize] = if (bounded_combined || empty_retirement)
+            && self.has_complete_raw_protection_mirror()
+        {
+            &[0, 1]
+        } else if self.has_single_raw_checkpoint_inventory()
+            && self.has_complete_raw_canonical_roster(IoClass::Data, key, &[0])
+            && self.devices[0].status().state == DeviceState::Online
+        {
+            &[0]
+        } else {
+            return Ok(false);
+        };
         if count > 128
-            || !self.has_single_raw_checkpoint_inventory()
-            || !self.has_complete_raw_canonical_roster(IoClass::Data, key, &[0])
             // Legacy metadata and the combined Data batch otherwise check
             // different deletion namespaces even on this common roster.
             || !self.pending_deletions.is_empty()
-            || self.devices[0].status().state != DeviceState::Online
             || self.persisted_label_epoch != Some(self.placement_epoch)
             || self.properties.low_watermark_bytes != 0
             || self.next_placement_receipt_generation == 0
             || self.next_placement_receipt_generation.checked_add(entries.len() as u64)
                 .is_none_or(|last| {
                     last == u64::MAX
-                        || (retirement.is_none() && last > self.reserved_placement_receipt_generation_through)
+                        || (retirement.is_none() && !allow_receipt_refill
+                            && last > self.reserved_placement_receipt_generation_through)
                 })
         {
             return Ok(false);
         }
-        self.ensure_writable("price combined filesystem checkpoint")?;
-        let member = &self.devices[0];
-        let Some((capacity, free)) = member.store().pool_member_append_capacity() else {
-            return Ok(false);
-        };
-        let receipts = self.placement_receipt_record_bytes()?.saturating_mul(count as u64);
-        let bodies = entries.iter().fold(0u64, |sum, (_, bytes)| {
-            sum.saturating_add(member.payload_append_cost(bytes.len() as u64))
-        });
-        let framed = bodies.saturating_add(receipts)
-            .saturating_add(member.payload_append_cost(root_len as u64));
-        if framed > MAX_FRAMED_BYTES {
-            return Ok(false);
-        }
+        self.ensure_writable("price combined raw checkpoint")?;
         // Use the ordinary root planner so framing, current Store work and
         // fail-closed predecessor checks agree with execution. Charge all
         // input bodies and receipts, even if some exact receipts are reused.
@@ -10702,37 +11138,72 @@ impl Pool {
             key, len: root_len, predecessor: None, placement: None,
             protected_data: Some(protected_data),
         };
-        let left = (|| {
+        let remaining = (|| {
             // Cold writable reopen burns the old receipt ceiling. The
             // ordinary publisher may extend it; this planner charges the
             // marker (and its possible seal gap) before quoting the root.
-            let mut credit = self.batch_member_credit(IoClass::Data, &[0], count, true)?;
-            self.reserve_root_append(&mut plan, &[0], &mut credit)?;
-            Ok(credit[&0])
+            let mut credit = self.batch_member_credit(IoClass::Data, roster, count, true)?;
+            self.reserve_root_append(&mut plan, roster, &mut credit)?;
+            Ok(credit)
         })();
-        match left {
-            Ok(left) => {
-                let Some(spent) = free.checked_sub(left)
-                    .and_then(|spent| spent.checked_add(bodies))
-                    .and_then(|spent| spent.checked_add(retirement.unwrap_or(0))) else { return Ok(false) };
-                let available = data_append_credit(capacity, free);
-                let Some(total) = spent.checked_add(protected_data) else { return Ok(false) };
-                // Every appended record consumes at least a zero-payload
-                // frame. Check the combined sequence frontier, not just the
-                // retirement prefix, without assuming receipt reuse.
-                let fits_prefix = retirement.is_none() || {
-                    let store = member.store();
-                    let record_bound = spent / LocalObjectStore::checked_record_total_len_u64(0);
-                    store.can_append_raw_deletion_prefix(spent)
-                        && store.raw_member_next_record()
-                            .and_then(|next| next.checked_add(record_bound))
-                            .is_some_and(|end| end < u64::MAX)
-                };
-                Ok(plan.predecessor.is_some() && total <= available && fits_prefix)
+        let remaining = match remaining {
+            Ok(remaining) => remaining,
+            Err(StoreError::NoSpace) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let Some(predecessor) = plan.predecessor.as_ref() else { return Ok(false); };
+        let receipts = self.placement_receipt_record_bytes()?.saturating_mul(count as u64);
+        let fits = roster.iter().all(|idx| {
+            let member = &self.devices[*idx];
+            let store = member.store();
+            let Some((capacity, free)) = store.pool_member_append_capacity() else {
+                return false;
+            };
+            let bodies = entries.iter().fold(0u64, |sum, (_, bytes)| {
+                sum.saturating_add(member.payload_append_cost(bytes.len() as u64))
+            });
+            if bodies.saturating_add(receipts)
+                .saturating_add(member.payload_append_cost(root_len as u64)) > MAX_FRAMED_BYTES
+            {
+                return false;
             }
-            Err(StoreError::NoSpace) => Ok(false),
-            Err(error) => Err(error),
+            let Some(spent) = remaining.get(idx).and_then(|left| free.checked_sub(*left))
+                .and_then(|spent| spent.checked_add(bodies))
+                .and_then(|spent| spent.checked_add(retirement.unwrap_or(0))) else { return false; };
+            if refill && !store.can_share_raw_checkpoint_prefix(spent) {
+                // The funded marker and both checkpoint phases must fit in
+                // this settled span. The mirror also charges its old handoff.
+                return false;
+            }
+            let mut retirement_seals = 0;
+            if retirement.is_some() {
+                // Every appended record consumes at least a zero-payload
+                // frame. A seal consumes bytes but no record birth.
+                let record_bound = spent / LocalObjectStore::checked_record_total_len_u64(0);
+                if store.raw_member_next_record()
+                    .and_then(|next| next.checked_add(record_bound))
+                    .is_none_or(|end| end == u64::MAX)
+                {
+                    return false;
+                }
+                if !store.can_append_raw_deletion_prefix(spent) {
+                    if !entries.is_empty() { return false; }
+                    let phases = if roster.len() == 2 { 4 } else { 3 };
+                    // Also reserve selector generations for the root's
+                    // normal four barriers and possible ceiling extension.
+                    let Some(reserve) = store.serial_raw_deletion_seal_reserve(phases, 5)
+                    else { return false; };
+                    retirement_seals = reserve;
+                }
+            }
+            spent.checked_add(retirement_seals)
+                .and_then(|bytes| bytes.checked_add(protected_data))
+                .is_some_and(|total| total <= data_append_credit(capacity, free))
+        });
+        if fits && refill && roster == [0, 1] {
+            self.verify_mirror_checkpoint_predecessor(predecessor)?;
         }
+        Ok(fits)
     }
 
     /// Prepare a root's immutable objects and publish the planned root under
@@ -11165,8 +11636,22 @@ impl Pool {
         result
     }
 
+    /// Reuse a same-operation selector seal only on the exact quiet raw member.
+    pub fn try_reuse_scoped_file_barrier(&mut self, selected: RawCanonicalSelection) -> Result<bool> {
+        if self.raw_canonical_selection() != Some(selected)
+            || !self.raw_primary_store().selector_covers_final_barrier(selected.records.receipt.sequence)
+            || self.raw_primary_store().space_accounting_dirty()
+        {
+            return Ok(false);
+        }
+        self.ensure_writable("complete scoped file sync from selector")?;
+        self.validate_receipt_generation_high_water()?;
+        self.devices[0].store_mut().verify_live_checkpoint_receipt_selector()?;
+        Ok(true)
+    }
+
     /// Bind an already imported or just installed root to its exact settled
-    /// selector and adjacent indexed pair. No member I/O or history search.
+    /// selector and consecutive indexed births. No member I/O or history search.
     pub fn raw_canonical_selection(&self) -> Option<RawCanonicalSelection> {
         let key = Self::canonical_root_key();
         if !self.pending_deletions.is_empty()
@@ -11811,6 +12296,23 @@ impl Pool {
         )
     }
 
+    /// Select a scrub wave under the owner through worker join. Only a
+    /// normal read-only import of a read-only member can share its pin.
+    pub fn prepare_member_scrub_reads(
+        &self,
+        keys: &[(ObjectKey, u64, u64)],
+    ) -> Result<Option<PreparedMemberReads>> {
+        let [member] = self.devices.as_slice() else { return Ok(None); };
+        if !self.read_only || self.missing_member_rebuild_only || !member.store().is_read_only() {
+            return self.prepare_member_reads(keys);
+        }
+        self.prepare_bound_member_reads(
+            keys.iter().map(|&(key, generation, len)| (key, MemberReadBinding::Generation(generation), len)),
+            MemberReadPin::Shared,
+            None,
+        )
+    }
+
     /// Pin the exact chunk positions named by a verified manifest, then append
     /// that manifest as the final row. Verify all pairs only off-owner;
     /// callers must fall back on refusal and recheck all live births at seal.
@@ -12049,7 +12551,9 @@ impl Pool {
                 return Ok(None);
             }
             plans.push(PreparedMemberRead {
-                payload, copy, receipt: PreparedReadReceipt::Expected(receipt.clone()),
+                payload, copy, receipt: PreparedReadReceipt::Expected {
+                    receipt: receipt.clone(), confirm_after_payload: false,
+                },
             });
         }
         Ok(Some(PreparedMemberReads {
@@ -13017,8 +13521,8 @@ impl Pool {
         self.try_raw_retirement(keys, permits_payload, None)
     }
 
-    /// Admit the exact set on one raw member only if its subsequent queue
-    /// checkpoint can also fit. Accept already absent subjects only by the
+    /// Admit the exact set only if its successor checkpoint also fits. A
+    /// complete raw mirror supports root-only successors. Accept already absent subjects only by the
     /// strict read and after excluding pending handoffs. The caller must
     /// retain the same owner and publish those exact dependencies before
     /// starting other mutation.
@@ -13054,13 +13558,13 @@ impl Pool {
             return Ok(Vec::new());
         };
         let mirror = roster.len() == 2;
-        let minimum = if mirror { 2 } else { 1 };
+        let minimum = if mirror && checkpoint.is_none() { 2 } else { 1 };
         if !(minimum..=MAX_DELETIONS).contains(&keys.len()) {
             return Ok(Vec::new());
         }
         self.ensure_writable("batch raw deletions")?;
         self.validate_receipt_generation_high_water()?;
-        if checkpoint.is_some() && (mirror || !self.pending_deletions.is_empty()) {
+        if checkpoint.is_some() && !self.pending_deletions.is_empty() {
             return Ok(Vec::new());
         }
         let mut absent = Vec::new();
@@ -13086,10 +13590,12 @@ impl Pool {
             let (payload, receipt) = match self.get_with_current_receipt(IoClass::Data, key) {
                 Ok(Some(live)) => live,
                 Ok(None) if checkpoint.is_some() => {
-                    // The roster has one exact current copy slot. The strict
-                    // read checked receipt and payload absence, and no pending
-                    // handoff can have hidden a still-present version.
-                    if ![key, placement_receipt_object_key(key)].into_iter().all(|k| unique.insert(k)) {
+                    // A retry can follow durable deletion but precede the
+                    // cursor checkpoint. Do not equate a split pair with absence.
+                    let names = [key, placement_receipt_object_key(key)];
+                    if !names.into_iter().all(|k| unique.insert(k)
+                        && roster.iter().all(|&idx| self.devices[idx].store().location_of(k).is_none()))
+                    {
                         return Ok(Vec::new());
                     }
                     absent.push(key);
@@ -13163,7 +13669,13 @@ impl Pool {
                     *key == Self::canonical_root_key() || unique.contains(key)
                         || unique.contains(&placement_receipt_object_key(*key))
                 })
-                || !self.can_append_checkpoint_after_retirement(entries, root_len, protected_data, Some(bound))?
+                || !self.can_append_checkpoint_after_retirement(
+                    entries,
+                    root_len,
+                    protected_data,
+                    Some(bound),
+                    true,
+                )?
             {
                 return Ok(Vec::new());
             }
@@ -14862,6 +15374,42 @@ impl Pool {
         Ok(survivor_durable_index)
     }
 
+    // The verified predecessor is still the survivor's physical allocation.
+    // Do not enqueue it for retirement or append its bytes to the full member.
+    fn copy_missing_replica(
+        &mut self,
+        predecessor: &PlacementReceipt,
+        payload: &[u8],
+        replacement: usize,
+        authority: &[usize],
+    ) -> Result<PlacementReceipt> {
+        let key = predecessor.object_key;
+        self.ensure_receipt_replay_authority(predecessor)?;
+        validate_strict_receipt_structure(predecessor)?;
+        let mut receipt = self.plan_pool_wide_placement(IoClass::Data, key, payload.len(), authority)?;
+        receipt.generation = self.allocate_placement_receipt_generation()?;
+        receipt.payload_digest = predecessor.payload_digest;
+        for target in &mut receipt.targets {
+            target.stored_digest = receipt.payload_digest;
+        }
+        self.persist_active_labels_if_needed()?;
+        match self.devices[replacement].get(key)? {
+            None => { self.devices[replacement].put(key, payload)?; }
+            Some(bytes) if bytes == payload => {} // Retry after prepare, before selection.
+            Some(_) => return Err(StoreError::InvalidOptions {
+                reason: "missing-member rebuild found conflicting candidate payload",
+            }),
+        }
+        self.devices[replacement].sync_strict_pool_authority()?;
+        if self.devices[replacement].get(key)?.as_deref() != Some(payload) {
+            return Err(StoreError::InvalidOptions {
+                reason: "missing-member rebuild candidate does not match the survivor",
+            });
+        }
+        self.write_placement_receipt(authority, &receipt)?;
+        Ok(receipt)
+    }
+
     fn rebuild_missing_member_receipts(
         &mut self,
         mut evidence: DeviceReplacementEvidenceMarker,
@@ -15115,14 +15663,10 @@ impl Pool {
                     continue;
                 }
             };
-            let replacement_receipt = match self.put_pool_wide(
-                IoClass::Data,
-                key,
-                &payload,
-                &authority_indices,
-                OldReceiptPolicy::KnownCurrent(&predecessor),
+            let replacement_receipt = match self.copy_missing_replica(
+                &predecessor, &payload, evidence.device_index, &authority_indices,
             ) {
-                Ok((_stored, receipt)) => receipt,
+                Ok(receipt) => receipt,
                 Err(_) => {
                     subjects_failed = subjects_failed.saturating_add(1);
                     continue;
@@ -16622,13 +17166,7 @@ impl Pool {
     /// from the aggregate pool stats, and derives available bytes.
     #[must_use]
     pub fn pool_stats(&self) -> PoolCapacityStats {
-        let total_capacity_bytes: u64 = self
-            .class_map
-            .get(IoClass::Data)
-            .iter()
-            .filter_map(|idx| self.devices.get(*idx))
-            .map(|device| device.store().capacity_bytes())
-            .sum();
+        let total_capacity_bytes = self.data_capacity_bytes();
         let op_stats = self.stats();
         let used_bytes = op_stats.total_bytes;
         let available_bytes = total_capacity_bytes.saturating_sub(used_bytes);
@@ -16639,6 +17177,18 @@ impl Pool {
             available_bytes,
             object_count,
         }
+    }
+
+    fn data_capacity_bytes(&self) -> u64 {
+        self.class_map.get(IoClass::Data).iter()
+            .filter_map(|idx| self.devices.get(*idx))
+            .map(|device| device.store().capacity_bytes())
+            .sum()
+    }
+
+    /// Total data capacity and live payload bytes, without diagnostic snapshots.
+    pub fn space_geometry(&self) -> (u64, u64) {
+        (self.data_capacity_bytes(), self.devices.iter().map(Device::live_bytes).sum())
     }
 
     /// Upper bound on logical data bytes still placeable on append-only raw
@@ -16665,10 +17215,7 @@ impl Pool {
                 continue;
             }
             let device = &self.devices[idx];
-            let eligible = !matches!(
-                device.status().state,
-                DeviceState::Faulted | DeviceState::Offline | DeviceState::Removed
-            );
+            let eligible = device.accepts_data_placement();
             let Some((capacity, remaining)) = device.store().pool_member_append_capacity() else {
                 if eligible {
                     return Ok(None);
@@ -17154,9 +17701,9 @@ impl Pool {
             if data_append_credit(capacity, left) >= bytes { continue; }
             // A member's physical checkpoint is independent. A stopped pair
             // can keep the first move, but it never pays for a short peer.
-            let Some(attempt) = store.begin_raw_checkpoint_for_request(Some(key), bytes) else { return Ok(false) };
+            let Some(attempt) = store.begin_raw_grant_checkpoint(key, bytes) else { return Ok(false) };
             let Some(plan) = store.plan_raw_checkpoint_with_omissions(&[], true, &[], &[], None, false,
-                store.raw_mirror_omissions().clone(), Some(bytes))? else { return Ok(false) };
+                store.raw_mirror_omissions().clone(), &BTreeMap::new(), Some(bytes))? else { return Ok(false) };
             if store.install_raw_checkpoint(plan, &mut Vec::new(), Some(attempt))?.0 == 0 { return Ok(false); }
         }
         Ok(self.raw_data_append_credit()?.is_some_and(|credit| credit >= demand))
@@ -17193,7 +17740,7 @@ impl Pool {
             let canonical = self.plan_raw_pool_checkpoint_projection(Self::canonical_root_key())?;
             if canonical.is_some() {
                 return self.select_raw_checkpoint_retirement(
-                    canonical, &BTreeSet::new(), latest, unreachable_immutable, permits_payload,
+                    canonical, &BTreeSet::new(), latest, unreachable_immutable, permits_payload, |_| Ok(()),
                 );
             }
         }
@@ -17257,6 +17804,48 @@ impl Pool {
         Ok(Some(RawNamedRetirement { pool: self, canonical: projection, older_replacements }))
     }
 
+    fn completed_missing_rebuild_source(&self, idx: usize, epoch: u64) -> Option<&DeviceReplacementEvidenceMarker> {
+        self.replacement_evidence.as_ref().filter(|e| {
+            idx != e.device_index && e.pool_guid == self.pool_guid && e.topology_epoch == epoch
+                && self.has_complete_raw_protection_mirror()
+        })
+    }
+
+    fn matches_missing_rebuild_source(
+        &self, idx: usize, e: &DeviceReplacementEvidenceMarker, receipt: &PlacementReceipt,
+    ) -> bool {
+        checked_successor_topology_generation(receipt.epoch) == Some(e.topology_epoch)
+            && receipt.targets.len() == 2
+            && receipt.targets.iter().any(|t| t.device_index as usize == idx && t.device_guid == self.device_guids[idx])
+            && receipt.targets.iter().any(|t| t.device_index as usize == e.device_index && t.device_guid == e.old_device_guid)
+    }
+
+    /// The rebuilt peer received a payload; its source kept the same physical
+    /// birth. Account for the one additional receipt only if both exact
+    /// placements bind those bytes across the completed roster change.
+    fn retained_source_receipt(
+        &self, idx: usize, e: &DeviceReplacementEvidenceMarker, selected: &PlacementReceipt,
+    ) -> Result<Option<ObjectLocation>> {
+        let store = self.devices[idx].store();
+        let key = selected.object_key;
+        let copy = placement_receipt_object_key(key);
+        let ([body], [old, current]) = (store.version_locations(key), store.version_locations(copy)) else {
+            return Ok(None);
+        };
+        if !(body.sequence < old.sequence && old.sequence < current.sequence)
+            || store.raw_evidence_locations(key, copy) != Some((*body, *current))
+            || selected.epoch != e.topology_epoch
+            || !selected.targets.iter().all(|t| self.device_guids.get(t.device_index as usize) == Some(&t.device_guid))
+        {
+            return Ok(None);
+        }
+        let predecessor = decode_strict_receipt(&store.get_at_location(*old)?, key)?;
+        Ok((self.matches_missing_rebuild_source(idx, e, &predecessor)
+            && predecessor.generation < selected.generation && predecessor.policy == selected.policy
+            && predecessor.payload_len == selected.payload_len && predecessor.payload_digest == selected.payload_digest)
+            .then_some(*old))
+    }
+
     fn visit_raw_named_history<E: From<StoreError>>(
         &self,
         idx: usize,
@@ -17274,6 +17863,10 @@ impl Pool {
         // former root for retirement, not the physical history order.
         let current = store.location_of(projection.receipt);
         let mirror = self.devices.len() == 2;
+        // A completed missing-member rebuild leaves the survivor's selected
+        // chain intact. Only that physical survivor can supply its old pair.
+        // This is nomination evidence, never authority for a current read.
+        let predecessor = self.completed_missing_rebuild_source(idx, projection.epoch);
         let receipts = store.map_raw_receipt_evidence(|location, bytes| {
             // Record decode/placement refusals without returning them yet.
             // The ancestry walk still checks all its frames first, and the
@@ -17286,13 +17879,13 @@ impl Pool {
                 let Some(receipt) = PlacementReceipt::decode(bytes) else {
                     return Ok(None);
                 };
-                // Once a fresh root is selected, older topology receipts
-                // can nominate history only on the same physical mirror.
-                // They still cannot project the current inventory.
                 let covers_roster = if mirror {
                     receipt.targets.len() == self.devices.len()
                         && receipt.targets.iter().all(|target| {
                             self.device_guids.get(target.device_index as usize) == Some(&target.device_guid)
+                        })
+                        || predecessor.is_some_and(|e| {
+                            self.matches_missing_rebuild_source(idx, e, &receipt)
                         })
                 } else {
                     receipt.targets.iter().any(|target| self.resolve_receipt_target(target) == Some(idx))
@@ -17429,7 +18022,13 @@ impl Pool {
         }
         let files: BTreeSet<_> = files.iter().copied().filter(|&key| admissible(key)).collect();
         let mut candidates = Vec::new();
+        let mut already_retired = BTreeSet::new();
         let mut file_absence = [BTreeSet::new(), BTreeSet::new()];
+        let source = self.replacement_evidence.as_ref().and_then(|e| {
+            let idx = 1usize.checked_sub(e.device_index)?;
+            Some((idx, self.completed_missing_rebuild_source(idx, canonical.epoch)?))
+        });
+        let mut rebuilt_copies = [BTreeMap::new(), BTreeMap::new()];
         // Quote both due inventories before writing either. A member can have
         // a different physical frontier after a cut or a prior idle slice.
         let mut omissions = [BTreeMap::new(), BTreeMap::new()];
@@ -17443,7 +18042,61 @@ impl Pool {
                 }
             }
         }
+        let mut verified_omissions = [false; 2];
+        let mut shared_name = false;
         for &key in named.union(&files) {
+            let receipt = placement_receipt_object_key(key);
+            // A member-local pin still protects a replicated object. Neither
+            // plan may drop a required copy while the other member holds it.
+            if self.devices.iter().any(|device| [key, receipt].into_iter().any(|k| device.store().raw_named_birth_held(k))) {
+                if named.contains(&key) { return Ok((0, Vec::new())); }
+                continue;
+            }
+            // A completed cursor step can leave retired physical history in
+            // both inventories. This is not a split inventory or permission
+            // to omit history: the Store will still check exact pins and keep
+            // any retained retired births. Never infer one member's absence
+            // from the other's retirement.
+            if self.devices.iter().all(|member| [key, receipt].into_iter()
+                .all(|k| member.store().raw_slot_retired_or_missing(k)))
+                && (!files.contains(&key) || self.devices.iter().any(|member| [key, receipt].into_iter()
+                    .any(|k| !member.store().version_locations(k).is_empty()))) {
+                // The prior cursor can satisfy the named requirement. A file
+                // queue entry still needs its own acknowledgement: do not
+                // return it solely because the named cursor finished.
+                if named.contains(&key) { already_retired.insert(key); }
+                continue;
+            }
+            if self.devices.iter().all(|member| [key, receipt].into_iter()
+                .all(|k| member.store().raw_slot_ends_in_retirement(k))) {
+                // Both current pairs were retired but older births remain. We
+                // cannot verify or erase them as a current pair. Retain the
+                // entire named ancestry if it nominated this key; never
+                // acknowledge the file entry or synthesize an omission.
+                if named.contains(&key) { return Ok((0, Vec::new())); }
+                continue;
+            }
+            // Pruning the retired frames on the source can leave just the
+            // receipt for its old roster. It cannot grant file-queue credit.
+            // Preserve it for a later inventory; no read authority changes.
+            if !named.contains(&key) {
+                if let Some((idx, evidence)) = source {
+                    let store = self.devices[idx].store();
+                    let peer = self.devices[1 - idx].store();
+                    if store.version_locations(key).is_empty() && store.location_of(key).is_none()
+                        && store.location_of(receipt).is_none() && peer.raw_slot_retired_or_missing(key)
+                        && peer.raw_slot_retired_or_missing(receipt) {
+                        if let [old] = store.version_locations(receipt) {
+                            let r = decode_strict_receipt(&store.get_at_location(*old)?, key)?;
+                            if self.matches_missing_rebuild_source(idx, evidence, &r)
+                                && r.policy == self.properties.redundancy_policy
+                                && r.generation <= self.reserved_placement_receipt_generation_through {
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
             let a = self.read_raw_mirror_pair(0, key)?;
             let b = self.read_raw_mirror_pair(1, key)?;
             let pair = match (&a, &b) {
@@ -17458,6 +18111,12 @@ impl Pool {
             if let Some((receipt, bytes, absent_member)) = pair {
                 let digest = digest32(&receipt.encode()?);
                 if let Some(idx) = absent_member {
+                    // The peer is about to rely on an earlier retirement, not
+                    // just a missing record. Verify that decision once per disk.
+                    if !verified_omissions[idx] {
+                        self.devices[idx].store().verify_selected_raw_mirror_omissions()?;
+                        verified_omissions[idx] = true;
+                    }
                     if omissions[idx].get(&key) != Some(&digest) {
                         return Err(StoreError::InvalidOptions {
                             reason: "mirror checkpoint cannot authenticate an absent peer pair",
@@ -17468,7 +18127,15 @@ impl Pool {
                     if named.contains(&key) { return Ok((0, Vec::new())); }
                     continue;
                 }
+                if let Some((idx, e)) = source {
+                    if absent_member != Some(idx) {
+                        if let Some(old) = self.retained_source_receipt(idx, e, receipt)? {
+                            rebuilt_copies[idx].insert(key, old);
+                        }
+                    }
+                }
                 if absent_member.is_none() {
+                    shared_name |= named.contains(&key);
                     for inventory in &mut omissions {
                         inventory.insert(key, digest);
                     }
@@ -17479,20 +18146,31 @@ impl Pool {
                     if absent { file_absence[idx].insert(key); }
                 }
             }
-            candidates.push((key, placement_receipt_object_key(key)));
+            candidates.push((key, receipt));
         }
         let ceiling = receipt_generation_high_water_key();
         let mut plans = Vec::new();
+        let mut attempted = 0;
         for (idx, (omissions, replacements)) in omissions.into_iter().zip(older_replacements).enumerate() {
             let store = self.devices[idx].store_mut();
             canonical.older_replacements = replacements;
             let Some(attempt) = store.begin_raw_online_checkpoint(None) else { continue; };
+            attempted += 1;
             let Some(plan) = store.plan_raw_checkpoint_with_omissions(&[], true, std::slice::from_ref(&canonical),
-                &candidates, store.location_of(ceiling), false, omissions, None)? else { continue; };
-            if !named.iter().all(|key| plan.omitted_keys().binary_search(key).is_ok()) {
+                &candidates, store.location_of(ceiling), false, omissions, &rebuilt_copies[idx], None)? else { continue; };
+            if !named.iter().all(|key| already_retired.contains(key)
+                || plan.omitted_keys().binary_search(key).is_ok())
+            {
                 continue;
             }
             plans.push((idx, attempt, plan));
+        }
+        // A retired immutable page can recur in a later root. If both
+        // members tried and one refused, do not knowingly split that name:
+        // the next publication needs a strict read of both copies. Keep
+        // omission witnesses for cuts and independent member progress.
+        if shared_name && attempted == 2 && plans.len() != 2 {
+            return Ok((0, Vec::new()));
         }
         let mut bytes = 0u64;
         for (idx, attempt, plan) in plans {
@@ -17524,17 +18202,18 @@ impl Pool {
         })?.is_none() {
             return Ok((0, Vec::new()));
         }
-        self.select_raw_checkpoint_retirement(None, &BTreeSet::new(), latest, files, permits_file_payload)
+        self.select_raw_checkpoint_retirement(None, &BTreeSet::new(), latest, files, permits_file_payload, |_| Ok(()))
     }
 
-    fn select_raw_checkpoint_retirement(
+    fn select_raw_checkpoint_retirement<E: From<StoreError>>(
         &mut self,
         canonical: Option<crate::store::RawPoolCheckpointProjection>,
         named: &BTreeSet<ObjectKey>,
         latest: Option<ObjectKey>,
         files: &[ObjectKey],
         permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
-    ) -> Result<(u64, Vec<ObjectKey>)> {
+        verify_pack_ranges: impl FnOnce(&Pool) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(u64, Vec<ObjectKey>), E> {
         let retirement = if files.is_empty() {
             None
         } else {
@@ -17561,7 +18240,38 @@ impl Pool {
             return Ok((0, Vec::new()));
         };
         match self.plan_raw_checkpoint_retirement(canonical, named, latest, files, permits_file_payload) {
-            Ok(Some(plan)) => self.install_raw_retirement(plan, files, attempt),
+            Ok(Some((plan, named_batch))) => {
+                if include!("named_raw_needs_ranges.inc") {
+                    let verify = || -> std::result::Result<(), E> {
+                        verify_pack_ranges(self)?;
+                        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+                        if let Ok(key) = std::fs::read_to_string("/pack-retire-arm") {
+                            if plan.omitted_keys().iter().any(|omitted| omitted.to_string() == key) {
+                                std::fs::remove_file("/pack-retire-arm").unwrap();
+                                std::fs::File::create_new("/pack-retire-observed").unwrap();
+                                let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                                while !std::path::Path::new("/pack-retire-resume").exists() {
+                                    assert!(std::time::Instant::now() < until);
+                                    std::thread::sleep(std::time::Duration::from_millis(5));
+                                }
+                                std::fs::remove_file("/pack-retire-resume").unwrap();
+                            }
+                        }
+                        // A read through the anchored directory fd alone
+                        // does not establish that a fresh import can reach it.
+                        #[cfg(target_os = "linux")]
+                        if include!("named_raw_needs_path.inc") {
+                            self.verify_named_pack_directory()?;
+                        }
+                        Ok(())
+                    };
+                    if let Err(error) = verify() {
+                        self.devices[0].store_mut().refund_raw_checkpoint_attempt(attempt);
+                        return Err(error);
+                    }
+                }
+                self.install_raw_retirement(plan, files, attempt).map_err(Into::into)
+            }
             Ok(None) => Ok((0, Vec::new())),
             Err(error) => {
                 // No installation has started. An incomplete read gives no
@@ -17569,11 +18279,13 @@ impl Pool {
                 if matches!(&error, StoreError::Io { operation, .. } if operation.starts_with("read")) {
                     self.devices[0].store_mut().refund_raw_checkpoint_attempt(attempt);
                 }
-                Err(error)
+                Err(error.into())
             }
         }
     }
 
+    // The boolean records whether this plan may consume named ancestry.
+    // The file-only fallback has no named retirement authority.
     fn plan_raw_checkpoint_retirement(
         &self,
         canonical: Option<crate::store::RawPoolCheckpointProjection>,
@@ -17581,7 +18293,7 @@ impl Pool {
         latest: Option<ObjectKey>,
         files: &[ObjectKey],
         mut permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
-    ) -> Result<Option<crate::store::RawCheckpointPlan>> {
+    ) -> Result<Option<(crate::store::RawCheckpointPlan, bool)>> {
         let root = Self::canonical_root_key();
         let candidates: Vec<_> = named.iter().copied().chain(files.iter().copied())
             .filter(|&key| key != root && Some(key) != latest
@@ -17626,7 +18338,7 @@ impl Pool {
             if verified.len() == plan.omitted_keys().len()
                 && named.iter().all(|key| plan.omitted_keys().binary_search(key).is_ok())
             {
-                return Ok(Some(plan));
+                return Ok(Some((plan, true)));
             }
         } else if named.is_empty() {
             return Ok(None);
@@ -17637,7 +18349,9 @@ impl Pool {
             authorities.truncate(auxiliary_len);
             verified.retain(|(key, _)| !named.contains(key));
         }
-        self.devices[0].store().plan_raw_checkpoint(&[], true, &authorities, &verified, verified_ceiling, retire_store_usage)
+        self.devices[0].store()
+            .plan_raw_checkpoint(&[], true, &authorities, &verified, verified_ceiling, retire_store_usage)
+            .map(|plan| plan.map(|plan| (plan, false)))
     }
 
     fn install_raw_retirement(
@@ -20780,6 +21494,11 @@ mod tests {
         pool.sync_all().expect("sync predecessor Pool");
         let missing_device_guid = pool.device_guid_for_index(0);
         let survivor_device_guid = pool.device_guid_for_index(1);
+        let source_key = subjects[0].0;
+        let source_birth = pool.devices[1]
+            .current_receipt_bound_physical_lifetimes_pool_internal(source_key)
+            .expect("survivor allocation before removal");
+        assert_eq!(source_birth.len(), 1);
         let missing_device_path = config.devices[0].path.clone();
         drop(pool);
 
@@ -20818,6 +21537,13 @@ mod tests {
         assert_eq!(prepared.objects_rebuilt, subjects.len() as u64);
         assert_eq!(prepared.verified_receipt_count, subjects.len() as u64);
         assert_eq!(prepared.objects_failed, 0);
+        assert!(!recovery.has_complete_raw_protection_mirror());
+        assert_eq!(
+            recovery.devices[1].current_receipt_bound_physical_lifetimes_pool_internal(source_key)
+                .expect("survivor allocation after rebuild"),
+            source_birth,
+            "rebuild copied an already authenticated survivor payload",
+        );
         assert!(!prepared.complete);
         let (key, payload) = &subjects[0];
         assert_eq!(
@@ -20913,6 +21639,7 @@ mod tests {
             .expect("reopen survivor plus replacement normally");
         assert!(!reopened.is_read_only());
         assert_eq!(reopened.topology_status().missing_members, 0);
+        assert!(reopened.has_complete_raw_protection_mirror());
         for (key, payload) in &subjects {
             assert_eq!(
                 reopened
@@ -20923,6 +21650,176 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missing_member_rebuild_retires_only_the_verified_source_history() {
+        #[derive(Clone, Copy)]
+        enum History { Rebuilt, Pinned, PeerPinned, ExtraCopy, RetiredNamedAndFile, RetiredFileOnly }
+        for (missing, history) in [(0, History::Rebuilt), (1, History::Rebuilt),
+            (1, History::Pinned), (0, History::PeerPinned), (0, History::ExtraCopy),
+            (0, History::RetiredNamedAndFile), (1, History::RetiredFileOnly)] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = two_regular_file_pool_config(dir.path());
+            let properties = PoolProperties { redundancy_policy: PoolRedundancyPolicy::replicated(2), ..Default::default() };
+            let options = StoreOptions::default();
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            let obsolete = ObjectKey::from_name(b"one immutable retired by the selected old root");
+            let live = ObjectKey::from_name(b"live across both inventories");
+            let root = Pool::canonical_root_key();
+            pool.put(IoClass::Data, obsolete, b"obsolete").unwrap();
+            pool.put(IoClass::Data, live, b"keep me").unwrap();
+            pool.put(IoClass::Data, root, b"old root").unwrap();
+            let old = pool.device_guids[missing];
+            drop(pool);
+            let mut config = config;
+            std::fs::remove_file(config.devices.remove(missing).path).unwrap();
+            let mut recovery = Pool::open_missing_member_rebuild_existing(config, properties.clone(), &options).unwrap();
+            recovery.begin_missing_member_rebuild_mutation().unwrap();
+            let candidate = regular_file_device_config(dir.path().join("replacement.img"));
+            recovery.rebuild_missing_member(old, candidate, &options).unwrap();
+            recovery.finish_missing_member_rebuild(old).unwrap();
+            recovery.end_missing_member_rebuild_mutation();
+            let config = recovery.config().clone();
+            drop(recovery);
+            let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+            pool.put(IoClass::Data, root, b"current root").unwrap();
+            let survivor = 1 - missing;
+            let copy = placement_receipt_object_key(obsolete);
+            let store = pool.devices[survivor].store();
+            assert_eq!(store.version_locations(obsolete).len(), 1);
+            assert_eq!(store.version_locations(copy).len(), 2);
+            let selected = pool.read_raw_named_mirror_pair(survivor, obsolete).unwrap().unwrap();
+            let marker = pool.completed_missing_rebuild_source(survivor, selected.epoch).unwrap().clone();
+            assert!(pool.completed_missing_rebuild_source(missing, selected.epoch).is_none());
+            let mut foreign = marker.clone();
+            foreign.old_device_guid = [0;16];
+            assert!(pool.retained_source_receipt(survivor, &foreign, &selected).unwrap().is_none());
+            let mut other_bytes = selected.clone();
+            other_bytes.payload_digest[0] ^= 1;
+            assert!(pool.retained_source_receipt(survivor, &marker, &other_bytes).unwrap().is_none());
+            match history {
+                History::PeerPinned => pool.devices[missing].store_mut().pin_snapshot_extent(
+                    "held on replacement", ReclaimObjectKey(*obsolete.as_bytes())),
+                History::Pinned => pool.devices[survivor].store_mut().pin_snapshot_extent(
+                    "held receipt", ReclaimObjectKey(*copy.as_bytes())),
+                // Even an extra, byte-identical physical receipt is not part of
+                // this two-receipt proof. Do not silently drop it on replay.
+                History::ExtraCopy => { pool.devices[survivor].put_pool_internal(copy, &selected.encode().unwrap()).unwrap(); }
+                History::RetiredNamedAndFile | History::RetiredFileOnly => {
+                    for d in &mut pool.devices { for k in [obsolete, copy] {
+                        assert_eq!(d.retire_deleted_raw_current(k).unwrap(), Some(true));
+                    } }
+                    assert!(!pool.devices[survivor].store().raw_slot_retired_or_missing(copy));
+                    assert!(pool.devices[missing].store().raw_slot_retired_or_missing(copy));
+                }
+                History::Rebuilt => {}
+            }
+            // Make the survivor due even when only the other member holds the name.
+            let scratch = ObjectKey::from_name(b"released filler");
+            let (_, left) = pool.devices[survivor].store().pool_member_append_capacity().unwrap();
+            pool.devices[survivor].put(scratch, &vec![0x67; (left - (256 << 10)) as usize]).unwrap();
+            pool.devices[survivor].retire_deleted_raw_current(scratch).unwrap().unwrap();
+            pool.sync_all().unwrap();
+            let mut saw_old = false;
+            let selection = pool.begin_raw_named_retirement::<StoreError>(16, digest32(b"current root"), |_, bytes| {
+                saw_old |= bytes == b"old root";
+                Ok(())
+            }).unwrap().unwrap();
+            assert!(saw_old);
+            if matches!(history, History::RetiredNamedAndFile | History::RetiredFileOnly) {
+                let named = if matches!(history, History::RetiredNamedAndFile) { BTreeSet::from([obsolete]) } else { BTreeSet::new() };
+                let (progress, ack) = selection.select(&named, None, &[obsolete], |_, _| panic!("retired bytes must not count as a file payload"), |_| Ok::<(), StoreError>(())).unwrap();
+                if !named.is_empty() { assert_eq!(progress, 0); }
+                assert!(ack.is_empty());
+            } else { selection.select(&BTreeSet::from([obsolete]), None, &[], |_, _| true, |_| Ok::<(), StoreError>(())).unwrap(); }
+            drop(pool);
+            let mut pool = Pool::open(config, properties, &options).unwrap();
+            if matches!(history, History::RetiredFileOnly) {
+                let store = pool.devices[survivor].store();
+                assert!(store.version_locations(obsolete).is_empty());
+                assert_eq!(store.version_locations(copy).len(), 1);
+                let before = store.version_locations(copy)[0];
+                let wire = store.get_at_location(before).unwrap();
+                let selection = pool.begin_raw_named_retirement::<StoreError>(16, digest32(b"current root"), |_, _| Ok(())).unwrap().unwrap();
+                let (_, ack) = selection.select(&BTreeSet::new(), None, &[obsolete], |_, _| panic!("no indexed file payload"), |_| Ok::<(), StoreError>(())).unwrap();
+                assert!(ack.is_empty());
+                // Inventory compaction may move the frame. The birth and
+                // receipt bytes, not its old physical offset, must survive.
+                let store = pool.devices[survivor].store();
+                let [after] = store.version_locations(copy) else { panic!("lost retained receipt"); };
+                assert_eq!((after.key, after.sequence), (before.key, before.sequence));
+                assert_eq!(store.get_at_location(*after).unwrap(), wire);
+            }
+            let store = pool.devices[survivor].store();
+            if matches!(history, History::Rebuilt) {
+                assert!(store.version_locations(obsolete).is_empty(), "the survivor retained a verified, unreachable rebuild pair");
+                assert!(store.version_locations(copy).is_empty());
+                assert!(store.raw_mirror_omissions().contains_key(&obsolete));
+            } else if matches!(history, History::RetiredNamedAndFile | History::RetiredFileOnly) {
+                assert!(store.location_of(obsolete).is_none() && store.location_of(copy).is_none());
+                assert!(!store.raw_slot_retired_or_missing(copy), "the unretired predecessor must survive");
+                assert!(!store.raw_mirror_omissions().contains_key(&obsolete));
+                if matches!(history, History::RetiredNamedAndFile) {
+                    assert!(store.version_locations(placement_receipt_object_key(root)).len() > 1);
+                }
+            } else {
+                assert_eq!(store.version_locations(obsolete).len(), 1);
+                assert_eq!(store.version_locations(copy).len(), if matches!(history, History::ExtraCopy) { 3 } else { 2 });
+                assert!(!store.raw_mirror_omissions().contains_key(&obsolete));
+                // Omission failed: the old canonical roots naming the item
+                // must still exist on the refusing member as well.
+                assert!(store.version_locations(placement_receipt_object_key(root)).len() > 1);
+            }
+            assert_eq!(pool.get(IoClass::Data, live).unwrap().as_deref(), Some(&b"keep me"[..]));
+            assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"current root"[..]));
+        }
+    }
+
+    #[test]
+    fn missing_member_rebuild_nominates_only_the_survivors_exact_old_roster() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = two_regular_file_pool_config(dir.path());
+        let properties = PoolProperties {
+            redundancy_policy: PoolRedundancyPolicy::replicated(2),
+            ..PoolProperties::default()
+        };
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let root = Pool::canonical_root_key();
+        pool.put_with_receipt(IoClass::Data, root, b"predecessor").unwrap();
+        let old = pool.device_guids[0];
+        drop(pool);
+        let mut survivor = config;
+        std::fs::remove_file(survivor.devices.remove(0).path).unwrap();
+        let mut recovery = Pool::open_missing_member_rebuild_existing(survivor, properties.clone(), &options).unwrap();
+        recovery.begin_missing_member_rebuild_mutation().unwrap();
+        let candidate = regular_file_device_config(dir.path().join("replacement.img"));
+        recovery.rebuild_missing_member(old, candidate, &options).unwrap();
+        recovery.finish_missing_member_rebuild(old).unwrap();
+        recovery.end_missing_member_rebuild_mutation();
+        let final_config = recovery.config().clone();
+        drop(recovery);
+
+        let mut pool = Pool::open(final_config, properties, &options).unwrap();
+        pool.put_with_receipt(IoClass::Data, root, b"successor").unwrap();
+        let current = pool.check_raw_mirror_named_projection(digest32(b"successor")).unwrap().unwrap();
+        for (idx, is_survivor) in [(0, false), (1, true)] {
+            let mut saw_old = false;
+            assert!(pool.visit_raw_named_history::<StoreError>(idx, &current, 16, |ancestor, bytes| {
+                if ancestor.epoch < current.epoch {
+                    assert_eq!(bytes, b"predecessor");
+                    saw_old = true;
+                }
+                Ok(())
+            }).unwrap());
+            assert_eq!(saw_old, is_survivor);
+        }
+        // A terminal status for some other predecessor cannot authorize this chain.
+        pool.replacement_evidence.as_mut().unwrap().old_device_guid = [0; 16];
+        assert!(!pool.visit_raw_named_history::<StoreError>(1, &current, 16, |_, _| {
+            panic!("unbound historical predecessor nominated a root")
+        }).unwrap());
     }
 
     #[test]
@@ -24022,6 +24919,186 @@ mod tests {
     }
 
     #[test]
+    fn raw_pool_open_spends_append_space_before_runtime_can_restore_ingest_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "testpool", 64 << 20);
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let inspect = || Pool::open_read_only_existing(config.clone(), properties.clone(), &options).unwrap();
+        let open = || Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        let frontier = |pool: &Pool| {
+            let store = pool.raw_primary_store();
+            (store.raw_member_next_record().unwrap(), store.pool_member_append_capacity().unwrap().1)
+        };
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let released = ObjectKey::from_name(b"released before ingest hold recovery");
+        let guard = ObjectKey::from_name(b"guard across raw Pool open");
+        pool.put(IoClass::Data, released, b"released").unwrap();
+        pool.put(IoClass::Data, guard, b"exact guard bytes").unwrap();
+        pool.sync_all().unwrap();
+        pool.fail_post_deletion_publication_cleanup_once = true;
+        assert!(pool.delete(IoClass::Data, released).unwrap());
+        let handoff = *pool.pending_deletions.keys().next().unwrap();
+        let before = frontier(&pool);
+        drop(pool);
+
+        let check_view = |pool: &Pool| {
+            assert!(pool.get(IoClass::Data, released).unwrap().is_none());
+            assert_eq!(pool.get(IoClass::Data, guard).unwrap().as_deref(), Some(&b"exact guard bytes"[..]));
+        };
+        let pool = inspect();
+        assert_eq!(frontier(&pool), before);
+        assert_eq!(pool.pending_deletions[&handoff].phase, PendingDeletionPhase::Committed);
+        check_view(&pool);
+        drop(pool);
+
+        let pool = open();
+        let after = frontier(&pool);
+        assert!(pool.pending_deletions.is_empty());
+        assert!(after.0 > before.0 && after.1 < before.1, "raw frontier: {before:?} -> {after:?}");
+        check_view(&pool);
+        println!("before Runtime open: raw next record {} -> {}; raw append space {} -> {} ({} bytes spent)",
+                 before.0, after.0, before.1, after.1, before.1 - after.1);
+        drop(pool);
+
+        // No explicit sync after open: reconciliation must have persisted
+        // the handoff cleanup before exposing this writable owner.
+        let pool = inspect();
+        assert!(pool.pending_deletions.is_empty());
+        assert_eq!(frontier(&pool), after);
+        check_view(&pool);
+        drop(pool);
+        let pool = open();
+        assert_eq!(frontier(&pool), after);
+        check_view(&pool);
+    }
+
+    #[test]
+    fn raw_singleton_open_recovers_deletion_from_its_sole_receipt_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "testpool", 64 << 20);
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let deleted = ObjectKey::from_name(b"committed deletion without a successor");
+        let replaced = ObjectKey::from_name(b"committed deletion with a successor");
+        let prepared = ObjectKey::from_name(b"uncommitted deletion");
+        let place = |pool: &mut Pool, key| {
+            pool.put_with_receipt(IoClass::Data, key, b"identical bytes").unwrap().1
+        };
+        let dead = place(&mut pool, deleted);
+        let old = place(&mut pool, replaced);
+        let pending = stage_pending_deletion_for_test(
+            &mut pool, IoClass::Data, &old, PendingDeletionPhase::Committed,
+        );
+        // Keep the durable handoff but skip the post-publication cleanup to
+        // reproduce a cut immediately after the successor was committed.
+        assert_eq!(pool.pending_deletions.remove(&pending.object_key()), Some(pending));
+        let successor = place(&mut pool, replaced);
+        assert!(successor.generation > old.generation);
+        let retained = place(&mut pool, prepared);
+        for (receipt, phase) in [
+            (&dead, PendingDeletionPhase::Committed),
+            (&retained, PendingDeletionPhase::Prepared),
+        ] {
+            stage_pending_deletion_for_test(&mut pool, IoClass::Data, receipt, phase);
+        }
+        pool.sync_all().unwrap();
+        drop(pool);
+
+        let scans = FULL_RECEIPT_INVENTORY_SCANS.get();
+        let pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        assert_eq!(FULL_RECEIPT_INVENTORY_SCANS.get() - scans, 0);
+        assert!(pool.pending_deletions.is_empty());
+        let frontier = pool.raw_member_next_records();
+        drop(pool);
+
+        let pool = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert!(pool.pending_deletions.is_empty());
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert!(pool.get_with_current_receipt(IoClass::Data, deleted).unwrap().is_none());
+        for (key, receipt) in [(replaced, successor), (prepared, retained)] {
+            assert_eq!(
+                pool.get_with_current_receipt(IoClass::Data, key).unwrap(),
+                Some((b"identical bytes".to_vec(), receipt)),
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_label_feature_refuses_before_raw_deletion_cleanup() {
+        // A test-only bit, not an allocated format feature.
+        const UNKNOWN: u64 = 1 << 63;
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "testpool", 64 << 20);
+        let member = &config.devices[0];
+        let props = PoolProperties::default();
+        let options = StoreOptions::default();
+        let open = || Pool::open(config.clone(), props.clone(), &options);
+        let mut pool = Pool::create(config.clone(), props.clone(), &options).unwrap();
+        let removed = ObjectKey::from_name(b"pending deletion at format refusal");
+        let guard = ObjectKey::from_name(b"retained through format refusal");
+        pool.put(IoClass::Data, removed, b"remove").unwrap();
+        pool.put(IoClass::Data, guard, b"guard").unwrap();
+        pool.fail_post_deletion_publication_cleanup_once = true;
+        assert!(pool.delete(IoClass::Data, removed).unwrap());
+        assert_eq!(pool.pending_deletions.len(), 1);
+        let before = pool.raw_member_next_records();
+        drop(pool);
+
+        let copies = read_pool_label_copies(member).unwrap();
+        assert_eq!(copies.len(), 2);
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(&member.path).unwrap();
+        let size = file.metadata().unwrap().len();
+        let write = |target, bytes: &[u8]| {
+            write_open_pool_label_copies(&file, size, &member.path, bytes, target, "test format refusal").unwrap();
+        };
+        let old = &copies[0];
+        let mut label = old.label.clone();
+        assert_eq!(label.features_incompat & UNKNOWN, 0);
+        label.features_incompat |= UNKNOWN;
+        let layout = pool_label::decode_device_layout_v1_bytes(&old.bytes).unwrap().unwrap();
+        let layout = decode_device_layout_v1(&layout).unwrap();
+        let marked = encode_pool_label_with_lifecycle(
+            label, Some(&layout), old.topology_roster.as_ref().unwrap(), old.lifecycle.as_ref(),
+        ).unwrap();
+        let torn = vec![0; pool_label::POOL_LABEL_SIZE];
+        let read_slots = || {
+            [0, size - pool_label::POOL_LABEL_SIZE as u64].map(|offset| {
+                let mut bytes = vec![0; pool_label::POOL_LABEL_SIZE];
+                file.read_exact_at(&mut bytes, offset).unwrap();
+                blake3::hash(&bytes)
+            })
+        };
+        for (primary, backup, reason) in [
+            (old.bytes.as_slice(), marked.as_slice(), "conflicting complete pool topology"),
+            (marked.as_slice(), marked.as_slice(), "unknown incompat pool feature bits"),
+            (torn.as_slice(), marked.as_slice(), "unknown incompat pool feature bits"),
+            (marked.as_slice(), torn.as_slice(), "unknown incompat pool feature bits"),
+        ] {
+            write(PoolLabelCopyTarget::Primary, primary);
+            write(PoolLabelCopyTarget::Backup, backup);
+            let slots = read_slots();
+            assert_invalid_options_reason_contains(open(), reason);
+            assert_eq!(read_slots(), slots);
+        }
+
+        // A completed feature transition must not leave this fallback.
+        // With only the old label surviving, the old reader opens and spends.
+        write(PoolLabelCopyTarget::Primary, &old.bytes);
+        write(PoolLabelCopyTarget::Backup, &torn);
+        let inspect = Pool::open_read_only_existing(config.clone(), props.clone(), &options).unwrap();
+        assert_eq!(inspect.raw_member_next_records(), before);
+        assert_eq!(inspect.pending_deletions.len(), 1);
+        assert!(inspect.get(IoClass::Data, removed).unwrap().is_none());
+        drop(inspect);
+        let opened = open().unwrap();
+        assert!(opened.pending_deletions.is_empty());
+        assert_ne!(opened.raw_member_next_records(), before);
+        assert_eq!(opened.get(IoClass::Data, guard).unwrap().as_deref(), Some(&b"guard"[..]));
+    }
+
+    #[test]
     fn pool_delete_recreated_key_advances_physical_reclaim_receipt() {
         let root = temp_dir("delete-recreated-key-reclaim-receipt");
         let _ = std::fs::remove_dir_all(&root);
@@ -25453,6 +26530,74 @@ mod tests {
     }
 
     #[test]
+    fn raw_mirror_ceiling_split_recovers_only_a_proven_interrupted_extension() {
+        for (delta, tail, allowed, reason) in [
+            (4097, true, true, ""),
+            (8192, true, false, "markers conflict"),
+            (4097, false, false, "markers conflict"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = two_regular_file_pool_config(dir.path());
+            std::fs::create_dir_all(&config.root_path).unwrap();
+            let properties = PoolProperties {
+                redundancy_policy: PoolRedundancyPolicy::replicated(2),
+                ..PoolProperties::default()
+            };
+            let options = StoreOptions::default();
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            let key = Pool::canonical_root_key();
+            pool.put_with_receipt(IoClass::Data, key, b"prior root").unwrap();
+            pool.sync_all().unwrap();
+            let old = pool.reserved_placement_receipt_generation_through;
+            let high = old + delta;
+            let encoded = encode_receipt_generation_high_water(ReceiptGenerationHighWater {
+                pool_guid: pool.pool_guid, reserved_through: high,
+            });
+            pool.devices[1].put_pool_internal(receipt_generation_high_water_key(), &encoded).unwrap();
+            if !tail {
+                pool.devices[1].put_pool_internal(ObjectKey::from_name(b"later append"), b"not marker-only").unwrap();
+            }
+            pool.devices[1].sync_receipt_generation_authority().unwrap();
+            drop(pool);
+            let admitted = |view| {
+                let (_, labels) = select_highest_complete_pool_topology(&config).unwrap().unwrap();
+                let members = config.devices.iter().map(|member| {
+                    let file = std::fs::OpenOptions::new().read(true)
+                        .write(view == AdmittedVolumeOpen::Writable).open(&member.path).unwrap();
+                    let selected_label = labels[&member.path].clone();
+                    (member.path.clone(), AdmittedVolumeMember { file, selected_label })
+                }).collect();
+                Pool::open_admitted_volume(config.clone(), properties.clone(), &options, view, members)
+            };
+            for view in [AdmittedVolumeOpen::VolumeProbe, AdmittedVolumeOpen::ReadOnly] {
+                let opened = admitted(view);
+                if !allowed {
+                    assert_invalid_options_reason_contains(opened, reason);
+                    continue;
+                }
+                let mut opened = opened.unwrap();
+                assert_eq!(opened.get_with_current_receipt(IoClass::Data, key).unwrap().unwrap().0, b"prior root");
+                assert_eq!(opened.reserved_placement_receipt_generation_through, old);
+                assert_eq!(opened.next_placement_receipt_generation, 0);
+                assert!(opened.is_read_only());
+                assert!(opened.put_with_receipt(IoClass::Data, key, b"no write").is_err());
+            }
+            if !allowed {
+                assert_invalid_options_reason_contains(admitted(AdmittedVolumeOpen::Writable), reason);
+                continue;
+            }
+            assert_invalid_options_reason_contains(Pool::open_read_only_existing(config.clone(), properties.clone(), &options), "markers conflict");
+            assert_invalid_options_reason_contains(Pool::open(config.clone(), properties.clone(), &options), "markers conflict");
+            let mut recovered = admitted(AdmittedVolumeOpen::Writable).unwrap();
+            assert_eq!(receipt_generation_high_water_for_devices(&recovered.devices, recovered.pool_guid).unwrap(), high);
+            assert_eq!(recovered.next_placement_receipt_generation, high + 1);
+            assert_eq!(recovered.get_with_current_receipt(IoClass::Data, key).unwrap().unwrap().0, b"prior root");
+            let (_, next) = recovered.put_with_receipt(IoClass::Data, key, b"new root").unwrap();
+            assert!(next.generation > high);
+        }
+    }
+
+    #[test]
     fn raw_mirror_checkpoint_prepare_reopens_or_keeps_the_predecessor() {
         for fault in [None, Some("right append"), Some("before selection")] {
             let dir = tempfile::tempdir().unwrap();
@@ -25520,7 +26665,7 @@ mod tests {
         let pair = [(obsolete, placement_receipt_object_key(obsolete))];
         let witness = BTreeMap::from([(obsolete, digest32(&receipt.encode().unwrap()))]);
         let plan = store.plan_raw_checkpoint_with_omissions(&[], false, &[canonical], &pair,
-            None, false, witness, None).unwrap().unwrap();
+            None, false, witness, &BTreeMap::new(), None).unwrap().unwrap();
         store.install_raw_checkpoint(plan, &mut Vec::new(), None).unwrap();
         drop(pool);
 
@@ -25562,6 +26707,54 @@ mod tests {
     }
 
     #[test]
+    fn raw_mirror_refused_peer_keeps_recurring_named_pair_readable() {
+        for roomy in 0..2 {
+            let dir = tempfile::tempdir().unwrap();
+            let config = two_regular_file_pool_config(dir.path());
+            for member in &config.devices {
+                std::fs::OpenOptions::new().write(true).open(&member.path).unwrap()
+                    .set_len(16 << 20).unwrap();
+            }
+            let properties = PoolProperties {
+                redundancy_policy: PoolRedundancyPolicy::replicated(2),
+                ..PoolProperties::default()
+            };
+            let options = StoreOptions::default();
+            let page = ObjectKey::from_name(b"recurring queue page");
+            let root = Pool::canonical_root_key();
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            let (_, receipt) = pool.put_with_receipt(IoClass::Data, page, &[7; 42]).unwrap();
+            pool.put(IoClass::Data, root, b"current").unwrap();
+            // Neither member can move the live body. Only one can recover
+            // enough space from a retired suffix to fit a new inventory.
+            let filler = vec![0x5d; 3 << 20];
+            for i in 0..3 {
+                let live = ObjectKey::from_name([i]);
+                pool.put(IoClass::Data, live, &filler).unwrap();
+                for member in &mut pool.devices {
+                    member.store_mut().pin_snapshot_extent("held", ReclaimObjectKey(*live.as_bytes()));
+                }
+            }
+            let scratch = ObjectKey::from_name(b"free suffix");
+            pool.devices[roomy].put(scratch, &filler).unwrap();
+            pool.devices[roomy].retire_deleted_raw_current(scratch).unwrap().unwrap();
+            pool.sync_all().unwrap();
+            assert!(pool.devices.iter().all(Device::raw_online_checkpoint_due));
+            let (bytes, ack) = pool.begin_raw_named_retirement::<StoreError>(16,
+                digest32(b"current"), |_, _| Ok(())).unwrap().unwrap()
+                .select(&BTreeSet::from([page]), None, &[], |_, _| true, |_| Ok::<(), StoreError>(()))
+                .unwrap();
+            assert!(ack.is_empty());
+            assert_eq!(bytes, 0, "one refused quote must preserve both named copies");
+            drop(pool);
+            let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+            assert_eq!(cold.get_with_current_receipt(IoClass::Data, page).unwrap(),
+                Some((vec![7; 42], receipt)));
+            assert_eq!(cold.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"current"[..]));
+        }
+    }
+
+    #[test]
     fn raw_mirror_file_queue_finishes_only_after_both_inventory_selections() {
         let dir = tempfile::tempdir().unwrap();
         let config = two_regular_file_pool_config(dir.path());
@@ -25592,7 +26785,7 @@ mod tests {
         let lease = source.pin_shared().unwrap();
         let (bytes, acknowledged) = pool.begin_raw_named_retirement::<StoreError>(16,
             digest32(b"root"), |_, _| Ok(())).unwrap().unwrap()
-            .select(&BTreeSet::new(), None, &candidates, |_, data| data != b"needs separate handoff")
+            .select(&BTreeSet::new(), None, &candidates, |_, data| data != b"needs separate handoff", |_| Ok::<(), StoreError>(()))
             .unwrap();
         assert!(bytes > 0);
         assert!(acknowledged.is_empty());
@@ -25605,7 +26798,7 @@ mod tests {
         let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
         let (bytes, acknowledged) = pool.begin_raw_named_retirement::<StoreError>(16,
             digest32(b"root"), |_, _| Ok(())).unwrap().unwrap()
-            .select(&BTreeSet::new(), None, &candidates, |_, data| data != b"needs separate handoff")
+            .select(&BTreeSet::new(), None, &candidates, |_, data| data != b"needs separate handoff", |_| Ok::<(), StoreError>(()))
             .unwrap();
         assert!(bytes > 0);
         assert_eq!(acknowledged.into_iter().collect::<BTreeSet<_>>(), retired.iter().copied().collect());
@@ -25906,6 +27099,15 @@ mod tests {
         let config = single_regular_file_pool_config(dir.path());
         let properties = PoolProperties::default();
         let options = StoreOptions::default();
+        let open_admitted = || {
+            let member = &config.devices[0];
+            let file = fs::OpenOptions::new().read(true).write(true).open(&member.path).unwrap();
+            let selected_label = read_pool_label_copies(member).unwrap().remove(0).bytes;
+            Pool::open_admitted_volume(
+                config.clone(), properties.clone(), &options, AdmittedVolumeOpen::Writable,
+                [(member.path.clone(), AdmittedVolumeMember { file, selected_label })].into(),
+            )
+        };
         let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
         let (first_key, second_key) = (
             ObjectKey::from_name(b"streamed-ceiling-first"),
@@ -25921,7 +27123,16 @@ mod tests {
         pool.sync_all().unwrap();
         drop(pool);
 
-        let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        let scans = crate::store::BLOCK_STORE_OPEN_SCANS.get();
+        let pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        assert_eq!(crate::store::BLOCK_STORE_OPEN_SCANS.get() - scans, 2);
+        let frontier = pool.raw_member_next_records();
+        drop(pool);
+
+        let scans = crate::store::BLOCK_STORE_OPEN_SCANS.get();
+        let mut pool = open_admitted().unwrap();
+        assert_eq!(crate::store::BLOCK_STORE_OPEN_SCANS.get() - scans, 1);
+        assert_eq!(pool.raw_member_next_records(), frontier);
         assert_eq!(
             pool.get(IoClass::Data, first_key).unwrap().as_deref(),
             Some(&b"first"[..]),
@@ -25947,6 +27158,12 @@ mod tests {
             );
             assert_eq!(fs::read(&config.devices[0].path).unwrap(), before);
         }
+        let scans = crate::store::BLOCK_STORE_OPEN_SCANS.get();
+        assert_invalid_options_reason_contains(
+            open_admitted(), "physical placement receipts reuse one pool generation",
+        );
+        assert_eq!(crate::store::BLOCK_STORE_OPEN_SCANS.get() - scans, 1);
+        assert_eq!(fs::read(&config.devices[0].path).unwrap(), before);
     }
 
     #[test]
@@ -27381,10 +28598,8 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    #[test]
-    fn raw_erasure_checks_rack_and_shared_feed_losses() {
-        let dir = tempfile::tempdir().unwrap();
-        let devices = if let Some(paths) = std::env::var_os("TIDEFS_TEST_EC_LOSS_MEMBERS") {
+    fn six_raw_erasure_members(dir: &Path, env: &str, name: &str) -> PoolConfig {
+        let devices = if let Some(paths) = std::env::var_os(env) {
             let paths: Vec<_> = std::env::split_paths(&paths).collect();
             assert_eq!(paths.len(), 6);
             let mut ids = BTreeSet::new();
@@ -27397,11 +28612,17 @@ mod tests {
                 }
             }).collect()
         } else {
-            (0..6).map(|i| regular_file_device_config(dir.path().join(format!("member-{i}.img")))).collect()
+            (0..6).map(|i| regular_file_device_config(dir.join(format!("member-{i}.img")))).collect()
         };
-        let config = PoolConfig {
-            name: "raw-erasure-rack-and-feed".into(), root_path: dir.path().join("metadata"), devices,
-        };
+        PoolConfig { name: name.into(), root_path: dir.join("metadata"), devices }
+    }
+
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raw_erasure_checks_rack_and_shared_feed_losses() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = six_raw_erasure_members(dir.path(), "TIDEFS_TEST_EC_LOSS_MEMBERS", "raw-erasure-rack-and-feed");
         let properties = PoolProperties {
             redundancy_policy: PoolRedundancyPolicy::erasure(4, 2),
             ..PoolProperties::default()
@@ -27484,6 +28705,170 @@ mod tests {
             }
             check_restored();
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn stage_six_raw_erasure_choices(writer: &mut Pool, payload: &[u8]) -> (Vec<u8>, Vec<u64>) {
+        let key = Pool::canonical_root_key();
+        let indices = [0, 1, 2, 3, 4, 5];
+        // Stop the normal append/prepare sequence before any selector writes.
+        // Use the real planner, encoder, receipt frames and Store selector.
+        let mut next = writer.plan_pool_wide_placement(IoClass::Data, key, payload.len(), &indices).unwrap();
+        next.generation = writer.allocate_placement_receipt_generation().unwrap();
+        next.payload_digest = digest32(payload);
+        let stripe = StripeConfig { data_shards: 4, parity_shards: 2, shard_len: payload.len().div_ceil(4) };
+        next.shard_len = stripe.shard_len as u32;
+        let encoded = encode_receipt_stripe_with_workers(&stripe, payload, None).unwrap();
+        for target in &mut next.targets {
+            let index = writer.resolve_receipt_target(target).unwrap();
+            let shard = &encoded.shards.iter().find(|shard| shard.index == usize::from(target.shard_index)).unwrap().bytes;
+            target.stored_digest = digest32(shard);
+            writer.devices[index].put_pool_internal(placement_shard_object_key(key, target.shard_index), shard).unwrap();
+        }
+        let wire = next.encode().unwrap();
+        let births: Vec<_> = writer.devices.iter_mut().map(|member| member.store_mut().stage_raw_canonical_receipt(&wire).unwrap()).collect();
+        for member in &mut writer.devices { member.sync_strict_pool_authority().unwrap(); }
+        assert_eq!(writer.verify_canonical_roster_targets(&next).unwrap(), payload);
+        (wire, births)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raw_erasure_survivors_cannot_distinguish_hidden_first_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = six_raw_erasure_members(dir.path(), "TIDEFS_TEST_EC_CHOICE_MEMBERS", "raw-erasure-hidden-choice");
+        let properties = PoolProperties { redundancy_policy: PoolRedundancyPolicy::erasure(4, 2), ..Default::default() };
+        let options = StoreOptions::default();
+        let mut writer = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let key = Pool::canonical_root_key();
+        let old = [0x73; 4097];
+        let new = [0x59; 4097];
+        let (_, prior) = writer.put_with_receipt(IoClass::Data, key, &old).unwrap();
+        let (wire, births) = stage_six_raw_erasure_choices(&mut writer, &new);
+        let frontier = writer.raw_member_next_records();
+        let prior_wire = prior.encode().unwrap();
+        let mut subset = config.clone();
+        subset.devices.drain(..2);
+        let observe = |phase, expected: &[u8], pending| {
+            eprintln!("EC_CHOICE_OBSERVE begin phase={phase}");
+            let full = Pool::open_read_only_existing(config.clone(), properties.clone(), &options).unwrap();
+            let (bytes, resume) = full.read_canonical_root_for_open().unwrap();
+            assert_eq!(bytes.as_deref(), Some(expected));
+            assert_eq!(resume.is_some(), pending);
+            assert_eq!(full.raw_member_next_records(), frontier);
+            let pool = Pool::open_read_only_existing(subset.clone(), properties.clone(), &options).unwrap();
+            let evidence: Vec<_> = pool.devices.iter().map(|member| {
+                let store = member.store();
+                let choice = store.read_raw_canonical_choice().unwrap().unwrap();
+                assert_eq!(choice.bytes, prior_wire);
+                let prepare = store.find_raw_canonical_prepare(&wire).unwrap().unwrap();
+                (choice.bytes, choice.parent, choice.roster_prepared, prepare)
+            }).collect();
+            assert!(matches!(pool.read_canonical_root_for_open(), Err(StoreError::InvalidOptions {
+                reason: "strict read could not resolve every receipt target",
+            })));
+            eprintln!("EC_CHOICE_OBSERVE end phase={phase}");
+            (evidence, pool.raw_member_next_records())
+        };
+        let before = observe("prepared", &old, false);
+        eprintln!("EC_CHOICE_ACTIVATE begin member=0");
+        writer.devices[0].store_mut().select_raw_canonical_prepare(births[0], &wire).unwrap();
+        eprintln!("EC_CHOICE_ACTIVATE end member=0");
+        drop(writer);
+        let after = observe("first-selected", &new, true);
+        assert_eq!(before, after);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raw_erasure_survivors_report_old_choice_beside_torn_successor() {
+        use crate::store::{RAW_RECEIPT_SELECTOR_LEN, RAW_RECEIPT_SELECTOR_OFFSETS};
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = six_raw_erasure_members(dir.path(), "TIDEFS_TEST_EC_TORN_CHOICE_MEMBERS", "raw-erasure-torn-choice");
+        let properties = PoolProperties { redundancy_policy: PoolRedundancyPolicy::erasure(4, 2), ..Default::default() };
+        let options = StoreOptions::default();
+        let key = Pool::canonical_root_key();
+        let old = [0x73; 4097];
+        let new = [0x59; 4097];
+        let mut writer = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let (_, prior) = writer.put_with_receipt(IoClass::Data, key, &old).unwrap();
+        writer.sync_all().unwrap();
+        let prior_wire = prior.encode().unwrap();
+        let (wire, births) = stage_six_raw_erasure_choices(&mut writer, &new);
+        let frontier = writer.raw_member_next_records();
+        let observed_index = 2;
+        let observer_guid = writer.device_guids[observed_index];
+        let path = &config.devices[observed_index].path;
+        let media = fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
+        let slots = || RAW_RECEIPT_SELECTOR_OFFSETS.map(|offset| {
+            let mut bytes = [0; RAW_RECEIPT_SELECTOR_LEN];
+            media.read_exact_at(&mut bytes, offset).unwrap();
+            bytes
+        });
+        let before = slots();
+        assert_eq!(before, [before[0]; 3]);
+        let mut subset = config.clone();
+        subset.devices.drain(..observed_index);
+        let mut selected_observations = None;
+        let mut observe = |phase, expected: &[u8], pending, all_slots_exact| {
+            eprintln!("EC_TORN_OBSERVE begin phase={phase}");
+            let full = Pool::open_read_only_existing(config.clone(), properties.clone(), &options).unwrap();
+            let (bytes, resume) = full.read_canonical_root_for_open().unwrap();
+            assert_eq!(bytes.as_deref(), Some(expected));
+            assert_eq!(resume.is_some(), pending);
+            let pool = Pool::open_read_only_existing(subset.clone(), properties.clone(), &options).unwrap();
+            let evidence: Vec<_> = pool.devices.iter().zip(&pool.device_guids).map(|(member, guid)| {
+                let store = member.store();
+                let choice = store.read_raw_canonical_choice().unwrap().unwrap();
+                assert_eq!(choice.bytes, prior_wire);
+                let prepare = store.find_raw_canonical_prepare(&wire).unwrap().unwrap();
+                if *guid == observer_guid {
+                    assert_eq!(prepare, births[observed_index]);
+                    assert_eq!(store.verify_raw_receipt_selector().is_ok(), all_slots_exact);
+                } else {
+                    store.verify_raw_receipt_selector().unwrap();
+                }
+                (choice.bytes, choice.parent, choice.roster_prepared, prepare)
+            }).collect();
+            assert_invalid_options_reason_contains(pool.read_canonical_root_for_open(),
+                "strict read could not resolve every receipt target");
+            assert_eq!(full.raw_member_next_records(), frontier);
+            let selected = (evidence, pool.raw_member_next_records());
+            if let Some(before) = &selected_observations {
+                assert_eq!(&selected, before);
+            } else {
+                selected_observations = Some(selected);
+            }
+            eprintln!("EC_TORN_OBSERVE end phase={phase}");
+        };
+        observe("predecessor", &old, false, true);
+
+        // Capture authentic successor bytes through normal activation, then
+        // install the media image of a torn first normal write on member 2:
+        // one old normal copy, one torn normal copy, one exact new witness.
+        // Member 0 retains the independent, fully selected successor.
+        writer.devices[0].store_mut().select_raw_canonical_prepare(births[0], &wire).unwrap();
+        writer.devices[observed_index].store_mut().select_raw_canonical_prepare(births[observed_index], &wire).unwrap();
+        let after = slots();
+        assert_eq!(after, [after[0]; 3]);
+        assert_ne!(before, after);
+        drop(writer);
+        let selector_generation = u64::from_le_bytes(after[0][..8].try_into().unwrap());
+        let first = (selector_generation & 1) as usize;
+        let mut torn = after[first];
+        torn[RAW_RECEIPT_SELECTOR_LEN - 1] ^= 0x80;
+        eprintln!("EC_TORN_FAULT begin member={observed_index}");
+        media.write_all_at(&torn, RAW_RECEIPT_SELECTOR_OFFSETS[first]).unwrap();
+        media.write_all_at(&before[first ^ 1], RAW_RECEIPT_SELECTOR_OFFSETS[first ^ 1]).unwrap();
+        media.sync_data().unwrap();
+        eprintln!("EC_TORN_FAULT end member={observed_index}");
+        let mut expected = after;
+        expected[first] = torn;
+        expected[first ^ 1] = before[first ^ 1];
+        assert_eq!(slots(), expected);
+        observe("torn-successor", &new, true, false);
+        assert_eq!(slots(), expected, "read-only recovery changed the selector evidence");
     }
 
     #[cfg(target_os = "linux")]
@@ -31595,6 +32980,12 @@ mod tests {
             imported.is_locked(),
             "pool opened without encryption key must be locked"
         );
+        assert_ne!(
+            imported.build_label(0, &imported.devices[0]).features_incompat
+                & features::ENCRYPTION_INCOMPAT,
+            0,
+            "label construction must retain selected encryption without a live device wrapper",
+        );
         assert_eq!(
             imported.next_placement_receipt_generation, 0,
             "locked import must not expose a receipt-generation allocator"
@@ -32565,6 +33956,36 @@ mod tests {
         assert!(pool.prepare_current_member_metadata(key).unwrap().is_none());
         assert_eq!(pool.raw_receipt_identity(IoClass::Data, key), Some(birth));
         drop((next, peer));
+    }
+
+    #[test]
+    fn scrub_member_reads_share_only_on_read_only_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "scrub-pin-scope", 8 << 20);
+        let props = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), props.clone(), &options).unwrap();
+        let key = ObjectKey::from_name(b"scrub pin scope");
+        let bytes = b"verified scrub contents";
+        let (_, receipt) = pool.put_with_receipt(IoClass::Data, key, bytes).unwrap();
+        pool.sync_all().unwrap();
+        let keys = [(key, receipt.generation, bytes.len() as u64)];
+
+        let source = Arc::new(pool.detached_member_source().unwrap().unwrap());
+        let wave = pool.prepare_member_scrub_reads(&keys).unwrap().unwrap();
+        assert!(source.pin().is_none());
+        assert_eq!(wave.read(None).unwrap().pop().unwrap().unwrap(), bytes);
+        drop((source, pool));
+
+        let pool = Pool::open_read_only_existing(config, props, &options).unwrap();
+        let source = Arc::new(pool.detached_member_source().unwrap().unwrap());
+        let wave = pool.prepare_member_scrub_reads(&keys).unwrap().unwrap();
+        let peer = source.pin().expect("one shared slot remains during scrub");
+        assert!(source.pin().is_none());
+        assert!(pool.prepare_member_scrub_reads(&keys).unwrap().is_none());
+        assert_eq!(wave.read(None).unwrap().pop().unwrap().unwrap(), bytes);
+        assert!(source.pin().is_some());
+        drop(peer);
     }
 
     #[test]
@@ -33675,8 +35096,12 @@ mod tests {
         assert_eq!(store.pool_member_append_capacity().unwrap().1, target);
         assert!(store.can_append_raw_deletion_prefix(deletion));
         let frontier = pool.raw_member_next_records();
-        assert!(pool.can_append_combined_filesystem_checkpoint(&entries, 3, 0).unwrap());
-        assert!(!pool.try_retire_before_checkpoint(&[dead], |_| true, &entries, 3, 0).unwrap());
+        assert!(pool
+            .can_append_combined_raw_checkpoint(&entries, 3, 0)
+            .unwrap());
+        assert!(!pool
+            .try_retire_before_checkpoint(&[dead], |_| true, &entries, 3, 0)
+            .unwrap());
         assert_eq!(pool.raw_member_next_records(), frontier);
         assert_eq!(pool.get_with_current_receipt(IoClass::Data, dead).unwrap().unwrap().0, b"retire");
         assert!(pool.get_with_current_receipt(IoClass::Data, dependency).unwrap().is_none());
@@ -33693,6 +35118,67 @@ mod tests {
         assert_eq!(cold.get_with_current_receipt(IoClass::Data, guard).unwrap().unwrap().0, b"keep");
         assert_eq!(cold.get_with_current_receipt(IoClass::Data, dependency).unwrap().unwrap().0, exact[0].1);
         assert_eq!(cold.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap().0, b"new");
+    }
+
+    #[test]
+    fn uncertain_singleton_retirement_stops_open_before_label_writes() {
+        use std::os::unix::fs::FileExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = regular_file_pool_config(dir.path(), "retirement-readback", 64 << 20);
+        let member = &config.devices[0];
+        let props = PoolProperties::default();
+        let options = StoreOptions::default();
+        let mut pool = Pool::create(config.clone(), props.clone(), &options).unwrap();
+        let guard = ObjectKey::from_name(b"retain across uncertain open");
+        pool.put(IoClass::Data, guard, b"retain").unwrap();
+        for key in [ObjectKey::from_name(b"release A"), ObjectKey::from_name(b"release B")] {
+            pool.put(IoClass::Data, key, b"retire").unwrap();
+            pool.fail_post_deletion_publication_cleanup_once = true;
+            assert!(pool.delete_unreachable_data(key).unwrap());
+        }
+        pool.sync_all().unwrap();
+        let mut pending = pool.pending_deletions.values();
+        let first = pending.next().unwrap().receipt.object_key;
+        let second = pending.next().unwrap().receipt.object_key;
+        let frontier = pool.raw_primary_store().raw_member_next_record().unwrap();
+        drop(pool);
+
+        // Make the normal post-reconciliation label upgrade observable.
+        let copies = read_pool_label_copies(member).unwrap();
+        let layout = pool_label::decode_device_layout_v1_bytes(&copies[0].bytes).unwrap().unwrap();
+        let label = pool_label::seal_label_with_device_layout(copies[0].label.clone(), Some(&layout)).unwrap();
+        let mut rosterless = vec![0; pool_label::POOL_LABEL_SIZE];
+        pool_label::encode_label_with_device_layout(&label, Some(&layout), &mut rosterless).unwrap();
+        let file = fs::OpenOptions::new().read(true).write(true).open(&member.path).unwrap();
+        let backup = file.metadata().unwrap().len() - rosterless.len() as u64;
+        for offset in [0, backup] {
+            file.write_all_at(&rosterless, offset).unwrap();
+        }
+        file.sync_all().unwrap();
+
+        let open = || Pool::open(config.clone(), props.clone(), &options);
+        crate::store::FAIL_BATCH_READBACK.with(|armed| armed.set(true));
+        let result = open();
+        assert!(!crate::store::FAIL_BATCH_READBACK.with(|armed| armed.replace(false)));
+        assert!(matches!(result, Err(StoreError::Io { source, .. })
+            if source.to_string() == "injected batch readback failure"));
+        let copies = read_pool_label_copies(member).unwrap();
+        assert_eq!(copies.len(), 2);
+        assert!(copies.iter().all(|copy| copy.bytes.as_slice() == rosterless));
+
+        let cold = Pool::open_read_only_existing(config.clone(), props.clone(), &options).unwrap();
+        assert_eq!(cold.raw_primary_store().raw_member_next_record(), Some(frontier + 3));
+        assert!(cold.pending_deletion_for_subject(IoClass::Data, first).is_none());
+        assert!(cold.pending_deletion_for_subject(IoClass::Data, second).is_some());
+        assert!(cold.get(IoClass::Data, first).unwrap().is_none());
+        assert!(cold.get(IoClass::Data, second).unwrap().is_none());
+        drop(cold);
+
+        let recovered = open().unwrap();
+        assert!(recovered.pending_deletions.is_empty());
+        assert_eq!(recovered.get(IoClass::Data, guard).unwrap().as_deref(), Some(&b"retain"[..]));
+        assert!(read_pool_label_copies(member).unwrap().iter().all(|copy| copy.topology_roster.is_some()));
     }
 
     #[test]
@@ -33756,10 +35242,21 @@ mod tests {
             };
             let probe = Pool::open_read_only_existing(config.clone(), properties.clone(), &options).unwrap();
             verify(&probe);
+            let before = probe.raw_member_next_records();
             drop(probe);
             let recovered = Pool::open(config.clone(), properties.clone(), &options).unwrap();
             verify(&recovered);
             assert!(recovered.pending_deletions.is_empty(), "prefix at {offset}");
+            if offset >= retire {
+                let store = recovered.raw_primary_store();
+                let remaining_records = 6 - (offset - retire) / tombstone;
+                assert_eq!(store.strict_sync_calls, 0, "prefix at {offset}");
+                assert_eq!(
+                    store.raw_member_next_record(),
+                    Some(before[&recovered.device_guids[0]] + remaining_records),
+                    "prefix at {offset}",
+                );
+            }
             for key in [first, second].into_iter().take(absent) {
                 assert!(!recovered.raw_primary_store().contains_key(key), "prefix at {offset}");
                 assert!(!recovered.raw_primary_store().contains_key(placement_receipt_object_key(key)), "prefix at {offset}");
@@ -34334,13 +35831,19 @@ mod tests {
         pool.put(IoClass::Data, root, b"prior").unwrap();
         pool.sync_all().unwrap();
         let entries = [(key, &b"retained"[..])];
-        assert!(pool.can_append_combined_filesystem_checkpoint(&entries, 4, 0).unwrap());
+        assert!(pool
+            .can_append_combined_raw_checkpoint(&entries, 4, 0)
+            .unwrap());
         stage_pending_deletion_for_test(
             &mut pool, IoClass::Metadata, &receipt, PendingDeletionPhase::Prepared,
         );
         let frontier = pool.raw_member_next_records();
-        assert!(pool.pending_deletion_for_subject(IoClass::Data, key).is_none());
-        assert!(!pool.can_append_combined_filesystem_checkpoint(&entries, 4, 0).unwrap());
+        assert!(pool
+            .pending_deletion_for_subject(IoClass::Data, key)
+            .is_none());
+        assert!(!pool
+            .can_append_combined_raw_checkpoint(&entries, 4, 0)
+            .unwrap());
         assert_eq!(pool.raw_member_next_records(), frontier);
         assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"prior"[..]));
     }
@@ -34750,7 +36253,7 @@ mod tests {
             assert_eq!(bytes, b"historical witness");
             Ok(())
         }).unwrap().unwrap();
-        let (bytes, retired_files) = selection.select(&BTreeSet::from([named]), None, &[file], |_, _| true).unwrap();
+        let (bytes, retired_files) = selection.select(&BTreeSet::from([named]), None, &[file], |_, _| true, |_| Ok::<(), StoreError>(())).unwrap();
         assert!(bytes > 0);
         assert_eq!(retired_files, vec![file]);
         drop(pool);
@@ -34771,7 +36274,7 @@ mod tests {
             Ok(())
         }).unwrap().unwrap();
         assert!(saw_witness);
-        let (bytes, retired_files) = selection.select(&BTreeSet::from([named]), None, &[], |_, _| true).unwrap();
+        let (bytes, retired_files) = selection.select(&BTreeSet::from([named]), None, &[], |_, _| true, |_| Ok::<(), StoreError>(())).unwrap();
         assert!(bytes > 0);
         assert!(retired_files.is_empty());
         let store = pool.devices[0].store();
@@ -34953,6 +36456,116 @@ mod tests {
     }
 
     #[test]
+    fn raw_checkpoint_relocated_root_allows_fresh_replacement_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = regular_file_pool_config(dir.path(), "relocated-root", 64 << 20);
+        #[cfg(target_os = "linux")]
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_RELOCATED_ROOT_MEMBER") {
+            use std::os::unix::fs::FileTypeExt;
+            let path = PathBuf::from(path);
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            config.devices[0].path = path.clone();
+            config.devices[0].kind = DeviceKind::Block { path };
+            config.devices[0].backing = DeviceBacking::BlockDevice;
+        }
+        let options = StoreOptions::default();
+        let properties = PoolProperties::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let root = Pool::canonical_root_key();
+        pool.put(IoClass::Data, root, b"predecessor").unwrap();
+        pool.sync_all().unwrap();
+        let before = pool.raw_canonical_selection().expect("fresh canonical selection");
+        let moved = pool.raw_primary_store_mut().relocate_indexed_root_for_test(root);
+        assert_ne!(before.records.payload.record_offset, moved.record_offset);
+        assert_eq!(before.records.payload.sequence, moved.sequence);
+        let mut budget = ReplacementReadCredit { reads: 128, bytes: 1 << 20 };
+        let unused = budget;
+        assert!(pool.verify_replacement_selection(before, &mut budget).unwrap().is_none());
+        assert_eq!(budget, unused);
+        drop(pool);
+
+        let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+        let (payload, receipt) = pool.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
+        assert_eq!(payload, b"predecessor");
+        let fresh = pool.raw_canonical_selection().expect("fresh capture can name the moved root");
+        assert_eq!(fresh.records.payload, moved);
+        assert_eq!(fresh.records.receipt, before.records.receipt);
+        assert_eq!(fresh.selection_digest, before.selection_digest);
+        assert_eq!(pool.verify_replacement_selection(fresh, &mut budget).unwrap(), Some(receipt.clone()));
+        // Reopening burns unused receipt generations. Replenish the ordinary
+        // reservation before testing the separately bounded replacement.
+        pool.reserve_placement_receipt_generations(1).unwrap();
+        pool.sync_all().unwrap();
+        assert_eq!(pool.raw_canonical_selection(), Some(fresh));
+        let mut started = false;
+        let result = pool.replace_canonical_root_if_current(&receipt, 9, 0, &mut started,
+            |_| b"successor".to_vec()).unwrap();
+        assert!(started);
+        assert!(matches!(result, CanonicalRootReplacement::Selected { .. }));
+        pool.sync_all().unwrap();
+        let selected = pool.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
+        assert_eq!(selected.0, b"successor");
+        drop(pool);
+        let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+        assert_eq!(cold.get_with_current_receipt(IoClass::Data, root).unwrap(), Some(selected));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raw_checkpoint_clean_flush_verifies_hidden_relocated_root() {
+        use std::os::unix::fs::{FileExt, FileTypeExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = regular_file_pool_config(dir.path(), "hidden-relocated-root", 64 << 20);
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_CLEAN_HIDDEN_ROOT_MEMBER") {
+            let path = PathBuf::from(path);
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            config.devices[0].path = path.clone();
+            config.devices[0].kind = DeviceKind::Block { path };
+            config.devices[0].backing = DeviceBacking::BlockDevice;
+        }
+        let options = StoreOptions::default();
+        let properties = PoolProperties::default();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        let root = Pool::canonical_root_key();
+        let predecessor = b"selected clean checkpoint";
+        pool.put(IoClass::Data, root, predecessor).unwrap();
+        pool.sync_all().unwrap();
+        let selected = pool.raw_canonical_selection().unwrap();
+        let original = pool.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
+        let moved = pool.raw_primary_store_mut().relocate_indexed_root_for_test(root);
+        assert_eq!(moved.sequence.checked_add(1), Some(selected.records.receipt.sequence));
+        assert_ne!(moved.record_offset, selected.records.payload.record_offset);
+        assert_ne!(moved.record_offset + LocalObjectStore::checked_record_total_len_u64(moved.payload_len),
+            selected.records.receipt.record_offset);
+        pool.verify_clean_raw_volume_receipts().unwrap();
+
+        // The raw append made its data durable, but never installed a receipt.
+        pool.raw_primary_store_mut().put(root, b"unselected newer checkpoint").unwrap();
+        pool.sync_all().unwrap();
+        assert!(pool.raw_primary_store().location_of(root).unwrap().sequence > selected.records.receipt.sequence);
+        let frontier = pool.raw_member_next_records();
+        pool.verify_clean_raw_volume_receipts().expect("clean verification must find the relocated selected birth");
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert!(!pool.mutation_requires_reopen());
+        drop(pool);
+
+        let cold = Pool::open_read_only_existing(config.clone(), properties.clone(), &options).unwrap();
+        assert_eq!(cold.get_with_current_receipt(IoClass::Data, root).unwrap(), Some(original));
+        drop(cold);
+
+        let mut pool = Pool::open(config.clone(), properties, &options).unwrap();
+        assert!(pool.raw_primary_store().location_of(root).unwrap().sequence > selected.records.receipt.sequence);
+        let member = fs::OpenOptions::new().read(true).write(true).open(&config.devices[0].path).unwrap();
+        let mut byte = [0];
+        member.read_exact_at(&mut byte, moved.payload_offset).unwrap();
+        member.write_all_at(&[byte[0] ^ 1], moved.payload_offset).unwrap();
+        member.sync_data().unwrap();
+        assert!(matches!(pool.verify_clean_raw_volume_receipts(), Err(StoreError::ChecksumMismatch { .. })));
+        assert!(pool.mutation_requires_reopen());
+    }
+
+    #[test]
     fn replacement_staging_refuses_authority_renewal() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = regular_file_pool_config(dir.path(), "replacement-window", 64 << 20);
@@ -35017,6 +36630,27 @@ mod tests {
         assert_eq!((exact.writes, exact.write_bytes, exact.data_barriers), (0, 0, 0));
         assert_eq!(short_write.read.bytes - exact.read.bytes, read_bytes);
         assert_eq!(short_write.read.reads - exact.read.reads, 2);
+        // A mixed stage may verify an exact existing pair, but only the
+        // absent pair is allowed to enter the funded append.
+        let mixed = (ObjectKey::from_name(b"fresh half of mixed stage"), b"new".as_slice());
+        let reused_birth = pool.raw_replacement_pair(existing.0).unwrap();
+        let mut mixed_credit = grant;
+        let before_mixed = pool.raw_primary_store().raw_member_next_record().unwrap();
+        let mixed_generation = pool.next_placement_receipt_generation;
+        eprintln!("rebake-window: mixed seal begin");
+        let mixed_receipts = pool.stage_canonical_replacement_dependencies(
+            selected, &[existing, mixed], 0, &mut mixed_credit,
+        ).unwrap().expect("funded fresh pair with exact reuse").placements;
+        eprintln!("rebake-window: mixed seal end");
+        assert_eq!(mixed_receipts[0], first[0]);
+        assert_eq!(mixed_receipts[1].generation, mixed_generation);
+        assert_eq!(pool.raw_replacement_pair(existing.0), Some(reused_birth));
+        assert_eq!(pool.raw_primary_store().raw_member_next_record(), Some(before_mixed + 2));
+        assert_eq!(pool.next_placement_receipt_generation, mixed_generation + 1);
+        assert_eq!(mixed_credit.writes, grant.writes - 1);
+        assert_eq!(mixed_credit.data_barriers, grant.data_barriers - 1);
+        assert_eq!(pool.raw_canonical_selection(), Some(selected));
+
         let next = pool.next_placement_receipt_generation;
         let ceiling = pool.reserved_placement_receipt_generation_through;
         // Treat the previous reservations as burned without issuing thousands
@@ -35036,8 +36670,14 @@ mod tests {
         assert_eq!(pool.stats().total_write_ops, writes);
 
         pool.next_placement_receipt_generation = ceiling + 1;
+        let before_retry = credit;
+        eprintln!("rebake-window: all-existing seal begin");
         let retry = pool.stage_canonical_replacement_dependencies(selected, &[existing], 0, &mut credit)
             .unwrap().expect("exact retry needs no new receipt");
+        eprintln!("rebake-window: all-existing seal end");
+        assert_eq!(credit.writes, before_retry.writes);
+        assert_eq!(credit.write_bytes, before_retry.write_bytes);
+        assert_eq!(credit.data_barriers, before_retry.data_barriers - 1);
         assert_eq!(retry.placements, first);
         assert_eq!(pool.raw_member_next_records(), frontier);
         assert_eq!(pool.next_placement_receipt_generation, ceiling + 1);
@@ -35077,6 +36717,8 @@ mod tests {
         let reopened = Pool::open(config, properties, &options).unwrap();
         assert_eq!(reopened.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap().0, b"predecessor");
         assert_eq!(reopened.get_with_current_receipt(IoClass::Data, existing.0).unwrap().unwrap().1, first[0]);
+        assert_eq!(reopened.get_with_current_receipt(IoClass::Data, mixed.0).unwrap(),
+            Some((mixed.1.to_vec(), mixed_receipts[1].clone())));
     }
 
     #[test]

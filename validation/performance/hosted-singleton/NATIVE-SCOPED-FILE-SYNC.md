@@ -1,6 +1,6 @@
 # Reusing a fresh selector for the final scoped file sync
 
-The private trial removed the final Store `fsync` on the clean raw
+The first private trial removed the final Store `fsync` on the clean raw
 singleton path. It preserved the same append, prepare, and selector
 syncs. All recovery checks passed, but the four-client timing run had a
 higher file p95. No runtime was promoted.
@@ -92,3 +92,49 @@ changing the wire. Its per-body sync cost kept the port private.
 | Raw Store control | `65807a59d252f8cb439954d96ee045de2f6b531b` |
 | Linux `tidefsctl` | `996f9829fad7e34b9cf67dca4c91a9a74bfad76df4259adb6ca2c31dc355f014` |
 | Retained log and trace manifest | `2e6fd2d3193aceed1617b876fa1644a9afa67e86a988064cee97ee28407225d5` |
+
+
+## Shipped retest
+
+`tidefs/tidefs@b2e18bcab` uses the just-published selector seal for full
+file `fsync` on a quiet local raw singleton root filesystem. The owner
+checks that the new selection still names the exact Store frontier after
+the filesystem commit tail. Dirty authority or an ineligible selection
+keeps the original barrier. Failure of the final selector reread fences
+the owner. The disk format and publication order are unchanged.
+
+Six rotated Linux rounds per client count wrote 64 precreated files on
+fresh 512 MiB file-backed members. Each file received one ordinary 64 KiB
+write, `fsync`, and close. All 36 timed arms verified the 4 MiB payload
+twice after clean read-only reopen. Each comparison used the same
+Linux `7.0.0-44-generic` guest and persistence settings. OpenZFS used
+2.2.2 userspace and the 2.4.1 kernel module. The separate trace used 16
+files per arm and did not contribute to timing.
+
+| Clients | Arm | Median MiB/s | Median file p95 |
+| ---: | --- | ---: | ---: |
+| 1 | Original TideFS | 5.725 | 12.579 ms |
+| 1 | TideFS with reuse | 6.339 | 11.338 ms |
+| 1 | OpenZFS | 29.166 | 2.373 ms |
+| 4 | Original TideFS | 9.859 | 30.957 ms |
+| 4 | TideFS with reuse | 10.416 | 29.194 ms |
+| 4 | OpenZFS | 67.627 | 4.122 ms |
+
+Median paired throughput rose by 10.6% and 6.2%; p95 fell by 10.0% and
+5.9%. Serial traced `fsync` calls fell from 16 to zero, with the same 80
+positioned writes and 64 `fdatasync` calls. At four clients, the corresponding
+`fsync` counts were eight and zero; the arms grouped commits differently.
+The candidate still fell 78% and 85% below matched OpenZFS throughput.
+
+The mounted [selector fixture](../../selector-activation/run.py) passed a
+clean sync, both process cuts, first-copy loss, and injected `EIO` at the
+final selector reread. The latter refused the original `fsync` and retry
+while retaining the selected successor and exact guard on cold reopen.
+These are mounted process-loss and error checks, not power-loss or
+shared-executor qualification.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Timed source base | `e653cb5139221b8286a4f6c817a485f5b81ff101` |
+| Candidate CLI | `edf579e2352c9f7cee2be74b5630f2087c90aed842d1b86607167fcde34ade02` |
+| Timed and traced rows | `6c9e0bd6b5bdc8c4b755b6e9f1dab37322e8e50c5ad4f96a75daa8a0991e05e4` |

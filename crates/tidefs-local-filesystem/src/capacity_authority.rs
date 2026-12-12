@@ -350,7 +350,7 @@ impl DatasetCapacityProjection {
 
     // ── Statfs derivation ───────────────────────────────────────────
 
-    fn transient_held_bytes(&self) -> u64 {
+    pub(crate) fn transient_held_bytes(&self) -> u64 {
         self.reserved_bytes().saturating_add(self.pending_bytes())
     }
 

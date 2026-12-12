@@ -367,3 +367,21 @@ Print Assumptions seal_custody_requires_prelink_pin.
 Print Assumptions linked_read_pin_survives_failed_verification.
 Print Assumptions readonly_unlink_keeps_candidate.
 Print Assumptions retry_unlink_still_checks_current_inode.
+
+(* The directory marker check applies to a new unlink, not to the sync
+   of an unlink already issued. The observation does not fence marker edits. *)
+Inductive retirement_effect := NoEdit | UnlinkThenSync | SyncOnly.
+Definition retirement_effect_for (unlinked exact same_owner : bool) :=
+  if unlinked then SyncOnly
+  else if exact && same_owner then UnlinkThenSync else NoEdit.
+
+Theorem changed_owner_issues_no_unlink exact :
+  retirement_effect_for false exact false = NoEdit.
+Proof. destruct exact; reflexivity. Qed.
+
+Theorem post_unlink_retry_edits_no_name exact same_owner :
+  retirement_effect_for true exact same_owner = SyncOnly.
+Proof. reflexivity. Qed.
+
+Print Assumptions changed_owner_issues_no_unlink.
+Print Assumptions post_unlink_retry_edits_no_name.

@@ -56,6 +56,209 @@ uncheckpointed intents and their dependencies until the selected root
 covers them. Intent durability does not by itself release dirty credit
 or satisfy a final-placement barrier.
 
+### Share a content seal across ready FUSE closes
+
+Start with consecutive, already-ready `FLUSH` requests on one local
+mount and one Pool owner. Take only a bounded prefix for distinct files
+with complete, eligible dirty images. Stop at an intervening operation,
+a repeated inode, or an unsupported handle or image. Do not start a timer
+or delay a singleton. Keep the existing transport access checks and
+request order; gathering requests gives the transport no storage authority.
+
+Use the existing small-file preparation and immutable Pool seal, but
+separate sealing from installing per-file state. The filesystem-wide
+drain can finalize a whole admitted group. The close path must instead
+retain each dirty overlay and claim until its own exact completion. Under
+the owner, match the dataset incarnation, inode, data version, dirty image,
+and receipted placement before finalizing that close. Consume the seal
+evidence once; do not make a successful close re-append or re-seal those
+objects. Keep the ordinary close's error mapping, view invalidation, and
+lock release. The shared seal does not select a root. If close-time
+commit becomes due, finish the ordered commit before advancing to the
+next close. Admission alone cannot rule that out: the time-based trigger
+can become due while the members sync. A commit can itself drain a later
+file or fence the owner. Revalidate each remaining close against that
+result instead of treating its earlier seal evidence as a reply.
+
+The Pool, not the caller inspecting `errno`, decides the batch outcome:
+
+| Outcome | What each close may do |
+| --- | --- |
+| Refused before any persistent write or unsettled authority change | Dispatch the original requests individually, in order. A conflict or capacity limit for the group is not an error on an unrelated close. |
+| Failed after a possible member write, without verified completion | Return the mapped error to the affected closes and fence that owner until reopen. Preserve the affected overlays and claims; do not retry inline or reuse apparently current receipts. |
+| All members sealed and strict readback verified | Give each close only its own exact evidence. Retire only that file's matched overlay and claim after owner-side completion. A failed reply transmission does not undo a completion. |
+
+Mark the first possible persistent write before reserving receipt
+generations, not when the file payload is appended. Extending the
+generation reservation can write to members. The existing batch API
+returns an error but does not generally tell the close dispatcher whether
+that attempt was clean. Expose a typed outcome at the existing Pool seal;
+do not infer clean refusal from an `ENOSPC`, an immutable-key conflict,
+or the absence of a reopen fence. Initially decline groups that would
+extend the reservation or cross a root, span, or topology transition.
+Unknown outcomes after admission use the conservative failure path.
+
+Sharing an already-required member barrier reduces I/O even on shared
+backing; it does not depend on parallel sync calls, extra threads, or
+an accelerator. The upside is fewer barriers at equal checks for
+concurrent closes, not faster serial extraction. Bound the group by
+requests and charged bytes, reuse the existing leases and owner, and
+leave later requests and other datasets a turn. High fan-in may make
+that owner the bottleneck; distribute independent work by existing Pool
+authority rather than adding a second publisher. No OpenZFS or Ceph
+advantage is established until matched tests include the same close
+errors, explicit sync, recovery, and deferred work.
+
+[ReadyFileClose.v](../../proofs/local-root/ReadyFileClose.v) checks the
+routes out of the seal and which overlays and claims may retire. It
+assumes the Pool classifies failures correctly and supplies exact seal
+evidence; it does not prove transport or forced-commit ordering.
+Before enabling the path, test ready distinct closes and a serial control,
+a clean refusal that leaves another close able to succeed, and a member
+write, barrier, or strict-readback failure that refuses retry. Use a synced
+guard and reopen after owner loss; also check exact files after successful
+file and directory sync. Measure saved barriers and tail latency without
+adding a gather delay or moving `fsync` obligations into close.
+
+#### Pool outcome trial
+
+The private prototype `tidefs/tidefs@52b91eb81` used the existing Pool
+seal on Linux with two disposable file-backed members. It declined a
+group that needed more receipt generations without advancing either
+member's append position. An independent write then succeeded. A healthy
+group returned exact parent receipts in the original order; presenting
+the occupied keys again declined without another append.
+
+A member append that returned `ENOSPC`, a member `fdatasync` that
+returned `EIO` after append, and an injected readback error each required
+reopen and refused an inline retry. The previously selected root and
+synced guard bytes remained exact after reopen. These tests exercised the
+Pool result, not mounted close replies, filesystem commit ordering, or
+power-loss recovery. Keep the prototype private until the mounted path
+uses the result and passes those applicable checks.
+
+Pool trial log SHA-256:
+`75e12ea4ac9932072d19235e913d0520c3043aa4c97594056ee5ae37e668ba3f`.
+
+#### Ordered close trial
+
+In the private Linux trial `tidefs/tidefs@18999cdb6`, each close used its
+seal only while the selected root, dirty image, and mirrored record
+locations still matched. Sealing alone left both write buffers and
+reservations in place. Without a checkpoint, the first close released
+only its own reservation. When the first close forced a checkpoint that
+drained the second file, the second close inspected live state instead
+of using its old seal. It made no additional append. Both files and
+the previously synced guard matched after reopen.
+
+This trial did not send FUSE requests or cut power.
+
+Ordered close trial log SHA-256:
+`3d5ca28d6092cb31360a38c85fc858a808e2917af86d01c3205dcc13c5a7e66c`.
+
+#### Mounted ready-prefix trial
+
+An installed private build (`tidefs/tidefs@feef8a974`) served 16 queued
+Linux FUSE `FLUSH` requests on two disposable file-backed members. In
+three runs per mode, the same binary issued 32 member sync calls with
+grouping off and two with grouping on. All 16 closes succeeded in both
+modes. After explicit file and directory `fsync`, all names and bytes
+matched on two passes after killing the daemon and remounting. The
+fixture queued the requests before releasing the daemon; the dispatcher
+did not wait to fill the group. This measures a ready wave, not serial
+extraction or a result against another filesystem.
+
+A separate run injected one `EIO` into the second member's `fdatasync`
+after append. All 16 closes returned `EIO`; the fenced owner refused a
+new file, and the previously synced guard matched after remount. This
+first prototype computed the engine results before running the adapter's
+per-close completion.
+
+Fault/recovery log SHA-256:
+`3a293b45dc3eca39b164cbcaba5886b88321fd06c5f0fc7752c0ded30b2c385d`.
+Matched barrier-count log SHA-256:
+`d38509a4032a772285ae267401b60a082ade3888e7db35fdee851cb4e0715ec5`.
+
+#### Mounted checkpoint between replies
+
+The next private build (`tidefs/tidefs@02611c033`) passed single-use seals
+into the ordinary adapter loop. The loop rechecked the handle and file
+state, finished the adapter work, and sent each reply before finishing
+the next close. The mounted fixture matched the reply trace with each
+`close(2)` result by inode.
+
+A test hook forced a checkpoint in the second close. With no fault, all
+16 closes succeeded. With an injected canonical-root sync error, the
+first close returned success before the checkpoint began; the second
+and all 14 later closes returned `EIO`. The mount then refused a new
+file. After killing the daemon and remounting, the previously synced
+guard matched twice. The fixture did not require the unsynced files to
+survive or disappear. The earlier real member `fdatasync` failure still
+returned `EIO` for all 16 closes.
+
+With the checkpoint hook unset, three matched waves per mode still
+issued 32 member sync calls with grouping off and two with it on. This
+trial did not test lost replies or physical power loss.
+
+Ordered checkpoint/fault log SHA-256:
+`48d75a6bf73ac3ea70dd9c0315733a56fb069d97a42481d6dd9e0a0d8196731a`.
+Ordered barrier-count log SHA-256:
+`0d8464fa655ecf7821bed4db013d553ad5ea9afaf7bf3b77da40ba6bab2c69a4`.
+
+#### Unpaused workloads
+
+Keep grouping off by default. The private build `tidefs/tidefs@02611c033`
+showed a repeatable gain for concurrent small-file creation, but not a
+consistent gain for mixed traffic. The same binary ran both modes on a
+Linux FUSE mirror with two disposable file-backed members. Clients
+started together, but the daemon ran without pauses, artificial queues,
+or the checkpoint fault hook. Five alternating pairs measured timing
+without the syscall counter. Two additional pairs per workload counted
+successful member `fsync` and `fdatasync` calls.
+
+| Workload | Paired elapsed change with grouping on | Member sync calls per run, off → on |
+| --- | --- | --- |
+| One client, 128 × 4 KiB create/write/close | 1.7% faster to 3.7% slower; no groups formed | 256 → 256 |
+| 12 writers, 288 × 4 KiB create/write/close | 16.7–27.5% faster in all five pairs | 576 → 366–482 |
+| Same writers with reads and renames, plus two clients issuing file and directory `fsync` | 15.9% faster to 3.6% slower | 2,752–2,839 → 2,737–2,834; the paired changes disagree |
+
+In mixed traffic, directory-sync p95 was higher in four of five timing
+pairs. Each run had only 16 directory-sync samples, so this is a reason
+to investigate, not an estimate of a production tail. All 42 runs
+matched the expected names and bytes twice after explicit file and
+directory sync, daemon kill, and remount. These are local results, not
+comparisons against another filesystem or tests of physical power loss.
+
+Do not add a gather delay or choose grouping from client count alone.
+The serial path has nothing to combine, and mixed traffic can have
+ready closes without saving total barriers.
+
+Unpaused run log SHA-256:
+`adcaad648a008f50b85204c72721c5151f546e0f5ed08150717e92ef94f98eba`.
+
+#### Barrier attribution and bypass decision
+
+In three unpaused mixed count runs per mode, the instrumented build
+`tidefs/tidefs@43e190360` attributed 432–450 member sync calls to closes
+with grouping off, and 286–364 to closes and shared seals combined
+with grouping on. Checkpoints drove 74–79% of member sync calls across
+those runs, mostly under file sync and rename. No counted sync call
+was in a checkpoint triggered by a close. Even though the close path
+saved calls, the total still varied in both directions across pairs.
+
+A proposed bypass checked the existing commit trigger before doing
+group preparation. It never triggered in the instrumented writer or
+mixed runs, so timing differences cannot be attributed to it. Do not
+ship the bypass or enable grouping by default. Keep the candidate for
+ready-close-heavy workloads; revisit it only with a workload that can
+show a mixed-traffic gain without worsening directory-sync tails.
+For this mixed workload, checkpoint work is the larger opportunity.
+All 36 measured runs matched the expected names and bytes twice after
+explicit sync, daemon kill, and remount.
+
+Attribution run log SHA-256:
+`51c0bb3a02503feb8ebdac46fd40d22c75c3be22994de3f7a7bdd9d500c13c6e`.
+
 ## Reserve a persistent intent log per dataset
 
 Put log extents in protected member geometry, outside ordinary append,

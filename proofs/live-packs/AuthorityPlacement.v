@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith Bool List Strings.String NArith.
+From Stdlib Require Import Arith Bool List Strings.String NArith Lia.
 Require Import SlotReuse.
 Import ListNotations.
 (* A frame identity includes its canonical key, digest and length. The pack
@@ -11,6 +11,22 @@ Definition allowed cut local durable room := forallb (fun c=>match c with
  | Current=>cut | LocalRow=>local | Durable=>durable | Room=>room end) checks.
 Lemma publication_exact c l d r : allowed c l d r=true <-> c=true /\ l=true /\ d=true /\ r=true.
 Proof. unfold allowed,checks;simpl;rewrite andb_true_r,!andb_true_iff;tauto. Qed.
+
+(* Snapshot references survive predecessor rotation. Rank unpinned local
+   rows first for recycle, but leave reuse to the retained-root scanner.
+   "pinned" resolves the exact placement in the admitted snapshot maps. *)
+Definition source_rank pinned (offset:nat) := (negb pinned,offset).
+Definition higher a b := (fst a && negb (fst b)) ||
+                         (Bool.eqb (fst a) (fst b) && Nat.ltb (snd b) (snd a)).
+Theorem unpinned_source_first free pinned :
+  higher (source_rank false free) (source_rank true pinned)=true.
+Proof. reflexivity. Qed.
+Theorem equal_pins_prefer_higher_offset pin a b :
+  higher (source_rank pin a) (source_rank pin b)=Nat.ltb b a.
+Proof. destruct pin; reflexivity. Qed.
+Print Assumptions unpinned_source_first.
+Print Assumptions equal_pins_prefer_higher_offset.
+
 Inductive location := Member (slot:nat) | External.
 Definition row := (nat*location)%type.
 Definition publish (r:row) cut durable room := if allowed cut
@@ -36,6 +52,7 @@ Proof. intros H G;apply granted_slot in G as [_ N];specialize (N Retained);unfol
 Local Open Scope string_scope.
 Definition name c:=match c with Current=>"same_cut"|LocalRow=>"member_row"|Durable=>"durable"|Room=>"metadata_room" end.
 Set Printing Width 1000000.
+Redirect "authority_source_rank" Eval vm_compute in "(!pinned, r.offset)".
 Redirect "authority_publish" Eval vm_compute in (concat " && " (map name checks)).
 
 (* Retirement operates only on the writer's newly minted inode.  The scan
@@ -95,6 +112,14 @@ Theorem no_partial_name n : named (cut None n)=None \/ named (cut None n)=Some t
 Proof. destruct n as [|[|[|[|[|n]]]]];cbn;auto. Qed.
 Theorem no_replacement valid n : named (cut (Some valid) n)=Some valid.
 Proof. destruct n as [|[|[|[|[|n]]]]];reflexivity. Qed.
+(* Body, header and sync failures can drop the unnamed attempt without
+   acquiring a name or changing a preexisting name. The next attempt
+   starts from an empty inode, regardless of partial completion. *)
+Theorem failed_before_link_preserves_name initial n : n <= 3 ->
+  named (cut initial n) = initial.
+Proof. destruct n as [|[|[|[|n]]]]; try reflexivity; lia. Qed.
+Print Assumptions failed_before_link_preserves_name.
+
 Theorem all_steps_expose_stable : named (cut None 4)=Some true.
 Proof. reflexivity. Qed.
 Definition spelling op := match op with Body=>"Part::Body"|Header=>"Part::Header"
@@ -244,6 +269,49 @@ Theorem reuse_prefers_matching_then_vacant A (slot : A) vacant recycled :
   choose_slot None (Some slot) recycled = Some slot.
 Proof. split; reflexivity. Qed.
 
+(* Only explicit recycle can visit one occupied candidate after an
+   anonymous allocation refusal. An unknown/linked outcome never qualifies.
+   Nomination does not grant unlink; the same marks and custody still apply. *)
+Definition capacity_retry replacing recycle anonymous_capacity :=
+  negb replacing && recycle && anonymous_capacity.
+
+Theorem capacity_retry_does_not_repeat recycle anonymous_capacity :
+  capacity_retry true recycle anonymous_capacity = false.
+Proof. reflexivity. Qed.
+
+Theorem capacity_retry_keeps_retirement_checks replacing recycle anonymous_capacity
+  clear may_retire member exact :
+  capacity_retry replacing recycle anonymous_capacity = true ->
+  recycle_candidate recycle clear may_retire = true ->
+  retire_ok may_retire member exact clear = true ->
+  replacing = false /\ recycle = true /\ anonymous_capacity = true /\
+  clear = true /\ may_retire = true /\ member = true /\ exact = true.
+Proof.
+  unfold capacity_retry, recycle_candidate, retire_ok, retire_checks; simpl.
+  repeat rewrite andb_true_iff; rewrite negb_true_iff; intuition.
+Qed.
+
+Print Assumptions capacity_retry_does_not_repeat.
+Print Assumptions capacity_retry_keeps_retirement_checks.
+Redirect "authority_capacity_retry" Eval vm_compute in "!replacing && recycle && anonymous_capacity".
+
+(* An empty result from placement (not a storage error) permits one
+   reselection in the bank. This takes only the existing-entry route: exact
+   inode custody, barriers and verification are still required by publish. *)
+Definition match_fallback bank no_destination existing_only :=
+  bank && no_destination && negb existing_only.
+
+Theorem no_second_fallback bank empty : match_fallback bank empty true = false.
+Proof. destruct bank, empty; reflexivity. Qed.
+
+Theorem fallback_only_after_no_destination bank empty prior :
+  match_fallback bank empty prior = true -> bank = true /\ empty = true /\ prior = false.
+Proof. destruct bank, empty, prior; simpl; intuition discriminate. Qed.
+
+Print Assumptions no_second_fallback.
+Print Assumptions fallback_only_after_no_destination.
+Redirect "authority_match_fallback" Eval vm_compute in "bank && no_destination && !existing_only".
+
 (* The owner filters each occupied slot by custody and marks, then probes
    that slot's stage. Incompatible stages skip the slot; observation errors
    abort before mutating anything. A positive probe only nominates a slot:
@@ -372,4 +440,60 @@ Proof. intros before F after i k edge;destruct (N.eq_dec slot i) as [->|D];simpl
    The proof assumes collision resistance, sealed inode custody, and the full
    canonical key/payload verification at the selected physical offset. *)
 Redirect "authority_page" Eval vm_compute in "digests.position(|d| d == expected)".
+Definition retire_only clear owned := clear && owned.
+Redirect "authority_retire_only" Eval vm_compute in "clear && owned".
+Theorem retire_only_preserves_every_retained_edge table edges slot owned :
+  binds_all table edges -> retire_only (free (Some (mark (map fst edges))) slot) owned=true ->
+  binds_all (fun i=>if N.eq_dec slot i then [] else table i) edges.
+Proof.
+  intros before allowed. apply andb_true_iff in allowed as [clear _].
+  now apply replace_crash_closure.
+Qed.
+Print Assumptions retire_only_preserves_every_retained_edge.
 End Bank.
+
+(* Coalesce copies every selected live row to a newly sealed bank slot.
+   The same owner stages and selects one complete new map. A predecessor or
+   snapshot uses its own unchanged map. Reuse is a separate retained walk. *)
+Module Coalesce.
+Definition admitted cut external durable room := cut && external && durable && room.
+Redirect "authority_coalesce" Eval vm_compute in "same_cut && external_sources && durable && metadata_room".
+Definition relocate (dest:nat) (rows:list (nat*nat)) := map (fun r => (fst r, dest)) rows.
+Definition select cut external durable room dest rows :=
+  if admitted cut external durable room then relocate dest rows else rows.
+Theorem publish_requires_exact_guard c e d m :
+  admitted c e d m=true -> c=true /\ e=true /\ d=true /\ m=true.
+Proof. unfold admitted; rewrite !andb_true_iff; tauto. Qed.
+Theorem no_partial_selection c e d m dest rows :
+  select c e d m dest rows=rows \/ select c e d m dest rows=relocate dest rows.
+Proof. unfold select; destruct (admitted c e d m); auto. Qed.
+Theorem logical_rows_unchanged c e d m dest rows :
+  map fst (select c e d m dest rows)=map fst rows.
+Proof. unfold select; destruct (admitted c e d m); auto. induction rows; simpl; congruence. Qed.
+Definition holds (contents:nat->nat->bool) (r:nat*nat) := contents (snd r) (fst r)=true.
+Theorem verified_destination_supplies_every_row contents rows dest :
+  (forall value src, In (value,src) rows -> contents dest value=true) ->
+  forall r, In r (relocate dest rows) -> holds contents r.
+Proof. intros H r I. apply in_map_iff in I as [[v s] [<- F]]. now apply (H v s). Qed.
+Theorem still_selected_pack_not_retired old (rows:list (nat*nat)) :
+  (exists v, In (v,old) rows) -> existsb (fun r => Nat.eqb (snd r) old) rows=true.
+Proof. intros [v H]. apply existsb_exists. exists (v,old); split; auto. apply Nat.eqb_refl. Qed.
+Print Assumptions publish_requires_exact_guard.
+Print Assumptions no_partial_selection.
+Print Assumptions logical_rows_unchanged.
+Print Assumptions verified_destination_supplies_every_row.
+Print Assumptions still_selected_pack_not_retired.
+(* A retry nominates only an unselected inode under the same writer's
+   custody and with the exact ordered frame digest vector. It must still
+   pass name, barrier and full frame verification before it can count as
+   durable. The retained graph also marks the two selected source slots. *)
+Definition retry clear owned exact_pages := clear && owned && exact_pages.
+Redirect "authority_coalesce_retry" Eval vm_compute in "clear && owned && exact_pages".
+Definition confirmed_retry clear owned exact_pages name_current synced all_frames :=
+  retry clear owned exact_pages && name_current && synced && all_frames.
+Theorem retry_requires_whole_group clear owned pages named synced verified :
+  confirmed_retry clear owned pages named synced verified=true ->
+  clear=true /\ owned=true /\ pages=true /\ named=true /\ synced=true /\ verified=true.
+Proof. unfold confirmed_retry,retry. rewrite !andb_true_iff. tauto. Qed.
+Print Assumptions retry_requires_whole_group.
+End Coalesce.

@@ -69,6 +69,128 @@ parity. Leaf I/O still holds the owner on populated reads.
 | Tested CLI, `tidefs/tidefs@d2c217338` | `41c227272776b6ee37502e6741dac852411fce1be692a0c932fea894822e6b99` |
 | Linux carrier and timing log | `1e23d7b1328f81a8f1cd9144bf00681e8ca262618e23ef9d7ec072dfd62117ee` |
 
+## Read staged blocks during a sibling member sync
+
+For standalone reads of staged data, run `--pending-read full` on the
+baseline and add `--require-overlap` on the candidate. The primary export
+stages 32 KiB, including one zeroed block, before the fixture holds an
+actual sibling member sync. The primary must return exact bytes before
+release. `--pending-read partial` stages only seven of the eight blocks
+and must wait. Both exports are checked after clean reopen.
+
+## Hold the private copy after write admission
+
+Run `validation/mounted-volume-preparation/instrument.py SOURCE copy` in
+disposable source copies of the baseline and candidate before building.
+Run both with `--hold-edit-copy --edit-primary write --write-sibling`.
+Add `--require-overlap` for the candidate. The fixture gates the copy into
+the private map after capacity admission, not a member syscall. The sibling
+must write and sync while the primary write is still held. Both volumes
+must reopen byte-for-byte. Use an uninstrumented build for the
+[append-limit zero-range checks](#zero-a-mapped-range-at-the-append-limit).
+
+## Hold the predecessor map during a dirty FLUSH
+
+Use `--hold-volume-map --flush-primary --write-sibling --require-overlap`
+with ordinary standalone ublk. The fixture stages an aligned overwrite
+before arming the hold. The sibling writes and syncs before the primary
+FLUSH returns. Both volumes must reopen with the exact bytes. Omit
+`--require-overlap` for a control that holds the owner during the map read.
+
+Use `--hold-volume-map --flush-primary --fault-flush-map --require-overlap`
+for the refusal case. The sibling only reads. The primary FLUSH must
+return `EIO` without advancing the Pool selector. Restore the damaged map
+byte and retry on the same descriptor without restaging the write. Reopen
+must return the exact overwrite and both sets of unchanged bytes.
+
+Add `--flush-map-level 2` to either case to hold the bottom predecessor
+node in a three-level map. `--flush-map-level 1` checks the existing
+two-level overlap.
+
+For a four-level map, combine `--flush-map-level 3` with
+`--flush-pair-boundary branch` to stage an 8 KiB overwrite across 256 MiB
+and hold its second bottom map node. The two paths share two nodes below
+the root and fit the five-object cap. Use `--flush-pair-boundary outer`
+without `--require-overlap` for the six-object control across 64 GiB.
+
+For a five-level map, use `--flush-map-level 4` with no pair boundary for
+the single-path overlap and fault cases. Add `--flush-pair-boundary branch`
+and omit `--require-overlap` to check that two paths at the same depth
+still use the guarded path.
+
+To hold packing instead, use `instrument.py SOURCE flush-pack` from
+`validation/mounted-volume-preparation` on disposable source copies. Run
+`--hold-serial-pack --flush-primary --flush-map-level 4
+--flush-pair-boundary branch --write-sibling`; add `--require-overlap`
+only on the candidate. Keep `--hold-volume-map` on the uninstrumented
+guarded-read and damaged-map controls.
+
+To exercise a declined pin read, use the same `flush-pack` instrumentation
+with `--hold-serial-pack --short-flush-map --flush-primary --write-sibling`.
+Add `--require-overlap` only on the candidate. The fixture injects a short
+read at the exact predecessor map, confirms it happened before packing,
+and checks the original FLUSH and exact reopen after releasing the hold.
+
+For packing beyond the map-node budget, run `--hold-serial-pack
+--wide-flush-map --flush-map-level 4 --flush-primary --write-sibling`.
+The four edits touch separate 64 GiB branches of a five-level map. Add
+`--require-overlap` for the candidate, optionally with `--pair-mirror`.
+For the guarded singleton control, replace `--hold-serial-pack` with
+`--hold-volume-map` and omit `--require-overlap`.
+
+To hold a sibling's actual member sync before issuing the wide FLUSH,
+replace `--write-sibling` with `--pack-during-sync`. With `--require-overlap`,
+the candidate must reach packing while the sync is held. Releasing packing
+must not select a root or complete either FLUSH before the sync is released.
+
+Add `--pair-mirror` to the serial packing comparison and the guarded map
+read control to run on two raw members. Omit `--require-overlap` for the
+guarded map read. Use `--flush-pair fault --pair-mirror` for the mirrored
+selector-failure and recovery check.
+
+## Hold an interior map node
+
+The unshipped two-level experiment uses one shared raw pin for up to
+two map nodes and one leaf. It
+rechecks every observed identity under the same Pool owner before
+using the result. It retains no map between requests. The mounted and
+clustered paths do not change.
+
+On `experiment/two-level-ublk-map`, add `--two-level-map` to
+`--hold-volume-map --primary-blocks 8` or `--hold-volume-map --absent-leaf`.
+The fixture holds the exact interior node of a 257 MiB primary volume.
+Use `--require-overlap` for the candidate. The sibling direct read
+finished during the hold for both candidate runs and waited in both
+control runs. Both builds refused populated reads and inner holes when
+the interior node was damaged, without changing the caller buffer. A
+hole at a missing root edge still returned zeros. Root damage caused
+all three paths to refuse. Both restored and reopened with exact bytes.
+
+For timing, use 1 GiB loop members for both carriers and the same 257 MiB
+volume geometry. Seed and sync the same 512 KiB and reopen and warm it
+for each batch. Run 4,096 random 4 KiB direct reads in each of three
+rotated orders: zvol/control/candidate, candidate/zvol/control, then
+control/candidate/zvol. The reference used `ashift=12`, 4 KiB volume
+blocks, checksums on, compression off, `primarycache=all`, and
+`sync=standard`. All reads returned exact bytes on Linux `7.0.0-44-generic`
+with OpenZFS 2.4.1 kernel modules.
+
+| Arm | Run 1 IOPS / p95 | Run 2 IOPS / p95 | Run 3 IOPS / p95 | Median IOPS / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Control | 2,385 / 0.606 ms | 1,880 / 0.984 ms | 2,045 / 0.627 ms | 2,045 / 0.627 ms |
+| Candidate | 2,340 / 0.644 ms | 1,910 / 0.667 ms | 1,994 / 0.635 ms | 1,994 / 0.644 ms |
+| OpenZFS zvol | 12,855 / 0.092 ms | 11,187 / 0.123 ms | 13,310 / 0.105 ms | 12,855 / 0.105 ms |
+
+Throughput varied beyond 5% in every arm. The handoff established
+sibling progress, not an uncontended speedup. It missed the OpenZFS
+target and stays off `master`.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Control CLI, `tidefs/tidefs@5b3b89fbe` | `7ad7a246b41cb301ec66914298c2857f7b25d9e897dc86d769d5ba689bb0f5dd` |
+| Candidate CLI, `tidefs/tidefs@e08277f35` | `c14d650102bff6321bb321dfee8f64ce8770cb8141325fa059231c065484f717` |
+| Matched timing log | `e7249c6c21b46717432466ed2a739ce96a237c839ba30fca7b969d9a553d593a` |
+
 ## Hold the span leaf
 
 Use `--hold-volume-leaf --primary-blocks 8` for a 32 KiB data read, or
@@ -143,6 +265,67 @@ Run-to-run spread exceeded 5%; this is not a speedup or parity result.
 | Integrated carrier log | `39d83c5dabff94631484864988b6cad19f824430835c1dc9d1cacc1a24cafeac` |
 | Timing log, candidate `tidefs/tidefs@be7d8e380` | `03c696828d4e1c32052341c7ed93c7e1ead9255800aaa6be43a7de8040805dfc` |
 
+## Wake an append-limit checkpoint before decoding a leaf
+
+Run `instrument-leaf-wake.py SOURCE` in disposable source copies before
+building the baseline and candidate. On each, use `--hold-volume-leaf
+--exhaust-while-pinned --resume-at 222` with `--hold-edit-decode wait` on
+the baseline and `--hold-edit-decode overlap` on the candidate. The fixture
+waits for the sibling's reserved checkpoint, then releases the exact
+member read while holding the primary at leaf decoding. On the candidate,
+the original sibling write must sync and advance the inventory selector
+before decoding resumes. The primary must not reply early, and both
+volumes must reopen with the exact written bytes.
+
+For the clean read variant, instrument with `instrument-leaf-wake.py
+SOURCE read`. Add `--primary-blocks 8` and use `--hold-read-decode wait`
+on the baseline or `--hold-read-decode overlap` on the candidate. Check
+the exact read reply after releasing the decode gate and the unchanged
+primary bytes after reopening.
+
+To hold payload range assembly instead, instrument with
+`instrument-leaf-wake.py SOURCE payload`. Run `--primary-blocks 8
+--exhaust-while-pinned --resume-at 222` without `--hold-volume-leaf`.
+Add `--hold-payload-assembly wait` on the baseline or
+`--hold-payload-assembly overlap` on the candidate. The fixture holds
+the exact seeded allocation read before holding assembly.
+
+## Zero a mapped range at the append limit
+
+To use `BLKZEROOUT` instead of the boundary write, run:
+
+```sh
+python3 validation/standalone-volume-read-progress/run.py "$CLI" "$ARTIFACTS" \
+  --hold-volume-leaf --primary-blocks 8 --exhaust-while-pinned --resume-at 222 --zeroout resume
+```
+
+The original ioctl must wait for pin release without a caller retry. After
+`fsync`, a fresh standalone owner must read the zeroed 64 KiB, the adjacent
+hole, and the unchanged sibling data. With both disks closed, a shrink
+through the zeroed range must refuse because those blocks are still mapped.
+
+Use `--zeroout timeout` to keep the read pinned and require a wait before
+the ioctl returns `ENOSPC`. Both volumes must reopen with their previous
+acknowledged data. Use `--zeroout early-refusal` on the older build to
+reproduce immediate refusal. These checks cover admission and clean reopen,
+not physical power loss or performance parity.
+
+The default Nix install from `tidefs/tidefs@bc1e6f5b7156fe14cda2f4db7242a2d88149636d`
+passed both zeroout cases and the ordinary write control on Linux
+`7.0.0-44-generic`. The same package passed `--ordinary-ublk-map` in KVM:
+a fresh guest recovered the zeroed bytes and mapping after a cut following
+`fdatasync`. The pressure test uses clean export and reopen; the cut test
+does not hold a read pin.
+
+| Artifact | Digest |
+| --- | --- |
+| Installed `tidefsctl` (SHA-256) | `9d0484d6f734e55d175b334992280a9fd966a200e1dbf569a3666d2844424abe` |
+| Installed NAR (SRI) | `sha256-FJGHX0qhmD5+6nqbwwkeugNdSs7VTa1ADZ9Lam2y3wA=` |
+| Prior installed `tidefs/tidefs@f755ac7a9` early refusal log (SHA-256) | `2b07e415366f05dcffbdd2f533a3a6dead8c4f649f965ca0ce09e2575a5fac5c` |
+| Pin release and exact reopen log (SHA-256) | `a83a76a9e96358b709b59f01e8edf1ab35d21017d1fc4b2f5e81f2daea6f4093` |
+| Timeout and exact predecessor log (SHA-256) | `0df9815ffb7dcede67f9a2fe363247b77264434e2194dba9268ffcb29de8e253` |
+| Zeroout guest cut log (SHA-256) | `38da7829c189581d912b4be5fe5395a01b5be048ca6da4edfc20cd550d473112` |
+
 ## Matched standalone range read
 
 On Linux `7.0.0-44-generic`, a separate trace of the 32 KiB request read
@@ -173,3 +356,144 @@ other hardware, Ceph, or higher queue depths.
 | Control CLI, `tidefs/tidefs@1bf853c60` | `b825b590cfe6593b2bf08c0081a70ec69387491e45579e657f4dc70a7ba74928` |
 | Integrated CLI, `tidefs/tidefs@fbd5c3b58` | `30c7ea64c590798f73a710ada33042aa72fe09c1c25d2e366f60050fe34d4a8e` |
 | Integrated carrier and timing log | `661924c10329247bef0bc0c1aee2d1b055f7b667a2631b701f887a9d366a8dff` |
+
+## Two ready FLUSHes share one Pool publication
+
+```sh
+python3 validation/standalone-volume-read-progress/run.py "$CLI" "$SCRATCH" --flush-pair success
+python3 validation/standalone-volume-read-progress/run.py "$CLI" "$SCRATCH" --flush-pair fault
+```
+
+Stage one direct 4 KiB overwrite on each of two volumes. Hold a third
+volume's clean FLUSH in a real member sync, then send both dirty FLUSHes
+through their Linux devices. Neither may reply during the hold. After
+release, look for one new canonical Pool root, not two. Reopen all three
+volumes and check both edits and the unchanged guard.
+
+On a singleton, the fault arm returns `EIO` before the first normal receipt selector write,
+after the batch prepared its root. Both FLUSHes and both same-descriptor
+retries must fail. Stop the fenced owner and reopen the two predecessors
+and the unchanged guard. The presence of a prepared root in the raw image
+does not show that recovery selected it. This is a carrier ordering and
+recovery test, not a throughput or physical power-loss measurement.
+
+Add `--pair-mirror` to run the same probe on a two-member raw mirror.
+The healthy run must write one successor generation on each member. In
+`--flush-pair fault`, the probe refuses the first normal selector write on
+both members; all three volumes must reopen at their predecessor images.
+In `--flush-pair fault-one`, it refuses only one member. Both callers and
+retries must still get `EIO`, but recovery can finish a complete selection
+from the other member. The two volumes must reopen as an exact pair,
+never a mix of the predecessor and successor. The guard must stay exact.
+
+### Hold a committed map read during a FLUSH pair
+
+Run `--flush-pair success --hold-pair-map` on both revisions without source
+instrumentation. Add `--require-overlap` for the candidate. A real member
+sync first queues both FLUSHes. The fixture then holds the exact primary
+volume-map read and requires a third export's clean FLUSH to finish before
+the read is released. The paired requests must not reply or select a root
+early. Check one successor generation and exact reopen of all three volumes.
+Run `--flush-pair fault` to check selector failure and recovery of both
+predecessors.
+
+Use `--pair-map-level 1` or `--pair-map-level 2` for the two- and three-level
+regressions. Both hold the bottom node. For the four-level comparison, add
+`--pair-map-level 3 --pair-map-split branch` and require overlap only on the
+candidate. With `--pair-map-split outer` and no `--require-overlap`, the
+split exceeds the node budget and the third export must still wait. All
+success cases require one successor generation and exact reopen. Run
+`--flush-pair fault --pair-map-level 3 --pair-map-split branch` to check
+selector failure with both paths staged.
+
+For five levels, run `--pair-map-level 4` and require overlap only on the
+candidate. Add `--pair-map-split branch` and omit `--require-overlap` for
+the control: a second bottom path exceeds the same node budget. Run
+`--flush-pair fault --pair-map-level 4` for the five-level selector fault.
+
+### Hold packing for two populated FLUSHes
+
+Build both revisions with the `flush-pack` instrumentation in disposable
+source copies. Run `--flush-pair success --hold-pair-encoding`, adding
+`--require-overlap` for the candidate. A third export's clean FLUSH must
+finish while the pair is held at the payload hash. Add `--pair-mirror`
+on both revisions to compare a complete raw mirror. Both requests must
+share one successor generation per member, and all three volumes must
+reopen exactly. With `--hold-pair-map --pair-mirror` instead of the packing
+hold, omit `--require-overlap`: the third FLUSH must wait during the map
+read. On an uninstrumented build, use `--flush-pair fault` to check refusal
+and predecessor reopen. On a mirror also run `--flush-pair fault-one
+--pair-mirror` to check recovery without a mixed result.
+
+To check pairing in the presence of a serial-only request, run an
+uninstrumented build with `--flush-pair success --wide-flush-map
+--expect-generations 2`. The wide FLUSH queues between two eligible
+FLUSHes while a clean member sync is held. Use `--expect-generations 3`
+on the baseline. Add `--pair-mirror` to check both members. All four
+volumes must reopen with the exact edits, neighboring data, and holes.
+
+### Hold encoding for two first FLUSHes
+
+Build both revisions with the `flush-semantic` instrumentation in disposable
+source copies. Run `--flush-pair success --first-flush-pair --hold-pair-encoding`;
+add `--require-overlap` for the candidate. A third export must complete a clean
+FLUSH while the pair is still encoding and has not selected a root. The pair
+must then publish one generation and all three volumes must reopen exactly.
+With an uninstrumented build, run `--flush-pair fault --first-flush-pair` to
+check that neither request succeeds and both empty predecessors reopen.
+
+## First dirty FLUSH on a volume with no map
+
+Run `validation/mounted-volume-preparation/instrument.py SOURCE flush-semantic`
+in disposable copies of both sources before building. Run both with
+`--unseeded-primary --flush-primary --write-sibling`; add `--require-overlap`
+for the candidate. The fixture holds volume-root encoding, not the member
+sync. The sibling sync must finish while the primary FLUSH is still held.
+Both volumes must reopen byte-for-byte. Run `--unseeded-primary --cold-receipts fault`
+with an uninstrumented build to check fencing and recovery of the empty map.
+
+## First dirty FLUSH after reopen
+
+```sh
+python3 validation/standalone-volume-read-progress/run.py "$CLI" "$SCRATCH" --cold-receipts count
+python3 validation/standalone-volume-read-progress/run.py "$CLI" "$SCRATCH" --cold-receipts fault
+```
+
+The fixture seeds and exports two volumes, reopens them, then syncs one
+4 KiB overwrite. It counts member sync calls during that first dirty FLUSH
+and checks exact bytes after another reopen. The fault case returns `EIO`
+at the first reservation sync; the same descriptor must remain fenced, no
+successor Pool root may be appended, and the next owner must read both prior
+images. Add `--pair-mirror` to run the same check on two direct raw members.
+On the mirror, `count` and `fault` observe the first member; `count-right`
+and `fault-right` observe its peer. Run each member separately. The
+[mirror reservation crash gate](../power-cut/README.md#recover-an-interrupted-receipt-reservation-on-an-ordinary-ublk-mirror)
+also checks a cut during repair. The count fixture measures member sync
+calls, not throughput or p95.
+
+## Hold a committed leaf during a fresh overwrite
+
+```sh
+python3 validation/standalone-volume-read-progress/run.py "$CLI" "$SCRATCH" \
+  --hold-volume-leaf --write-sibling --edit-primary write --require-overlap
+python3 validation/standalone-volume-read-progress/run.py "$CLI" "$SCRATCH" \
+  --hold-volume-leaf --write-sibling --edit-primary fault --require-overlap
+```
+
+The fixture holds the exact committed leaf read of a fresh 4 KiB overwrite.
+The sibling must write and sync before the held request replies. For the
+control, omit `--require-overlap` to require the sibling to wait. The fault
+case damages one leaf byte, requires `EIO` on the overwrite, and checks that
+restoring the leaf exposes the unchanged predecessor. The same descriptor
+then retries and syncs. Both cases verify both volumes after clean reopen.
+
+Add `--edit-map-level 5` to exercise a six-level primary map. Run the
+baseline without `--require-overlap`, then require overlap for both the
+write and fault cases on the candidate. Use `--edit-map-level 1` or `2`
+for the two- or three-level regression.
+
+With `--edit-map-level 5`, add `--edit-pair-boundary branch` to hold the
+second leaf of an 8 KiB overwrite across 256 MiB. Its paths fit the
+nine-object budget. The fault case checks both halves before retrying.
+The same-depth `--edit-pair-boundary outer` case crosses 64 GiB and needs
+ten objects; run it without `--require-overlap` to check the guarded path.

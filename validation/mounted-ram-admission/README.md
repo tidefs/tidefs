@@ -1,22 +1,33 @@
 # Host RAM reservation for mounted read caches
 
-An ordinary Linux FUSE Pool owner can reserve one 40 MiB envelope from a
-host policy: 32 MiB for whole-file payload copies and 8 MiB for inode ARC
-records and daemon attribute and name replies. The respective per-dataset
-limits are 16 MiB and 4 MiB. A retained attribute reply counts as 256 bytes
-of inode weight. Positive and negative name replies count their inline
+An ordinary Linux FUSE Pool owner, a rebuild-only mount, or a read-only
+snapshot export can reserve one 40 MiB envelope from the host policy:
+32 MiB for whole-file payload copies and their retained index and eviction
+queue, and 8 MiB for inode ARC records, their resident tables and eviction
+history, and daemon attribute and name replies. The respective per-dataset
+limits are 16 MiB and 4 MiB. The
+`mounted_read_cache` retained byte totals include both payload and allocated
+tables. A table stays charged while it holds any entry, even when most of
+its slots are empty. The cache frees the tables when the last entry leaves.
+Attribute replies charge their allocated table to the inode allowance,
+including empty slots. Removing a reply returns no credit until its table
+shrinks or is freed. Positive and negative name replies count their inline
 records and retained name bytes, including both copies of a positive name.
 Denied inode admission skips daemon retention without changing the reply
 or its kernel TTL. A zero attribute TTL also skips attribute retention.
 A lookup discards its expired attribute reply, and later fills prune
 expired attribute entries.
 Managed Linux `block attach-reader` attachments use the same policy. An
-attachment reserves one 128 KiB subdivision, not a whole slot. A slot can
-hold a FUSE Pool or up to 320 peer readers, never both. On one host, at most
-one attachment can reserve peer payload for a given Pool and dataset.
+attachment reserves one 128 KiB subdivision for retained verified payloads
+and the cache entry table, not a whole slot. A slot can hold a FUSE Pool
+or up to 320 peer readers, never both. On one host, at most one attachment
+can reserve a peer cache for a given Pool and dataset. A peer cache holds at
+most 32 frames; long fragments may reach the byte limit sooner. The byte
+limit also applies when no host policy is configured.
+
 The host limit is the number of slots times 40 MiB, even when a reservation
-is only partly used. It does not account for process RSS,
-the kernel page cache, dirty data, transient replies, kernel lookup
+is only partly used. It does not bound process RSS, allocator overhead,
+the kernel page cache, dirty data, transient I/O buffers, kernel lookup
 references, or the live namespace.
 
 Before mounting any participating Pool, create `/run/tidefs/cache-ram` on a
@@ -55,8 +66,8 @@ deny retention; it cannot let a second attachment bypass the dataset cap.
 An explicitly zero-frame reader does not reserve anything. Neither
 admission nor local reservation release changes quorum, grant return, or
 frame validation.
-Nonparticipating mount namespaces, older versions, snapshot exports,
-clustered FUSE, rebuild-only mounts, native mounts and other block paths
+Nonparticipating mount namespaces, older versions, clustered FUSE,
+native mounts, and other block paths
 are outside this policy. It is not a cluster-wide limit.
 
 ## Verify on Linux FUSE
@@ -78,11 +89,37 @@ Pool owners; lock release on clean export and on `SIGKILL` with data still
 resident; and exact reopen on both members. It also checks missing slots,
 malformed policy, a zero limit and absence of policy. These checks do not
 measure performance or establish limits across clustered owners.
+
+Append `--rebuild-ram shared` to check a degraded mirror beside an ordinary
+Pool with one host slot. The degraded mount must return exact bytes and
+reject writes while the slot is held, without retaining payload or inode
+records. The open mount stays uncached after the healthy Pool exports. A
+fresh rebuild-only import can reserve that slot and complete a receipt-backed
+replacement without admitting namespace writes. The replacement and survivor
+must reopen with exact bytes. Use `--rebuild-ram control` with the old build
+to reproduce the unbudgeted retention.
+
+Pass `--strict-root-remount preserved` after the scratch path to test the
+root's coherency profile. A strict root retains no payload before or after
+a clean Linux unmount and a remount on the same Pool owner. The owner
+keeps its host reservation for inode records and other mounts. A neighbor
+bypasses retention while the slot is held; after export, a fresh neighbor
+import can take the slot. Use `--strict-root-remount control` with the old
+binary to reproduce the 64 KiB payload retained after remount.
+
 The runner separately bind-mounts a replacement runtime directory, policy
 directory, slot, and `limit` file. In each case the next owner must bypass
 retention and read exact data. In the directory cases the original slot
 stays locked until its owner exports, and a fresh mount can then reserve
 it again.
+
+Add `--snapshot-ram shared` to verify that a read-only snapshot export
+shares the slot with ordinary live mounts. The snapshot reads exact bytes
+without retention when a live mount holds the slot. A fresh export can
+then reserve it and force the live mount to bypass retention. The test
+reopens the live dataset and verifies that it contains the later data,
+not the snapshot bytes. Use `--snapshot-ram control` with the old binary
+to reproduce the unaccounted snapshot mount.
 
 Add `--replacement protect` to the Python command to test the clean
 payload policy. The runner fills all 256 entries, drops a reused file's
@@ -139,22 +176,23 @@ bytes and charges them to the same dataset. The Pool keeps its one host
 slot until export. This checks retained daemon payload, not latency or
 the kernel page cache.
 
-Add `--pool-payload` to verify the 32 MiB payload ceiling with three
-simultaneous datasets. The root and one child each retain 16 MiB. The
-other child returns exact 64 KiB reads without retaining payload or
-changing either charge. After the test closes and unmounts the full
-child, the other child retains 64 KiB on its original file descriptor.
-The host slot stays held until export, and a fresh read-only import
-verifies a file from each dataset. This passed on Linux
-`7.0.0-44-generic` with the optimized Cargo build `tidefs/tidefs@0842ae0af`.
-The test checks retained daemon payload, not process RSS or latency.
+Add `--table-charge funded` to read 32 files and observe both payload and
+table charges. Overwriting 31 files releases their payload charges but
+keeps the tables charged. Overwriting the last file releases both. A
+fresh read charges the new payload and tables, and read-only reopen
+checks the committed bytes. Use `--table-charge control` on a build that
+charges only payload.
 
-Use `--refused-refill` to test an occupied working set at the same Pool
-ceiling. The third dataset holds 256 small files. A read of a larger file
-would replace one small entry but grow the total charge, so the read
-returns exact bytes without dropping the small entry. After unmounting
-the full sibling, the same descriptor reads again and replaces one
-4 KiB entry with the 64 KiB file. A read-only reopen verifies the data.
+Add `--pool-payload` to verify the 32 MiB whole-file ceiling with three
+mounted datasets. The root and one child leave too little room for the
+other child's 64 KiB fill. Its first read leaves every charge unchanged.
+The second takes one cold 96 KiB entry from a larger sibling. Drop clean
+Linux pages before rereading to check two daemon hits on the same handle,
+one before and one after a sibling unmount. Reopen all three read-only.
+
+Use `--refused-refill` to repeat with 256 small files resident in the
+third dataset. The first refusal must not drop a local victim. On repeat
+the child also replaces one 4 KiB entry to stay within the entry bound.
 
 Add `--sibling-inodes` to test the 4 MiB inode allowance on the same
 pair of mounts. The runner reads 93 distinct 48 KiB extended attributes
@@ -166,6 +204,20 @@ charge. After a read-only remount, rereading the exact attribute restored
 the sibling's charge without changing the root's post-mount charge.
 The host slot stayed reserved until Pool export. These are retained
 cache weights, not process RSS or a latency measurement.
+
+To compare repeated reads at that limit, run `--sibling-inodes-control`
+on the build before local slot reuse and `--sibling-inodes` on the new
+build. Both check 256 reads of the last 48 KiB attribute through one open
+file descriptor, then detach and reopen. The rate includes checking the
+bytes. The p95 measures the `os.getxattr` call. Neither includes setup.
+
+On Linux `6.8.0-147-generic`, four pairs alternated which build ran first.
+The Rust 1.88 development builds differed only in `inode_cache.rs`. In
+each run the control missed on all 1,024 inode probes and the change hit
+on all 1,024. The median rate rose from 1,904 to 2,288 reads/s; median
+p95 fell from 553 to 471 µs. A single syscall can issue several probes.
+These short runs don't measure scan cost, optimized builds or parity with
+other filesystems.
 
 Use `--inode-refill protected` to check a refused inode ARC replacement
 on three mounted datasets. Fill the root ARC to 1,024 entries, then read
@@ -232,8 +284,9 @@ queueing, subtract each operation's scheduled time from its completion,
 not its actual start. The offered time is `start` plus the zero-based
 operation index times its interval. Add the separate fill wait once to
 the reader total. `--pairs 1 --trace` performs a diagnostic run with
-`strace` to count member preads on the reader during the repeat wave;
-do not compare those timings with the untraced runs.
+`strace` to count FUSE READ requests and member preads during the repeat
+wave. The member count includes daemon activity outside the read requests.
+Do not compare traced timings with untraced runs.
 
 On Linux `7.0.0-44-generic`, a release build from
 `tidefs/tidefs@4f3734e86` completed four pairs. All 48 repeat reads in each
@@ -317,6 +370,176 @@ qualify a policy change.
 
 Result log SHA-256:
 `80017454f1294e94a7945a1d57510a93be800bae266c9d525c422bf5890e4e2b`.
+
+#### Share one Pool owner with the synced writer
+
+Run `same-pool-payback.py` in the same private namespace with the
+archived payload-bypass build from `tidefs/tidefs@622977df6`. The runner
+checks its checksum. It compares inode retention alone with inode and
+payload retention, with one host slot in both arms. One mounted owner
+and one file-backed raw member serve both files. Each arm reads the
+same 64 KiB file 48 times after checking that its Linux pages are
+absent, and offers 24 separate 4 KiB overwrites with full `fsync` at
+600 ms intervals. It kills the owner after the wave and imports
+read-only to verify both files.
+
+Four alternating timing pairs on Linux `7.0.0-44-generic` missed no read
+or write slots. Both p95 values improved in both windows of all four
+pairs. The medians below are across run p95 values and include queueing
+from the offered time.
+
+| Window | Reader p95, inode only / with payload | Writer p95, inode only / with payload |
+| --- | ---: | ---: |
+| First | 1.22 / 0.62 ms | 19.09 / 18.16 ms |
+| Second | 1.26 / 0.63 ms | 19.07 / 18.12 ms |
+
+Combined offered wait, including initial fill and owner-kill teardown,
+fell in all four pairs, by 8–15%. The separate traced pair counted 48
+FUSE READs in each arm and 3,332 versus 2,996 member preads without and
+with payload retention, including the writer's I/O. These are calls,
+not physical reads. All eight timed reopens were exact. This fixture
+does not measure clean export or cache eviction, pressure across more
+files, or power loss. Keep the current policy; the result supports a
+bounded repeat under pressure, not wider admission.
+
+Result log SHA-256:
+`1d145b7356bacd75429608ba00d94540048a656444518500121a4d7625fa406d`.
+
+#### Invalidate the retained file between windows
+
+Add `--invalidate` to the same runner. Between the two offered windows,
+it overwrites and syncs the first 4 KiB of the reader's file through a
+second descriptor. The warmed payload charge must drop to zero before
+the second window. The original descriptor must then read the updated
+bytes, and the retention arm must refill its charge. This variant times
+clean export rather than killing the owner. It charges the initial fill,
+synced edit, offered read and write wait (including the first refill), and
+export once each.
+
+Four alternating timing pairs missed no slots and verified both files on
+all eight read-only reopens. Payload retention improved reader p95 in
+all eight windows and writer p95 in seven. Both p95 values improved in
+both windows in three of four pairs. Charged wait fell 2.7–6.1% across
+the four pairs. Median clean export took about 853 ms in each arm, and
+includes whole-Pool shutdown. A separate traced pair counted 48 FUSE
+READs in each arm and 3,337 versus 3,062 member preads without and with
+payload retention, including the writer's I/O.
+
+This checks one observed invalidation and refill, not capacity eviction,
+repeated edits, or a recovery cut. With a writer-tail regression in one
+window, it does not qualify wider admission. Result log SHA-256:
+`a5833e32d9c727b53a3d5c398a6abb48734b3fe5ee41362a108b6cc413ae3be9`.
+
+#### Evict a file at the existing dataset byte limit
+
+Use `--capacity` with the same runner and private build. Between the two
+offered windows, read 171 files in the same dataset. The warm 64 KiB
+reader, an unread-since-fill 80 KiB witness, and 169 distinct 96 KiB files
+leave 16 KiB free under the existing 16 MiB limit. The final 80 KiB fill
+keeps the charge unchanged. Rereading the witness at the first offer of
+the second window returns the exact bytes and reduces the charge by
+16 KiB: the refill replaced a 96 KiB entry. The two charge observations
+distinguish eviction of the witness from bypass of the final fill, or
+eviction of the warm reader instead. The bypass arm retains zero payload.
+
+In four alternating timing pairs, retention lowered reader p95 in all
+eight windows, but raised synced-writer p95 in five. No requests missed
+their slots. All eight read-only imports after clean export matched the
+reader, writer, and 171 pressure files. Combined offered wait plus initial
+fill, pressure reads, and clean export fell by 1.4% in one pair and
+rose by 0.7–3.1% in the others. A separate traced pair counted 219 FUSE
+READs in each arm and 3,987 versus 4,111 member preads without and with
+retention, including writer and other daemon work. This count does not
+measure physical reads or isolate the cost of eviction.
+
+The pressure reads ran between offered waves, not concurrently with the
+writer. The test verifies two replacements at the byte limit, not a
+sustained churn workload. A warm-reader win does not justify wider
+admission when the charged workload and writer tail regress. Keep the
+current policy. Result log SHA-256:
+`c85411697ff721b4302eae7552689400d2a0e6de14e39bfcdb20449c4d6d6df8`.
+
+### Measure retention with resident Linux file pages
+
+The existing host slot cut cold-page reader p95, but the resident-page
+workload did not establish incremental payback. In the separate traced
+resident pair, none of the repeat reads reached the daemon as a FUSE READ.
+
+Use the same private namespace command with
+`--pages both --writer-interval-ms 600 --pairs 3`. The initial fill in
+all arms checks that Linux file pages are absent. In the repeat wave,
+`mincore` verifies that they are either all absent after eviction (`cold`)
+or all resident without eviction (`resident`). Both policies within a
+pair use the same offered read and synced write schedules. The writer
+never has a host slot. A host slot changes both daemon caches; this is not
+a payload-only comparison. Use `--pairs 1 --trace` for a separate diagnostic.
+
+The unmodified release CLI at `tidefs/tidefs@583561c5a` ran on Linux
+`7.0.0-44-generic`. All 12 untraced arms served 48 exact reads and 24
+writes with `fsync`; neither queue missed a slot. The writer reopened
+after owner kill with the exact final bytes. Wave drain was about 14.10 s
+in every arm, set by the offers, and reader export medians were 565–566 ms.
+The wait total includes initial fill and excludes the separately timed export.
+
+| Linux pages | Reader slot | Reader offered p95 (µs) | Writer offered p95 (ms) | Combined wait incl. fill (ms) |
+| --- | --- | ---: | ---: | ---: |
+| Cold | Bypassed | 798 | 11.52 | 279.43 |
+| Cold | Reserved | 497 | 11.98 | 269.11 |
+| Resident | Bypassed | 316 | 11.77 | 257.43 |
+| Resident | Reserved | 293 | 11.86 | 258.91 |
+
+Each cell is the median of three runs. Cold read offered p95 improved in
+all three pairs; resident read offered p95 improved in only one. Resident
+combined wait including fill and reader export fell in two pairs and rose
+in one. The resident comparisons do not support widening admission.
+
+| Linux pages | FUSE READ requests, bypass / reserve | Member preads, bypass / reserve |
+| --- | ---: | ---: |
+| Cold | 48 / 48 | 849 / 532 |
+| Resident | 0 / 0 | 532 / 532 |
+
+Count FUSE READ from the opcode in the first eight bytes the daemon reads
+from `/dev/fuse`. The 532 member preads in each resident arm were not
+accompanied by any FUSE requests in the trace window. Do not assign those
+calls to the offered reads or count them as physical media operations.
+This result does not qualify adaptive admission, other workloads, or
+performance against OpenZFS or Ceph.
+
+| Pinned artifact | SHA-256 |
+| --- | --- |
+| Release CLI | `dc86f9a523bdf9472843ca541bac811f9914cf91da128838c8e5e58d64a5e8f0` |
+| Runner | `ef82f2b900b620ae78132cda8c7a81c7c1064bbf7812e3367cac8b69b2dc7e48` |
+| Untraced runs | `bbc89fcd817c2dbc33459b50bde1a77baf4b6eee8984c729c1d4efbc42f8fa4f` |
+| Separate traced comparison | `b200e4794cd3f003c1b07e90431b4f5b47cf2b28070408d99750655fd09b6473` |
+
+### Check payback when Linux page residency changes
+
+Run the same comparison with `--pages transition --writer-interval-ms 600
+--pairs 4`. The first measured window has 24 cold reads; the second has
+12 cold and 12 resident reads. Both windows offer 12 full writer `fsync`
+operations on a separate singleton on the same host. `mincore` checks
+residency before each read. The JSON reports offered-to-completion p95
+for each class and sums wait, charging the initial fill in the first
+window and reader export in the second. Export includes whole-reader
+shutdown, not just eviction.
+
+On Linux `7.0.0-44-generic`, release build `tidefs/tidefs@583561c5a`
+completed four alternating timed pairs with no missed read or write
+slots. The reader returned exact bytes on every offer, and all eight
+writers recovered their final synced bytes after owner kill. Retention
+lowered read p95 in both windows of all four pairs, but no pair reduced
+both read and writer p95 in both windows. Charged wait fell in two cold
+windows and all four mixed windows. A separate traced pair counted 36
+FUSE READs in each arm and 765 versus 532 member preads without and with
+retention. The pread counts include other daemon work; they are not
+physical reads or timed-run results.
+
+The host slot changes both inode and payload retention. This does not
+isolate either cache or test volumes sharing a Pool owner. It does show
+why an adaptive cache cannot count every application read as work it can
+save, or use lower read p95 to excuse slower synced writes. Keep the
+existing policy. Log SHA-256:
+`90736d10efea6a790294bc297f42f0461357da385b98779f29a4f8efec6a3a60`.
 
 ## Verify shared admission with a managed block reader
 

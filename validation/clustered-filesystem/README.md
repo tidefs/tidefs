@@ -74,9 +74,19 @@ page, including after a voter restart. Add
 on a retained descriptor to retry the exact pending request. It must not
 append or republish the already committed rename. For rename, this sync
 uses the retained directory descriptor and must fail if only one voter
-remains. `--reply-cut abandon`
-unmounts without resolving it, restarts all three voters, and checks that
-the replacement is still refused. The error names the old holder,
+remains.
+
+Use `--mounted --reply-cut syncfs` to recover the same lost reply through
+the mount-wide barrier. Run as root on a kernel that offers `FUSE_HAS_SYNCFS`
+(tested on Linux `7.4.0-070400rc6-generic`). The first read on the retained
+descriptor must return the expected bytes before any file or directory
+`fsync`. With only one voter, `syncfs` must return `EIO`. Without forwarding,
+Linux can return zero while the edit is still pending. This test then fails
+at the read. Use explicit file or directory `fsync` on such mounts.
+
+`--reply-cut abandon` unmounts without resolving the reply, restarts all
+three voters, and checks that the replacement is still refused. The error
+names the old holder,
 incarnation, grant, access mode, recall flag and the applied index. The test
 checks that the only new entry was the refused attempt and that no member
 changed. The report is available only for the caller's own recorded `Busy`
@@ -98,10 +108,10 @@ Add `--overwrite` to replace bytes in an existing file without extending it.
 The workload checks an identical-byte write, an out-of-range write refusal,
 and unchanged file identity. It can also drop the encrypted write reply
 with `--reply-cut retry` or `--reply-cut abandon`. Use `--resize` to test extending `pwrite` with zero fill, `truncate`, atomic
-`O_TRUNC`, and `ftruncate` across reply loss and voter restart. After a lost
-size-changing reply, `fsync` resolves the selected edit but the attachment
-refuses further mutation because Linux still has the old inode size; a clean
-remount obtains the committed size. The flat file profile caps size at 4,032
+`O_TRUNC`, and `ftruncate` across reply loss and voter restart. If `fsync`
+confirms a size change whose reply was lost, the attachment refuses further
+mutation because Linux can still have the old inode size. A clean remount
+obtains the committed size. The flat file profile caps size at 4,032
 bytes. Append and file creation remain outside this mounted profile.
 
 Use `--mounted --measure-overwrite 96` for a diagnostic comparison of
@@ -275,9 +285,32 @@ Run `voter.py --mounted --exhaust-overwrite` for the low-capacity FUSE
 case. Linux overwrite and truncate must return `ENOSPC` without changing
 any member bytes. Existing file descriptors, sync, cold readback and grant
 return must still work. Add `--exhaust-reply-cut` to drop the protected
-reply for the first refused write and resolve the exact result through
-`fsync`. The admission check uses the leader's verified append budget;
+reply for a refused extension and resolve the exact result through
+`fsync`. The file size must stay unchanged, and the next write on the
+same descriptor must get a fresh `ENOSPC` decision rather than `EIO`.
+The admission check uses the leader's verified append budget;
 it does not yet verify follower capacity before an edit is committed.
+
+### Follower replay capacity
+
+Run `voter.py --mounted --cold-takeover overwrite` to leave six free
+frames beyond a stopped follower's sealed append window. Takeover costs
+one allocator frame and the committed overwrite needs six more. The
+follower must refuse cold replay with `NoSpace` without changing the
+member image. With `--cold-takeover rename`, the five-frame rename must
+fit after takeover and the follower must reopen. Both runs check the
+held file and grant return through the live cluster. These checks cover
+the first edit on an append-only follower, not the full pending suffix.
+
+Add `--small-follower` to `--mounted --exhaust-overwrite` to make only
+voter 2 a 2.25 MiB append-only member. The two 8 MiB voters elect a leader
+first. After a definite refusal or eight synced writes, the test stops
+all voters and restarts only the small voter and the other large voter.
+The pair must read the last acknowledged bytes on the original descriptor
+and return the grant. After all voters restart, a new writer must read
+the same file. **Known failure:** the leader can acknowledge write eight
+and all three journals can commit it, but the small voter exits with
+`NoSpace` during replay. The test reports this as a failure, not a pass.
 
 `voter.py --mounted --reclaim-follower` uses a smaller reclaimable member
 for voter 2. A fixed-size overwrite workload fills that voter's append

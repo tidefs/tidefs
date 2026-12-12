@@ -51,6 +51,113 @@ qualify a topology, or claim Ceph parity.
 | Trace-to-frame join log | `796b5ba48275d41945b238a0f36a5757ca26be88253441c7db3d80bd268cc9d4` |
 | OpenZFS | Userspace `2.2.2-0ubuntu9.5`, module `2.4.1-1ubuntu5.1` |
 
+## Vary the explicit sync interval
+
+Larger sync intervals reduced total time on both filesystems, but did not
+close the throughput gap. Four alternating pairs per interval used the
+same Linux guest and OpenZFS settings as above. Each run wrote a fresh
+16 MiB stream in 128 KiB buffered writes and called `fsync` every 1, 4, or
+16 MiB on both filesystems. Setup synced the empty destination, the guard,
+and the directory. All 24 arms exported and reopened both files exactly.
+No tracing or fault injection ran during this comparison.
+
+| Sync interval | Time through final `fsync`, TideFS / OpenZFS (ms) | Throughput, TideFS / OpenZFS (MiB/s) | Buffered write p95, TideFS / OpenZFS (ms) | Total time inside `fsync`, TideFS / OpenZFS (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 1 MiB | 418 / 127 | 38.3 / 126.2 | 0.821 / 0.219 | 335 / 110 |
+| 4 MiB | 306 / 86 | 52.3 / 186.7 | 0.938 / 0.242 | 209 / 77 |
+| 16 MiB | 264 / 71 | 60.6 / 223.9 | 0.869 / 0.201 | 180 / 9 |
+
+Each value is a median across runs; throughput uses the time through the
+final `fsync`. Individual times through that boundary, in run order:
+
+| Sync interval | TideFS (ms) | OpenZFS (ms) |
+| --- | --- | --- |
+| 1 MiB | 432.7, 417.1, 418.0, 412.0 | 128.1, 130.9, 124.7, 125.5 |
+| 4 MiB | 278.6, 279.1, 333.2, 337.6 | 81.7, 76.5, 90.1, 89.7 |
+| 16 MiB | 265.4, 258.1, 263.7, 264.0 | 73.0, 71.5, 64.3, 71.4 |
+
+TideFS took 3.29–3.69 times as long through the final sync. The 4 MiB
+row was noisy, but no interval came close to the throughput or write
+latency target. Time spent inside `fsync` includes preparation and
+verification, not just device barriers; time outside it can include
+writeback. Use the existing direct path as the control for further
+attribution. Do not earn a shorter reply by changing the requested
+sync interval or counting unfinished drain as a saving.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| TideFS release build | `tidefs/tidefs@e135e9d0d` |
+| CLI | `12057778f80c00dcd479c93f0d8ac2545627884318d440b6e0a7929dd2784ce0` |
+| Fixture | `634700ce4c1cf45ff05650c989805ed67064f5652dc59a647b67620f9486ecbe` |
+| Run log | `7e4ef874108f8f856f40759f68327ab2be9674965252e90d0a805209e92406b7` |
+
+### Separate the repeated commit work from the content batch
+
+Four diagnostic runs per interval traced the same fresh 16 MiB stream on
+TideFS. The trace matched all 68 application `fsync` calls to FUSE dispatch
+intervals. Each used the ordinary content append and the combined
+filesystem checkpoint publisher, not the fallback publisher. All eight
+runs exported and reopened the stream and guard byte-for-byte.
+
+| Elapsed time across all syncs in one stream (median ms) | Every 1 MiB | Once at 16 MiB |
+| --- | ---: | ---: |
+| Application time inside `fsync` | 326.2 | 173.6 |
+| Content dependency batch | 188.8 | 144.8 |
+| ↳ Record staging | 54.6 | 65.5 |
+| ↳ Positioned batch append | 5.3 | 5.3 |
+| ↳ Content batch barrier | 79.7 | 32.0 |
+| ↳ Post-barrier range load and decode | 30.0 | 23.7 |
+| ↳ Payload and receipt verification after load | 2.2 | 3.0 |
+| Combined filesystem checkpoint publication | 65.8 | 4.5 |
+| ↳ Root selection | 22.0 | 1.5 |
+| Other filesystem commit work | 27.3 | 1.3 |
+| Final carrier sync | 19.2 | 1.2 |
+
+Indented rows are subsets, not additional costs. The content batch also
+includes unlisted planning and tail work. These are elapsed intervals on
+the dispatch thread, not CPU profiles or device service time. The separate
+untraced OpenZFS bracket remains the performance comparison.
+
+The short interval spent about 105 ms more on checkpoint publication,
+other commit work, and final sync together. At 16 MiB, the content batch
+took 145 of 174 ms inside `fsync`; the largest timed part was record
+staging, not the positioned write. Use the short row to test repeatable
+publication work and the long row to test staging and readback costs.
+Do not treat a nested interval as removable work: both rows still require
+verified content, a selected root, and the final acknowledgement boundary.
+
+Private probe `14e532b8d` on Linux `7.0.0-44-generic`. Trial log SHA-256:
+`80b22c3d158816b4087d6d6338765d68ef66ffebe518c9df5b657e667a83fe7f`.
+
+### Try the existing worker lane for receipt digests
+
+Moving only the unkeyed receipt digest to Store workers did not produce
+a repeatable end-to-end gain. Six alternating pairs wrote a fresh 16 MiB
+stream and synced once. Both arms used the same private build. The worker
+arm borrowed the planned payloads in place and used the existing Pool and
+host worker limits. All six worker runs prepared 129 digests covering
+16,788,020 bytes in 3.7–5.7 ms. The owner still assigned generations and
+appended in order. Record digests, the barrier, persisted readback, and
+root selection were unchanged.
+
+| Median elapsed time (ms) | Inline | Workers |
+| --- | ---: | ---: |
+| Inside `fsync` | 177.2 | 170.2 |
+| Through final `fsync` | 259.4 | 252.7 |
+| Through export | 373.9 | 373.7 |
+
+The worker arm took 2.6% less time through `fsync`, but lost one pair at
+that boundary and showed no median gain through export. All twelve runs
+reopened the file and guard byte-for-byte. These were clean reopen tests,
+not fault or power cuts. Rocq checked that the ordered digest map gives
+the inline result for each input; it did not verify Rust or BLAKE3.
+Keep the inline path. One digest pass does not justify competing with
+readback for workers on small hosts or under concurrent checkpoints.
+
+Private probe `tidefs/tidefs@d0759c520`, Linux `7.0.0-44-generic`, six
+logical CPUs. Run log SHA-256:
+`06cd64695b4c5224b33f7a40f6d62a434e8b14375a0ab9a90a8018fc571cdf76`.
+
 ## Where the owner spends time
 
 Three separate runs instrumented the same 16 MiB workload without syscall
@@ -447,3 +554,53 @@ part of a measured memory-budget change, not as a throughput fix.
 | Instrumented CLI | `8e88ace16585c758c4aac7c31a2a130a8aaee6114fbeee697c4dc61dd1a571b7` |
 | Fixture | `d8dbd93518858e3d6c6521a7c6568daee8bec330d485814fc3e04addb4e82cb5` |
 | Clean and cut log | `5a1613f4ae964c072dc7c9eab7136717e3fe85abd4c9ea72212971b7fd53c738` |
+
+## Retry an unselected control append
+
+The raw singleton's ordinary publisher recovers the selected root, but
+retrying a byte-identical root payload after reopen appends a new control
+pair. This is a Pool diagnostic, not a mounted ingest run.
+
+Use the release `tidefs-local-object-store` test build on Linux
+`7.0.0-44-generic`. At each attempt use a newly opened owner. Publish the
+same 1,024-byte test payload as the canonical root. On attempts 1 and 2,
+use the existing receipt verification fault after the prepare barrier and
+before the selector path. Check live mutation fencing, then cold-open
+read-only. Complete attempt 3 without the fault. The test checks the
+separate member births, remaining append capacity, selected receipt and
+exact guard bytes. It does not kill a mounted owner or simulate power loss.
+
+The private test `diagnose_raw_singleton_control_retry_occupancy` passed
+on a regular file and two fresh 64 MiB Linux loop members. Both loop
+traces agreed. Count calls on the exact member fd between the
+`control-retry` begin and end markers; the final explicit `sync_all` and
+cold reopen are outside those windows.
+
+| Attempt | Root / receipt birth | Append space consumed | Selected on cold reopen |
+| --- | ---: | ---: | --- |
+| Initial fault | 9 / 10 | 2,029 bytes | Predecessor |
+| Same-byte retry, fault | 12 / 13 | 2,029 bytes | Predecessor |
+| Same-byte retry, success | 15 / 16 | 2,029 bytes | Successor |
+
+Each attempt wrote a new generation marker and a single 1,837-byte
+prepared prefix including the 96-byte terminator. The first two made no
+selector writes. The third wrote the three 80-byte selector slots; those
+did not consume append space. Each reopen returned the exact unrelated
+guard. This is not a bound for a filesystem closure, a media-stall result,
+or evidence that occupied ranges can be reused safely on the next import.
+
+Decoding the 64-byte `TFSPGH1` marker writes in both retained traces
+separates generation publication from the prepare. The setup ceiling was
+4,096. The three attempts wrote ceilings of 8,192, 12,288, and 16,384,
+respectively, even though neither failed attempt selected a successor.
+These are reservation ceilings, not the receipt generations or Store
+births in the table. The marker cost was already included in the measured
+2,029 bytes; do not charge it twice. See
+[the recovered ingest contract](../../../docs/design/recovered-ingest-drain.md#bind-receipt-authority-before-acknowledging-the-stream).
+
+| Pinned artifact | Revision or SHA-256 |
+| --- | --- |
+| Private test source | `tidefs/tidefs@dd5cb011b` |
+| Test-only diff against `tidefs/tidefs@fc71fa118` | `e106d8c944a005e7a73876224d66d20222c7281d2a2bd5caa9f6e9b05ce07210` |
+| Release test binary | `15fda809b5b6546dfd404f15cdd97bb2008a81ccd722dffd16d8c8a8c7f25a0a` |
+| Trace summary | `d2c6049d0e09c4cb2d62970856799df40144c310efc6ec7d7aec5dd8a6eb1219` |

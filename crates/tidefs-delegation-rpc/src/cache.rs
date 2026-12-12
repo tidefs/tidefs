@@ -45,6 +45,8 @@ pub struct VolumeCache {
 struct CacheState {
     frames: VecDeque<Entry>,
     limit: usize,
+    payload_limit: usize,
+    payload_bytes: usize,
 }
 impl CacheState {
     // A canonical frame reference does not include its pool. Every retained
@@ -62,33 +64,55 @@ impl CacheState {
         sibling: Option<FrameRef>,
         data: impl FnOnce() -> Box<[u8]>,
     ) {
-        if self.limit == 0 || self.payload(pool, &frame).is_some() {
+        let len = frame.payload_len as usize;
+        if self.limit == 0 || self.payload_limit == 0 || len > self.payload_limit
+            || self.payload(pool, &frame).is_some()
+        {
             return;
         }
-        // Drop the sole owner before allocating payload for a replacement.
-        if self.frames.len() == self.limit {
-            let front = &self.frames[0];
-            if self.limit > 1 && front.pool == pool && sibling == Some(front.frame) {
-                // Identities are unique: if the oldest is the sibling, the
-                // next-oldest is the first eligible victim.
-                self.frames.remove(1);
-            } else {
-                self.frames.pop_front();
+        if self.frames.capacity() < self.limit {
+            // Fund the entire table in advance, but allocate only after a fill.
+            self.frames.reserve_exact(self.limit - self.frames.len());
+            // These allocations must spend at most the table allowance even
+            // if a VecDeque implementation reserves more than requested.
+            if self.frames.capacity() > CACHE_FRAMES {
+                self.clear();
+                return;
             }
         }
-        self.frames.push_back(Entry {
-            pool,
-            frame,
-            data: data(),
-        });
+        while self.frames.len() == self.limit || self.payload_bytes > self.payload_limit - len {
+            let front = &self.frames[0];
+            let preserve = self.limit > 1 && front.pool == pool && sibling == Some(front.frame);
+            if preserve && self.frames.len() == 1 {
+                return;
+            }
+            // If the oldest is the sibling, the next-oldest is eligible.
+            self.remove(usize::from(preserve));
+        }
+        let data = data();
+        assert_eq!(len, data.len(), "verified payload length");
+        self.frames.push_back(Entry { pool, frame, data });
+        self.payload_bytes += len;
+    }
+
+    fn remove(&mut self, slot: usize) {
+        let entry = self.frames.remove(slot).expect("resident frame");
+        self.payload_bytes -= entry.data.len();
+    }
+
+    fn clear(&mut self) {
+        self.frames = VecDeque::new();
+        self.payload_bytes = 0;
     }
 }
 impl Default for VolumeCache {
     fn default() -> Self {
         Self {
             state: Mutex::new(CacheState {
-                frames: VecDeque::with_capacity(CACHE_FRAMES),
+                frames: VecDeque::new(),
                 limit: CACHE_FRAMES,
+                payload_limit: usize::MAX,
+                payload_bytes: 0,
             }),
         }
     }
@@ -97,6 +121,19 @@ impl VolumeCache {
     /// Full-size wire frames conservatively bound the resident payload.
     pub const MAX_RETAINED_PAYLOAD_BYTES: u64 =
         (CACHE_FRAMES * tidefs_canonical_frame::FRAME_BYTES) as u64;
+
+    /// Bound retained payload and entry-table allocation bytes together.
+    /// Excludes the fixed cache object, allocator overhead and private I/O.
+    pub fn with_resident_limit(bytes: usize) -> Self {
+        let mut cache = Self::default();
+        let state = cache.state.get_mut().expect("new cache lock");
+        let table = CACHE_FRAMES * std::mem::size_of::<Entry>();
+        state.payload_limit = bytes.saturating_sub(table);
+        if state.payload_limit == 0 {
+            state.limit = 0;
+        }
+        cache
+    }
 
     /// Set the retained payload budget (0..=32 frames). Zero retains no
     /// payload; authenticated reads still publish their private results.
@@ -108,8 +145,12 @@ impl VolumeCache {
         }
         let mut state = self.state.lock().map_err(|_| CacheReadError::Poisoned)?;
         state.limit = limit;
+        if limit == 0 {
+            state.clear();
+            return Ok(());
+        }
         while state.frames.len() > limit {
-            state.frames.pop_front();
+            state.remove(0);
         }
         Ok(())
     }
@@ -355,5 +396,78 @@ impl Drop for PreparedRead<'_> {
         if let Some(pin) = self.pin.take() {
             let _ = pin.complete();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, FRAME_BYTES};
+
+    #[test]
+    fn resident_limit_charges_table_and_long_payloads() {
+        const CELL: usize = 128 * 1024;
+        let cache = VolumeCache::with_resident_limit(CELL);
+        let pool = [1; 16];
+        let mut key = FrameKey {
+            kind: Kind::Data,
+            object: ObjectId([2; 16]),
+            dataset: DatasetId([3; 16]),
+            version: 1,
+            ordinal: 0,
+        };
+        let mut state = cache.state.lock().unwrap();
+        let mut refs = Vec::new();
+        for ordinal in 0..CACHE_FRAMES {
+            key.ordinal = ordinal as u64;
+            let bytes = [42; MAX_PAYLOAD];
+            let frame = tidefs_canonical_frame::encode_into(key, &bytes, &mut [0; FRAME_BYTES]).unwrap();
+            refs.push(frame);
+            state.insert(pool, frame, None, || Box::new(bytes));
+            assert!(state.payload_bytes + state.frames.capacity() * std::mem::size_of::<Entry>() <= CELL);
+        }
+        assert_eq!(state.frames.len(), 31);
+        assert!(state.payload(pool, &refs[0]).is_none());
+        state.insert(pool, refs[0], None, || vec![42; MAX_PAYLOAD].into_boxed_slice());
+        assert!(state.payload(pool, &refs[0]).is_some());
+        assert!(state.payload(pool, &refs[1]).is_none());
+        assert!(state.payload(pool, &refs[31]).is_some());
+        assert_eq!(state.payload_bytes, 31 * MAX_PAYLOAD);
+        drop(state);
+        cache.set_frame_limit(2).unwrap();
+        assert_eq!(cache.state.lock().unwrap().payload_bytes, 2 * MAX_PAYLOAD);
+        cache.set_frame_limit(0).unwrap();
+        let state = cache.state.lock().unwrap();
+        assert_eq!((state.payload_bytes, state.frames.capacity()), (0, 0));
+    }
+
+    #[test]
+    fn entry_table_follows_admitted_fills_and_zero_limit() {
+        let cache = VolumeCache::default();
+        let capacity = || cache.state.lock().unwrap().frames.capacity();
+        assert_eq!(capacity(), 0);
+        let pool = [1; 16];
+        let key = FrameKey {
+            kind: Kind::Data,
+            object: ObjectId([2; 16]),
+            dataset: DatasetId([3; 16]),
+            version: 1,
+            ordinal: 7,
+        };
+        let bytes = [42; 64];
+        let frame = tidefs_canonical_frame::encode_into(key, &bytes, &mut [0; FRAME_BYTES]).unwrap();
+        cache.set_frame_limit(0).unwrap();
+        cache.state.lock().unwrap().insert(pool, frame, None, || panic!("retention denied"));
+        assert_eq!(capacity(), 0);
+
+        cache.set_frame_limit(2).unwrap();
+        assert_eq!(capacity(), 0);
+        cache.state.lock().unwrap().insert(pool, frame, None, || Box::new(bytes));
+        assert_eq!(capacity(), 2);
+        cache.state.lock().unwrap().insert(pool, frame, None, || panic!("already present"));
+        assert_eq!(capacity(), 2);
+        cache.set_frame_limit(0).unwrap();
+        assert_eq!(capacity(), 0);
+        assert!(cache.state.lock().unwrap().payload(pool, &frame).is_none());
     }
 }

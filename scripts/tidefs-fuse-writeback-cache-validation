@@ -11,7 +11,7 @@ build phase during harness-only edit loops.
 
 Common harness options:
   --tidefsctl-bin PATH Already-built canonical TideFS lifecycle binary
-  --kernel-img PATH    Already-built Linux 7.0 bzImage
+  --kernel-img PATH    Already-built the pinned stable Linux bzImage
   --module-dir DIR     Optional module directory when FUSE is modular
   --validation-dir DIR   Write boot logs and summary
   --timeout SECONDS    Per-boot timeout

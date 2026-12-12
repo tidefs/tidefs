@@ -1,12 +1,12 @@
 # TideFS: pool creation on loop block devices QEMU validation (#6065).
-# Boots a Linux 7.0 QEMU guest, provisions two loop block devices from
+# Boots a pinned stable Linux QEMU guest, provisions two loop block devices from
 # file-backed images, verifies kernel-reported device sizes, then exercises
 # pool create (tidefsctl pool create), label scan, and pool import.
 # Validation tier: qemu-guest (loop-device provisioning plus pool
 # create/scan/import exercised against tidefsctl).
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
   tidefsPackage,
 }:
 
@@ -16,7 +16,7 @@ let
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     TIDEFSCTL="${tidefsPackage}/bin/tidefsctl"
 
@@ -30,7 +30,7 @@ let
 Usage: tidefs-pool-create-blockdev-validation [--timeout SECONDS] [--keep-tmp]
 
 Produce tier-classified TideFS pool creation validation on loop
-block devices in a reproducible Nix/QEMU Linux 7.0 environment.
+block devices in a reproducible Nix/QEMU the pinned stable Linux environment.
 
 Operations:
   1. Loop device provisioning (two file-backed loop devices)

@@ -50,21 +50,25 @@ pub(crate) fn root_authentication_code(
     key: RootAuthenticationKey,
 ) -> RootAuthenticationCode {
     let mut hasher = blake3::Hasher::new_keyed(&key.as_bytes32());
-    hasher.update(ROOT_AUTHENTICATION_ROOT_DOMAIN);
-    hasher.update(&FILESYSTEM_FORMAT_VERSION.to_le_bytes());
-    hasher.update(&authentication.record_version.to_le_bytes());
-    hasher.update(&authentication.algorithm_suite_id.to_le_bytes());
-    hasher.update(&authentication.policy_epoch.to_le_bytes());
-    hasher.update(&root.slot.to_le_bytes());
-    hasher.update(&root.transaction_id.to_le_bytes());
-    hasher.update(&root.generation.to_le_bytes());
-    hasher.update(&root.next_inode_id.to_le_bytes());
-    hasher.update(&root.inode_count.to_le_bytes());
-    hasher.update(&root.superblock_checksum.get().to_le_bytes());
-    hasher.update(&root.manifest_checksum.get().to_le_bytes());
-    hasher.update(&root.manifest_entry_count.to_le_bytes());
-    hasher.update(&authentication.superblock_digest.as_bytes32());
-    hasher.update(&authentication.manifest_digest.as_bytes32());
+    crate::root_authentication_wire::RootTranscript {
+        format_version: FILESYSTEM_FORMAT_VERSION,
+        record_version: authentication.record_version,
+        algorithm_suite: authentication.algorithm_suite_id,
+        policy_epoch: authentication.policy_epoch,
+        slot: root.slot,
+        transaction: root.transaction_id,
+        generation: root.generation,
+        next_inode: root.next_inode_id,
+        inode_count: root.inode_count,
+        superblock_checksum: root.superblock_checksum.get(),
+        manifest_checksum: root.manifest_checksum.get(),
+        manifest_entries: root.manifest_entry_count,
+        superblock_digest: &authentication.superblock_digest.as_bytes32(),
+        manifest_digest: &authentication.manifest_digest.as_bytes32(),
+    }
+    .feed(|bytes| {
+        hasher.update(bytes);
+    });
     RootAuthenticationCode::from_bytes32(*hasher.finalize().as_bytes())
 }
 
@@ -117,102 +121,62 @@ pub(crate) fn validate_root_authentication_record(
 }
 
 pub(crate) fn encode_root_commit(root: &RootCommitRecord) -> Vec<u8> {
+    use crate::root_authentication_wire::{Authentication, Commit};
+
     let mut out = Vec::new();
-    out.extend_from_slice(&ROOT_COMMIT_MAGIC);
-    push_u16(&mut out, FILESYSTEM_FORMAT_VERSION);
-    push_u16(&mut out, ROOT_COMMIT_RESERVED);
-    push_u64(&mut out, root.slot);
-    push_u64(&mut out, root.transaction_id);
-    push_u64(&mut out, root.generation);
-    push_u64(&mut out, root.next_inode_id);
-    push_u64(&mut out, root.inode_count);
-    push_u64(&mut out, root.superblock_checksum.get());
-    push_u64(&mut out, root.manifest_checksum.get());
-    push_u64(&mut out, root.manifest_entry_count);
-    if let Some(authentication) = root.root_authentication {
-        out.extend_from_slice(&ROOT_AUTHENTICATION_MAGIC);
-        push_u16(&mut out, authentication.record_version);
-        push_u16(&mut out, authentication.algorithm_suite_id);
-        push_u64(&mut out, authentication.policy_epoch);
-        out.extend_from_slice(&authentication.superblock_digest.as_bytes32());
-        out.extend_from_slice(&authentication.manifest_digest.as_bytes32());
-        out.extend_from_slice(&authentication.authentication_code.as_bytes32());
-    }
+    Commit {
+        slot: root.slot,
+        transaction: root.transaction_id,
+        generation: root.generation,
+        next_inode: root.next_inode_id,
+        inode_count: root.inode_count,
+        superblock_checksum: root.superblock_checksum.get(),
+        manifest_checksum: root.manifest_checksum.get(),
+        manifest_entries: root.manifest_entry_count,
+        authentication: root.root_authentication.map(|auth| Authentication {
+            record_version: auth.record_version,
+            algorithm_suite: auth.algorithm_suite_id,
+            policy_epoch: auth.policy_epoch,
+            superblock_digest: auth.superblock_digest.as_bytes32(),
+            manifest_digest: auth.manifest_digest.as_bytes32(),
+            code: auth.authentication_code.as_bytes32(),
+        }),
+    }.encode(|bytes| out.extend_from_slice(bytes));
     out
 }
 
 pub(crate) fn decode_root_commit(bytes: &[u8]) -> Result<RootCommitRecord> {
-    let mut decoder = Decoder::new("local filesystem root commit", bytes);
-    decoder.expect_magic(ROOT_COMMIT_MAGIC)?;
-    let version = decoder.read_u16()?;
-    if version > FILESYSTEM_FORMAT_VERSION {
-        return Err(FileSystemError::FormatVersionIncompatible {
-            running_version: FILESYSTEM_FORMAT_VERSION,
-            filesystem_min: version,
-            filesystem_max: version,
-        });
-    }
-    if version != FILESYSTEM_FORMAT_VERSION {
-        return Err(FileSystemError::Decode {
-            object: "local filesystem root commit",
-            reason: "unsupported format version",
-        });
-    }
-    if decoder.read_u16()? != ROOT_COMMIT_RESERVED {
-        return Err(FileSystemError::Decode {
-            object: "local filesystem root commit",
-            reason: "reserved field is non-zero",
-        });
-    }
-    let slot = decoder.read_u64()?;
-    if slot >= FILESYSTEM_ROOT_SLOT_COUNT {
-        return Err(FileSystemError::Decode {
-            object: "local filesystem root commit",
-            reason: "root slot is outside the root-slot ring",
-        });
-    }
-    let transaction_id = decoder.read_u64()?;
-    let generation = decoder.read_u64()?;
-    let next_inode_id = decoder.read_u64()?;
-    let inode_count = decoder.read_u64()?;
-    let superblock_checksum = IntegrityDigest64(decoder.read_u64()?);
-    let (manifest_checksum, manifest_entry_count, root_authentication) = if decoder.is_finished() {
-        (IntegrityDigest64::ZERO, 0, None)
-    } else {
-        let manifest_checksum = IntegrityDigest64(decoder.read_u64()?);
-        let manifest_entry_count = decoder.read_u64()?;
-        let root_authentication = if decoder.is_finished() {
-            None
-        } else {
-            decoder.expect_magic(ROOT_AUTHENTICATION_MAGIC)?;
-            let record_version = decoder.read_u16()?;
-            let algorithm_suite_id = decoder.read_u16()?;
-            let policy_epoch = decoder.read_u64()?;
-            let superblock_digest = digest_from_decoder(&mut decoder)?;
-            let manifest_digest = digest_from_decoder(&mut decoder)?;
-            let authentication_code = root_authentication_code_from_decoder(&mut decoder)?;
-            Some(RootAuthenticationRecord {
-                record_version,
-                algorithm_suite_id,
-                policy_epoch,
-                superblock_digest,
-                manifest_digest,
-                authentication_code,
-            })
-        };
-        (manifest_checksum, manifest_entry_count, root_authentication)
-    };
-    decoder.finish()?;
+    use crate::root_authentication_wire::{Commit, FrameError};
+
+    let wire = Commit::decode(bytes)
+        .map_err(|error| match error {
+            FrameError::FutureVersion(version) => FileSystemError::FormatVersionIncompatible {
+                running_version: FILESYSTEM_FORMAT_VERSION,
+                filesystem_min: version,
+                filesystem_max: version,
+            },
+            FrameError::Invalid(reason) => FileSystemError::Decode {
+                object: "local filesystem root commit",
+                reason,
+            },
+        })?;
     Ok(RootCommitRecord {
-        slot,
-        transaction_id,
-        generation,
-        next_inode_id,
-        inode_count,
-        superblock_checksum,
-        manifest_checksum,
-        manifest_entry_count,
-        root_authentication,
+        slot: wire.slot,
+        transaction_id: wire.transaction,
+        generation: wire.generation,
+        next_inode_id: wire.next_inode,
+        inode_count: wire.inode_count,
+        superblock_checksum: IntegrityDigest64(wire.superblock_checksum),
+        manifest_checksum: IntegrityDigest64(wire.manifest_checksum),
+        manifest_entry_count: wire.manifest_entries,
+        root_authentication: wire.authentication.map(|auth| RootAuthenticationRecord {
+            record_version: auth.record_version,
+            algorithm_suite_id: auth.algorithm_suite,
+            policy_epoch: auth.policy_epoch,
+            superblock_digest: RootAuthenticationDigest::from_bytes32(auth.superblock_digest),
+            manifest_digest: RootAuthenticationDigest::from_bytes32(auth.manifest_digest),
+            authentication_code: RootAuthenticationCode::from_bytes32(auth.code),
+        }),
     })
 }
 
@@ -1790,10 +1754,6 @@ impl<'a> Decoder<'a> {
         let slice = &self.bytes[self.offset..end];
         self.offset = end;
         Ok(slice)
-    }
-
-    fn is_finished(&self) -> bool {
-        self.offset == self.bytes.len()
     }
 
     fn remaining(&self) -> usize {

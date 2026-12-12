@@ -1,17 +1,17 @@
 # TideFS: kernel-mode mount namespace, bind-mount, and remount validation.
 #
-# Boots a Linux 7.0 kernel with kmod-posix-vfs, mounts TideFS, then
+# Boots a pinned stable Linux kernel with kmod-posix-vfs, mounts TideFS, then
 # exercises: remount (ro↔rw), bind mount, mount propagation (shared subtree
 # peer test), recursive bind mount, and clean teardown of all mounts.
 # Verifies dmesg remains free of WARNING/BUG/panic indicators.
 #
-# Validation tier: Tier 5 mounted Linux 7.0 kernel VFS (with bootstrap mode
+# Validation tier: Tier 5 mounted the pinned stable Linux kernel VFS (with bootstrap mode
 # qualifying as Tier 4 Kbuild+QEMU module-load plus Tier 5 VFS-operation
 # dispatch for the mount-namespace surface).
 #
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
 }:
 
 let
@@ -20,9 +20,9 @@ let
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
-    MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+    MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
     POSIX_VFS_KO="''${TIDEFS_KERNEL_VFS_MODULE_KO:-}"
 
     TMPDIR="''${TIDEFS_MOUNT_NS_TMPDIR:-/tmp/tidefs-mount-namespace}"
@@ -33,7 +33,7 @@ let
 Usage: tidefs-kmod-mount-namespace-validation [--timeout SECONDS] [--keep-tmp]
 
 Validate kmod-posix-vfs mount namespace behavior: remount flags, bind mounts,
-mount propagation, and teardown in a Linux 7.0 QEMU guest.
+mount propagation, and teardown in a pinned stable Linux QEMU guest.
 
 Options:
   --timeout SECONDS    QEMU boot timeout (default: $TIMEOUT_SEC)

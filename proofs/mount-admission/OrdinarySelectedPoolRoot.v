@@ -1,0 +1,54 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Arith Bool PeanoNat.
+
+(* Inventory identity and physical adjacency are checked before this
+   decision; intact represents the selected receipt's length and digest. *)
+Definition select (receipt current : nat) (adjacent : option nat)
+    (prepare : bool) (intact : nat -> bool) : option nat :=
+  let candidate := if current <? receipt then Some current else
+    if prepare && (receipt <? current) then
+      match adjacent with
+      | Some root => if S root =? receipt then Some root else None
+      | None => None
+      end else None in
+  match candidate with
+  | Some root => if intact root then Some root else None
+  | None => None
+  end.
+
+Theorem newer_unselected_root_cannot_hide_exact_selected_pair r current intact :
+  S r < current -> intact r = true ->
+  select (S r) current (Some r) true intact = Some r.
+Proof.
+  intros H E. unfold select; cbn [andb].
+  rewrite (proj2 (Nat.ltb_ge _ _) (Nat.lt_le_incl _ _ H)).
+  now rewrite (proj2 (Nat.ltb_lt _ _) H), Nat.eqb_refl, E.
+Qed.
+
+Theorem damaged_selected_pair_does_not_fall_back r current intact :
+  S r < current -> intact r = false ->
+  select (S r) current (Some r) true intact = None.
+Proof.
+  intros H E. unfold select; cbn [andb].
+  rewrite (proj2 (Nat.ltb_ge _ _) (Nat.lt_le_incl _ _ H)).
+  now rewrite (proj2 (Nat.ltb_lt _ _) H), Nat.eqb_refl, E.
+Qed.
+
+Theorem unpaired_older_root_cannot_replace_selected_pair r receipt current intact :
+  receipt < current -> S r <> receipt ->
+  select receipt current (Some r) true intact = None.
+Proof.
+  intros H E. unfold select; cbn [andb].
+  rewrite (proj2 (Nat.ltb_ge _ _) (Nat.lt_le_incl _ _ H)).
+  now rewrite (proj2 (Nat.ltb_lt _ _) H), (proj2 (Nat.eqb_neq _ _) E).
+Qed.
+Theorem unanimous_older_selectors_do_not_authorize_recovery r current intact :
+  S r < current -> select (S r) current (Some r) false intact = None.
+Proof.
+  intros H. unfold select.
+  now rewrite (proj2 (Nat.ltb_ge _ _) (Nat.lt_le_incl _ _ H)).
+Qed.
+Print Assumptions unanimous_older_selectors_do_not_authorize_recovery.
+Print Assumptions newer_unselected_root_cannot_hide_exact_selected_pair.
+Print Assumptions damaged_selected_pair_does_not_fall_back.
+Print Assumptions unpaired_older_root_cannot_replace_selected_pair.

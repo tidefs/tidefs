@@ -297,3 +297,23 @@ Proof. reflexivity. Qed.
 
 Print Assumptions dataset_byte_is_not_a_payload_cell.
 Print Assumptions same_dataset_lock_survives_count_file_replacement.
+
+(* History can use only headroom after the incoming resident is funded.
+   Refusal preserves the history already charged and the resident result. *)
+Definition history_growth room current requested :=
+  if requested <=? room then current + requested else current.
+
+Theorem history_growth_fits_room room current requested :
+  history_growth room current requested <= current + room.
+Proof.
+  unfold history_growth. destruct (requested <=? room) eqn:E;
+    [apply Nat.leb_le in E |]; lia.
+Qed.
+
+Theorem history_refusal_keeps_funded_resident room current requested resident :
+  room < requested ->
+  resident + history_growth room current requested = resident + current.
+Proof. intro H. unfold history_growth. now rewrite (proj2 (Nat.leb_gt _ _) H). Qed.
+
+Print Assumptions history_growth_fits_room.
+Print Assumptions history_refusal_keeps_funded_resident.

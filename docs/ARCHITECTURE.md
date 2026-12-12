@@ -7,16 +7,14 @@ This document is the current source-ownership map and architecture verdict for
 all four Product Contract modes. Its implemented source map is most complete
 for the selected local mounted-filesystem carrier; the cross-mode sections
 below select the target owners that later block and clustered carriers must
-reuse rather than building parallel stores. Its source evidence is the
-workspace member list in `Cargo.toml`, package manifests, current runtime call
-paths, `README.md`, completed local-carrier issue #2388, and live architecture
-issue #2432.
+reuse rather than building parallel stores. Check the workspace manifests
+and actual carrier call paths before relying on a source description.
 
 This map is not a capability claim. TideFS remains pre-alpha and does not claim
 production readiness, POSIX completeness, kernel residency, complete block or
 cluster modes, performance validation, or superiority to another filesystem.
 Ordinary development comes from the product contract, this architecture,
-current source, and live issues and pull requests. Claims and generated claim
+current source, and the [product backlog](PRODUCT_BACKLOG.md#delivery-order). Claims and generated claim
 output apply only when deciding what TideFS may publish; they do not select or
 block ordinary implementation work.
 
@@ -102,7 +100,7 @@ The selected dependency and authority direction is:
    topology, import-lock, activation, and export admission. They do not select
    dataset roots, replay dataset transactions, or serve data.
 2. `tidefs-local-object-store::Pool` owns physical device/object I/O,
-   placement, receipts, allocation, live physical capacity/admission, integrity,
+   physical placement, receipts, allocation, live physical capacity/admission, integrity,
    and durable sync. It remains unaware of filesystem paths, inodes, volume
    geometry, FUSE, ublk, or cluster membership semantics.
 3. One shared Pool-backed dataset runtime owns the opened `Pool`, pool identity
@@ -128,7 +126,7 @@ The selected dependency and authority direction is:
 6. Local mode invokes the shared runtime directly and has no membership,
    remote lease, remote leader, or network dependency. Clustered mode wraps
    the same catalog and dataset engines with committed membership, ownership
-   and fencing epochs, placement, replication, handoff, and recovery. It does
+   and fencing epochs, domain inventory, remote execution, handoff, and recovery. It does
    not define a second catalog, dataset format, object store, or local hot path.
 
 `Pool` is therefore too low to own the catalog, while a filesystem engine is
@@ -149,6 +147,35 @@ independent owners of one imported pool, and a residency transition must
 quiesce and hand off that authority explicitly. Kernel residency therefore
 does not introduce a second format or semantic engine, and it must not require
 an always-running userspace runtime.
+
+### Shared code and dataset policy
+
+The [placement contract](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md)
+separates **what a dataset requires** from **where the Pool puts bytes**.
+This is the target division of work. Pool properties still select physical
+redundancy in the ordinary implementation. A “mirrored ublk” test identifies
+the tested volume and media, not a mirroring function in ublk.
+
+| Share this implementation | Keep this code at its boundary |
+| --- | --- |
+| Catalog resolution of dataset identity, policy, lineage, and revision | CLI parses and renders. Neither a node nor a carrier supplies a second default. |
+| Verified immutable ranges, logical holes, content identity, and copy-on-write page operations where their semantics agree | Filesystems own names, permissions, hard links, EOF, and directory dependencies. Volumes own block alignment, capacity, discard, and resize. Do not model a volume as an inode. |
+| Runtime conflict order, admission, dirty credit, pins, and the durable cut covering each request | The engines specify the actual effects and dependencies. FUSE tracks kernel references and writeback. Block queues preserve preflush and FUA ordering. Guest and native front ends own buffer lifetimes and completion. |
+| One layout validator, placement planner, reservation and receipt rules, selection, replay, and safe retirement | A member executes local I/O. A peer transports operations under committed authority. A node cannot choose another layout. |
+| One verified read and repair decision for a selected reference | A cache owns residency and eviction. A transport owns delivery. Neither certifies freshness, placement, or durable completion. |
+
+Use the same code for the same decision. For example, both engines should
+submit immutable dependencies to `PoolRuntime`. Pool should answer whether
+they can share a prepare barrier from the exact per-member quote. Do not
+copy `has_complete_raw_protection_mirror` into more semantic callers. Keep
+the actual ordering and error mapping of each operation explicit. Share
+pure format and decision code across execution domains where possible,
+without imposing userspace services on a kernel or a cluster on a local mount.
+
+Use the [adaptive storage design](design/adaptive-storage.md) to choose
+representations and execution strategies within these boundaries, and the
+[implementation tasks](PRODUCT_BACKLOG.md#shared-storage-implementation)
+to take a change through both its normal and failure paths.
 
 ### Canonical Pool And Dataset Roots
 
@@ -875,7 +902,7 @@ removal still gets its own focused manifest/build check before landing.
 ## Maintenance Rule
 
 Update this file when app or crate ownership changes in the workspace. Keep it
-current: route implementation gaps to live GitHub issues and update the target
+current: route implementation gaps to the product backlog and update the target
 disposition when a real consumer changes. Use claims and generated claim output
 only for publication decisions, not as an ordinary work queue or architecture
 owner.

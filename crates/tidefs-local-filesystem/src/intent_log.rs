@@ -13,6 +13,7 @@ use crate::encoding::*;
 use crate::error::FileSystemError;
 use crate::object_keys::*;
 use crate::records::NamespaceCreateIntentRecord;
+use crate::root_authentication_wire::{sync_range_intent, KIND_SYNC_WRITE_RANGE};
 use crate::types::{CommittedRootSummary, InodeRecord, NamespaceEntry};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -369,7 +370,6 @@ pub struct IntentLogEntry {
 }
 
 // Entry-kind discriminant tags for the binary format.
-const KIND_SYNC_WRITE_RANGE: u8 = 1;
 const KIND_ODSYNC_DATA_RANGE: u8 = 2;
 const KIND_FSYNC_DIRTY_DRAIN: u8 = 3;
 const KIND_SHARED_MMAP_MSYNC: u8 = 4;
@@ -460,6 +460,19 @@ fn decode_namespace_create_intent(
 }
 
 fn try_encode_intent_log_entry(entry: &IntentLogEntry) -> Result<Vec<u8>> {
+    if let IntentLogEntryKind::SyncWriteRange {
+        inode_id, offset, length, payload_digest, base_data_version, data_version,
+    } = &entry.entry_kind
+    {
+        return Ok(sync_range_intent(
+            entry.entry_id,
+            entry.timestamp_ns,
+            [entry.root_anchor.transaction_id, entry.root_anchor.generation,
+                entry.root_anchor.manifest_checksum.0],
+            [inode_id.get(), *offset, *length, payload_digest.0],
+            [*base_data_version, *data_version],
+        ).to_vec());
+    }
     let mut out = Vec::new();
     out.extend_from_slice(&INTENT_LOG_MAGIC_BYTES);
     push_u16(&mut out, INTENT_LOG_ENTRY_VERSION);
@@ -474,22 +487,7 @@ fn try_encode_intent_log_entry(entry: &IntentLogEntry) -> Result<Vec<u8>> {
 
     // kind-specific body
     match &entry.entry_kind {
-        IntentLogEntryKind::SyncWriteRange {
-            inode_id,
-            offset,
-            length,
-            payload_digest,
-            base_data_version,
-            data_version,
-        } => {
-            out.push(KIND_SYNC_WRITE_RANGE);
-            push_u64(&mut out, inode_id.get());
-            push_u64(&mut out, *offset);
-            push_u64(&mut out, *length);
-            push_u64(&mut out, payload_digest.0);
-            push_u64(&mut out, *base_data_version);
-            push_u64(&mut out, *data_version);
-        }
+        IntentLogEntryKind::SyncWriteRange { .. } => unreachable!("encoded above"),
         IntentLogEntryKind::OdsyncDataRange {
             inode_id,
             offset,
@@ -591,14 +589,31 @@ fn decode_intent_log_entry(bytes: &[u8]) -> Result<IntentLogEntry> {
 
     let kind_byte = decoder.read_u8()?;
     let entry_kind = match kind_byte {
-        KIND_SYNC_WRITE_RANGE => IntentLogEntryKind::SyncWriteRange {
-            inode_id: InodeId::new(decoder.read_u64()?),
-            offset: decoder.read_u64()?,
-            length: decoder.read_u64()?,
-            payload_digest: IntegrityDigest64(decoder.read_u64()?),
-            base_data_version: decoder.read_u64()?,
-            data_version: decoder.read_u64()?,
-        },
+        KIND_SYNC_WRITE_RANGE => {
+            let range = crate::root_authentication_wire::decode_sync_range_intent(bytes)
+                .ok_or(FileSystemError::Decode {
+                    object: "intent log entry",
+                    reason: "invalid synchronous range record",
+                })?;
+            let [transaction_id, generation, manifest_checksum] = range.root;
+            return Ok(IntentLogEntry {
+                entry_id: range.entry,
+                timestamp_ns: range.timestamp,
+                root_anchor: IntentLogRootAnchor {
+                    transaction_id,
+                    generation,
+                    manifest_checksum: IntegrityDigest64(manifest_checksum),
+                },
+                entry_kind: IntentLogEntryKind::SyncWriteRange {
+                    inode_id: InodeId::new(range.inode),
+                    offset: range.offset,
+                    length: range.length,
+                    payload_digest: IntegrityDigest64(range.digest),
+                    base_data_version: range.base,
+                    data_version: range.generation,
+                },
+            });
+        }
         KIND_ODSYNC_DATA_RANGE => IntentLogEntryKind::OdsyncDataRange {
             inode_id: InodeId::new(decoder.read_u64()?),
             offset: decoder.read_u64()?,

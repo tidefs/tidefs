@@ -1,0 +1,950 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+import hashlib
+import mmap
+import re
+import os
+import runpy
+import shutil
+import subprocess as sp
+import struct
+import time
+import sys
+from pathlib import Path
+
+if len(sys.argv) not in (8, 9):
+    raise SystemExit('usage: run.py source cli kernel vfs busybox work evidence [block]')
+src, cli, kernel, vfs, bb, work, evidence = map(Path, sys.argv[1:8])
+block = Path(sys.argv[8]) if len(sys.argv) == 9 else None
+init = Path(__file__).with_name('init')
+runtime = runpy.run_path(str(src / 'validation/power-cut/run.py'))['elf_runtime_paths']
+tree = work / 'init'
+for directory in ('bin', 'dev', 'proc', 'sys', 'work', 'run', 'mnt', 'child', 'native', 'etc'):
+    (tree / directory).mkdir(parents=True, exist_ok=True)
+for source, dest in [(cli, 'bin/tidefsctl'), (bb, 'bin/busybox'), (vfs, 'vfs.ko'), (init, 'init')]:
+    shutil.copyfile(source, tree / dest)
+    (tree / dest).chmod(0o755)
+if block is not None:
+    shutil.copyfile(block, tree / 'block.ko')
+(tree / 'bin/sh').symlink_to('busybox')
+for helper in ('check-root', 'check-sparse', 'check-write', 'check-directory', 'check-growth'):
+    sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
+            init.with_name(f'{helper}.c'), '-o', tree / 'bin' / helper], check=True)
+sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror',
+        init.with_name('fold-cut.c'), '-ldl', '-o', tree / 'fold-cut.so'], check=True)
+for library in runtime(cli):
+    target = tree / library.relative_to('/')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(library, target)
+    target.chmod(0o755)
+archive = work / 'initrd.cpio'
+with archive.open('xb') as f:
+    names = ['./' + str(p.relative_to(tree)) for p in sorted(tree.rglob('*'))]
+    sp.run(['cpio', '--null', '--quiet', '-o', '-H', 'newc'], cwd=tree,
+           input=('\0'.join(names) + '\0').encode(), stdout=f, check=True)
+sp.run(['gzip', '-1', archive], check=True)
+def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=100):
+    args = ['qemu-system-x86_64', '-machine', 'q35,accel=kvm', '-cpu', 'host', '-smp', '2', '-m', '768',
+            '-no-user-config', '-nodefaults', '-display', 'none', '-nic', 'none', '-monitor', 'none',
+            '-serial', 'stdio', '-no-reboot', '-kernel', kernel, '-initrd', work / 'initrd.cpio.gz',
+            '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 bdev_allow_write_mounted=0 '
+                       f'tidefs_phase={phase} tidefs_shape={shape} {extra}',
+            '-drive', f'if=none,id=member,format=raw,file={fault or disk},cache=none,werror=report',
+            '-device', 'virtio-blk-pci,drive=member,serial=tfs-m3-named-qa']
+    prefix = '' if shape == 'inline' else f'{shape}-'
+    console = evidence / f'{prefix}{evidence_name or phase}.console'
+    marker = {'cut': 'M3:ordinary-native-write-ack',
+              'blockwrite': 'M3:ordinary-block-write-ack',
+              'publishfault': 'M3:ordinary-block-publication-fenced',
+              'foldcut': 'M3:ordinary-fold-before-head-retire',
+              'foldretire': 'M3:ordinary-foldretire-cut',
+              'whole': 'M3:ordinary-whole-cut',
+              'wholefold': 'M3:ordinary-wholefold-cut',
+              'wholefault': 'M3:ordinary-wholefault-cut',
+              'repairwrite': 'M3:ordinary-repairwrite-cut',
+              'repairseal': 'M3:ordinary-repairseal-cut',
+              'partfault': 'M3:ordinary-partfault-cut',
+              'partnext': 'M3:ordinary-partnext-cut',
+              'growlive': 'M3:ordinary-growlive-cut',
+              'growfault': 'M3:ordinary-growfault-cut',
+              'growrepair': 'M3:ordinary-growrepair-cut',
+              'dircreate': 'M3:ordinary-dircreate-cut',
+              'dirfault': 'M3:ordinary-dirfault-cut',
+              'dirrepair': 'M3:ordinary-dirrepair-cut',
+              'metasync': 'M3:ordinary-metasync-cut',
+              'metasyncfault': 'M3:ordinary-metasyncfault-cut',
+              'metarepair': 'M3:ordinary-metarepair-cut',
+              'live': 'M3:ordinary-live-cut',
+              'livefault': 'M3:ordinary-livefault-cut',
+              'foldretirefault': 'M3:ordinary-foldretirefault-cut',
+              'resumezero': 'M3:ordinary-native-resume-ack',
+              'resumeone': 'M3:ordinary-native-resume-ack',
+              'fault': 'M3:ordinary-native-write-fenced',
+              'partial': 'M3:ordinary-native-write-fenced'}.get(phase)
+    with console.open('xb') as f:
+        if marker is None:
+            sp.run(args, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, timeout=seconds, check=True)
+        else:
+            with sp.Popen(args, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT) as vm:
+                try:
+                    deadline = time.monotonic() + seconds
+                    while time.monotonic() < deadline and vm.poll() is None:
+                        if (marker + '\r\n').encode() in console.read_bytes():
+                            break
+                        time.sleep(0.02)
+                    else:
+                        raise RuntimeError(console.read_text(errors='replace')[-6000:])
+                finally:
+                    vm.kill()
+                    vm.wait(timeout=10)
+    output = console.read_text(errors='replace')
+    if phase == 'native':
+        assert output.splitlines().count('M3:ordinary-native-mounted-and-read') == 1, output[-6000:]
+    if marker is not None:
+        assert output.splitlines().count(marker) == 1, output[-6000:]
+        if phase in ('fault', 'partial'):
+            assert 'M3:ordinary-native-write-ack' not in output, output[-6000:]
+            assert 'I/O error, dev vda' in output, output[-6000:]
+        assert 'M3:exit=' not in output, output[-6000:]
+    else:
+        assert output.splitlines().count(f'M3:ordinary-named-{phase}-verified') == 1, output[-6000:]
+        assert output.splitlines().count('M3:exit=0') == 1, output[-6000:]
+    assert not any(x in output for x in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall')), output[-6000:]
+    return output
+
+
+def u64(image, at):
+    return struct.unpack_from('<Q', image, at)[0]
+
+
+def fixture_targets(image, shape):
+    # The fixture has a unique inode count for each shape. Use its last
+    # signed root and selected manifest to target actual dependency bytes.
+    # This is intentionally not an alternate admission reader.
+    num_inodes = {'inline': 3, 'indexed': 163, 'sparse': 4}[shape]
+    candidates = []
+    at = image.find(b'VLOSREC1')
+    while at >= 0:
+        body = at + 96
+        if image[at + 12:at + 16] == b'\x60\0\0\0' and body + 192 <= len(image):
+            candidates.append((at, body))
+        at = image.find(b'VLOSREC1', at + 8)
+    roots = [(at, body) for at, body in candidates
+             if image[body:body + 8] == b'VFSROOT1' and u64(image, at + 24) == 192
+             and u64(image, body + 44) == num_inodes]
+    _, root = max(roots, key=lambda row: u64(image, row[0] + 16))
+    def current_dep(magic, checksum, key=None):
+        matching = [(at, body) for at, body in candidates
+                    if image[body:body + 8] == magic and u64(image, at + 32) == checksum
+                    and (key is None or image[at + 56:at + 88] == key)]
+        return max(matching, key=lambda row: u64(image, row[0] + 16))
+
+    _, superblock = current_dep(b'VLFSHEAD', u64(image, root + 52))
+    manifest_at, manifest = current_dep(b'VLFSPLAN', u64(image, root + 60))
+    end = manifest + u64(image, manifest_at + 24)
+    rows = range(manifest + 36, end, 44)
+    if shape == 'indexed':
+        directory_pages = [current_dep(b'VFSDPAGE', u64(image, row + 36), image[row + 4:row + 36])[1]
+                           for row in rows if image[row:row + 2] == b'\x08\x00']
+        # Force tests to cover a real branch, not merely an indexed leaf.
+        assert len(directory_pages) >= 3
+        yield 'directory-branch', next(body for body in directory_pages if image[body + 24] > 1)
+        yield 'directory-leaf', next(body for body in directory_pages if image[body + 24] == 1)
+    elif shape == 'sparse':
+        # Two separated nonzero writes must leave absent grains, rather than
+        # allocating and storing a dense all-zero middle. Select the last
+        # actual chunk from the signed manifest for the negative boot.
+        layouts = [current_dep(b'VFSCMAN2', u64(image, row + 36), image[row + 4:row + 36])[1]
+                   for row in rows if image[row:row + 2] == b'\x04\x00']
+        sparse = next(body for body in layouts if u64(image, body + 28) == 3 * 131072 + 21)
+        assert u64(image, sparse + 44) == 2
+        assert [u64(image, sparse + 52 + i * 40) for i in range(2)] == [0, 3]
+        checksum = u64(image, sparse + 52 + 40 + 24)
+        row = next(i for i in rows if image[i:i + 2] == b'\x05\x00' and u64(image, i + 36) == checksum)
+        _, payload = current_dep(b'VFSCHNK1', checksum, image[row + 4:row + 36])
+        assert u64(image, payload + 28) == 3
+        yield 'last-data-chunk', payload
+    else:
+        yield 'superblock', superblock
+        yield 'manifest', manifest
+        for tag, role, magic in [('inode', 2, b'VFSINOD1'), ('directory', 3, b'VFSDIRS1'),
+                                 ('content-layout', 4, b'VFSCMAN2'), ('content-chunk', 5, b'VFSCHNK1')]:
+            row = next(i for i in rows if image[i:i + 2] == bytes((role, 0)))
+            _, payload = current_dep(magic, u64(image, row + 36), image[row + 4:row + 36])
+            yield tag, payload
+
+
+def staged(after, start, entry_id, offset, expected):
+    def raw(at, size):
+        assert after[at:at + 8] == b'VLOSREC1'
+        assert u64(after, at + 24) == size
+        return at + 96 + size + 16 + 112
+    entry = raw(start, len(expected))
+    assert after[start + 96:start + 96 + len(expected)] == expected
+    assert after[entry + 96:entry + 104] == b'VFSILOG1'
+    assert u64(after, entry + 108) == entry_id
+    assert u64(after, entry + 157) == offset
+    assert u64(after, entry + 165) == len(expected)
+    assert u64(after, entry + 16) == u64(after, start + 16) + 1
+    return raw(entry, 101)
+
+
+def fault_arms(disk):
+    before = disk.read_bytes()
+    for phase, flushes in (('prefix', 0), ('head', 1), ('partial', 3)):
+        arm = work / f'fault-{phase}.raw'
+        sp.run(['cp', '--sparse=always', disk, arm], check=True)
+        # Fail every lower write once the required number of flushes have
+        # reached the backing disk. Compare the raw prefix to prove which
+        # head the fault interrupted rather than inferring it from errno.
+        rules = evidence / f'fault-{phase}.conf'
+        states = ''.join(f'[set-state]\nevent = "flush_to_disk"\nstate = "{i}"\n'
+                         f'new_state = "{i + 1}"\n\n' for i in range(1, flushes + 1))
+        rules.write_text(states + '[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                         + f'state = "{flushes + 1}"\n')
+        boot(arm, 'inline', 'partial' if phase == 'partial' else 'fault',
+             f'fault-{phase}', fault=f'blkdebug:{rules}:{arm}')
+        after = arm.read_bytes()
+        if phase == 'prefix':
+            assert before == after, 'prefix rejection changed the member'
+        else:
+            differs = (i for i in range(0, len(before), 4096)
+                       if before[i:i + 4096] != after[i:i + 4096])
+            page = next(differs)
+            pos = next(i for i in range(page, page + 4096) if before[i] != after[i])
+            assert before[pos:pos + 96] == bytes(96)
+            end = staged(after, pos, 0, 9, b'fresh')
+            if phase == 'partial':
+                assert after[end:end + 8] == b'VLOSREC1'
+                assert u64(after, end + 24) == 8 and u64(after, end + 96) == 1
+                end = staged(after, end + 96 + 8 + 16 + 112, 1, 11, b'ZY')
+            assert after[end:end + 96] == bytes(96)
+            assert before[:pos] == after[:pos] and before[end + 96:] == after[end + 96:]
+            (evidence / f'fault-{phase}-prefix.txt').write_text(
+                f'first-data={pos} unpublished-head={end}\n')
+        (evidence / f'fault-{phase}-member.sha256').write_text(
+            f'{hashlib.sha256(before).hexdigest()} before\n'
+            f'{hashlib.sha256(after).hexdigest()} after\n')
+        if phase == 'partial':
+            boot(arm, 'inline', 'subset', 'fault-partial-native-subset')
+        if phase != 'prefix':
+            resumed = work / f'resume-{phase}.raw'
+            sp.run(['cp', '--sparse=always', arm, resumed], check=True)
+            head, label, offset, value = ((1, 'one', 11, b'UV') if phase == 'partial'
+                                           else (0, 'zero', 9, b'other'))
+            boot(resumed, 'inline', f'resume{label}')
+            with resumed.open('rb') as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                assert media[:end] == after[:end], 'writable reopen modified the prior raw prefix'
+                advanced = staged(media, end, head, offset, value)
+                assert media[advanced:advanced + 8] == b'VLOSREC1'
+                assert u64(media, advanced + 24) == 8
+                assert u64(media, advanced + 96) == head + 1
+                stop = advanced + 96 + 8 + 16 + 112
+                assert media[stop:stop + 96] == bytes(96) and media[stop + 96:] == after[stop + 96:]
+            (evidence / f'resume-{phase}-head.txt').write_text(
+                f'previous-head={head} appended-data={end} head-record={advanced} new-head={head + 1}\n')
+            boot(resumed, 'inline', f'check{label}')
+            resumed.unlink()
+        boot(arm, 'inline', 'first' if phase == 'partial' else 'reopen', f'fault-{phase}-reopen')
+
+
+def selected_payload_damage(disk):
+    arm = work / 'pending-damaged.raw'
+    sp.run(['cp', '--sparse=always', disk, arm], check=True)
+    with arm.open('r+b') as fh, mmap.mmap(fh.fileno(), 0) as image:
+        # Locate the second selected write payload by its exact fixture ID,
+        # range and bytes. Check that the ordinary reader rejects this edge.
+        pos = image.find(b'VFSILOG1')
+        while pos >= 0:
+            if (u64(image, pos + 12), u64(image, pos + 61), u64(image, pos + 69)) == (1, 11, 2):
+                break
+            pos = image.find(b'VFSILOG1', pos + 8)
+        assert pos >= 0
+        record = pos - 96 - 96 - 2 - 16 - 112
+        assert image[record:record + 8] == b'VLOSREC1'
+        payload = record + 96
+        assert image[payload:payload + 2] == b'ZY'
+        image[payload] ^= 0x80
+        image.flush()
+        os.fsync(fh.fileno())
+    output = boot(arm, 'inline', 'pendingbad')
+    assert f'ordinary member: payload checksum mismatch at {payload}' in output, output[-6000:]
+
+
+def native_create(seed, kind):
+    prefix = 'create' if kind == 'regular' else 'mkdir'
+
+    def run(path, phase, label, fault=None):
+        return boot(path, 'inline', phase, f'{prefix}-{label}', fault=fault,
+                    extra=f'tidefs_create_kind={kind}')
+
+    slots = (282624, 286720, 290816)
+
+    def selectors(path):
+        with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+            return [media[o:o + 80] for o in slots]
+
+    def inode(log):
+        return re.findall(r'^M3:ordinary-created-inode=(\d+)$', log, flags=re.MULTILINE)
+
+    original = selectors(seed)
+    assert original == [original[0]] * 3
+    generation, birth = struct.unpack_from('<QQ', original[0])
+    first = (generation + 1) & 1
+    for label, fail in [('acknowledged', None), ('before-first-normal', first)]:
+        path = work / f'{prefix}-{label}.raw'
+        sp.run(['cp', '--sparse=always', seed, path], check=True)
+        fault = None
+        if fail is not None:
+            conf = evidence / f'{prefix}-{label}.conf'
+            conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                            f'sector = "{slots[fail] // 512}"\n')
+            fault = f'blkdebug:{conf}:{path}'
+        live = run(path, 'dircreate' if fault is None else 'dirfault', label, fault=fault)
+        stage = selectors(path)
+        new = stage[2]
+        assert u64(new, 0) == generation + 1 and u64(new, 8) > birth
+        if fault is None:
+            assert stage == [new] * 3
+            expected = inode(live)
+        else:
+            assert 'I/O error, dev vda' in live and 'Structure needs cleaning' in live, live[-6000:]
+            assert stage[:2] == original[:2]
+            run(path, 'dirold', 'read-old')
+            assert selectors(path) == stage
+            damaged = work / f'{prefix}-damaged.raw'
+            sp.run(['cp', '--sparse=always', path, damaged], check=True)
+            with damaged.open('r+b') as f, mmap.mmap(f.fileno(), 0) as media:
+                # Damage a name in the staged parent table, not a selector.
+                edge = media.rfind(f'{prefix}-new'.encode())
+                assert edge >= 40 and media[edge - 40:edge - 32] == b'VFSDIRS1'
+                media[edge] ^= 0x80
+                media.flush()
+                os.fsync(f.fileno())
+            rejected = run(damaged, 'dirinvalid', 'damaged')
+            assert f'payload checksum mismatch at {edge - 40}' in rejected
+            assert selectors(damaged) == stage
+            damaged.unlink()
+            # The normals share a writeback batch. A fault on its second
+            # block need not persist the first. Construct just that verified
+            # receipt-prefix image separately from the real fault above.
+            partial = work / f'{prefix}-one-normal.raw'
+            sp.run(['cp', '--sparse=always', path, partial], check=True)
+            with partial.open('r+b') as f:
+                f.seek(slots[first])
+                assert f.write(new) == len(new)
+                f.flush()
+                os.fsync(f.fileno())
+            partial_selectors = selectors(partial)
+            assert partial_selectors[first] == new
+            assert partial_selectors[first ^ 1] == original[first ^ 1]
+            partial_inode = inode(run(partial, 'dirrepair', 'repair-one-normal'))
+            assert len(partial_inode) == 1 and selectors(partial) == [new] * 3
+            assert inode(run(partial, 'dirhandoff', 'handoff-one-normal')) == partial_inode * 2
+            assert selectors(partial) == [new] * 3
+            partial.unlink()
+            expected = inode(run(path, 'dirrepair', f'repair-{label}'))
+        assert len(expected) == 1
+        assert selectors(path) == [new] * 3
+        assert inode(run(path, 'dirhandoff', f'handoff-{label}')) == expected * 2
+        assert selectors(path) == [new] * 3
+        path.unlink()
+
+
+def native_growth(seed):
+    slots = (282624, 286720, 290816)
+
+    def select(path):
+        with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+            return [media[o:o + 80] for o in slots]
+
+    def clone(src, dst):
+        sp.run(['cp', '--sparse=always', src, dst], check=True)
+
+    def run(path, phase, label, old=0, fault=None):
+        return boot(path, 'inline', phase, 'grow-' + label, fault=fault,
+                    extra=f'tidefs_growth_old={old}')
+
+    source = work / 'grow.raw'
+    clone(seed, source)
+    run(source, 'growseed', 'seed')
+    for old in (0, 1):
+        prior = select(source)
+        assert prior == [prior[0]] * 3
+        first = (u64(prior[0], 0) + 1) & 1
+        fault_disk = work / f'grow-fault-{old}.raw'
+        clone(source, fault_disk)
+        run(source, 'growlive', f'live-{old}', old)
+        aligned = select(source)
+        assert u64(aligned[0], 0) == u64(prior[0], 0) + 1
+        assert aligned == [aligned[0]] * 3
+        reopened = run(source, 'growhandoff', f'handoff-{old}', old)
+        assert f'M3:checked-growfuse-{old}' in reopened
+        assert select(source) == aligned
+        conf = evidence / f'grow-fault-{old}.conf'
+        conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                        f'sector = "{slots[first] // 512}"\n')
+        out = run(fault_disk, 'growfault', f'fault-{old}', old, fault=f'blkdebug:{conf}:{fault_disk}')
+        assert 'I/O error, dev vda' in out
+        pending = select(fault_disk)
+        new = pending[2]
+        assert pending[:2] == prior[:2] and u64(new, 0) == u64(aligned[0], 0)
+        run(fault_disk, 'growold', f'old-{old}', old)
+        assert select(fault_disk) == pending
+        if old:
+            bad = work / 'grow-bad.raw'
+            clone(fault_disk, bad)
+            with bad.open('r+b') as f, mmap.mmap(f.fileno(), 0) as media:
+                prefix = b'tidefs-growth-base\ntidefs-growth-second\n'
+                data = media.rfind(prefix)
+                assert data >= 44 and media[data-44:data-36] == b'VFSCHNK1'
+                media[data + len(prefix) - 3] ^= 0x80
+                media.flush()
+                os.fsync(f.fileno())
+            out = run(bad, 'growinvalid', 'bad', old)
+            assert f'payload checksum mismatch at {data - 44}' in out
+            assert select(bad) == pending
+            bad.unlink()
+            partial = work / 'grow-partial.raw'
+            clone(fault_disk, partial)
+            with partial.open('r+b') as f:
+                f.seek(slots[first])
+                assert f.write(new) == len(new)
+                f.flush()
+                os.fsync(f.fileno())
+            # This copy has exactly one normal advanced, independently of
+            # which writes the real batched selector fault let reach media.
+            assert select(partial)[first] == new and select(partial)[first ^ 1] == prior[first ^ 1]
+            run(partial, 'growrepair', 'repair-one-normal', old)
+            assert select(partial) == [new] * 3
+            out = run(partial, 'growhandoff', 'handoff-one-normal', old)
+            assert f'M3:checked-growfuse-{old}' in out
+            assert select(partial) == [new] * 3
+            partial.unlink()
+        run(fault_disk, 'growrepair', f'repair-{old}', old)
+        assert select(fault_disk) == [new] * 3
+        out = run(fault_disk, 'growhandoff', f'recovered-{old}', old)
+        assert f'M3:checked-growfuse-{old}' in out
+        assert select(fault_disk) == [new] * 3
+        fault_disk.unlink()
+    source.unlink()
+
+    # The writev accepts one grain from a larger vector, replacing the
+    # unaligned EOF grain and adding another.
+    # Stay within one append window to test growth independently of rollover.
+    source = work / 'grow-chunked.raw'
+    clone(seed, source)
+    boot(source, 'inline', 'growseed', 'grow-chunked-seed', extra='tidefs_growth_old=2', seconds=900)
+    prior = select(source)
+    assert prior == [prior[0]] * 3
+    first = (u64(prior[0], 0) + 1) & 1
+    fault = work / 'grow-chunked-fault.raw'
+    clone(source, fault)
+    run(source, 'growlive', 'chunked-live', 2)
+    successor = select(source)
+    assert successor == [successor[0]] * 3 and u64(successor[0], 0) == u64(prior[0], 0) + 1
+    run(source, 'growhandoff', 'chunked-live-handoff', 2)
+    assert select(source) == successor
+    conf = evidence / 'grow-chunked-fault.conf'
+    conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                    f'sector = "{slots[first] // 512}"\n')
+    out = run(fault, 'growfault', 'chunked-fault', 2, fault=f'blkdebug:{conf}:{fault}')
+    assert 'I/O error, dev vda' in out
+    pending = select(fault)
+    new = pending[2]
+    assert pending[:2] == prior[:2] and u64(new, 0) == u64(successor[2], 0)
+    run(fault, 'growold', 'chunked-old', 2)
+    assert select(fault) == pending
+    run(fault, 'growrepair', 'chunked-repair', 2)
+    assert select(fault) == [new] * 3
+    run(fault, 'growhandoff', 'chunked-repaired-handoff', 2)
+    assert select(fault) == [new] * 3
+    fault.unlink()
+    source.unlink()
+
+    # The predecessor stops just short of the end of the first raw window.
+    # The next append must retain its receipts across the selector move.
+    spans = (274432, 278528)
+
+    def span_copies(path):
+        with path.open('rb') as f:
+            return [os.pread(f.fileno(), 88, at) for at in spans]
+
+    source = work / 'grow-window.raw'
+    clone(seed, source)
+    boot(source, 'inline', 'growseed', 'grow-window-seed', extra='tidefs_growth_old=3', seconds=900)
+    before = span_copies(source)
+    assert before[0] == before[1]
+    old_root = select(source)
+    live = work / 'grow-window-live.raw'
+    clone(source, live)
+    run(live, 'growlive', 'window-live', 3)
+    after = span_copies(live)
+    assert after[0] == after[1] and after[0][:8] == b'TFRAWSEL'
+    assert u64(after[0], 8) == 2 and select(live) != old_root
+    out = run(live, 'growhandoff', 'window-live-handoff', 3)
+    assert 'M3:checked-growfuse-3' in out
+    live.unlink()
+    for i, at in enumerate(spans):
+        fault = work / f'grow-window-fault-{i}.raw'
+        clone(source, fault)
+        conf = evidence / f'grow-window-fault-{i}.conf'
+        conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                        f'sector = "{at // 512}"\n')
+        out = run(fault, 'growfault', f'window-fault-{i}', 3, fault=f'blkdebug:{conf}:{fault}')
+        assert 'I/O error, dev vda' in out
+        cut = span_copies(fault)
+        assert cut[1] == before[1] and select(fault) == old_root
+        if i == 0:
+            assert cut[0] == before[0]
+        else:
+            assert cut[0][:8] == b'TFRAWSEL' and u64(cut[0], 8) == 2
+        out = run(fault, 'growspanfuse', f'window-fault-{i}-fuse', 3)
+        assert 'M3:checked-growspanfuse-3' in out
+        fault.unlink()
+    source.unlink()
+
+
+def native_metadata_sync(seed):
+    slots = (282624, 286720, 290816)
+
+    def selected(path):
+        with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+            return [media[o:o + 80] for o in slots]
+
+    def stamps(log, event):
+        prefix = f'M3:mtime-ctime-{event}='
+        values = [line.removeprefix(prefix) for line in log.splitlines() if line.startswith(prefix)]
+        assert all(re.fullmatch(r'-?[0-9]+\.[0-9]{9}:-?[0-9]+\.[0-9]{9}', v) for v in values), values
+        return values
+
+    original = selected(seed)
+    assert original == [original[0]] * 3
+    generation, birth = struct.unpack_from('<QQ', original[0])
+    sector = slots[(generation + 1) & 1] // 512
+    conf = evidence / 'native-metadata-sync-fault.conf'
+    conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                    f'sector = "{sector}"\n')
+    for armed in (False, True):
+        phase = 'metasyncfault' if armed else 'metasync'
+        image = work / f'{phase}.raw'
+        sp.run(['cp', '--sparse=always', seed, image], check=True)
+        fault = f'blkdebug:{conf}:{image}' if armed else None
+        live = boot(image, 'inline', phase, fault=fault)
+        before, expected = stamps(live, 'before'), stamps(live, 'expected')
+        assert len(before) == len(expected) == 1 and before != expected
+        stage = selected(image)
+        assert u64(stage[2], 0) == generation + 1 and u64(stage[2], 8) > birth
+        if armed:
+            assert 'I/O error, dev vda' in live and 'Structure needs cleaning' in live
+            assert stage[:2] == original[:2]
+            cold = boot(image, 'inline', 'metacold', 'metasync-original-selector')
+            assert stamps(cold, 'observed') == before
+            repaired = boot(image, 'inline', 'metarepair')
+            assert stamps(repaired, 'observed') == expected
+        assert selected(image) == [stage[2]] * 3
+        cold = boot(image, 'inline', 'metahandoff', f'{phase}-native-fuse')
+        assert stamps(cold, 'observed') == expected * 2
+        assert selected(image) == [stage[2]] * 3
+        (evidence / f'{phase}-selectors.txt').write_text(
+            f'old={generation}/{birth} new={u64(stage[2], 0)}/{u64(stage[2], 8)} repaired={armed}\n')
+        image.unlink()
+
+
+def native_live_fold(seed):
+    slots = (282624, 286720, 290816)
+    def selected(path):
+        with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+            return [media[o:o + 80] for o in slots]
+    original = selected(seed)
+    assert original == [original[0]] * 3
+    generation, birth = struct.unpack_from('<QQ', original[0])
+    conf = evidence / 'native-live-fold-fault.conf'
+    # Match the first normal's sector. The lower request may combine
+    # both normals and report the earlier sector as its starting offset.
+    first_sector = slots[(generation + 1) & 1] // 512
+    conf.write_text('[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
+                    f'sector = "{first_sector}"\n')
+    for armed in (True, False):
+        image = work / ('live-fold-fault.raw' if armed else 'live-fold-clean.raw')
+        sp.run(['cp', '--sparse=always', seed, image], check=True)
+        suffix = 'prepared' if armed else 'clean'
+        if armed:
+            output = boot(image, 'inline', 'livefault', fault=f'blkdebug:{conf}:{image}')
+            assert 'I/O error, dev vda' in output and 'Structure needs cleaning' in output
+            staged = selected(image)
+            assert staged[:2] == original[:2]
+            assert u64(staged[2], 0) == generation + 1 and u64(staged[2], 8) > birth
+            boot(image, 'inline', 'pending', 'livefold-fault-pending')
+            boot(image, 'inline', 'partnext', 'livefold-prepared-continue')
+            assert selected(image) == [staged[2]] * 3
+        else:
+            boot(image, 'inline', 'live')
+        final = selected(image)
+        assert final == [final[0]] * 3 and u64(final[0], 0) == generation + 1
+        assert u64(final[0], 8) > birth
+        boot(image, 'inline', 'partcheck', f'livefold-{suffix}-reopen')
+        (evidence / f'native-live-fold-{suffix}.txt').write_text(
+            f'old-birth={birth} new-birth={u64(final[0], 8)} repaired-witness={armed}\n')
+        image.unlink()
+
+
+def native_partial_fold(full):
+    slots = (282624, 286720, 290816)
+    def selected(path):
+        with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+            return [media[o:o + 80] for o in slots]
+    original = selected(full)
+    assert original == [original[0]] * 3
+    generation, birth = struct.unpack_from('<QQ', original[0])
+    config = evidence / 'native-partial-fold-fault.conf'
+    config.write_text(''.join(f'[set-state]\nevent = "flush_to_disk"\nstate = "{i}"\n'
+                              f'new_state = "{i + 1}"\n\n' for i in (1, 2))
+                      + '[inject-error]\nevent = "write_aio"\nerrno = "5"\nstate = "3"\n')
+    for armed in (True, False):
+        image = work / ('partial-fold-fault.raw' if armed else 'partial-fold-clean.raw')
+        sp.run(['cp', '--sparse=always', full, image], check=True)
+        suffix = 'prepared' if armed else 'clean'
+        if armed:
+            output = boot(image, 'inline', 'partfault', fault=f'blkdebug:{config}:{image}')
+            assert 'I/O error, dev vda' in output and 'Structure needs cleaning' in output
+            staged = selected(image)
+            assert staged[:2] == original[:2]
+            assert u64(staged[2], 0) == generation + 1 and u64(staged[2], 8) > birth
+            boot(image, 'inline', 'pending', 'partfold-fault-pending')
+        boot(image, 'inline', 'partnext', f'partfold-{suffix}-continue')
+        final = selected(image)
+        assert final == [final[0]] * 3 and u64(final[0], 0) == generation + 1
+        assert u64(final[0], 8) > birth
+        if armed:
+            assert final == [staged[2]] * 3
+        boot(image, 'inline', 'partcheck', f'partfold-{suffix}-reopen')
+        (evidence / f'native-partial-fold-{suffix}.txt').write_text(
+            f'old-birth={birth} new-birth={u64(final[0], 8)} repaired-witness={armed}\n')
+        image.unlink()
+
+
+def native_whole_fold(disk):
+    arm = work / 'whole-fold.raw'
+    broken = work / 'whole-fold-fault.raw'
+    sp.run(['cp', '--sparse=always', disk, arm], check=True)
+    offsets = (282624, 286720, 290816)
+    def selected(path):
+        with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+            return [media[o:o + 80] for o in offsets]
+    original = selected(arm)
+    boot(arm, 'inline', 'whole')
+    assert selected(arm) == original
+    sp.run(['cp', '--sparse=always', arm, broken], check=True)
+    config = evidence / 'native-whole-fold-fault.conf'
+    config.write_text(''.join(f'[set-state]\nevent = "flush_to_disk"\nstate = "{i}"\n'
+                              f'new_state = "{i + 1}"\n\n' for i in (1, 2))
+                      + '[inject-error]\nevent = "write_aio"\nerrno = "5"\nstate = "3"\n')
+    output = boot(broken, 'inline', 'wholefault', fault=f'blkdebug:{config}:{broken}')
+    assert 'I/O error, dev vda' in output
+    incomplete = selected(broken)
+    generation, birth = struct.unpack_from('<QQ', original[0])
+    assert incomplete[:2] == original[:2]
+    assert u64(incomplete[2], 0) == generation + 1 and u64(incomplete[2], 8) > birth
+    boot(broken, 'inline', 'wholepending')
+    with broken.open('r+b') as f, mmap.mmap(f.fileno(), 0) as media:
+        witness_birth = u64(incomplete[2], 8)
+        at = 294912
+        while media[at:at + 8] == b'VLOSREC1' and u64(media, at + 16) != witness_birth - 15:
+            at += 224 + u64(media, at + 24)
+        assert media[at + 96:at + 104] == b'VFSCHNK1'
+        changed = at + 96 + 44
+        byte = media[changed]
+        try:
+            media[changed] = byte ^ 0x80
+            media.flush()
+            os.fdatasync(f.fileno())
+            out = boot(broken, 'inline', 'repairbad', 'repair-damaged-chunk')
+            assert f'payload checksum mismatch at {at + 96}' in out
+        finally:
+            media[changed] = byte
+            media.flush()
+            os.fdatasync(f.fileno())
+        try:
+            media[offsets[2]:offsets[2] + 80] = original[2]
+            media.flush()
+            os.fdatasync(f.fileno())
+            out = boot(broken, 'inline', 'repairbad', 'repair-missing-witness')
+            assert 'unwitnessed newer Pool root' in out
+        finally:
+            media[offsets[2]:offsets[2] + 80] = incomplete[2]
+            media.flush()
+            os.fdatasync(f.fileno())
+    # Construct the exact stopped state by persisting only the encoded
+    # witness in the first normal slot of a real prepared image. This
+    # isolates the selector boundary; it is not a physical power cut.
+    first = (generation + 1) & 1
+    mate = first ^ 1
+    ordered = work / 'whole-repair-first-normal.raw'
+    wrong = work / 'whole-repair-mate-first.raw'
+    def put_selector(path, slot, encoded):
+        with path.open('r+b') as f:
+            f.seek(offsets[slot])
+            f.write(encoded)
+            f.flush()
+            os.fdatasync(f.fileno())
+    for path, slot in [(ordered, first), (wrong, mate)]:
+        sp.run(['cp', '--sparse=always', broken, path], check=True)
+        put_selector(path, slot, incomplete[2])
+    expected = work / 'whole-repair-settled.raw'
+    sp.run(['cp', '--sparse=always', ordered, expected], check=True)
+    put_selector(expected, mate, incomplete[2])
+    with expected.open('rb') as f:
+        sealed_digest = hashlib.file_digest(f, 'sha256').hexdigest()
+    expected.unlink()
+    boot(wrong, 'inline', 'repairbad', 'repair-mate-first-refused')
+    assert selected(wrong)[first] == incomplete[first]
+    wrong.unlink()
+    for evidence_name in ['repair-first-normal', 'repair-already-settled']:
+        boot(ordered, 'inline', 'repairseal', evidence_name)
+        assert selected(ordered) == [incomplete[2]] * 3
+        with ordered.open('rb') as f:
+            assert hashlib.file_digest(f, 'sha256').hexdigest() == sealed_digest
+    ordered.unlink()
+    assert selected(broken) == incomplete
+    boot(broken, 'inline', 'repairwrite')
+    assert selected(broken) == [incomplete[2]] * 3
+    boot(broken, 'inline', 'repaircheck')
+    (evidence / 'native-prepared-repair.txt').write_text(
+        f'repaired-generation={generation + 1} repaired-birth={witness_birth} '
+        f'verified-and-tested-dependency={at}\n')
+    broken.unlink()
+    boot(arm, 'inline', 'wholefold')
+    committed = selected(arm)
+    assert committed == [committed[0]] * 3 and u64(committed[0], 0) == generation + 1
+    assert u64(committed[0], 8) > birth
+    # The kernel kept the acknowledged head while selecting the new root.
+    # No label or object bytes are restored before either cold read.
+    with arm.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        heads = []
+        at = 294912
+        while media[at:at + 8] == b'VLOSREC1':
+            end = at + 96 + u64(media, at + 24) + 16 + 112
+            if u64(media, at + 24) == 8 and u64(media, at + 96) == 2:
+                heads.append(at)
+            at = end
+        assert heads
+        (evidence / 'native-whole-fold.txt').write_text(
+            f'old-birth={birth} new-birth={u64(committed[0], 8)} acknowledged-head={heads[-1]}\n')
+    boot(arm, 'inline', 'wholeselected')
+    arm.unlink()
+
+
+def native_block_publication(disk):
+    arm = work / 'block-published.raw'
+    sp.run(['cp', '--sparse=always', disk, arm], check=True)
+    slots = (282624, 286720, 290816)
+    with disk.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        generation, birth = struct.unpack_from('<QQ', media, slots[0])
+    boot(arm, 'inline', 'blockwrite')
+    with arm.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        observed = media[slots[0]:slots[0] + 80]
+        final_generation, final_birth = struct.unpack_from('<QQ', observed)
+        assert all(media[o:o + 80] == observed for o in slots)
+        assert final_generation == generation + 2 and final_birth > birth
+    boot(arm, 'inline', 'blockchecked')
+    arm.unlink()
+
+
+def prepared_pool_root(disk):
+    arm = work / 'prepared-pool-root.raw'
+    sp.run(['cp', '--sparse=always', disk, arm], check=True)
+    offsets = (282624, 286720, 290816)
+    with disk.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        old = media[offsets[0]:offsets[0] + 80]
+        assert all(media[o:o + 80] == old for o in offsets)
+        generation, birth = struct.unpack_from('<QQ', old)
+        assert generation and birth
+    config = evidence / 'pool-root-prepare.conf'
+    # Block writes first burn placement generations, then seal the staged
+    # root and witness. Pass writes in those two stages; fail normal writes.
+    config.write_text(''.join(f'[set-state]\nevent = "flush_to_disk"\nstate = "{i}"\n'
+                              f'new_state = "{i + 1}"\n\n' for i in (1, 2))
+                      + '[inject-error]\nevent = "write_aio"\nerrno = "5"\nstate = "3"\n')
+    out = boot(arm, 'inline', 'publishfault', fault=f'blkdebug:{config}:{arm}')
+    assert 'I/O error, dev vda' in out
+    with arm.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        assert all(media[o:o + 80] == old for o in offsets[:2])
+        witness = media[offsets[2]:offsets[2] + 80]
+        new_generation, new_birth = struct.unpack_from('<QQ', witness)
+        assert new_generation == generation + 1 and new_birth > birth
+        receipts = {}
+        at = 294912
+        root_key = None
+        previous = None
+        while media[at:at + 8] == b'VLOSREC1':
+            end = at + 96 + u64(media, at + 24) + 16 + 112
+            sequence = u64(media, at + 16)
+            if sequence in (birth, new_birth):
+                assert media[at + 96:at + 104] == b'TFSPRC3\0'
+                key = media[at + 104:at + 136]
+                assert root_key in (None, key)
+                root_key = key
+                receipts[sequence] = previous
+            previous, at = at, end
+        assert set(receipts) == {birth, new_birth}
+        p, q = receipts[birth], receipts[new_birth]
+        for at in (p, q):
+            assert media[at + 56:at + 88] == root_key
+            assert media[at + 96:at + 104] == b'TFSPOOL1'
+        assert p < q and media[p + 96:p + 128] != media[q + 96:q + 128]
+    (evidence / 'pool-root-prepare.txt').write_text(
+        f'old-generation={generation} old-birth={birth} old-root={p} '
+        f'witness-generation={new_generation} new-birth={new_birth} staged-root={q}\n')
+    boot(arm, 'inline', 'prepareold')
+    # A bad staged payload does not replace the exact old selected pair.
+    # Conversely a bad selected root must refuse, not use staged bytes.
+    with arm.open('r+b') as fh, mmap.mmap(fh.fileno(), 0) as image:
+        for at, phase, name in ((q, 'prepareold', 'prepare-unselected-damaged'),
+                                (p, 'preparebad', 'prepare-selected-damaged')):
+            index = at + 96 + 9
+            prior = image[index]
+            try:
+                image[index] ^= 0x80
+                image.flush()
+                os.fsync(fh.fileno())
+                out = boot(arm, 'inline', phase, name)
+                if phase == 'preparebad':
+                    assert f'payload checksum mismatch at {at + 96}' in out
+            finally:
+                image[index] = prior
+                image.flush()
+                os.fsync(fh.fileno())
+    # Merely copying the predecessor into all selectors is not a recorded
+    # interrupted prepare. The same append without its witness must refuse.
+    with arm.open('r+b', buffering=0) as f:
+        f.seek(offsets[2])
+        assert f.write(old) == len(old)
+        os.fdatasync(f.fileno())
+    out = boot(arm, 'inline', 'preparebad', 'prepare-no-successor-witness')
+    assert f'unwitnessed newer Pool root at {q + 96}' in out
+    arm.unlink()
+
+
+def selected_before_retirement(disk):
+    arm = work / 'selected-before-retirement.raw'
+    sp.run(['cp', '--sparse=always', disk, arm], check=True)
+    slots = (282624, 286720, 290816)
+    label = 256 << 10
+    def read_state(path):
+        with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+            selector = media[slots[0]:slots[0] + 80]
+            assert all(media[o:o + 80] == selector for o in slots)
+            head, root, stop, frames = None, None, 294912, {}
+            while media[stop:stop + 8] == b'VLOSREC1':
+                length = u64(media, stop + 24)
+                is_put = media[stop + 10:stop + 12] == b'\x01\0'
+                frames[u64(media, stop + 16)] = stop
+                if is_put and length == 8 and u64(media, stop + 96) == 32:
+                    head = stop
+                stop += 224 + length
+            birth = u64(selector, 8)
+            receipt = frames[birth]
+            assert media[receipt + 96:receipt + 104] == b'TFSPRC3\0'
+            root = frames[birth - 1]
+            assert media[root + 96:root + 104] == b'TFSPOOL1'
+            key = media[head + 56:head + 88]
+            labels = media[:label], media[-label:]
+            return selector, head, key, root, stop, labels
+    old, head, key, root, _, clean_labels = read_state(arm)
+    boot(arm, 'inline', 'foldcut', extra=f'tidefs_head_key={key.hex()}')
+    new, head_after, key_after, new_root, stop, labels = read_state(arm)
+    assert u64(new, 0) > u64(old, 0) and u64(new, 8) > u64(old, 8)
+    assert (head, key) == (head_after, key_after) and new_root > root
+    with arm.open('r+b', buffering=0) as f:
+        f.seek(stop)
+        assert f.read(96) == bytes(96)
+        # If the userspace owner left an active label, restore only the
+        # fixture's exported identity. Never change root/receipt/log bytes.
+        if labels != clean_labels:
+            f.seek(0)
+            assert f.write(clean_labels[0]) == label
+            f.seek(-label, os.SEEK_END)
+            assert f.write(clean_labels[1]) == label
+            os.fdatasync(f.fileno())
+    (evidence / 'fold-selected-before-retire.txt').write_text(
+        f'old-birth={u64(old, 8)} selected-birth={u64(new, 8)} '
+        f'old-root={root} selected-root={new_root} active-head={head} '
+        f'append-stop={stop} restored-export-labels={labels != clean_labels}\n')
+    boot(arm, 'inline', 'foldchecked')
+    broken = work / 'after-head-before-reuse.raw'
+    sp.run(['cp', '--sparse=always', arm, broken], check=True)
+    config = evidence / 'fold-head-retired.conf'
+    config.write_text('[set-state]\nevent = "flush_to_disk"\nstate = "1"\nnew_state = "2"\n'
+                      '[inject-error]\nevent = "write_aio"\nerrno = "5"\nstate = "2"\n')
+    output = boot(broken, 'inline', 'foldretirefault', fault=f'blkdebug:{config}:{broken}')
+    assert 'I/O error, dev vda' in output
+    with broken.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        assert all(media[o:o + 80] == new for o in slots)
+        assert media[stop:stop + 12] == b'VLOSREC1\3\0\2\0'
+        assert media[stop + 56:stop + 88] == key and u64(media, stop + 24) == 0
+        assert media[stop + 224:stop + 320] == bytes(96)
+    boot(broken, 'inline', 'foldchecked', 'fold-retire-fault-reopen')
+    broken.unlink()
+    boot(arm, 'inline', 'foldretire')
+    with arm.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        assert all(media[o:o + 80] == new for o in slots)
+        assert all(media[stop + i * 224:stop + i * 224 + 12] == b'VLOSREC1\3\0\2\0'
+                   for i in range(65))
+        reused = stop + 65 * 224
+        head_new = staged(media, reused, 0, 18, b'!')
+        assert media[head_new + 56:head_new + 88] == key
+        assert u64(media, head_new + 24) == 8 and u64(media, head_new + 96) == 1
+        (evidence / 'fold-slot-reuse.txt').write_text(
+            f'old-head-tombstone={stop} reused-payload={reused} new-head={head_new} new-head-value=1\n')
+    boot(arm, 'inline', 'foldretirenew')
+    arm.unlink()
+
+
+for shape in ('inline', 'indexed', 'sparse'):
+    disk = work / f'{shape}.raw'
+    with disk.open('xb') as f:
+        f.truncate(96 << 20)
+    boot(disk, shape, 'seed')
+    boot(disk, shape, 'native')
+    if shape == 'inline':
+        boot(disk, shape, 'owned')
+        if block is not None:
+            native_block_publication(disk)
+            prepared_pool_root(disk)
+    with disk.open('r+b') as fh, mmap.mmap(fh.fileno(), 0) as image:
+        original = hashlib.sha256(image).digest()
+        for tag, payload in list(fixture_targets(image, shape)):
+            previous = image[payload]
+            try:
+                image[payload] ^= 0x80
+                image.flush()
+                os.fsync(fh.fileno())
+                output = boot(disk, shape, 'corrupt', tag + '-damaged')
+                assert f'ordinary member: payload checksum mismatch at {payload}' in output, output[-6000:]
+            finally:
+                image[payload] = previous
+                image.flush()
+                os.fsync(fh.fileno())
+            assert hashlib.sha256(image).digest() == original
+    boot(disk, shape, 'reopen')
+
+    if shape == 'inline':
+        native_whole_fold(disk)
+        native_live_fold(disk)
+        native_metadata_sync(disk)
+        native_create(disk, 'directory')
+        native_create(disk, 'regular')
+        native_growth(disk)
+        fault_arms(disk)
+        for phase in ('write', 'cut'):
+            changed = work / f'{phase}.raw'
+            sp.run(['cp', '--sparse=always', disk, changed], check=True)
+            boot(changed, shape, phase)
+            boot(changed, shape, 'pending', phase + '-pending')
+            if phase == 'cut':
+                native_partial_fold(changed)
+                selected_payload_damage(changed)
+                selected_before_retirement(changed)
+            boot(changed, shape, 'replay', phase + '-replay')
+            boot(changed, shape, 'folded', phase + '-folded')

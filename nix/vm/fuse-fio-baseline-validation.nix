@@ -1,4 +1,4 @@
-# TideFS: FUSE fio performance baseline in a direct Linux 7.0 QEMU guest.
+# TideFS: FUSE fio performance baseline in a direct the pinned stable Linux QEMU guest.
 #
 # This is intentionally not a NixOS VM test.  It builds a small initramfs with
 # busybox, fio, and the FUSE daemon so release-loop perf validation does not drag
@@ -6,7 +6,7 @@
 
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
   tidefsPackage,
 }:
 
@@ -17,7 +17,7 @@ let
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
     LDD_BIN="${pkgs.lib.getBin pkgs.glibc}/bin/ldd"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     GZIP="${pkgs.gzip}/bin/gzip"
     FIO="${pkgs.fio}/bin/fio"
@@ -32,7 +32,7 @@ let
       cat <<USAGE
 Usage: tidefs-fuse-fio-baseline [--timeout SECONDS] [--keep-tmp]
 
-Run the TideFS FUSE fio performance baseline in a direct Linux 7.0 QEMU guest.
+Run the TideFS FUSE fio performance baseline in a direct the pinned stable Linux QEMU guest.
 The guest emits a JSON validation document between marker lines on stdout.
 
 Options:
@@ -239,8 +239,8 @@ metric_percentile() {
 }
 
 case "$KVER" in
-  7.*) pass "linux_7_0_kernel" ;;
-  *) environment_refusal "linux_7_0_kernel" "expected Linux 7.0 guest kernel";;
+  ${linuxKernelStable.modDirVersion}) pass "pinned_linux_kernel" ;;
+  *) environment_refusal "pinned_linux_kernel" "expected the pinned stable Linux guest kernel";;
 esac
 
 if grep -q fuse /proc/filesystems 2>/dev/null; then
@@ -415,8 +415,8 @@ cat << JSON
   "validation_id": "fuse-fio-baseline",
   "timestamp": "$TS",
   "kernel_version": "$KVER",
-  "linux_7_0": true,
-  "kernel_package": "linuxKernel_7_0",
+  "pinned_linux": true,
+  "kernel_package": "linuxKernelStable",
   "mode": "fuse",
   "backend": "local-object-store",
   "validation_tier": "Tier 3 QEMU guest mounted-userspace FUSE runtime",

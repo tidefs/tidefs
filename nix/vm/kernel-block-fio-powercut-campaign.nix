@@ -1,18 +1,18 @@
 # TideFS: kernel block-kmod long-haul fio powercut campaign validation.
 #
-# Builds tidefs_block_kmod.ko against Linux 7.0, boots a QEMU guest
+# Builds tidefs_block_kmod.ko against the pinned stable Linux, boots a QEMU guest
 # with a persistent virtio-blk data disk, formats it, creates a backing
 # file, loads the block kmod with persistent file-backing, runs fio
 # workloads against a guest filesystem on /dev/tidefs, performs
 # repeated powercuts, reboots, runs fsck, and produces a powercut
 # matrix evidencing guest filesystem integrity after forced reboots.
 #
-# Validation tier: Tier 5 Linux 7.0 kernel block I/O.
+# Validation tier: Tier 5 the pinned stable Linux kernel block I/O.
 #
 # Kernel block long-haul fio powercut campaign.
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
 }:
 
 let
@@ -23,7 +23,7 @@ let
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="/root/ai/state/tidefs/kernel-dev/shared/linux-7.0/build/arch/x86/boot/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     GLIBC_LIB="${glibcLib}"
     QEMU_IMG="${pkgs.qemu}/bin/qemu-img"
@@ -471,13 +471,13 @@ INITCYCLEB
 {
   "test": "kernel-block-fio-powercut-campaign",
   "date": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-  "validation_tier": "Tier 5 Linux 7.0 kernel block I/O",
+  "validation_tier": "Tier 5 the pinned stable Linux kernel block I/O",
   "power_cycles": $POWER_CYCLES,
   "total_pass": $TOTAL_PASS,
   "total_fail": $TOTAL_FAIL,
   "commit": "$COMMIT",
   "worktree_dirty": $DIRTY,
-  "kernel": "Linux 7.0",
+  "kernel": "the pinned stable Linux",
   "module": "tidefs_block_kmod.ko",
   "backend": "persistent file-backed (RawBlockFile) via virtio-blk data disk; falls back to in-memory",
   "crash_method": "QEMU poweroff/reboot cycle",

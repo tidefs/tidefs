@@ -1,0 +1,223 @@
+# Sustained durable writes on local mirrors
+
+Compare the ordinary TideFS named ublk device with an OpenZFS zvol. Both
+use fresh, two-member mirrors with 256 MiB partitions in preallocated
+images. The same KVM guest kernel, CPU and memory limits, virtio devices,
+and QEMU `cache=none` apply to both carriers. The OpenZFS arm uses checksums,
+4 KiB volume blocks, no compression or deduplication, and `sync=standard`.
+
+Use a quiet disposable Linux host with KVM and at least 774 MiB free in
+private scratch on a filesystem that supports direct I/O. Run with
+Python 3.11 or later, QEMU, `sfdisk`, `cpio`, `gzip`, `readelf`, and a C
+compiler with static libc. Pass the installed TideFS CLI, its full source
+revision and SHA-256, BusyBox, matching uncompressed Linux modules, and
+the installed OpenZFS tools with their libraries. The runner does not
+need access to host block devices or a host ZFS pool.
+
+```sh
+python3 -IBu validation/sustained-mirror-zvol/run.py \
+  "$SOURCE_REVISION" "$CLI_SHA256" "$CLI" "$KERNEL" "$BUSYBOX" \
+  "$UBLK_KO" "$ZFS_KO" "$SPL_KO" "$ZFS" "$ZPOOL" "$NEW_ARTIFACTS"
+```
+
+The runner alternates three trials per carrier. Each trial seeds and checks
+the full 64 MiB image, then starts a fresh guest and issues 12,288 direct
+4 KiB writes at queue depth one. It times each write through its own
+`fdatasync`, including the first overwrites and any online checkpoint work.
+The host kills QEMU after the last reply while the consumer still holds
+the device open. Another guest verifies all 16,384 pages, including the
+untouched holes and the guard at the end of the volume. TideFS must also
+show agreeing inventory selector generations on both members after the cut.
+
+`--profile smoke` runs only one 64-write cut per carrier. It tests the
+fixture, not performance. The sustained run reports each trial, median
+throughput and p95, and deviation from the median. Exit status 1 with a
+complete timing summary means the run did not meet the
+[performance gate](../../docs/TEST_SIGNAL_POLICY.md#performance-acceptance).
+A missing completion marker, I/O error, or byte mismatch is a failed
+trial, not a timing sample. The runner retains failed trial media and
+consoles; keep the disposable authentication key and images private.
+
+[`SustainedMirrorOracle.v`](../../proofs/local-root/SustainedMirrorOracle.v)
+checks the expected final contents for any sequence of complete rounds on
+the 32 hot pages. It checks that untouched pages retain the seed. The
+proof does not establish that either implementation persisted the bytes;
+the post-cut checks test that. The workload covers a small circular working
+set and virtual machine loss, not physical power loss or clustered I/O.
+
+## Diagnose write and sync time
+
+Pass `--phase-breakdown` to time the application's `pwrite` and
+`fdatasync` separately. Use the same CLI and guest inputs, and a fresh
+artifact directory. The diagnostic sends the same one-write, one-sync
+sequence, cuts after the final acknowledgment, and checks all pages after
+reopen. It reports total time and p95 for each syscall, plus elapsed time
+outside the measured intervals. The two syscall p95s do not add up to the
+p95 of the complete operation.
+
+The extra clock reads can perturb timing. Run the default fixture on the
+same setup for the performance verdict. A successful diagnostic reports
+`MIRRORED-WRITE-PHASES-EXACT`; it does not report a performance pass.
+[`MirroredWritePhaseObservation.v`](../../proofs/local-root/MirroredWritePhaseObservation.v)
+checks the order of effects and the partition of an acknowledged
+interval, assuming an ordered clock and exact observations. Neither the
+model nor the syscall split identifies an internal barrier or proves
+persistence. The whole-VM cut and cold read supply separate evidence.
+
+## December 12, 2026 result
+
+All six trials recovered the full 64 MiB image exactly, and both TideFS
+members had inventory selector generation 17 in every sustained trial.
+**Durable-write performance failed.** TideFS reached 48.47% of OpenZFS
+median throughput and 2.02× its p95 latency. The OpenZFS reference stayed
+within the 5% noise limit in both metrics; TideFS exceeded it for p95.
+
+| Carrier | Trial 1 writes/s / p95 ms | Trial 2 | Trial 3 | Median | Max. deviation from median: writes/s / p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TideFS ublk | 189.836 / 5.754 | 192.026 / 5.718 | 182.278 / 6.487 | 189.836 / 5.754 | 3.98% / 12.73% |
+| OpenZFS zvol | 390.592 / 2.910 | 391.627 / 2.855 | 391.869 / 2.848 | 391.627 / 2.855 | 0.26% / 1.93% |
+
+- TideFS source: `119d340e15dbdf3bc8c868007b76292db8f76e63`.
+  CLI SHA-256: `37c78e2a185496a6a72020adefaeec16e1aee8e2648758b06baa1e3e9ab1b9cd`.
+  The byte-identical CLI was verified against the offline receiver's store.
+- Kernel: `7.0.0-44-generic` in a networkless guest. The log records the
+  hashes of the kernel, OpenZFS binaries and modules, ublk module,
+  libraries, and compiled consumer. Sustained log SHA-256:
+  `e994b4641715118eddc5770d434b7debc71b20899f24c1a45fd88f0a7e6d4be5`.
+- The shared launcher also passed the ordinary volume resize, rollback and
+  zeroout cuts and the default M2 torn-selector and corruption refusal
+  controls on the same CLI. Control log SHA-256:
+  `919b28a88f50e49f28b4b968e0b6fd1cffe4b35c26de1d09990b362903e4cc93`.
+
+<a id="offline-verified-d18cfa27-repeat"></a>
+
+## Offline-verified `d18cfa27` repeat
+
+The same 12,288-write trial recovered every page in all six cuts on
+`tidefs/tidefs@d18cfa27c2cb8b38ea6ed711a96c3900fc4adf26`. Both TideFS members
+again selected inventory generation 17. **Performance still failed** with
+both arms inside the 5% noise limit: TideFS delivered 48.08% of OpenZFS
+median throughput at 2.11× its p95 latency.
+
+| Carrier | Trial 1 writes/s / p95 ms | Trial 2 | Trial 3 | Median | Max. deviation from median: writes/s / p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TideFS ublk | 179.530 / 6.575 | 185.022 / 6.261 | 177.258 / 6.495 | 179.530 / 6.495 | 3.06% / 3.61% |
+| OpenZFS zvol | 368.269 / 3.089 | 373.364 / 3.073 | 374.253 / 3.072 | 373.364 / 3.073 | 1.36% / 0.51% |
+
+The CLI matched the empty offline receiver (SHA-256
+`3952a5797e93e1693bc0ec6efe03ac0f7f029964542ad769ca4b68d7f8b02402`).
+The sustained log SHA-256 is
+`9279f7b95d4a9ef169f291bffa8491da729e2d08bf27cdbbefed15007b781463`.
+This repeat is not a measurement of the standalone FLUSH optimizations:
+this workload uses a mirror and never queues a second request.
+
+<a id="offline-verified-b9c0b688-phases"></a>
+
+## Offline-verified `b9c0b688`: the gap is in `fdatasync`
+
+All six uninstrumented trials and all six diagnostic trials recovered all
+16,384 pages after the whole-VM cut. Both uninstrumented arms stayed
+within 1.26% of their own medians for throughput and p95. **Performance
+still failed:** TideFS delivered 189.445 writes/s at 5.783 ms p95, versus
+392.376 writes/s at 2.866 ms for OpenZFS (48.28% of throughput, 2.02× p95).
+The uninstrumented consumer binary matches the earlier `d18cfa27` trial.
+
+| Diagnostic carrier | Median write total | Median sync total | Write p95 | Sync p95 |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS ublk | 3.950 s | 62.522 s | 0.440 ms | 5.764 ms |
+| OpenZFS zvol | 2.199 s | 30.206 s | 0.290 ms | 2.787 ms |
+
+Across the three pairs, time inside `fdatasync` explains 94.54–95.06%
+of the extra TideFS elapsed time. The diagnostic series had 2.67% and
+3.84% lower median throughput than the uninstrumented series; total p95
+was 6.74% and 5.15% higher, respectively. These separate runs do not isolate
+the cost of instrumentation from run-to-run variation. Use the default
+series for acceptance. Trace the existing mirrored publisher and member
+barriers next; the syscall boundary does not identify which internal
+work is responsible. No barrier or runtime code changed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Offline-verified CLI | `762e2a231cd9e7483aa9ee4dcaed6cd6b55134a50773236ef856e12b5946c648` |
+| Default sustained log | `6ec691d383e3b1afe6e95c62dcf15ae2c9871baa714b31ee02ea254063d8cfca` |
+| Diagnostic sustained log | `573bac9e7068d8c6190bd9f72c3673a3dc49a414769f64f2692955a221a1b35f` |
+| Rocq check log | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
+
+<a id="offline-verified-b9c0b688-member-io"></a>
+
+## Guest member I/O during `fdatasync`
+
+Add `--profile smoke --member-trace` to the same runner command. This
+starts a trace only in the disposable write guest and uses the ordinary
+consumer binary, not `--phase-breakdown`. The host cuts the whole guest
+with its descriptor still open. On the offline-verified `b9c0b688` CLI,
+three independent pairs completed 64 overwrites and recovered all 16,384
+pages per arm. The final two used the stricter trace-text event-count
+check; both first-pair traces also pass that check on replay. The
+untraced smoke recovered exact bytes on both arms too.
+
+Each entry below is a sum across the 64 application sync intervals, in
+milliseconds. Concurrent requests on either backing member count once.
+Flush overlap is a subset of member overlap, not an additional cost.
+
+| Pair | TideFS sync | Member overlap | Flush overlap | No member request in flight | OpenZFS sync | Member overlap | Flush overlap | No member request in flight |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 353.096 | 220.693 | 137.532 | 132.403 | 146.851 | 107.873 | 74.937 | 38.978 |
+| 2 | 339.559 | 216.459 | 136.791 | 123.100 | 145.110 | 105.896 | 73.803 | 39.214 |
+| 3 | 320.958 | 204.233 | 129.096 | 116.725 | 145.228 | 107.773 | 74.897 | 37.455 |
+
+In each pair, 54.7–56.9% of the extra TideFS sync time overlapped
+an issued member request. Each member received 196 writes, 136 pure
+flushes and one read during TideFS sync windows, versus 64 writes and 64
+flushes on OpenZFS. The remainder is not a CPU measure: it also includes
+work or waiting before requests are issued and between completions. This
+captures guest-visible issue and completion, not physical media timing,
+and the short sample does not quantify sustained checkpoint costs.
+Neither the default benchmark nor runtime barriers changed.
+
+`MirroredMemberOverlap.v` proves the interval accounting bound and
+partition under complete intervals. The Linux runner checks trace loss,
+matched issue and completion, all successful consumer syncs, and cold
+readback. Neither supplies a proof that every overlapping request is
+causal. Missing, duplicate and lossy trace events were rejected on
+replay. Evidence manifest SHA-256: `bc495541880b1a1a0b63ec7c4e5c0acb43387c1231dc1b571750247e737def3e`.
+
+<a id="offline-verified-0c350861"></a>
+
+## Offline repeat after paired FLUSH and standalone read changes
+
+The default package from `tidefs/tidefs@0c350861881166f033a0f418e954f1e410fda4e2`
+was installed on an authenticated offline receiver. All six sustained arms
+on Linux `7.0.0-44-generic` acknowledged 12,288 direct 4 KiB writes with a
+separate sync per write. After the guest kill, fresh guests verified all
+16,384 pages per arm. The two TideFS members agreed on the inventory selector.
+
+| Median | TideFS ublk | OpenZFS zvol |
+| --- | ---: | ---: |
+| Writes/s | 187.640 | 389.694 |
+| Per-write p95 latency (ms) | 5.869 | 2.861 |
+
+**Performance failed.** TideFS reached 48.15% of OpenZFS throughput with
+2.05× p95 latency. Both carriers were inside the noise limit. This single
+queue cannot exercise FLUSH pairing across volumes. It measures the
+combined build, not the cost of any one change or physical power loss.
+
+Signed offline manifest SHA-256:
+`10fd31fd198c09089da89fb0ae47eb9472706f8ab898719be69a8bc841a5db18`.
+Six-arm log SHA-256:
+`6988112bfcbdbf9bca9adc3085ec5c4ae2fd80c13f8700bab95e7993483d2779`.
+
+## Installed first-FLUSH build: unstable sustained run
+
+The default package from `tidefs/tidefs@b5e0b8bdf` recovered all 16,384
+pages in all six trials on Linux `7.0.0-44-generic`. Each arm ran 12,288
+4 KiB direct writes, each followed by `fdatasync`, before its guest cut.
+The median was 131.243 writes/s at 9.418 ms p95 for TideFS and 244.641
+writes/s at 5.393 ms p95 for OpenZFS 2.4.1. Both arms varied by more than
+35% from their respective medians on at least one metric. Do not compare
+these medians with older runs or credit the first-FLUSH change with a
+sustained speedup. The [stable comparison](#offline-verified-0c350861)
+remains the evidence for the performance shortfall.
+
+CLI SHA-256: `f5445017ad026346c47572ed9871111afbdc07bdeeaf4e6dc7c632dbd98e9115`.
+Console SHA-256: `d628b3ea308647fdec0552dd787eb5bc284db8170181dda6cfa833c8d01c80c1`.

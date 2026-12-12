@@ -106,6 +106,18 @@ fn validate_fuse_write_flags(write_flags: u32) -> Result<(), Errno> {
     }
 }
 
+// FUSE_WRITE_CACHE identifies kernel page writeback even when Linux supplies
+// a direct-open handle. Invalidating that page before the WRITE reply can deadlock.
+fn write_request_uses_posix_direct_io(
+    page_cache_write: bool,
+    resolved_open_flags: u32,
+    request_open_flags: u32,
+) -> bool {
+    !page_cache_write
+        && ((resolved_open_flags & libc::O_DIRECT as u32) != 0
+            || (request_open_flags & libc::O_DIRECT as u32) != 0)
+}
+
 // Matches the committed LocalFileSystem root dataset id.
 const ROOT_DATASET_ID: tidefs_dataset_catalog::DatasetId =
     tidefs_dataset_catalog::DatasetId::from_bytes([0u8; 16]);
@@ -902,6 +914,27 @@ impl KernelCacheInvalidator for fuser::Notifier {
 }
 
 impl DatasetReplacementHandle {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_pressure(
+        &self,
+        pool: std::sync::Weak<Mutex<dyn crate::read_cache::PoolVictims + Send>>,
+    ) {
+        if let Ok(mut cache) = self.page_cache.lock() {
+            cache.set_pressure(pool);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn try_donate(&self, recipient: BudgetPartitionKey, growth: usize) -> bool {
+        self.page_cache
+            .try_lock()
+            .is_ok_and(|mut cache| cache.donate(recipient, growth))
+    }
+
+    pub(crate) fn read_cache_stats(&self) -> Option<crate::read_cache::ReadCacheStats> {
+        self.page_cache.try_lock().ok().map(|cache| cache.stats)
+    }
+
     const INCOMPLETE_OBSERVATIONS: &str = "snapshot rollback refused: mounted kernel invalidation history is incomplete; export the Pool, then retry with --devices";
 
     pub(crate) fn install_kernel_cache_invalidator(&self, notifier: fuser::Notifier) {
@@ -6395,8 +6428,11 @@ impl FuseVfsAdapter {
         // POSIX O_DIRECT is stricter about sector alignment, but it is not
         // O_SYNC/O_DSYNC: durability still belongs to explicit sync/flush
         // boundaries.
-        let posix_direct_io = (resolved_open_flags & libc::O_DIRECT as u32) != 0
-            || (request_open_flags & libc::O_DIRECT as u32) != 0;
+        let posix_direct_io = write_request_uses_posix_direct_io(
+            (write_flags & FUSE_WRITE_CACHE) != 0,
+            resolved_open_flags,
+            request_open_flags,
+        );
 
         if posix_direct_io {
             // POSIX requires sector-aligned I/O for O_DIRECT.
@@ -6574,38 +6610,21 @@ impl FuseVfsAdapter {
                     }
                     return Err(Errno::EIO);
                 };
-                // Direct I/O conflict guard: clear stale cached dirty ranges
-                // covered by this authoritative direct write, so later
-                // writeback cannot replay old page-cache bytes over it.
-                if clean_write_through_recorded {
-                    // The write-through helper already refreshed clean cache
-                    // mirrors and left dirty trackers empty.
-                } else if posix_direct_io {
-                    if let Err(errno) = self.reconcile_dirty_mirrors_for_authoritative_range(
-                        ino,
-                        effective_offset as u64,
-                        u64::from(written),
-                        AuthoritativeRangePayload::Bytes(written_data),
-                    ) {
+                if !clean_write_through_recorded {
+                    if let Err(errno) = self
+                        .reconcile_write_through_dirty_range_without_block_volume(
+                            ino,
+                            effective_offset as u64,
+                            written,
+                            written_data,
+                        )
+                    {
                         if let Some(fallback) = fallback_to_release.take() {
                             let e = self.engine.lock().unwrap();
                             let _ = e.release(&fallback);
                         }
                         return Err(errno);
                     }
-                } else if let Err(errno) = self
-                    .reconcile_write_through_dirty_range_without_block_volume(
-                        ino,
-                        effective_offset as u64,
-                        written,
-                        written_data,
-                    )
-                {
-                    if let Some(fallback) = fallback_to_release.take() {
-                        let e = self.engine.lock().unwrap();
-                        let _ = e.release(&fallback);
-                    }
-                    return Err(errno);
                 }
             }
             // A direct write bypasses the page cache, not a requested sync.
@@ -11607,6 +11626,16 @@ mod tests {
     #[test]
     fn fuse_write_flags_reject_unknown_protocol_bits() {
         assert_eq!(validate_fuse_write_flags(1_u32 << 31), Err(Errno::EINVAL));
+    }
+
+    #[test]
+    fn fuse_write_cache_origin_overrides_direct_open_flags() {
+        let direct = libc::O_DIRECT as u32;
+        assert!(!write_request_uses_posix_direct_io(true, direct, 0));
+        assert!(!write_request_uses_posix_direct_io(true, 0, direct));
+        assert!(write_request_uses_posix_direct_io(false, direct, 0));
+        assert!(write_request_uses_posix_direct_io(false, 0, direct));
+        assert!(!write_request_uses_posix_direct_io(false, 0, 0));
     }
 
     #[derive(Debug, Default)]
@@ -37090,14 +37119,21 @@ mod tests {
         let (live, peak) = cache.lock().unwrap().table_size();
         // Linux can populate the mount root as well as the new directories.
         assert!((paths.len()..=paths.len() + 1).contains(&live));
-        assert_eq!(governor.partition_used(dataset, InodeState), live as u64 * 256);
-        for path in &paths[..120] {
+        let peak_bytes = cache.lock().unwrap().table_bytes();
+        let charge = || governor.partition_used(dataset, InodeState);
+        assert_eq!(charge(), peak_bytes);
+        std::fs::set_permissions(&paths[0], std::fs::Permissions::from_mode(0o710)).unwrap();
+        assert_eq!(cache.lock().unwrap().table_bytes(), peak_bytes);
+        assert_eq!(charge(), peak_bytes);
+        for path in &paths[1..120] {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o710)).unwrap();
         }
         let (live, sparse) = cache.lock().unwrap().table_size();
         assert!((8..=9).contains(&live));
         let sparse_live = live;
-        assert_eq!(governor.partition_used(dataset, InodeState), live as u64 * 256);
+        let sparse_bytes = cache.lock().unwrap().table_bytes();
+        assert!(sparse_bytes > 0 && sparse_bytes < peak_bytes);
+        assert_eq!(charge(), sparse_bytes);
         for path in &paths[120..] {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o710)).unwrap();
         }
@@ -37110,7 +37146,7 @@ mod tests {
             assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o710);
         }
         session.join().expect("clean FUSE session close");
-        eprintln!("attribute table capacity: peak={peak}, {sparse_live} live={sparse}, empty={drained}");
+        eprintln!("attribute table: peak={peak} slots/{peak_bytes} bytes, {sparse_live} live in {sparse} slots/{sparse_bytes} bytes, empty={drained}");
         assert!(sparse <= peak / 2, "sparse table retained peak storage");
         assert_eq!(drained, 0, "empty table retained backing storage");
     }
@@ -37136,7 +37172,11 @@ mod tests {
         let wait_for = |expected| {
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             loop {
-                if used() == expected { break; }
+                let (payload, tables) = {
+                    let cache = cache.lock().unwrap();
+                    (cache.used_bytes(), cache.table_bytes())
+                };
+                if payload == expected && used() == (payload + tables) as u64 { break; }
                 assert!(std::time::Instant::now() < deadline, "charge {}, expected {expected}", used());
                 std::thread::sleep(Duration::from_millis(5));
             }

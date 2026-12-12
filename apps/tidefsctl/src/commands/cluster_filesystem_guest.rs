@@ -204,7 +204,7 @@ impl<'h> FileNamespace for Namespace<'_, 'h> {
         self.changed(result)
     }
     fn barrier(&mut self, _: Option<Nz>) -> Result<(), Error> {
-        self.rt.block_on(self.queue.sync()).map_err(backward)
+        self.rt.block_on(self.queue.sync(|| {})).map_err(backward)
     }
 }
 

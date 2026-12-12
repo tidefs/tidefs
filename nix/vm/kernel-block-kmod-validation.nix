@@ -1,14 +1,14 @@
 # TideFS: kernel block-kmod validation (partition table + reread).
 #
-# Builds tidefs_block_kmod.ko against Linux 7.0, boots a QEMU guest,
+# Builds tidefs_block_kmod.ko against the pinned stable Linux, boots a QEMU guest,
 # loads the module, writes a DOS MBR, triggers BLKRRPART via a
 # compiled ioctl helper, checks partition device creation, and verifies
 # dmesg for clean operation.
 #
-# Validation tier: Tier 5 Linux 7.0 kernel block I/O via Linux 7.0 QEMU
+# Validation tier: Tier 5 the pinned stable Linux kernel block I/O via the pinned stable Linux QEMU
 # guest with real block I/O (qemu.log + manifest.json written).
 #
-# Live-runtime validation (QEMU guest, Linux 7.0):
+# Live-runtime validation (QEMU guest, the pinned stable Linux):
 #   phase0_insmod PASS          — module loaded
 #   phase0_device_present PASS  — /dev/tidefs appeared (8192 sectors)
 #   phase1_readback PASS        — basic I/O (write+read verify)
@@ -19,7 +19,7 @@
 # Kernel block partition table and reread behavior.
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
 }:
 
 let
@@ -52,7 +52,7 @@ let
 
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
-    KERNEL_IMG="/root/ai/state/tidefs/kernel-dev/shared/linux-7.0/build/arch/x86/boot/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     MODULE_OUT="''${TIDEFS_KERNEL_BLOCK_MODULE_DIR:-/root/ai/tmp/tidefs-block-kmod/module-out}"
     BLOCK_KO="''${TIDEFS_KERNEL_BLOCK_MODULE_KO:-}"
@@ -373,7 +373,7 @@ INITSCRIPT
   "blocked": $BLOCKED_COUNT,
   "commit": "$COMMIT",
   "worktree_dirty": $DIRTY,
-  "kernel": "Linux 7.0",
+  "kernel": "the pinned stable Linux",
   "module": "tidefs_block_kmod.ko",
   "backend": "in-memory bring-up; pool-backed path still requires kernel pool-core integration",
   "result": "partition-table write + BLKRRPART reread + partition device detection + dmesg integrity check"

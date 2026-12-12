@@ -1,13 +1,13 @@
 # TideFS: kernel lockdep KCSAN KASAN smoke campaign validation.
 #
-# Boots a Linux 7.0 kernel instrumented with lockdep (PROVE_LOCKING),
+# Boots a pinned stable Linux kernel instrumented with lockdep (PROVE_LOCKING),
 # KCSAN, KASAN, and KFENCE. Loads kmod-posix-vfs, mounts in bootstrap
 # mode, performs serial and concurrent filesystem workloads, checks
 # dmesg for lockdep, KCSAN, KASAN, and UAF findings, and writes the
 # instrumented QEMU log as Tier 5 validation.
 #
 # This validation script can use either:
-#   1. A Nix-built instrumented kernel (linuxKernel_7_0_instrumented),
+#   1. A Nix-built instrumented kernel (linuxKernelStable_instrumented),
 #      or
 #   2. A pre-built kernel image passed via TIDEFS_INSTRUMENTED_KERNEL_IMG.
 #
@@ -15,14 +15,14 @@
 #   nix run .#kernel-lockdep-kcsan-kasan-validation [--keep-tmp] [--timeout SECS]
 {
   pkgs,
-  linuxKernel_7_0_instrumented ? null,
+  linuxKernelStable_instrumented ? null,
 }:
 
 let
   glibcLib = "${pkgs.glibc}/lib";
 
-  instrumentedKernelImg = if linuxKernel_7_0_instrumented != null
-    then "${linuxKernel_7_0_instrumented}/bzImage"
+  instrumentedKernelImg = if linuxKernelStable_instrumented != null
+    then "${linuxKernelStable_instrumented}/bzImage"
     else "";
 
   validationScript = pkgs.writeShellScriptBin "tidefs-kmod-lockdep-kcsan-kasan-validation" ''
@@ -51,7 +51,7 @@ let
       cat <<EOF
 Usage: tidefs-kmod-lockdep-kcsan-kasan-validation [--timeout SECONDS] [--workers N] [--ops N] [--keep-tmp] [--kernel IMG]
 
-Validate kmod-posix-vfs under Linux 7.0 kernel instrumentation:
+Validate kmod-posix-vfs under the pinned stable Linux kernel instrumentation:
 lockdep (PROVE_LOCKING), KCSAN, KASAN, and KFENCE. Boots a QEMU guest,
 loads the module, performs serial and concurrent filesystem workloads,
 and checks kernel dmesg for lockdep/KCSAN/KASAN/UAF findings.
@@ -103,7 +103,7 @@ EOF
     if [ -z "$KERNEL_IMG" ] || [ ! -f "$KERNEL_IMG" ]; then
       echo "BLOCKED: instrumented kernel image not found."
       echo "  Set TIDEFS_INSTRUMENTED_KERNEL_IMG or build via Nix:"
-      echo "    nix build .#linuxKernel_7_0_instrumented"
+      echo "    nix build .#linuxKernelStable_instrumented"
       echo "  Expected at: ''${KERNEL_IMG:-<not set>}"
       exit 2
     fi
@@ -503,7 +503,7 @@ if [ "$INSTRUMENTED" -eq 0 ]; then
     echo ""
     echo "BLOCKED: kernel is NOT instrumented with lockdep/KCSAN/KASAN/KFENCE."
     echo "A clean dmesg from a non-instrumented kernel is not valid validation."
-    echo "Build the instrumented kernel: nix build .#linuxKernel_7_0_instrumented"
+    echo "Build the instrumented kernel: nix build .#linuxKernelStable_instrumented"
     BLOCKED=$((BLOCKED + 1))
 fi
 echo ""

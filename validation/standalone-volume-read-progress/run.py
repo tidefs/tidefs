@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""Hold one standalone volume member read and probe a sibling volume."""
+"""Hold a standalone volume member read during READ or FLUSH and probe a sibling."""
 
 import argparse
 import errno
+import fcntl
 import hashlib
 import json
 import mmap
@@ -12,6 +13,7 @@ from pathlib import Path
 from select import select
 import secrets
 import signal
+import struct
 import subprocess as sp
 import sys
 import tempfile
@@ -23,28 +25,80 @@ ALLOCATION = 64 << 10
 OFFSET = 2 * BLOCK
 ABSENT_LEAF = 1 << 20
 VOLUME_BYTES = 64 << 20
+PAIR_BOUNDARIES = {'branch': 256 << 20, 'outer': 64 << 30}
 
 
 def payload(label):
     return hashlib.shake_256(f"standalone sibling {label}".encode()).digest(ALLOCATION)
 
 
-def actor(label, path, length, offset, write):
-    access = os.O_RDWR if write else os.O_RDONLY
+def actor(label, path, length, offset, mode):
+    access = os.O_RDONLY if mode == 'read' else os.O_RDWR
     fd = os.open(path, access | os.O_DIRECT | os.O_CLOEXEC)
     try:
-        print("open", flush=True)
-        assert sys.stdin.buffer.read(1) == b"g"
         with mmap.mmap(-1, length) as buf:
+            if mode in ('pending-full', 'pending-partial'):
+                staged = length - BLOCK if mode == 'pending-partial' else length
+                expected = (payload('primary-overwrite')[:staged - BLOCK] + bytes(BLOCK)
+                            + payload(label)[offset + staged:offset + length])
+                buf[:] = expected
+                with memoryview(buf)[:staged] as write:
+                    assert os.pwritev(fd, [write], offset) == staged
+                buf[:] = b'\xa7' * length
+            if mode.startswith('flush') and mode != 'flush-clean':
+                # Stage before arming, so the read hold can only belong to FLUSH.
+                buf[:] = payload(f'{label}-overwrite')[:length]
+                assert os.pwritev(fd, [buf], offset) == length
+            print("open", flush=True)
+            assert sys.stdin.buffer.read(1) == b"g"
             print("issuing", flush=True)
-            if write:
+            if mode.startswith('flush'):
+                if mode in ('flush-fault', 'flush-fenced'):
+                    try:
+                        os.fsync(fd)
+                    except OSError as error:
+                        assert error.errno == errno.EIO, error
+                    else:
+                        raise AssertionError('dirty FLUSH acknowledged the injected failure')
+                    print('refused', flush=True)
+                    if mode == 'flush-fenced':
+                        assert sys.stdin.buffer.read(1) == b'g'
+                        try:
+                            os.fsync(fd)
+                        except OSError as error:
+                            assert error.errno == errno.EIO, error
+                        else:
+                            raise AssertionError('FLUSH retried on a fenced owner')
+                        print('fenced', flush=True)
+                        return
+                    assert sys.stdin.buffer.read(1) == b'g'
+                os.fsync(fd)
+                print("synced", flush=True)
+                return
+            if mode.startswith('edit'):
+                buf[:] = payload('primary-overwrite')[:length]
+                if mode == 'edit-fault':
+                    try:
+                        os.pwritev(fd, [buf], offset)
+                    except OSError as error:
+                        assert error.errno == errno.EIO, error
+                    else:
+                        raise AssertionError('write used a damaged leaf')
+                    print('refused', flush=True)
+                    assert sys.stdin.buffer.read(1) == b'g'
+                assert os.pwritev(fd, [buf], offset) == length
+                os.fsync(fd)
+                print('synced', flush=True)
+                return
+            if mode == 'write':
                 buf[:] = payload('sibling-append')[:length]
                 assert os.pwritev(fd, [buf], offset) == length
                 os.fsync(fd)
                 print("synced", flush=True)
                 return
             assert os.preadv(fd, [buf], offset) == length
-            expected = bytes(length) if offset >= ALLOCATION else payload(label)[offset:offset + length]
+            if mode not in ('pending-full', 'pending-partial'):
+                expected = bytes(length) if offset >= ALLOCATION else payload(label)[offset:offset + length]
             assert buf[:] == expected
         print("verified", flush=True)
     finally:
@@ -55,7 +109,7 @@ def churn_payload(row):
     return hashlib.shake_256(f"standalone overwrite {row}".encode()).digest(ALLOCATION)
 
 
-def churn_until_refused(path, release_at):
+def churn_until_refused(path, release_at, zeroout):
     fd = os.open(path, os.O_RDWR | os.O_DIRECT | os.O_CLOEXEC)
     try:
         print("open", flush=True)
@@ -67,7 +121,10 @@ def churn_until_refused(path, release_at):
                 if row == release_at:
                     print("boundary", flush=True)
                 try:
-                    assert os.pwritev(fd, [buf], 0) == ALLOCATION
+                    if row == release_at and zeroout:
+                        fcntl.ioctl(fd, 0x127f, struct.pack('=QQ', 0, ALLOCATION))  # BLKZEROOUT
+                    else:
+                        assert os.pwritev(fd, [buf], 0) == ALLOCATION
                 except OSError as error:
                     assert error.errno == errno.ENOSPC, (row, error)
                     print(row, flush=True)
@@ -100,13 +157,25 @@ def raw_selector(image):
         return generation, any(descriptor[72:80])
 
 
-def direct_write(path, data):
+def pool_root_generations(image):
+    with image.open('rb') as backing, mmap.mmap(backing.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        found = set()
+        at = media.find(b'TFSPOOL1')
+        while at != -1:
+            if media[at + 8:at + 10] in (b'\x02\x00', b'\x03\x00'):
+                found.add(int.from_bytes(media[at + 10:at + 18], 'little'))
+            at = media.find(b'TFSPOOL1', at + 8)
+        return found
+
+
+def direct_write(path, data, offset=0, *, sync=True):
     fd = os.open(path, os.O_RDWR | os.O_DIRECT | os.O_CLOEXEC)
     try:
         with mmap.mmap(-1, len(data)) as buf:
             buf[:] = data
-            assert os.pwritev(fd, [buf], 0) == len(data)
-        os.fsync(fd)
+            assert os.pwritev(fd, [buf], offset) == len(data)
+        if sync:
+            os.fsync(fd)
     finally:
         os.close(fd)
 
@@ -175,8 +244,8 @@ def check_range_fallback(member, disk, allocation, receipt, blocks):
     print('damaged allocation refused without a reply; restored range exact', flush=True)
 
 
-def map_positions(image, allocation):
-    # The fixture has one leaf of one span and a level-zero map of one child.
+def map_positions(image, allocation, level=0, leaf_only=False, bottom=False):
+    # Each node on this seeded path has one child at digit zero.
     # Walk back from the seeded allocation's key, not from either map's size
     # or append order. The sibling volume has a different allocation.
     with image.open('rb') as backing, mmap.mmap(backing.fileno(), 0, access=mmap.ACCESS_READ) as media:
@@ -189,7 +258,13 @@ def map_positions(image, allocation):
         key = media[allocation - 40:allocation - 8]
         # One span at block zero, with all 16 blocks of the allocation.
         leaf_at, leaf = parent(b'TFSVSP01\x01\0\0\0\x10\0\0\0\x10\0' + key)
-        at, _ = parent(b'TFSVMAP1\x01\0\0\x01\0\0' + leaf)
+        if leaf_only:
+            return None, leaf_at
+        key = leaf
+        for depth in range(level + 1):
+            at, key = parent(b'TFSVMAP1\x01\0' + bytes([depth, 1, 0, 0]) + key)
+            if bottom:
+                return at, leaf_at
         return at, leaf_at
 
 
@@ -237,7 +312,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -248,21 +323,31 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
     clean_env.pop("LD_PRELOAD", None)
     env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="53" * 32)
     row = Path(tempfile.mkdtemp(prefix="standalone-read-progress-", dir=scratch))
-    image = row / "member"
-    with image.open("xb") as f:
-        f.truncate((16 if exhaust_while_pinned else 256) << 20)
+    images = [row / "member"]
+    if pair_mirror:
+        images.append(row / "mirror")
+    image = images[0]
+    for path in images:
+        with path.open("xb") as f:
+            f.truncate((16 if exhaust_while_pinned else 256) << 20)
     pool = "qastand" + secrets.token_hex(4)
-    volumes = ("primary", "sibling")
+    volumes = ("primary", "sibling", "guard") if flush_pair else ("primary", "sibling")
+    wide_volume = 'serial' if flush_pair and wide_flush_map else 'primary'
+    if wide_volume == 'serial':
+        volumes += ('serial',)
     targets = {volume: f"{pool}/{volume}" for volume in volumes}
     arm, held, release = (row / name for name in ("arm", "held", "release"))
     os.mkfifo(release, 0o600)
     gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
+    extra_sync_gate = None
     interposer = row / "stall.so"
     sp.run([
         "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
         "-o", interposer, Path(__file__).parents[1] / "local-read-progress/stall.c", "-ldl",
     ], check=True, timeout=30, env=clean_env)
-    member = owner = sibling = first = second = None
+    members = []
+    owner = first = second = blocker = serial = None
+    peers = []
 
     def ctl(*args):
         return sp.run([cli, *args], env=env, text=True, capture_output=True, timeout=30)
@@ -283,23 +368,23 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             if attachment.get("device")
         }
 
-    def wait_attached(processes):
+    def wait_attached(processes, expected):
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             assert all(process.poll() is None for process in processes), [
                 process.poll() for process in processes
             ]
             found = attachments()
-            if set(found) == set(volumes) and all(path.is_block_device() for path in found.values()):
+            if set(found) == set(expected) and all(path.is_block_device() for path in found.values()):
                 return found
             time.sleep(.025)
         raise AssertionError("standalone sibling attachment deadline expired")
 
     def attach(owner_env, phase):
-        nonlocal owner, sibling
+        nonlocal owner, peers
         with (row / f"{phase}.owner.log").open("xb") as log:
             owner = sp.Popen([
-                cli, "block", "attach", targets["primary"], "--devices", member,
+                cli, "block", "attach", targets["primary"], "--devices", *members,
                 "--queue-depth", "8",
             ], env=owner_env, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
         deadline = time.monotonic() + 30
@@ -311,43 +396,106 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             time.sleep(.025)
         else:
             raise AssertionError("primary attachment deadline expired")
-        with (row / f"{phase}.sibling.log").open("xb") as log:
-            sibling = sp.Popen([
-                cli, "block", "attach", targets["sibling"], "--queue-depth", "8",
-            ], env=env, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
-        return wait_attached((owner, sibling))
+        peers = []
+        for volume in volumes[1:]:
+            with (row / f"{phase}.{volume}.log").open("xb") as log:
+                peer = sp.Popen([
+                    cli, "block", "attach", targets[volume], "--queue-depth", "8",
+                ], env=env, stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
+            peers.append(peer)
+            devices = wait_attached((owner, *peers), volumes[:1 + len(peers)])
+        return devices
 
-    def stop(devices):
-        nonlocal owner, sibling
+    def stop(devices, status=0):
+        nonlocal owner, peers
         owner.send_signal(signal.SIGTERM)
-        assert sibling.wait(timeout=60) == 0
-        assert owner.wait(timeout=60) == 0
+        for peer in peers:
+            assert peer.wait(timeout=60) == status
+        assert owner.wait(timeout=60) == status
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline and any(path.exists() for path in devices.values()):
             time.sleep(.025)
         assert not any(path.exists() for path in devices.values())
-        owner = sibling = None
+        owner = None
+        peers = []
 
-    def start_actor(label, path, blocks, offset=OFFSET, write=False):
+    def start_actor(label, path, blocks, offset=OFFSET, mode='read'):
         process = sp.Popen([
-            sys.executable, __file__, "actor", label, path, str(blocks * BLOCK), str(offset), str(int(write)),
+            sys.executable, __file__, "actor", label, path, str(blocks * BLOCK), str(offset), mode,
         ], env=clean_env, stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0)
         assert select([process.stdout], [], [], 5)[0]
         assert process.stdout.readline() == b"open\n"
         return process
 
+    def start(actor):
+        actor.stdin.write(b'g')
+        actor.stdin.flush()
+        assert select([actor.stdout], [], [], 5)[0]
+        assert actor.stdout.readline() == b'issuing\n'
+
+    def check_wide(path):
+        for at in wide_offsets:
+            expected = bytearray(payload(f'wide-{at}'))
+            expected[OFFSET:OFFSET + BLOCK] = payload(f'wide-overwrite-{at}')[:BLOCK]
+            direct_check(path, expected, at)
+            direct_check(path, bytes(BLOCK), at + ALLOCATION)
+
+    def synced(actor):
+        assert select([actor.stdout], [], [], 15)[0]
+        assert actor.stdout.readline() == b'synced\n'
+        assert actor.wait(timeout=15) == 0
+
     try:
-        member = sp.check_output([
-            "losetup", "--find", "--show", image,
-        ], text=True, timeout=10).strip()
+        for path in images:
+            members.append(sp.check_output([
+                "losetup", "--find", "--show", path,
+            ], text=True, timeout=10).strip())
+        member = members[0]
         sp.run(["udevadm", "settle", "--timeout=10"], check=True, timeout=12)
-        ok("pool", "create", pool, "--no-mount", "--devices", member)
+        redundancy = ['--redundancy', 'replicated=2'] if pair_mirror else []
+        # udev can briefly hold either newly assigned loop node. The pool
+        # creator acquires both claims before making any media writes.
+        for _ in range(20):
+            created = ctl("pool", "create", pool, "--no-mount", *redundancy, "--devices", *members)
+            if created.returncode == 0:
+                break
+            if 'is locked by another holder' not in created.stderr:
+                raise AssertionError(created.stderr)
+            time.sleep(.1)
+        else:
+            raise AssertionError(created.stderr)
         for volume in volumes:
-            ok("volume", "create", targets[volume], "--size", str(VOLUME_BYTES), "--devices", member)
+            level = (edit_map_level if volume == 'primary' else 0)
+            if volume == 'serial':
+                level = 4
+            elif pair_map_level and volume != 'guard':
+                level = pair_map_level
+            size = ((1 << (20 + 8 * level)) + BLOCK if level else VOLUME_BYTES)
+            ok("volume", "create", targets[volume], "--size", str(size), "--devices", *members)
         devices = attach(env, "seed")
+        # With the normal edit in branch zero, four 64 GiB branches need ten
+        # descendants below the five-level root. Only four leaves are dirty.
+        wide_offsets = [branch * PAIR_BOUNDARIES['outer'] for branch in range(1, 4)] if wide_flush_map else []
+        for at in wide_offsets:
+            direct_write(devices[wide_volume], payload(f'wide-{at}'), at)
+        primary_seed = bytes(ALLOCATION) if unseeded_primary else payload('primary')
+        primary_seed_at = pair_boundary - ALLOCATION if pair_boundary else 0
+        if pair_boundary:
+            # Use two distinct allocations and hold the latter's span leaf.
+            direct_write(devices['primary'], primary_seed, primary_seed_at)
+            direct_write(devices['primary'], payload('primary-right'), pair_boundary)
+            primary_seed += payload('primary-right')
         for volume in volumes:
+            if (volume == 'primary' and unseeded_primary) or (first_pair and volume != 'guard'):
+                direct_check(devices[volume], bytes(ALLOCATION))
+                continue
+            if volume == 'primary' and pair_boundary:
+                direct_check(devices[volume], primary_seed, primary_seed_at)
+                continue
             direct_write(devices[volume], payload(volume))
             direct_check(devices[volume], payload(volume))
+        if pair_map_split:
+            direct_write(devices['primary'], payload('primary-right')[:BLOCK], pair_map_split)
         stop(devices)
 
         probed_env = dict(
@@ -360,35 +508,394 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             TIDEFS_TEST_STALL_READ="1",
             TIDEFS_TEST_STALL_READ_MIN=str(ALLOCATION),
         )
-        if hold_receipt or check_receipt or hold_map or hold_leaf:
-            allocation, receipt = allocation_positions(image, payload('primary'))
+        if pending_read:
+            del probed_env['TIDEFS_TEST_STALL_READ']
+            devices = attach(probed_env, 'probe')
+            first = start_actor('primary', devices['primary'], 8, mode='pending-' + pending_read)
+            blocker = start_actor('sibling', devices['sibling'], 1, mode='flush-clean')
+            arm.touch(exist_ok=False)
+            start(blocker)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not held.exists() and blocker.poll() is None:
+                time.sleep(.01)
+            assert held.exists(), 'sibling did not reach a member sync'
+            start(first)
+            overlap = bool(select([first.stdout], [], [], 1.5)[0])
+            if overlap:
+                assert first.stdout.readline() == b'verified\n'
+            assert not select([blocker.stdout], [], [], 0)[0], 'sibling replied before release'
+            os.write(gate, b'g')
+            synced(blocker)
+            if not overlap:
+                assert select([first.stdout], [], [], 15)[0]
+                assert first.stdout.readline() == b'verified\n'
+            assert first.wait(timeout=15) == 0
+            first = start_actor('primary', devices['primary'], 1, mode='flush-clean')
+            start(first)
+            synced(first)
+            stop(devices)
+            devices = attach(env, 'reopen')
+            staged = (8 if pending_read == 'full' else 7) * BLOCK
+            expected = bytearray(payload('primary'))
+            expected[OFFSET:OFFSET + staged] = payload('primary-overwrite')[:staged - BLOCK] + bytes(BLOCK)
+            direct_check(devices['primary'], expected)
+            direct_check(devices['sibling'], payload('sibling'))
+            stop(devices)
+            print('staged read ' + ('overlapped the held sibling sync' if overlap else 'waited'), flush=True)
+            print('exact direct bytes after clean reopen', flush=True)
+            assert overlap == require_overlap
+            return
+
+        if cold_receipts:
+            count = row / 'member-syncs'
+            fault = cold_receipts in ('fault', 'fault-right')
+            del probed_env['TIDEFS_TEST_STALL_READ']
+            probed_env['TIDEFS_TEST_COLD_SYNC_LOG'] = str(count)
+            if cold_receipts in ('count-right', 'fault-right'):
+                probed_env['TIDEFS_TEST_STALL_MEMBER'] = members[1]
+            if fault:
+                probed_env['TIDEFS_TEST_STALL_FAIL_SYNC'] = '1'
+            else:
+                del probed_env['TIDEFS_TEST_STALL_RELEASE']
+            devices = attach(probed_env, 'probe')
+            mode = 'flush-fenced' if fault else 'flush'
+            first = start_actor('primary', devices['primary'], 1, mode=mode)
+            before = [max(pool_root_generations(path)) for path in images]
+            arm.touch(exist_ok=False)
+            start(first)
+            if fault:
+                deadline = time.monotonic() + 5
+                while not held.exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                assert held.exists(), 'first reservation sync did not run'
+                assert not select([first.stdout], [], [], .10)[0], 'early FLUSH reply'
+                os.write(gate, b'e')
+                assert select([first.stdout], [], [], 15)[0]
+                assert first.stdout.readline() == b'refused\n'
+                first.stdin.write(b'g')
+                assert select([first.stdout], [], [], 15)[0]
+                assert first.stdout.readline() == b'fenced\n'
+                assert first.wait(timeout=15) == 0
+                assert before == [max(pool_root_generations(path)) for path in images], 'uncertain marker selected a root'
+                print('reservation sync gave EIO, retry stayed fenced, no successor was appended', flush=True)
+            else:
+                synced(first)
+                assert [max(pool_root_generations(path)) for path in images] == [n + 1 for n in before]
+            print('first dirty FLUSH member syncs:', count.stat().st_size, flush=True)
+            arm.unlink()
+            stop(devices, status=int(fault))
+            devices = attach(env, 'reopen')
+            expected = bytearray(primary_seed)
+            if not fault:
+                expected[OFFSET:OFFSET + BLOCK] = payload('primary-overwrite')[:BLOCK]
+            direct_check(devices['primary'], expected)
+            direct_check(devices['sibling'], payload('sibling'))
+            stop(devices)
+            print('both named volumes reopened byte-exact', flush=True)
+            return
+
+        if flush_pair:
+            del probed_env['TIDEFS_TEST_STALL_READ']  # Hold the clean member sync, not a read.
+            sync_arm, sync_held, sync_gate = arm, held, gate
+            if hold_pair_map:
+                allocation, _ = allocation_positions(image, payload('primary'))
+                node, _ = map_positions(image, allocation, pair_map_level, bottom=True)
+                node_offset = row / 'pair-map-offset'
+                node_offset.write_text(str(node))
+                sync_arm, sync_held, sync_release = (row / f'sync-{name}' for name in ('arm', 'held', 'release'))
+                os.mkfifo(sync_release, 0o600)
+                sync_gate = extra_sync_gate = os.open(sync_release, os.O_RDWR | os.O_NONBLOCK)
+                probed_env.update(TIDEFS_TEST_SYNC_ARM=str(sync_arm),
+                                  TIDEFS_TEST_SYNC_READY=str(sync_held),
+                                  TIDEFS_TEST_SYNC_RELEASE=str(sync_release),
+                                  TIDEFS_TEST_STALL_MANIFEST='volume-map',
+                                  TIDEFS_TEST_STALL_MAP_OFFSET=str(node_offset))
+                if pair_mirror:
+                    # The receipt can direct the guarded read to either copy.
+                    peer_allocation, _ = allocation_positions(images[1], payload('primary'))
+                    peer_node, _ = map_positions(images[1], peer_allocation, pair_map_level, bottom=True)
+                    peer_offset = row / 'pair-map-peer-offset'
+                    peer_offset.write_text(str(peer_node))
+                    probed_env.update(TIDEFS_TEST_STALL_MAP_PEER=members[1],
+                                      TIDEFS_TEST_STALL_MAP_PEER_OFFSET=str(peer_offset))
+            if hold_pair_encoding:
+                encoding = row / 'encoding'
+                encoding.mkdir()
+                os.mkfifo(encoding / 'release', 0o600)
+                probed_env['TIDEFS_QA_VOLUME_PREPARE'] = str(encoding)
+            fault = flush_pair != 'success'
+            fault_both = pair_mirror and flush_pair == 'fault'
+            peer_failure = row / 'peer-selector-refused'
+            failure = row / 'selector-refused'
+            if fault:
+                probed_env.update(TIDEFS_TEST_SELECTOR_WRITE_ERROR_MARKER=str(failure),
+                                  TIDEFS_TEST_FAIL_BEFORE_SELECTOR='1')
+            if fault_both:
+                probed_env.update(TIDEFS_TEST_SELECTOR_WRITE_ERROR_PEER=members[1],
+                                  TIDEFS_TEST_SELECTOR_WRITE_ERROR_PEER_MARKER=str(peer_failure))
+            devices = attach(probed_env, 'probe')
+            # Warm the writable import's receipt reservation before making the pair.
+            direct_write(devices['guard'], payload('guard'))
+            mode = 'flush-fenced' if fault else 'flush'
+            first = start_actor('primary', devices['primary'], 1, mode=mode)
+            if pair_map_split:
+                direct_write(devices['primary'], payload('primary-right-overwrite')[:BLOCK],
+                             pair_map_split, sync=False)
+            second = start_actor('sibling', devices['sibling'], 1, mode=mode)
+            if wide_offsets:
+                serial = start_actor('serial', devices['serial'], 1, mode='flush')
+                for at in wide_offsets:
+                    direct_write(devices['serial'], payload(f'wide-overwrite-{at}')[:BLOCK], at + OFFSET, sync=False)
+            blocker = start_actor('guard', devices['guard'], 1, mode='flush-clean')
+            before = [max(pool_root_generations(path)) for path in images]
+            assert len(set(before)) == 1, before
+            sync_arm.touch(exist_ok=False)
+            start(blocker)
+            deadline = time.monotonic() + 5
+            while not sync_held.exists() and time.monotonic() < deadline:
+                time.sleep(.01)
+            assert sync_held.exists(), 'clean guard FLUSH did not hold the owner'
+            start(first)
+            if serial:
+                assert not select([first.stdout], [], [], .15)[0], 'early primary FLUSH reply'
+                start(serial)
+                assert not select([serial.stdout], [], [], .15)[0], 'early wide FLUSH reply'
+            start(second)
+            assert not select([first.stdout, second.stdout], [], [], .25)[0], 'early FLUSH reply'
+            if hold_pair_encoding:
+                (encoding / 'arm').touch(exist_ok=False)
+            if hold_pair_map:
+                arm.touch(exist_ok=False)
+            os.write(sync_gate, b'g')
+            if hold_pair_map:
+                os.close(sync_gate)
+                extra_sync_gate = None
+            synced(blocker)
+            if hold_pair_map:
+                deadline = time.monotonic() + 5
+                while not held.exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                assert held.exists(), 'pair did not read the exact primary map'
+                blocker = start_actor('guard', devices['guard'], 1, mode='flush-clean')
+                start(blocker)
+                overlap = bool(select([blocker.stdout], [], [], 1.5)[0])
+                assert not select([first.stdout, second.stdout], [], [], 0)[0], 'pair replied before map release'
+                assert [max(pool_root_generations(path)) for path in images] == before, 'pair selected before map release'
+                if overlap:
+                    synced(blocker)
+                os.write(gate, b'g')
+                if not overlap:
+                    synced(blocker)
+                print('third export FLUSH ' + ('overlapped the held map read' if overlap else 'waited'), flush=True)
+                assert overlap == require_overlap
+            if hold_pair_encoding:
+                deadline = time.monotonic() + 5
+                while not (encoding / 'claimed').exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                assert (encoding / 'claimed').exists(), 'pair did not reach the preparation gate'
+                fd = os.open(encoding / 'release', os.O_RDWR | os.O_NONBLOCK)
+                try:
+                    deadline = time.monotonic() + 5
+                    while not (encoding / 'held').exists() and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    assert (encoding / 'held').exists(), 'pair encoder did not reach the gate'
+                    blocker = start_actor('guard', devices['guard'], 1, mode='flush-clean')
+                    start(blocker)
+                    overlap = bool(select([blocker.stdout], [], [], 1.5)[0])
+                    assert not select([first.stdout, second.stdout], [], [], 0)[0], 'pair replied before release'
+                    assert [max(pool_root_generations(path)) for path in images] == before, 'pair selected before release'
+                    if overlap:
+                        synced(blocker)
+                    os.write(fd, b'g')
+                    if not overlap:
+                        synced(blocker)
+                    print('third export FLUSH ' + ('overlapped the pair encoder' if overlap else 'waited'), flush=True)
+                    assert overlap == require_overlap
+                finally:
+                    os.close(fd)
+            if fault:
+                for actor in (first, second):
+                    assert select([actor.stdout], [], [], 15)[0]
+                    assert actor.stdout.readline() == b'refused\n'
+                assert failure.is_file(), 'did not fail the first normal selector write'
+                if fault_both:
+                    assert peer_failure.is_file(), 'did not fail selection on the peer'
+                for actor in (first, second):
+                    actor.stdin.write(b'g')
+                    assert select([actor.stdout], [], [], 15)[0]
+                    assert actor.stdout.readline() == b'fenced\n'
+                    assert actor.wait(timeout=15) == 0
+                print('both FLUSHes got EIO and both retries stayed fenced', flush=True)
+            else:
+                for actor in (first, second):
+                    synced(actor)
+                if serial:
+                    synced(serial)
+            published = [sorted(n for n in pool_root_generations(path) if n > previous)
+                         for path, previous in zip(images, before)]
+            print('Pool generations written by ready requests, per member:', published, flush=True)
+            stop(devices, status=int(fault))
+            devices = attach(env, 'reopen')
+            def check_pair(successor):
+                for volume in volumes:
+                    expected = bytearray(ALLOCATION if first_pair and volume != 'guard' else payload(volume))
+                    if volume != 'guard' and successor:
+                        expected[OFFSET:OFFSET + BLOCK] = payload(f'{volume}-overwrite')[:BLOCK]
+                    direct_check(devices[volume], expected)
+                if serial:
+                    check_wide(devices['serial'])
+                if pair_map_split:
+                    label = 'primary-right-overwrite' if successor else 'primary-right'
+                    direct_check(devices['primary'], payload(label)[:BLOCK], pair_map_split)
+
+            if flush_pair == 'fault-one':
+                # Selection on one member may be enough for recovery to
+                # finish a verified mirror publication. Never accept a mix.
+                try:
+                    check_pair(False)
+                except AssertionError:
+                    check_pair(True)
+                    print('one-member fault recovered the complete successor', flush=True)
+                else:
+                    print('one-member fault recovered the complete predecessor', flush=True)
+            else:
+                check_pair(not fault)
+            stop(devices)
+            if serial:
+                print('all four named volumes reopened byte-exact', flush=True)
+                steps = expected_generations
+                assert published == [list(range(previous + 1, previous + steps + 1)) for previous in before]
+                return
+            print('all three named volumes reopened byte-exact', flush=True)
+            assert published == [[previous + 1] for previous in before], 'both FLUSHes must share one Pool root'
+            return
+
+        if hold_receipt or check_receipt or hold_map or hold_leaf or hold_payload_assembly or short_flush_map:
+            allocation, receipt = allocation_positions(image, payload('primary-right' if pair_boundary else 'primary'))
         if hold_receipt:
             receipt_offset = row / 'receipt-offset'
             receipt_offset.write_text(str(receipt))
             probed_env.update(TIDEFS_TEST_STALL_MANIFEST='receipt',
                               TIDEFS_TEST_STALL_RECEIPT_OFFSET=str(receipt_offset))
         held_read = 'allocation receipt' if hold_receipt else 'payload'
-        if hold_map or hold_leaf:
-            map_at, leaf_at = map_positions(image, allocation)
+        if hold_map or hold_leaf or short_flush_map:
+            map_at, leaf_at = map_positions(image, allocation, edit_map_level, leaf_only=hold_leaf and bool(pair_boundary),
+                                            bottom=flush_primary and edit_map_level != 0)
             node = leaf_at if hold_leaf else map_at
             node_offset = row / 'node-offset'
             node_offset.write_text(str(node))
             probed_env.update(TIDEFS_TEST_STALL_MANIFEST='volume-leaf' if hold_leaf else 'volume-map',
                               TIDEFS_TEST_STALL_MAP_OFFSET=str(node_offset))
-            held_read = 'volume leaf' if hold_leaf else 'volume map'
+            held_read = ('second volume leaf' if pair_boundary and hold_leaf else 'volume leaf' if hold_leaf
+                         else 'bottom volume map' if flush_primary and edit_map_level else 'volume map')
+        if hold_edit_copy or unseeded_primary or hold_serial_pack:
+            if short_flush_map:
+                probed_env.update(TIDEFS_QA_VOLUME_PREPARE=str(row),
+                                  TIDEFS_TEST_STALL_ARM=str(row / 'short-map-arm'),
+                                  TIDEFS_TEST_SHORT_MAP_MARKER=str(row / 'short-map'))
+            else:
+                probed_env = dict(env, TIDEFS_QA_VOLUME_PREPARE=str(row))
+            held_read = ('admitted edit copy' if hold_edit_copy else 'dirty leaf packing' if hold_serial_pack
+                         else 'first volume-root encoding')
+        if pack_during_sync:
+            # Keep the actual member barrier and the private hash on separate gates.
+            sync = row / 'sync'
+            sync.mkdir()
+            os.mkfifo(sync / 'release', 0o600)
+            extra_sync_gate = os.open(sync / 'release', os.O_RDWR | os.O_NONBLOCK)
+            probed_env.update(LD_PRELOAD=str(interposer), TIDEFS_TEST_STALL_MEMBER=str(member),
+                              TIDEFS_TEST_STALL_ARM=str(sync / 'arm'),
+                              TIDEFS_TEST_STALL_READY=str(sync / 'held'),
+                              TIDEFS_TEST_STALL_RELEASE=str(sync / 'release'))
+        if hold_payload_assembly:
+            allocation_offset = row / 'allocation-offset'
+            allocation_offset.write_text(str(allocation))
+            probed_env['TIDEFS_TEST_STALL_EXACT_READ_OFFSET'] = str(allocation_offset)
+        hold_decode = hold_edit_decode or hold_read_decode or hold_payload_assembly
+        if hold_decode:
+            decode_gate = row / 'decode-release'
+            os.mkfifo(decode_gate, 0o600)
+            extra_sync_gate = os.open(decode_gate, os.O_RDWR | os.O_NONBLOCK)
+            probed_env['TIDEFS_QA_LEAF_WAKE'] = str(row)
         devices = attach(probed_env, "probe")
-        first = start_actor("primary", devices["primary"], primary_blocks, offset)
+        primary_mode = 'flush-fault' if fault_flush_map else 'flush' if flush_primary else 'read'
+        if edit_primary:
+            primary_mode = 'edit-fault' if edit_primary == 'fault' else 'edit'
+        if hold_edit_decode:
+            primary_mode = 'edit'
+        first = start_actor("primary", devices["primary"], primary_blocks, offset, primary_mode)
+        for at in wide_offsets:
+            direct_write(devices['primary'], payload(f'wide-overwrite-{at}')[:BLOCK], at + OFFSET, sync=False)
+        if pack_during_sync:
+            blocker = start_actor('sibling', devices['sibling'], 1, mode='flush-clean')
+            before = [max(pool_root_generations(path)) for path in images]
+            (sync / 'arm').touch(exist_ok=False)
+            start(blocker)
+            deadline = time.monotonic() + 5
+            while not (sync / 'held').exists() and time.monotonic() < deadline:
+                time.sleep(.01)
+            assert (sync / 'held').exists(), 'sibling did not reach actual member sync'
+            arm.touch(exist_ok=False)
+            start(first)
+            deadline = time.monotonic() + 1.5
+            while not held.exists() and time.monotonic() < deadline:
+                time.sleep(.01)
+            overlap = held.exists()
+            assert not select([first.stdout, blocker.stdout], [], [], 0)[0], 'early FLUSH reply'
+            if overlap:
+                os.write(gate, b'g')
+                assert not select([first.stdout, blocker.stdout], [], [], .25)[0], 'early FLUSH reply after packing'
+            assert [max(pool_root_generations(path)) for path in images] == before, 'selected during held sync'
+            os.write(extra_sync_gate, b'g')
+            os.close(extra_sync_gate)
+            extra_sync_gate = None
+            synced(blocker)
+            if not overlap:
+                deadline = time.monotonic() + 5
+                while not held.exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                assert held.exists(), 'baseline never packed after release'
+                os.write(gate, b'g')
+            synced(first)
+            stop(devices)
+            devices = attach(env, 'reopen')
+            expected = bytearray(primary_seed)
+            expected[OFFSET:OFFSET + BLOCK] = payload('primary-overwrite')[:BLOCK]
+            direct_check(devices['primary'], expected)
+            check_wide(devices['primary'])
+            direct_check(devices['sibling'], payload('sibling'))
+            stop(devices)
+            print('packing ' + ('overlapped the held member sync' if overlap else 'waited'), flush=True)
+            print('both volumes reopened byte-for-byte', flush=True)
+            assert overlap == require_overlap
+            return
         if exhaust_while_pinned:
-            second = sp.Popen([sys.executable, __file__, 'churn', devices['sibling'], str(resume_at)],
+            if zeroout:
+                maximum = Path('/sys/class/block') / devices['sibling'].name / 'queue/write_zeroes_max_bytes'
+                assert int(maximum.read_text()) >= ALLOCATION, 'need one write-zeroes request'
+            second = sp.Popen([sys.executable, __file__, 'churn', devices['sibling'], str(resume_at), str(int(zeroout is not None))],
                               env=clean_env, stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0)
             assert select([second.stdout], [], [], 5)[0]
             assert second.stdout.readline() == b"open\n"
         else:
             second = start_actor("sibling", devices["sibling"], 1,
-                                 ALLOCATION if write_sibling else OFFSET, write_sibling)
+                                 ALLOCATION if write_sibling else OFFSET,
+                                 'write' if write_sibling else 'read')
         verified = b"synced\n" if write_sibling else b"verified\n"
         operation = 'synced write' if write_sibling else 'read'
+        if fault_flush_map or edit_primary == 'fault':
+            # Damage the named node, but keep the fixture's magic recognizable.
+            before = raw_selector(image)
+            assert before is not None
+            at = node + 14
+            with Path(member).open('r+b', buffering=0) as backing:
+                original = os.pread(backing.fileno(), 1, at)
+                assert len(original) == 1
+                assert os.pwrite(backing.fileno(), bytes([original[0] ^ 1]), at) == 1
+                os.fsync(backing.fileno())
         arm.touch(exist_ok=False)
+        if short_flush_map:
+            (row / 'short-map-arm').touch(exist_ok=False)
         first.stdin.write(b"g")
         first.stdin.flush()
         assert select([first.stdout], [], [], 5)[0]
@@ -397,6 +904,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         while time.monotonic() < deadline and not held.exists() and first.poll() is None:
             time.sleep(.01)
         assert held.exists() and first.poll() is None, "no held standalone member read"
+        if short_flush_map:
+            assert (row / 'short-map').exists(), 'packing started before the injected short map read'
         if exhaust_while_pinned:
             before = raw_selector(image)
             assert before is not None, 'fixture needs matching inventory selectors at the hold'
@@ -407,25 +916,70 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         if resume_at >= 0:
             assert select([second.stdout], [], [], 10)[0], "no boundary write during held leaf"
             assert second.stdout.readline() == b"boundary\n"
-            assert not select([second.stdout], [], [], .10)[0], "boundary write returned while pinned"
+            expect_refusal = zeroout in ('early-refusal', 'timeout')
+            if zeroout != 'early-refusal':
+                assert not select([second.stdout], [], [], .10)[0], 'boundary request returned while pinned'
+            if expect_refusal:
+                deadline = .9 if zeroout == 'early-refusal' else 5
+                assert select([second.stdout], [], [], deadline)[0], 'ioctl did not return under the held pin'
+                assert second.stdout.readline() == f'{resume_at}\n'.encode() and second.wait(timeout=5) == 0
+                direct_check(devices['sibling'], churn_payload(resume_at - 1))
             assert first.poll() is None
             during = raw_selector(image)
             assert during is not None and (not during[1] or during == before), (before, during)
             start = time.monotonic()
+            if hold_decode:
+                assert (row / 'turn-waiting').exists(), 'sibling did not reserve a checkpoint turn'
+                (row / 'decode-arm').touch(exist_ok=False)
             os.write(gate, b"g")
-            assert select([second.stdout], [], [], 10)[0], "no synced write after release"
-            assert second.stdout.readline() == b"resumed\n" and second.wait(timeout=5) == 0
+            sibling_resumed = False
+            if hold_decode:
+                stage = 'range assembly' if hold_payload_assembly else 'leaf decoding'
+                deadline = start + .5
+                while not (row / 'decode-held').exists() and time.monotonic() < deadline:
+                    time.sleep(.005)
+                assert (row / 'decode-held').exists(), f'primary did not reach detached {stage}'
+                sibling_resumed = bool(select([second.stdout], [], [], .6)[0])
+                assert not select([first.stdout], [], [], 0)[0], f'primary replied before {stage}'
+                if sibling_resumed:
+                    assert second.stdout.readline() == b'resumed\n' and second.wait(timeout=5) == 0
+                    selected = raw_selector(image)
+                    assert selected is not None and selected[1] and selected[0] > during[0], selected
+                os.write(extra_sync_gate, b'g')
+                assert sibling_resumed == (hold_decode == 'overlap'), f'unexpected checkpoint wake during {stage}'
+                print('append-limit sibling ' + (f'synced during held {stage}' if sibling_resumed else 'waited'), flush=True)
+            if not expect_refusal and not sibling_resumed:
+                assert select([second.stdout], [], [], 10)[0], 'no synced boundary request after release'
+                assert second.stdout.readline() == b"resumed\n" and second.wait(timeout=5) == 0
             elapsed = time.monotonic() - start
             assert select([first.stdout], [], [], 10)[0]
-            assert first.stdout.readline() == b"verified\n" and first.wait(timeout=5) == 0
-            now = raw_selector(image)
-            assert now is not None and now[1] and now[0] > during[0], (during, now)
+            assert first.stdout.readline() == (b'synced\n' if hold_edit_decode else b'verified\n')
+            assert first.wait(timeout=5) == 0
+            if not expect_refusal:
+                now = raw_selector(image)
+                assert now is not None and now[1] and now[0] > during[0], (during, now)
             stop(devices)
             devices = attach(env, "reopen")
-            direct_check(devices['primary'], payload('primary'))
-            direct_check(devices['sibling'], churn_payload(resume_at))
+            expected_primary = bytearray(payload('primary'))
+            if hold_edit_decode:
+                expected_primary[offset:offset + BLOCK] = payload('primary-overwrite')[:BLOCK]
+            direct_check(devices['primary'], expected_primary)
+            expected = churn_payload(resume_at - 1 if expect_refusal else resume_at)
+            if zeroout == 'resume':
+                expected = bytes(ALLOCATION)
+            direct_check(devices['sibling'], expected)
+            if zeroout:
+                direct_check(devices['sibling'], bytes(BLOCK), ALLOCATION)
             stop(devices)
-            print(f'write {resume_at + 1} synced {elapsed * 1000:.1f} ms after release; exact reopen', flush=True)
+            if expect_refusal:
+                print(f'BLKZEROOUT {zeroout}: ENOSPC after {resume_at} synced writes; exact predecessor reopened', flush=True)
+            elif zeroout:
+                shrink = ctl('volume', 'resize', targets['sibling'], '--json', '--size', str(BLOCK), '--devices', member)
+                report = json.loads(shrink.stdout)
+                assert shrink.returncode == 1 and not report['ok'] and 'mapped tail' in report['error'], report
+                print(f'BLKZEROOUT synced {elapsed * 1000:.1f} ms after release; exact reopen and mapped-tail refusal', flush=True)
+            else:
+                print(f'write {resume_at + 1} synced {elapsed * 1000:.1f} ms after release; exact reopen', flush=True)
             return
         if exhaust_while_pinned:
             assert select([second.stdout], [], [], 10)[0], "no append refusal during held leaf"
@@ -464,10 +1018,25 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             f"sibling {operation} completed during held {held_read}" if overlap
             else f"sibling {operation} waited behind the Pool owner during held {held_read}"
         )
-        assert first.poll() is None, "held read returned before release"
+        assert not select([first.stdout], [], [], 0)[0], "primary replied before release"
         os.write(gate, b"g")
         assert select([first.stdout], [], [], 15)[0]
-        assert first.stdout.readline() == b"verified\n"
+        if fault_flush_map or edit_primary == 'fault':
+            assert first.stdout.readline() == b'refused\n'
+            if fault_flush_map:
+                assert raw_selector(image) == before, 'failed FLUSH changed the selected Pool'
+            with Path(member).open('r+b', buffering=0) as backing:
+                assert os.pwrite(backing.fileno(), original, at) == 1
+                os.fsync(backing.fileno())
+            if edit_primary:
+                direct_check(devices['primary'], primary_seed, primary_seed_at)
+                print('damaged leaf refused the write; restoring it exposed the unchanged predecessor', flush=True)
+            first.stdin.write(b'g')
+            first.stdin.flush()
+            assert select([first.stdout], [], [], 15)[0]
+        if fault_flush_map:
+            print('damaged map returned EIO without selection; retry used the staged edit', flush=True)
+        assert first.stdout.readline() == (b"synced\n" if flush_primary or edit_primary else b"verified\n")
         if not overlap:
             assert select([second.stdout], [], [], 15)[0]
             assert second.stdout.readline() == verified
@@ -475,13 +1044,22 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         first = second = None
         if check_receipt:
             check_range_fallback(member, devices['primary'], allocation, receipt, primary_blocks)
-        if hold_map or hold_leaf:
+        if (hold_map or hold_leaf) and not (flush_primary or edit_primary):
             check_warmed_mapping(member, devices['primary'], node, hold_leaf)
         stop(devices)
 
         devices = attach(env, "reopen")
-        for volume in volumes:
-            direct_check(devices[volume], payload(volume))
+        expected = bytearray(primary_seed)
+        if flush_primary or edit_primary:
+            length = primary_blocks * BLOCK
+            start = offset - primary_seed_at
+            expected[start:start + length] = payload('primary-overwrite')[:length]
+        direct_check(devices['primary'], expected, primary_seed_at)
+        check_wide(devices['primary'])
+        if pair_boundary:
+            direct_check(devices['primary'], bytes(BLOCK), primary_seed_at - BLOCK)
+            direct_check(devices['primary'], bytes(BLOCK), pair_boundary + ALLOCATION)
+        direct_check(devices['sibling'], payload('sibling'))
         if write_sibling:
             direct_check(devices["sibling"], payload("sibling-append")[:BLOCK], ALLOCATION)
         stop(devices)
@@ -492,11 +1070,16 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         )
         print("exact direct bytes after clean reopen", flush=True)
     finally:
+        if extra_sync_gate is not None:
+            try:
+                os.write(extra_sync_gate, b'g')
+            finally:
+                os.close(extra_sync_gate)
         try:
             os.write(gate, b"g")
         except OSError:
             pass
-        for process in (first, second, owner, sibling):
+        for process in (first, second, blocker, serial, owner, *peers):
             if process is not None and process.poll() is None:
                 process.terminate()
                 try:
@@ -505,28 +1088,47 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     process.kill()
                     process.wait(timeout=10)
         os.close(gate)
-        if member is not None:
-            sp.run(["losetup", "--detach", member], check=True, timeout=10)
+        for device in members:
+            sp.run(["losetup", "--detach", device], check=True, timeout=10)
 
 
 if __name__ == "__main__":
     if len(sys.argv) == 7 and sys.argv[1] == "actor":
-        actor(sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), sys.argv[6] == "1")
-    elif len(sys.argv) == 4 and sys.argv[1] == "churn":
-        churn_until_refused(sys.argv[2], int(sys.argv[3]))
+        actor(sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), sys.argv[6])
+    elif len(sys.argv) == 5 and sys.argv[1] == "churn":
+        churn_until_refused(sys.argv[2], int(sys.argv[3]), sys.argv[4] == '1')
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("cli", type=Path)
         parser.add_argument("scratch", type=Path)
         parser.add_argument("--require-overlap", action="store_true")
+        decode_hold = parser.add_mutually_exclusive_group()
+        decode_hold.add_argument('--hold-read-decode', choices=('wait', 'overlap'),
+                                 help='hold clean read span decoding after release of a member leaf read')
+        decode_hold.add_argument('--hold-edit-decode', choices=('wait', 'overlap'),
+                            help='hold fresh edit decoding after release of a member leaf read')
+        decode_hold.add_argument('--hold-payload-assembly', choices=('wait', 'overlap'),
+                                 help='hold range assembly after release of the exact allocation read')
         parser.add_argument("--primary-blocks", type=int, choices=(1, 8), default=1)
         hold = parser.add_mutually_exclusive_group()
+        hold.add_argument('--hold-serial-pack', action='store_true',
+                          help='hold packing during a serial dirty FLUSH on an instrumented build')
+        parser.add_argument('--short-flush-map', action='store_true',
+                            help='shorten the first exact predecessor map read before the packing hold')
+        parser.add_argument('--expect-generations', type=int, choices=(2, 3),
+                            help='expected Pool generations from two narrow and one wide FLUSH')
+        parser.add_argument('--pack-during-sync', action='store_true',
+                            help='hold a sibling member sync before issuing the wide serial FLUSH')
+        parser.add_argument('--wide-flush-map', action='store_true',
+                            help='edit four sparse leaves across distinct 64 GiB branches')
         hold.add_argument("--hold-volume-map", action="store_true",
                           help="hold the first read of the primary volume map")
         hold.add_argument("--hold-volume-leaf", action="store_true",
                           help="hold the first read of the primary span leaf")
         hold.add_argument("--hold-allocation-receipt", action="store_true",
                             help="hold the first read of the primary allocation's exact receipt")
+        hold.add_argument('--hold-edit-copy', action='store_true',
+                          help='hold private staging on a build instrumented with the copy gate')
         parser.add_argument("--check-range-fallback", action="store_true",
                             help="check the guarded range with an unreadable receipt and damaged data")
         hole = parser.add_mutually_exclusive_group()
@@ -534,26 +1136,162 @@ if __name__ == "__main__":
                           help="read a sparse range in the existing leaf")
         hole.add_argument("--absent-leaf", action="store_true",
                             help="read a sparse range that requires the map but no leaf")
+        parser.add_argument("--flush-primary", action="store_true",
+                            help="stage a primary overwrite and hold its map read during fsync")
+        parser.add_argument("--fault-flush-map", action="store_true",
+                            help="require EIO on a damaged map, then restore and retry the staged FLUSH")
         parser.add_argument("--write-sibling", action="store_true",
                             help="append and fsync a 4 KiB block on the sibling during the hold")
         parser.add_argument("--exhaust-while-pinned", action="store_true",
                             help="spend remaining 16 MiB member append credit on synced sibling overwrites")
         parser.add_argument("--resume-at", type=int, default=-1,
                             help="release the hold during this zero-based write, which must sync without a caller retry")
+        parser.add_argument('--zeroout', choices=('resume', 'timeout', 'early-refusal'),
+                            help='issue BLKZEROOUT at the boundary, with the selected pin-release rule')
+        parser.add_argument('--flush-pair', choices=('success', 'fault', 'fault-one'),
+                            help='join two ready FLUSHes; optionally fail before selection')
+        parser.add_argument('--pair-mirror', action='store_true',
+                            help='run a dedicated FLUSH probe on two mirrored raw members')
+        parser.add_argument('--cold-receipts', choices=('count', 'fault', 'count-right', 'fault-right'),
+                            help='probe the first dirty FLUSH after reopening a standalone owner')
+        parser.add_argument('--edit-primary', choices=('write', 'fault'),
+                            help='hold a fresh overwrite during the committed leaf read')
+        parser.add_argument('--edit-map-level', type=int, choices=range(1, 6), default=0,
+                            help='set the primary edit map root level (zero-based)')
+        parser.add_argument('--flush-map-level', type=int, choices=(1, 2, 3, 4), default=0,
+                            help='hold the bottom predecessor map at the given root level (zero-based)')
+        parser.add_argument('--edit-pair-boundary', choices=PAIR_BOUNDARIES,
+                            help='hold the second leaf of a six-level edit across 256 MiB or 64 GiB')
+        parser.add_argument('--flush-pair-boundary', choices=PAIR_BOUNDARIES,
+                            help='hold the second bottom map of a FLUSH across 256 MiB or 64 GiB')
+        parser.add_argument('--pending-read', choices=('full', 'partial'),
+                            help='read staged primary blocks while holding a sibling member sync')
+        parser.add_argument('--unseeded-primary', action='store_true',
+                            help='start with no volume map; hold first FLUSH encoding or probe receipt failure')
+        parser.add_argument('--first-flush-pair', action='store_true',
+                            help='start both participants without a committed map')
+        parser.add_argument('--hold-pair-encoding', action='store_true',
+                            help='gate pair preparation on an instrumented build')
+        parser.add_argument('--hold-pair-map', action='store_true',
+                            help='hold the exact primary map during a populated FLUSH pair')
+        parser.add_argument('--pair-map-level', type=int, choices=(1, 2, 3, 4), default=0,
+                            help='seed the pair with two to five map levels; a map hold targets the bottom node')
+        parser.add_argument('--pair-map-split', choices=PAIR_BOUNDARIES,
+                            help='stage a second primary edit on a distinct bottom path')
         args = parser.parse_args()
+        if args.pair_map_split and (args.pair_map_level not in (3, 4) or args.first_flush_pair or args.pair_mirror):
+            parser.error('--pair-map-split needs a populated singleton pair with --pair-map-level 3 or 4')
+        if args.pair_map_level and not args.flush_pair:
+            parser.error('--pair-map-level needs --flush-pair')
+        if args.hold_pair_map and (args.flush_pair != 'success' or args.first_flush_pair
+                                   or args.hold_pair_encoding):
+            parser.error('--hold-pair-map needs a populated --flush-pair success without an encoder hold')
+        if args.first_flush_pair and (not args.flush_pair or args.pair_mirror or args.unseeded_primary):
+            parser.error('--first-flush-pair needs a singleton --flush-pair probe')
+        if args.hold_pair_encoding and args.flush_pair != 'success':
+            parser.error('--hold-pair-encoding needs --flush-pair success')
+        if args.unseeded_primary and not (args.cold_receipts or (args.flush_primary and args.write_sibling
+                and not (args.hold_volume_map or args.hold_volume_leaf or args.hold_allocation_receipt
+                         or args.hold_edit_copy or args.flush_map_level or args.flush_pair_boundary))):
+            parser.error('--unseeded-primary needs --cold-receipts or --flush-primary --write-sibling without other holds')
+        if args.hold_edit_copy and (args.edit_primary != 'write' or args.edit_pair_boundary
+                                   or args.check_range_fallback):
+            parser.error('--hold-edit-copy needs --edit-primary write without pair or read probes')
+        if args.pending_read and (args.primary_blocks != 1 or args.hold_volume_map or args.hold_volume_leaf
+                                  or args.hold_allocation_receipt or args.check_range_fallback or args.mapped_hole
+                                  or args.absent_leaf or args.flush_primary or args.fault_flush_map or args.write_sibling
+                                  or args.exhaust_while_pinned or args.resume_at != -1 or args.zeroout or args.flush_pair
+                                  or args.cold_receipts or args.edit_primary or args.edit_map_level or args.flush_map_level
+                                  or args.pair_mirror or args.edit_pair_boundary or args.flush_pair_boundary):
+            parser.error('--pending-read can only be combined with --require-overlap')
+        if args.edit_pair_boundary and (not args.edit_primary or args.edit_map_level != 5
+                                        or args.primary_blocks != 1 or args.check_range_fallback):
+            parser.error('--edit-pair-boundary needs --edit-primary --edit-map-level 5 and no read options')
+        if args.flush_pair_boundary and (not args.flush_primary or args.flush_map_level not in (3, 4)
+                                         or args.primary_blocks != 1):
+            parser.error('--flush-pair-boundary needs --flush-primary --flush-map-level 3 or 4 and the default block count')
+        pair_boundary = PAIR_BOUNDARIES.get(args.edit_pair_boundary or args.flush_pair_boundary)
+        if args.edit_map_level and not args.edit_primary:
+            parser.error('--edit-map-level requires --edit-primary')
+        if args.flush_map_level and not args.flush_primary:
+            parser.error('--flush-map-level requires --flush-primary')
+        if args.edit_primary and (not (args.hold_volume_leaf or args.hold_edit_copy) or not args.write_sibling
+                or args.flush_primary or args.fault_flush_map or args.exhaust_while_pinned
+                or args.absent_leaf or args.mapped_hole or args.primary_blocks != 1):
+            parser.error('--edit-primary requires a leaf or copy hold and --write-sibling on a populated 4 KiB range')
+        if (args.flush_pair or args.cold_receipts) and ((args.require_overlap and not (args.hold_pair_encoding or args.hold_pair_map))
+                or args.primary_blocks != 1 or args.hold_volume_map
+                or args.hold_volume_leaf or args.hold_allocation_receipt or args.check_range_fallback
+                or args.mapped_hole or args.absent_leaf or args.flush_primary or args.fault_flush_map
+                or args.write_sibling or args.exhaust_while_pinned or args.resume_at != -1 or args.zeroout):
+            parser.error('the dedicated FLUSH probes cannot be combined with read-progress probes')
+        if args.flush_pair == 'fault-one' and not args.pair_mirror:
+            parser.error('--flush-pair fault-one requires --pair-mirror')
+        if args.pair_mirror and not (args.flush_pair or args.cold_receipts or args.flush_primary):
+            parser.error('--pair-mirror requires a dedicated FLUSH probe')
+        if args.pair_mirror and args.fault_flush_map:
+            parser.error('--fault-flush-map damages only one copy; use a singleton')
+        if args.cold_receipts in ('count-right', 'fault-right') and not args.pair_mirror:
+            parser.error('right member probes require --pair-mirror')
+        if args.flush_pair and args.cold_receipts:
+            parser.error('--flush-pair and --cold-receipts are separate probes')
+        if args.zeroout and args.resume_at < 1:
+            parser.error('--zeroout requires at least one synced write before --resume-at')
         if args.resume_at != -1 and (not args.exhaust_while_pinned or not 0 <= args.resume_at < 512):
             parser.error('--resume-at requires --exhaust-while-pinned and a write index below 512')
-        if args.exhaust_while_pinned and (not args.hold_volume_leaf or args.write_sibling
+        if args.hold_edit_decode and (args.resume_at < 0 or args.primary_blocks != 1 or args.edit_primary
+                                     or args.zeroout or args.flush_primary or args.pending_read):
+            parser.error('--hold-edit-decode requires a single-block edit and an ordinary --resume-at probe')
+        if args.hold_read_decode and (args.resume_at < 0 or args.edit_primary or args.zeroout
+                                      or args.flush_primary or args.pending_read):
+            parser.error('--hold-read-decode requires a clean read and an ordinary --resume-at probe')
+        if args.hold_payload_assembly and (args.resume_at < 0 or args.primary_blocks != 8 or args.edit_primary
+                                          or args.zeroout or args.flush_primary or args.pending_read
+                                          or args.hold_volume_leaf or args.hold_volume_map
+                                          or args.hold_allocation_receipt or args.hold_edit_copy):
+            parser.error('--hold-payload-assembly needs an ordinary 8-block --resume-at probe without another hold')
+        if args.exhaust_while_pinned and (not (args.hold_volume_leaf or args.hold_payload_assembly) or args.write_sibling
                 or args.absent_leaf or args.mapped_hole or args.check_range_fallback or args.require_overlap):
-            parser.error('--exhaust-while-pinned requires --hold-volume-leaf without other probes')
+            parser.error('--exhaust-while-pinned requires a leaf or payload hold without other probes')
         if args.absent_leaf and not args.hold_volume_map:
             parser.error('--absent-leaf requires --hold-volume-map')
         if args.mapped_hole and not (args.hold_volume_map or args.hold_volume_leaf):
             parser.error('--mapped-hole requires a map or leaf hold')
+        if args.fault_flush_map and (not args.flush_primary or args.write_sibling):
+            parser.error('--fault-flush-map requires --flush-primary and a sibling read')
+        if args.short_flush_map and (not args.hold_serial_pack or args.pair_mirror or args.flush_pair_boundary):
+            parser.error('--short-flush-map requires a single-path singleton --hold-serial-pack probe')
+        if bool(args.expect_generations) != bool(args.wide_flush_map and args.flush_pair):
+            parser.error('--expect-generations is required only with --wide-flush-map --flush-pair')
+        if args.wide_flush_map and args.flush_pair and (args.flush_pair != 'success' or args.first_flush_pair
+                                                       or args.hold_pair_encoding or args.hold_pair_map
+                                                       or args.pair_map_level or args.pair_map_split):
+            parser.error('--wide-flush-map needs a populated --flush-pair success without other holds')
+        if args.wide_flush_map and not args.flush_pair and (not args.flush_primary or args.flush_map_level != 4
+                                   or args.flush_pair_boundary or args.fault_flush_map or args.short_flush_map
+                                   or args.unseeded_primary or (args.hold_volume_map and args.pair_mirror)):
+            parser.error('--wide-flush-map requires a populated five-level serial FLUSH probe')
+        if args.pack_during_sync and (not args.hold_serial_pack or not args.wide_flush_map
+                                     or args.primary_blocks != 1 or args.write_sibling):
+            parser.error('--pack-during-sync needs the wide serial packing hold without a sibling write')
+        if args.hold_serial_pack and (not args.flush_primary or not (args.flush_pair_boundary or args.short_flush_map or args.wide_flush_map)
+                                      or args.fault_flush_map or args.unseeded_primary):
+            parser.error('--hold-serial-pack needs a populated split --flush-primary without map fault injection')
+        if args.flush_primary and (not (args.hold_volume_map or args.unseeded_primary or args.hold_serial_pack) or args.absent_leaf
+                or args.mapped_hole or args.check_range_fallback):
+            parser.error('--flush-primary requires --hold-volume-map with populated data')
         if args.check_range_fallback and (args.absent_leaf or args.mapped_hole):
             parser.error('--check-range-fallback requires populated data')
         offset = ABSENT_LEAF if args.absent_leaf else ALLOCATION if args.mapped_hole else OFFSET
+        if pair_boundary:
+            offset = pair_boundary - BLOCK
         run(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
-            args.require_overlap, args.primary_blocks, args.hold_allocation_receipt,
+            args.require_overlap, 2 if pair_boundary else args.primary_blocks, args.hold_allocation_receipt,
             args.check_range_fallback, args.hold_volume_map, args.hold_volume_leaf, offset, args.write_sibling,
-            args.exhaust_while_pinned, args.resume_at)
+            args.exhaust_while_pinned, args.resume_at, args.zeroout, args.flush_primary,
+            args.fault_flush_map, args.flush_pair, args.cold_receipts, args.edit_primary,
+            args.edit_map_level or args.flush_map_level,
+            args.pair_mirror, pair_boundary, args.pending_read, args.hold_edit_copy, args.unseeded_primary,
+            args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
+            PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
+            args.hold_serial_pack, args.short_flush_map, args.wide_flush_map, args.expect_generations, args.pack_during_sync)

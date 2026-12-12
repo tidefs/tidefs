@@ -49,8 +49,11 @@ def mixed_guest(opts):
             or opts.mixed_drain or opts.mixed_shutdown or opts.secondary_close
             or opts.joined_root_close or opts.underwidth_root_close
             or opts.clean_ublk_flush or opts.owner_handoff
-            or opts.volume_fragment_reads or opts.mixed_loss or opts.mixed_sustained
+            or opts.volume_fragment_reads or opts.mixed_loss or opts.mixed_loss_to_ublk or opts.mixed_sustained
             or opts.mixed_release_cursor or opts.mixed_release_reuse)
+
+
+MIRROR_CEILING_MODES = ('mirror-ceiling', 'mirror-ceiling-readonly', 'mirror-ceiling-readonly-refusal')
 
 
 def stage(opts, dst):
@@ -82,7 +85,7 @@ def stage(opts, dst):
             if opts.ordinary_ublk_prefix:
                 (out / 'ordinary-ublk-prefix').touch()
             if not (opts.mixed_mirror or opts.mirror_grant_cut or opts.mixed_pressure_mirror or opts.mixed_sustained_mirror
-                    or opts.underwidth_root_close):
+                    or opts.underwidth_root_close or opts.mixed_release_mirror):
                 (out / 'mixed-single-prefix').touch()
             files.append((here / 'mixed-mirror', 'mixed-mirror'))
             if opts.mixed_release_cursor or opts.mixed_release_reuse or opts.mixed_sustained_pinned:
@@ -153,7 +156,8 @@ def stage(opts, dst):
         if injector:
             run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
                 here / f'{injector}.c', '-o', out / f'{injector}.so', '-ldl', '-pthread')
-        if opts.ordinary_ublk_status:
+        stall_siblings = ('group-cut', 'group-mirror-cut', 'admin-close', 'dsync') + MIRROR_CEILING_MODES
+        if opts.ordinary_ublk_status or opts.ordinary_ublk_siblings in stall_siblings:
             run('cc', '-std=c11', '-O2', '-Wextra', '-Werror', '-shared', '-fPIC',
                 here.parent / 'local-read-progress/stall.c', '-o', out / 'stall.so', '-ldl')
         runtime = set(elf_runtime_paths(opts.cli))
@@ -174,35 +178,45 @@ def stage(opts, dst):
 
 def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_cmdline="", console=None, exit_status=0):
     dst = opts.artifacts
-    kvm = opts.ordinary_ublk_queue_loss or opts.ordinary_native_checkpoint or opts.ordinary_ublk_fence or opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or opts.clean_raw_root or bool(members) or opts.ordinary_fuse_snapshots or mixed_guest(opts) or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
+    kvm = opts.ordinary_ublk_queue_loss or opts.ordinary_native_checkpoint or opts.ordinary_ublk_fence or opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or opts.clean_raw_root or bool(members) or opts.ordinary_fuse_snapshots or opts.ordinary_fuse_mixed_io or mixed_guest(opts) or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
+    argv = guest_command(opts.kernel, dst / 'boot.cpio.gz', mode, disk, members,
+                         kvm=kvm, extra_cmdline=extra_cmdline, external_rehearsal=opts.external_boot == 'rehearse')
+    pressure = (opts.ordinary_fuse_pressure or opts.mixed_pressure or
+                opts.mixed_resize_pressure or opts.mixed_hold_pressure)
+    seconds = 420 if opts.ordinary_native_checkpoint or opts.mixed_pressure_mirror or opts.ordinary_ublk_reuse or opts.raw_inventory_fence else 220 if pressure or opts.ordinary_ublk_siblings else 55
+    if opts.mixed_export or opts.mixed_shutdown or opts.volume_snapshot_scrub:
+        seconds = 220
+    if mode.startswith('mixed-release-'):
+        seconds = 220 if opts.mixed_release_oversized else 90
+    if mode == "rebuild-grants" or mode.startswith(("mixed-sustained-write:", "mixed-grant-")):
+        seconds = 1200
+    return run_guest(argv, dst, mode, seconds, cut_when, expect, forbid, console, exit_status)
+
+
+def guest_command(kernel, initrd, mode, disk, members, *, kvm, extra_cmdline='', external_rehearsal=False):
     machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
     argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
             '-nic', 'none', '-monitor', 'none', '-serial', 'stdio', '-no-reboot',
-            '-kernel', opts.kernel, '-initrd', dst / 'boot.cpio.gz',
+            '-kernel', kernel, '-initrd', initrd,
             '-append', f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 tidefs_m2={mode} {extra_cmdline}',
             '-drive', f'if=none,id=a,format=raw,file={disk},cache=none',
             '-device', 'virtio-blk-pci,drive=a,serial=tidefs-m2-test']
-    if opts.external_boot == 'rehearse':
+    if external_rehearsal:
         # External boot must not depend on the normal QEMU serial sentinel.
         argv[-1] = 'nvme,drive=a,serial=tidefs-m2-external'
     for name, path in zip('bcd', members):
         serial = 'tidefs-mirror-b' if name == 'b' else f'tidefs-ec-{name}'
         argv.extend(['-drive', f'if=none,id={name},format=raw,file={path},cache=none',
                      '-device', f'virtio-blk-pci,drive={name},serial={serial}'])
+    return argv
+
+
+def run_guest(argv, dst, mode, seconds, cut_when=(), expect=(), forbid=(), console=None, exit_status=0):
     seen = []
     with sp.Popen(argv, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT) as vm, \
             (dst / f'{console or mode}.console').open('xb') as log, selectors.DefaultSelector() as poll:
         poll.register(vm.stdout, selectors.EVENT_READ)
-        pressure = (opts.ordinary_fuse_pressure or opts.mixed_pressure or
-                    opts.mixed_resize_pressure or opts.mixed_hold_pressure)
-        seconds = 420 if opts.ordinary_native_checkpoint or opts.mixed_pressure_mirror or opts.ordinary_ublk_reuse or opts.raw_inventory_fence else 220 if pressure or opts.ordinary_ublk_siblings else 55
-        if opts.mixed_export or opts.mixed_shutdown or opts.volume_snapshot_scrub:
-            seconds = 220
-        if mode.startswith('mixed-release-'):
-            seconds = 90
-        if mode == "rebuild-grants" or mode.startswith(("mixed-sustained-write:", "mixed-grant-")):
-            seconds = 1200
         deadline = time.monotonic() + seconds
         pending = b''
         try:
@@ -606,14 +620,14 @@ def ordinary_receipt_damage(opts):
         raise RuntimeError(f'torn receipt recovery contract not met: {results}')
 
 
-def verify_inventory_selectors(disk):
+def verify_inventory_selectors(disk, *, offset=0):
     with disk.open('rb') as image:
         selected = []
-        for offset in (274432, 278528):
-            image.seek(offset)
+        for selector in (274432, 278528):
+            image.seek(offset + selector)
             magic, epoch, tip = struct.unpack('<8sQQ', image.read(24))
             if magic != b'TFRAWSEL' or epoch <= 2 or not tip:
-                raise RuntimeError(f'missing online inventory selector at {offset}')
+                raise RuntimeError(f'missing online inventory selector at {offset + selector}')
             selected.append((epoch, tip))
     if selected[0] != selected[1]:
         raise RuntimeError(f'online inventory copies disagree: {selected}')
@@ -656,6 +670,41 @@ def ordinary_native_checkpoint(opts):
          expect=('M2:standalone-checkpoint-reuse-native-bad-inventory',), **args)
 
 
+def verify_release_refill(members, seen):
+    # Match the entire new 64 KiB payload, not a magic prefix or object count.
+    needle = bytearray()
+    for x in range(0xa3000, 0xa3010):
+        for _ in range(4096):
+            x ^= (x << 13) & 0xffffffff
+            x ^= x >> 17
+            x ^= (x << 5) & 0xffffffff
+            needle.append(x & 0xff)
+    for member, name in zip(members, "ab"):
+        marker = f"M2:release-victim-births /dev/vd{name} "
+        verify_inventory_selectors(member)
+        births = next(line for line in seen if line.startswith(marker)).split()[2:]
+        victims = [tuple(map(int, row.split(':'))) for row in births]
+        if len(set(victims)) != 120:
+            raise RuntimeError(f'{member.name}: did not observe 120 distinct live victim records')
+        with member.open('rb') as image, mmap.mmap(image.fileno(), 0, access=mmap.ACCESS_READ) as media:
+            body = media.find(needle)
+            if body < 96 or media.find(needle, body + 1) != -1:
+                raise RuntimeError('new payload did not land in exactly one raw frame')
+            offset = body - 96
+            birth, length = struct.unpack_from('<QQ', media, offset + 16)
+            if media[offset:offset+8] != b'VLOSREC1' or media[offset+15] != 0 or length != len(needle):
+                raise RuntimeError('new bytes lack the exact raw payload header')
+            for old, old_birth in victims:
+                start = max(body, old + 96)
+                end = min(body + length, old + 96 + length)
+                if start < end and old_birth < birth:
+                    print(f'M2:release-physical-reuse member={member.name} victim={old}:{old_birth} new={offset}:{birth} '
+                          f'overwritten_payload_bytes={end-start}', flush=True)
+                    break
+            else:
+                raise RuntimeError('new payload did not overwrite a previously observed victim payload')
+
+
 def mixed_release_reuse(opts):
     def disposable(arm):
         disk = opts.artifacts / f'{arm}.raw'
@@ -671,72 +720,51 @@ def mixed_release_reuse(opts):
             ('first', 'M2:release-first-inventory-synced ', (2, 3)),
         ):
             disk = disposable(phase)
-            boot(opts, mode, disk, console=f'release-{phase}',
+            peers = (disposable(f'{phase}-b'),) if opts.mixed_release_mirror else ()
+            seen = boot(opts, mode, disk, members=peers, console=f'release-{phase}',
                  extra_cmdline=f'tidefs_release_pressure=release tidefs_release_cut={phase}',
                  cut_when=(marker, 'M2:mixed-release-synced'),
-                 expect=common[:-1] + ('M2:mixed-release-held',),
+                 expect=common[:-1] + ('M2:mixed-release-held',) + tuple(
+                     f'M2:release-victim-births /dev/vd{name} ' for name in ('ab' if peers else 'a')),
                  forbid=('M2:mixed-release-inventory ', 'M2:release-pressure-new synced'))
-            with disk.open('rb') as image:
-                observed = []
-                for offset in (274432, 278528):
-                    image.seek(offset)
-                    magic, generation = struct.unpack('<8sQ', image.read(16))
-                    if magic != b'TFRAWSEL':
-                        raise RuntimeError(f'{phase}: missing raw inventory selector at {offset}')
-                    observed.append(generation)
-                if tuple(observed) != generations:
-                    raise RuntimeError(f'{phase}: expected selectors {generations}, saw {observed}')
-            boot(opts, 'mixed-release-cold:volume-first', disk, console=f'release-{phase}-resume',
+            for member, want in zip((disk, *peers), (generations, (2, 2))):
+                with member.open('rb') as image:
+                    observed = []
+                    for offset in (274432, 278528):
+                        image.seek(offset)
+                        magic, generation = struct.unpack('<8sQ', image.read(16))
+                        if magic != b'TFRAWSEL':
+                            raise RuntimeError(f'{phase}: {member.name} missing raw inventory selector at {offset}')
+                        observed.append(generation)
+                if tuple(observed) != want:
+                    raise RuntimeError(f'{phase}: {member.name} expected selectors {want}, saw {observed}')
+                print(f'{phase}: {member.name} selectors {tuple(observed)}', flush=True)
+            boot(opts, 'mixed-release-cold:volume-first', disk, members=peers, console=f'release-{phase}-resume',
                  extra_cmdline='tidefs_release_pressure=resume',
                  expect=('M2:mixed-release-cold-exact', 'M2:mixed-release-inventory ',
                          'M2:release-pressure-new synced', 'M2:mixed-clean-export'))
-            verify_inventory_selectors(disk)
-            boot(opts, 'mixed-release-cold:volume-first', disk, console=f'release-{phase}-verified',
+            verify_release_refill((disk, *peers), seen)
+            boot(opts, 'mixed-release-cold:volume-first', disk, members=peers, console=f'release-{phase}-verified',
                  extra_cmdline='tidefs_release_pressure=release',
                  expect=('M2:mixed-release-cold-exact', 'M2:mixed-clean-export'))
         return
     control = disposable('retain')
-    boot(opts, mode, control, console='release-retain', extra_cmdline='tidefs_release_pressure=retain',
+    peers = (disposable('retain-b'),) if opts.mixed_release_mirror else ()
+    boot(opts, mode, control, members=peers, console='release-retain',
+         extra_cmdline='tidefs_release_pressure=retain',
          cut_when=('M2:release-pressure-new ENOSPC',), expect=common,
          forbid=('M2:mixed-release-held', 'M2:release-pressure-new synced'))
     disk = disposable('release')
+    peers = (disposable('release-b'),) if opts.mixed_release_mirror else ()
     cmdline = 'tidefs_release_pressure=release'
-    births_marker = 'M2:release-victim-births '
-    seen = boot(opts, mode, disk, console='release-live', extra_cmdline=cmdline,
+    markers = tuple(f'M2:release-victim-births /dev/vd{name} '
+                    for name in ('ab' if peers else 'a'))
+    seen = boot(opts, mode, disk, members=peers, console='release-live', extra_cmdline=cmdline,
                 cut_when=('M2:mixed-release-live-exact',),
-                expect=common + (births_marker, 'M2:mixed-release-held', 'M2:mixed-release-inventory ',
-                                 'M2:release-pressure-new synced'))
-    verify_inventory_selectors(disk)
-    births = next(line for line in seen if line.startswith(births_marker)).split()[1:]
-    victims = [tuple(map(int, row.split(':'))) for row in births]
-    if len(set(victims)) != 120:
-        raise RuntimeError('did not observe 120 distinct live victim records before release')
-    # Match the entire new 64 KiB payload, not a magic prefix or object count.
-    needle = bytearray()
-    for x in range(0xa3000, 0xa3010):
-        for _ in range(4096):
-            x ^= (x << 13) & 0xffffffff
-            x ^= x >> 17
-            x ^= (x << 5) & 0xffffffff
-            needle.append(x & 0xff)
-    with disk.open('rb') as image, mmap.mmap(image.fileno(), 0, access=mmap.ACCESS_READ) as media:
-        body = media.find(needle)
-        if body < 96 or media.find(needle, body + 1) != -1:
-            raise RuntimeError('new payload did not land in exactly one raw frame')
-        offset = body - 96
-        birth, length = struct.unpack_from('<QQ', media, offset + 16)
-        if media[offset:offset+8] != b'VLOSREC1' or media[offset+15] != 0 or length != len(needle):
-            raise RuntimeError('new bytes lack the exact raw payload header')
-        for old, old_birth in victims:
-            start = max(body, old + 96)
-            end = min(body + length, old + 96 + length)
-            if start < end and old_birth < birth:
-                print(f'M2:release-physical-reuse victim={old}:{old_birth} new={offset}:{birth} '
-                      f'overwritten_payload_bytes={end-start}', flush=True)
-                break
-        else:
-            raise RuntimeError('new payload did not overwrite a previously observed victim payload')
-    boot(opts, 'mixed-release-cold:volume-first', disk, extra_cmdline=cmdline,
+                expect=common + markers + ('M2:mixed-release-held', 'M2:mixed-release-inventory ',
+                                            'M2:release-pressure-new synced'))
+    verify_release_refill((disk, *peers), seen)
+    boot(opts, 'mixed-release-cold:volume-first', disk, members=peers, extra_cmdline=cmdline,
          expect=('M2:mixed-release-cold-exact', 'M2:mixed-clean-export'))
 
 
@@ -1217,8 +1245,14 @@ def main():
                    help='jq executable for the mirror rebuild guest')
     modes.add_argument('--mirror-rebuild', choices=('blank', 'prefix'),
                        help='cut a Linux guest during a missing-member rebuild')
+    p.add_argument('--mixed-release-mirror', action='store_true',
+                   help='run mounted release or reuse on two direct raw members')
+    p.add_argument('--mixed-release-mirror-cut', action='store_true',
+                   help='cut the mirror release after the first member syncs retirement')
     p.add_argument('--mixed-release-oversized', action='store_true',
-                   help='with --mixed-release-cursor, queue an oversized plan before the victim')
+                   help='with --mixed-release-cursor, release a volume larger than one worker scan')
+    p.add_argument('--mixed-release-seal-cut', choices=('before', 'first'),
+                   help='cut the singleton large release before or after its first serial selector sync')
     p.add_argument('--mixed-release-scrub', action='store_true',
                    help='with --mixed-release-cursor, hold a scrub pin on the earlier release')
     p.add_argument('--mixed-release-inventory-cut', action='store_true',
@@ -1280,6 +1314,8 @@ def main():
                        help='bound mounted disk slot use across repeated owner losses')
     modes.add_argument('--mixed-loss', action='store_true',
                        help='kill the FUSE Pool owner while a named ublk disk stays open')
+    modes.add_argument('--mixed-loss-to-ublk', action='store_true',
+                       help='recover a killed FUSE owner directly as standalone ublk in the same boot')
     modes.add_argument('--mixed-drain', choices=('active', 'exported'),
                        help='test mounted Pool labels after a failed ublk drain')
     modes.add_argument('--owner-handoff', choices=('fuse', 'ublk'),
@@ -1315,10 +1351,10 @@ def main():
     modes.add_argument('--ordinary-ublk-queue-loss',
                        choices=('check', 'baseline', 'stop-baseline', 'stop-check'),
                        help='test a fatal mounted data-queue poll with the original named ublk descriptor open')
-    modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked', 'host-refused', 'queue-refused', 'queue-open-refused', 'allocation-refused', 'no-safe-stop'),
+    modes.add_argument('--ordinary-ublk-startup', choices=('recover', 'blocked', 'cross-name', 'released-record', 'released-record-blocked', 'host-refused', 'queue-refused', 'queue-open-refused', 'allocation-refused', 'no-safe-stop'),
                        help='check standalone ublk startup admission and interrupted publication')
-    modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error', 'space'),
-                       help='check standalone sibling recovery, close error, or sparse write admission')
+    modes.add_argument('--ordinary-ublk-siblings', choices=('recover', 'close-error', 'space', 'group-cut', 'group-mirror-cut', 'admin-close', 'dsync') + MIRROR_CEILING_MODES,
+                       help='check standalone sibling recovery, close error, sparse write admission, grouped FLUSH cut, admin custody at close, or synchronous writes')
     modes.add_argument('--ordinary-ublk-status', choices=('busy', 'blocked'),
                        help='check live status during a held standalone member sync')
     modes.add_argument('--ordinary-ublk-map', action='store_true',
@@ -1329,6 +1365,8 @@ def main():
                    help='run the named Pool receipt interruption instead of explicit-member takeover')
     modes.add_argument('--ordinary-receipt-damage', action='store_true',
                        help='compare damaged selecting receipts before and after FUSE acknowledgement')
+    modes.add_argument('--ordinary-fuse-mixed-io', action='store_true',
+                       help='cut after synced mixed buffered, direct, and mapped file edits')
     modes.add_argument('--ordinary-fuse-snapshots', action='store_true',
                        help='cut after eight acknowledged mounted snapshots, then delete one and reopen')
     modes.add_argument('--ordinary-fuse-pressure', type=int, choices=(64, 96),
@@ -1377,8 +1415,15 @@ def main():
         p.error('--observe-mirror-receipt-body requires --mirror-receipt-body or --mirror-root')
     if opts.expect_native_checkpoint_refusal and not opts.ordinary_native_checkpoint:
         p.error('--expect-native-checkpoint-refusal requires --ordinary-native-checkpoint')
+    if opts.mixed_release_mirror and not (opts.mixed_release_cursor or opts.mixed_release_reuse):
+        p.error('--mixed-release-mirror requires --mixed-release-cursor or --mixed-release-reuse')
+    if opts.mixed_release_mirror_cut and (not opts.mixed_release_mirror or not opts.mixed_release_cursor or
+            opts.mixed_release_scrub or opts.mixed_release_oversized):
+        p.error('--mixed-release-mirror-cut requires a plain mirror release cursor')
     if opts.mixed_release_oversized and not opts.mixed_release_cursor:
         p.error('--mixed-release-oversized requires --mixed-release-cursor')
+    if opts.mixed_release_seal_cut and (not opts.mixed_release_oversized or opts.mixed_release_mirror):
+        p.error('--mixed-release-seal-cut requires --mixed-release-cursor --mixed-release-oversized without a mirror')
     if opts.mixed_release_scrub and (not opts.mixed_release_cursor or opts.mixed_release_oversized):
         p.error('--mixed-release-scrub requires --mixed-release-cursor without --mixed-release-oversized')
     if opts.mixed_release_inventory_cut and not opts.mixed_release_reuse:
@@ -1442,7 +1487,8 @@ def main():
     opts.mixed_loss |= opts.mixed_retire
     receipt_damage = opts.ordinary_receipt_damage
     opts.ordinary_fuse |= (receipt_damage or opts.ordinary_first_publication or
-                           opts.ordinary_fuse_snapshots or bool(opts.ordinary_fuse_pressure))
+                           opts.ordinary_fuse_snapshots or opts.ordinary_fuse_mixed_io or
+                           bool(opts.ordinary_fuse_pressure))
     if opts.mirror_grant_rebuild and not opts.mirror_grant_cut:
         p.error('--mirror-grant-rebuild requires --mirror-grant-cut')
     if (opts.mirror_rebuild or opts.mirror_grant_rebuild) and opts.jq is None:
@@ -1489,19 +1535,54 @@ def main():
         mixed_release_reuse(opts)
         return
     if opts.mixed_release_cursor:
-        disk = dst / 'singleton.raw'
-        with disk.open('xb') as image:
-            image.truncate(128 << 20)
+        disk = dst / 'release-a.raw'
+        peers = (dst / 'release-b.raw',) if opts.mixed_release_mirror else ()
+        for member in (disk, *peers):
+            with member.open('xb') as image:
+                image.truncate(128 << 20)
         cmdline = 'tidefs_release_oversized=1' if opts.mixed_release_oversized else ''
-        extra = ('M2:mixed-release-oversized ',) if opts.mixed_release_oversized else ()
+        extra = ('M2:volume-reclaim-debt-drained',)
+        if opts.mixed_release_oversized:
+            extra += ('M2:mixed-release-oversized ',)
         if opts.mixed_release_scrub:
             cmdline = 'tidefs_release_scrub=1'
             extra = ('M2:mixed-release-scrub-paused ', 'M2:mixed-release-scrub-exact')
-        boot(opts, 'mixed-release-live:volume-first', disk, extra_cmdline=cmdline,
+        if opts.mixed_release_mirror_cut:
+            boot(opts, 'mixed-release-live:volume-first', disk, members=peers,
+                 extra_cmdline='tidefs_release_cut=mirror',
+                 cut_when=('M2:mirror-release-left-retirement-synced ', 'M2:mixed-release-synced'),
+                 expect=('M2:mixed-release-held', 'M2:volume-reclaim-debt-held '),
+                 forbid=('M2:mixed-release-drained ', 'M2:volume-reclaim-debt-drained'))
+            boot(opts, 'mixed-release-cold:volume-first', disk, members=peers,
+                 extra_cmdline='tidefs_release_recovery=1',
+                 expect=('M2:mixed-release-cold-exact', 'M2:mixed-clean-export'))
+            return
+        if opts.mixed_release_seal_cut:
+            phase = opts.mixed_release_seal_cut
+            marker = 'M2:release-before-seal ' if phase == 'before' else 'M2:release-first-seal-synced '
+            boot(opts, 'mixed-release-live:volume-first', disk, extra_cmdline=f'{cmdline} tidefs_release_cut={phase}-seal',
+                 cut_when=(marker,), expect=('M2:mixed-release-held', 'M2:mixed-release-synced',
+                     'M2:mixed-release-oversized ', 'M2:volume-reclaim-debt-held '),
+                 forbid=('M2:volume-reclaim-debt-drained', 'M2:mixed-release-live-exact'))
+            with disk.open('rb') as member:
+                seats = []
+                for offset in (274432, 278528):
+                    member.seek(offset)
+                    magic, generation = struct.unpack('<8sQ', member.read(16))
+                    if magic != b'TFRAWSEL':
+                        raise RuntimeError(f'{phase}: missing serial selector')
+                    seats.append(generation)
+            if seats != ([2, 2] if phase == 'before' else [2, 3]):
+                raise RuntimeError(f'{phase}: unexpected serial selector pair {seats}')
+            boot(opts, 'mixed-release-cold:volume-first', disk,
+                 extra_cmdline=f'{cmdline} tidefs_release_recovery=1',
+                 expect=('M2:mixed-release-cold-exact', 'M2:mixed-clean-export'))
+            return
+        boot(opts, 'mixed-release-live:volume-first', disk, members=peers, extra_cmdline=cmdline,
              cut_when=('M2:mixed-release-live-exact',),
              expect=('M2:mixed-release-held', 'M2:mixed-release-synced',
-                     'M2:mixed-release-drained ') + extra)
-        boot(opts, 'mixed-release-cold:volume-first', disk, extra_cmdline=cmdline,
+                     'M2:mixed-release-drained ', 'M2:volume-reclaim-debt-held ') + extra)
+        boot(opts, 'mixed-release-cold:volume-first', disk, members=peers, extra_cmdline=cmdline,
              expect=('M2:mixed-release-cold-exact', 'M2:mixed-clean-export'))
         return
     if opts.mixed_sustained:
@@ -1612,6 +1693,14 @@ def main():
     if opts.mirror_rebuild:
         mirror_rebuild(opts)
         return
+    if opts.ordinary_fuse_mixed_io:
+        disk = dst / 'singleton.raw'
+        with disk.open('xb') as image:
+            image.truncate(128 << 20)
+        boot(opts, 'fuse-mixed-io-seed', disk,
+             cut_when=('M2:fuse-mixed-io-acked-with-mapping-held',))
+        boot(opts, 'fuse-mixed-io-cold', disk, expect=('M2:fuse-mixed-io-cold-exact',))
+        return
     if opts.ordinary_fuse_snapshots:
         disk = dst / 'singleton.raw'
         with disk.open('xb') as image:
@@ -1650,6 +1739,16 @@ def main():
         return
     if opts.ordinary_ublk_prefix:
         ordinary_ublk_prefix(opts)
+        return
+    if opts.mixed_loss_to_ublk:
+        disk = dst / 'singleton.raw'
+        with disk.open('xb') as image:
+            image.truncate(128 << 20)
+        boot(opts, 'mixed-owner-loss-to-ublk:volume-first', disk,
+             expect=('M2:mixed-old-disk-rejects-io', 'M2:standalone-seed-exact',
+                     'M2:standalone-fuse-loss-exported'))
+        boot(opts, 'mixed-owner-loss-cold:volume-first', disk,
+             expect=('M2:mixed-successor-exact', 'M2:mixed-clean-export'))
         return
     if opts.mixed_loss:
         disk = dst / 'singleton.raw'
@@ -2000,6 +2099,27 @@ def main():
         disk = dst / 'singleton.raw'
         with disk.open('xb') as image:
             image.truncate(128 << 20)
+        if opts.ordinary_ublk_startup in ('released-record', 'released-record-blocked'):
+            other = dst / 'unrelated.raw'
+            with other.open('xb') as image:
+                image.truncate(128 << 20)
+            blocked = opts.ordinary_ublk_startup == 'released-record-blocked'
+            result = 'old-retry-blocked' if blocked else 'reopened-exact'
+            boot(opts, f'volume-fence-startup-{opts.ordinary_ublk_startup}', disk, members=(other,),
+                 expect=('M2:ublk-shutdown-cut-after-claim-release',
+                         'M2:ublk-shutdown-refused-occupied-slot-without-change',
+                         f'M2:ublk-shutdown-{result}'))
+            if not blocked:
+                boot(opts, 'volume-fence-startup-released-record-cold', disk,
+                     expect=('M2:ublk-shutdown-fuse-reopened-exact',))
+            return
+        if opts.ordinary_ublk_startup == 'cross-name':
+            boot(opts, 'volume-fence-startup-cross-name-cut', disk,
+                 cut_when=('M2:ublk-cross-name-seed-acked',))
+            boot(opts, 'volume-fence-startup-cross-name-reopen', disk,
+                 expect=('M2:ublk-cross-name-refused-no-media-change',
+                         'M2:ublk-cross-name-reopened-exact'))
+            return
         if opts.ordinary_ublk_startup == 'no-safe-stop':
             boot(opts, 'volume-fence-startup-no-safe-stop', disk,
                  expect=('M2:ublk-standalone-no-safe-stop', 'M2:ublk-mounted-no-safe-stop'),
@@ -2032,20 +2152,104 @@ def main():
         if opts.ordinary_ublk_startup == 'blocked':
             markers.append('M2:ublk-startup-old-retry-blocked')
         else:
-            markers.extend(('M2:ublk-startup-recovered-before-slot',
+            markers.extend(('M2:ublk-startup-wrong-name-preserved-before-slot',
+                            'M2:ublk-startup-recovered-before-slot',
                             'M2:ublk-startup-owner-killed-after-start',
+                            'M2:ublk-startup-wrong-name-preserved-after-start',
                             'M2:ublk-startup-recovered-after-start'))
         boot(opts, f'volume-fence-startup-{opts.ordinary_ublk_startup}', disk, expect=markers)
         return
+    if opts.ordinary_ublk_siblings in MIRROR_CEILING_MODES:
+        disk, peer = (dst / f'ceiling-{name}.raw' for name in ('left', 'right'))
+        for path in (disk, peer):
+            with path.open('xb') as image:
+                image.truncate(128 << 20)
+        read_only_case = opts.ordinary_ublk_siblings != 'mirror-ceiling'
+        fault = 'fault-readonly' if read_only_case else 'fault'
+        boot(opts, f'volume-fence-siblings-ceiling-{fault}', disk, members=(peer,),
+             expect=('M2:mirror-ceiling-second-append-held',),
+             cut_when=('M2:ublk-dsync-write-eio',))
+        if read_only_case:
+            mode = opts.ordinary_ublk_siblings.removeprefix('mirror-ceiling-')
+            def digests():
+                result = []
+                for path in (disk, peer):
+                    with path.open('rb') as image:
+                        result.append(hashlib.file_digest(image, 'sha256').digest())
+                return result
+
+            before = digests()
+            mark = ('mirror-ceiling-readonly-refused' if mode.endswith('-refusal')
+                    else 'mirror-ceiling-readonly-exact-and-exported')
+            boot(opts, f'volume-fence-siblings-ceiling-{mode}', disk,
+                 members=(peer,), expect=(f'M2:{mark}',))
+            if before != digests():
+                raise SystemExit('read-only attach changed a mirror member')
+            print('both mirror member images unchanged', flush=True)
+            if mode.endswith('-refusal'):
+                return
+        boot(opts, 'volume-fence-siblings-ceiling-repair-cut', disk, members=(peer,),
+             cut_when=('M2:mirror-ceiling-repair-sync-held',))
+        boot(opts, 'volume-fence-siblings-ceiling-reopen', disk, members=(peer,),
+             expect=('M2:mirror-ceiling-cold-prior-exact', 'M2:mirror-ceiling-new-write-acked'))
+        boot(opts, 'volume-fence-siblings-ceiling-check-next', disk, members=(peer,),
+             expect=('M2:mirror-ceiling-cold-successor-exact',))
+        return
+
+    if opts.ordinary_ublk_siblings == 'dsync':
+        for arm, result, opposite in (('fault', 'eio', 'acked'), ('healthy', 'acked', 'eio')):
+            disk = dst / f'dsync-{arm}.raw'
+            with disk.open('xb') as image:
+                image.truncate(128 << 20)
+            boot(opts, f'volume-fence-siblings-dsync-{arm}', disk,
+                 expect=('M2:ublk-dsync-member-sync-held',),
+                 cut_when=(f'M2:ublk-dsync-write-{result}',),
+                 forbid=(f'M2:ublk-dsync-write-{opposite}',))
+            boot(opts, f'volume-fence-siblings-dsync-reopen-{arm}', disk,
+                 expect=('M2:ublk-dsync-cold-exact',))
+        return
+
     if opts.ordinary_ublk_siblings:
         disk = dst / 'singleton.raw'
         with disk.open('xb') as image:
             image.truncate((8 if opts.ordinary_ublk_siblings == 'space' else 128) << 20)
-        if opts.ordinary_ublk_siblings == 'space':
+        if opts.ordinary_ublk_siblings == 'admin-close':
+            boot(opts, 'volume-fence-siblings-admin-close', disk,
+                 expect=('M2:standalone-held-admin-retained-claim',
+                         'M2:standalone-admin-close-reopened-exact'))
+        elif opts.ordinary_ublk_siblings == 'space':
             boot(opts, 'volume-fence-siblings-space-cut', disk,
                  cut_when=('M2:standalone-sparse-batch-acked',))
             boot(opts, 'volume-fence-siblings-space-reopen', disk,
                  expect=('M2:standalone-sparse-batch-cold-exact',))
+        elif opts.ordinary_ublk_siblings in ('group-cut', 'group-mirror-cut'):
+            mirror = opts.ordinary_ublk_siblings == 'group-mirror-cut'
+            members = ()
+            mode = 'volume-fence-siblings-group'
+            if mirror:
+                peer = dst / 'mirror.raw'
+                with peer.open('xb') as image:
+                    image.truncate(disk.stat().st_size)
+                members = (peer,)
+                mode += '-mirror'
+            paths = (disk, *members)
+            markers = tuple(f'M2:group-pair-predecessor-{i} ' for i in range(len(paths)))
+            lines = boot(opts, f'{mode}-cut', disk, members=members,
+                         cut_when=('M2:group-pair-acked',),
+                         expect=(*markers, 'M2:group-pair-no-early-reply'))
+            for path, marker in zip(paths, markers):
+                (predecessor,) = (int(line[len(marker):]) for line in lines if line.startswith(marker))
+                with path.open('rb') as raw:
+                    choices = [os.pread(raw.fileno(), 80, offset)
+                               for offset in (282624, 286720, 290816)]
+                after = int.from_bytes(choices[0][:8], 'little')
+                if (not all(len(choice) == 80 and choice == choices[0] for choice in choices)
+                        or not any(choices[0][8:16]) or after != predecessor + 1):
+                    raise RuntimeError(f'{path.name}: grouped FLUSH must select exactly one successor: '
+                                       f'{predecessor} -> {after}')
+                print(f'M2:group-pair-selected {path.name} {predecessor} -> {after}', flush=True)
+            boot(opts, f'{mode}-reopen', disk, members=members,
+                 expect=('M2:group-pair-cold-exact',))
         elif opts.ordinary_ublk_siblings == 'close-error':
             boot(opts, 'volume-fence-siblings-fault', disk,
                  expect=('M2:mixed-drain-member-sync-injected ',

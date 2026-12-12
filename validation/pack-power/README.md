@@ -169,3 +169,64 @@ data and commit a synced write. A second boot without the NVMe controller
 opens the exact committed root read-only and verifies both written blocks
 and a hole. This exercises the Linux carrier and device-loss fallback,
 not physical NVMe performance or power loss.
+
+## Exercise a Pool-selected local pack on ordinary named ublk
+
+The ignored `storage_backend::pack_ublk_test::selected_local_pack_funds_a_new_write_on_original_named_ublk_fd`
+carrier in `tidefs-block-volume-adapter-daemon` uses an isolated Linux guest with
+ublk, a private fs-verity ext4 mount, and two independent disposable raw members.
+Build the test with `--features ublk-host,tidefs-pool-runtime/root-sync-fault`.
+In the guest set `TIDEFS_TEST_ISOLATED_UBLK=1` and point
+`TIDEFS_TEST_NAMED_PACK_MOUNT`, `TIDEFS_TEST_NAMED_PACK_CONTROL_MEMBER`, and
+`TIDEFS_TEST_NAMED_PACK_MEMBER` at the mount and the raw members. Do not run
+these cuts on an existing Pool. Each cut uses fresh images. Stop QEMU with
+`SIGKILL` at the indicated marker, then boot the same images with the same mode
+and the marker's payload in `TIDEFS_TEST_NAMED_PACK_WITNESS`.
+
+| `TIDEFS_TEST_NAMED_PACK_CUT` | Stop at | What the live carrier checks |
+| --- | --- | --- |
+| `retire-custody` | `NAMED-PACK-CUSTODY-CUT` | Replace a selected victim's staging entry and unlink its old staging name after verifying the pack ranges for that exact raw retirement. Confirm the original ublk descriptor still reads the victim after the raw birth is gone. |
+| `1` | `NAMED-PACK-CUT` | Compare with an equal-capacity unmoved control that reaches `ENOSPC`. Confirm address overlap with a retired birth, another acknowledged allocation, and all live bytes on the original descriptor. |
+
+Require the same witness in `NAMED-PACK-COLD` and a passing test in the second
+boot. The cold test checks the recovered root, exact live and snapshot bytes,
+and the absence of the retired raw birth. These tests cut the guest, not
+physical power to the backing media.
+
+### Cut pack publication at the raw selector
+
+Use `TIDEFS_TEST_NAMED_PACK_CUT=selector` on the same guest fixture, with the
+pack arm on `/dev/vdc`. Preload the shared library built from
+`validation/power-cut/checkpoint-cut.c` only on the writer boot. Create
+`/named-pack-selector` and `/cut-selector` before starting the fixture;
+the Pool creates `/arm` after syncing pack custody. Use a fresh disk set per
+arm. In the first arm, also create `/cut-before-selection`. Kill the guest at
+`M2:named-pack-before-first-selector`. In the second arm, leave that marker
+file absent and kill at the first durable selector marker. Do not preload
+on the cold boot.
+
+Use the acknowledged count and raw birth from `NAMED-PACK-BASE` in the cold
+witness. Use the root from that marker before selection, or the root from
+`NAMED-PACK-SUCCESSOR` after selection. Pass the pack key from
+`NAMED-PACK-SUCCESSOR` as `TIDEFS_TEST_STAGED_PACK` in both cold boots;
+set `TIDEFS_TEST_NAMED_PACK_EXPECT_PREDECESSOR=1` only in the first arm.
+
+On Linux `7.0.0-44-generic` at `04eff7363a7c1130e6850429d4959c834062b937`,
+the cut before selector generation 69 recovered the predecessor and read
+without the new pack. The cut after the first selector sync recovered the
+successor. Withholding its selected pack failed the read even though the
+old raw birth still existed. Restoring the pack returned the exact live
+bytes. Both cold boots verified all 64 acknowledged chunks and the snapshot.
+Run log SHA-256: `d75a842ed1c4e6fe192d7ee760eb49820b5d74cea663837ab2f106c4652d04f6`.
+This verifies root selection around publication, not raw retirement or
+physical power loss.
+
+The Pool links the held, sealed inode into its private `.selected` directory,
+syncs the inode and both directories, and checks cold reachability and inode
+identity before publishing the root. Selected reads never fall back to the
+staging name. [`VolumeHandleRetirement.v`](../../proofs/local-root/VolumeHandleRetirement.v)
+checks the inode equality decision used here and models independent bindings
+for selected and staging entries. This assumes the backing filesystem honors
+hard-link and directory-sync semantics and that only the Pool owner controls
+`.selected`. It does not guard against privileged tampering with that private
+namespace or qualify pack unlink, coalescing, or mirror performance.

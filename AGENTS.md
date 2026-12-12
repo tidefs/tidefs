@@ -28,6 +28,10 @@ tradeoffs that change the choice. This is a way to think, not a checklist, an
 evidence requirement, or a reason to postpone judgment until benchmarks exist.
 Implementation and release validation remain separate.
 
+If the ordinary path repeatedly misses the product target, stop tuning
+isolated stages. Follow the [architecture-first workflow](CONTRIBUTING.md#architecture-first-work)
+before selecting another implementation slice.
+
 ## Read Before Changing The Repository
 
 The complete baseline for ordinary work is:

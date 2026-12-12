@@ -26,6 +26,37 @@ Use relevant architecture or operator references only when the change
 touches that subsystem. A document's existence does not make it required
 reading or current product authority.
 
+## Architecture-first work
+
+A structural failure or a change to an authority boundary starts with design.
+Use the existing owning design document and backlog. Keep the workflow
+proportionate: no new tracker or approval ritual.
+
+1. **Set the whole outcome.** Name the product operation, the state users
+   depend on, the failure and recovery guarantee, and the equivalent
+   reference. Trace the real path at a pinned revision. Separate observed
+   limits, hypotheses, and product gaps.
+2. **Choose the mechanism.** Compare keeping the current design with changing
+   its unit of work or authority. Explain ownership, progress, the resource
+   bound, recovery, migration and the cost moved elsewhere. On cheap
+   hardware and at scale, name what saturates first. Record the choice,
+   rejected alternatives and unresolved risks in the owning design.
+3. **Define a result that can reject the design.** Before implementation,
+   state the real carrier, correctness and performance comparators, negative
+   cases and the result that sends the team back to design. Do not use a
+   component pass, callback count or local speedup to stand in for the user
+   outcome. Start with the smallest complete transaction or user-visible
+   path, not a demonstration that deliberately omits its hardest dependency.
+4. **Build, verify and decide.** Keep formal properties, real mounted or
+   deployed evidence, and measured guarantees distinct. Ship coherent
+   verified slices through the ordinary path. If the architecture fails
+   its gate or repeated local wins do not change the limiting path, stop
+   optimizing that path and revisit the mechanism. Keep the backlog honest
+   about what shipped and which claim remains unqualified.
+
+See the [foreground storage redesign](docs/design/foreground-storage-redesign.md#succession-design-and-acceptance)
+for this workflow applied to local and clustered storage.
+
 ## Development Environment
 
 Prefer the repository CI shell and keep Cargo output outside the repository:

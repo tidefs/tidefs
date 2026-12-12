@@ -1,11 +1,11 @@
 # TideFS FUSE VM smoke validation.
 #
-# Nix builds the Linux 7.0 kernel, TideFS workspace binaries, and this runner
+# Nix builds the pinned stable Linux kernel, TideFS workspace binaries, and this runner
 # script. The runner constructs a tiny initrd and launches QEMU from the caller,
 # outside the Nix build sandbox.
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
   tidefsPackage,
   ackValidationPackage,
   dataShapeValidationPackage,
@@ -35,8 +35,8 @@ pkgs.writeShellScriptBin "tidefs-fuse-vm-test-runner" ''
   BUSYBOX="${pkgs.busybox}/bin/busybox"
   CPIO="${pkgs.cpio}/bin/cpio"
   XZ_BIN="${pkgs.xz}/bin/xz"
-  KERNEL_IMG="${linuxKernel_7_0}/bzImage"
-  MODULE_DIR="${linuxKernel_7_0}/lib/modules/${linuxKernel_7_0.version}"
+  KERNEL_IMG="${linuxKernelStable}/bzImage"
+  MODULE_DIR="${linuxKernelStable}/lib/modules/${linuxKernelStable.version}"
   TIDEFSCTL="${tidefsPackage}/bin/tidefsctl"
   ACK_VALIDATION="${ackValidationPackage}/bin/storage-intent-ack-runtime-validation"
   DATA_SHAPE_VALIDATION="${dataShapeValidationPackage}/bin/storage-intent-data-shape-runtime-validation"
@@ -57,7 +57,7 @@ pkgs.writeShellScriptBin "tidefs-fuse-vm-test-runner" ''
     cat <<'EOF'
 Usage: tidefs-fuse-vm-test-runner [OPTIONS]
 
-Build a tiny Linux 7.0 initrd from Nix-built artifacts and launch QEMU outside
+Build a tiny the pinned stable Linux initrd from Nix-built artifacts and launch QEMU outside
 the Nix sandbox. The guest runs the tidefsFuseVmTest validation sequence:
 kernel check, /dev/fuse check, and the canonical pool create, mount, mounted
 I/O, clean remount, and persistence lifecycle. Focused runtime options replace
@@ -313,9 +313,9 @@ finish() {
 
 kernel_ver=$(uname -r)
 case "$kernel_ver" in
-    7.*) pass "linux_7_0_kernel" ;;
+    ${linuxKernelStable.modDirVersion}) pass "pinned_linux_kernel" ;;
     *)
-        refuse "linux_7_0_kernel" "expected Linux 7.0 guest kernel, got $kernel_ver"
+        refuse "pinned_linux_kernel" "expected the pinned stable Linux guest kernel, got $kernel_ver"
         finish
         ;;
 esac
@@ -341,7 +341,7 @@ if [ "$ACK_RECEIPT_RUNTIME" -eq 1 ]; then
       TIDEFS_ACK_RECEIPT_RUNTIME_RUN_ID="$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" \
       TIDEFS_ACK_RECEIPT_RUNTIME_SOURCE_REF="$GITHUB_SHA" \
       TIDEFS_ACK_RECEIPT_RUNTIME_GENERATED_AT="$TIDEFS_GENERATED_AT" \
-      TIDEFS_ACK_RECEIPT_RUNTIME_CARRIER="linux-7.0-qemu-guest" \
+      TIDEFS_ACK_RECEIPT_RUNTIME_CARRIER="linux-${linuxKernelStable.modDirVersion}-qemu-guest" \
       timeout 180 storage-intent-ack-runtime-validation \
       >/tmp/ack-receipt-runtime-output.txt 2>&1
     ACK_RUNTIME_RC=$?
@@ -373,7 +373,7 @@ if [ "$DATA_SHAPE_RUNTIME" -eq 1 ]; then
       TIDEFS_DATA_SHAPE_RUNTIME_RUN_ID="$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" \
       TIDEFS_DATA_SHAPE_RUNTIME_SOURCE_REF="$GITHUB_SHA" \
       TIDEFS_DATA_SHAPE_RUNTIME_GENERATED_AT="$TIDEFS_GENERATED_AT" \
-      TIDEFS_DATA_SHAPE_RUNTIME_CARRIER="linux-7.0-qemu-guest/fuse-vm-test" \
+      TIDEFS_DATA_SHAPE_RUNTIME_CARRIER="linux-${linuxKernelStable.modDirVersion}-qemu-guest/fuse-vm-test" \
       timeout 180 storage-intent-data-shape-runtime-validation \
       >/tmp/data-shape-runtime-output.txt 2>&1
     DATA_SHAPE_RUNTIME_RC=$?
@@ -1048,7 +1048,7 @@ INITSCRIPT
   "version": 4,
   "tier": "outside-sandbox-qemu-guest",
   "kernel_version": "$KERNEL_VERSION",
-  "kernel_package": "linuxKernel_7_0",
+  "kernel_package": "linuxKernelStable",
   "qemu_status": $QEMU_STATUS,
   "done_marker_seen": $DONEC,
   "passed": $PASSC,

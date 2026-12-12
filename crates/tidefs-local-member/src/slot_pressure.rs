@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Scan the retained graph captured by the transaction that refused space.
 //! No second verification path, member descriptor, foreground payload or I/O.
-use super::*;
+use super::{volume_relocate::PackMove, *};
+use crate::authority_pack::PackWrite;
 use crate::MemberFormat;
 use std::{
     sync::{
@@ -78,6 +79,23 @@ impl SlotScan {
         }
         self.cursor += BLOCK;
     }
+    fn step(&mut self, budget: &ServiceBudget) -> u64 {
+        let start = Instant::now();
+        let limit = if budget.max_items == 0 {
+            BUDGET.max_items
+        } else {
+            BUDGET.max_items.min(budget.max_items)
+        };
+        let mut examined = 0;
+        while !self.complete()
+            && examined < limit
+            && (budget.max_ms == 0 || start.elapsed() < Duration::from_millis(budget.max_ms))
+        {
+            self.advance();
+            examined += 1;
+        }
+        examined
+    }
     // A foreground request cannot retry after staging. Walk the ordered retained
     // addresses once, taking unpinned slots from the gaps until its full demand
     // is met or the verified prefix ends. The background walker stays budgeted.
@@ -127,6 +145,8 @@ pub enum NodeJobAction {
     Cancel,
     CompactOne,
     RecycleOne,
+    Coalesce,
+    RetireOne,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum NodeReclaimState {
@@ -138,6 +158,8 @@ pub enum NodeReclaimState {
     Complete,
     Blocked,
     Failed,
+    /// Generation is the last confirmed head, not a cold recovery result.
+    Fenced,
 }
 #[derive(Clone, Copy, Debug, Default)]
 struct Progress {
@@ -160,7 +182,7 @@ pub struct NodeJobControl {
     pid: u32,
 }
 impl NodeJobControl {
-    fn with_writer<R>(
+    fn with_owner<R>(
         &self,
         f: impl FnOnce(&mut AttachedVolume) -> Result<R, Error>,
     ) -> Result<R, Error> {
@@ -172,13 +194,16 @@ impl NodeJobControl {
             TryLockError::WouldBlock => Error::MemberBusy,
             TryLockError::Poisoned(_) => Error::WriterFenced,
         })?;
-        v.owner.member.require_writer()?;
+        v.owner.member.require_owner()?;
         f(&mut v)
     }
     /// A snapshot is one foreground transaction, never a scanner command. A
     /// space refusal only wakes the job; no snapshot request is queued.
     pub fn capture(&self, snapshot: [u8; 16], expected: NonZeroU64) -> Result<RootStamp, Error> {
-        self.with_writer(|v| v.owner.capture_attached(v.id, snapshot, expected))
+        self.with_owner(|v| {
+            v.owner.member.require_writer()?;
+            v.owner.capture_attached(v.id, snapshot, expected)
+        })
     }
     pub fn apply(&self, action: NodeJobAction) -> Result<NodeReclaimStatus, Error> {
         self.apply_with_frames(action, 1)
@@ -188,37 +213,62 @@ impl NodeJobControl {
         action: NodeJobAction,
         target: u8,
     ) -> Result<NodeReclaimStatus, Error> {
-        self.with_writer(|v| {
+        self.with_owner(|v| {
             let p = &mut v.owner;
             if target == 0
                 || usize::from(target) > crate::pack_header::BANK_FRAMES
+                || (action == NodeJobAction::Coalesce && target < 2)
+                || (action == NodeJobAction::RetireOne && p.format() != crate::MemberFormat::PackBank)
                 || (target > 1
                     && (!matches!(
                         action,
-                        NodeJobAction::CompactOne | NodeJobAction::RecycleOne
+                        NodeJobAction::CompactOne | NodeJobAction::RecycleOne | NodeJobAction::Coalesce
                     ) || p.format() != crate::MemberFormat::PackBank))
             {
                 return Err(Error::InvalidPackTarget);
             }
+            let fenced = p.member.fenced;
+            if include!("job_fence.in") {
+                return Err(Error::WriterFenced);
+            }
+            if fenced {
+                let progress = p.pressure.as_ref().map(|link| link.progress).unwrap_or_default();
+                return Ok(NodeReclaimStatus {
+                    state: NodeReclaimState::Fenced,
+                    paused: progress.paused,
+                    dispatches: progress.dispatches,
+                    slots_examined: progress.slots_examined,
+                    available: 0,
+                    generation: p.member.head.ok_or(Error::NoPublishedRoot)?.0.generation.get(),
+                });
+            }
             let cut = if matches!(
                 action,
-                NodeJobAction::CompactOne | NodeJobAction::RecycleOne
+                NodeJobAction::CompactOne | NodeJobAction::RecycleOne | NodeJobAction::Coalesce
+                    | NodeJobAction::RetireOne
             ) {
                 if p.member.member.authority.is_none() {
                     return Err(Error::UnsupportedBacking);
                 }
-                Some((
-                    Cut::current(p)?,
-                    action == NodeJobAction::RecycleOne,
+                Some(PackJob {
+                    cut: Cut::current(p)?,
+                    mode: match action {
+                        NodeJobAction::Coalesce => PackWrite::Coalesce,
+                        NodeJobAction::RetireOne => PackWrite::Retire,
+                        NodeJobAction::RecycleOne => PackWrite::Recycle,
+                        _ => PackWrite::Compact,
+                    },
                     target,
-                ))
+                    metadata: None,
+                })
             } else {
                 None
             };
             let progress = if let Some(link) = &mut p.pressure {
                 let wake = link.wake.upgrade().ok_or(Error::WriterFenced)?;
                 match action {
-                    NodeJobAction::CompactOne | NodeJobAction::RecycleOne => {
+                    NodeJobAction::CompactOne | NodeJobAction::RecycleOne | NodeJobAction::Coalesce
+                    | NodeJobAction::RetireOne => {
                         if link.pending.is_some() || link.compact.is_some() {
                             return Err(Error::MemberBusy);
                         }
@@ -283,9 +333,29 @@ pub(super) struct Pressure {
     wake: Weak<SyncSender<()>>,
     last: Option<Cut>,
     pending: Option<SlotScan>,
-    compact: Option<(Cut, bool, u8)>,
+    compact: Option<PackJob>,
+}
+struct PackJob {
+    cut: Cut,
+    mode: PackWrite,
+    target: u8,
+    metadata: Option<SlotScan>,
 }
 impl LocalPool {
+    pub(super) fn pack_metadata_scan(
+        &self,
+        frames: u64,
+        retained: Option<Arc<Retained>>,
+    ) -> Result<Option<SlotScan>, Error> {
+        let Some(retained) = retained.filter(|_| self.format() == MemberFormat::PackBank) else {
+            return Ok(None);
+        };
+        let suffix = (self.member.member.layout.backup() - self.member.next) / BLOCK;
+        // A new grant replaces the old one; count the entire append deficit.
+        let deficit = usize::try_from(frames.saturating_sub(suffix)).map_err(|_| Error::NoSpace)?;
+        Ok(Some(SlotScan::capture(self, retained, deficit)?))
+    }
+
     pub(super) fn reserve_block_write(
         &mut self,
         frames: u64,
@@ -394,22 +464,8 @@ impl BackgroundService for Service {
                     return Ok(TickReport::default());
                 };
                 if !link.progress.paused {
-                    if let Some((cut, recycle, target)) = link.compact.take() {
-                        link.progress.dispatches = link.progress.dispatches.saturating_add(1);
-                        let result = v.compact_one(cut.root, recycle, target);
-                        let link = v.owner.pressure.as_mut().expect("same owner");
-                        link.progress.state = match result {
-                            Ok(true) => NodeReclaimState::Complete,
-                            Ok(false) => NodeReclaimState::Blocked,
-                            Err(_) => NodeReclaimState::Failed,
-                        };
-                        return Ok(TickReport {
-                            items_consumed: 1,
-                            processed: u64::from(matches!(result, Ok(true))),
-                            errors: u64::from(result.is_err()),
-                            has_more: link.pending.is_some(),
-                            ..Default::default()
-                        });
+                    if let Some(job) = link.compact.take() {
+                        return Ok(Self::pack(v, job, b));
                     }
                 }
                 step(&mut v.owner)
@@ -435,6 +491,63 @@ impl BackgroundService for Service {
     }
 }
 impl Service {
+    fn pack(v: &mut AttachedVolume, mut job: PackJob, budget: &ServiceBudget) -> TickReport {
+        let mut examined = 0;
+        let result = (|| {
+            if let Some(mut scan) = job.metadata.take() {
+                // A foreground edit or a prior spend invalidates this exact grant.
+                let valid = scan.valid(&v.owner)?;
+                if !valid {
+                    return Ok(PackMove::Blocked);
+                }
+                if !scan.complete() {
+                    examined = scan.step(budget);
+                    return Ok(PackMove::NeedsMetadata(scan));
+                }
+                let full = scan.slots.len() == scan.target;
+                if !include!("pack_metadata_grant.in") {
+                    return Ok(PackMove::Blocked);
+                }
+                scan.install(&mut v.owner)?;
+                // This job now owns the exact current grant. A concurrently
+                // requested pressure walk must not supersede it or its status.
+                let link = v.owner.pressure.as_mut().expect("same owner");
+                if link.pending.take().is_some() {
+                    link.last = None;
+                }
+            }
+            v.move_pack(job.cut.root, job.mode, job.target)
+        })();
+        let link = v.owner.pressure.as_mut().expect("same owner");
+        link.progress.dispatches = link.progress.dispatches.saturating_add(1);
+        link.progress.slots_examined = link.progress.slots_examined.saturating_add(examined);
+        let processed = u64::from(matches!(result, Ok(PackMove::Complete)));
+        let errors = u64::from(result.is_err());
+        link.progress.state = match result {
+            Ok(PackMove::NeedsMetadata(scan)) => {
+                job.metadata = Some(scan);
+                link.compact = Some(job);
+                NodeReclaimState::Running
+            }
+            Ok(PackMove::Complete) => {
+                // Pending pressure work must not replace the completed job
+                // observation. A move also invalidated it by changing the cut.
+                link.pending = None;
+                link.last = None;
+                NodeReclaimState::Complete
+            }
+            Ok(PackMove::Blocked) => NodeReclaimState::Blocked,
+            Err(_) => NodeReclaimState::Failed,
+        };
+        TickReport {
+            items_consumed: examined.max(1),
+            processed,
+            errors,
+            has_more: link.compact.is_some() || link.pending.is_some(),
+            ..Default::default()
+        }
+    }
+
     fn scan(p: &mut LocalPool, b: &ServiceBudget) -> Result<TickReport, Error> {
         let mut r = TickReport::default();
         let Some(link) = &mut p.pressure else {
@@ -464,19 +577,7 @@ impl Service {
                 return Err(Error::WriterFenced);
             }
         }
-        let start = Instant::now();
-        let limit = if b.max_items == 0 {
-            BUDGET.max_items
-        } else {
-            BUDGET.max_items.min(b.max_items)
-        };
-        while !j.complete()
-            && r.items_consumed < limit
-            && (b.max_ms == 0 || start.elapsed() < Duration::from_millis(b.max_ms))
-        {
-            j.advance();
-            r.items_consumed += 1;
-        }
+        r.items_consumed = j.step(b);
         r.processed = r.items_consumed;
         let progress = &mut p.pressure.as_mut().unwrap().progress;
         progress.slots_examined = progress.slots_examined.saturating_add(r.items_consumed);

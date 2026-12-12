@@ -206,6 +206,52 @@ Proof.
   apply andb_true_iff in E. destruct choice; [discriminate|]. intros [= <-]. tauto.
 Qed.
 
+(* Proposed fixed-roster admission. Each ceiling is an absolute frame
+   position in the same logical edit history, backed by a durable reservation
+   net of recovery overhead. Only first successful edits advance spent.
+   This model assumes the physical reservation and its binding to that history. *)
+Definition replay_floor a b c := Nat.min a (Nat.min b c).
+Definition replay_choice a b c spent demand :=
+  choose_space (spent + demand) (replay_floor a b c).
+
+Example leader_credit_can_strand_follower :
+  choose_space 6 12 = PublishEdit /\ replay_choice 12 5 12 0 6 = RefuseEdit.
+Proof. split; reflexivity. Qed.
+
+Theorem replay_admission_exact a b c spent demand :
+  replay_choice a b c spent demand = PublishEdit <->
+  spent + demand <= a /\ spent + demand <= b /\ spent + demand <= c.
+Proof.
+  unfold replay_choice, choose_space, replay_floor.
+  destruct (spent + demand <=? Nat.min a (Nat.min b c)) eqn:H.
+  - apply Nat.leb_le in H. split; [lia|reflexivity].
+  - apply Nat.leb_gt in H. split; [discriminate|lia].
+Qed.
+
+(* A lagging member may have applied only a prefix. Never reset demand
+   to zero at a change of leader or subtract only the latest operation. *)
+Fixpoint replay_spent a b c spent (edits : list nat) :=
+  match edits with
+  | nil => spent
+  | demand :: rest =>
+      let next := match replay_choice a b c spent demand with
+                  | PublishEdit => spent + demand
+                  | RefuseEdit => spent
+                  end in
+      replay_spent a b c next rest
+  end.
+
+Theorem replay_funds_whole_suffix a b c spent edits applied ceiling :
+  spent <= replay_floor a b c -> applied <= spent -> replay_floor a b c <= ceiling ->
+  applied + (replay_spent a b c spent edits - applied) <= ceiling.
+Proof.
+  revert spent. induction edits as [|d rest IH]; intros spent F A C; simpl.
+  - lia.
+  - destruct (replay_choice a b c spent d) eqn:E.
+    + apply replay_admission_exact in E. apply IH; unfold replay_floor in *; lia.
+    + now apply IH.
+Qed.
+
 (* A whole batch can reuse holes in the committed prefix. Frames named by
    either retained graph are out of scope, even when the new graph drops
    those references. An abandoned suffix is not itself a free-slot mark. *)

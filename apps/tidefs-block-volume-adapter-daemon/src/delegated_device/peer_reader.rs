@@ -11,13 +11,14 @@ pub fn serve_canonical_peer_reader<'a>(
     sink: FrameSink<'a>,
     stop: Arc<AtomicBool>,
 ) -> io::Result<StoppedPeerReader<'a>> {
-    serve_canonical_with_ready(spec, sink, stop, None)
+    serve_canonical_with_ready(spec, sink, stop, None, &mut false)
 }
 pub(super) fn serve_canonical_with_ready<'a>(
     spec: ReaderDevice<'a>,
     sink: FrameSink<'a>,
     stop: Arc<AtomicBool>,
     ready: Option<Ready<'_>>,
+    allocation_attempted: &mut bool,
 ) -> io::Result<StoppedPeerReader<'a>> {
     if tokio::runtime::Handle::try_current().is_ok() {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -31,6 +32,7 @@ pub(super) fn serve_canonical_with_ready<'a>(
         capacity,
         stop,
         ready,
+        allocation_attempted,
         |_, block| {
             let prepared = sink.borrow_mut().prepare_block(&rt, block as u64)?;
             prepared

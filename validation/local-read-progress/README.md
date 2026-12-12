@@ -55,9 +55,11 @@ online checkpoint is due. All three files are checked after reopen.
 Run `child --nonzero-offset --read-first --overwrite-admission
 overwrite-admission --require-overlap` to hold the 32 KiB attached
 overwrite at its admission manifest. The root writer must sync before
-the attached write replies. For the baseline use `--expect-wait`; on the
-candidate, `--overwrite-admission overwrite-small --expect-wait` checks the
-guarded 2 KiB case. Both files are checked after reopen.
+the attached write replies. For the baseline use `--expect-wait`. Use
+`overwrite-small` for the clean 2 KiB single-chunk overwrite, with
+`--expect-wait` on the baseline and `--require-overlap` on the candidate.
+`overwrite-tiny` and `overwrite-small-crossing` use `--expect-wait`
+for the 1 KiB and cross-chunk controls. Both files are checked after reopen.
 Add `--primary-reader --sibling-writer` to hold the primary overwrite and
 check progress of an attached writer instead.
 
@@ -70,9 +72,13 @@ checks the exact result of applying the two edits in order.
 
 Use `--overwrite-admission overwrite-eof` for a 32 KiB positioned write
 starting 4 KiB below a clean EOF. Use `--expect-wait` on the baseline and
-`--require-overlap` on the candidate. The `overwrite-eof-gap` control
-starts 4 KiB past EOF and still uses `--expect-wait`. Reopen checks the
-exact prefix and suffix, including zero bytes in the gap control.
+`--require-overlap` on the candidate. `overwrite-eof-gap` starts 4 KiB
+past EOF and stays in the same chunk; it uses the same verdicts.
+`overwrite-eof-gap-crossing` starts in that same chunk but extends into its
+successor. Use `--expect-wait` on the baseline and `--require-overlap` on
+the candidate. `overwrite-eof-gap-new-chunk --expect-wait` starts in the
+successor and stays guarded. Reopen checks the exact prefix and suffix and
+the zeros in the gap.
 
 Use `--overwrite-admission shrink-aligned` to buffer a full-chunk write
 and then hold `ftruncate` at its admission manifest. Require unrelated
@@ -105,15 +111,152 @@ to recover both the synced write and the exact pre-truncate file. Add
 `--primary-reader --sibling-writer` to reverse the mount roles. This checks
 process loss before truncate mutation, not loss of device power.
 
+Use `--overwrite-admission grow-clean` to extend a clean file across a
+partial committed EOF. Require overlap on the candidate and a wait on the
+baseline. `grow-aligned` holds the first manifest read at an aligned EOF.
+`grow-aligned-cold` holds an unchanged row in a seven-row file; use
+`--require-overlap` for both on the candidate. `grow-aligned-large
+--expect-wait` holds a row beyond the bounded verification path. Reopen
+checks the exact original bytes, zero extension, and the hole at the old EOF.
+
+Use `--overwrite-admission grow-tail` to hold the actual short-tail
+payload read after warming the allocation cache with a write to an
+earlier chunk. Both mount directions should overlap on the candidate and
+wait on the baseline. `grow-tail-cold --expect-wait` leaves the allocation
+cache cold on a larger file; it verifies the same bytes and zeros after
+reopen. `grow-cold-batch` uses seven committed rows and holds the short-tail
+read. `grow-cold-prefix` holds an unchanged prefix row instead. Require
+overlap for the bounded candidate and a wait on the baseline.
+
+`grow-within-tail` extends the last chunk from 4 KiB to 8 KiB without
+crossing a chunk boundary. Require overlap for the bounded cold file and
+for `grow-within-tail-warm`, which primes the allocation cache on a larger
+file. Use `grow-within-tail-large --expect-wait` to leave that cache cold.
+
+`grow-second-manifest` primes the allocation cache and holds the second
+read of the same manifest during aligned growth. Require overlap on the
+candidate and a wait on the baseline. `grow-second-manifest-cold
+--expect-wait` leaves the larger file's allocation cache cold. Both cases
+check the original bytes and the sparse extension after reopen.
+
+`grow-cold-seal` holds the second read of the same manifest in a cold
+seven-chunk file during aligned growth. Use `--require-overlap` for both
+builds, with `--old-manifest-reads 3` on the baseline and
+`--old-manifest-reads 2` on the candidate. The runner counts only reads
+at the old manifest's member offset and verifies the hole after reopen.
+`grow-cold-tail-seal` uses the same read counts with a short last chunk that
+must be rewritten. Reopen checks the original bytes and the zero extension
+up to the new EOF.
+`shrink-cold-seal` uses the same read counts on a seven-chunk file while
+shrinking partway into a retained chunk. It checks the exact shortened
+file after reopen and verifies that regrowth returns zeros.
+
+`shrink-warm-seal` and `grow-warm-tail-seal` prime the allocation cache and
+hold the second manifest read during a resize that rewrites a boundary
+chunk. Use `--expect-wait` on the baseline and `--require-overlap` on the
+candidate. Reopen checks the retained bytes and exact EOF, including zero
+regrowth after shrink and a zero extension after growth.
+
+`shrink-aligned-warm-seal` holds the second manifest read during clean
+shrink to a nonzero chunk boundary; no chunk needs rewriting. Use
+`--expect-wait` on the baseline and `--require-overlap` on the candidate.
+`shrink-aligned-cold-seal --expect-wait` leaves the larger file cold. Both
+check exact EOF and bytes after reopen and zeros after regrowth.
+
+`shrink-zero-warm-seal` holds the second manifest read during clean
+`ftruncate(0)` after warming the allocation cache. Use `--expect-wait` on
+the baseline and `--require-overlap` on the candidate. The larger
+`shrink-zero-cold-seal` control still uses `--expect-wait`. Both check
+that the reopened file is empty and regrows as zeros.
+`shrink-zero-cold-batch` uses the same hold and reopen checks on a cold
+seven-chunk file. Use `--expect-wait` on the baseline and
+`--require-overlap` on the candidate.
+
+`--overwrite-admission punch-aligned` holds the old manifest read during
+a whole-chunk hole punch. Use `--expect-wait` on the baseline and
+`--require-overlap` on the candidate. `punch-partial --expect-wait` shifts
+the range by 4 KiB and keeps the guarded path. Reopen checks the bytes and
+size, and the aligned case checks both hole boundaries with `lseek`.
+
+`--overwrite-admission punch-single-edge` punches 4 KiB within one chunk
+and holds the read of that chunk, not the manifest. Use `--expect-wait`
+on the baseline and `--require-overlap` on the candidate. Reopen checks
+the punched zeros, untouched bytes on both sides, and unchanged file size.
+
+`punch-pair-left` and `punch-pair-right` hold either partial chunk read of
+the same cross-chunk punch. The range also covers one whole chunk. Use
+`--expect-wait` on the baseline and `--require-overlap` on the candidate.
+`punch-one-aligned-edge` and `punch-end-aligned` hold the sole partial
+chunk when the other boundary is aligned. Use `--expect-wait` on the
+baseline and `--require-overlap` on the candidate.
+
+`punch-past-eof` holds the manifest read for a whole-chunk punch clipped
+at aligned EOF; `punch-clipped-edge` holds the partial start chunk. Both
+use `--expect-wait` on the baseline and `--require-overlap` on the
+candidate. Reopen checks the zeroed range, file size, and sparse boundary.
+`punch-clipped-whole-short-tail` holds the manifest read for a fully covered
+short final chunk. `punch-clipped-short-tail` holds the sole partial start
+chunk when the punch extends through a short tail. Use `--expect-wait` on
+the baseline and `--require-overlap` on the candidate. The buffered case,
+`punch-clipped-buffered-short-tail --expect-wait`, also verifies the staged
+write outside the punched range.
+
+`zero-range-aligned` holds the manifest read for an aligned
+`FALLOC_FL_ZERO_RANGE | FALLOC_FL_KEEP_SIZE`. Use `--expect-wait` on the
+baseline and `--require-overlap` on the candidate. `zero-range-partial`
+shifts the same range by 4 KiB and holds the left boundary chunk read;
+`zero-range-partial-right` holds the right boundary instead. Use the same
+verdicts. `zero-range-clipped --expect-wait` holds the guarded boundary
+read when the request extends past EOF. After reopen, the fixture checks
+unchanged EOF, exact visible bytes, and a block charge for the portion
+past EOF. The in-file cases still check unchanged `st_blocks`.
+
+`allocate-aligned` holds the manifest read for default `fallocate` one
+chunk past an aligned EOF. Use `--expect-wait` on the baseline and
+`--require-overlap` on the candidate. `allocate-short-tail --expect-wait`
+starts with a file 4 KiB shorter. Reopen checks the original prefix, zero
+extension, and a block-count increase for only the allocated chunk.
+
+`allocate-keep-size` holds the second manifest read for a reservation past
+EOF with seven cold data chunks. Use `--expect-wait` on the baseline and
+`--require-overlap` on the candidate. `allocate-keep-size-short-tail` also
+overlaps on the candidate with a short seventh chunk.
+`allocate-keep-size-eight` still uses `--expect-wait`. Reopen checks unchanged
+bytes and size and a block charge for only the reserved chunk.
+
+`zero-range-grow` holds the second old manifest read during `ZERO_RANGE`
+without `KEEP_SIZE`. The reservation is past a clean, chunk-aligned EOF with
+seven cold data chunks. Use `--expect-wait` on the baseline and
+`--require-overlap` on the candidate. `zero-range-grow-cross-eof` starts
+inside the old file and holds the single guarded manifest read; use
+`--expect-wait`. Reopen checks exact bytes
+through the new EOF and the block charge for newly reserved bytes.
+
+`seek-data` and `seek-hole` hold the manifest read for a sparse seek. Use
+`--expect-wait` on the baseline and `--require-overlap` on the candidate.
+`seek-data-buffered --expect-wait` stages a write in an earlier hole and
+checks that the seek finds it before sync. All three check exact bytes
+after reopen.
+
+`punch-conflicting-rewrite --expect-wait` holds the partial chunk read and
+tries to overwrite that chunk through another handle on the same inode.
+Linux FUSE serializes the rewrite after the punch, so reopen shows the
+rewrite. This does not exercise rejection of a stale read in TideFS. The
+raw-member test `punch_hole_rejects_a_pinned_boundary_after_same_chunk_rewrite`
+syncs a replacement before completing the old leased read, then checks
+that the punch zeroes only its range in the replacement bytes after reopen.
+
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
 the primary append and check the attached writer's progress. The handle
 seeks to zero before the write; reopen checks that the bytes were appended.
 Use `--overwrite-admission append-unaligned` to check a 32 KiB append
 after a partial final chunk, with `--expect-wait` on the former aligned-only
-path and `--require-overlap` on the candidate. The
-`--overwrite-admission append-unaligned-small --expect-wait` control still
-uses the guarded path for a 2 KiB append.
+path and `--require-overlap` on the candidate. Use
+`--overwrite-admission append-unaligned-small` for a clean 2 KiB append
+that fits in the final chunk: `--expect-wait` on the baseline and
+`--require-overlap` on the candidate. `append-small-crossing` still uses
+`--expect-wait` because the append crosses a chunk boundary.
 
 Run `child --nonzero-offset --read-first --overwrite-admission append-buffered
 --require-overlap` to append 4 KiB without syncing, then hold a 32 KiB
@@ -182,6 +325,19 @@ the untouched inode must complete before release and only the rewritten
 inode must wait. The fixture checks both primary files and the writer after
 reopen.
 
+Run `child --nonzero-offset --punch reader --expect-wait --second-file overlap`
+to check the same two views after a hole punch. The punched inode must wait
+and return zeros; its untouched neighbor must complete before release. Use
+`--second-file serial` on the baseline, and add `--primary-reader --sibling-writer`
+to test the same case on the primary mount. Reopen checks the hole and both
+files' exact bytes.
+
+Replace `--punch reader` with `--zero-reader reserve` to check a KEEP_SIZE
+zero that reserves one new chunk. The same overlap controls apply. Use
+`--zero-reader enospc --second-file serial --expect-wait` to check a refused
+reservation: both reads wait, and reopen confirms the original data, EOF,
+and block count.
+
 For the reverse stall, use `child --nonzero-offset --sibling-writer
 --primary-reader --read-first --require-overlap`. The primary reader opens
 with `O_RDWR | O_DIRECT`, so it cannot use a retained read view. The
@@ -246,12 +402,14 @@ retryable refusal, not cached or offline capacity. The fixture checks current
 capacity, topology, and FUSE counters after releasing the barrier. Use
 `same --status-during-barrier blocked` with the baseline to reproduce the wait.
 
-Run `child --nonzero-offset --catalog-during-barrier ready --require-overlap`
-to require the filesystem catalog and both mountpoints in text and JSON before
-releasing the writer's member barrier. Space values must be unavailable during
-the hold and measured after release. Both files must match after reopen. Use
-`--catalog-during-barrier busy` against the previous retryable-refusal build, or
-`blocked` against a build that waited for the writer.
+Run `child --nonzero-offset --catalog-during-barrier published --require-overlap`
+to check `ds ls` on the root and child while the writer holds a member barrier.
+Do not prime the inventory: the first listing must show the exact usage of the
+child, including a write accepted before the barrier. Both text and JSON must
+return space and mountpoints during the hold; JSON marks the values with
+`"space_sample": "published"`. Both files must match after reopen. Use `ready`
+against the older build that omitted the values under contention, `busy` against
+the retryable-refusal build, or `blocked` against a build that waited.
 
 Run `child --nonzero-offset --punch writer --sibling-writer --require-overlap`
 to hold a real member barrier inside a sibling's hole punch. The independent
@@ -313,7 +471,7 @@ mount namespace. The fixture writes only the scratch `tmpfs` at
 `/run/tidefs`, not the live host policy. Use an absolute binary path.
 
 ```sh
-for policy in join kill zero invalid missing; do
+for policy in join kill headroom zero invalid missing; do
   sudo unshare --mount --propagation private sh -ec '
     mount -t tmpfs -o mode=0755,size=4m tmpfs /run/tidefs
     exec python3 validation/local-read-progress/two-owners.py "$1" /var/tmp --node-policy "$2"
@@ -324,7 +482,173 @@ done
 `join` and `kill` verify that the second owner finishes inline during
 contention and starts workers only after the first owner's slots are
 returned. `zero`, `invalid`, and `missing` verify that both owners stay
-inline. All five verify committed bytes after reopen.
+inline. All policies verify committed bytes after reopen.
+
+#### One free slot does not preserve a two-worker read
+
+`headroom` holds `slot-0` from the harness, without starting rebake or
+issuing background member I/O. Both mounted owners complete a 1 MiB
+direct read inline while only `slot-1` is available. The harness then
+locks that remaining slot to check that neither refused batch kept it.
+After releasing both locks, the second owner runs the same read on two
+workers and the interposer observes actual member I/O there. Both Pools
+export and reopen with exact committed data.
+
+Two `headroom` runs and all five existing node-policy controls passed
+on Linux `7.0.0-44-generic` with the optimized CLI from
+`tidefs/tidefs@c271f6549`. The CLI SHA-256 was
+`a8a27164d64d576548103e2d3344c1df71203393588ce05c00da685907a5b004`;
+the seven-run log SHA-256 was
+`3d66fcea1ce0d0855e74231ef4365948aae5d86eabda7c561bc4d185b40e77e4`.
+This verifies progress and slot custody, not read latency under rebake.
+
+#### Split a mounted read between the caller and one worker
+
+With one of two host slots held externally, the private candidate used
+the remaining slot. It split the existing verified member plan between
+the caller and a reusable worker, kept the pin and permit through the
+join, and returned results in request order. The control used the same
+optimized CLI without the candidate enabled and ran the plan inline.
+
+In two held-worker runs, the candidate held the only free slot until
+the read joined. While it was held at a member read, a second Pool
+returned exact bytes inline. The slot was available again after join.
+Both Pools reopened exactly in both candidate runs and both controls.
+
+The load comparison used three alternating pairs on Linux
+`7.0.0-44-generic`. Each run seeded 16 MiB on a fresh preallocated
+256 MiB file-backed singleton, exported, and remounted. Each client
+offered 96 direct 1 MiB reads at 5 ms intervals; the second client
+started 2.5 ms later. There was no worker hold or background member I/O
+from the fixture during the measured reads. Count an offer as missed
+when issue slips a full interval; still execute that read. Every run
+verified each read and all 16 MiB after clean export and read-only reopen.
+
+| Median of three runs | Inline | Caller and one worker |
+| --- | ---: | ---: |
+| One client: read p95 from issue | 5.97 ms | 3.99 ms |
+| One client: read p95 from offer | 101.37 ms | 5.81 ms |
+| One client: missed starts | 94 / 96 | 0 / 96 |
+| Two clients: read p95 from issue | 11.43 ms | 6.48 ms |
+| Two clients: read p95 from offer | 574.58 ms | 115.46 ms |
+| Two clients: missed starts | 189 / 192 | 180 / 192 |
+| Export after both waves | 749 ms | 1,332 ms |
+
+The candidate reduced read p95 in every pair, but did not sustain the
+two-client offered load. One candidate run missed 33 single-client
+starts; two missed none. Export took longer in every pair under overload.
+The [fixed-rate repeat](#match-the-export-phase-at-a-sustainable-read-rate)
+separates that observation from the ordinary shutdown wait. This is not
+a rebake, physical-media, OpenZFS, or Ceph comparison.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Private source | `tidefs/tidefs@4d6f704aa` |
+| Candidate diff | `f636e8fec7e81b18917687147920e4f5f40b117f1661ccab2872292910393c27` |
+| Optimized CLI | `039023b8888a56054e633547554ed34250cd5d70779401486fee846c885bc5fc` |
+| Four custody runs and six load runs | `f7be95c2b2d34815146ae3b872314546ece1b49d8b30a82fc988d05a69e96241` |
+
+#### Match the export phase at a sustainable read rate
+
+Using the same optimized CLI, two clients each offered 48 direct 1 MiB
+reads at 30 ms intervals, staggered by 15 ms. The fixture still held one
+of two host slots. Each pair used the same delay after the reads before
+requesting export: 0, 125, 250, or 375 ms. The four untraced pairs
+alternated variant order. Two separate pairs traced owner shutdown
+after the reads. Every run issued all reads within their scheduled
+interval and verified the exact 16 MiB after read-only reopen.
+
+| Median of four untraced runs | Inline | Caller and one worker |
+| --- | ---: | ---: |
+| Read p95 from issue | 6.11 ms | 3.28 ms |
+| Read p95 from offer | 6.22 ms | 3.42 ms |
+| Export after the matched delay | 1,042 ms | 1,042 ms |
+| First scheduled offer through export | 2,664 ms | 2,664 ms |
+
+No untraced pair differed by more than 5 ms in export duration. In all
+four traced exports, the owner joined one thread for 931–939 ms while
+that thread finished a one-second sleep. The longest observed member
+sync was under 2 ms. The matching source path is `close_mounted` →
+`stop_background_scheduler`: stop sets the cancellation flag and joins
+without waking the idle tick thread. The traces establish the shared
+wait, not the cause of the earlier overloaded pair difference. Test an
+idle wake separately without cutting short a cycle already in progress.
+
+The read pilot remains private: this load did not reproduce an export
+penalty, but it does not qualify overload, read faults, or stale views.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Twelve-run log | `2ff773e13309d47b3a0ec6884d9b10354f9c31a1e4c4dca84538cd4d302c9c1c` |
+| Four owner shutdown traces | `7f9679df12b79d25d98cea6dd409bcd7b824e6b512ff9170c47b1184f732c48a` |
+
+#### Wake the idle scheduler during export
+
+Filesystem close now wakes the scheduler's idle wait before joining
+its thread. It uses a dedicated condition variable, so stop does not
+wake a service's own waits. The one-second tick interval and clean
+export order stay the same. Focused tests checked stop before the
+first tick, repeated stop, and a held tick that had to finish before
+stop returned.
+
+The FUSE phase sweep above was repeated with release read dispatch in
+both variants. The only behavior change was the scheduler wake. Across
+four untraced pairs, median export fell from 1,035 to 357 ms. The time
+from first scheduled read through export fell from 2,662 to 1,978 ms.
+Median issue-to-reply read p95 was 6.57 ms before and 6.48 ms after;
+neither mode missed a scheduled start. All twelve runs, including two
+traced pairs, reopened with exact data.
+
+In the traced pairs, the idle scheduler join fell from 923–936 ms to
+under 1 ms. The remaining shutdown time includes carrier close, owner
+polling, and final sync. This change does not bound export when a
+service or a device has work in progress.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Matched baseline and wake sources | `tidefs/tidefs@8d8a33855`, `tidefs/tidefs@baf275a25` |
+| Twelve-run log | `2caef6c99d2cd006f2977746cdf8fab10878e6f49b7f6bf5ca0edfb28d72e93d` |
+| Four owner shutdown traces | `64bcd86e8a3f3d1711235c0ec47e52f590121878017e528dc5516208f5ffeddd` |
+| Focused scheduler test log | `6818554b9a22f2e489a0464750b0c647e59652ab238ecae2cd0911a324fc28e4` |
+| Two exact-reopen repeats at `tidefs/tidefs@4d2e5eaf2` | `34ca295afd9796a81f990f43a919bc6b95698baff1e924cadf59a787a03fe2ba` |
+
+#### Wake the local owner after accepting export
+
+After the idle scheduler fix, the local FUSE owner could still wait
+for its next poll after unmount. An accepted admin export now wakes
+that wait. The owner still joins carriers, syncs, exports the labels,
+and only then replies. Refusals do not signal the wake. Signal-driven
+shutdown still uses the periodic check. Clustered owners and standalone
+ublk do not use the new wait.
+
+Matched builds on Linux repeated the same file-backed FUSE phase
+sweep. Across eight untraced pairs, median clean export fell from
+355 to 93 ms and first scheduled read through export fell from
+1,976 to 1,714 ms. Read p95 from issue was 6.25 ms before and 6.39 ms
+after; the first sweep showed a larger p95 increase (6.48 to 7.00 ms).
+Neither mode missed a scheduled read, and all twenty runs reopened
+with exact data. In two separate traced pairs, the interval
+from the last carrier-close sync to the first final owner sync fell
+from 79–189 ms to about 3 ms. Removing the polling delay does not bound
+active I/O or export through a stuck carrier.
+
+A loop-backed refusal fixture stopped at Pool creation on a member
+lock, before reaching export. The same FUSE checks on disposable file
+members passed on both builds: visible root and child aliases kept
+serving, and aliases in a second namespace still required a retry
+after detach. Both paths reopened with the exact synced bytes.
+The exact-reopen and alias checks passed again after rebasing over
+intervening block and FUSE writeback changes.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Matched baseline and wake sources | `tidefs/tidefs@7705b2a8f`, `tidefs/tidefs@1e02e9e66` |
+| Phase sweep and loop setup refusal | `fa68fc445d243f9684d442493eddd8cb3d53863021ba4066225adbfabeecda10` |
+| Four additional untraced pairs | `ae2dbda134f0fb8d911994957150788d6c13083d469b7cf03bea9d7836d2a773` |
+| Four owner shutdown traces | `a7c28f9c3e4a515dd6f24dab9e0d332a64b0144d6e226ed75e69daff507f5bab` |
+| File-backed alias refusal and retry | `7c4a061bf5ebe6fa1dddd3fc65e83023d74f45ea9ec385a1bf66d126b9b43e24` |
+| Rebased repeat at `tidefs/tidefs@bb672c5c4` | `20dbd0def80e32c5216a9e99db36de32cd5e16a926b2aade9a015305c26d8a09` |
+| Rebased repeat at `tidefs/tidefs@d3bf37251` | `c116465f27d62dc37bd45e11b2e324848e72660bb26247615eaa886bcc5defe7` |
 
 
 ## Cancel a signed rebake at the member read boundary

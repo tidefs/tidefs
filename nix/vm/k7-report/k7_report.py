@@ -40,7 +40,7 @@ def finish_file(path, expected, vm_rc=None, host_signal=None, launcher_signal=No
         if not (host_signal or launcher_signal):
             raise
         report = dict(test='tidefs-k7-vfs-xfstests-validation', version=4,
-                      harness='nixos-vm-outside-nix-sandbox-upstream-xfstests', scope='kernel-vfs-linux-7.0',
+                      harness='nixos-vm-outside-nix-sandbox-upstream-xfstests', scope='kernel-vfs-pinned-linux',
                       execution_boundary='qemu-launched-outside-nix-build-sandbox', local_host_kernel_used=False,
                       requested_tests=expected, results=[])
     except (ValueError, UnicodeError) as err:

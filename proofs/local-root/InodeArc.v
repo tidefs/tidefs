@@ -2,7 +2,7 @@
 (* An ARC lane is observed in MRU-to-LRU order. The keyed unlink and link
    operations must preserve that order for every other inode. This models the
    order/identity and weight contracts, not Rust hashing or link memory. *)
-From Coq Require Import List Arith Lia.
+From Coq Require Import List Arith Lia Bool.
 Import ListNotations.
 
 Definition entry := (nat * nat)%type. (* inode key, weight *)
@@ -93,3 +93,136 @@ Print Assumptions keyed_unlink_matches_array.
 Print Assumptions indexed_promotion_preserves_hit_and_both_lanes.
 Print Assumptions unlink_subtracts_only_the_found_weight.
 Print Assumptions evict_tail_or_rotate_preserves_prefix.
+
+(* The incoming resident count and payload are already planned. The allocator
+   supplies retained capacity in bytes, independent of occupied cells. The
+   external charge covers other uses of the same ledger. A denied refill
+   publishes neither new backing nor a smaller resident set. *)
+Definition funded_refill (limit external before after : nat) : nat :=
+  if external + before + (after - before) <=? limit then after else before.
+
+Theorem resident_refill_keeps_the_ledger_bounded : forall limit external before after,
+  external + before <= limit ->
+  external + funded_refill limit external before after <= limit.
+Proof.
+  intros. unfold funded_refill.
+  destruct (_ <=? _) eqn:Funded; [apply Nat.leb_le in Funded; lia | lia].
+Qed.
+
+Theorem refused_backing_growth_keeps_the_previous_charge :
+  forall limit external payload backing extra,
+    external + payload + backing <= limit ->
+    limit < external + payload + backing + extra ->
+    funded_refill limit external (payload + backing) (payload + backing + extra)
+      = payload + backing.
+Proof.
+  intros. unfold funded_refill.
+  destruct (_ <=? _) eqn:Funded; [apply Nat.leb_le in Funded; lia | reflexivity].
+Qed.
+
+Print Assumptions resident_refill_keeps_the_ledger_bounded.
+Print Assumptions refused_backing_growth_keeps_the_previous_charge.
+
+(* A history record is a signal for the target weight, never a resident
+   inode. Count misses once even if both histories carry the key. *)
+Definition hit_count (inode : nat) (recent frequent : lane) :=
+  match lookup inode recent, lookup inode frequent with
+  | None, None => 0
+  | _, _ => 1
+  end.
+Definition history_count (inode : nat) (recent frequent history : lane) :=
+  match hit_count inode recent frequent, lookup inode history with
+  | 0, Some _ => 1
+  | _, _ => 0
+  end.
+
+Theorem history_signal_requires_miss : forall inode recent frequent history,
+  history_count inode recent frequent history = 1 ->
+  lookup inode recent = None /\ lookup inode frequent = None /\
+  hit_count inode recent frequent = 0.
+Proof.
+  intros. unfold history_count, hit_count in *.
+  destruct (lookup inode recent); destruct (lookup inode frequent);
+    try discriminate; auto.
+Qed.
+
+(* Fold each counter separately under the Pool owner lock. A detached
+   engine moves from the live sum to retired exactly once. *)
+Definition arc_add (cap a b : nat) := Nat.min cap (a + b).
+Theorem detach_preserves_activity : forall cap retired selected rest,
+  arc_add cap retired (arc_add cap selected rest) =
+  arc_add cap (arc_add cap retired selected) rest.
+Proof. unfold arc_add. intros. lia. Qed.
+
+Print Assumptions history_signal_requires_miss.
+Print Assumptions detach_preserves_activity.
+
+(* Fallback after failed growth: no earlier victim, one local clean slot,
+   same or smaller final resident charge. History is funded separately. *)
+Definition exchange_inode (prior clean : bool) (victim incoming backing next : nat) :=
+  prior && clean && (victim <=? 2 * incoming) &&
+  (incoming + next <=? victim + backing).
+
+Theorem local_exchange_spends_only_resident_credit :
+  forall prior clean victim incoming backing next rest external cap,
+    exchange_inode prior clean victim incoming backing next = true ->
+    external + rest + victim + backing <= cap ->
+    prior = true /\ clean = true /\ victim <= 2 * incoming /\
+    external + rest + incoming + next <= cap /\
+    rest + incoming + next + (victim + backing - (incoming + next)) =
+      rest + victim + backing.
+Proof.
+  intros. unfold exchange_inode in *.
+  repeat rewrite Bool.andb_true_iff in *.
+  repeat rewrite Nat.leb_le in *. intuition lia.
+Qed.
+
+Print Assumptions local_exchange_spends_only_resident_credit.
+
+(* Borrow a projection of the same selected inode. The write buffer can
+   extend file size, but does not change the attribute map. The projection
+   covers name lists and selected values, including canonical ACL encoding. *)
+Section AttributeProjection.
+  Context {Attrs Reply : Type}.
+  Definition stored_inode := (nat * Attrs)%type.
+  Definition select_inode (resident dirty cold : option stored_inode) :=
+    match resident, dirty with
+    | Some r, _ => Some r
+    | None, Some d => Some d
+    | None, None => cold
+    end.
+  Definition extend_size (high : nat) (record : stored_inode) :=
+    (Nat.max high (fst record), snd record).
+
+  Theorem project_attributes_before_size_adjustment :
+    forall (read : Attrs -> Reply) resident dirty cold high,
+    option_map (fun r => read (snd r)) (select_inode resident dirty cold) =
+    option_map (fun r => read (snd r))
+      (option_map (extend_size high) (select_inode resident dirty cold)).
+  Proof. intros. destruct (select_inode resident dirty cold); reflexivity. Qed.
+
+  Theorem missing_record_produces_no_reply : forall (read : Attrs -> Reply),
+    option_map (fun r => read (snd r)) (select_inode None None None) = None.
+  Proof. reflexivity. Qed.
+End AttributeProjection.
+
+Print Assumptions project_attributes_before_size_adjustment.
+Print Assumptions missing_record_produces_no_reply.
+
+(* Pool status samples ARC residency from attached engines only. For each
+   gauge the contribution is a present count or capacity, not an eviction
+   count or the remembered weight of a discarded inode. *)
+Definition live_gauge (active : list nat) := fold_right Nat.add 0 active.
+
+Theorem detach_drops_only_live_gauge : forall left right removed,
+  live_gauge (left ++ removed :: right) = live_gauge (left ++ right) + removed.
+Proof.
+  unfold live_gauge. induction left; intros; simpl; [lia | rewrite IHleft; lia].
+Qed.
+
+Theorem selecting_another_engine_preserves_gauge : forall old next others,
+  live_gauge (old :: next :: others) = live_gauge (next :: old :: others).
+Proof. unfold live_gauge. intros. simpl. lia. Qed.
+
+Print Assumptions detach_drops_only_live_gauge.
+Print Assumptions selecting_another_engine_preserves_gauge.

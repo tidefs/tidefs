@@ -1,12 +1,12 @@
 # TideFS two-node harness TCP carrier validation inside a QEMU guest.
 #
-# Nix builds the validation binary, initramfs inputs, and Linux 7.0 kernel.
+# Nix builds the validation binary, initramfs inputs, and the pinned stable Linux kernel.
 # The runner launches qemu-system-* as a normal host process so runtime
 # validation does not execute inside the Nix build sandbox.
 
 {
   pkgs,
-  linuxKernel_7_0,
+  linuxKernelStable,
   tidefsPackage,
 }:
 
@@ -17,7 +17,7 @@ let
     QEMU_BIN="${pkgs.qemu}/bin/qemu-system-x86_64"
     BUSYBOX="${pkgs.busybox}/bin/busybox"
     LDD_BIN="${pkgs.lib.getBin pkgs.glibc}/bin/ldd"
-    KERNEL_IMG="${linuxKernel_7_0}/bzImage"
+    KERNEL_IMG="${linuxKernelStable}/bzImage"
     CPIO="${pkgs.cpio}/bin/cpio"
     GZIP="${pkgs.gzip}/bin/gzip"
     IP_BIN="${pkgs.iproute2}/bin/ip"
@@ -32,7 +32,7 @@ let
       cat <<USAGE
 Usage: tidefs-two-node-carrier-validation [--timeout SECONDS] [--validation-dir DIR] [--keep-tmp]
 
-Boot Linux 7.0 in QEMU, run the qemu-gated tidefs-two-node-harness live TCP
+Boot the pinned stable Linux in QEMU, run the qemu-gated tidefs-two-node-harness live TCP
 carrier validation binary, and extract its JSON report.
 
 Options:
@@ -104,7 +104,7 @@ USAGE
 
     {
       echo "timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-      echo "kernel_package=linuxKernel_7_0"
+      echo "kernel_package=linuxKernelStable"
       echo "qemu_accel=$QEMU_ACCEL_LABEL"
       echo "validation_bin=$VALIDATION_BIN"
     } > "$VALIDATION_DIR/environment.txt"
@@ -168,8 +168,8 @@ echo ""
 
 KVER=$(uname -r 2>/dev/null || echo unknown)
 case "$KVER" in
-  7.*) echo "PASS: linux_7_0_kernel $KVER" ;;
-  *)   echo "FAIL: linux_7_0_kernel expected Linux 7.0 guest kernel, got $KVER"; poweroff -f ;;
+  ${linuxKernelStable.modDirVersion}) echo "PASS: pinned_linux_kernel $KVER" ;;
+  *)   echo "FAIL: pinned_linux_kernel expected the pinned stable Linux guest kernel, got $KVER"; poweroff -f ;;
 esac
 
 if tidefs-two-node-qemu-carrier-validation > /tmp/carrier-report.out 2>/tmp/carrier-report.err; then

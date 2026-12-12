@@ -1,12 +1,12 @@
 # TideFS K7-VAL: Nix build environment for kmod-posix-vfs compile validation.
 #
-# Provides a Nix derivation that enters a Linux 7.0 kernel build
+# Provides a Nix derivation that enters a pinned stable Linux kernel build
 # environment with Rust-for-Linux toolchain support, suitable for
 # running `scripts/compile-kmod-posix-vfs.sh`.
 #
 # This is the repeatable build environment for kmod compile validation.
 # It extends the existing
-# nix/packages/linux-7.0-kernel.nix package with the kernel dev output
+# nix/packages/linux-stable-kernel.nix package with the kernel dev output
 # needed for out-of-tree module compilation.
 #
 # Usage:
@@ -24,14 +24,14 @@
     cargo = pkgs.rust-bin.stable.latest.default;
     rustc = pkgs.rust-bin.stable.latest.default;
   },
-  linuxKernel_7_0 ? null,
+  linuxKernelStable ? null,
 }:
 
 let
   # Try to build the kernel package if not provided
-  kernel = if linuxKernel_7_0 != null
-    then linuxKernel_7_0
-    else pkgs.callPackage ./packages/linux-7.0-kernel.nix { };
+  kernel = if linuxKernelStable != null
+    then linuxKernelStable
+    else pkgs.callPackage ./packages/linux-stable-kernel.nix { };
 
   # Build environment with kernel dev output
   buildEnv = pkgs.buildEnv {
