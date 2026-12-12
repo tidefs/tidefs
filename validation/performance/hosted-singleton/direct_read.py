@@ -188,6 +188,7 @@ def run(args):
         result = {'mode': args.mode, 'clients': args.clients, 'trace': args.trace is not None,
                   'phases': args.phases is not None, 'request_views': args.request_views,
                   'published_views': args.published_views, 'hold_owner': args.hold_owner,
+                  'mapped': args.mapped,
                   'preopen': args.preopen, 'read_slots': args.read_slots if args.mode in ('hosted', 'hosted-unit') else 0}
         with (root / 'mount.log').open('wb') as log:
             def mount(*, hosted=False, readonly=False):
@@ -204,6 +205,8 @@ def run(args):
                         config['TIDEFS_QA_REQUEST_OWNER_GATE'] = str(owner_gate)
                     if use_units:
                         config['TIDEFS_EXPERIMENT_HOST_RECLAIM_JOIN'] = '1'
+                    if args.mapped:
+                        config['TIDEFS_EXPERIMENT_HOST_MAP_UNITS'] = '1'
                 process = sp.Popen([args.cli, 'pool', 'import', name, '--foreground', '--mountpoint',
                                     point, '-o', 'noatime', *options, '--devices', member],
                                    env=config, stdout=log, stderr=sp.STDOUT, start_new_session=True)
@@ -350,12 +353,15 @@ if __name__ == '__main__':
     parser.add_argument('--preopen', action='store_true', help='exclude all opens and closes from timed reads')
     parser.add_argument('--request-views', action='store_true')
     parser.add_argument('--published-views', action='store_true')
+    parser.add_argument('--mapped', action='store_true', help='map the sealed first-unit worker output')
     parser.add_argument('--hold-owner', action='store_true')
     parser.add_argument('--read-slots', type=int, choices=(1, 2), default=1)
     parser.add_argument('--trace', type=lambda s: Path(s).resolve())
     parser.add_argument('--phases', type=lambda s: Path(s).resolve(),
                         help='collect private in-process markers, separately from benchmark runs')
     args = parser.parse_args()
+    if args.mapped and not args.published_views:
+        parser.error('the mapped output bracket requires published views')
     if args.published_views and not args.request_views:
         parser.error('published views require request views')
     if args.hold_owner and not (args.request_views and args.preopen and args.phases):

@@ -42,6 +42,9 @@ def step(process, byte):
     process.stdin.flush()
 
 
+
+REPEATED_READS = ('unit-published-truncate', 'unit-published-reclaim', 'unit-worker-output')
+
 def read_actor(path, mode):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
     signal.signal(signal.SIGUSR1, lambda *_: None)
@@ -59,9 +62,9 @@ def read_actor(path, mode):
                     print(f'error {errno.errorcode[ctypes.get_errno()]}', flush=True)
                 else:
                     print(f'data {size} {hashlib.sha256(block[:size]).hexdigest()}', flush=True)
-                if mode not in ('unit-published-truncate', 'unit-published-reclaim'):
+                if mode not in REPEATED_READS:
                     break
-            if mode in ('unit-published-truncate', 'unit-published-reclaim'):
+            if mode in REPEATED_READS:
                 assert command == b'x'
             if mode == 'interrupt':
                 assert sys.stdin.buffer.read(1) == b'r'
@@ -108,7 +111,7 @@ def sync_actor(path, _mode):
     print('synced', flush=True)
 
 
-def scenario(cli, probe, scratch, mode, append_probe, request_views, renew):
+def scenario(cli, probe, scratch, mode, append_probe, request_views, renew, mapped):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '42' * 32
@@ -125,6 +128,7 @@ def scenario(cli, probe, scratch, mode, append_probe, request_views, renew):
         maintenance = root / 'allow-maintenance'
         reclaim_release = root / 'release-reclaim'
         published_reclaim = mode == 'unit-published-reclaim'
+        worker_output = mode == 'unit-worker-output'
         joining = mode == 'unit-join' or published_reclaim
         expiring_read = mode in ('unit-peer-deadline', 'unit-peer-interrupt')
         published_truncate = mode == 'unit-published-truncate'
@@ -154,6 +158,8 @@ def scenario(cli, probe, scratch, mode, append_probe, request_views, renew):
             config = dict(env, TIDEFS_EXPERIMENT_HOST_FILE_READ=str(runtime)) if host else env
             if write and host:
                 config = dict(config, TIDEFS_EXPERIMENT_HOST_APPEND_WRITE=str(runtime))
+            if host and mapped:
+                config['TIDEFS_EXPERIMENT_HOST_MAP_UNITS'] = '1'
             if unit and not readonly:
                 config = dict(config, TIDEFS_QA_UNIT_MAINTENANCE=str(maintenance))
                 if two or (host and request_views):
@@ -212,8 +218,9 @@ def scenario(cli, probe, scratch, mode, append_probe, request_views, renew):
                 if peer_gate is not None:
                     marks['QA_READ_SECOND_GATE'] = str(second_gate)
             width = '2' if published_truncate or published_reclaim or expiring_read or mode in ('unit-two-workers', 'unit-saturation', 'unit-dual-loss') else '1'
+            argv = [sys.executable, probe, runtime] if worker_output else [probe, runtime, width]
             with (root / 'worker.log').open('xb') as log:
-                worker = sp.Popen([probe, runtime, width], env=dict(env, **marks), stdout=log, stderr=sp.STDOUT)
+                worker = sp.Popen(argv, env=dict(env, **marks), stdout=log, stderr=sp.STDOUT)
             procs.append(worker)
             until((runtime / 'manifest-read').is_socket, worker)
             owner = mount('active', host=True)
@@ -252,11 +259,24 @@ def scenario(cli, probe, scratch, mode, append_probe, request_views, renew):
             read = actor('read', point / 'file')
             overflow = actor('read', point / 'file') if published_reclaim else None
             started = time.monotonic()
-            step(read, b'g')
-            until(lambda: held.is_file() and held.stat().st_size != 0, read, timeout=1.5)
-            assert not select([read.stdout], [], [], 0)[0]
+            if not worker_output:
+                step(read, b'g')
+                until(lambda: held.is_file() and held.stat().st_size != 0, read, timeout=1.5)
+                assert not select([read.stdout], [], [], 0)[0]
             expected = initial
-            if expiring_read:
+            if worker_output:
+                faults = ('good', 'unsealed', 'length', 'digest', 'prefix', 'good')
+                exact = f'data {LENGTH} {hashlib.sha256(OLD).hexdigest()}'.encode()
+                for fault in faults:
+                    (root / 'fault').write_text(fault)
+                    step(read, b'g')
+                    line(read, exact if fault == 'good' else b'error EIO')
+                step(read, b'x')
+                log = (root / 'worker.log').read_text().splitlines()
+                assert tuple(row.split()[1] for row in log) == faults, log
+                print(f'mapped={mapped}: refused unsealed, wrong length, digest, and prefix; exact recovery on same handle',
+                      flush=True)
+            elif expiring_read:
                 if mode == 'unit-peer-interrupt':
                     until(lambda: Path(f'/proc/{read.pid}/wchan').read_text() in
                           ('request_wait_answer', 'fuse_simple_request'), read, timeout=.5)
@@ -518,7 +538,7 @@ def scenario(cli, probe, scratch, mode, append_probe, request_views, renew):
             else:
                 raise AssertionError(mode)
             assert read.wait(timeout=3) == 0
-            if unit and not two:
+            if unit and not two and not worker_output:
                 events = [row.split() for row in (root / 'active.log').read_text().splitlines()
                           if row.startswith('QA_UNIT ')]
                 posts = [(i, row[2:]) for i, row in enumerate(events) if row[1] == 'post']
@@ -581,14 +601,15 @@ if __name__ == '__main__':
                                              'unit-idle', 'unit-reclaim', 'unit-truncate', 'unit-join',
                                              'unit-one-worker', 'unit-two-workers', 'unit-saturation', 'unit-dual-loss',
                                              'unit-peer-deadline', 'unit-peer-interrupt', 'unit-published-truncate',
-                                             'unit-published-reclaim'))
+                                             'unit-published-reclaim', 'unit-worker-output'))
         parser.add_argument('--append-probe', type=Path)
         parser.add_argument('--request-views', nargs='?', const='1', choices=('1', 'published'))
         parser.add_argument('--renew', action='store_true')
+        parser.add_argument('--mapped', action='store_true')
         args = parser.parse_args()
         if args.renew and args.mode != 'unit-published-truncate':
             parser.error('renewal is scoped to the published truncate trial')
-        if args.mode in ('unit-published-truncate', 'unit-published-reclaim') and args.request_views != 'published':
+        if args.mode in REPEATED_READS and args.request_views != 'published':
             parser.error('the published trial requires published views')
         if args.request_views and not args.mode.startswith('unit-'):
             parser.error('request views require a first-unit fixture')
@@ -596,4 +617,4 @@ if __name__ == '__main__':
             parser.error('the peer deadline row requires its separate append probe')
         scenario(args.cli.resolve(strict=True), args.probe.resolve(strict=True),
                  args.scratch.resolve(strict=True), args.mode,
-                 args.append_probe.resolve(strict=True) if args.append_probe else None, args.request_views, args.renew)
+                 args.append_probe.resolve(strict=True) if args.append_probe else None, args.request_views, args.renew, args.mapped)
