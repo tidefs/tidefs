@@ -13096,6 +13096,10 @@ adding optional rebake work. The test did not simulate power loss.
 Trace and sample archive SHA-256:
 `70a3eb88120622d668fbdbbb88387d43970bd6ddc29502251f4df71acd716773`.
 
+**Taken — snajpagent, check queued root FUSE demand before maintenance.**
+Specify and verify the admission boundary on the existing local scheduler,
+including root remount and inconclusive samples. Leave rebake disabled.
+
 **Mounted maintenance observes active FUSE dispatch.** The session now
 sets the existing demand flag around a request callback. On Linux, a real
 directory creation held at the engine boundary deferred maintenance; the
