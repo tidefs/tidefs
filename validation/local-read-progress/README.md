@@ -182,9 +182,13 @@ the same cross-chunk punch. The range also covers one whole chunk. Use
 `--expect-wait` on the baseline and `--require-overlap` on the candidate.
 `punch-one-aligned-edge` and `punch-end-aligned` hold the sole partial
 chunk when the other boundary is aligned. Use `--expect-wait` on the
-baseline and `--require-overlap` on the candidate. `punch-past-eof
---expect-wait` checks a request that extends beyond EOF: the file size
-is unchanged and only the range inside EOF is zeroed.
+baseline and `--require-overlap` on the candidate.
+
+`punch-past-eof` holds the manifest read for a whole-chunk punch clipped
+at aligned EOF; `punch-clipped-edge` holds the partial start chunk. Both
+use `--expect-wait` on the baseline and `--require-overlap` on the
+candidate. Reopen checks the zeroed range, file size, and sparse boundary.
+`punch-clipped-short-tail --expect-wait` checks the guarded short-tail path.
 
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
