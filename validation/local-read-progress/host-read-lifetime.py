@@ -118,8 +118,8 @@ def scenario(cli, probe, scratch, mode, append_probe):
         maintenance = root / 'allow-maintenance'
         reclaim_release = root / 'release-reclaim'
         joining = mode == 'unit-join'
-        timeout = mode == 'unit-peer-deadline'
-        two = timeout or mode in ('unit-one-worker', 'unit-two-workers', 'unit-saturation', 'unit-dual-loss')
+        expiring_read = mode in ('unit-peer-deadline', 'unit-peer-interrupt')
+        two = expiring_read or mode in ('unit-one-worker', 'unit-two-workers', 'unit-saturation', 'unit-dual-loss')
         write_point, write_member, append_seen = [root / part for part in ('write-mount', 'write-member', 'append-seen')]
         write_name = 'qawrite' + secrets.token_hex(4)
         second = root / 'second'
@@ -130,7 +130,7 @@ def scenario(cli, probe, scratch, mode, append_probe):
         os.mkfifo(release, 0o600)
         gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
         peer_gate = None
-        if timeout or mode in ('unit-saturation', 'unit-dual-loss'):
+        if expiring_read or mode in ('unit-saturation', 'unit-dual-loss'):
             os.mkfifo(second_gate, 0o600)
             peer_gate = os.open(second_gate, os.O_RDWR | os.O_NONBLOCK)
         with member.open('xb') as image:
@@ -195,13 +195,13 @@ def scenario(cli, probe, scratch, mode, append_probe):
                 marks['QA_READ_SECOND'] = str(second)
                 if peer_gate is not None:
                     marks['QA_READ_SECOND_GATE'] = str(second_gate)
-            width = '2' if timeout or mode in ('unit-two-workers', 'unit-saturation', 'unit-dual-loss') else '1'
+            width = '2' if expiring_read or mode in ('unit-two-workers', 'unit-saturation', 'unit-dual-loss') else '1'
             with (root / 'worker.log').open('xb') as log:
                 worker = sp.Popen([probe, runtime, width], env=dict(env, **marks), stdout=log, stderr=sp.STDOUT)
             procs.append(worker)
             until((runtime / 'manifest-read').is_socket, worker)
             owner = mount('active', host=True)
-            if timeout:
+            if append_probe:
                 write_point.mkdir()
                 with write_member.open('xb') as image:
                     image.truncate(128 << 20)
@@ -239,14 +239,22 @@ def scenario(cli, probe, scratch, mode, append_probe):
             until(lambda: held.is_file() and held.stat().st_size != 0, read, timeout=1.5)
             assert not select([read.stdout], [], [], 0)[0]
             expected = initial
-            if timeout:
-                line(read, b'error EIO', timeout=4)
-                assert 1.8 < time.monotonic() - started < 4
+            if expiring_read:
+                if mode == 'unit-peer-interrupt':
+                    until(lambda: Path(f'/proc/{read.pid}/wchan').read_text() in
+                          ('request_wait_answer', 'fuse_simple_request'), read, timeout=.5)
+                    read.send_signal(signal.SIGUSR1)
+                    line(read, b'error EINTR', timeout=4)
+                else:
+                    line(read, b'error EIO', timeout=4)
+                elapsed = time.monotonic() - started
+                assert 1.8 < elapsed < 4, elapsed
                 assert worker.poll() is None and not released.exists()
-                step(writer, b'g')
-                line(writer, b'synced')
-                assert writer.wait(timeout=2) == 0 and append_seen.is_file()
-                assert not released.exists()
+                if append_probe:
+                    step(writer, b'g')
+                    line(writer, b'synced')
+                    assert writer.wait(timeout=2) == 0 and append_seen.is_file()
+                    assert not released.exists()
                 step(peer, b'g')
                 until(lambda: second.is_file() and second.stat().st_size != 0, peer, timeout=1)
                 overflow = actor('read', point / 'file')
@@ -256,7 +264,11 @@ def scenario(cli, probe, scratch, mode, append_probe):
                 os.write(peer_gate, b'g')
                 line(peer, f'data {LENGTH} {hashlib.sha256(UNIT_PEER[:LENGTH]).hexdigest()}'.encode())
                 assert peer.wait(timeout=2) == 0 and not released.exists()
-                print('read A timed out; its slot stayed charged while the peer read and second-Pool append fsync completed', flush=True)
+                outcome = 'EIO' if append_probe else 'EINTR'
+                print(f'read A returned {outcome} after {elapsed:.3f}s; its slot stayed charged while the peer read completed',
+                      flush=True)
+                if append_probe:
+                    print('second-Pool append fsync completed while A stayed held', flush=True)
                 os.write(gate, b'g')
                 until(released.is_file, worker)
                 held.unlink()
@@ -274,12 +286,13 @@ def scenario(cli, probe, scratch, mode, append_probe):
                 line(retry_b, f'data {LENGTH} {hashlib.sha256(UNIT_PEER[:LENGTH]).hexdigest()}'.encode())
                 assert retry_a.wait(timeout=2) == retry_b.wait(timeout=2) == 0
                 print('both read slots accepted fresh held transfers after A drained', flush=True)
-                unmount(write_owner, write=True)
-                write_reopen = mount('write-reopen', readonly=True, write=True)
-                assert (write_point / 'payload').read_bytes() == OLD
-                assert (write_point / 'warm').read_bytes() == b'warm'
-                unmount(write_reopen, write=True)
-                print('write Pool reopened byte-exact', flush=True)
+                if append_probe:
+                    unmount(write_owner, write=True)
+                    write_reopen = mount('write-reopen', readonly=True, write=True)
+                    assert (write_point / 'payload').read_bytes() == OLD
+                    assert (write_point / 'warm').read_bytes() == b'warm'
+                    unmount(write_reopen, write=True)
+                    print('write Pool reopened byte-exact', flush=True)
             elif two:
                 step(peer, b'g')
                 peer_reply = f'data {LENGTH} {hashlib.sha256(UNIT_PEER[:LENGTH]).hexdigest()}'.encode()
@@ -437,7 +450,7 @@ if __name__ == '__main__':
         parser.add_argument('mode', choices=('overwrite', 'truncate', 'interrupt', 'worker-loss', 'deadline',
                                              'unit-idle', 'unit-reclaim', 'unit-truncate', 'unit-join',
                                              'unit-one-worker', 'unit-two-workers', 'unit-saturation', 'unit-dual-loss',
-                                             'unit-peer-deadline'))
+                                             'unit-peer-deadline', 'unit-peer-interrupt'))
         parser.add_argument('--append-probe', type=Path)
         args = parser.parse_args()
         if (args.mode == 'unit-peer-deadline') != bool(args.append_probe):
