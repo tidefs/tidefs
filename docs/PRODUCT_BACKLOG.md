@@ -3511,11 +3511,12 @@ Writer log SHA-256: `da0498edd0876fa53b9410d9d9e4c5bd32119e105a1f54bc3e343767258
 Reader log SHA-256: `d89998e579bb5bfa79528f0141f4934461b6711ea9ec19a7527491d373f24d68`.
 Reader guest serial SHA-256: `7f0b756cd2d7b3dc0e9a941cd79d498aff8970e8cd5df8d48c9c47abc59964e8`.
 
-**Taken — session six, remount the root after a clean external FUSE unmount.**
-After Linux `umount`, a live owner can report no mount and still refuse a
-root remount. Retire only the finished, absent root carrier before accepting
-an explicit remount, and preserve the original error if its close fails.
-A still-mounted root or a different mount at the old path must not be removed.
+**Shipped — remount after a clean external FUSE root unmount.**
+After Linux `umount`, `filesystem mount` joins and closes the old root
+carrier before mounting again under the same retained owner. An active
+root, a replacement mount, or a failed close still prevents remount.
+The [installed regression](../validation/mounted-volume-preparation/README.md#external-fuse-root-unmount)
+verified exact bytes, fresh reopen, and unchanged `--exit-on-unmount`.
 
 ### Installed named filesystem lifecycle
 

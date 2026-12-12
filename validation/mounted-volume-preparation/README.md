@@ -88,6 +88,32 @@ These are not physical power-cut or performance results.
 | Normal mixed export and reopen | `6dff94ee3105843382ae4ff1f135aac45522b368fb40bff792727a005cd7a9bb` |
 | Allocation-receipt overlap | `a8ad16f7f712345eabdc5ee5895b2e5718ba1a0b0c5572fe5c7e780b387f5cda` |
 
+### External FUSE root unmount
+
+Run `fuse-root-remount` and `fuse-root-exit-on-unmount` with the installed
+CLI in a private mount namespace. The first case refuses a second root
+while the original is mounted. After Linux `umount`, it verifies that the
+imported owner remains live. A temporary mount at the old location must
+survive a refused remount. Once that path is clear, the same owner mounts
+the root at a new path and reads the synced bytes. Clean export and a
+fresh import also preserve those bytes. The second case verifies that
+`--exit-on-unmount` still stops the owner without accepting a remount.
+
+The `f7cf6de08` control refused the clean remount. The default install
+from `65fb2ec0d` passed both cases on Linux `7.0.0-44-generic`. Root FUSE
+abort, teardown `EIO`, and allocation-receipt overlap with exact mixed
+FUSE/ublk reopen also passed. `MixedCarrierExport.v` checks the remount
+admission rule; the carrier tests verify the kernel and owner behavior.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `2cfede251fe76e78d62138161fc427e982d72fa4b2f08905f3c73fe4a49f28c5` |
+| Installed CLI | `bb8ed87907694b8133d99c3bad07a550a84febc83634f6663677ca744ddad18f` |
+| Installed package NAR | `sha256-2EFl+5L7dfCpzJgDqxjXS3qn0SmwYy7FjQAZsEuLGT0=` |
+| Control refusal | `0e24eef998224471b463474511a6b2f873fa70e6e874a6fb1ac57e41e471c48a` |
+| Installed root remount | `8c8b58eb7c273faad68ea246c5223b1f2645fc24e2b19b318a09d49fe78fcc84` |
+| Installed exit-on-unmount | `ff4356931ec1cf156deee01fa25d35b96dc0a546b9a86e0535fc6dd043dc7931` |
+
 ### FUSE teardown sync error
 
 Run `fuse-destroy-sync-error` on a disposable Linux host in a private mount
