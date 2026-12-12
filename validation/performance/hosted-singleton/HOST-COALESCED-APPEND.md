@@ -54,16 +54,36 @@ write without fencing the owner.
 After a successful transfer, the owner checked the live frontier, ran the
 member barrier, and verified the recorded bytes before indexing either
 record. The live Pool returned the exact payload and receipt. Read-only reopen
-found the exact payload without changing the selected root. Killing the worker fenced the owner and left the
-pending key absent. In a separate fault, flipping a payload byte after the
+found the exact payload without changing the selected root. Killing the
+worker fenced the owner and left the pending key absent. In a separate fault, flipping a payload byte after the
 worker reported success caused readback to reject the prefix without
 indexing it. That fault was tested in the live owner, not on reopen.
 
-These tests call the Pool API directly. Mounted `fsync()` still uses the
-blocking coalesced path. The next step is to connect the reservation and
-completion to its file writeback without stalling the mount. Power-loss
-recovery and matched performance remain open. Keep the runtime on
-`experiment/host-foreground-write`.
+## Same-mount progress with a private append
+
+The FUSE session now parks a qualified `fsync()` while the worker holds its
+private prefix. In the mounted test, a direct read on that mount returned
+exact guard bytes before the worker was released. A rename stayed pending
+until release, then persisted the exact source bytes under the new name.
+With one worker, Pool B's sync waited; with two, B synced before A was
+released. Both Pools reopened read-only with the exact synced data.
+
+The owner-loss test killed A while its worker was held, after the direct
+read and B's sync had succeeded. A's sync disconnected. Read-only import
+refused takeover while the worker held the import claim and left the
+member unchanged. After the worker drained, A reopened at its predecessor
+and B retained its synced payload.
+
+The new path applies to one plain leaf of a new buffered file on the
+opted-in singleton mount. The fixture used a native write to fund receipt
+generations before the hold; unfunded work follows the earlier blocking
+path. The owner still verifies the transfer and runs the normal file and
+root durability barriers. The local session parks up to four requests;
+read progress is not guaranteed once that queue fills. There is no
+per-mount executor. This test proves overlap with the host write lane,
+not general foreground read routing to a shared read lane. Timeout and
+abort coverage, power-loss recovery and matched performance remain open.
+Keep the runtime on `experiment/host-foreground-write`.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -84,3 +104,6 @@ recovery and matched performance remain open. Keep the runtime on
 | Linux Pool test | `e5aa721b778e12c7424d7ca9d7c661f159cab8564727bd24f9e3922c21a369ee` |
 | Linux worker, private reservation fixture | `075762141ff3cc9488ad11e9a4e63331245eae9f59212a45523dbe5ea5a20427` |
 | Private reservation and readback log | `ad0b1553204b75088d28aca16597596571667a1d3bc6297509152fed57a15bba` |
+| Mounted private append source and fixture | `fe3fca34604cdc6f50814a38b553e446b003b2a5` |
+| Linux CLI, mounted private append | `269a94e15678dc2f041363b6893e413cc66b7d6d2d4a948167b7ddd3874830bd` |
+| Mounted progress and owner-loss log | `5605862e9fbe2c2c0a72945fa65bf84dd8db4dbda0e48d7a09cbb219d213d412` |
