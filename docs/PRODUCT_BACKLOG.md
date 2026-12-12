@@ -4700,10 +4700,13 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
-**Taken — reuse the bounded cold aligned resize manifest at seal (snajpagent):**
-use the manifest already read in the seven-row allocation batch for aligned
-FUSE growth, provided it confirms the receipt again and all live births
-still match. Check exact sparse reopen and the guarded larger-file control.
+**Bounded cold aligned growth reuses the allocation batch's manifest:**
+the writer confirms the parent receipt after reading the payload and
+rechecks the live parent and chunk receipt identities. On primary and
+attached FUSE mounts, physical reads of the old manifest fell from three
+to two, and an unrelated writer still synced during the held read. The
+larger cold file stayed guarded. Reopen verified exact bytes and the hole
+at the old EOF. Installation and publication are unchanged.
 
 **Detached second manifest read for warm aligned FUSE growth:** on primary
 and attached mounts, an unrelated writer synced during the held second

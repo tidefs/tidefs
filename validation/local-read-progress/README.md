@@ -133,6 +133,12 @@ candidate and a wait on the baseline. `grow-second-manifest-cold
 --expect-wait` leaves the larger file's allocation cache cold. Both cases
 check the original bytes and the sparse extension after reopen.
 
+`grow-cold-seal` holds the second read of the same manifest in a cold
+seven-chunk file during aligned growth. Use `--require-overlap` for both
+builds, with `--old-manifest-reads 3` on the baseline and
+`--old-manifest-reads 2` on the candidate. The runner counts only reads
+at the old manifest's member offset and verifies the hole after reopen.
+
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
 the primary append and check the attached writer's progress. The handle
