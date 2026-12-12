@@ -3034,6 +3034,7 @@ impl SharedPoolDatasetOwner {
         &self,
         inode: InodeId,
         size: u64,
+        allocation_offset: Option<u64>,
     ) -> (SharedPoolOwnerGuard<'_>, Option<RetainedPatchManifest>) {
         // Zero truncate may have to drain an earlier acknowledged prefix.
         // It must not carry a speculative read through that drain.
@@ -3051,7 +3052,8 @@ impl SharedPoolDatasetOwner {
                 return None;
             }
             let record = owner.inode(inode).ok()?;
-            if !Self::plain_member_file(&owner, &record) || size == record.size
+            if allocation_offset.is_some_and(|offset| !Self::clean_aligned_allocation(&owner, &record, offset))
+                || !Self::plain_member_file(&owner, &record) || size == record.size
                 || (size == 0 && !clean_zero(&owner, &record))
             {
                 return None;
@@ -3081,6 +3083,16 @@ impl SharedPoolDatasetOwner {
             return (self.borrow_mut(), None);
         };
         let owner = self.borrow_mut();
+        if let Some(offset) = allocation_offset {
+            let eligible = owner.inode(inode).is_ok_and(|record| {
+                Self::clean_aligned_allocation(&owner, &record, offset)
+                    && matches!(owner.mounted_content_reader().current_patch_layout(inode, &record, &retained),
+                        Some(ContentLayout::Chunked(layout)) if record.size % u64::from(layout.chunk_size) == 0)
+            });
+            if !eligible {
+                return (owner, None);
+            }
+        }
         if size == 0 && !owner.inode(inode).is_ok_and(|record| clean_zero(&owner, &record)) {
             return (owner, None);
         }
@@ -3128,6 +3140,15 @@ impl SharedPoolDatasetOwner {
             return (owner, None);
         }
         (owner, Some(retained))
+    }
+
+    fn clean_aligned_allocation(owner: &PoolDatasetOwner, record: &InodeRecord, offset: u64) -> bool {
+        let grain = u64::from(content_chunk_size());
+        record.size >= grain && record.size % grain == 0 && offset >= record.size
+            && owner.filesystem.allocator_policy.content_capacity_bytes == u64::MAX
+            && Self::plain_member_file(owner, record) && record.nlink != 0
+            && !owner.has_buffered_file_state(record.inode_id)
+            && !owner.inode_has_pending_sync_work(record.inode_id)
     }
 
     fn prepare_keep_size_range_edit(
@@ -13505,6 +13526,7 @@ impl PoolDatasetOwner {
             path,
             offset,
             length,
+            None,
         )
     }
 
@@ -13513,6 +13535,7 @@ impl PoolDatasetOwner {
         inode_id: InodeId,
         offset: u64,
         length: u64,
+        retained: Option<&mut RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
         let inode_ancestors = self.quota_ancestors_for_inode(inode_id);
         self.fallocate_file_by_inode_with_ancestors(
@@ -13521,6 +13544,7 @@ impl PoolDatasetOwner {
             &format!("inode:{}", inode_id.get()),
             offset,
             length,
+            retained,
         )
     }
 
@@ -13531,6 +13555,7 @@ impl PoolDatasetOwner {
         target: &str,
         offset: u64,
         length: u64,
+        retained: Option<&mut RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
         self.ensure_mutation_allowed("allocate file range by inode")?;
         let record = self.inode(inode_id)?.clone();
@@ -13558,6 +13583,7 @@ impl PoolDatasetOwner {
         let _end_len =
             usize::try_from(end).map_err(|_| FileSystemError::SizeOverflow { requested: end })?;
         let logical_size = self.effective_file_size(inode_id);
+        let retained = retained.filter(|_| SharedPoolDatasetOwner::clean_aligned_allocation(self, &record, offset));
         let reservation_ranges = self.unaccounted_extent_ranges(inode_id, offset, length);
         let reserve_bytes = reservation_ranges.iter().try_fold(0_u64, |sum, (_, len)| {
             sum.checked_add(*len).ok_or(FileSystemError::SizeOverflow {
@@ -13612,7 +13638,7 @@ impl PoolDatasetOwner {
         }
         let committed = self.committed_inode_record(inode_id)?;
         let new_size = committed.size.max(end);
-        let _ = self.rewrite_content_with_overlay(inode_id, committed, 0, &[], new_size, true, None)?;
+        let _ = self.rewrite_content_with_overlay(inode_id, committed, 0, &[], new_size, true, retained)?;
         let result = self.committed_inode_record(inode_id)?;
         // Intent-log: record fallocate for crash-recovery replay.
         let _ = self.filesystem.intent_log_buffer.as_ref().map(|buf| {
