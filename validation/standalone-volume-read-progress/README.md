@@ -351,6 +351,11 @@ success cases require one successor generation and exact reopen. Run
 `--flush-pair fault --pair-map-level 3 --pair-map-split branch` to check
 selector failure with both paths staged.
 
+For five levels, run `--pair-map-level 4` and require overlap only on the
+candidate. Add `--pair-map-split branch` and omit `--require-overlap` for
+the control: a second bottom path exceeds the same node budget. Run
+`--flush-pair fault --pair-map-level 4` for the five-level selector fault.
+
 ### Hold packing for two populated FLUSHes
 
 Build both revisions with the `flush-pack` instrumentation in disposable

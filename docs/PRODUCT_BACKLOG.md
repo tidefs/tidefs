@@ -34441,10 +34441,13 @@ selected root and retained usage. This is a deterministic overlap
 schedule at the Pool boundary, not a mounted traffic or timing test.
 Runtime policy is unchanged.
 
-**Taken — ready singleton FLUSH pairs with a five-level single path (snajpagent):**
-use the existing one-pin, four-descendant walk. Hold the bottom read and
-check changed-birth and selector refusal; a second distinct bottom path
-must still wait. Do not extend the budget or change mirror pairing.
+**Ready singleton FLUSH pairs read a five-level single path outside the
+Pool lock.** The pair now shares the serial walk's one-pin,
+four-descendant bound. A third export synced during the held bottom-node
+read; the baseline and a five-level walk with two distinct bottom paths
+waited. Successful pairs published one generation and all three volumes
+reopened byte-for-byte. The changed-birth and selector-failure tests
+preserved both predecessors. Mirrors keep their existing path.
 
 **Ready singleton FLUSH pairs read bounded four-level maps outside the
 Pool lock.** Two paths split at 256 MiB fit the existing four-descendant
@@ -34452,7 +34455,7 @@ limit. On Linux a third export synced during the held bottom-node read;
 the baseline and a split at 64 GiB that exceeded the limit waited. Each
 successful pair published one generation and all three volumes reopened
 byte-for-byte. The stale-child and selector-failure tests preserved both
-predecessors. Deeper maps and mirrors keep their existing paths.
+predecessors. Over-budget walks and mirrors keep their existing paths.
 
 **Ready singleton FLUSH pairs also read three-level maps outside the Pool
 lock.** A third export synced during the held bottom-node read; the baseline
@@ -34475,7 +34478,7 @@ lock.** On Linux a third export completed a clean FLUSH during a held
 member read; the baseline waited. The pair published one generation and
 all three volumes reopened byte-for-byte. A stale map forces a guarded
 reread. An injected selector failure fenced both requests and preserved
-both predecessors. Maps with five or more levels and mirrors remain guarded.
+both predecessors. Over-budget walks and mirrors remain guarded.
 
 **Ready populated singleton FLUSHes pack dirty leaves outside the Pool
 lock.** On Linux a third export synced during the held payload hash; the
