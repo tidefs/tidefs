@@ -528,3 +528,22 @@ Theorem standalone_two_level_edit_after_branch_relocation open_ pinned owner roo
   if open_ && negb pinned then admit_private_and_fresh (owner && root) guarded reserve left old next
   else (old, false).
 Proof. now destruct open_, pinned, owner, root, parent. Qed.
+
+(* One leaf never needs more than five interiors at any supported depth. *)
+Theorem standalone_single_path_budget depth : depth <= 5 -> 1 + depth + 1 <= 7.
+Proof. lia. Qed.
+
+Theorem standalone_single_path_changed_interior open_ pinned owner root (observed : list bool)
+    child verified guarded reserve left old next :
+  In false observed ->
+  standalone_fresh_edit open_ pinned owner root (forallb (fun current => current) observed)
+    child verified guarded reserve left old next =
+  if open_ && negb pinned then admit_private_and_fresh (owner && root) guarded reserve left old next
+  else (old, false).
+Proof.
+  intros stale.
+  assert (forallb (fun current => current) observed = false) as not_current.
+  { destruct (forallb _ _) eqn:current; [|reflexivity].
+    apply forallb_forall with (x := false) in current; [discriminate|assumption]. }
+  rewrite not_current. now destruct open_, pinned, owner, root.
+Qed.
