@@ -16032,11 +16032,14 @@ then reads without retention. After unmount, a read-only import returns
 the distinct, newer live bytes. This covers the local daemon cache, not
 kernel page-cache memory, clustered FUSE, or a cluster-wide limit.
 
-**Taken — Pool cache delivery:** exercise the shared ext4 auxiliary inode
-limit with real Linux ublk volumes and block capacity still free. Verify
-whether an open unlinked pack keeps its inode charged, whether a second
-volume reads exact member bytes while refused, and whether it can refill
-without replacing the live device when the last descriptor closes.
+**Linux ublk resumes auxiliary copying after a shared inode quota refusal.**
+In the [ext4 carrier test](../validation/auxiliary-project-quota/README.md#share-an-inode-limit-across-two-pools),
+the kernel refused an anonymous pack at three of three inodes while only
+20 of 64 KiB were charged. Unlinking the first pack did not release its
+charge while a descriptor stayed open. The second volume read exact
+member bytes and installed a verified pack on the same ublk device after
+the last close, without a write or reattach. Both members reopened with
+exact data. This verifies an existing ext4 limit; no runtime change.
 
 **Linux ublk rechecks the auxiliary owner marker without quota options.**
 The old worker published a synced pack after a foreign marker appeared

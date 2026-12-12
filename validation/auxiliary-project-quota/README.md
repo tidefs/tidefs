@@ -182,6 +182,26 @@ a write or a quota change. Both members reopened with exact bytes.
 This verifies an aggregate limit configured in ext4, not a TideFS
 quota, a latency guarantee, or a physical NVMe result.
 
+## Share an inode limit across two Pools
+
+Append `shared-inodes` to use one ext4 project with a three-inode hard
+limit and a separate 64 KiB block limit. The two directories and the
+first verified pack use three inodes but only 20 KiB. The runner uses
+`strace` to observe real `EDQUOT` from the second worker's anonymous
+create. It does not inject the error. After unlinking the first pack,
+an open descriptor keeps its charge and the kernel refuses another
+create. The second ublk device reads exact member bytes throughout.
+
+Closing the last descriptor lets the same ublk device install and read
+a verified pack without a write, reattach, or quota change. The two
+members reopen with exact bytes. This tests an existing ext4 inode limit,
+not CLI admission for inode ceilings, physical NVMe, or cluster-wide
+accounting. On Linux `7.0.0-44-generic`, the optimized Cargo CLI from
+`tidefs/tidefs@10c101e23` had SHA-256
+`d6c1f7cf68f3961d0a8b76a80b337af7d025ce6b130a866f0907c47195e3ea82`.
+The inode quota run log had SHA-256
+`c075f744b63efcdd9074e7aa67e64694433b50264625f51bc51f2cc489896a8a`.
+
 ## Combine dataset and shared tier limits
 
 Append `layered` to test two independent canonical volumes on one ext4
