@@ -33076,9 +33076,13 @@ selected root and retained usage. This is a deterministic overlap
 schedule at the Pool boundary, not a mounted traffic or timing test.
 Runtime policy is unchanged.
 
-**Taken — one fresh leaf in a two-level standalone ublk map (snajpagent):**
-use the bounded path without changing the retirement handoff. Hold the leaf
-while a sibling writes and syncs; verify refusal, retry, and reopen.
+**One fresh leaf in a two-level standalone ublk map can be read outside
+the Pool owner.** The pin is released before waiting for a checkpoint turn,
+and the root, branch, and leaf are checked before admission. On Linux, a
+sibling wrote and synced during the held leaf read. The baseline and
+three-level control waited. A damaged leaf refused the write; restoring it
+allowed the same descriptor to retry and sync. Both volumes reopened exact.
+Two fresh leaves and deeper maps stay guarded.
 
 **Installed — a fresh standalone ublk overwrite lets a sibling sync during its leaf read.**
 `tidefs/tidefs@9339fae9b` uses the existing bounded map-and-leaf pin for
