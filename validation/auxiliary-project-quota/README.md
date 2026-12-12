@@ -284,6 +284,33 @@ verified pack after you restore the original limit.
 This is a local quota and recovery test. It does not qualify physical
 NVMe performance, other backing filesystems, or cluster-wide accounting.
 
+## Require enforced hard inode limits
+
+To check inode limits in addition to block limits, add
+`--pack-quota-max-inodes PROJECT_INODES:GROUP_INODES` alongside
+`--pack-quota-max-kib` and `--pack-quota-identity`. Both inode ceilings
+must be positive counts. The filesystem of the locked directory must
+enforce both quota types and report nonzero hard inode limits no higher
+than the requested ceilings. TideFS checks this before export, before
+anonymous creation, and before linking. If it cannot lock the directory,
+it refuses the attachment rather than silently disabling the copy worker.
+This option verifies existing kernel limits; it does not set them.
+
+Append `hard-inode-limits` to test strict admission and live drift on
+ext4. With the block limits unchanged, the test raises the project inode
+limit from two to four after the anonymous pack syncs. The worker must
+discard the stage and release its inode charge. Raising the limit before
+another fill must stop the worker before a new allocation. The open ublk
+device still serves exact bytes. Restore the limit and reattach to resume
+copying. Stop the worker before editing quotas in production; the checks
+are not atomic with allocation or link.
+
+| Artifact on Linux `7.0.0-44-generic` | SHA-256 |
+| --- | --- |
+| CLI | `39e1398582e47535b1f1c276951e81b12d3fcd07e7fae15f41b81e58e67794de` |
+| Inode admission and drift log | `3708fcddb9a646c79cb20723e8ee31aa0d1e8b8a8c973cc6dd6929bf1dfdd8b6` |
+| Attach-only control log | `d44f76342ad220dfd78165bdc25f7a2db88818fdd8c296f46858e9ce29e52bab` |
+
 ## Bind a pack directory to one volume
 
 With the pack worker stopped, set the owner marker on the pack directory:

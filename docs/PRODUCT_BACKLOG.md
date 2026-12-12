@@ -16135,11 +16135,15 @@ then reads without retention. After unmount, a read-only import returns
 the distinct, newer live bytes. This covers the local daemon cache, not
 kernel page-cache memory, clustered FUSE, or a cluster-wide limit.
 
-**Taken — Pool cache delivery:** let strict auxiliary pack attachments
-verify operator-declared project and group inode ceilings alongside
-byte ceilings on the locked directory. Test missing and excessive
-limits, an inode ceiling raised after stage sync, and exact member
-fallback on the same Linux ublk device.
+**Linux ublk can verify hard inode ceilings for auxiliary packs.**
+`--pack-quota-max-inodes PROJECT_INODES:GROUP_INODES` extends the existing
+block ceiling checks. The [ext4 carrier test](../validation/auxiliary-project-quota/README.md#require-enforced-hard-inode-limits)
+refused missing or excessive inode limits before export. When the
+project limit rose after sync, an attach-only control published the
+pack; the fixed worker discarded it and released its charge. A rise
+before staging prevented a new allocation. The open device still read
+exact bytes, and copying worked after restoration and a fresh attach.
+This does not make live quota edits atomic or add cluster accounting.
 
 **Linux ublk resumes auxiliary copying after a shared inode quota refusal.**
 In the [ext4 carrier test](../validation/auxiliary-project-quota/README.md#share-an-inode-limit-across-two-pools),
