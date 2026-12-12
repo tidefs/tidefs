@@ -5,11 +5,22 @@ use std::os::unix::fs::MetadataExt;
 #[test]
 #[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
 fn pack_move_can_publish_at_append_exhaustion_without_a_failed_write() {
+    exercise_append_pressure(false);
+}
+
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity"]
+fn pack_move_keeps_completion_after_a_no_space_write() {
+    exercise_append_pressure(true);
+}
+
+fn exercise_append_pressure(queued_pressure: bool) {
     use tidefs_canonical_frame::{leaf_wire::Tree, root_wire::{self, Decoded}, HEADER_BYTES};
 
     // Genesis and create take six frames, the four writes take five each
-    // (4096 bytes span two payload frames), and capture takes two.
-    let (f, vol) = Fixture::with_slots(28, Some(2));
+    // (4096 bytes span two payload frames), and capture takes two. The
+    // second case leaves just enough append room for a move without a scan.
+    let (f, vol) = Fixture::with_slots(if queued_pressure { 31 } else { 28 }, Some(2));
     let (mut owner, dev, fd) = f.attach(
         vol["generation"].as_u64().unwrap(),
         vol["root_digest"].as_str().unwrap(),
@@ -43,13 +54,38 @@ fn pack_move_can_publish_at_append_exhaustion_without_a_failed_write() {
     let at = r.offset as usize;
     let frame = &member[at..at + 4096];
     assert_eq!(blake3::hash(frame).as_bytes(), &r.digest);
-    let end = HEADER_BYTES + Tree::Free.header(0).unwrap().len();
-    assert!(Tree::Free.rows(&frame[HEADER_BYTES..end]).unwrap().next().is_none());
+    if !queued_pressure {
+        let end = HEADER_BYTES + Tree::Free.header(0).unwrap().len();
+        assert!(Tree::Free.rows(&frame[HEADER_BYTES..end]).unwrap().next().is_none());
+    } else {
+        f.job("pause", Some(token));
+    }
 
     f.job("recycle-one", Some(token));
+    if queued_pressure {
+        let refused = fd.write_at(&Page([0xfd; 4096]).0, 16384).unwrap_err();
+        assert_eq!(refused.raw_os_error(), Some(libc::ENOSPC));
+        assert_eq!(f.job("status", None)["generation"], g);
+        assert_eq!(fs::read(&f.member).unwrap(), member);
+        f.job("resume", Some(token));
+        // Wait for publication, not for the transient job state. Poll through
+        // multiple worker ticks: the old walk cleared the completed result.
+        let end = Instant::now() + Duration::from_secs(8);
+        while f.job("status", None)["generation"] == g {
+            assert!(Instant::now() < end, "pack move did not publish");
+            thread::sleep(Duration::from_millis(5));
+        }
+        thread::sleep(Duration::from_millis(250));
+        let status = f.job("status", None);
+        assert_eq!(status["state"], "complete", "{status}");
+        assert_eq!(status["dispatches"], 1, "stale allocation scan ran: {status}");
+        assert_eq!(status["slots_examined"], 0, "move had append room");
+    }
     let moved = f.wait("complete");
     assert_eq!(moved["generation"], g + 1);
-    assert!(moved["slots_examined"].as_u64().unwrap() >= 3);
+    if !queued_pressure {
+        assert!(moved["slots_examined"].as_u64().unwrap() >= 3);
+    }
     let pack = f.tier.join("tidefs-bank-0.tpack");
     let sealed = fs::read(&pack).unwrap();
     let source = member.chunks_exact(4096).position(|p| p == &sealed[4096..]).unwrap() * 4096;
