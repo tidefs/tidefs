@@ -33418,9 +33418,13 @@ hold establishes sibling progress, not an uncontended speedup or a power cut.
 | Low-space completion | `5a6f000e1eb68342b93a07d832ed257761187ba841703f3a01bf9b5a6abde480` |
 | Low-space refusal | `0df9815ffb7dcede67f9a2fe363247b77264434e2194dba9268ffcb29de8e253` |
 
-**Taken — single-path five-level standalone ublk FLUSH (snajpagent):**
-keep the five-map-object cap. Check a held bottom node, fault and retry,
-and a same-depth two-path guarded control.
+**Standalone ublk FLUSH can read a single path in a five-level map outside
+the Pool lock.** The root and four descendants fill the five-object cap.
+On Linux, a sibling wrote and synced during the held bottom-node read;
+the baseline and same-depth two-path control waited. A damaged node
+returned `EIO` without advancing the selector. Restoring it let the same
+descriptor flush without restaging, and both volumes reopened byte-for-byte.
+Six-level walks remain guarded.
 
 **Standalone ublk FLUSH can read four-level maps within the same five-object
 cap.** Count shared prefixes before pinning. On Linux, a sibling wrote and

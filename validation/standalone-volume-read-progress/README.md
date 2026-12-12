@@ -93,6 +93,11 @@ and hold its second bottom map node. The two paths share two nodes below
 the root and fit the five-object cap. Use `--flush-pair-boundary outer`
 without `--require-overlap` for the six-object control across 64 GiB.
 
+For a five-level map, use `--flush-map-level 4` with no pair boundary for
+the single-path overlap and fault cases. Add `--flush-pair-boundary branch`
+and omit `--require-overlap` to check that two paths at the same depth
+still use the guarded path.
+
 ## Hold an interior map node
 
 The unshipped two-level experiment uses one shared raw pin for up to
