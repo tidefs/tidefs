@@ -3994,12 +3994,12 @@ impl FuseVfsAdapter {
     {
         let Some(lane) = &self.hosted_read else { return Ok(None); };
         if size != 128 * 1024 || lane.pending.is_some() || self.writeback_cache_enabled
-            || self.timestamp_policy != TimestampPolicy::NoAtime || lock_owner.is_some()
+            || self.timestamp_policy != TimestampPolicy::NoAtime
             || self.block_volume.lock().unwrap().is_some() {
             return Ok(None);
         }
-        let handle = self.resolve_file_handle(ino, fh, 0)?;
-        let plan = plan_fuse_read_dispatch(ino, fh, offset, size, handle.open_flags as i32, None)?;
+        let handle = self.resolve_file_handle(ino, fh, lock_owner.unwrap_or(0))?;
+        let plan = plan_fuse_read_dispatch(ino, fh, offset, size, handle.open_flags as i32, lock_owner)?;
         if handle.open_flags & libc::O_DIRECT as u32 == 0 || plan.offset % DIRECT_IO_ALIGNMENT != 0 {
             return Ok(None);
         }
@@ -4027,7 +4027,7 @@ impl FuseVfsAdapter {
         let current = lane.owner.open_file_read_is_current(&pending.read);
         if pending.abort.is_aborted() {
             pending.reply.reply_errno(Errno::EINTR);
-        } else if self.resolve_file_handle(pending.ino, pending.fh, 0) != Ok(pending.handle) {
+        } else if self.resolve_file_handle(pending.ino, pending.fh, pending.handle.lock_owner) != Ok(pending.handle) {
             pending.reply.reply_errno(Errno::EBADF);
         } else if !current {
             pending.reply.reply_errno(Errno::EAGAIN);

@@ -3345,7 +3345,7 @@ impl SharedPoolDatasetOwner {
             {
                 return Ok(None);
             }
-            let fs = &mut owner.filesystem;
+            let fs = &mut owner.owner.filesystem;
             let (Some(base), Some(record), Some(buffer)) = (
                 fs.buffered_write_base_records.get(&inode), fs.state.inodes.get(&inode),
                 fs.write_buffers.get_mut(&inode),
@@ -3385,7 +3385,7 @@ impl SharedPoolDatasetOwner {
         }
         let leaf = owner.object_keyspace().scope(leaf);
         let identity = FsyncManifestIdentity { inode, dataset: self.dataset, mount: owner.dataset_mount_id() };
-        let pending = owner.store.pool_mut().post_private_data_append(leaf, bytes)
+        let pending = owner.owner.store.pool_mut().post_private_data_append(leaf, bytes)
             .map_err(|error| vfs_engine_impl::map_errno(&error.into()))?;
         Ok(pending.map(|pending| PendingFsyncAppend {
             identity, image, prepared, pending, deadline: Instant::now() + std::time::Duration::from_secs(5),

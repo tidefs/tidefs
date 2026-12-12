@@ -128,7 +128,6 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
             # the fixture's fusectl paths before it starts either writer.
             waiting = [Path(f'/sys/fs/fuse/connections/{os.minor(point.stat().st_dev)}/waiting')
                        for point in points]
-            guard = (request(0, 'read-loss') if read_progress else None) if owner_loss else request(0, 'read')
             mutation = request(0, 'rename') if read_progress and not owner_loss else None
             a = request(0, 'deadline' if timed_out else 'owner-loss' if owner_loss else 'interrupt' if interrupt else 'sync')
             b = request(1, 'sync')
@@ -136,6 +135,7 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
                 process.stdin.write(b'w')
                 process.stdin.flush()
                 expect(process, b'staged\n')
+            guard = (request(0, 'read-loss') if read_progress else None) if owner_loss else request(0, 'read')
             begun = time.monotonic()
             start(a)
             until(held.is_file, a)
