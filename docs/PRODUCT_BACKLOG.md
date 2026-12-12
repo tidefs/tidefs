@@ -9683,8 +9683,12 @@ manifest reads. Killing a held owner fenced takeover until the worker
 drained, then read-only reopen returned the exact predecessor. A bounded
 same-mount queue kept a later sync waiting without blocking an ordinary
 read. It drained after either success or failure of the first sync. The
-runtime stays off `master`. Production backpressure, the write lane,
-power-loss recovery and matched throughput remain open.
+runtime stays off `master`. The [coalesced append trial](../validation/performance/hosted-singleton/HOST-COALESCED-APPEND.md)
+routed a mounted data transfer to a separate write worker without adding a
+member barrier. A partial transfer fenced the owner and recovered the exact
+predecessor. The trial still waits under the owner. Nonblocking write
+handoff, production backpressure, power-loss recovery and matched throughput
+remain open.
 
 **Open — per-dataset intent-log reservation and recovery.** Keep bounded
 log extents out of ordinary transactional allocation. Prove exact replay
