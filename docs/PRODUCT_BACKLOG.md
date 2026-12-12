@@ -13483,9 +13483,11 @@ showed one prefix write for fresh and mixed stages, and no write but one
 refused without writes or barriers. A scoped-read candidate must bind to
 all-new funded issue, leaving reuse serial. No runtime change.
 
-**Taken — snajpagent, exercise Pool-wide withdrawal at the signed rebake selector.**
-Use the signed loop fixture and existing shared read views. No mounted
-rebake enablement, Store publisher change, or new production hook.
+**The signed rebake fixture withdraws detached views Pool-wide before selection.**
+In [two Linux loop holds](../validation/performance/hosted-singleton/REBAKE-SEAL-TIMING.md#close-new-detached-admission-at-the-final-staged-root-read),
+the final staged-root reread admitted no new pins on either dataset. An
+already pinned sibling read returned exact bytes. The funded selection
+and cold reopen passed. No mounted rebake or Store publisher change.
 
 **Designed — keep unrelated rebake read views only during a proved append.**
 The [scope design](design/rebake-read-view-scope.md) binds the moved inode

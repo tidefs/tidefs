@@ -109,14 +109,21 @@ Keep the first selector boundary deliberately broad. The
 [Pool Runtime](../../crates/tidefs-pool-runtime/src/lib.rs) can encounter
 an error after issuing selector work or during the final root seal. Checking
 `publication_requires_reopen` after the call cannot close the earlier
-admission window. The fixture's `try_select_and_install_file` currently
-withdraws the target before `Validated::select`; do not promote that exact
-scope across the selector call. Reuse the ordinary owner fence rather than
+admission window. The signed fixture's `try_select_and_install_file` now
+clears the shared table before `Validated::select`, while still holding
+the Pool owner. It does not publish new views during selection or install.
+For a release carrier, reuse the ordinary owner fence rather than
 adding a parallel release latch. Implement the gate in the existing view
 path, not as a second cache or another lock around every `pread`.
 An owner fenced by a rebake cannot open new detached views in the same
 incarnation. Resolve the old provider's custody and verify the selected
 root in a new owner before admitting new views.
+
+In [two Linux loop holds](../../validation/performance/hosted-singleton/REBAKE-SEAL-TIMING.md#close-new-detached-admission-at-the-final-staged-root-read),
+neither the moved file nor a sibling dataset could take a new detached
+pin during the final staged-root reread. A sibling read with an existing
+pin completed before release. This checks the signed fixture and shared
+view table, not a held selector write or a production FUSE transition.
 
 ## Acceptance on the mounted carrier
 

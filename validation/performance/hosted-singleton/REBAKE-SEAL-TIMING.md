@@ -188,6 +188,35 @@ integrated carrier before claiming foreground isolation.
 | Private preload source | `1fc3a47610e089d1ee4be94434ea7d50fdcd32fa6e1854e9becb9192d6e59770` |
 | Eight-run summary | `8a8846846d3e8c6ebb5aa35038be10dd5ec2834ca813c0957df8e31b6aa80864` |
 
+## Close new detached admission at the final staged-root read
+
+The signed rebake fixture clears the shared read-view table before
+calling the selector path and keeps the Pool owner through install.
+It does not revoke a read that already acquired its member pin.
+
+On fresh 64 MiB Linux loop members, the fixture opened detached views
+for the moved file and a guard in the primary dataset. It acquired the
+guard pin before selection, then used the existing interposer to hold
+the exact staged-root `pread64` before entering libc. At the hold, both
+existing handle bindings refused new detached reads. The guard read
+that already held a pin returned the exact 256 KiB before release and
+before the first selector write. The two held runs and an unheld
+control selected and reopened the successor, guard, and retained
+snapshot exactly. Ten focused signed rebake tests also passed; the
+injected dependency-barrier failure was not run.
+
+This test uses the real member and shared filesystem owner, not a
+mounted FUSE caller. It does not cover a hold during selector writes,
+fenced republishing, power loss, or foreground latency. Mounted rebake
+remains disabled.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Loop test source | `tidefs/tidefs@69422fde6` |
+| Optimized test binary | `39cdc75f7f64d5168df8c6e147aef9ee519a860823d5487682d4681c41517006` |
+| Linux test log | `03b322ee460e28c39cbec47bc398b8e64123abddf27ada8df65992fc9f6d5a7f` |
+| Member traces | `24e64d30e675cc24a8fff1eca88d95066279afdac1f2d7c68b0ecadd8e261411` |
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.
