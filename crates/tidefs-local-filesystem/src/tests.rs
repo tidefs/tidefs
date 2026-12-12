@@ -1,6 +1,83 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 #[cfg(test)]
 use super::*;
+
+struct SchedulerTickProbe {
+    entered: std::sync::mpsc::Sender<Instant>,
+    release: std::sync::mpsc::Receiver<()>,
+}
+
+impl BackgroundService for SchedulerTickProbe {
+    fn name(&self) -> &'static str {
+        "scheduler-tick-probe"
+    }
+
+    fn priority(&self) -> ServicePriority {
+        ServicePriority::Critical
+    }
+
+    fn has_work(&self) -> bool {
+        true
+    }
+
+    fn tick(&mut self, _: &ServiceBudget) -> std::result::Result<TickReport, ServiceError> {
+        self.entered.send(Instant::now()).unwrap();
+        self.release.recv_timeout(Duration::from_secs(5)).unwrap();
+        Ok(TickReport::default())
+    }
+}
+
+#[test]
+fn background_scheduler_stop_wakes_idle_wait_without_running_a_tick() {
+    let (entered, ticks) = std::sync::mpsc::channel();
+    let (_release, wait) = std::sync::mpsc::channel();
+    let mut scheduler = BackgroundScheduler::new(ServiceBudget::DEFAULT_TICK);
+    scheduler.register(Box::new(SchedulerTickProbe { entered, release: wait }));
+    let mut runtime = BackgroundSchedulerRuntime::start(scheduler, Duration::from_secs(10));
+    let started = Instant::now();
+    runtime.stop();
+    runtime.stop();
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "stop waited for the idle timeout"
+    );
+    assert!(matches!(
+        ticks.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    ));
+}
+
+#[test]
+fn background_scheduler_stop_joins_an_active_tick() {
+    let (entered, ticks) = std::sync::mpsc::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let mut scheduler = BackgroundScheduler::new(ServiceBudget::DEFAULT_TICK);
+    scheduler.register(Box::new(SchedulerTickProbe { entered, release: wait }));
+    let started = Instant::now();
+    let interval = Duration::from_millis(100);
+    let mut runtime = BackgroundSchedulerRuntime::start(scheduler, interval);
+    let first = ticks.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(first.duration_since(started) >= interval);
+    let stop = Arc::clone(&runtime.stop_signal);
+    let (done, joined) = std::sync::mpsc::channel();
+    let closer = thread::spawn(move || {
+        runtime.stop();
+        done.send(()).unwrap();
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !*stop.0.lock().unwrap() {
+        assert!(Instant::now() < deadline, "stop did not signal the scheduler");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let still_running = joined.recv_timeout(Duration::from_millis(100));
+    release.send(()).unwrap();
+    closer.join().unwrap();
+    assert_eq!(still_running, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+    assert!(matches!(
+        ticks.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    ));
+}
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
