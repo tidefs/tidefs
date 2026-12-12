@@ -34,6 +34,7 @@ BOUNDARY = 1 << 20
 RADIX_BOUNDARY = 256 * BOUNDARY
 OUTER_RADIX_BOUNDARY = 256 * RADIX_BOUNDARY
 DEEP_RADIX_BOUNDARY = 256 * OUTER_RADIX_BOUNDARY
+FIFTH_LEVEL_BOUNDARY = 256 * DEEP_RADIX_BOUNDARY
 RADIX_PAIR = b'L' * BLOCK + b'R' * BLOCK
 SHARED_PREFIX_WRITES = (BOUNDARY, 2 * BOUNDARY)
 DISJOINT_PREFIX_WRITES = (3 * OUTER_RADIX_BOUNDARY, 4 * OUTER_RADIX_BOUNDARY)
@@ -49,6 +50,7 @@ SCAN_WIDE = SCAN_PAYLOAD + bytes(47 * BLOCK) + DIRTY_BLOCK
 PLAN_WIDE_START = BOUNDARY - 32 * BLOCK
 PLAN_WIDE_BRANCH_START = RADIX_BOUNDARY - 32 * BLOCK
 PLAN_WIDE_OUTER_START = OUTER_RADIX_BOUNDARY - 32 * BLOCK
+PLAN_WIDE_DEEP_START = DEEP_RADIX_BOUNDARY - 32 * BLOCK
 ZERO_CROSSING = {'mixed': (MIXED_ZERO_START, 2 * BLOCK),
                  'wide': (PLAN_WIDE_START, 64 * BLOCK),
                  'committed': (PLAN_WIDE_START, 64 * BLOCK),
@@ -56,9 +58,11 @@ ZERO_CROSSING = {'mixed': (MIXED_ZERO_START, 2 * BLOCK),
 PLAN_WIDE_WRITES = {'plan-wide': SCAN_WIDE, 'plan-wide-fresh': SCAN_WIDE,
                     'plan-wide-branch-fresh': SCAN_WIDE,
                     'plan-wide-outer-fresh': SCAN_WIDE,
+                    'plan-wide-deep-fresh': SCAN_WIDE,
                     'plan-wide-oversized': SCAN_WIDE + b'Y' * BLOCK}
 PLAN_WIDE_STARTS = {'plan-wide-branch-fresh': PLAN_WIDE_BRANCH_START,
-                    'plan-wide-outer-fresh': PLAN_WIDE_OUTER_START}
+                    'plan-wide-outer-fresh': PLAN_WIDE_OUTER_START,
+                    'plan-wide-deep-fresh': PLAN_WIDE_DEEP_START}
 SCAN_WRITES = {'scan': SCAN_PAYLOAD, 'scan-wide': SCAN_WIDE,
                'scan-oversized': SCAN_WIDE + b'Y' * BLOCK}
 SPAN = hashlib.shake_256(b'committed volume allocation').digest(8 * BLOCK)
@@ -498,8 +502,10 @@ def scenario(cli, work, mode):
     plan_cross = mode.startswith('plan-cross-')
     plan_wide = mode.startswith('plan-wide-')
     split_outer = mode.startswith('plan-wide-committed-leaf-cross-outer-')
-    split_edit_branch = split_outer or mode.startswith('plan-wide-committed-leaf-cross-branch-')
-    wide_kind = ('plan-wide-outer-fresh' if split_outer else
+    split_deep = mode.startswith('plan-wide-committed-leaf-cross-deep-')
+    split_edit_branch = split_deep or split_outer or mode.startswith('plan-wide-committed-leaf-cross-branch-')
+    wide_kind = ('plan-wide-deep-fresh' if split_deep else
+                 'plan-wide-outer-fresh' if split_outer else
                  'plan-wide-branch-fresh' if split_edit_branch else
                  'plan-wide-fresh' if mode.startswith('plan-wide-committed-') else
                  mode if mode in PLAN_WIDE_WRITES else 'plan-wide')
@@ -1095,6 +1101,8 @@ def scenario(cli, work, mode):
                     size = OUTER_RADIX_BOUNDARY + 2 * BLOCK
                 if mode == 'plan-committed-leaf-four-level-serial':
                     size = DEEP_RADIX_BOUNDARY + 2 * BLOCK
+                if mode == 'plan-committed-leaf-five-level-serial':
+                    size = FIFTH_LEVEL_BOUNDARY + 2 * BLOCK
                 if split_edit_branch:
                     size = wide_start + 32 * BLOCK + BOUNDARY
                 if branch_hold:
@@ -1650,6 +1658,7 @@ if __name__ == '__main__':
                                              'plan-committed-leaf-deep-serial', 'plan-committed-leaf-deep-overlap',
                                              'plan-committed-leaf-three-level-serial',
                                              'plan-committed-leaf-four-level-serial',
+                                             'plan-committed-leaf-five-level-serial',
                                              'plan-cross-serial', 'plan-cross-overlap',
                                              'plan-cross-fresh', 'plan-cross-plain',
                                              'plan-cross-fresh-overlap', 'plan-cross-fresh-plain',
@@ -1664,6 +1673,8 @@ if __name__ == '__main__':
                                              'plan-wide-committed-leaf-cross-branch-overlap',
                                              'plan-wide-committed-leaf-cross-outer-serial',
                                              'plan-wide-committed-leaf-cross-outer-overlap',
+                                             'plan-wide-committed-leaf-cross-deep-serial',
+                                             'plan-wide-committed-leaf-cross-deep-overlap',
                                              'plan-discard-serial', 'plan-discard-overlap',
                                              'plan-discard-fresh', 'plan-discard-plain',
                                              'plan-zeroout-serial', 'plan-zeroout-overlap',
