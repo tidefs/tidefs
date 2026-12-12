@@ -311,7 +311,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -454,8 +454,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         else:
             raise AssertionError(created.stderr)
         for volume in volumes:
-            size = ((1 << (20 + 8 * edit_map_level)) + BLOCK
-                    if volume == 'primary' and edit_map_level else VOLUME_BYTES)
+            level = (edit_map_level if volume == 'primary' else 0)
+            if pair_map_level and volume != 'guard':
+                level = pair_map_level
+            size = ((1 << (20 + 8 * level)) + BLOCK if level else VOLUME_BYTES)
             ok("volume", "create", targets[volume], "--size", str(size), "--devices", *members)
         devices = attach(env, "seed")
         primary_seed = bytes(ALLOCATION) if unseeded_primary else payload('primary')
@@ -577,7 +579,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             sync_arm, sync_held, sync_gate = arm, held, gate
             if hold_pair_map:
                 allocation, _ = allocation_positions(image, payload('primary'))
-                node, _ = map_positions(image, allocation)
+                node, _ = map_positions(image, allocation, pair_map_level, bottom=True)
                 node_offset = row / 'pair-map-offset'
                 node_offset.write_text(str(node))
                 sync_arm, sync_held, sync_release = (row / f'sync-{name}' for name in ('arm', 'held', 'release'))
@@ -1004,7 +1006,11 @@ if __name__ == "__main__":
                             help='gate pair preparation on an instrumented build')
         parser.add_argument('--hold-pair-map', action='store_true',
                             help='hold the exact primary map during a populated singleton FLUSH pair')
+        parser.add_argument('--pair-map-level', type=int, choices=(1, 2), default=0,
+                            help='seed the pair with two or three map levels and hold the bottom node')
         args = parser.parse_args()
+        if args.pair_map_level and not args.hold_pair_map:
+            parser.error('--pair-map-level needs --hold-pair-map')
         if args.hold_pair_map and (args.flush_pair != 'success' or args.first_flush_pair
                                    or args.hold_pair_encoding or args.pair_mirror):
             parser.error('--hold-pair-map needs a populated singleton --flush-pair success without an encoder hold')
@@ -1083,4 +1089,4 @@ if __name__ == "__main__":
             args.fault_flush_map, args.flush_pair, args.cold_receipts, args.edit_primary,
             args.edit_map_level or args.flush_map_level,
             args.pair_mirror, pair_boundary, args.pending_read, args.hold_edit_copy, args.unseeded_primary,
-            args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map)
+            args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level)
