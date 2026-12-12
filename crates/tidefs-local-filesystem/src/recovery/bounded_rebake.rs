@@ -791,7 +791,7 @@ pub(crate) fn try_select_and_install_file(
     if demand.load(Ordering::Acquire) {
         return Ok(None);
     }
-    // Avoid the broad DerefMut invalidation. Withdraw only this inode below.
+    // Keep clean refusals above the selector from withdrawing any view.
     let owner = &mut *guard.owner;
     owner.ensure_mutation_allowed("install signed rebake")?;
     let successor = validated.staged.reference();
@@ -850,8 +850,9 @@ pub(crate) fn try_select_and_install_file(
     let committed_key = state.committed_inode_keys.get_mut(&inode).ok_or_else(|| refuse("missing live inode key slot"))?;
     let mut cache = fs.inode_cache.try_borrow_mut().map_err(|_| refuse("rebake inode cache is borrowed"))?;
 
-    // Close only this inode's admission. Existing detached readers retain
-    // custody; no new view can publish while this owner borrow remains live.
+    // Unlike an append-only staging step, selection closes detached
+    // admission for every attached dataset. Already pinned reads keep
+    // custody. Publishing a new view needs the same Pool owner borrow.
     if !shared.supports_open_read() {
         return Err(refuse("rebake read view scope unavailable"));
     }
@@ -864,11 +865,7 @@ pub(crate) fn try_select_and_install_file(
         if demand.load(Ordering::Acquire) {
             return Ok(None);
         }
-        for slot in &mut views[shared.open_read_slots()] {
-            if slot.as_ref().is_some_and(|view| view.dataset == shared.dataset && view.read.record.inode_id == inode) {
-                *slot = None;
-            }
-        }
+        views.fill(None);
     }
     let outcome = validated.select(&mut owner.store)?;
     let displaced = if outcome == FilesystemReplacementOutcome::Selected {
