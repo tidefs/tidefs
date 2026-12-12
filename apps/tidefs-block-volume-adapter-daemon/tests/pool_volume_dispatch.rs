@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tidefs_block_volume_adapter_daemon::storage_backend::{
-    BackendError, BlockVolumeStorageBackend, PoolVolumeBackend, SharedPoolRuntime,
+    BackendError, BlockVolumeStorageBackend, PoolVolumeBackend, StandalonePoolRuntime,
 };
 use tidefs_block_volume_adapter_daemon::DataQueueWorker;
 use tidefs_cluster::{ClusterLeaseGrant, ClusterLeaseSession, EpochId, PoolLeaseToken, WriteFence};
@@ -137,7 +137,7 @@ fn standalone_checkpoint_turn_parks_new_reads_without_owning_the_pool() {
     let (mut owner, _) = runtime(&dir);
     create_volume(&mut owner, "reader", 35);
     create_volume(&mut owner, "flusher", 36);
-    let runtime = SharedPoolRuntime::new(Mutex::new(owner));
+    let runtime = Arc::new(StandalonePoolRuntime::new(owner));
     let mut reader = PoolVolumeBackend::open_shared(Arc::clone(&runtime), "reader", false).unwrap();
     reader.write_blocks(0, &[0x35; 4096], 4096).unwrap();
     reader.flush().unwrap();
@@ -179,7 +179,7 @@ fn volume_export_backend_is_exclusive_and_drop_releases_pin() {
         .dataset_catalog()
         .lookup("vol")
         .expect("volume identity");
-    let runtime = SharedPoolRuntime::new(Mutex::new(runtime));
+    let runtime = Arc::new(StandalonePoolRuntime::new(runtime));
 
     let backend = PoolVolumeBackend::open_shared(Arc::clone(&runtime), "vol", false)
         .expect("open first Pool volume export");
@@ -222,7 +222,7 @@ fn volume_export_failed_clustered_open_preserves_live_owner() {
     let (mut runtime, _device) = runtime(&dir);
     create_volume(&mut runtime, "vol", 18);
     let lease = clustered_lease(&runtime, runtime.pool().pool_guid());
-    let runtime = SharedPoolRuntime::new(Mutex::new(runtime));
+    let runtime = Arc::new(StandalonePoolRuntime::new(runtime));
 
     let backend = PoolVolumeBackend::open_clustered_shared(
         Arc::clone(&runtime),

@@ -808,7 +808,7 @@ fn handle_attach(
 
     use tidefs_block_volume_adapter_daemon::signal_shutdown::install_signal_shutdown_thread;
     use tidefs_block_volume_adapter_daemon::storage_backend::{
-        BlockVolumeStorageBackend, PoolVolumeBackend, SharedPoolRuntime,
+        BlockVolumeStorageBackend, PoolVolumeBackend, StandalonePoolRuntime,
     };
     use tidefs_block_volume_adapter_daemon::ublk_control_open::{
         run_standalone_ublk_device, NamedUblkError, PoolUblkDisk, PublishUblkDisk,
@@ -881,7 +881,7 @@ fn handle_attach(
             ));
         }
     };
-    let runtime = SharedPoolRuntime::new(std::sync::Mutex::new(runtime));
+    let runtime = Arc::new(StandalonePoolRuntime::new(runtime));
     let backend_result =
         PoolVolumeBackend::open_shared(Arc::clone(&runtime), &target.dataset, false);
     let mut backend = match backend_result {

@@ -10540,11 +10540,11 @@ impl Pool {
         ObjectKey::from_bytes32(pool_keys_wire::canonical_root_key())
     }
 
-    /// Conservatively price a bounded filesystem checkpoint on the existing
+    /// Conservatively price a bounded combined checkpoint on the existing
     /// raw singleton. The caller must retain this owner and publish the same
     /// bytes with `protected_data` if admitted. A false result has not written
     /// a receipt, dependency, or selector.
-    pub fn can_append_combined_filesystem_checkpoint(
+    pub fn can_append_combined_raw_checkpoint(
         &self,
         entries: &[(ObjectKey, &[u8])],
         root_len: usize,
@@ -10590,7 +10590,7 @@ impl Pool {
         {
             return Ok(false);
         }
-        self.ensure_writable("price combined filesystem checkpoint")?;
+        self.ensure_writable("price combined raw checkpoint")?;
         // Use the ordinary root planner so framing, current Store work and
         // fail-closed predecessor checks agree with execution. Charge all
         // input bodies and receipts, even if some exact receipts are reused.
@@ -33815,8 +33815,12 @@ mod tests {
         assert_eq!(store.pool_member_append_capacity().unwrap().1, target);
         assert!(store.can_append_raw_deletion_prefix(deletion));
         let frontier = pool.raw_member_next_records();
-        assert!(pool.can_append_combined_filesystem_checkpoint(&entries, 3, 0).unwrap());
-        assert!(!pool.try_retire_before_checkpoint(&[dead], |_| true, &entries, 3, 0).unwrap());
+        assert!(pool
+            .can_append_combined_raw_checkpoint(&entries, 3, 0)
+            .unwrap());
+        assert!(!pool
+            .try_retire_before_checkpoint(&[dead], |_| true, &entries, 3, 0)
+            .unwrap());
         assert_eq!(pool.raw_member_next_records(), frontier);
         assert_eq!(pool.get_with_current_receipt(IoClass::Data, dead).unwrap().unwrap().0, b"retire");
         assert!(pool.get_with_current_receipt(IoClass::Data, dependency).unwrap().is_none());
@@ -34474,13 +34478,19 @@ mod tests {
         pool.put(IoClass::Data, root, b"prior").unwrap();
         pool.sync_all().unwrap();
         let entries = [(key, &b"retained"[..])];
-        assert!(pool.can_append_combined_filesystem_checkpoint(&entries, 4, 0).unwrap());
+        assert!(pool
+            .can_append_combined_raw_checkpoint(&entries, 4, 0)
+            .unwrap());
         stage_pending_deletion_for_test(
             &mut pool, IoClass::Metadata, &receipt, PendingDeletionPhase::Prepared,
         );
         let frontier = pool.raw_member_next_records();
-        assert!(pool.pending_deletion_for_subject(IoClass::Data, key).is_none());
-        assert!(!pool.can_append_combined_filesystem_checkpoint(&entries, 4, 0).unwrap());
+        assert!(pool
+            .pending_deletion_for_subject(IoClass::Data, key)
+            .is_none());
+        assert!(!pool
+            .can_append_combined_raw_checkpoint(&entries, 4, 0)
+            .unwrap());
         assert_eq!(pool.raw_member_next_records(), frontier);
         assert_eq!(pool.get(IoClass::Data, root).unwrap().as_deref(), Some(&b"prior"[..]));
     }

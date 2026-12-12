@@ -1682,25 +1682,51 @@ impl PoolRuntime {
         // A local sibling of a quorum-bound volume can write without a
         // per-volume quorum, but named retirement is disabled Pool-wide.
         let inventory_owns_mirror_predecessor = inventory_retirement_active
-            && self.root.replicated_volume.is_none() && self.external_mutation_deadline.is_none();
+            && self.root.replicated_volume.is_none()
+            && self.external_mutation_deadline.is_none();
+        if self.try_select_shared_checkpoint(
+            &mut next,
+            len,
+            dependencies,
+            protected_data,
+            inventory_owns_mirror_predecessor,
+            before_unscoped,
+        )? {
+            return self.finish_root_publication(next, len, true);
+        }
+        before_unscoped();
+        self.stage_immutable_dependencies(dependencies)?;
+        self.publish_root(next)
+    }
+
+    fn try_select_shared_checkpoint(
+        &mut self,
+        next: &mut CanonicalPoolRoot,
+        len: usize,
+        dependencies: &[(ObjectKey, &[u8])],
+        protected_data: u64,
+        inventory_owns_mirror_predecessor: bool,
+        before_unscoped: &mut dyn FnMut(),
+    ) -> Result<bool> {
         let mut started = false;
-        match self.pool.try_put_canonical_root_with_shared_dependencies(
-            dependencies, len, protected_data, inventory_owns_mirror_predecessor, &mut started, before_unscoped, |frontiers| {
+        let result = self.pool.try_put_canonical_root_with_shared_dependencies(
+            dependencies,
+            len,
+            protected_data,
+            inventory_owns_mirror_predecessor,
+            &mut started,
+            before_unscoped,
+            |frontiers| {
                 next.member_next_records = frontiers;
-                encode_pool_root(&next)
+                encode_pool_root(next)
             },
-        ) {
-            Ok(true) => self.finish_root_publication(next, len, true),
-            Ok(false) => {
-                before_unscoped();
-                self.stage_immutable_dependencies(dependencies)?;
-                self.publish_root(next)
-            }
+        );
+        match result {
             Err(error) if started => {
                 self.publication_requires_reopen = true;
                 Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
             }
-            Err(error) => Err(error.into()),
+            result => result.map_err(Into::into),
         }
     }
 
@@ -1779,30 +1805,26 @@ impl PoolRuntime {
         next.member_next_records = self.pool.raw_member_next_records();
         let len = encode_pool_root(&next).len();
         let protected = self.held_administrative_payload_bytes()?;
-        if !self.pool.can_append_combined_filesystem_checkpoint(&entries, len, protected)? {
+        if !self
+            .pool
+            .can_append_combined_raw_checkpoint(&entries, len, protected)?
+        {
             return Ok(false);
         }
         // The filesystem quote funds these exact dependencies and the
         // checkpoint without spending any held Data credit. Keep this owner
         // through shared preparation; a clean refusal still uses the
         // protected publisher, and an attempted write must never fall back.
-        let mut started = false;
-        match self.pool.try_put_canonical_root_with_shared_dependencies(
-            &entries, len, protected, false, &mut started, &mut || {}, |frontiers| {
-                next.member_next_records = frontiers;
-                encode_pool_root(&next)
-            },
-        ) {
-            Ok(true) => {
-                self.finish_root_publication(next, len, true)?;
-                return Ok(true);
-            }
-            Ok(false) => {}
-            Err(error) if started => {
-                self.publication_requires_reopen = true;
-                return Err(PoolRuntimeError::PublicationOutcomeUncertain(error));
-            }
-            Err(error) => return Err(error.into()),
+        if self.try_select_shared_checkpoint(
+            &mut next,
+            len,
+            &entries,
+            protected,
+            false,
+            &mut || {},
+        )? {
+            self.finish_root_publication(next, len, true)?;
+            return Ok(true);
         }
         self.publish_root_with_required_dependencies(next, &entries, Some(protected))?;
         Ok(true)
@@ -5177,6 +5199,103 @@ impl PoolVolume {
         self.flush_inner(runtime, None, None, true, &mut || {})
     }
 
+    /// Try one bounded publication for two already-ready, disjoint local exports.
+    /// A clean decline writes nothing; each caller retains its dirty state and
+    /// obtains its own result from the serial flush path.
+    pub fn try_flush_standalone_pair(
+        &mut self,
+        other: &mut Self,
+        runtime: &mut PoolRuntime,
+    ) -> Result<bool> {
+        if self.dataset_id == other.dataset_id
+            || self.export_pin.is_none()
+            || other.export_pin.is_none()
+            || self.export_read_only()
+            || other.export_read_only()
+            || !self.can_prepare_local_flush()
+            || !other.can_prepare_local_flush()
+            || !self.local_flush_map_fits(self.root.geometry.map_level())
+            || !other.local_flush_map_fits(other.root.geometry.map_level())
+            || runtime.root.replicated_volume.is_some()
+            || runtime.external_mutation_deadline.is_some()
+            || runtime.standalone_checkpoint_closed()
+            || !runtime.pool.has_single_raw_checkpoint_inventory()
+        {
+            return Ok(false);
+        }
+        // Pre-write failures belong to the individual request. Decline the
+        // pair instead of fanning out a bad predecessor or clean refusal.
+        let plan = (|| {
+            for volume in [&*self, &*other] {
+                volume.check_flush_predecessor(runtime, false)?;
+                volume.check_dirty_flush_capacity(runtime, false)?;
+            }
+            let (left, left_objects) = self.prepare_dirty_successor(runtime, None)?;
+            let (right, right_objects) = other.prepare_dirty_successor(runtime, None)?;
+            let mut next = runtime.next_dataset_root(left.reference)?;
+            next.dataset_roots
+                .insert(right.reference.dataset_id, right.reference);
+            runtime.validate_root_publication(&next)?;
+            Ok::<_, PoolRuntimeError>((left, left_objects, right, right_objects, next))
+        })();
+        let Ok((left, left_objects, right, right_objects, mut next)) = plan else {
+            return Ok(false);
+        };
+        let len = runtime.quote_dataset_root_replacement(&mut next);
+        let mut dependencies = Vec::with_capacity(left_objects.len() + right_objects.len() + 2);
+        dependencies.extend(
+            left_objects
+                .iter()
+                .chain(&right_objects)
+                .map(|(key, bytes)| (*key, bytes.as_slice())),
+        );
+        dependencies.extend([
+            (left.reference.object_key, left.bytes.as_slice()),
+            (right.reference.object_key, right.bytes.as_slice()),
+        ]);
+        let budget = self.claim.reserved_bytes() + other.claim.reserved_bytes();
+        let Ok(held) = runtime.held_administrative_payload_bytes() else {
+            return Ok(false);
+        };
+        let protected = held
+            .checked_sub(budget)
+            .expect("checked participants own both claims");
+        let cost = (|| {
+            dependencies.iter().try_fold(
+                runtime.pool.data_object_append_cost(len as u64)?,
+                |sum, (_, bytes)| {
+                    sum.checked_add(runtime.pool.data_object_append_cost(bytes.len() as u64)?)
+                        .ok_or(StoreError::NoSpace)
+                },
+            )
+        })();
+        if !cost.is_ok_and(|bytes| bytes <= budget)
+            || !matches!(
+                runtime
+                    .pool
+                    .can_append_combined_raw_checkpoint(&dependencies, len, protected,),
+                Ok(true)
+            )
+        {
+            return Ok(false);
+        }
+        match runtime.try_select_shared_checkpoint(
+            &mut next,
+            len,
+            &dependencies,
+            protected,
+            false,
+            &mut || {},
+        ) {
+            Ok(true) => runtime.finish_root_publication(next, len, true)?,
+            Err(error @ PoolRuntimeError::PublicationOutcomeUncertain(_)) => return Err(error),
+            Ok(false) | Err(_) => return Ok(false), // No member write started.
+        }
+        self.accept_dirty_successor(left.root, left.reference);
+        other.accept_dirty_successor(right.root, right.reference);
+        Ok(true)
+    }
+
     /// Keep disjoint mounted read views only during a clean raw barrier.
     /// Errors withdraw admission; the Pool decides whether the verified
     /// selector pair covers the final barrier.
@@ -5383,27 +5502,10 @@ impl PoolVolume {
         }
 
         self.check_dirty_flush_capacity(runtime, replicated.is_some())?;
-        let next_volume_generation = next_generation(self.root.generation)?;
         let batch = replicated.is_none()
             && runtime.pool.redundancy_policy() == (PoolRedundancyPolicy::Replicated { copies: 1 })
             && !runtime.root.member_next_records.is_empty();
-        let (encoded, objects) = if let Some(PreparedVolumeObjects { successor, mut objects }) = prepared {
-            let encoded = match successor {
-                PreparedVolumeSuccessor::Ready(encoded) => encoded,
-                PreparedVolumeSuccessor::Leaves(edits) => {
-                    let map_root = prepare_volume_map(
-                        &mut VolumeMapSource::Guarded(runtime.pool()), self.dataset_id, self.root.map_root,
-                        self.root.geometry.map_level(), &edits, &mut objects,
-                    )?;
-                    self.encode_successor(next_volume_generation, map_root)
-                }
-            };
-            (encoded, objects)
-        } else {
-            let mut objects = Vec::new();
-            let map_root = self.prepare_volume_write(runtime, next_volume_generation, &mut objects)?;
-            (self.encode_successor(next_volume_generation, map_root), objects)
-        };
+        let (encoded, objects) = self.prepare_dirty_successor(runtime, prepared)?;
         let EncodedVolumeRoot { root, reference, bytes } = encoded;
         let mirror_batch = replicated.is_none()
             && runtime.external_mutation_deadline.is_none()
@@ -5434,13 +5536,56 @@ impl PoolVolume {
                 )?;
             }
         }
+        self.accept_dirty_successor(root, reference);
+        Ok(())
+    }
+
+    fn prepare_dirty_successor(
+        &self,
+        runtime: &PoolRuntime,
+        prepared: Option<PreparedVolumeObjects>,
+    ) -> Result<(EncodedVolumeRoot, Vec<(ObjectKey, Vec<u8>)>)> {
+        let next_volume_generation = next_generation(self.root.generation)?;
+        Ok(
+            if let Some(PreparedVolumeObjects {
+                successor,
+                mut objects,
+            }) = prepared
+            {
+                let encoded = match successor {
+                    PreparedVolumeSuccessor::Ready(encoded) => encoded,
+                    PreparedVolumeSuccessor::Leaves(edits) => {
+                        let map_root = prepare_volume_map(
+                            &mut VolumeMapSource::Guarded(runtime.pool()),
+                            self.dataset_id,
+                            self.root.map_root,
+                            self.root.geometry.map_level(),
+                            &edits,
+                            &mut objects,
+                        )?;
+                        self.encode_successor(next_volume_generation, map_root)
+                    }
+                };
+                (encoded, objects)
+            } else {
+                let mut objects = Vec::new();
+                let map_root =
+                    self.prepare_volume_write(runtime, next_volume_generation, &mut objects)?;
+                (
+                    self.encode_successor(next_volume_generation, map_root),
+                    objects,
+                )
+            },
+        )
+    }
+
+    fn accept_dirty_successor(&mut self, root: VolumeRoot, reference: DatasetRootRef) {
         self.root = root;
         self.committed_reference = reference;
         self.read_pin.advance(reference);
         self.dirty_ranges.clear();
         self.range_append_bytes = 0;
         self.claim.clear();
-        Ok(())
     }
 
     fn check_dirty_flush_capacity(&self, runtime: &PoolRuntime, replicated: bool) -> Result<()> {
@@ -11241,8 +11386,13 @@ mod tests {
         };
         let key = ObjectKey::from_name(b"combined filesystem test dependency");
         let oversized = [(key, vec![0x67; 256 * 1024])];
-        assert!(!owner.try_publish_combined_filesystem_checkpoint(&update, None, &oversized).unwrap());
-        assert!(!owner.pool().can_append_combined_filesystem_checkpoint(&[], 64, u64::MAX).unwrap());
+        assert!(!owner
+            .try_publish_combined_filesystem_checkpoint(&update, None, &oversized)
+            .unwrap());
+        assert!(!owner
+            .pool()
+            .can_append_combined_raw_checkpoint(&[], 64, u64::MAX)
+            .unwrap());
         owner.pool_mut().set_low_watermark_bytes(1);
         assert!(!owner.try_publish_combined_filesystem_checkpoint(&update, None, &[]).unwrap());
         owner.pool_mut().set_low_watermark_bytes(0);
