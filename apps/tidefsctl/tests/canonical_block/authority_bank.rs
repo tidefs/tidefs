@@ -1422,9 +1422,11 @@ fn coalesced_pack_releases_capacity_on_the_original_device() {
     for (offset, byte) in [(0, 0x22), (4096, 0x11), (8192, 0x33), (16384, 0x44)] {
         expected[offset..offset+4096].fill(byte);
     }
-    let mut live = vec![0; expected.len()];
-    dev.read_exact_at(&mut live, 0).unwrap();
-    assert_eq!(live, expected);
+    let mut live = Page([0; 4096]);
+    for (q, expected) in expected.chunks_exact(4096).enumerate() {
+        fd.read_exact_at(&mut live.0, q as u64 * 4096).unwrap();
+        assert_eq!(live.0, expected);
+    }
     fd.sync_all().unwrap();
     owner.0.kill().unwrap();
     assert_eq!(owner.0.wait().unwrap().signal(), Some(9));

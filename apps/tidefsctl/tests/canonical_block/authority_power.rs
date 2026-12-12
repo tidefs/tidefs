@@ -681,7 +681,7 @@ fn coalesce_power() {
             let begin = (ordinal + 1) * 4096;
             assert_eq!(bytes[4096..], group[begin..begin + 4096]);
         }
-        console(&format!("COLD-CHECKED {point} generation={tip}"));
+        console(&format!("\nCOLD-CHECKED {point} generation={tip}"));
         return;
     }
     fs::create_dir(&f.tier).unwrap();
@@ -716,6 +716,6 @@ fn coalesce_power() {
     } else {
         wait_file("/run/gate-hit");
     }
-    console(&format!("POWER-CUT {point} {}", root(&f, tip)));
+    console(&format!("\nPOWER-CUT {point} {}", root(&f, tip)));
     loop { thread::park(); }
 }
