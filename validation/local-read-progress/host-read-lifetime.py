@@ -20,6 +20,7 @@ from select import select
 LENGTH = 128 << 10
 OLD = hashlib.shake_256(b'held committed leaf').digest(LENGTH)
 UPDATED = hashlib.shake_256(b'new committed leaf').digest(LENGTH)
+UNIT_FILE = OLD + hashlib.shake_256(b'retained tail').digest((1 << 20) - LENGTH)
 
 
 def until(check, process, timeout=3):
@@ -94,6 +95,9 @@ def scenario(cli, probe, scratch, mode):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '42' * 32
+    unit = mode.startswith('unit-')
+    if unit:
+        env.update(TIDEFS_EXPERIMENT_CONTENT_UNITS='1', TIDEFS_CONTENT_CHUNK_SIZE=str(1 << 20))
     with tempfile.TemporaryDirectory(prefix='read-lifetime-', dir=scratch) as root:
         root = Path(root)
         name = 'qaread' + secrets.token_hex(4)
@@ -101,6 +105,8 @@ def scenario(cli, probe, scratch, mode):
         member = root / 'member'
         runtime = root / 'io'
         held, release, released = [root / name for name in ('held', 'release', 'released')]
+        maintenance = root / 'allow-maintenance'
+        initial = UNIT_FILE if unit else OLD
         point.mkdir()
         runtime.mkdir(mode=0o700)
         os.mkfifo(release, 0o600)
@@ -115,6 +121,8 @@ def scenario(cli, probe, scratch, mode):
         def mount(label, *, host=False, readonly=False):
             options = ['--read-only'] if readonly else []
             config = dict(env, TIDEFS_EXPERIMENT_HOST_FILE_READ=str(runtime)) if host else env
+            if unit and not readonly:
+                config = dict(config, TIDEFS_QA_UNIT_MAINTENANCE=str(maintenance))
             with (root / f'{label}.log').open('xb') as log:
                 owner = sp.Popen([cli, 'pool', 'import', name, '--foreground', '--mountpoint', point,
                                   '-o', 'noatime', *options, '--devices', member], env=config,
@@ -140,22 +148,34 @@ def scenario(cli, probe, scratch, mode):
             ctl('pool', 'create', name, '--file-devices', '--no-mount', '--devices', member)
             owner = mount('seed')
             with (point / 'file').open('xb', buffering=0) as writer:
-                assert writer.write(OLD) == LENGTH
+                assert writer.write(initial) == len(initial)
                 os.fsync(writer.fileno())
             unmount(owner)
             marks = dict(QA_READ_MEMBER=str(member), QA_READ_HELD=str(held), QA_READ_RELEASE=str(release),
                          QA_READ_RELEASED=str(released))
+            if unit:
+                marks['QA_READ_UNIT'] = '1'
             with (root / 'worker.log').open('xb') as log:
                 worker = sp.Popen([probe, runtime, '1'], env=dict(env, **marks), stdout=log, stderr=sp.STDOUT)
             procs.append(worker)
             until((runtime / 'manifest-read').is_socket, worker)
             owner = mount('active', host=True)
-            mutator = actor('mutate', point / 'file') if mode in ('overwrite', 'truncate') else None
+            mutator = actor('mutate', point / 'file') if mode in ('overwrite', 'truncate', 'unit-truncate') else None
+            if mode == 'unit-reclaim':
+                with (point / 'obsolete').open('xb', buffering=0) as writer:
+                    assert writer.write(b'x' * 4096) == 4096
+                    os.fsync(writer.fileno())
+                (point / 'obsolete').unlink()
+                directory = os.open(point, os.O_DIRECTORY | os.O_RDONLY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
             read = actor('read', point / 'file')
             step(read, b'g')
             until(lambda: held.is_file() and held.stat().st_size != 0, read, timeout=1.5)
             assert not select([read.stdout], [], [], 0)[0]
-            expected = OLD
+            expected = initial
             if mutator:
                 step(mutator, b'g')
                 line(mutator, b'synced', timeout=1.5)
@@ -164,6 +184,14 @@ def scenario(cli, probe, scratch, mode):
                 os.write(gate, b'g')
                 line(read, b'error EAGAIN')
                 expected = UPDATED if mode == 'overwrite' else OLD[:LENGTH // 2]
+            elif mode in ('unit-idle', 'unit-reclaim'):
+                if mode == 'unit-reclaim':
+                    maintenance.touch(exist_ok=False)
+                    until(lambda: 'QA_UNIT withdraw reclaim' in (root / 'active.log').read_text(), owner, timeout=1.5)
+                    until(lambda: 'QA_UNIT reclaim settled' in (root / 'active.log').read_text(), owner, timeout=1.5)
+                os.write(gate, b'g')
+                line(read, b'error EAGAIN' if mode == 'unit-reclaim'
+                     else f'data {LENGTH} {hashlib.sha256(OLD).hexdigest()}'.encode())
             elif mode == 'interrupt':
                 until(lambda: Path(f'/proc/{read.pid}/wchan').read_text() in
                       ('request_wait_answer', 'fuse_simple_request'), read, timeout=.5)
@@ -204,6 +232,23 @@ def scenario(cli, probe, scratch, mode):
             else:
                 raise AssertionError(mode)
             assert read.wait(timeout=3) == 0
+            if unit:
+                events = [row.split() for row in (root / 'active.log').read_text().splitlines()
+                          if row.startswith('QA_UNIT ')]
+                posts = [(i, row[2:]) for i, row in enumerate(events) if row[1] == 'post']
+                assert len(posts) == 1, events
+                start, (unique, inode, _) = posts[0]
+                outcome = 'current' if mode == 'unit-idle' else 'withdrawn'
+                end, = [i for i, row in enumerate(events) if row[1:] == ['reply', unique, outcome, str(LENGTH)]]
+                assert start < end
+                changes = events[start + 1:end]
+                if mode == 'unit-reclaim':
+                    assert any(row[1:4] == ['withdraw', 'reclaim', inode] for row in changes), events
+                    assert any(row[1:3] == ['reclaim', 'settled'] for row in changes), events
+                else:
+                    assert not any(row[1:3] == ['withdraw', 'reclaim'] for row in changes), events
+                for row in events[start:end + 1]:
+                    print(' '.join(row), flush=True)
             assert (point / 'file').read_bytes() == expected
             unmount(owner)
             reopened = mount('reopened', readonly=True)
@@ -231,7 +276,8 @@ if __name__ == '__main__':
         parser = argparse.ArgumentParser(description=__doc__)
         for arg in ('cli', 'probe', 'scratch'):
             parser.add_argument(arg, type=Path)
-        parser.add_argument('mode', choices=('overwrite', 'truncate', 'interrupt', 'worker-loss', 'deadline'))
+        parser.add_argument('mode', choices=('overwrite', 'truncate', 'interrupt', 'worker-loss', 'deadline',
+                                             'unit-idle', 'unit-reclaim', 'unit-truncate'))
         args = parser.parse_args()
         scenario(args.cli.resolve(strict=True), args.probe.resolve(strict=True),
                  args.scratch.resolve(strict=True), args.mode)
