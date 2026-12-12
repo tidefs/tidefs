@@ -11198,9 +11198,11 @@ drained four entries and caused `EAGAIN` for an unchanged file. Truncate
 still refused the old reply. Preserve this distinction before widening
 same-mount admission.
 
-**Taken — shared execution redesign:** let the private hosted first-unit
-reply survive a proven unrelated protected reclaim turn. Preserve refusal
-for changed file or handle, uncertain turns, and physical checkpoint.
+**Private mounted trial — reply across protected reclaim.** On the same
+binary, a [verified first-unit reply](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#reply-after-protected-reclaim)
+waited for four reclaim entries and returned exact bytes. Truncate still
+refused the old reply. The join is opt-in and off master; performance
+and wider same-mount admission remain open.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

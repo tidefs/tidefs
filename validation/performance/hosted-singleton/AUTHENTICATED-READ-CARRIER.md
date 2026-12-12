@@ -555,3 +555,42 @@ truncate control before changing same-mount worker admission.
 | Instrumented CLI | `38c33709199980cc01a4b9f1e771ed628fe7aae77c28aeeae328350467b6da36` |
 | Host read worker probe | `34f0c39b6e115658eaef1ad6005e337ebe1c9ad21f5946e6ad4f534abeba2f07` |
 | Mounted Linux log | `b0761270f7439dd282b68f2baac362e106cd68f0e30517d7c7c3fef27156a109` |
+
+## Reply after protected reclaim
+
+The opt-in join returned the original first-unit read after a scheduled
+reclaim turn drained four entries. While the turn ran, the owner closed
+new admissions from the old raw source. The verified 128 KiB result
+waited on the turn's completion descriptor. The owner reopened admission
+only after confirming the same mount, clean inode record, and a valid
+raw source. The original request still needed its exact open-view and
+handle binding. The worker's pin and byte verification were unchanged.
+
+| Disposable Linux control | Original FUSE reply | Reopened file |
+| --- | --- | --- |
+| Maintenance held at the fixture gate | Exact first 128 KiB | Exact original 1 MiB |
+| Protected reclaim, join off | `EAGAIN` after four entries drained | Exact original 1 MiB |
+| Protected reclaim, join on | Verified result parked, then exact first 128 KiB | Exact original 1 MiB |
+| Truncate, join on | `EAGAIN` for the withdrawn view | Exact 64 KiB |
+
+The fixture released the worker while reclaim was held. It required
+proof that the original result parked before allowing reclaim to finish.
+Both reclaim rows reported zero checkpoint bytes. Physical checkpoint
+and volume-release handoffs still withdraw views. Error paths discard
+joined views rather than treating an uncertain turn as success. The
+private `HostedReadProtectedReclaim.v` model checks those reply guards;
+it does not prove that the real retire operation preserves selected
+files or that the Rust runtime matches the model.
+
+This test does not qualify performance, physical extent reuse, or
+multiple concurrent hosted requests from one mount. Keep the prototype
+off master pending those gates.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `56533ebe104301d0552249be1455b5534f1406af` |
+| Trial branch with fixture and model | `047bc0cf960ef043cef7ebfe90c626994d6aeb17` |
+| Instrumented CLI | `6b6fad6da0678a6609cc303575cbdb266ebc34acbc99a6449bec2c751f15c3af` |
+| Host read worker probe | `34f0c39b6e115658eaef1ad6005e337ebe1c9ad21f5946e6ad4f534abeba2f07` |
+| Mounted Linux log | `fdbe268ebbc51dbe3b83a3a099dd4f14d6d4f371a3d9559e4790990c2024eebb` |
+| Rocq log, five new theorems and three prior theorems closed | `7c97b18da34e49eb514d1cad5901f51c328894ece2ffd401a7bec2d34c3040ac` |
