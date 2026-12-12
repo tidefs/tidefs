@@ -38,9 +38,21 @@ use crate::types::*;
 use crate::{ContentChunkObject, ContentChunkRef, ContentLayout, ContentManifestObject, Result};
 
 #[cfg(target_os = "linux")]
-fn pilot_content_units_enabled() -> bool {
+pub(super) fn pilot_content_units_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("TIDEFS_EXPERIMENT_CONTENT_UNITS").as_deref() == Some(std::ffi::OsStr::new("1")))
+}
+
+// Disposable process-loss fixture. The harness kills this exact owner once
+// it has observed the boundary; there is no timed release or fake I/O result.
+#[cfg(target_os = "linux")]
+fn hold_pilot_publication_cut(boundary: &str) {
+    if std::env::var("TIDEFS_EXPERIMENT_CONTENT_CUT").as_deref() == Ok(boundary) {
+        eprintln!("content-unit-cut {boundary}");
+        loop {
+            std::thread::park();
+        }
+    }
 }
 
 /// Trait abstracting content-store I/O so that mutation functions can accept
@@ -3844,6 +3856,7 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
                 })
             {
                 if let Some((leaf, units)) = store.seal_pilot_units(chunk.key, &chunk.encoded)? {
+                    hold_pilot_publication_cut("after-leaf");
                     let manifest = sparse_manifest_with_placement(grain, record, BTreeMap::new(), &chunk_batch, &[leaf]);
                     let bytes = crate::encoding::encode_pilot_manifest(&manifest, &units);
                     let key = content_object_key_for_version(record.inode_id, record.data_version);
@@ -3851,6 +3864,7 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
                     if receipts.len() != 1 || receipts[0].object_key != store.physical_key(key) {
                         return Err(FileSystemError::CorruptState { reason: "experimental mapping seal returned the wrong receipt" });
                     }
+                    hold_pilot_publication_cut("after-mapping");
                     dedup_index.record_chunks_written(1);
                     return Ok(ContentWriteOutcome::chunked(manifest, receipts.remove(0)));
                 }

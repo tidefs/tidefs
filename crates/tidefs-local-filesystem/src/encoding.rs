@@ -1341,7 +1341,7 @@ fn encode_content_manifest_impl(manifest: &ContentManifestObject, sparse: bool) 
 // format word instead of silently mounting a layout it does not understand.
 const PILOT_MANIFEST_FLAG: u32 = 0x3154_494e;
 const PILOT_FLAG_OFFSET: usize = 40;
-const PILOT_TRAILER_BYTES: usize = 16 + 32 + 8 * 32;
+pub(super) const PILOT_TRAILER_BYTES: usize = 16 + 32 + 8 * 32;
 
 fn split_pilot_manifest(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>)> {
     if !bytes.starts_with(&CONTENT_MANIFEST_SPARSE_MAGIC)
