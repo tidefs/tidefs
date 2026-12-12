@@ -116,3 +116,46 @@ exercise a new reuse path.
 | Test-only diff against `tidefs/tidefs@8c328bf88` | `f800c20503b0616f8a753bd829ccc9bcba7286d1666c4a467009ddfa8786c2db` |
 | Release test binary | `1d9afaf8922b5a108d168720606d088598e2075312c3ab14d74f220f82609e9f` |
 | Two Linux loop trials | `fc00b7f6ce6911827192bc7677e6a895ca657ed1d6d3dfac90ab6a4592699104` |
+
+## Private pilot: reuse only matching survivor buffers
+
+Reusing the two exact survivor buffers removed four positioned reads
+(262,592 bytes, including headers and integrity trailers) from each
+repairing attempt. It did not change writes or syncs. Keep the release
+path unchanged: the pilot measured read traffic, not a recovery-time win.
+
+Two pairs used one optimized private binary on Linux `7.0.0-44-generic`,
+with fresh 64 MiB loop members for each fixture and arm. The second pair
+reversed control and reuse order. The reuse arm moved buffers into the
+existing rollback list only when the current receipt, member GUID, and
+indexed shard location matched. It used the ordinary read for the missing
+or digest-mismatched slot. The control reread every destination as before.
+
+| Repair window, same counts in both pairs | Member preads, control → reuse | Bytes read, control → reuse | Writes and syncs, both arms |
+| --- | ---: | ---: | ---: |
+| One absent body, repair succeeds | 45 → 41 | 538,302 → 275,710 | 55 writes, 17 syncs |
+| Two absent bodies, repair refuses | 5 → 5 | 133,234 → 133,234 | 0 writes, 0 syncs |
+| Receipt verification fails, absent body | 55 → 51 | 801,470 → 538,878 | 84 writes, 29 syncs |
+| Receipt verification fails, digest-mismatched body | 63 → 59 | 1,195,881 → 933,289 | 90 writes, 30 syncs |
+
+Read-only reopen verified the replacement receipt and exact payload on
+success, and the original receipt and exact rollback state after both
+faults. The two-loss control and reuse attempts both left append frontiers
+unchanged. Neither arm added a sync before reopen.
+
+The tracked write-phase body storage was the same in both arms: 917,760
+bytes with an absent body and 1,048,960 bytes with a digest-mismatched
+body. This sums the logical payload length and the capacities of live
+encoded and rollback body buffers during destination capture. It excludes
+metadata, transient encoder and Store allocations, and process RSS. The
+pilot did not measure remapped targets or concurrent repair, complete
+reclaim drain, or run untraced under a fixed foreground load. The traced
+elapsed times are not a performance bound. A release change would need a
+real caller and material benefit under those constraints.
+
+| Pinned artifact | Revision or SHA-256 |
+| --- | --- |
+| Private pilot source | `tidefs/tidefs@0e0438682` |
+| Diff against `tidefs/tidefs@191467984` | `30d698a0419121198c07da64e4d47f4c79db94aa91754493216ab0426ca0b252` |
+| Release test binary | `fccc54d7321035b4205627b623922d85e66210fbac5cb281d31963c87ea14f78` |
+| Paired trace summary | `daecadf35331b2bec6f298a04fb95352db614b0a7ca60673ec682b85a7a2a368` |

@@ -111,11 +111,13 @@ is unavailable. Resolve that before overwriting a shard, not by opening a
 fallback after a partial rewrite. Keep receipt rollback, sync, verification
 and obsolete-placement handoff unchanged. If retaining survivors exceeds the
 existing scratch budget, use the rereads rather than adding an unbounded
-cache or making ordinary reads keep more state. Measure a reduction in
-actual member reads and peak scratch through receipt publication on both
-successful and failed attempts before considering use. If the barriers still
-dominate under matched load, do not claim a recovery-time win from fewer
-read calls. This trial would not qualify a new mounted caller.
+cache or making ordinary reads keep more state. The
+[private reuse pilot](../../validation/performance/hosted-singleton/EC-REPAIR-SERVICE.md#private-pilot-reuse-only-matching-survivor-buffers)
+removed two body rereads without increasing tracked write-phase body
+storage. The same full writes, barriers and verification remained. Keep
+the released path unchanged. Before adding reuse to a real caller, bound
+all scratch through publication and show material benefit under matched
+foreground load. Fewer reads alone do not qualify a recovery-time win.
 
 ## Validate a bound without adding a repair mode
 
