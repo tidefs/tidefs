@@ -26,6 +26,113 @@ const SNAPSHOT: [u8; 16] = [0xab; 16];
 
 #[test]
 #[ignore = "requires the isolated two-disk pack-power guest"]
+fn pack_job_status_survives_writer_fence() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let f = Fixture {
+        sock: tmp.path().join("job.sock"),
+        _dir: tmp,
+        member: "/member/data".into(),
+        tier: "/tier/packs".into(),
+        size: 2 * LABEL_AREA_BYTES + 48 * 4096,
+    };
+    const BASE: u64 = 8;
+    const POINT: &str = "bank-job-fenced";
+    let pack = f.tier.join("tidefs-bank-0.tpack");
+    let mut image = vec![0; IMAGE_BYTES];
+    image[..4096].fill(0x74);
+    image[8192..12288].fill(0x51);
+    let mut snapshot = vec![0; IMAGE_BYTES];
+    snapshot[..4096].fill(0x35);
+    let rel = tidefs_canonical_frame::root_wire::slot_offset(BASE + 1);
+    let backup = f.size - LABEL_AREA_BYTES + rel;
+    let pending = |bytes: &[u8]| {
+        let Decoded::Present { descriptor, digest } = decode(bytes, backup as usize, BASE + 1) else {
+            panic!("the first descriptor write did not persist");
+        };
+        assert_eq!(descriptor.generation.get(), BASE + 1);
+        let Decoded::Present { descriptor: old, .. } = decode(bytes, rel as usize, BASE + 1) else {
+            panic!("the failed primary should still contain the predecessor");
+        };
+        assert_eq!(old.generation.get(), BASE - 1);
+        blake3::Hash::from_bytes(digest).to_hex().to_string()
+    };
+    if let Ok(digest) = std::env::var("TIDEFS_TEST_POWER_DIGEST") {
+        assert_eq!(pending(&fs::read(&f.member).unwrap()), digest);
+        let sealed = fs::read(&pack).unwrap();
+        let (srv, device, direct) = f.attach(BASE + 1, &digest);
+        assert_eq!(f.job("status", None)["generation"], BASE + 2);
+        let mut actual = vec![0; IMAGE_BYTES];
+        device.read_exact_at(&mut actual, 0).unwrap();
+        assert_eq!(actual, image);
+        direct.write_all_at(&Page([0x86; 4096]).0, REUSE_OFFSET).unwrap();
+        direct.sync_all().unwrap();
+        image[REUSE_OFFSET as usize..].fill(0x86);
+        drop(direct);
+        drop(device);
+        stop_export(srv);
+        let reader = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+        let view = reader.recover_pool(BASE + 3).unwrap();
+        assert_eq!(view.read_volume(VOL, 0, IMAGE_BYTES).unwrap(), image);
+        assert_eq!(view.read_volume_snapshot(VOL, SNAPSHOT, 0, IMAGE_BYTES).unwrap(), snapshot);
+        assert_eq!(fs::read(pack).unwrap(), sealed);
+        console(&format!("COLD-CHECKED {POINT} generation={}", BASE + 3));
+        return;
+    }
+
+    fs::create_dir(&f.tier).unwrap();
+    fs::set_permissions(&f.tier, fs::Permissions::from_mode(0o700)).unwrap();
+    let vol = f.provision_with_slots(Some(2));
+    let (_srv, device, direct) = f.attach_with(
+        vol["generation"].as_u64().unwrap(),
+        vol["root_digest"].as_str().unwrap(),
+        |cmd| {
+            cmd.env("LD_PRELOAD", "/cut-before-seal.so")
+                .env("TIDEFS_TEST_CUT_POINT", POINT)
+                .env("TIDEFS_TEST_CUT_SEAL", rel.to_string());
+        },
+    );
+    direct.write_all_at(&Page([0x35; 4096]).0, 0).unwrap();
+    let st = f.job("status", None);
+    let instance = st["instance"].as_str().unwrap();
+    f.snap(&"ab".repeat(16), instance, st["generation"].as_u64().unwrap());
+    direct.write_all_at(&Page([0x74; 4096]).0, 0).unwrap();
+    direct.write_all_at(&Page([0x51; 4096]).0, 8192).unwrap();
+    direct.sync_all().unwrap();
+    assert_eq!(f.job("status", None)["generation"], BASE);
+    for path in [Path::new("/member"), Path::new("/tier")] {
+        File::open(path).unwrap().sync_all().unwrap();
+    }
+    fs::write("/run/bank-cut-prior", []).unwrap();
+    f.job("compact-one", Some(instance));
+    let fenced = f.wait("fenced");
+    assert_eq!(fenced["instance"], instance);
+    assert_eq!(fenced["generation"], BASE);
+    assert_eq!(fenced["available_frames"], 0);
+    let bytes = fs::read(&f.member).unwrap();
+    let sealed = fs::read(&pack).unwrap();
+    assert!(tidefs_linux_fsverity::enforced(&File::open(&pack).unwrap()).unwrap());
+    for action in ["pause", "resume", "cancel", "compact-one", "recycle-one"] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        cmd.args(["block", "reclaim", action, "--instance", instance, "--socket"]).arg(&f.sock);
+        crate::ublk::expect_refused(cmd, "reclaim command refused by owner");
+    }
+    let mut capture = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+    capture.args(["block", "snapshot", &"ac".repeat(16), "--instance", instance,
+        "--expected-generation", &BASE.to_string(), "--socket"]).arg(&f.sock);
+    crate::ublk::expect_refused(capture, "snapshot refused or publication uncertain");
+    assert_eq!(direct.write_at(&Page([0x86; 4096]).0, REUSE_OFFSET).unwrap_err().raw_os_error(), Some(libc::EIO));
+    assert_eq!(device.sync_all().unwrap_err().raw_os_error(), Some(libc::EIO));
+    assert_eq!(fs::read(&f.member).unwrap(), bytes);
+    assert_eq!(fs::read(&pack).unwrap(), sealed);
+    console(&format!("POWER-CUT {POINT} {}", pending(&bytes)));
+    loop {
+        thread::park();
+    }
+}
+
+#[test]
+#[ignore = "requires the isolated two-disk pack-power guest"]
 fn pack_bank_takeover_after_unsealed_tail() {
     const BASE: u64 = 9;
     const FOLLOW: u64 = 16384;

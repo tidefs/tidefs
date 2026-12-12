@@ -107,7 +107,7 @@ static ssize_t write_at(int fd, const void *buf, size_t count, off64_t offset)
     const char *target = getenv("TIDEFS_TEST_CUT_SEAL");
     const char *point = getenv("TIDEFS_TEST_CUT_POINT");
     if (point && (!strncmp(point, "bank-full-tail", sizeof("bank-full-tail") - 1) ||
-                  !strcmp(point, "bank-repair-eio"))) {
+                  !strcmp(point, "bank-repair-eio") || !strcmp(point, "bank-job-fenced"))) {
         if (target && count == 4096 && offset == strtoll(target, NULL, 10) &&
             member_path_is(fd, "/member/data")) {
             if (!strcmp(point, "bank-repair-eio")) {
@@ -117,6 +117,12 @@ static ssize_t write_at(int fd, const void *buf, size_t count, off64_t offset)
             }
             int prior = open("/run/bank-cut-prior", O_RDONLY | O_CLOEXEC);
             if (prior >= 0) {
+                if (!strcmp(point, "bank-job-fenced")) {
+                    close(prior);
+                    dprintf(STDERR_FILENO, "INJECTED-PACK-PRIMARY-EIO\n");
+                    errno = EIO;
+                    return -1;
+                }
                 char digest[65];
                 if (read(prior, digest, 64) != 64)
                     _exit(88);

@@ -61,7 +61,7 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_primary_order, re
     if reuse:
         points = ("reused", "group-reused")
     if bank_full_tail:
-        points = ("bank-full-tail-tip", "bank-full-tail-prior", "bank-full-tail")
+        points = ("bank-job-fenced", "bank-full-tail-tip", "bank-full-tail-prior", "bank-full-tail")
     if replayable_media:
         points = tuple(f"replayable-media-{side}" for side in (
             "primary", "backup", "both", "permanent", "vacant"))
@@ -151,6 +151,8 @@ def run(kernel, initrd, scratch, accel, replayable, replayable_primary_order, re
                                 if "\nLIVE-NATIVE-INTENT-PREFIX-FENCED\n" not in text:
                                     raise RuntimeError("no unchanged native member after intent prefix damage")
                                 print("LIVE-NATIVE-INTENT-PREFIX-FENCED", flush=True)
+                            if point == "bank-job-fenced" and text.count("\nINJECTED-PACK-PRIMARY-EIO\n") != 1:
+                                raise RuntimeError("no exact pack primary write failure")
                             digest = match[1]; proc.kill()
                             if proc.wait(10) != -9:
                                 raise RuntimeError("VM was not killed")

@@ -40,6 +40,7 @@ fi
 case "$TIDEFS_TEST_PACK_POWER" in
     auxiliary-nvme) test=auxiliary_nvme::canonical_pack_survives_auxiliary_nvme_loss;;
     bank-full-tail*) test=authority_move::power::pack_bank_takeover_after_unsealed_tail;;
+    bank-job-fenced) test=authority_move::power::pack_job_status_survives_writer_fence;;
     replayable-media-*|replayable-redo-*|replayable-intent-read-*|replayable|replayable-native|replayable-before|replayable-partial|replayable-store-error|replayable-prefix|replayable-checkpoint|replayable-wide-checkpoint|replayable-checkpoint-error|replayable-primary-order) test=replayable_power::acknowledged_block_write;;
     native-replay-intent|native-replay-rotate|native-replay-prefix|native-replay-read-*|native-replay-flush-*) test=replayable_power::native_replayable_write_handoff;;
     native-budget) test=replayable_power::native_indexed_checkpoint_budget;;
