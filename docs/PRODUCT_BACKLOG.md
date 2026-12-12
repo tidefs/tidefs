@@ -19469,9 +19469,14 @@ improved read service p95 in none of the pairs and combined wait in only
 one. Guest CPU steal remained 20–24%. Do not extend admission
 from these results. No runtime policy changed.
 
-**Taken — Pool cache delivery:** reproduce a refused buffered synchronous
-extension on unmodified mounted FUSE. Check whether the attempted bytes
-remain visible and whether the same owner can still sync and export.
+**Open — refused buffered `O_SYNC` extension remains visible until unmount.**
+On Linux FUSE, a snapshot and the live file filled the content allowance.
+A one-byte extension returned `ENOSPC`, but the open file still exposed
+that byte. Retry sync, close, and unmount also reported `ENOSPC`. Reopen
+returned only the original 32 bytes. The runtime from `tidefs/tidefs@d99119f38`
+reproduced this without the retained-root RAM experiment. The focused
+reproducer is `tidefs/tidefs@45d6d2393` on `validate/mounted-buffered-sync-refusal`.
+The fix must preserve earlier acknowledged dirty writes. No runtime change landed.
 
 **Experimental — account for retained-root allocation summaries in mounted inode RAM.**
 `tidefs/tidefs@e3dc6e5f9` on `experiment/retained-root-allocation-ram`
