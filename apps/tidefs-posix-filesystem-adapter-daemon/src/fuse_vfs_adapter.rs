@@ -5984,7 +5984,7 @@ impl FuseVfsAdapter {
             let cached = self.page_cache.lock().ok().and_then(|mut cache| {
                 if through_eof {
                     let hit = cache.get_through_eof(ino, plan.offset, plan.size, snapshot.generation);
-                    if hit.is_none() && plan.offset != 0 && plan.size != 0 && !posix_direct_io {
+                    if hit.is_none() && plan.size != 0 && !posix_direct_io {
                         repeated_window = cache.repeated_window(
                             ino, plan.offset, plan.size, snapshot.generation,
                         );
@@ -6100,39 +6100,34 @@ impl FuseVfsAdapter {
 
         // ── cache fill ────────────────────────────────────────────────
         //
-        // A nonzero window never proves EOF. The probe already required a
-        // local buffered reader and fenced the entire inode. A one-pass scan
-        // takes no second cache lock and retains no partial payload.
-        if let (Some(snapshot), Some(page)) = (read_snapshot.filter(|_| !has_block_volume), repeated_window) {
-            if engine_data.len() == plan.size as usize
-                && self.data_cache_snapshot_still_current(ino, fence_start, fence_len, snapshot)
-            {
-                if let Ok(mut cache) = self.page_cache.lock() {
-                    cache.fill(ino, Some(page), &engine_data, snapshot.generation);
-                }
-            }
-        } else if let Some(snapshot) =
-            read_snapshot.filter(|_| plan.offset == 0 && !engine_data.is_empty())
-        {
-            let whole_file_size = {
+        // A header and a complete file both start at zero. Only the
+        // existing whole-file size check can authorize a short reply.
+        if let Some(snapshot) = read_snapshot.filter(|_| !engine_data.is_empty()) {
+            let got = engine_data.len() as u64;
+            let requested = u64::from(plan.size);
+            let file_size = if plan.offset == 0 {
                 let e = self.engine.lock().unwrap();
                 e.getattr(InodeId::new(ino), None, ctx)
                     .map(|attr| attr.posix.size)
                     .ok()
+            } else {
+                None
             };
-            if let Some(file_size) = whole_file_size {
-                let read_covers_whole_file =
-                    engine_data.len() as u64 == file_size && plan.size as u64 >= file_size;
-                if read_covers_whole_file
-                    && self.data_cache_snapshot_still_current(
-                        ino,
-                        0,
-                        if through_eof { fence_len } else { file_size },
-                        snapshot,
-                    )
-                {
-                    if let Ok(mut cache) = self.page_cache.lock() {
+            let complete = file_size == Some(got) && got <= requested;
+            let window = repeated_window.filter(|_| {
+                !has_block_volume && got == requested
+                    && (plan.offset != 0 || file_size.is_some_and(|size| got < size))
+            });
+            if (complete || window.is_some())
+                && self.data_cache_snapshot_still_current(
+                    ino, fence_start, if through_eof { fence_len } else { got }, snapshot,
+                )
+            {
+                if let Ok(mut cache) = self.page_cache.lock() {
+                    if complete {
                         cache.insert(ino, &engine_data, snapshot.generation);
+                    } else {
+                        cache.fill(ino, window, &engine_data, snapshot.generation);
                     }
                 }
             }

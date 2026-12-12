@@ -132,6 +132,12 @@ to exclude Linux page hits. It checks bytes across both window edges,
 a write, truncation, sparse extension and read-only reimport. The timing
 covers forced warm reuse, not a cold scan or a filesystem comparison.
 
+Run `--read-window header-control` on the build that retains windows
+at nonzero offsets and `--read-window header` with header reuse enabled.
+Both repeat the first 4 KiB of a 2 MiB file and check that a 12 KiB
+read at offset zero returns all three pages. The new build must serve
+all 256 forced header probes from one copy before the larger read.
+
 Add `--replacement protect` to the Python command to test the clean
 payload policy. The runner fills all 256 entries, drops a reused file's
 clean Linux pages while keeping its descriptor open, then reads one more

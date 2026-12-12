@@ -8,7 +8,6 @@
 //! It must not grow dirty-data ownership or page-level authority.
 //!
 use hashbrown::HashMap;
-use std::num::NonZeroU32;
 use std::sync::{Mutex, Weak};
 use std::{collections::{hash_map::RandomState, VecDeque}, fmt};
 use tidefs_cache_core::{BudgetCategory, BudgetPartitionKey, Governor};
@@ -25,7 +24,7 @@ const WINDOW_UNIT: u64 = 4096;
 
 /// Bounded non-authoritative second-chance read cache keyed by inode ID.
 ///
-/// Each inode holds a whole file or one verified nonzero read window.
+/// Each inode holds a whole file or one verified read window.
 /// Writes, truncates, and other content-modifying operations invalidate
 /// the corresponding cache entries via `invalidate`.
 ///
@@ -44,7 +43,7 @@ pub struct ReadCache {
     current_bytes: usize,
     pressure: Option<Weak<Mutex<dyn PoolVictims + Send>>>,
     denied: Option<(u64, u64)>,
-    last_window_miss: Option<(u64, NonZeroU32, u32, u64)>,
+    last_window_miss: Option<(u64, u32, u32, u64)>,
     next_candidate: usize,
     budget: Option<ReadCacheBudget>,
     pub(crate) stats: ReadCacheStats,
@@ -117,9 +116,10 @@ impl fmt::Debug for ReadCacheBudget {
 struct ReadCacheEntry {
     bytes: Box<[u8]>,
     generation: u64,
-    // None denotes a complete file. A compact index fits next to the
-    // reference bit without enlarging every whole-file slot on 64-bit.
-    window: Option<NonZeroU32>,
+    // A header also starts at page zero. Only complete files prove EOF.
+    // Both flags fit beside the compact index on 64-bit hosts.
+    page: u32,
+    complete: bool,
     referenced: bool,
 }
 
@@ -256,7 +256,7 @@ impl ReadCache {
     #[allow(dead_code)]
     pub fn get(&mut self, ino: u64) -> Option<&[u8]> {
         let entry = self.data.get_mut(&ino)?;
-        if entry.window.is_some() {
+        if !entry.complete {
             return None;
         }
         entry.referenced = true;
@@ -303,14 +303,13 @@ impl ReadCache {
             if entry.generation < minimum_generation {
                 return None;
             }
-            let base = match entry.window {
-                None => 0,
-                Some(page) if through_eof => u64::from(page.get()) * WINDOW_UNIT,
-                Some(_) => return None,
-            };
+            if !entry.complete && !through_eof {
+                return None;
+            }
+            let base = u64::from(entry.page) * WINDOW_UNIT;
             let start = usize::try_from(offset.checked_sub(base)?).ok()?;
             let end = start.checked_add(size as usize)?;
-            let end = if through_eof && entry.window.is_none() {
+            let end = if through_eof && entry.complete {
                 end.min(entry.bytes.len())
             } else {
                 end
@@ -348,9 +347,9 @@ impl ReadCache {
         offset: u64,
         size: u32,
         generation: u64,
-    ) -> Option<NonZeroU32> {
-        let page = NonZeroU32::new(u32::try_from(offset / WINDOW_UNIT).ok()?)?;
-        if u64::from(page.get()) * WINDOW_UNIT != offset {
+    ) -> Option<u32> {
+        let page = u32::try_from(offset / WINDOW_UNIT).ok()?;
+        if u64::from(page) * WINDOW_UNIT != offset {
             return None;
         }
         let key = (ino, page, size, generation);
@@ -360,7 +359,7 @@ impl ReadCache {
     pub(crate) fn fill(
         &mut self,
         ino: u64,
-        window: Option<NonZeroU32>,
+        window: Option<u32>,
         data: &[u8],
         generation: u64,
     ) {
@@ -375,7 +374,7 @@ impl ReadCache {
     fn try_insert(
         &mut self,
         ino: u64,
-        window: Option<NonZeroU32>,
+        window: Option<u32>,
         data: &[u8],
         generation: u64,
     ) -> bool {
@@ -460,7 +459,8 @@ impl ReadCache {
             ino,
             ReadCacheEntry {
                 bytes: data.into(),
-                window,
+                page: window.unwrap_or(0),
+                complete: window.is_none(),
                 generation,
                 referenced: false,
             },
@@ -710,14 +710,14 @@ mod tests {
     fn window_needs_coverage_and_a_current_whole_inode_fence() {
         let mut cache = ReadCache::new(4);
         let base = u64::from(u32::MAX) * WINDOW_UNIT;
-        for offset in [0, base + 1, base + WINDOW_UNIT, u64::MAX] {
+        for offset in [1, base + 1, base + WINDOW_UNIT, u64::MAX] {
             assert_eq!(cache.repeated_window(1, offset, 5, 3), None);
             assert_eq!(cache.repeated_window(1, offset, 5, 3), None);
         }
         assert_eq!(cache.repeated_window(1, base, 5, 3), None);
         assert_eq!(cache.repeated_window(1, base, 5, 4), None);
         let window = cache.repeated_window(1, base, 5, 4);
-        assert_eq!(window, NonZeroU32::new(u32::MAX));
+        assert_eq!(window, Some(u32::MAX));
         cache.fill(1, window, b"slice", 4);
         assert_eq!(cache.get(1), None);
         assert_eq!(cache.get_range(1, base, 5, 4), None);
@@ -731,6 +731,22 @@ mod tests {
         assert_eq!(cache.used_bytes(), 0);
         cache.clear();
         assert_eq!(cache.repeated_window(1, base, 5, 4), None);
+    }
+
+    #[test]
+    fn page_zero_is_not_an_eof_witness() {
+        let mut cache = ReadCache::new(1);
+        assert_eq!(cache.repeated_window(1, 0, 4, 7), None);
+        let window = cache.repeated_window(1, 0, 4, 7);
+        assert_eq!(window, Some(0));
+        cache.fill(1, window, b"head", 7);
+        assert_eq!(cache.get_through_eof(1, 0, 4, 7), Some(b"head".to_vec()));
+        assert_eq!(cache.get_through_eof(1, 0, 5, 7), None);
+        assert_eq!(cache.get_through_eof(1, 4, 1, 7), None);
+        assert_eq!(cache.get(1), None);
+        cache.insert(1, b"header", 7);
+        assert_eq!(cache.get_through_eof(1, 0, 8, 7), Some(b"header".to_vec()));
+        assert_eq!(cache.used_bytes(), 6);
     }
 
     #[test]

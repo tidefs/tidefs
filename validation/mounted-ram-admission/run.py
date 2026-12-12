@@ -199,11 +199,13 @@ def bind_entry(source, target):
         sp.run(['umount', '--no-canonicalize', target], check=True, timeout=10)
 
 
-def read_window(cli, scratch, control):
+def read_window(cli, scratch, mode):
+    header = mode.startswith('header')
+    control = mode.endswith('control')
     pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-window-', dir=scratch)) / 'pool', b'w')
     print('fixture:', pool.row, flush=True)
     page = 4096
-    offset = 37 * page
+    offset = 0 if header else 37 * page
     # Distinct pages make a shifted reply visible even on an aligned request.
     pool.payload = b''.join(i.to_bytes(4, 'little') * (page // 4) for i in range(512))
     with ExitStack() as stack:
@@ -220,7 +222,7 @@ def read_window(cli, scratch, control):
                 assert os.pread(fd, n, start) == pool.payload[start:start+n], start
 
             for i in range(16):
-                probe(i * page)
+                probe((i + 1) * page)
             probe(offset)
             pool.activity(hits=0, misses=17, fills=0, refused_fills=0)
             assert pool.status()['mounted_read_cache']['retained_bytes'] == 0
@@ -240,8 +242,14 @@ def read_window(cli, scratch, control):
             print('forced partial reads:', json.dumps(dict(activity=stats,
                 reads_per_second=round(1e9 * len(samples) / sum(samples)),
                 p95_us=sorted(samples)[len(samples) * 95 // 100] / 1000)), flush=True)
-            probe(0)
-            probe(offset - page, 3 * page)
+            if header:
+                # A cached page at zero does not prove a 4 KiB EOF. Force a
+                # larger daemon request, then verify the next page separately.
+                probe(0, 3 * page)
+                assert pool.activity()['misses'] > stats['misses']
+            else:
+                probe(0)
+                probe(offset - page, 3 * page)
             probe(offset + page)
             probe(offset)
             with pool.file.open('r+b', buffering=0) as w:
@@ -1413,7 +1421,7 @@ def main(cli, scratch, replacement_expected, attributes=False, names=False, sibl
          root_remount=None, rebuild_ram=None, charge=None, balance=None, window=None):
     require_private_runtime()
     if window:
-        read_window(cli, scratch, window == 'control')
+        read_window(cli, scratch, window)
         return
     if charge:
         table_charge(cli, scratch, charge == 'control')
@@ -1629,7 +1637,7 @@ if __name__ == '__main__':
                       help='verify inode weight isolation and release across two mounted datasets')
     mode.add_argument('--sibling-inodes-control', dest='sibling_inodes', action='store_const', const='control',
                       help='expect repeated misses on the build before local inode replacement')
-    mode.add_argument('--read-window', choices=('reuse', 'control'),
+    mode.add_argument('--read-window', choices=('reuse', 'control', 'header', 'header-control'),
                       help='check repeated partial reads and window invalidation')
     mode.add_argument('--inode-balance', choices=('weighted', 'control'),
                       help='check repeated scans at the recent/frequent inode boundary')

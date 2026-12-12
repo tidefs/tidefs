@@ -19081,10 +19081,13 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, reuse repeated file headers on live FUSE.**
-Let the same charged read window cover a prefix of a larger file without
-confusing it with a complete file. Check short reads, extension and the
-whole-file refusal path in `dispatch_read` and `read_cache.rs`.
+**Mounted FUSE reuses a file header without treating it as the whole file.**
+In four alternating debug pairs against `tidefs/tidefs@fd1ac43a3`, the
+[header check](../validation/mounted-ram-admission/README.md) measured
+883 versus 9,219 forced reads/s at the median. One 4 KiB copy served
+256 rereads. A 12 KiB request returned all three pages. A write, truncate,
+sparse extension and read-only reimport returned the expected bytes.
+This measures one repeated header with the Linux page dropped each time.
 
 **Mounted FUSE can retain a repeated nonzero read window.** In four
 alternating debug pairs against `tidefs/tidefs@72910b120`, one 4 KiB

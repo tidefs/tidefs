@@ -294,11 +294,12 @@ explicit invalidation or a cache clear. Byte counters exclude table overhead.
 
 On a local buffered `noatime` mount with writeback caching off, the daemon
 can retain one window per inode instead of a whole file. A read-only
-handle must repeat a miss at the same nonzero offset, length and generation.
-The start must be 4 KiB aligned and below 16 TiB. A window serves
-requests contained within it. Reads across either edge go back to the
-filesystem. Windows share the payload budget and cannot take memory
-from another dataset on a refused fill.
+handle must repeat a miss at the same offset, length and generation.
+The start must be 4 KiB aligned and below 16 TiB. A cached header
+starts at zero but cannot establish the file size. Requests that extend
+beyond a cached window go back to the filesystem. Windows share the
+payload budget and cannot take memory from another dataset on a refused
+fill.
 
 When a managed mount cannot fund a whole-file copy, the first refused
 fill leaves all datasets untouched. A repeat for the same inode and

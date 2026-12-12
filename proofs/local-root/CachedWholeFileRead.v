@@ -175,17 +175,48 @@ Qed.
 Print Assumptions current_window_is_exact.
 Print Assumptions stale_or_crossing_window_misses.
 
-(* Store the index only if it fits a nonzero word and round trips. *)
+(* The complete-file flag is separate from the page index: zero is also
+   the base of a cached header. Reject an unrepresentable or rounded base. *)
 Definition encode_window (unit limit offset : nat) :=
   let page := offset / unit in
-  if (0 <? page) && (page <=? limit) && (page * unit =? offset)
+  if (page <=? limit) && (page * unit =? offset)
   then Some page else None.
 Theorem window_index_round_trips unit limit offset page :
   encode_window unit limit offset = Some page ->
-  0 < page /\ page <= limit /\ page * unit = offset.
+  page <= limit /\ page * unit = offset.
 Proof.
   unfold encode_window. destruct (_ && _) eqn:ok; [|discriminate].
-  repeat rewrite andb_true_iff in ok. rewrite Nat.ltb_lt, Nat.leb_le, Nat.eqb_eq in ok.
+  rewrite andb_true_iff, Nat.leb_le, Nat.eqb_eq in ok.
   intro Encoded. inversion Encoded. subst. tauto.
 Qed.
 Print Assumptions window_index_round_trips.
+
+Inductive prefix_fill := Complete | Header | Bypass.
+Definition classify_prefix (file_size got requested : nat) (reuse : bool) :=
+  if (got =? file_size) && (got <=? requested) then Complete
+  else if (got <? file_size) && (got =? requested) && reuse then Header
+  else Bypass.
+
+Theorem complete_requires_exact_eof file_size got requested reuse :
+  classify_prefix file_size got requested reuse = Complete <->
+  got = file_size /\ got <= requested.
+Proof.
+  unfold classify_prefix. destruct (_ && _) eqn:match_size;
+  rewrite andb_true_iff, Nat.eqb_eq, Nat.leb_le in match_size ||
+  rewrite andb_false_iff, Nat.eqb_neq, Nat.leb_gt in match_size.
+  - tauto.
+  - destruct (_ && _); split; [discriminate|lia|discriminate|lia].
+Qed.
+
+Theorem header_cannot_shorten_a_larger_read file_size requested got reuse current cached larger :
+  classify_prefix file_size got requested reuse = Header ->
+  length (bytes cached) = got -> requested < larger ->
+  reuse = true /\ got < file_size /\ window_reply cached current 0 0 larger = None.
+Proof.
+  unfold classify_prefix. destruct (_ && _); [discriminate|].
+  destruct (_ && _) eqn:ok; [|discriminate].
+  repeat rewrite andb_true_iff in ok. rewrite Nat.ltb_lt, Nat.eqb_eq in ok.
+  intros. split; [tauto|]. split; [lia|]. apply stale_or_crossing_window_misses. lia.
+Qed.
+Print Assumptions complete_requires_exact_eof.
+Print Assumptions header_cannot_shorten_a_larger_read.
