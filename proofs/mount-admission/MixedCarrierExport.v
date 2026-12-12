@@ -261,3 +261,30 @@ Proof.
 Qed.
 
 Print Assumptions no_detach_when_any_visible_alias.
+
+
+(* Path detach is not FUSE termination. The request keeps the same carrier
+   on a wait timeout, including its eventual join and destroy result. A
+   timeout does not advance label export, record a close failure, or abort
+   the still-running carrier. An absent path can use the same wait on retry. *)
+Inductive LocalPath := Original | Absent | OtherMount.
+Inductive AdminDrain := RefusePath | RetainCarrier | TakeJoin.
+
+Definition admin_detached_drain path (finished : bool) :=
+  match path with
+  | Original | OtherMount => RefusePath
+  | Absent => if finished then TakeJoin else RetainCarrier
+  end.
+
+Theorem only_detached_and_finished_can_join path finished :
+  admin_detached_drain path finished = TakeJoin <->
+    path = Absent /\ finished = true.
+Proof. destruct path, finished; cbn; intuition congruence. Qed.
+
+Theorem wait_timeout_retains_until_finished :
+  admin_detached_drain Absent false = RetainCarrier /\
+  admin_detached_drain Absent true = TakeJoin.
+Proof. auto. Qed.
+
+Print Assumptions only_detached_and_finished_can_join.
+Print Assumptions wait_timeout_retains_until_finished.
