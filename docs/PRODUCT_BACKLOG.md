@@ -6781,6 +6781,14 @@ The migration paths match the tested archive; concurrent master changes
 outside those paths are not part of this package evidence. This run did not
 qualify the instrumented runtime, xfstests, or any physical hardware.
 
+**Taken — session b851, M3 native last-link unlink of regular files.**
+Unchanged xfstests `generic/001` fails unlinking `small.0` with `EPERM`.
+Remove the binding and file from the same authenticated native transaction;
+check selector recovery and cold FUSE readback. Keep bytes pinned for
+already-open readers until close. Start with one link, no open writer and
+no pending data to fold. Directory removal, writable detached descriptors,
+remaining hard links and replacement rename are separate cases.
+
 **M3 native VFS moves a regular file to a vacant name in the same directory.**
 The native writer publishes the new directory binding and inode times in
 one authenticated transaction. Held source descriptors keep their inode
