@@ -1035,7 +1035,7 @@ fn handle_attach(
         ),
     };
     drop(backend);
-    let siblings_result = live_owner.drain_standalone_siblings();
+    let siblings_result = live_owner.drain_standalone();
     drop(runtime);
     let endpoint_result = live_owner.retire_endpoint();
     let carrier_released = carrier_result.is_ok() || unpublished_removed || removed_fresh_refusal;

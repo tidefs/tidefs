@@ -169,13 +169,13 @@ impl LiveOwnerHandle {
         note_block_export_serving(&self.block_export, original, &self.shutdown, device);
     }
 
-    /// The original disk no longer owns its backend. Stop new attachments
-    /// and return custody of every sibling before the Pool labels can change.
+    /// Return all standalone carrier and admin custody before changing labels.
     #[cfg(feature = "block-volume")]
-    pub fn drain_standalone_siblings(&self) -> Result<(), String> {
+    pub fn drain_standalone(&self) -> Result<(), String> {
         stop_active_block_exports(&self.block_export);
         let original = self.block_export.original.as_deref().expect("standalone owner has an original disk");
         clear_block_export(&self.block_export, original, &self.shutdown, None);
+        self.export_completion.state.standalone_admin.close_and_wait();
         wait_for_block_export_stop(&self.block_export)
     }
 
@@ -219,12 +219,66 @@ struct PoolExportCompletion {
     state: Arc<PoolExportCompletionState>,
 }
 
+// The shutdown flag closes dispatch, not the lifetime of work admitted before
+// it was set. Count that work through its last use of the owner runtime.
+#[cfg(feature = "block-volume")]
+#[derive(Default)]
+struct StandaloneAdminActivity {
+    state: Mutex<StandaloneAdminState>,
+    idle: Condvar,
+}
+
+#[cfg(feature = "block-volume")]
+#[derive(Default)]
+struct StandaloneAdminState {
+    closed: bool,
+    active: usize,
+}
+
+#[cfg(feature = "block-volume")]
+impl StandaloneAdminActivity {
+    fn admit(&self, shutdown: &AtomicBool) -> Option<StandaloneAdminRequest<'_>> {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.closed || shutdown.load(Ordering::Acquire) {
+            return None;
+        }
+        state.active += 1;
+        Some(StandaloneAdminRequest(self))
+    }
+
+    fn close_and_wait(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.closed = true;
+        drop(
+            self.idle
+                .wait_while(state, |state| state.active != 0)
+                .unwrap_or_else(|p| p.into_inner()),
+        );
+    }
+}
+
+#[cfg(feature = "block-volume")]
+struct StandaloneAdminRequest<'a>(&'a StandaloneAdminActivity);
+
+#[cfg(feature = "block-volume")]
+impl Drop for StandaloneAdminRequest<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.active -= 1;
+        if state.closed && state.active == 0 {
+            self.0.idle.notify_one();
+        }
+    }
+}
+
 struct PoolExportCompletionState {
     result: Mutex<Option<Result<(), String>>>,
     ready: Condvar,
     local_shutdown_wake: Option<(Mutex<()>, Condvar)>,
     #[cfg(feature = "block-volume")]
     standalone_stop: Option<Mutex<std::sync::mpsc::Sender<StandaloneExportRequest>>>,
+    #[cfg(feature = "block-volume")]
+    standalone_admin: StandaloneAdminActivity,
     #[cfg(target_os = "linux")]
     secondary: Option<Mutex<SecondaryFilesystemMounts>>,
 }
@@ -238,6 +292,8 @@ impl PoolExportCompletion {
                 local_shutdown_wake: None,
                 #[cfg(feature = "block-volume")]
                 standalone_stop: None,
+                #[cfg(feature = "block-volume")]
+                standalone_admin: StandaloneAdminActivity::default(),
                 #[cfg(target_os = "linux")]
                 secondary: None,
             }),
@@ -1390,6 +1446,25 @@ fn dispatch_request(
     if shutdown.load(Ordering::Acquire) {
         return LivePoolAdminResponse::error(1, "pool owner is shutting down");
     }
+
+    // Export itself waits for label handoff, and attach/detach use the
+    // block roster. Joining those here would wait on the teardown itself.
+    #[cfg(feature = "block-volume")]
+    let _standalone_admin_request = if matches!(admin, LiveOwnerAdmin::StandaloneBlock { .. })
+        && !matches!(
+            request.command,
+            LivePoolAdminCommand::PoolExport
+                | LivePoolAdminCommand::BlockAttach
+                | LivePoolAdminCommand::VolumeAttach
+                | LivePoolAdminCommand::VolumeDetach
+        ) {
+        match export_completion.state.standalone_admin.admit(shutdown) {
+            Some(guard) => Some(guard),
+            None => return LivePoolAdminResponse::error(1, "pool owner is shutting down"),
+        }
+    } else {
+        None
+    };
 
     #[cfg(target_os = "linux")]
     let mounted_mutation = match request.command {
