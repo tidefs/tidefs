@@ -5,6 +5,12 @@ The [README product contract](../README.md#product-contract) defines the product
 Start with [delivery order](#delivery-order), [shared storage implementation](#shared-storage-implementation),
 and [operator acceptance](#operator-acceptance).
 
+**Taken — operator dataset listing under writes (snajpagent).** Keep mounted
+filesystem space visible in `ds ls` while the Pool writer is held. Mark any
+last observed values as such; preserve exact live and unavailable reporting.
+Scope: local mounted owner inventory, its text/JSON output, and a real FUSE
+held-writer regression.
+
 **Local mounted filesystem usage follows accepted changes.** `ds ls` and
 `fs get space.used` used to keep charging a removed file until the next
 filesystem commit. Both now read the accepted logical charge, including a
