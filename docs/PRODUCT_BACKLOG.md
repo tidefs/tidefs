@@ -13023,6 +13023,10 @@ Import refuses disagreement about persistent bits across selected members.
 The live administrative-offline flag can still clear. No ingest bit is
 allocated and no reader gains support for a new format.
 
+**Taken — snajpagent, bind the ingest hold to the selected root.**
+Specify descriptor retention and the exact-predecessor assignment
+boundary. No changes to the shared root wire, grant transfer, or selectors.
+
 **Reserve the ingest drain before staging.** On a disposable 64 MiB Linux
 raw singleton, a 512 KiB stage fit in a 768 KiB usable window but left
 261,427 bytes, too little for a 512 KiB modeled drain. Reserving the drain
