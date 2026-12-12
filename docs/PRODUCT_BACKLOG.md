@@ -5524,13 +5524,19 @@ The current `--range-writes` mode remains bounded to 32 overwrites of up
 to 4 KiB within existing extents. Native replay and fold, durable file
 metadata, full POSIX mutation, and performance parity remain open.
 
-**Taken — session b851, M3 native VFS cold read of the pending range prefix.**
-After a native write and VM kill, mount the same singleton read-only
-through the kernel Pool owner and read the selected acknowledged data
-without FUSE or a media change. Reject corrupt selected dependencies
-and unsupported pending record shapes before publishing the mount.
-Constrain work to the common range wire validator and the native VFS
-read overlay; native fold and raw reclamation remain separate.
+**Native VFS cold reads before intent fold.** The offline install of
+`tidefs/tidefs@dff7b6abbb6139b9ca862bebecad3d56e92b6f35` mounted the
+same member read-only after both clean export and a QEMU kill, before
+FUSE had imported it. It read all acknowledged overwrites, ignored the
+staged second entry after a failed second head write, and refused to
+mount when a selected payload was damaged. The member hash did not
+change in any of these native read-only tests. FUSE then folded the
+intact pending histories, and a fresh native mount saw the same bytes.
+`OrdinaryNativeColdRead.v` checks selection and refusal of invalid prefixes.
+Evidence manifest SHA-256:
+`2f497247f195ba96ea8157a5c72b05e98e6c75221e434e455566361d3e8795a3`.
+This covers the bounded data-only range prefix. Writable reopen still
+requires FUSE to fold it; native fold and reclamation remain open.
 
 **Mounted status during a held owner:** on ordinary FUSE, `pool status`
 returns a retryable `owner_busy` refusal when it cannot acquire the live
