@@ -1971,6 +1971,11 @@ same mount and after reimport.
 | Stock copy and rename trace analysis | `503d74a004d09f2e1f04a62b9f432d627e62802c793c8f1165a8f5fcca7cd195` |
 | Copy-chain rename shape analysis | `8d819a3fca2f9ccf9e7684545dd45120890441f4b9e7d23ca13d717362c4200a` |
 
+**Taken — Pool cache delivery:** return an unused managed peer-reader grant
+when the actual Linux ublk host check refuses before device allocation.
+Show the exact grant return after a late host refusal and a fresh writer
+handoff. Do not release grants after ambiguous allocation or teardown.
+
 ### Combined installed ublk root and peer-cache checks
 
 The default package at `tidefs/tidefs@8467a3b5` passed both checks on Linux
