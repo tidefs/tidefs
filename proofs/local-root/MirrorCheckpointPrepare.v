@@ -415,3 +415,24 @@ Qed.
 
 Print Assumptions mounted_handoff_needs_retirement_owner.
 Print Assumptions mounted_handoff_still_needs_both_verified_choices.
+
+(* An idle worker owns neither member nor storage authority. Each paired
+   call reserves the extra worker only for the right-member job. A failure
+   on the caller's member does not permit the paired call to return while
+   the right-member job may still use the right Store. *)
+Definition pair_can_return admitted right_queued right_finished :=
+  negb admitted || negb right_queued || right_finished.
+
+Theorem submitted_worker_is_joined_before_return finished :
+  pair_can_return true true finished = true -> finished = true.
+Proof. exact (fun H => H). Qed.
+
+Definition pair_reports_failure (left_failed right_failed : bool) :=
+  if left_failed then Some false else if right_failed then Some true else None.
+
+Theorem joined_pair_keeps_left_failure_priority right_failed :
+  pair_reports_failure true right_failed = Some false.
+Proof. reflexivity. Qed.
+
+Print Assumptions submitted_worker_is_joined_before_return.
+Print Assumptions joined_pair_keeps_left_failure_priority.

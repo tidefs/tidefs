@@ -30461,6 +30461,13 @@ the same QA host and media, and verify exact data after reopen. Keep the
 successful flush's current recovery guarantee; do not take over physical
 reuse, cross-dataset admission, or clustered ublk.
 
+**Taken — session six, reuse the bounded direct mirror worker.** Keep
+strict prepare and selector barriers unchanged. Try replacing per-phase
+thread creation with one reusable extra worker per eligible Pool, under
+its existing worker permit, and compare the ordinary named ublk path.
+Keep the existing runtime unless both cost and matched timing justify the
+worker lifetime.
+
 **Keep the prepared mirror root reader unchanged.** An exact-byte trial
 removed one accounted root read per member (15 to 14 across the ordinary
 shared checkpoint) without changing receipt selection or barriers. Three
