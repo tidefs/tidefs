@@ -186,6 +186,26 @@ Run-to-run spread exceeded 5%; this is not a speedup or parity result.
 | Integrated carrier log | `39d83c5dabff94631484864988b6cad19f824430835c1dc9d1cacc1a24cafeac` |
 | Timing log, candidate `tidefs/tidefs@be7d8e380` | `03c696828d4e1c32052341c7ed93c7e1ead9255800aaa6be43a7de8040805dfc` |
 
+## Zero a mapped range at the append limit
+
+To use `BLKZEROOUT` instead of the boundary write, run:
+
+```sh
+python3 validation/standalone-volume-read-progress/run.py "$CLI" "$ARTIFACTS" \
+  --hold-volume-leaf --primary-blocks 8 --exhaust-while-pinned --resume-at 222 --zeroout resume
+```
+
+The original ioctl must wait for pin release without a caller retry. After
+`fsync`, a fresh standalone owner must read the zeroed 64 KiB, the adjacent
+hole, and the unchanged sibling data. With both disks closed, a shrink
+through the zeroed range must refuse because those blocks are still mapped.
+
+Use `--zeroout timeout` to keep the read pinned and require a wait before
+the ioctl returns `ENOSPC`. Both volumes must reopen with their previous
+acknowledged data. Use `--zeroout early-refusal` on the older build to
+reproduce immediate refusal. These checks cover admission and clean reopen,
+not physical power loss or performance parity.
+
 ## Matched standalone range read
 
 On Linux `7.0.0-44-generic`, a separate trace of the 32 KiB request read
