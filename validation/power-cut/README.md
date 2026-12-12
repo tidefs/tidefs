@@ -1059,6 +1059,30 @@ The survivor must refuse ordinary writes, accept the scoped rebuild, and allow
 a normal import with the replacement. The remaining grant spend and cold
 readback run on that pair; the original peer is never reattached.
 
+#### Both mirror arms on the disconnected 7.3.8 install
+
+On December 12, 2026, the verified offline install of `tidefs/tidefs@5432ceb514a8921deb1b9426ba5e9362bda10a02`
+passed both 96 MiB arms with its packaged Linux 7.3.8 and built-in ublk.
+QA used the same installed CLI and kernel for two independently seeded
+pairs in a network namespace with only loopback and a read-only `/nix`.
+The rebuilt arm refused an ordinary write with the original survivor alone,
+verified a replacement receipt for every rebuilt object, then reopened the
+pair writable without the original peer.
+
+Each arm recovered two 4 MiB file prefixes, a 4 MiB balance on each file
+reservation, and all 63 synced 1 MiB volume blocks after the first cut.
+The runner also checked the untouched file tails and first refused volume
+block. After spending and syncing both remaining balances, the host killed
+QEMU again. The final boot verified two complete 8 MiB files, the same
+volume prefix and refused block, and two zero balances, then exported.
+
+The earlier `6af5a2d98` package failed both arms during the resumed writes.
+This run verifies the combined changes, not which individual change fixed
+each failure. It does not test physical power loss or qualify performance.
+Run log SHA-256: healthy
+`0c5dcd9573d02738c488b41e17d4bf0dc895b8f3b94e55cde3c13eb4d3e25f74`,
+rebuilt `af0f7a41d61818e1facb8f6ec1b9a2c8586cee5fa2255fdbd67b4b8ea111daa9`.
+
 ### Refused filesystem destroy with a held sibling write
 
 Run `--mixed-hold-pressure destroy` on one raw member, then add
