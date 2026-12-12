@@ -15395,11 +15395,28 @@ A read-only check of the retained `e9c1ffe4` images authenticated the
 selected raw inventory. Both healthy inventories were 252,717 bytes;
 the survivor and replacement inventories were 793,756 and 707,216 bytes.
 The healthy images were taken after the second cut and cold export; the
-rebuilt images were taken after the failed write and shutdown. This shows
-more inventory to stage, but not which part of admission refused the write.
-The next diagnostic must record the claim and both members' available
-append and checkpoint staging at the same resume phase, before cleanup.
+rebuilt images were taken after the failed write and shutdown. This
+comparison does not show what changed before the write resumed.
 The image check SHA-256 is `024ef9322faf152d7f94b9c671159ec823c7774967c878cc320b392e58acda1a`.
+
+A second `tidefs/tidefs@ea1c26be` test forked both arms from the **same**
+first-cut images. Before either resumed writing, the rebuilt survivor
+still selected the original 231,611-byte inventory but had appended
+1,460,637 bytes of framed records in the same window. The blank
+replacement selected a serial descriptor chain with no inventory
+checkpoint. The healthy pair spent both reservations and recovered all
+acknowledged bytes and zero balances after the second cut. The rebuilt
+pair again recovered both balances and prefixes, then returned `ENOSPC`,
+this time in file 0 at offset 4,734,976. The read-only image comparison
+measures framing and selected metadata, not the live placement quote.
+Capture the rejected claim and per-member append and checkpoint staging
+operands at refusal before changing allocation or reservation policy.
+
+| Matched test artifact | SHA-256 |
+| --- | --- |
+| Before-resume image check | `e19650ae2b6fac09411b1ecf96a8ae43e28d2c3487705965664840b43d470c6c` |
+| Matched resume log | `abacdb37b32af2f984d9829dc6f85fdaa54af155916f0b8d99d5e2d1e3d4d0cb` |
+| Rebuilt refusal console | `4e2fe1232998540573f72003af5b97c9977266feffba77d90fd2c57a367820cf` |
 
 The earlier `debaa3c4` package passed the [blank and partial replacement cuts](../validation/power-cut/README.md#missing-mirror-member-cut-during-rebuild)
 on 128 MiB members. A fresh recovery-only mount refused a different target
