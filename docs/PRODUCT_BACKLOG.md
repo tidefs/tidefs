@@ -37912,6 +37912,13 @@ With 12, takeover, overwrite and rename fit, and the full voter reopened.
 A separate journal test crossed the replay batch boundary with retries,
 conflicts and a refusal. Only the two original edits consumed space.
 
+**Taken — session 6952, bound the first append refill during replay.**
+Keep room for a second interrupted overwrite retry when two attempts fit
+beyond the abandoned window. Check the same pending edit across two cuts
+and a one-frame shortfall. Scope: `tidefs-local-member` voter windows,
+local allocator proofs, cluster protocol and clustered filesystem tests.
+This bounds physical loss on retry, not yet precommit admission.
+
 **Open — clustered FUSE follower replay capacity.** Fund the cold path in
 [the admission design](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits).
 An interrupted publication or damaged seal can still force a voter to
