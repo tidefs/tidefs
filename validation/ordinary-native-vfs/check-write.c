@@ -68,6 +68,29 @@ int main(int argc, char **argv)
         REQUIRE(close(fd) == 0 && close(buffered) == 0);
         return 0;
     }
+    if (!strcmp(argv[1], "foldretirenew")) {
+        content(buffered, "Ordinary frZYh FSl!system\n");
+        REQUIRE(close(buffered) == 0);
+        return 0;
+    }
+    if (!strcmp(argv[1], "foldretire") || !strcmp(argv[1], "foldretirefault")) {
+        const int failing = !strcmp(argv[1], "foldretirefault");
+        content(buffered, new);
+        fd = open(argv[2], O_RDWR | O_DSYNC | O_CLOEXEC);
+        REQUIRE(fd >= 0);
+        if (failing) {
+            char byte;
+            REQUIRE(pwrite(fd, "!", 1, 18) == -1 && errno == EIO);
+            REQUIRE(pread(buffered, &byte, 1, 0) == -1 && errno == EIO);
+            REQUIRE(fdatasync(fd) == -1 && errno == EIO);
+        } else {
+            REQUIRE(pwrite(fd, "!", 1, 18) == 1);
+            REQUIRE(fdatasync(fd) == 0);
+            content(buffered, "Ordinary frZYh FSl!system\n");
+        }
+        REQUIRE(close(fd) == 0 && close(buffered) == 0);
+        return 0;
+    }
     if (!strcmp(argv[1], "fault") || !strcmp(argv[1], "partial")) {
         char byte;
         content(buffered, old);

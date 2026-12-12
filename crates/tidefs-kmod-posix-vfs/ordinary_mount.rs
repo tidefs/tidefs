@@ -97,6 +97,7 @@ fn verify_root(
             &root,
             namespace.max_data_version(),
             head,
+            if ranges.is_empty() { head } else { 0 },
             ranges,
         )?;
         Ok((namespace, write::Ranges::default(), Some(writer)))

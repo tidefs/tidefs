@@ -55,6 +55,8 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra=""):
     marker = {'cut': 'M3:ordinary-native-write-ack',
               'publishfault': 'M3:ordinary-block-publication-fenced',
               'foldcut': 'M3:ordinary-fold-before-head-retire',
+              'foldretire': 'M3:ordinary-foldretire-cut',
+              'foldretirefault': 'M3:ordinary-foldretirefault-cut',
               'resumezero': 'M3:ordinary-native-resume-ack',
               'resumeone': 'M3:ordinary-native-resume-ack',
               'fault': 'M3:ordinary-native-write-fenced',
@@ -370,6 +372,32 @@ def selected_before_retirement(disk):
         f'old-root={root} selected-root={new_root} active-head={head} '
         f'append-stop={stop} restored-export-labels={labels != clean_labels}\n')
     boot(arm, 'inline', 'foldchecked')
+    broken = work / 'after-head-before-reuse.raw'
+    sp.run(['cp', '--sparse=always', arm, broken], check=True)
+    config = evidence / 'fold-head-retired.conf'
+    config.write_text('[set-state]\nevent = "flush_to_disk"\nstate = "1"\nnew_state = "2"\n'
+                      '[inject-error]\nevent = "write_aio"\nerrno = "5"\nstate = "2"\n')
+    output = boot(broken, 'inline', 'foldretirefault', fault=f'blkdebug:{config}:{broken}')
+    assert 'I/O error, dev vda' in output
+    with broken.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        assert all(media[o:o + 80] == new for o in slots)
+        assert media[stop:stop + 12] == b'VLOSREC1\3\0\2\0'
+        assert media[stop + 56:stop + 88] == key and u64(media, stop + 24) == 0
+        assert media[stop + 224:stop + 320] == bytes(96)
+    boot(broken, 'inline', 'foldchecked', 'fold-retire-fault-reopen')
+    broken.unlink()
+    boot(arm, 'inline', 'foldretire')
+    with arm.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        assert all(media[o:o + 80] == new for o in slots)
+        assert all(media[stop + i * 224:stop + i * 224 + 12] == b'VLOSREC1\3\0\2\0'
+                   for i in range(65))
+        reused = stop + 65 * 224
+        head_new = staged(media, reused, 0, 18, b'!')
+        assert media[head_new + 56:head_new + 88] == key
+        assert u64(media, head_new + 24) == 8 and u64(media, head_new + 96) == 1
+        (evidence / 'fold-slot-reuse.txt').write_text(
+            f'old-head-tombstone={stop} reused-payload={reused} new-head={head_new} new-head-value=1\n')
+    boot(arm, 'inline', 'foldretirenew')
     arm.unlink()
 
 

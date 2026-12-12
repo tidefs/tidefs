@@ -289,6 +289,28 @@ foldcut)
     tidefsctl filesystem mount "$target" /child
     $bb cat /owner.log
     exit 18;;
+foldretire|foldretirefault)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
+    /bin/check-write "$phase" /native/subdir/ordinary
+    echo "M3:ordinary-$phase-cut"
+    while :; do $bb sleep 1; done;;
+foldretirenew)
+    $bb sha256sum "$f" >/before
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --read-only
+    /bin/check-write foldretirenew /native/subdir/ordinary
+    $bb umount /native
+    tidefsctl pool export "$p" --owner kernel
+    $bb sha256sum -c /before
+    import
+    /bin/check-write foldretirenew /child/subdir/ordinary
+    export_pool
+    echo M3:ordinary-named-foldretirenew-verified;;
+
 foldchecked)
     $bb sha256sum "$f" >/before
     $bb insmod /vfs.ko

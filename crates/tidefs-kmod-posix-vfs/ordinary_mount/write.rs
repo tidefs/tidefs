@@ -17,6 +17,7 @@ pub(super) struct Writer {
     // predecessors, so FUSE can fold the selected prefix into one commit.
     generation: u64,
     next_entry_id: u64,
+    covered_head: u64,
     ranges: Ranges,
     fenced: bool,
 }
@@ -37,6 +38,7 @@ impl Writer {
         root: &wire::Commit,
         max_data_version: u64,
         next_entry_id: u64,
+        covered_head: u64,
         ranges: Ranges,
     ) -> Result<Self> {
         let generation = target_generation(root, max_data_version)?;
@@ -46,6 +48,7 @@ impl Writer {
             root: anchor(root),
             generation,
             next_entry_id,
+            covered_head,
             ranges,
             fenced: false,
         })
@@ -82,13 +85,40 @@ impl Writer {
         timestamp: u64,
     ) -> Result<()> {
         self.check()?;
-        if self.next_entry_id == MAX_RANGES as u64 {
-            return Err(code::ENOSPC);
-        }
         if bytes.is_empty() || bytes.len() > MAX_BYTES {
             return Err(unsupported());
         }
         let base = ns.overwrite_base(inode, start, bytes.len())?;
+        let mut saved = KVVec::from_elem(0, bytes.len(), GFP_KERNEL)?;
+        saved.as_mut_slice().copy_from_slice(bytes);
+        if self.covered_head != 0 {
+            let mut keys = KVVec::new();
+            for entry in 0..self.covered_head {
+                keys.push(
+                    metadata_key(self.id, &wire::intent_entry_name(entry)),
+                    GFP_KERNEL,
+                )?;
+                keys.push(
+                    metadata_key(self.id, &wire::intent_data_name(entry)),
+                    GFP_KERNEL,
+                )?;
+            }
+            let head = [metadata_key(self.id, wire::INTENT_HEAD_NAME)];
+            let mut started = false;
+            let result = self
+                .cursor
+                .delete_raw(member, &head, &mut started)
+                .and_then(|()| self.cursor.delete_raw(member, &keys, &mut started));
+            if let Err(error) = result {
+                self.fenced = started;
+                return Err(error);
+            }
+            self.covered_head = 0;
+            self.next_entry_id = 0;
+        }
+        if self.next_entry_id == MAX_RANGES as u64 {
+            return Err(code::ENOSPC);
+        }
         let entry_id = self.next_entry_id;
         let entry = wire::sync_range_intent(
             entry_id,
@@ -103,10 +133,8 @@ impl Writer {
             [base, self.generation],
         );
         let head = (entry_id + 1).to_le_bytes();
-        // Allocate and stage before I/O while the caller holds its mount
-        // lock. A failed append removes the unpublished in-memory patch.
-        let mut saved = KVVec::from_elem(0, bytes.len(), GFP_KERNEL)?;
-        saved.as_mut_slice().copy_from_slice(bytes);
+        // Stage before publishing the new head. A failed append removes the
+        // unpublished in-memory patch.
         self.ranges.0.push(
             Range {
                 inode,
@@ -174,6 +202,10 @@ pub(super) fn read_head(objects: &Objects<'_>, id: [u8; 16]) -> Result<u64> {
 }
 
 impl Ranges {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub(super) fn read_selected(
         objects: &Objects<'_>,
         id: [u8; 16],

@@ -47,3 +47,24 @@ Proof.
 Qed.
 End Retirement.
 Print Assumptions no_uncovered_entry_can_be_retired.
+
+Section Reuse.
+Variable covered : bool.
+Variable old_head : nat.
+Inductive Step := BeforeRetire | HeadSealed | CleanupSealed | NewHeadSealed.
+Definition readable_head s :=
+  match s with
+  | BeforeRetire => old_head
+  | HeadSealed | CleanupSealed => 0
+  | NewHeadSealed => 1
+  end.
+Definition allowed s :=
+  match s with BeforeRetire => True | _ => covered = true end.
+Definition reuses_slot_zero s :=
+  match s with NewHeadSealed => True | _ => False end.
+Theorem reuse_requires_covered_and_hidden_old_slots s :
+  allowed s -> reuses_slot_zero s ->
+  covered = true /\ readable_head HeadSealed = 0 /\ readable_head s = 1.
+Proof. now destruct s. Qed.
+End Reuse.
+Print Assumptions reuse_requires_covered_and_hidden_old_slots.

@@ -46,6 +46,34 @@ impl<'a> Frame<'a> {
         })
     }
 
+    pub(crate) fn delete(
+        at: u64,
+        sequence: u64,
+        epoch: u64,
+        key: [u8; 32],
+    ) -> Result<Frame<'static>> {
+        let payload = &[];
+        let header = Header {
+            format_version: wire::RECORD_FORMAT_VERSION,
+            raw_window_epoch: epoch,
+            raw_receipt_parent: None,
+            raw_receipt_prepared: false,
+            kind: RecordKind::Delete,
+            sequence,
+            key,
+            payload_len: 0,
+            payload_checksum: wire::checksum64(payload),
+            compression_algorithm: 0,
+        };
+        let range = wire::checked_record_range(header.format_version, 0, at).ok_or(code::ENOSPC)?;
+        Ok(Frame {
+            at,
+            header,
+            range,
+            payload,
+        })
+    }
+
     #[inline(never)]
     pub(crate) fn copy(&self, out: &mut [u8]) -> Result<()> {
         let mut header = [0; wire::RECORD_HEADER_LEN];
