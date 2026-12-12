@@ -128,7 +128,7 @@ The uninstrumented consumer binary matches the earlier `d18cfa27` trial.
 | OpenZFS zvol | 2.199 s | 30.206 s | 0.290 ms | 2.787 ms |
 
 Across the three pairs, time inside `fdatasync` explains 94.54–95.06%
- of the extra TideFS elapsed time. The diagnostic series had 2.67% and
+of the extra TideFS elapsed time. The diagnostic series had 2.67% and
 3.84% lower median throughput than the uninstrumented series; total p95
 was 6.74% and 5.15% higher, respectively. These separate runs do not isolate
 the cost of instrumentation from run-to-run variation. Use the default
@@ -142,3 +142,42 @@ work is responsible. No barrier or runtime code changed.
 | Default sustained log | `6ec691d383e3b1afe6e95c62dcf15ae2c9871baa714b31ee02ea254063d8cfca` |
 | Diagnostic sustained log | `573bac9e7068d8c6190bd9f72c3673a3dc49a414769f64f2692955a221a1b35f` |
 | Rocq check log | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
+
+<a id="offline-verified-b9c0b688-member-io"></a>
+
+## Guest member I/O during `fdatasync`
+
+Add `--profile smoke --member-trace` to the same runner command. This
+starts a trace only in the disposable write guest and uses the ordinary
+consumer binary, not `--phase-breakdown`. The host cuts the whole guest
+with its descriptor still open. On the offline-verified `b9c0b688` CLI,
+three independent pairs completed 64 overwrites and recovered all 16,384
+pages per arm. The final two used the stricter trace-text event-count
+check; both first-pair traces also pass that check on replay. The
+untraced smoke recovered exact bytes on both arms too.
+
+Each entry below is a sum across the 64 application sync intervals, in
+milliseconds. Concurrent requests on either backing member count once.
+Flush overlap is a subset of member overlap, not an additional cost.
+
+| Pair | TideFS sync | Member overlap | Flush overlap | No member request in flight | OpenZFS sync | Member overlap | Flush overlap | No member request in flight |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 353.096 | 220.693 | 137.532 | 132.403 | 146.851 | 107.873 | 74.937 | 38.978 |
+| 2 | 339.559 | 216.459 | 136.791 | 123.100 | 145.110 | 105.896 | 73.803 | 39.214 |
+| 3 | 320.958 | 204.233 | 129.096 | 116.725 | 145.228 | 107.773 | 74.897 | 37.455 |
+
+In each pair, 54.7–56.9% of the extra TideFS sync time overlapped
+an issued member request. Each member received 196 writes, 136 pure
+flushes and one read during TideFS sync windows, versus 64 writes and 64
+flushes on OpenZFS. The remainder is not a CPU measure: it also includes
+work or waiting before requests are issued and between completions. This
+captures guest-visible issue and completion, not physical media timing,
+and the short sample does not quantify sustained checkpoint costs.
+Neither the default benchmark nor runtime barriers changed.
+
+`MirroredMemberOverlap.v` proves the interval accounting bound and
+partition under complete intervals. The Linux runner checks trace loss,
+matched issue and completion, all successful consumer syncs, and cold
+readback. Neither supplies a proof that every overlapping request is
+causal. Missing, duplicate and lossy trace events were rejected on
+replay. Evidence manifest SHA-256: `bc495541880b1a1a0b63ec7c4e5c0acb43387c1231dc1b571750247e737def3e`.

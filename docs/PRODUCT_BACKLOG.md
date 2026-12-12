@@ -2777,12 +2777,14 @@ failed. About 95% of the diagnostic's extra TideFS time was inside
 barrier order or the acknowledgment floor. Session six owns publisher
 changes. Reuse the sustained fixture to qualify a fix.
 
-**Taken — session four, member I/O during mirrored `fdatasync`.**
-Correlate the existing guest's application sync intervals with backing
-member I/O on both sides of the matched comparison. Keep the default
-benchmark untouched; reject incomplete trace windows and report overlap
-rather than assigning all sync time to media. This is diagnostic work.
-Session six retains mirrored publisher changes.
+**Measured — member I/O during mirrored `fdatasync`.** Three
+[matched guest smoke pairs](../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-member-io)
+on offline-verified `b9c0b688` recovered all bytes. Issued backing-member
+requests overlapped about 55–57% of the extra TideFS sync time; the rest
+fell outside those intervals. Do not equate that remainder with CPU or
+with any single publisher stage. Session six retains publisher changes;
+qualify any reduction in the ordered publication stages with the
+unchanged sustained fixture and the mirrored failure cuts.
 
 <a id="combined-offline-local-recovery-on-b9c0b688"></a>
 ### Combined offline local recovery on `b9c0b688`
@@ -5846,6 +5848,13 @@ followed by a new payload and entry at slot zero and a head of one, with
 the same selected root. Both native VFS and FUSE read the new byte and
 matched the whole-file digest. This does not show native root publication,
 active-label recovery, or physical power-loss durability.
+
+Session four independently ran the same fault and slot-reuse boundaries
+on the empty-receiver install at `tidefs/tidefs@5f3c814167defaee193b93c3e65265438a7dccb8`.
+The selected birth stayed at 280 after the fault. The successful write
+retired the covered head before using slot zero; native and FUSE both
+verified exact bytes after the cut. Qualification log SHA-256:
+`5fdfe50d1b18b57653302d38194e24353833b1bee757f4a883d0ea4d4288570e`.
 
 Evidence: authorized Proxmox guest `tidefs-dev-b851`,
 `m3-native-fold-retire-master.SntOlY` under the session b851 dataset trial
