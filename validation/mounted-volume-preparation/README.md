@@ -114,6 +114,34 @@ admission rule; the carrier tests verify the kernel and owner behavior.
 | Installed root remount | `8c8b58eb7c273faad68ea246c5223b1f2645fc24e2b19b318a09d49fe78fcc84` |
 | Installed exit-on-unmount | `ff4356931ec1cf156deee01fa25d35b96dc0a546b9a86e0535fc6dd043dc7931` |
 
+### External FUSE child unmount
+
+Run `fuse-child-remount` with the installed CLI in a private mount namespace.
+The root owner starts with `--exit-on-unmount`. After the child syncs a file,
+its duplicate mount refuses. Linux `umount` of the child leaves the root
+serving. A temporary mount at the child's old path survives another refusal.
+Once that path is clear, the same owner mounts the child at a new path and
+reads the synced bytes. Clean export and fresh import also preserve them.
+
+The `tidefs/tidefs@6c47b9c14` control refused that final mount because the
+child was still registered. The default `tidefs/tidefs@4068b1592` package
+passed on Linux `7.0.0-44-generic`. Root remount, root exit on unmount, root
+and child abort, teardown sync `EIO`, and mixed allocation-receipt overlap
+also passed. Abort and teardown errors still leave the label `ACTIVE` until
+successful recovery. `MixedCarrierExport.v` checks which detached carrier
+may be replaced; the Linux tests supply the mount and close observations.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `a686b308c0d8e1d04681b0a4da81271173436aaaf4acd92b95adf24713efcc4f` |
+| Installed CLI | `55cb55d39f9ec9762b52a69eefa5168a899107100f83ae99ecca703238e6e1b6` |
+| Installed package NAR | `sha256-kVyyTKjKIuHHgTi0H/QlBUlk4ZT58nkv2jQtl/1soLI=` |
+| Control refusal | `f59bbfb5f819dbda34ab8cb24d1e15b7a4abe58a4ed59cd8b4f05b787d8545c0` |
+| Installed child remount | `283c666c1848edd04e9cc7d95474226049608cef7d0a2dc2025a6d8c092f1fc2` |
+| Installed child abort | `609d59d28cc9655d1aea573e75e528395f24ac4e300a7686d3fcc88ff6b99ea1` |
+| Installed root abort | `b5dfffdf46e7c9599ba6eb31a885ba67389efeffe58497e72bdaa55d0257342d` |
+| Installed teardown sync error | `13f388dafe372749b4e9655c5e1ee55fdd38defb51460ddd18f191b999742834` |
+
 ### FUSE teardown sync error
 
 Run `fuse-destroy-sync-error` on a disposable Linux host in a private mount

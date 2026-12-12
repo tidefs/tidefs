@@ -3565,10 +3565,13 @@ root, a replacement mount, or a failed close still prevents remount.
 The [installed regression](../validation/mounted-volume-preparation/README.md#external-fuse-root-unmount)
 verified exact bytes, fresh reopen, and unchanged `--exit-on-unmount`.
 
-**Taken — session six, remount a named child after clean Linux unmount.**
-Reuse the root carrier's detached-session check and the ordinary child
-close path. Keep active or replacement mounts intact; a failed child close
-must still reach the caller and prevent a clean export.
+**Shipped — remount a named child after clean Linux unmount.** After
+`umount`, `filesystem mount` can join and close the detached child before
+mounting it again under the same Pool owner. It does not unmount a live
+carrier or a different mount at the former path. The default install from
+`tidefs/tidefs@4068b1592` passed exact child and root reopen, including the
+root-only exit policy. See the [installed lifecycle gate and failure
+checks](../validation/mounted-volume-preparation/README.md#external-fuse-child-unmount).
 
 ### Installed named filesystem lifecycle
 
