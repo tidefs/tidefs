@@ -18190,6 +18190,11 @@ all first reads after invalidation and all eight clean reopens returned
 exact bytes. Charged wait fell 2.7–6.1%, but writer p95 rose in one window.
 This tests invalidation, not capacity eviction. Keep the current policy.
 
+**Taken — snajpagent, measure mounted payload retention at the byte limit.**
+Use the existing same-dataset limit and size the next fill to identify
+the actual victim. Price pressure reads and clean export, and check the
+synced writer separately. No release policy change.
+
 The [adaptive serving payback design](design/foreground-storage-redesign.md#measure-payback-before-changing-the-serving-path)
 uses matched, completed demand and a positive margin before proposing
 optional retention, a read grant, or a tier move. It keeps tail latency,
