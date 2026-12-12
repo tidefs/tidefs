@@ -3758,13 +3758,12 @@ the owner is already read-only. The default package from
 `tidefs/tidefs@e0fe3089d` passed the [installed refusal and read-only
 reopen gate](../validation/mounted-volume-preparation/README.md#repeat-a-read-only-pool-import).
 
-**Taken — session six, retain a detached local FUSE carrier on admin timeout.**
-On the default `tidefs/tidefs@9052530a` package a private mount namespace kept
-its root FUSE alias readable after the original path was unmounted. Export
-waited more than four seconds until the alias was removed. Bound the admin
-wait after normal unmount, retain the carrier and Pool if it has not finished,
-and retry the close after the last reference is removed. Do not abort the
-alias, unmount outside the owner namespace, or claim a clean export on timeout.
+**Installed — local FUSE drain returns a retryable error.** If the normal
+unmount detaches the original path but the FUSE session stays live, managed
+`pool export` and `filesystem unmount` retain the carrier and Pool and report
+that it is still draining. Remove any remaining mount or reference and
+retry. The [foreign-namespace root and child gate](../validation/mounted-volume-preparation/README.md#drain-a-detached-local-fuse-carrier)
+passed on the default `tidefs/tidefs@242efb72c` package.
 
 **Shipped — Pool export refuses a FUSE bind mount visible to the owner.**
 The Linux owner checks all registered FUSE superblocks before detaching

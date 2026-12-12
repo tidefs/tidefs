@@ -216,6 +216,34 @@ or an external mount racing the check.
 | Control export timeout | `008e9fae02e1b0274eacfd58f90c77a1d5240cd80ed9bd2bfb5a479f40a20e56` |
 | Installed refusal and retry | `09549e11dda4816506248f5be81f6a69a7cadc85ed272577ffc39e4753c8f5d5` |
 
+### Drain a detached local FUSE carrier
+
+Run `fuse-detached-drain` with the installed package in a private mount
+namespace. A second namespace keeps a bind mount after `pool export`
+detaches the original root, and in a separate case after `filesystem
+unmount` detaches the named child. Each request returns a retryable error
+within the fixture's four-second deadline. The same owner remains live, a
+retry leaves a replacement `tmpfs` at the old path untouched, and the bind
+mount can still write and sync. Remove the alias and retry. Clean export
+and a fresh import recover the exact bytes synced after the timeout.
+
+The `tidefs/tidefs@9052530a` control detached the original root but did not
+reply within four seconds. The default `tidefs/tidefs@242efb72c` package
+passed on Linux `7.0.0-44-generic`. Same-namespace alias refusal, root and
+child remount, root exit on unmount, teardown `EIO`, child FUSE abort, mixed
+allocation-receipt overlap, and ublk deadline admission also passed.
+`MixedCarrierExport.v` checks when a detached session can be taken for join.
+The runtime bounds the managed admin wait for session termination, not
+normal unmount itself, all storage teardown, or signal-driven shutdown.
+
+| Evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `a100e8e047b93f61381dc13224cfc93f5aac7aa469ab9c4f41dd0f83ca5aff7c` |
+| Installed CLI | `85e2188c50549c5ae3c322fc9bc9593e5277748c70caded874559a7715fce992` |
+| Installed package NAR | `sha256-/bjYN2Z1Cv71QFtBQ6lY5P+tY+zpx4bLKsuGIF/rzS0=` |
+| Control admin timeout | `c8840ccac686e86107004f05ccb2f7da10d26d068d472e92deceab03735cabf5` |
+| Installed refusal, retry, and reopen | `31acff2e476595677226fb5f8a0859cca45077db741cf2078d85ea335a7daf9e` |
+
 ### ublk drain deadline admission
 
 Run `named-ublk-drain-deadline` with the installed package in a private
