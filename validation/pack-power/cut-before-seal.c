@@ -106,6 +106,31 @@ static ssize_t write_at(int fd, const void *buf, size_t count, off64_t offset)
 {
     const char *target = getenv("TIDEFS_TEST_CUT_SEAL");
     const char *point = getenv("TIDEFS_TEST_CUT_POINT");
+    if (point && !strcmp(point, "bank-full-tail")) {
+        if (target && count == 4096 && offset == strtoll(target, NULL, 10)) {
+            int prior = open("/run/bank-cut-prior", O_RDONLY | O_CLOEXEC);
+            if (prior >= 0) {
+                char digest[65];
+                char proc[64], path[128];
+                snprintf(proc, sizeof(proc), "/proc/self/fd/%d", fd);
+                ssize_t len = readlink(proc, path, sizeof(path) - 1);
+                if (len < 0 || read(prior, digest, 64) != 64)
+                    _exit(88);
+                path[len] = '\0';
+                digest[64] = '\0';
+                close(prior);
+                // Every staged frame is already stable. Do not write or sync.
+                if (!strcmp(path, "/member/data")) {
+                    dprintf(STDERR_FILENO, "POWER-CUT %s %s\n", point, digest);
+                    for (;;)
+                        pause();
+                }
+            } else if (errno != ENOENT) {
+                _exit(88);
+            }
+        }
+        return syscall(SYS_pwrite64, fd, buf, count, offset);
+    }
     int reorder = point && !strcmp(point, "replayable-primary-order");
     size_t minimum = reorder || (point && !strcmp(point, "replayable-checkpoint-error")) ? 4096 : 4097;
     if (target && count >= minimum && offset == strtoll(target, NULL, 10)) {

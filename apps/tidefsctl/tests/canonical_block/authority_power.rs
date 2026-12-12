@@ -24,6 +24,124 @@ const REUSE_OFFSET: u64 = 16384;
 const IMAGE_BYTES: usize = 20480;
 const SNAPSHOT: [u8; 16] = [0xab; 16];
 
+#[test]
+#[ignore = "requires the isolated two-disk pack-power guest"]
+fn pack_bank_takeover_after_unsealed_tail() {
+    const BASE: u64 = 9;
+    const FOLLOW: u64 = 16384;
+    let tmp = tempfile::tempdir().unwrap();
+    fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let sock = tmp.path().join("job.sock");
+    let f = Fixture {
+        _dir: tmp,
+        member: "/member/data".into(),
+        tier: "/tier/packs".into(),
+        sock,
+        // Six genesis/create frames, five per write, three for the move,
+        // and two for capture. The unacknowledged write spends the last five.
+        size: 2 * LABEL_AREA_BYTES + 31 * 4096,
+    };
+    let point = "bank-full-tail";
+    let pack = f.tier.join("tidefs-bank-0.tpack");
+    let mut image = vec![0; IMAGE_BYTES];
+    image[..4096].fill(0x74);
+    image[8192..12288].fill(0x51);
+    let mut snapshot = vec![0; IMAGE_BYTES];
+    snapshot[..4096].fill(0x35);
+
+    if let Ok(digest) = std::env::var("TIDEFS_TEST_POWER_DIGEST") {
+        assert_eq!(root(&f, BASE), digest);
+        let reader = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+        let view = reader.recover_pool(BASE).unwrap();
+        assert_eq!(view.stamp().generation.get(), BASE);
+        assert_eq!(view.missing_root_copies(), Some(0));
+        assert_eq!(view.read_volume(VOL, 0, IMAGE_BYTES).unwrap(), image);
+        assert_eq!(view.read_volume_snapshot(VOL, SNAPSHOT, 0, IMAGE_BYTES).unwrap(), snapshot);
+        let budget = view.inspect_append_recovery().unwrap();
+        assert_eq!(view.remaining_append_bytes(), 5 * 4096);
+        assert_eq!(budget.abandoned_prefix_bytes, view.remaining_append_bytes());
+        assert_eq!(budget.post_takeover_append_bytes, None);
+        let prior = reader.recover_root(BASE).unwrap();
+        drop(reader);
+        let original = fs::read(&f.member).unwrap();
+        let sealed = fs::read(&pack).unwrap();
+        crate::ublk::expect_refused(f.command(BASE, &"00".repeat(32)), "RootDigestMismatch");
+        assert_eq!(fs::read(&f.member).unwrap(), original);
+
+        let (srv, device, direct) = f.attach(BASE, &digest);
+        let reader_bytes = fs::read(&f.member).unwrap();
+        let at = tidefs_canonical_frame::root_wire::slot_offset(BASE + 1) as usize;
+        let Decoded::Present { descriptor, .. } = decode(&reader_bytes, at, BASE + 1) else {
+            panic!("takeover did not publish an authenticated successor");
+        };
+        assert_eq!(descriptor.generation.get(), BASE + 1);
+        assert_eq!(descriptor.parent, prior.stamp.digest);
+        assert_eq!(descriptor.refs[0].digest, prior.roots.catalog.frame.digest);
+        assert_eq!(descriptor.refs[2].digest, prior.roots.lifecycle.frame.digest);
+        let alloc = descriptor.refs[1].offset as usize;
+        assert!(alloc < (f.size - LABEL_AREA_BYTES - budget.abandoned_prefix_bytes) as usize);
+        assert_ne!(alloc as u64, prior.roots.allocator.offset);
+        assert_ne!(reader_bytes[alloc..alloc + 4096], original[alloc..alloc + 4096]);
+        let mut actual = vec![0; IMAGE_BYTES];
+        device.read_exact_at(&mut actual, 0).unwrap();
+        assert_eq!(actual, image);
+        write_under_pressure(&direct, FOLLOW, 0x86);
+        direct.sync_all().unwrap();
+        image[FOLLOW as usize..].fill(0x86);
+        device.read_exact_at(&mut actual, 0).unwrap();
+        assert_eq!(actual, image);
+        drop(direct);
+        drop(device);
+        stop_export(srv);
+        let reader = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+        let view = reader.recover_pool(BASE + 2).unwrap();
+        assert_eq!(view.stamp().generation.get(), BASE + 2);
+        assert_eq!(view.remaining_append_bytes(), 0);
+        assert_eq!(view.read_volume(VOL, 0, IMAGE_BYTES).unwrap(), image);
+        assert_eq!(view.read_volume_snapshot(VOL, SNAPSHOT, 0, IMAGE_BYTES).unwrap(), snapshot);
+        assert_eq!(fs::read(pack).unwrap(), sealed);
+        console(&format!("COLD-CHECKED {point} generation={} allocator={alloc} abandoned={}", BASE + 2, budget.abandoned_prefix_bytes));
+        return;
+    }
+
+    fs::create_dir(&f.tier).unwrap();
+    fs::set_permissions(&f.tier, fs::Permissions::from_mode(0o700)).unwrap();
+    let vol = f.provision_with_slots(Some(2));
+    let (_srv, _device, direct) = f.attach_with(
+        vol["generation"].as_u64().unwrap(),
+        vol["root_digest"].as_str().unwrap(),
+        |cmd| {
+            let offset = f.size - LABEL_AREA_BYTES + tidefs_canonical_frame::root_wire::slot_offset(BASE + 1);
+            cmd.env("LD_PRELOAD", "/cut-before-seal.so")
+                .env("TIDEFS_TEST_CUT_POINT", point)
+                .env("TIDEFS_TEST_CUT_SEAL", offset.to_string());
+        },
+    );
+    direct.write_all_at(&Page([0x35; 4096]).0, 0).unwrap();
+    let status = f.job("status", None);
+    let token = status["instance"].as_str().unwrap();
+    f.job("recycle-one", Some(token));
+    let moved = f.wait("complete");
+    f.snap(&"ab".repeat(16), token, moved["generation"].as_u64().unwrap());
+    direct.write_all_at(&Page([0x74; 4096]).0, 0).unwrap();
+    direct.write_all_at(&Page([0x51; 4096]).0, 8192).unwrap();
+    assert_eq!(f.job("status", None)["generation"], BASE);
+    assert!(tidefs_linux_fsverity::enforced(&File::open(pack).unwrap()).unwrap());
+    for path in [Path::new("/member"), Path::new("/tier")] {
+        File::open(path).unwrap().sync_all().unwrap();
+    }
+    fs::write("/run/bank-cut-prior", root(&f, BASE)).unwrap();
+    direct.write_all_at(&Page([0xeb; 4096]).0, FOLLOW).unwrap();
+    panic!("the unsealed write acknowledged before the cut");
+}
+
+use tidefs_canonical_frame::root_wire::Decoded;
+
+fn decode(member: &[u8], at: usize, g: u64) -> Decoded {
+    tidefs_canonical_frame::root_wire::decode(member[at..at + 4096].try_into().unwrap(), ID, g % 2,
+        |bytes| *blake3::hash(bytes).as_bytes()).unwrap()
+}
+
 // A fresh VM receives these observations from the serial console, outside
 // both disks under test. No fixture sync can make a product write durable.
 fn allocation_reused(g: u64, member: &[u8], sources: &[usize]) -> Option<(usize, blake3::Hash)> {
