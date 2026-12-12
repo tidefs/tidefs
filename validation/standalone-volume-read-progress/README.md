@@ -442,6 +442,12 @@ must then publish one generation and all three volumes must reopen exactly.
 With an uninstrumented build, run `--flush-pair fault --first-flush-pair` to
 check that neither request succeeds and both empty predecessors reopen.
 
+To hold a real member sync before the pair starts, replace
+`--hold-pair-encoding` with `--encode-during-sync`. With `--require-overlap`,
+the first encoder must reach its hold before the sync is released, but
+neither request may reply or select a root. Repeat with `--flush-pair fault`
+to verify that the same schedule preserves both empty predecessors.
+
 ## First dirty FLUSH on a volume with no map
 
 Run `validation/mounted-volume-preparation/instrument.py SOURCE flush-semantic`
