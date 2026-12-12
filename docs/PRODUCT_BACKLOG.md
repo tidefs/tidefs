@@ -10770,6 +10770,11 @@ or receipt prevents parent construction; the predecessor stays selected.
 The reader checks the selected receipt generation and accepts a short
 final unit after reopen. No ordinary manifest or FUSE change.
 
+**Taken — shared execution redesign:** derive authenticated plain-unit
+witnesses from the existing dependency seal's verified readback, before
+it is cleared. Private Linux singleton fixture only. No ordinary
+filesystem manifest, seal policy, or FUSE change in this slice.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
