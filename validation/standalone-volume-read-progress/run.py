@@ -25,7 +25,7 @@ ALLOCATION = 64 << 10
 OFFSET = 2 * BLOCK
 ABSENT_LEAF = 1 << 20
 VOLUME_BYTES = 64 << 20
-EDIT_PAIR_BOUNDARIES = {'branch': 256 << 20, 'outer': 64 << 30}
+PAIR_BOUNDARIES = {'branch': 256 << 20, 'outer': 64 << 30}
 
 
 def payload(label):
@@ -605,14 +605,14 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                               TIDEFS_TEST_STALL_RECEIPT_OFFSET=str(receipt_offset))
         held_read = 'allocation receipt' if hold_receipt else 'payload'
         if hold_map or hold_leaf:
-            map_at, leaf_at = map_positions(image, allocation, edit_map_level, leaf_only=bool(pair_boundary),
+            map_at, leaf_at = map_positions(image, allocation, edit_map_level, leaf_only=hold_leaf and bool(pair_boundary),
                                             bottom=flush_primary and edit_map_level != 0)
             node = leaf_at if hold_leaf else map_at
             node_offset = row / 'node-offset'
             node_offset.write_text(str(node))
             probed_env.update(TIDEFS_TEST_STALL_MANIFEST='volume-leaf' if hold_leaf else 'volume-map',
                               TIDEFS_TEST_STALL_MAP_OFFSET=str(node_offset))
-            held_read = ('second volume leaf' if pair_boundary else 'volume leaf' if hold_leaf
+            held_read = ('second volume leaf' if pair_boundary and hold_leaf else 'volume leaf' if hold_leaf
                          else 'bottom volume map' if flush_primary and edit_map_level else 'volume map')
         devices = attach(probed_env, "probe")
         primary_mode = 'flush-fault' if fault_flush_map else 'flush' if flush_primary else 'read'
@@ -858,13 +858,18 @@ if __name__ == "__main__":
                             help='set the primary edit map root level (zero-based)')
         parser.add_argument('--flush-map-level', type=int, choices=(1, 2, 3), default=0,
                             help='hold the bottom predecessor map at the given root level (zero-based)')
-        parser.add_argument('--edit-pair-boundary', choices=EDIT_PAIR_BOUNDARIES,
+        parser.add_argument('--edit-pair-boundary', choices=PAIR_BOUNDARIES,
                             help='hold the second leaf of a six-level edit across 256 MiB or 64 GiB')
+        parser.add_argument('--flush-pair-boundary', choices=PAIR_BOUNDARIES,
+                            help='hold the second bottom map of a four-level FLUSH across 256 MiB or 64 GiB')
         args = parser.parse_args()
-        pair_boundary = EDIT_PAIR_BOUNDARIES.get(args.edit_pair_boundary)
-        if pair_boundary and (not args.edit_primary or args.edit_map_level != 5
-                              or args.primary_blocks != 1 or args.check_range_fallback):
+        if args.edit_pair_boundary and (not args.edit_primary or args.edit_map_level != 5
+                                        or args.primary_blocks != 1 or args.check_range_fallback):
             parser.error('--edit-pair-boundary needs --edit-primary --edit-map-level 5 and no read options')
+        if args.flush_pair_boundary and (not args.flush_primary or args.flush_map_level != 3
+                                         or args.primary_blocks != 1):
+            parser.error('--flush-pair-boundary needs --flush-primary --flush-map-level 3 and the default block count')
+        pair_boundary = PAIR_BOUNDARIES.get(args.edit_pair_boundary or args.flush_pair_boundary)
         if args.edit_map_level and not args.edit_primary:
             parser.error('--edit-map-level requires --edit-primary')
         if args.flush_map_level and not args.flush_primary:
