@@ -2312,10 +2312,10 @@ impl ObservedMemberNode {
 }
 
 impl PreparedMemberNodeWalk {
-    /// Two paths at four map levels can contain six interior nodes in
-    /// addition to the root and two span leaves.
-    pub const MAX_PATH_LEVEL: u8 = 3;
-    pub const MAX_PATH_INTERIOR: usize = 2 * Self::MAX_PATH_LEVEL as usize;
+    /// Two paths share six interior slots in addition to the root and two
+    /// span leaves, even when the map has five levels.
+    pub const MAX_PATH_LEVEL: u8 = 4;
+    pub const MAX_PATH_INTERIOR: usize = 6;
 
     fn read_node(&self, birth: RawReceiptIdentity, digest: [u8; 32]) -> Result<Option<(ObservedMemberNode, Vec<u8>)>> {
         if birth.payload.payload_len > DETACHED_MEMBER_METADATA_LIMIT || birth.receipt.payload_len > 4096 {
@@ -2379,7 +2379,7 @@ impl PreparedMemberNodeWalk {
         Some(children)
     }
 
-    /// Read two paths with at most three interior levels. At each level,
+    /// Read two paths under the fixed node budget. At each level,
     /// select children only from each path's verified parent.
     pub fn read_two_paths(
         self,
@@ -2397,6 +2397,7 @@ impl PreparedMemberNodeWalk {
             let mut next = [None, None];
             for (index, reference) in selected.into_iter().enumerate() {
                 let Some((key, digest)) = reference else { continue; };
+                if count == interior.len() { return None; }
                 if interior[..count].iter().flatten().any(|node| node.birth.payload.key == key) {
                     return None;
                 }

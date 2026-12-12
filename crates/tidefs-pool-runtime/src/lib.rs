@@ -3951,6 +3951,14 @@ struct VolumeLeafRange {
     count: usize,
 }
 
+fn mounted_edit_interior_bound(level: u8, first: u64, second: Option<u64>) -> usize {
+    // At level k, leaf indices with the same prefix above the low k bytes
+    // select the same node. Count holes too: admission must not need I/O.
+    usize::from(level) + second.map_or(0, |second| {
+        (1..=level).filter(|&k| first >> (8 * k) != second >> (8 * k)).count()
+    })
+}
+
 impl<'volume, 'data> CapturedLocalVolumeEdit<'volume, 'data> {
     pub fn prepare(self) -> Result<PlannedLocalVolumeEdit<'volume, 'data>> {
         let Self { mut write, leaves } = self;
@@ -4059,6 +4067,11 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
             let Some(first) = fresh.next() else { return Ok(None); };
             let second = fresh.next();
             if !mounted && second.is_some() {
+                return Ok(None);
+            }
+            if mounted_edit_interior_bound(level, first.index, second.as_ref().map(|range| range.index))
+                > PreparedMemberNodeWalk::MAX_PATH_INTERIOR
+            {
                 return Ok(None);
             }
             self.volume.check_flush_predecessor(runtime, false)?;
@@ -8089,18 +8102,19 @@ mod tests {
 
     #[test]
     fn planned_mounted_two_paths_reject_replaced_second_branch() {
-        for level in 1..=PreparedMemberNodeWalk::MAX_PATH_LEVEL {
-            check_replaced_second_branch(level);
+        for (root_level, split_level) in [(1, 1), (2, 2), (3, 3), (4, 2)] {
+            check_replaced_second_branch(root_level, split_level);
         }
     }
 
-    fn check_replaced_second_branch(level: u8) {
+    fn check_replaced_second_branch(level: u8, split_level: u8) {
         use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
         let id = DatasetId::from_bytes([7; 16]);
-        let boundary = (1_u64 << (level * 8)) * u64::from(BLOCKS);
-        pool.create_volume("vol", id, (boundary + u64::from(BLOCKS)) * BLOCK as u64,
+        let boundary = (1_u64 << (split_level * 8)) * u64::from(BLOCKS);
+        let capacity = ((1_u64 << (level * 8)) + 1) * u64::from(BLOCKS) * BLOCK as u64;
+        pool.create_volume("vol", id, capacity,
             Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
         let mut volume = pool.open_volume_export("vol").unwrap();
         let start = boundary - 1;
@@ -8112,7 +8126,7 @@ mod tests {
         let mut second = map;
         for parent_level in (1..=level).rev() {
             let bytes = load_immutable_ref(pool.pool(), second).unwrap();
-            let digit = u8::from(parent_level == level);
+            let digit = u8::from(parent_level == split_level);
             second = select_volume_map_child(&bytes, parent_level, digit).unwrap().unwrap();
         }
         let write = ClassifiedVolumeWrite::classify(&[2; 2 * BLOCK]);
@@ -8121,7 +8135,7 @@ mod tests {
         else { panic!("expected two pinned branches"); };
         let read = pinned.read();
         let path = read.verified.as_ref().unwrap();
-        assert_eq!(path.branches.iter().flatten().count(), 2 * usize::from(level));
+        assert_eq!(path.branches.iter().flatten().count(), usize::from(level + split_level));
         assert!(path.leaves.iter().all(|leaf| leaf.as_ref().unwrap().birth.is_some()));
         pool.pool_mut().put_with_receipt(DeviceIoClass::Data, second.object_key, b"other bytes").unwrap();
         let root = *pool.dataset_root(id).unwrap();
@@ -8134,6 +8148,24 @@ mod tests {
         assert_eq!(pool.pool().raw_member_next_records(), frontier);
         assert_eq!(*pool.dataset_root(id).unwrap(), root);
         assert_eq!(volume.read_blocks(&pool, start, 1).unwrap(), old[..BLOCK]);
+    }
+
+    #[test]
+    fn planned_mounted_five_level_edit_over_budget_stays_guarded() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        let id = DatasetId::from_bytes([7; 16]);
+        let capacity = ((1_u64 << 32) + 1) * u64::from(BLOCKS) * BLOCK as u64;
+        pool.create_volume("vol", id, capacity, Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        volume.write_blocks(&pool, 0, &[1; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        let boundary = 1_u64 << 24;
+        assert_eq!(mounted_edit_interior_bound(4, boundary - 1, Some(boundary)), 7);
+        let pair = volume.plan_local_write(boundary * u64::from(BLOCKS) - 1,
+            ClassifiedVolumeWrite::classify(&[2; 2 * BLOCK]));
+        assert!(matches!(pair.pin_fresh_leaves(&pool).unwrap(), LocalVolumeLeafAdmission::Guarded(_)));
     }
 
     #[test]
