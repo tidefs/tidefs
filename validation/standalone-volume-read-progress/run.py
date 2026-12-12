@@ -312,7 +312,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -728,7 +728,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             assert published == [[previous + 1] for previous in before], 'both FLUSHes must share one Pool root'
             return
 
-        if hold_receipt or check_receipt or hold_map or hold_leaf:
+        if hold_receipt or check_receipt or hold_map or hold_leaf or hold_payload_assembly:
             allocation, receipt = allocation_positions(image, payload('primary-right' if pair_boundary else 'primary'))
         if hold_receipt:
             receipt_offset = row / 'receipt-offset'
@@ -750,7 +750,11 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             # Use only the private-preparation gate, not the member interposer.
             probed_env = dict(env, TIDEFS_QA_VOLUME_PREPARE=str(row))
             held_read = 'admitted edit copy' if hold_edit_copy else 'first volume-root encoding'
-        hold_decode = hold_edit_decode or hold_read_decode
+        if hold_payload_assembly:
+            allocation_offset = row / 'allocation-offset'
+            allocation_offset.write_text(str(allocation))
+            probed_env['TIDEFS_TEST_STALL_EXACT_READ_OFFSET'] = str(allocation_offset)
+        hold_decode = hold_edit_decode or hold_read_decode or hold_payload_assembly
         if hold_decode:
             decode_gate = row / 'decode-release'
             os.mkfifo(decode_gate, 0o600)
@@ -824,19 +828,20 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             os.write(gate, b"g")
             sibling_resumed = False
             if hold_decode:
+                stage = 'range assembly' if hold_payload_assembly else 'leaf decoding'
                 deadline = start + .5
                 while not (row / 'decode-held').exists() and time.monotonic() < deadline:
                     time.sleep(.005)
-                assert (row / 'decode-held').exists(), 'primary did not reach detached leaf decoding'
+                assert (row / 'decode-held').exists(), f'primary did not reach detached {stage}'
                 sibling_resumed = bool(select([second.stdout], [], [], .6)[0])
-                assert not select([first.stdout], [], [], 0)[0], 'primary replied before decoding'
+                assert not select([first.stdout], [], [], 0)[0], f'primary replied before {stage}'
                 if sibling_resumed:
                     assert second.stdout.readline() == b'resumed\n' and second.wait(timeout=5) == 0
                     selected = raw_selector(image)
                     assert selected is not None and selected[1] and selected[0] > during[0], selected
                 os.write(extra_sync_gate, b'g')
-                assert sibling_resumed == (hold_decode == 'overlap'), 'unexpected checkpoint wake during leaf decoding'
-                print('append-limit sibling ' + ('synced during held decode' if sibling_resumed else 'waited'), flush=True)
+                assert sibling_resumed == (hold_decode == 'overlap'), f'unexpected checkpoint wake during {stage}'
+                print('append-limit sibling ' + (f'synced during held {stage}' if sibling_resumed else 'waited'), flush=True)
             if not expect_refusal and not sibling_resumed:
                 assert select([second.stdout], [], [], 10)[0], 'no synced boundary request after release'
                 assert second.stdout.readline() == b"resumed\n" and second.wait(timeout=5) == 0
@@ -995,6 +1000,8 @@ if __name__ == "__main__":
                                  help='hold clean read span decoding after release of a member leaf read')
         decode_hold.add_argument('--hold-edit-decode', choices=('wait', 'overlap'),
                             help='hold fresh edit decoding after release of a member leaf read')
+        decode_hold.add_argument('--hold-payload-assembly', choices=('wait', 'overlap'),
+                                 help='hold range assembly after release of the exact allocation read')
         parser.add_argument("--primary-blocks", type=int, choices=(1, 8), default=1)
         hold = parser.add_mutually_exclusive_group()
         hold.add_argument("--hold-volume-map", action="store_true",
@@ -1119,9 +1126,14 @@ if __name__ == "__main__":
         if args.hold_read_decode and (args.resume_at < 0 or args.edit_primary or args.zeroout
                                       or args.flush_primary or args.pending_read):
             parser.error('--hold-read-decode requires a clean read and an ordinary --resume-at probe')
-        if args.exhaust_while_pinned and (not args.hold_volume_leaf or args.write_sibling
+        if args.hold_payload_assembly and (args.resume_at < 0 or args.primary_blocks != 8 or args.edit_primary
+                                          or args.zeroout or args.flush_primary or args.pending_read
+                                          or args.hold_volume_leaf or args.hold_volume_map
+                                          or args.hold_allocation_receipt or args.hold_edit_copy):
+            parser.error('--hold-payload-assembly needs an ordinary 8-block --resume-at probe without another hold')
+        if args.exhaust_while_pinned and (not (args.hold_volume_leaf or args.hold_payload_assembly) or args.write_sibling
                 or args.absent_leaf or args.mapped_hole or args.check_range_fallback or args.require_overlap):
-            parser.error('--exhaust-while-pinned requires --hold-volume-leaf without other probes')
+            parser.error('--exhaust-while-pinned requires a leaf or payload hold without other probes')
         if args.absent_leaf and not args.hold_volume_map:
             parser.error('--absent-leaf requires --hold-volume-map')
         if args.mapped_hole and not (args.hold_volume_map or args.hold_volume_leaf):
@@ -1144,4 +1156,4 @@ if __name__ == "__main__":
             args.edit_map_level or args.flush_map_level,
             args.pair_mirror, pair_boundary, args.pending_read, args.hold_edit_copy, args.unseeded_primary,
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
-            PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode)
+            PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly)

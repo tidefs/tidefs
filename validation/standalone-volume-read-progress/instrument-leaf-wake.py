@@ -13,7 +13,7 @@ def insert(path, target, hook):
 
 source = Path(sys.argv[1])
 mode = sys.argv[2] if len(sys.argv) > 2 else 'edit'
-assert mode in ('edit', 'read')
+assert mode in ('edit', 'read', 'payload')
 insert(source / 'apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs',
        '        turn.wait(event, remaining);', '''        if let Some(dir) = std::env::var_os("TIDEFS_QA_LEAF_WAKE") {
             std::fs::File::create(std::path::PathBuf::from(dir).join("turn-waiting"))
@@ -22,6 +22,9 @@ insert(source / 'apps/tidefs-block-volume-adapter-daemon/src/storage_backend.rs'
 ''')
 if mode == 'read':
     target = '        let leaf = match child {\n            Some((birth, bytes)) => Some((birth, volume_ranges::decode(&bytes).ok()?)),'
+    indent = '        '
+elif mode == 'payload':
+    target = '        let mut rows = rows.into_iter();'
     indent = '        '
 else:
     target = '                let leaf = decode_fresh_volume_leaf(bytes).ok()?;'
