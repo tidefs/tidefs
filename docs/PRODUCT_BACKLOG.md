@@ -3129,6 +3129,13 @@ failed. About 95% of the diagnostic's extra TideFS time was inside
 barrier order or the acknowledgment floor. Session six owns publisher
 changes. Reuse the sustained fixture to qualify a fix.
 
+**Taken — session 926a, same-kernel mirrored ublk/zvol comparison on Linux 7.3.8.**
+Make the sustained mirror fixture accept the pinned kernel's built-in ublk
+and boot a matching OpenZFS 2.4.5 reference. Prove seed, durable write, VM
+cut and exact cold read on both carriers. Keep the existing module-backed
+path and the same workload and recovery checks. This is not the native
+package receiver, the mirror publisher implementation or a parity claim.
+
 **Passed — timed ext4 recovery rows over ordinary mirrored ublk.**
 Pinned `generic/047` (fsync and filesystem shutdown) and `generic/057`
 (fsync and dm-flakey replay) passed all three timed attempts on both ext4
