@@ -10624,6 +10624,12 @@ selection. Exact evidence for one operation cannot answer another policy
 or cut. Compare through the same recoverable cut and charge the deferred
 work. No close batching, intent, or runtime behavior changed.
 
+**Taken — shared execution redesign:** exercise a reusable bounded raw
+reader for authenticated plain units. Scope: a private Linux singleton
+fixture with selected witnesses, an exact source pin, and a reply check.
+Keep ordinary FUSE, receipt verification, whole-record scrub, and write
+publication unchanged until the mounted mapping is ready.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
