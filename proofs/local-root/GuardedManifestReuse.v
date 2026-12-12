@@ -125,6 +125,14 @@ Section Write.
     seal_predecessor image version birth checked loaded fresh = fresh.
   Proof. destruct image, version, birth, checked; cbn; intuition discriminate. Qed.
 
+  Theorem allocation_growth_uses_live_reservation
+      {Outcome : Type} (reserve_and_grow : Layout -> nat -> nat -> Outcome)
+      live_unwritten live_quota clean version birth checked loaded fresh :
+    (clean = true -> version = true -> birth = true -> checked = true -> loaded = fresh) ->
+    reserve_and_grow (seal_predecessor clean version birth checked loaded fresh)
+      live_unwritten live_quota = reserve_and_grow fresh live_unwritten live_quota.
+  Proof. intros Same. now rewrite (retained_write_layout_matches_a_fresh_read _ _ _ _ _ _ Same). Qed.
+
   (* A punch needing no old chunk bytes may use the checked layout. The guarded
      writer still determines the effective range from the current file. *)
   Definition punch_layout aligned image version birth checked loaded fresh :=
