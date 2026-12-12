@@ -275,6 +275,9 @@ impl PoolExportCompletion {
             if shutdown.load(Ordering::Acquire) {
                 return Ok(());
             }
+            // Check every carrier before detaching any of them. A visible
+            // alias keeps the FUSE session alive after its original unmount.
+            mounts.refuse_visible_aliases()?;
             // Serialize export and attachment even when there is no primary FUSE session.
             if let Err(error) = mounts.unmount_all() {
                 return combine_completion_results(mounts.close_result(), Err(error));
@@ -322,7 +325,42 @@ impl PoolExportCompletion {
 #[derive(Clone)]
 struct FuseExportUnmount {
     path: PathBuf,
-    mount_id: u64,
+    identity: FuseMountIdentity,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct FuseMountIdentity {
+    id: u64,
+    device: (u32, u32),
+}
+
+#[cfg(target_os = "linux")]
+fn mountinfo_rows(table: &[u8]) -> impl Iterator<Item = (&[u8], &[u8], &[u8], &[u8])> {
+    table.split(|byte| *byte == b'\n').filter_map(|row| {
+        let mut fields = row.split(|byte| *byte == b' ');
+        let id = fields.next()?;
+        let device = fields.nth(1)?;
+        let path = fields.nth(1)?;
+        fields.find(|field| *field == b"-")?;
+        Some((id, device, path, fields.next()?))
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn is_fuse_type(kind: &[u8]) -> bool {
+    kind == b"fuse" || kind.starts_with(b"fuse.")
+}
+
+#[cfg(target_os = "linux")]
+fn mountinfo_number<T: std::str::FromStr>(field: &[u8]) -> Option<T> {
+    std::str::from_utf8(field).ok()?.parse().ok()
+}
+
+#[cfg(target_os = "linux")]
+fn mountinfo_device(field: &[u8]) -> Option<(u32, u32)> {
+    let mut parts = field.splitn(2, |byte| *byte == b':');
+    Some((mountinfo_number(parts.next()?)?, mountinfo_number(parts.next()?)?))
 }
 
 #[cfg(target_os = "linux")]
@@ -331,17 +369,17 @@ impl FuseExportUnmount {
         let path = path
             .canonicalize()
             .map_err(|e| format!("resolve FUSE mount for export: {e}"))?;
-        let mount_id = Self::visible_mount_id(&path)?;
-        Ok(Self { path, mount_id })
+        let identity = Self::visible_mount(&path)?;
+        Ok(Self { path, identity })
     }
 
     fn is_visible(&self) -> bool {
-        Self::visible_mount_id(&self.path).is_ok_and(|id| id == self.mount_id)
+        Self::visible_mount(&self.path).is_ok_and(|identity| identity == self.identity)
     }
 
-    fn visible_mount_id(path: &Path) -> Result<u64, String> {
+    fn visible_mount(path: &Path) -> Result<FuseMountIdentity, String> {
         let table = fs::read("/proc/self/mountinfo").map_err(|e| format!("read mountinfo: {e}"))?;
-        Self::mount_id_from_table(path, &table)
+        Self::mount_from_table(path, &table)
     }
 
     fn mountinfo_path(path: &Path) -> Vec<u8> {
@@ -368,36 +406,44 @@ impl FuseExportUnmount {
         }))
     }
 
-    fn mount_id_from_table(path: &Path, table: &[u8]) -> Result<u64, String> {
+    fn mount_from_table(path: &Path, table: &[u8]) -> Result<FuseMountIdentity, String> {
         let escaped = Self::mountinfo_path(path);
-        let identify = || {
-            let mut found = None;
-            for row in table.split(|byte| *byte == b'\n') {
-                let mut fields = row.split(|byte| *byte == b' ');
-                let Some(id) = fields.next() else { continue };
-                if fields.nth(3) != Some(escaped.as_slice()) {
-                    continue;
-                }
-                let mount_type = fields
-                    .find(|field| *field == b"-")
-                    .and_then(|_| fields.next())?;
-                if found.is_some() || !(mount_type == b"fuse" || mount_type.starts_with(b"fuse.")) {
-                    return None;
-                }
-                found = Some(std::str::from_utf8(id).ok()?.parse::<u64>().ok()?);
+        let mut rows = mountinfo_rows(table).filter(|(_, _, mountpoint, _)| *mountpoint == escaped);
+        let identity = rows.next().and_then(|(id, device, _, kind)| {
+            if !is_fuse_type(kind) || rows.next().is_some() {
+                return None;
             }
-            found
-        };
-        identify().ok_or_else(|| format!("{} is not a single visible FUSE mount", path.display()))
+            Some(FuseMountIdentity { id: mountinfo_number(id)?, device: mountinfo_device(device)? })
+        });
+        identity.ok_or_else(|| format!("{} is not a single visible FUSE mount", path.display()))
+    }
+
+    fn refuse_visible_alias(&self, table: &[u8]) -> Result<(), String> {
+        let escaped = Self::mountinfo_path(&self.path);
+        for (id, device, path, kind) in mountinfo_rows(table) {
+            // Bind mounts of the whole filesystem or a subtree have the
+            // same superblock device, not necessarily the same mount ID.
+            if is_fuse_type(kind) && mountinfo_device(device) == Some(self.identity.device)
+                && (path != escaped || mountinfo_number(id) != Some(self.identity.id))
+            {
+                return Err(format!(
+                    "FUSE mount at {} also appears at {}; remove the alias before unmounting",
+                    self.path.display(), String::from_utf8_lossy(path),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn unmount(&self) -> Result<(), String> {
-        if Self::visible_mount_id(&self.path)? != self.mount_id {
+        let table = fs::read("/proc/self/mountinfo").map_err(|e| format!("read mountinfo: {e}"))?;
+        if Self::mount_from_table(&self.path, &table)? != self.identity {
             return Err(format!(
                 "FUSE mount at {} was replaced; refusing export",
                 self.path.display()
             ));
         }
+        self.refuse_visible_alias(&table)?;
         let errno = match rustix::mount::unmount(
             self.path.as_path(),
             rustix::mount::UnmountFlags::NOFOLLOW,
@@ -638,8 +684,8 @@ impl SecondaryFilesystemMounts {
         }
         let Ok(table) = fs::read("/proc/self/mountinfo") else { return (None, paths); };
         let visible = |mount: &FuseExportUnmount| {
-            FuseExportUnmount::mount_id_from_table(&mount.path, &table)
-                .is_ok_and(|id| id == mount.mount_id)
+            FuseExportUnmount::mount_from_table(&mount.path, &table)
+                .is_ok_and(|identity| identity == mount.identity)
         };
         for mount in &self.mounts {
             if !mount.session.guard.is_finished() && visible(&mount.unmount) {
@@ -650,6 +696,15 @@ impl SecondaryFilesystemMounts {
             .filter(|mount| visible(mount))
             .map(|mount| mount.path.display().to_string());
         (primary, paths)
+    }
+
+    fn refuse_visible_aliases(&self) -> Result<(), String> {
+        let mut carriers = self.primary_mount.iter().chain(self.mounts.iter().map(|mount| &mount.unmount)).peekable();
+        if carriers.peek().is_none() {
+            return Ok(());
+        }
+        let table = fs::read("/proc/self/mountinfo").map_err(|e| format!("read mountinfo: {e}"))?;
+        carriers.try_for_each(|mount| mount.refuse_visible_alias(&table))
     }
 
     fn sole_writable_root_is_serving(&self) -> bool {
@@ -674,7 +729,7 @@ impl SecondaryFilesystemMounts {
         } else {
             return Ok(None);
         };
-        if FuseExportUnmount::visible_mount_id(&parent_mount.path)? != parent_mount.mount_id {
+        if FuseExportUnmount::visible_mount(&parent_mount.path)? != parent_mount.identity {
             return Err(format!("parent filesystem '{parent}' is no longer mounted"));
         }
         let mut directory = parent_mount.path.clone();
@@ -5198,16 +5253,16 @@ mod tests {
         let path = Path::new("/mnt/with space");
         let fuse = b"42 20 0:18 / /mnt/with\\040space rw - fuse tidefs rw\n";
         assert_eq!(
-            FuseExportUnmount::mount_id_from_table(path, fuse).unwrap(),
-            42
+            FuseExportUnmount::mount_from_table(path, fuse).unwrap(),
+            FuseMountIdentity { id: 42, device: (0, 18) }
         );
         let foreign = b"43 20 0:19 / /mnt/with\\040space rw - tmpfs tmpfs rw\n";
-        assert!(FuseExportUnmount::mount_id_from_table(path, foreign).is_err());
+        assert!(FuseExportUnmount::mount_from_table(path, foreign).is_err());
         assert!(
-            FuseExportUnmount::mount_id_from_table(path, &[fuse.as_slice(), foreign].concat())
+            FuseExportUnmount::mount_from_table(path, &[fuse.as_slice(), foreign].concat())
                 .is_err()
         );
-        assert!(FuseExportUnmount::mount_id_from_table(path, b"").is_err());
+        assert!(FuseExportUnmount::mount_from_table(path, b"").is_err());
     }
 
     #[test]
