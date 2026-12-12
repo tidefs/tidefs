@@ -24646,6 +24646,22 @@ submission and custody. Start with two exact, recoverable turnovers on a
 real member before wiring the full mounted refill. Keep the recovery
 reserve and do not claim new writable capacity from a provisional quote.
 
+December 12 private singleton trials, based on `ccd65e84c`: exact
+inventory-only retirement recovered on a 64 MiB Linux loop member. A
+new 1,000 KiB object used sectors inside the retired 1 MiB frame and
+survived writable reopen. Reintroducing the old logical key recovered
+only the new birth. On the separate 256 MiB Strict FUSE run, the mapped
+writer filled 257,818,624 bytes and 61 files, then reached 222,429,184
+bytes and 47 full files on copy two. The six-copy check still failed;
+it stopped before cold import. A single-truncate control with the same
+binary refused its first 128 KiB write with `ENOSPC` while the serial
+selector was still active. Pool/Store still owns funding the first mapped
+selection and its next turn; session five retains the mounted demand and
+retry boundary. No prototype code or capacity claim is ready to ship.
+Captures in the raw-release handoff: `linux-runtime-placement-mapped-data-recovery.tar.gz`,
+`linux-runtime-placement-mounted-data.tar.gz`, and
+`linux-runtime-placement-mounted-first-write.tar.gz`.
+
 A fresh Linux loop control on `b969ec9a6` filled 257,687,552 bytes and 61
 files, then Writeback stopped at 3,145,728 bytes and no complete file on
 copy two. The separate Strict one-operand capture reproduced the same
