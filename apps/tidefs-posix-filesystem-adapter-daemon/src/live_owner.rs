@@ -20,6 +20,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use crate::coherency_profile::CoherencyProfile;
+
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 #[cfg(feature = "block-volume")]
@@ -223,7 +225,7 @@ impl PoolExportCompletion {
     fn for_fuse_mount(
         mountpoint: Option<&Path>,
         primary: &SharedPoolDatasetOwner,
-        managed_root: bool,
+        root_profile: Option<CoherencyProfile>,
         exit_on_unmount: bool,
         initial: Option<SecondaryFilesystemMount>,
     ) -> Result<Self, String> {
@@ -236,14 +238,14 @@ impl PoolExportCompletion {
             state.secondary = Some(Mutex::new(SecondaryFilesystemMounts {
                 primary: primary.clone(),
                 primary_mount,
-                managed_root,
+                root_profile,
                 exit_on_unmount,
                 mounts: initial.into_iter().collect(),
                 first_close_error: None,
             }));
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = (&mut completion, mountpoint, primary, managed_root, exit_on_unmount, initial);
+        let _ = (&mut completion, mountpoint, primary, root_profile, exit_on_unmount, initial);
         Ok(completion)
     }
 
@@ -483,11 +485,12 @@ impl SecondaryFilesystemMount {
         dataset: &str,
         path: &Path,
         requested_read_only: bool,
-        root: bool,
+        root_profile: Option<CoherencyProfile>,
     ) -> Result<Self, String> {
         use crate::fuse_vfs_adapter::FuseVfsAdapter;
         use tidefs_local_filesystem::vfs_engine_impl::VfsLocalFileSystem;
 
+        let root = root_profile.is_some();
         let selected = if root {
             owner.clone()
         } else {
@@ -524,6 +527,9 @@ impl SecondaryFilesystemMount {
                 .with_dataset_id(id)
                 .with_writeback_cache_disabled()
                 .with_timestamp_policy(crate::mount_options::TimestampPolicy::NoAtime);
+            if let Some(profile) = root_profile {
+                adapter = adapter.with_coherency_profile(profile);
+            }
             if read_only {
                 adapter = adapter.with_read_only();
             }
@@ -615,7 +621,7 @@ impl SecondaryFilesystemMount {
 struct SecondaryFilesystemMounts {
     primary: SharedPoolDatasetOwner,
     primary_mount: Option<FuseExportUnmount>,
-    managed_root: bool,
+    root_profile: Option<CoherencyProfile>,
     exit_on_unmount: bool,
     mounts: Vec<SecondaryFilesystemMount>,
     // Once detached, the carrier can't retry its final close. Keep the error
@@ -708,7 +714,7 @@ impl SecondaryFilesystemMounts {
         for path in paths {
             let mount = self.automatic_mountpoint(&path).and_then(|mountpoint| {
                 let Some(mountpoint) = mountpoint else { return Ok(None); };
-                SecondaryFilesystemMount::open(&self.primary, manifest, &path, &mountpoint, manifest.read_only, false).map(Some)
+                SecondaryFilesystemMount::open(&self.primary, manifest, &path, &mountpoint, manifest.read_only, None).map(Some)
             });
             match mount {
                 Ok(None) => {
@@ -835,6 +841,7 @@ pub(crate) enum RootCarrierStartup<'a> {
         session: Option<fuser::BackgroundSession>,
         path: &'a Path,
         exit_on_unmount: bool,
+        profile: CoherencyProfile,
     },
 }
 
@@ -846,9 +853,9 @@ pub(crate) fn start_local_fuse_owner(
     shutdown: Arc<AtomicBool>,
     startup: RootCarrierStartup<'_>,
 ) -> Result<LiveOwnerHandle, String> {
-    let (managed_root, mountpoint, exit_on_unmount, initial) = match startup {
-        RootCarrierStartup::Legacy => (false, Some(config.mountpoint.as_path()), false, None),
-        RootCarrierStartup::Managed { session, path, exit_on_unmount } => {
+    let (root_profile, mountpoint, exit_on_unmount, initial) = match startup {
+        RootCarrierStartup::Legacy => (None, Some(config.mountpoint.as_path()), false, None),
+        RootCarrierStartup::Managed { session, path, exit_on_unmount, profile } => {
             #[cfg(target_os = "linux")]
             let initial = if let Some(session) = session {
                 let unmount = match FuseExportUnmount::capture(path) {
@@ -876,11 +883,11 @@ pub(crate) fn start_local_fuse_owner(
                 let _ = (session, path);
                 None
             };
-            (true, None, exit_on_unmount, initial)
+            (Some(profile), None, exit_on_unmount, initial)
         }
     };
     let completion = PoolExportCompletion::for_fuse_mount(
-        mountpoint, &pool_owner, managed_root, exit_on_unmount, initial,
+        mountpoint, &pool_owner, root_profile, exit_on_unmount, initial,
     )?;
     start_fuse_owner_with_export(
         config, engine, dataset_replacement, pool_owner, shutdown, completion,
@@ -1305,7 +1312,7 @@ fn dispatch_request(
             let Ok(mounts) = mounts.lock() else {
                 return LivePoolAdminResponse::error(1, "secondary filesystem mount lock poisoned");
             };
-            if let Some(operation) = mounted_mutation.filter(|_| mounts.managed_root) {
+            if let Some(operation) = mounted_mutation.filter(|_| mounts.root_profile.is_some()) {
                 // Preserve the typed refusal for an explicitly read-only import.
                 if let Some(response) = read_only_pool_repair_gate(&request, manifest) {
                     return response;
@@ -1349,7 +1356,7 @@ fn dispatch_request(
     let current_manifest = if matches!(request.command, LivePoolAdminCommand::PoolStatus | LivePoolAdminCommand::PoolImport) {
         if let Some(mounts) = &export_completion.state.secondary {
             match mounts.try_lock() {
-                Ok(mounts) if mounts.managed_root => {
+                Ok(mounts) if mounts.root_profile.is_some() => {
                     let mut current = manifest.clone();
                     current.mountpoint = mounts.mounts.iter()
                         .find(|mount| mount.primary_read_only.is_some() && !mount.session.guard.is_finished())
@@ -3484,7 +3491,7 @@ fn create_dataset_request(
         if result.exit_code != 0 {
             return result;
         }
-        match SecondaryFilesystemMount::open(&mounts.primary, manifest, dataset, &mountpoint, false, false) {
+        match SecondaryFilesystemMount::open(&mounts.primary, manifest, dataset, &mountpoint, false, None) {
             Ok(mount) => {
                 let path = mount.unmount.path.display().to_string();
                 mounts.mounts.push(mount);
@@ -3595,8 +3602,8 @@ fn mount_secondary_filesystem_request(
         if let Err(error) = inspect_mount_directory(path, true) {
             return LivePoolAdminResponse::error(1, error);
         }
-        let root = mounts.managed_root && dataset == "root";
-        if let Err(error) = mounts.finish_detached_carrier(dataset, root, shutdown) {
+        let root_profile = if dataset == "root" { mounts.root_profile } else { None };
+        if let Err(error) = mounts.finish_detached_carrier(dataset, root_profile.is_some(), shutdown) {
             return LivePoolAdminResponse::error(1, error);
         }
         return match SecondaryFilesystemMount::open(
@@ -3605,7 +3612,7 @@ fn mount_secondary_filesystem_request(
             dataset,
             path,
             read_only,
-            root,
+            root_profile,
         ) {
             Ok(mount) => {
                 let path = mount.unmount.path.display().to_string();

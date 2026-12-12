@@ -230,3 +230,19 @@ Proof.
 Qed.
 
 Print Assumptions reported_mount_needs_live_identity.
+
+(* The owner retains the import profile while the root is detached.
+   A child carrier does not inherit that profile. *)
+Definition replacement_profile {P : Type} (root : bool) (imported : option P) :=
+  if root then imported else None.
+
+Theorem root_replacement_preserves_imported_profile {P} (p : P) :
+  replacement_profile true (Some p) = Some p.
+Proof. reflexivity. Qed.
+
+Theorem child_replacement_keeps_its_own_profile {P} (imported : option P) :
+  replacement_profile false imported = None.
+Proof. reflexivity. Qed.
+
+Print Assumptions root_replacement_preserves_imported_profile.
+Print Assumptions child_replacement_keeps_its_own_profile.

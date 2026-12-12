@@ -2305,6 +2305,7 @@ fn start_mount(
                                 session: session.take(),
                                 path: &config.mountpoint,
                                 exit_on_unmount,
+                                profile: config.coherency_profile,
                             }
                         } else {
                             live_owner::RootCarrierStartup::Legacy
