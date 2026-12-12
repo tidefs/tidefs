@@ -722,6 +722,9 @@ evidence that it used combined file preparation.
      keeping votes reachable. Refuse service, restore the route, verify the
      last synced bytes and make a successor edit. Compare cached decisions
      with a full walk before and after a topology change.
+   - **Taken — session six, design and model only:** price repeated cuts
+     across a pending replay suffix in the shared space budget. No claim
+     on member window reuse, voter code, cluster proofs or carrier tests.
 
 #### Reuse the operator journeys
 
