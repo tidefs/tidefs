@@ -14,8 +14,8 @@ object_count() {
 inventory_generation() {
     # The disposable guest is little-endian x86. Observe both fixed seats;
     # a torn or split pair is not an indication of completed publication.
-    a=$($bb od -An -tu8 -N8 -j274440 /dev/vda)
-    b=$($bb od -An -tu8 -N8 -j278536 /dev/vda)
+    a=$($bb od -An -tu8 -N8 -j274440 "$1")
+    b=$($bb od -An -tu8 -N8 -j278536 "$1")
     set -- $a $b
     [ "$#" = 2 ] && [ "$1" = "$2" ] && echo "$1"
 }
@@ -40,7 +40,10 @@ finish-scrub)
     ;;
 held)
     if [ "${M2_RELEASE_PRESSURE:-}" = release ]; then
-        [ "$(inventory_generation)" = 2 ]
+        [ "$(inventory_generation /dev/vda)" = 2 ]
+        if [ "${M2_RELEASE_MIRROR:-}" = 1 ]; then
+            [ "$(inventory_generation /dev/vdb)" = 2 ]
+        fi
     fi
     count=$(object_count)
     plans=1
@@ -74,9 +77,13 @@ held)
     ;;
 refill)
     for i in $($bb seq 1 80); do
-        generation=$(inventory_generation) || generation=0
-        if [ "$generation" -gt 2 ]; then
-            echo "M2:mixed-release-inventory $generation"
+        generation=$(inventory_generation /dev/vda) || generation=0
+        peer=$generation
+        if [ "${M2_RELEASE_MIRROR:-}" = 1 ]; then
+            peer=$(inventory_generation /dev/vdb) || peer=0
+        fi
+        if [ "$generation" -gt 2 ] && [ "$peer" -gt 2 ]; then
+            echo "M2:mixed-release-inventory $generation $peer"
             exit 0
         fi
         $bb sleep 0.25

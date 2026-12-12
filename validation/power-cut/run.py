@@ -696,21 +696,20 @@ def mixed_release_reuse(opts):
                  expect=('M2:mixed-release-cold-exact', 'M2:mixed-clean-export'))
         return
     control = disposable('retain')
-    boot(opts, mode, control, console='release-retain', extra_cmdline='tidefs_release_pressure=retain',
+    peers = (disposable('retain-b'),) if opts.mixed_release_mirror else ()
+    boot(opts, mode, control, members=peers, console='release-retain',
+         extra_cmdline='tidefs_release_pressure=retain',
          cut_when=('M2:release-pressure-new ENOSPC',), expect=common,
          forbid=('M2:mixed-release-held', 'M2:release-pressure-new synced'))
     disk = disposable('release')
+    peers = (disposable('release-b'),) if opts.mixed_release_mirror else ()
     cmdline = 'tidefs_release_pressure=release'
-    births_marker = 'M2:release-victim-births '
-    seen = boot(opts, mode, disk, console='release-live', extra_cmdline=cmdline,
+    markers = tuple(f'M2:release-victim-births /dev/vd{name} '
+                    for name in ('ab' if peers else 'a'))
+    seen = boot(opts, mode, disk, members=peers, console='release-live', extra_cmdline=cmdline,
                 cut_when=('M2:mixed-release-live-exact',),
-                expect=common + (births_marker, 'M2:mixed-release-held', 'M2:mixed-release-inventory ',
-                                 'M2:release-pressure-new synced'))
-    verify_inventory_selectors(disk)
-    births = next(line for line in seen if line.startswith(births_marker)).split()[1:]
-    victims = [tuple(map(int, row.split(':'))) for row in births]
-    if len(set(victims)) != 120:
-        raise RuntimeError('did not observe 120 distinct live victim records before release')
+                expect=common + markers + ('M2:mixed-release-held', 'M2:mixed-release-inventory ',
+                                            'M2:release-pressure-new synced'))
     # Match the entire new 64 KiB payload, not a magic prefix or object count.
     needle = bytearray()
     for x in range(0xa3000, 0xa3010):
@@ -719,24 +718,30 @@ def mixed_release_reuse(opts):
             x ^= x >> 17
             x ^= (x << 5) & 0xffffffff
             needle.append(x & 0xff)
-    with disk.open('rb') as image, mmap.mmap(image.fileno(), 0, access=mmap.ACCESS_READ) as media:
-        body = media.find(needle)
-        if body < 96 or media.find(needle, body + 1) != -1:
-            raise RuntimeError('new payload did not land in exactly one raw frame')
-        offset = body - 96
-        birth, length = struct.unpack_from('<QQ', media, offset + 16)
-        if media[offset:offset+8] != b'VLOSREC1' or media[offset+15] != 0 or length != len(needle):
-            raise RuntimeError('new bytes lack the exact raw payload header')
-        for old, old_birth in victims:
-            start = max(body, old + 96)
-            end = min(body + length, old + 96 + length)
-            if start < end and old_birth < birth:
-                print(f'M2:release-physical-reuse victim={old}:{old_birth} new={offset}:{birth} '
-                      f'overwritten_payload_bytes={end-start}', flush=True)
-                break
-        else:
-            raise RuntimeError('new payload did not overwrite a previously observed victim payload')
-    boot(opts, 'mixed-release-cold:volume-first', disk, extra_cmdline=cmdline,
+    for member, marker in zip((disk, *peers), markers):
+        verify_inventory_selectors(member)
+        births = next(line for line in seen if line.startswith(marker)).split()[2:]
+        victims = [tuple(map(int, row.split(':'))) for row in births]
+        if len(set(victims)) != 120:
+            raise RuntimeError(f'{member.name}: did not observe 120 distinct live victim records')
+        with member.open('rb') as image, mmap.mmap(image.fileno(), 0, access=mmap.ACCESS_READ) as media:
+            body = media.find(needle)
+            if body < 96 or media.find(needle, body + 1) != -1:
+                raise RuntimeError('new payload did not land in exactly one raw frame')
+            offset = body - 96
+            birth, length = struct.unpack_from('<QQ', media, offset + 16)
+            if media[offset:offset+8] != b'VLOSREC1' or media[offset+15] != 0 or length != len(needle):
+                raise RuntimeError('new bytes lack the exact raw payload header')
+            for old, old_birth in victims:
+                start = max(body, old + 96)
+                end = min(body + length, old + 96 + length)
+                if start < end and old_birth < birth:
+                    print(f'M2:release-physical-reuse member={member.name} victim={old}:{old_birth} new={offset}:{birth} '
+                          f'overwritten_payload_bytes={end-start}', flush=True)
+                    break
+            else:
+                raise RuntimeError('new payload did not overwrite a previously observed victim payload')
+    boot(opts, 'mixed-release-cold:volume-first', disk, members=peers, extra_cmdline=cmdline,
          expect=('M2:mixed-release-cold-exact', 'M2:mixed-clean-export'))
 
 
@@ -1218,7 +1223,7 @@ def main():
     modes.add_argument('--mirror-rebuild', choices=('blank', 'prefix'),
                        help='cut a Linux guest during a missing-member rebuild')
     p.add_argument('--mixed-release-mirror', action='store_true',
-                   help='run the mounted release cursor on two direct raw members')
+                   help='run mounted release or reuse on two direct raw members')
     p.add_argument('--mixed-release-mirror-cut', action='store_true',
                    help='cut the mirror release after the first member syncs retirement')
     p.add_argument('--mixed-release-oversized', action='store_true',
@@ -1381,17 +1386,17 @@ def main():
         p.error('--observe-mirror-receipt-body requires --mirror-receipt-body or --mirror-root')
     if opts.expect_native_checkpoint_refusal and not opts.ordinary_native_checkpoint:
         p.error('--expect-native-checkpoint-refusal requires --ordinary-native-checkpoint')
-    if opts.mixed_release_mirror and not opts.mixed_release_cursor:
-        p.error('--mixed-release-mirror requires --mixed-release-cursor')
-    if opts.mixed_release_mirror_cut and (not opts.mixed_release_mirror or
+    if opts.mixed_release_mirror and not (opts.mixed_release_cursor or opts.mixed_release_reuse):
+        p.error('--mixed-release-mirror requires --mixed-release-cursor or --mixed-release-reuse')
+    if opts.mixed_release_mirror_cut and (not opts.mixed_release_mirror or not opts.mixed_release_cursor or
             opts.mixed_release_scrub or opts.mixed_release_oversized):
         p.error('--mixed-release-mirror-cut requires a plain mirror release cursor')
     if opts.mixed_release_oversized and not opts.mixed_release_cursor:
         p.error('--mixed-release-oversized requires --mixed-release-cursor')
     if opts.mixed_release_scrub and (not opts.mixed_release_cursor or opts.mixed_release_oversized):
         p.error('--mixed-release-scrub requires --mixed-release-cursor without --mixed-release-oversized')
-    if opts.mixed_release_inventory_cut and not opts.mixed_release_reuse:
-        p.error('--mixed-release-inventory-cut requires --mixed-release-reuse')
+    if opts.mixed_release_inventory_cut and (not opts.mixed_release_reuse or opts.mixed_release_mirror):
+        p.error('--mixed-release-inventory-cut requires singleton --mixed-release-reuse')
     if opts.mixed_sustained_mirror and (not opts.mixed_sustained or opts.mixed_sustained_pinned):
         p.error('--mixed-sustained-mirror requires --mixed-sustained without the singleton scrub arm')
     if opts.mixed_sustained_pinned and opts.mixed_sustained != 'short':

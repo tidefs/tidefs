@@ -301,6 +301,7 @@ fi
 attach
 case "$mode" in
     release-live|release-cold)
+        if [ "$redundancy" = replicated=2 ]; then export M2_RELEASE_MIRROR=1; fi
         for arg in $($bb cat /proc/cmdline); do
             case "$arg" in
                 tidefs_release_pressure=*) export M2_RELEASE_PRESSURE=${arg#*=};;
