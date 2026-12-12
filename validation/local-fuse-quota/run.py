@@ -33,6 +33,18 @@ def mounted(path):
     return sp.run(['findmnt', '-rn', '-M', path], stdout=sp.DEVNULL, timeout=8).returncode == 0
 
 
+def refuse_reservation(fd, length, want, reason):
+    size = os.fstat(fd).st_size
+    try:
+        os.posix_fallocate(fd, 0, length)
+    except OSError as e:
+        assert e.errno == want, (reason, length, e)
+    else:
+        raise AssertionError((reason, length, 'unexpected reservation success'))
+    assert os.fstat(fd).st_size == size
+    print(reason, errno.errorcode[want], flush=True)
+
+
 def extend(fd, offset, want, reason):
     try:
         count = os.pwrite(fd, b'Z' * PAGE, offset)
@@ -94,14 +106,10 @@ def run(root, member, file_device):
             fs = os.statvfs(root_mnt)
             assert fs.f_bavail * fs.f_frsize > 8 * LIMIT
             assert os.statvfs(limited).f_bavail < fs.f_bavail
-            try:
-                os.posix_fallocate(fd, 0, 2 * LIMIT)
-            except OSError as e:
-                assert e.errno == expected, ('quota preallocation', e)
-            else:
-                raise AssertionError('preallocation exceeded dataset quota')
             assert os.fstat(fd).st_size == PAGE
-            print('QUOTA-RESERVATION', errno.errorcode[expected], flush=True)
+            refuse_reservation(fd, 2 * LIMIT, expected, 'QUOTA-RESERVATION')
+            refuse_reservation(fd, 512 * MIB, errno.ENOSPC, 'BOTH-LIMITS-RESERVATION')
+            assert os.pread(fd, PAGE, 0) == data
             # Fill with allocated bytes, not sparse logical EOF. A large
             # refusal may leave room for a page. Count every returned prefix.
             accepted = bytearray(data)
@@ -146,14 +154,9 @@ def run(root, member, file_device):
         # Same mounted owner/device, unlimited sibling: exhausting admission with
         # one oversized reservation cannot be mistaken for a logical limit.
         with (root_mnt / 'space').open('xb') as unlimited:
-            try:
-                os.posix_fallocate(unlimited.fileno(), 0, 512 * MIB)
-            except OSError as e:
-                assert e.errno == errno.ENOSPC, ('physical capacity', e)
-            else:
-                raise AssertionError('reservation exceeded physical Pool capacity')
             assert os.fstat(unlimited.fileno()).st_size == 0
-        print('UNLIMITED-POOL-RESERVATION ENOSPC', flush=True)
+            refuse_reservation(unlimited.fileno(), 512 * MIB, errno.ENOSPC,
+                               'UNLIMITED-POOL-RESERVATION')
         print('RECOVERED-BYTES', len(original), hashlib.sha256(original).hexdigest(), flush=True)
         export(owner)
     finally:

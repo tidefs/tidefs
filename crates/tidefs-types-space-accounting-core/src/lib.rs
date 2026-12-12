@@ -1508,6 +1508,35 @@ mod tests {
     }
 
     #[test]
+    fn admission_reports_physical_exhaustion_even_when_quota_is_lower() {
+        let counters = DatasetSpaceCountersV1 {
+            logical_used_bytes: 60,
+            reserved_bytes: 20,
+            quota_bytes: 90,
+            ..Default::default()
+        };
+        assert_eq!(
+            admission_check(&counters, 100, 10),
+            AdmissionResult::Allowed
+        );
+        assert_eq!(
+            admission_check(&counters, 100, 20),
+            AdmissionResult::QuotaExceeded {
+                quota_bytes: 90,
+                current_alloc_bytes: 80,
+                needed_bytes: 20,
+            }
+        );
+        assert_eq!(
+            admission_check(&counters, 100, 21),
+            AdmissionResult::PhysicalCapacityExceeded {
+                phys_avail_bytes: 20,
+                needed_bytes: 21,
+            }
+        );
+    }
+
+    #[test]
     fn admission_exactly_at_quota_boundary() {
         let counters = DatasetSpaceCountersV1 {
             logical_used_bytes: 100,
