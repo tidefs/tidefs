@@ -35652,6 +35652,11 @@ The pair selected one generation and all three volumes reopened exactly.
 An injected selector failure fenced both retries and preserved the empty
 predecessors. Populated maps and live publication checks are unchanged.
 
+**Taken — use the serial packing permit after immediate owner admission (snajpagent).**
+When a standalone mirror FLUSH obtains an idle owner, require the same
+permit before dropping the lock for private packing. Keep the existing
+pair and pin routes. Check a late ublk arrival and exact reopen.
+
 **A serial FLUSH that misses the packing permit stays guarded.** On Linux,
 the permit holder stayed paused after the member sync was released. The
 second serial request kept the owner during packing; on the baseline it
