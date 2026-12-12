@@ -57,6 +57,19 @@ Theorem terminal_result_needs_fresh_admission_before_selection s demand quiet ex
   s = Prepared /\ demand = false /\ quiet = true /\ exact = true.
 Proof. destruct s, demand, quiet, exact; simpl; intuition discriminate. Qed.
 
+(* Signed bytes do not convey mutation authority. The owner checks the
+   originating capture and both sets of births before staging. *)
+Definition can_stage_signed s capture source_births staged_births :=
+  match s with
+  | Prepared => capture && source_births && staged_births
+  | _ => false
+  end.
+
+Theorem signed_stage_needs_current_births s capture source_births staged_births :
+  can_stage_signed s capture source_births staged_births = true ->
+  s = Prepared /\ capture = true /\ source_births = true /\ staged_births = true.
+Proof. destruct s, capture, source_births, staged_births; simpl; intuition discriminate. Qed.
+
 (* The displaced resident has one charge. A successful install hands
    it back with the retired entry; a refusal leaves the cache unchanged. *)
 Definition install_cache (selected : bool) resident : nat * nat :=
@@ -96,3 +109,4 @@ Print Assumptions demand_discards_terminal_report.
 Print Assumptions collect_quiet_terminal_report.
 Print Assumptions install_cache_keeps_exact_charge.
 Print Assumptions refusal_keeps_resident_charge.
+Print Assumptions signed_stage_needs_current_births.

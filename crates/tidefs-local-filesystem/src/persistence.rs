@@ -2228,6 +2228,12 @@ mod prior_manifest_tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[test]
+    fn signed_serial_rebake_refuses_a_reborn_staged_layout_during_signing() {
+        signed_serial_rebake_cold_open(RebakeCase::StagedLayoutReborn);
+    }
+
+    #[cfg(target_os = "linux")]
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum RebakeCase {
         Select,
@@ -2240,6 +2246,7 @@ mod prior_manifest_tests {
         ValidationReadShort,
         SuccessorStageShort,
         DemandAtCollection,
+        StagedLayoutReborn,
     }
 
     #[cfg(target_os = "linux")]
@@ -2251,7 +2258,7 @@ mod prior_manifest_tests {
         use crate::content::MountedContentReadAuthority;
         use crate::recovery::bounded_rebake::{
             try_select_and_install_file, ExactChunkSource, Grant, MoveCredit, PreparationLane, PreparationResult,
-            PreparedChunkMove, Validated,
+            PreparedChunkMove, SignedSuccessor, Validated,
         };
         use tidefs_local_object_store::worker_budget::WorkerBudget;
         use tidefs_pool_runtime::{FilesystemReplacementOutcome, ReplacementCommitCredit, ReplacementReadCredit};
@@ -2481,6 +2488,7 @@ mod prior_manifest_tests {
         let guard_key = ObjectKey::from_name(b"foreground append during signed source copy");
         enum Prepared {
             Copy(PreparedChunkMove),
+            Signed(SignedSuccessor),
             Checked(Result<Validated>, Grant),
         }
         fn await_result(lane: &mut PreparationLane<Prepared>) -> PreparationResult<Prepared> {
@@ -2660,9 +2668,9 @@ mod prior_manifest_tests {
         let earlier = b"earlier interrupted filesystem transaction".to_vec();
         runtime.pool_mut().put_prepublication_metadata_batch(&[(occupied, earlier.clone())]).unwrap();
         let before_refusal = runtime.pool().raw_member_next_records();
-        assert!(matches!(moved_chunk.encode_successor(runtime, tx + 1),
+        assert!(matches!(moved_chunk.encode_successor(tx + 1),
             Err(FileSystemError::CorruptState { reason: "rebake successor does not advance the exact transaction slot" })));
-        let (collided_root, collided) = moved_chunk.encode_successor(runtime, tx).unwrap();
+        let (collided_root, collided) = moved_chunk.encode_successor(tx).unwrap();
         let collided: Vec<_> = collided.iter().map(|(key, bytes)| (*key, bytes.as_slice())).collect();
         let mut diagnostic_staging = staging_grant;
         assert!(matches!(runtime.stage_filesystem_replacement_root(
@@ -2675,18 +2683,77 @@ mod prior_manifest_tests {
         // The fixture explicitly supplies another identity, not an inline
         // search in the signer. Publication still verifies exact vacancy.
         let tx = tx.checked_add(FILESYSTEM_ROOT_SLOT_COUNT).unwrap();
-        let reads_before = runtime.pool().stats().total_read_ops;
-        eprintln!("signed-rebake-source: successor encode begin");
-        let (next, pending) = moved_chunk.encode_successor(runtime, tx).unwrap();
-        eprintln!("signed-rebake-source: successor encode end");
-        assert_eq!(runtime.pool().stats().total_read_ops, reads_before);
-        assert_eq!(runtime.pool().raw_member_next_records(), before_refusal);
+        let sign_guard = ObjectKey::from_name(b"foreground append during successor signing");
+        let hold_signer = matches!(case, RebakeCase::Select | RebakeCase::StagedLayoutReborn);
+        let (entered, active) = std::sync::mpsc::channel();
+        let (release, proceed) = std::sync::mpsc::channel();
+        let demand = std::sync::atomic::AtomicBool::new(false);
+        let before_sign = runtime.pool().stats();
+        drop(fs);
+        assert!(slot.start(|| reserve(&budget), move |cancelled| {
+            assert_eq!(std::thread::current().id(), source_worker);
+            eprintln!("signed-rebake-signer: begin");
+            if hold_signer {
+                entered.send(()).unwrap();
+                proceed.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+            }
+            if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(FileSystemError::CorruptState { reason: "rebake signing cancelled" });
+            }
+            let result = moved_chunk.sign(tx);
+            eprintln!("signed-rebake-signer: end");
+            Ok(Prepared::Signed(result?))
+        }));
+        let after_foreground = if hold_signer {
+            active.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+            assert!(reserve(&budget).is_none());
+            let mut owner = child.try_borrow_mut().expect("the signer may not hold the owner");
+            let runtime = owner.pool_runtime_mut("foreground while the successor signer is held").unwrap();
+            assert_eq!(runtime.pool().raw_member_next_records(), before_refusal);
+            eprintln!("signed-rebake-signer: foreground begin");
+            if case == RebakeCase::StagedLayoutReborn {
+                let key = keyspace.content(inode, new_inode.data_version);
+                let (payload, old) = runtime.pool().get_with_current_receipt(DeviceIoClass::Data, key).unwrap().unwrap();
+                let (_, new) = runtime.pool_mut().put_with_receipt(DeviceIoClass::Data, key, &payload).unwrap();
+                assert_ne!(old.generation, new.generation);
+            } else {
+                runtime.pool_mut().put(DeviceIoClass::Data, sign_guard, b"signing guard").unwrap();
+            }
+            runtime.pool_mut().sync_all().unwrap();
+            eprintln!("signed-rebake-signer: foreground end");
+            assert_eq!(runtime.filesystem_replacement_source(&before), Some(old_reference));
+            assert_ne!(runtime.pool().raw_member_next_records(), before_refusal);
+            assert!(!slot.is_finished());
+            let stats = runtime.pool().stats();
+            drop(owner);
+            release.send(()).unwrap();
+            stats
+        } else {
+            before_sign
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let signed = loop {
+            match slot.try_collect_for_owner(&child, &demand) {
+                Some(PreparationResult::Finished(Ok(Prepared::Signed(signed)))) => break signed,
+                Some(_) => panic!("expected a completed successor signature"),
+                None => {
+                    assert!(std::time::Instant::now() < deadline, "signer did not finish");
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+        };
+        let (bytes, pending) = signed.encoded();
+        let next = decode_root_commit(bytes).unwrap();
         assert_eq!(next.transaction_id, tx);
-        let bytes = encode_root_commit(&next);
-        let metadata: Vec<_> = pending
-            .iter()
-            .map(|(key, value)| (*key, value.as_slice()))
-            .collect();
+        let metadata: Vec<_> = pending.iter().map(|(key, value)| (*key, value.as_slice())).collect();
+        let metadata_keys: Vec<_> = pending.iter().map(|(key, _)| *key).collect();
+        let mut fs = child.borrow_mut();
+        let runtime = fs.pool_runtime_mut("seal signed successor on the original owner").unwrap();
+        assert_eq!(runtime.pool().stats().total_read_ops, after_foreground.total_read_ops);
+        assert_eq!(runtime.pool().stats().total_write_ops, after_foreground.total_write_ops);
+        if !hold_signer {
+            assert_eq!(runtime.pool().raw_member_next_records(), before_refusal);
+        }
         assert!(!metadata.is_empty());
         assert!(!metadata.iter().any(|(key, _)| *key == inherited_directory || *key == inherited_chunk));
         let frontier = runtime.pool().raw_member_next_records();
@@ -2694,7 +2761,7 @@ mod prior_manifest_tests {
         let credit = runtime.physical_capacity().unwrap().available_bytes;
         writer.replace(runtime, credit, credit).unwrap();
         assert!(matches!(
-            runtime.stage_filesystem_replacement_root(&before, next.generation, &bytes, &metadata, &mut diagnostic_staging),
+            runtime.stage_filesystem_replacement_root(&before, next.generation, bytes, &metadata, &mut diagnostic_staging),
             Err(tidefs_pool_runtime::PoolRuntimeError::Store(
                 StoreError::NoSpace
             ))
@@ -2714,7 +2781,7 @@ mod prior_manifest_tests {
                 runtime.stage_filesystem_replacement_root(
                     &before,
                     next.generation,
-                    &bytes,
+                    bytes,
                     oversized,
                     &mut diagnostic_staging,
                 ),
@@ -2724,21 +2791,34 @@ mod prior_manifest_tests {
             ));
             assert_eq!(runtime.pool().raw_member_next_records(), frontier);
         }
+        let refusal = match case {
+            RebakeCase::SuccessorStageShort => Some("rebake successor could not be staged"),
+            RebakeCase::StagedLayoutReborn => Some("rebake records changed before successor seal"),
+            _ => None,
+        };
+        let before_stage = runtime.pool().stats();
         if case == RebakeCase::SuccessorStageShort {
             eprintln!("signed-rebake-move: short successor begin");
+        } else if case == RebakeCase::StagedLayoutReborn {
+            eprintln!("signed-rebake-signer: birth refusal begin");
         }
-        let stage = moved_chunk.stage_successor(runtime, tx);
-        if case == RebakeCase::SuccessorStageShort {
-            eprintln!("signed-rebake-move: short successor end");
-            assert!(matches!(stage, Err(FileSystemError::CorruptState {
-                reason: "rebake successor could not be staged",
-            })));
+        let stage = signed.stage(runtime);
+        if let Some(reason) = refusal {
+            if case == RebakeCase::SuccessorStageShort {
+                eprintln!("signed-rebake-move: short successor end");
+            } else {
+                eprintln!("signed-rebake-signer: birth refusal end");
+                assert_eq!(runtime.pool().stats().total_read_ops, before_stage.total_read_ops);
+                assert_eq!(runtime.pool().stats().total_write_ops, before_stage.total_write_ops);
+            }
+            assert!(matches!(stage, Err(FileSystemError::CorruptState { reason: actual }) if actual == reason));
             assert_eq!(runtime.pool().raw_member_next_records(), frontier);
             assert_eq!(runtime.dataset_root(id), Some(&old_reference));
             assert!(!runtime.publication_requires_reopen());
-            for (key, _) in &metadata {
-                assert!(runtime.pool().raw_primary_store().location_of(*key).is_none());
+            for key in metadata_keys {
+                assert!(runtime.pool().raw_primary_store().location_of(key).is_none());
             }
+            slot.close();
             drop(fs);
             primary.detach_filesystem(child).unwrap();
             primary.into_inner().close_mounted().unwrap();
@@ -2957,7 +3037,6 @@ mod prior_manifest_tests {
             let pool = owner.pool_runtime().pool();
             (pool.raw_member_next_records(), pool.stats().total_write_ops)
         });
-        let demand = std::sync::atomic::AtomicBool::new(false);
         let checked = {
             let (started, active) = std::sync::mpsc::channel();
             let (release, proceed) = std::sync::mpsc::channel();
@@ -3302,7 +3381,7 @@ mod prior_manifest_tests {
             let cold = open(RecoveryPolicy::ReadOnly);
             let runtime = cold.pool_runtime();
             assert_eq!(runtime.dataset_root(id), Some(&staged));
-            assert_eq!(runtime.load_root_reference(staged).unwrap(), bytes);
+            assert_eq!(runtime.load_root_reference(staged).unwrap(), encode_root_commit(&next));
             let frontier = runtime.pool().raw_member_next_records();
             drop(cold);
             let error = open_child_read_only().err().expect("damaged selected filesystem must refuse cold open");
@@ -3322,6 +3401,9 @@ mod prior_manifest_tests {
         let runtime = fs.pool_runtime();
         if hold.is_some() {
             assert_eq!(runtime.pool().get(DeviceIoClass::Data, guard_key).unwrap().as_deref(), Some(&b"source copy guard"[..]));
+        }
+        if case == RebakeCase::Select {
+            assert_eq!(runtime.pool().get(DeviceIoClass::Data, sign_guard).unwrap().as_deref(), Some(&b"signing guard"[..]));
         }
         assert_eq!(runtime.pool().get(DeviceIoClass::Data, foreground_key).unwrap().as_deref(), Some(&b"foreground guard"[..]));
         assert_eq!(runtime.dataset_root(id), Some(&staged));

@@ -31,6 +31,7 @@ pub(crate) struct MoveCredit {
 }
 
 pub(crate) struct StagedChunkMove {
+    sealed_births: Vec<(ObjectKey, RawReceiptIdentity)>,
     credit: MoveCredit,
     captured: Arc<FilesystemRootReplacement>,
     source: DatasetRootRef,
@@ -247,8 +248,14 @@ impl PreparedChunkMove {
                 bytes
             },
         )?.ok_or_else(|| refuse("rebake dependencies could not be staged"))?;
-        let mut receipts = receipts.into_iter();
-        let new_receipt = receipts.next().expect("batch contains its leaf");
+        let mut sealed_births = Vec::with_capacity(2);
+        if !runtime.pool().visit_raw_replacement_records([new_key, layout_key].into_iter(), |key, birth| {
+            sealed_births.push((key, birth));
+            true
+        }) {
+            return Err(refuse("rebake dependencies lost their sealed births"));
+        }
+        let new_receipt = receipts.into_iter().next().expect("batch contains its leaf");
         // The layout ordering is unchanged. Replace the two moved keys
         // only after the combined chunk and layout batch sealed.
         let entries = &mut predecessor.entries[predecessor.file_span.clone()];
@@ -257,7 +264,7 @@ impl PreparedChunkMove {
         let moved = entries[1..].iter_mut().find(|row| row.object_key == old_key).expect("signed moved chunk");
         moved.object_key = new_key;
         moved.checksum = layout.chunks[row_index].checksum;
-        Ok(StagedChunkMove { credit, captured, source, predecessor, evidence, inode, old_key, old_receipt, new_key, new_receipt })
+        Ok(StagedChunkMove { sealed_births, credit, captured, source, predecessor, evidence, inode, old_key, old_receipt, new_key, new_receipt })
     }
 }
 
@@ -276,14 +283,8 @@ impl StagedChunkMove {
     }
 
     pub(crate) fn encode_successor(
-        &self, runtime: &PoolRuntime, transaction_id: u64,
+        &self, transaction_id: u64,
     ) -> Result<(RootCommitRecord, Vec<(ObjectKey, Vec<u8>)>)> {
-        if runtime.filesystem_replacement_source(&self.captured) != Some(self.source) {
-            return Err(refuse("rebake source capture is stale or foreign"));
-        }
-        if !exact_births_current(runtime.pool(), &self.evidence) {
-            return Err(refuse("rebake source records changed before successor encoding"));
-        }
         let first = self.first_transaction()?;
         if transaction_id < first || root_slot_for_transaction(transaction_id) != root_slot_for_transaction(first) {
             return Err(refuse("rebake successor does not advance the exact transaction slot"));
@@ -325,16 +326,51 @@ impl StagedChunkMove {
         Ok((root, pending))
     }
 
-    pub(crate) fn stage_successor(self, runtime: &mut PoolRuntime, transaction_id: u64) -> Result<StagedRootMove> {
-        let (root, pending) = self.encode_successor(runtime, transaction_id)?;
-        let entries: Vec<_> = pending.iter().map(|(key, bytes)| (*key, bytes.as_slice())).collect();
-        let Self { captured, source, predecessor, mut credit, .. } = self;
-        let staged = runtime.stage_filesystem_replacement_root(
-            &captured, root.generation, &encode_root_commit(&root), &entries, &mut credit.staging,
-        )?.ok_or_else(|| refuse("rebake successor could not be staged"))?;
-        Ok(StagedRootMove { captured, source, staged: Arc::new(staged), credit, auth: predecessor.auth })
+    pub(crate) fn sign(self, transaction_id: u64) -> Result<SignedSuccessor> {
+        let (root, pending) = self.encode_successor(transaction_id)?;
+        let Self { captured, source, predecessor, credit, evidence, sealed_births, .. } = self;
+        Ok(SignedSuccessor {
+            captured, source, credit, evidence, sealed_births, auth: predecessor.auth,
+            generation: root.generation, bytes: encode_root_commit(&root), pending,
+        })
+    }
+}
+
+/// The signer never borrows the Pool. Its bytes do not authorize an append.
+pub(crate) struct SignedSuccessor {
+    captured: Arc<FilesystemRootReplacement>,
+    source: DatasetRootRef,
+    credit: MoveCredit,
+    evidence: Vec<(ObjectKey, RawReceiptIdentity)>,
+    sealed_births: Vec<(ObjectKey, RawReceiptIdentity)>,
+    auth: RootAuthenticationKey,
+    generation: u64,
+    bytes: Vec<u8>,
+    pending: Vec<(ObjectKey, Vec<u8>)>,
+}
+
+impl SignedSuccessor {
+    pub(crate) fn encoded(&self) -> (&[u8], &[(ObjectKey, Vec<u8>)]) {
+        (&self.bytes, &self.pending)
     }
 
+    pub(crate) fn stage(mut self, runtime: &mut PoolRuntime) -> Result<StagedRootMove> {
+        if runtime.filesystem_replacement_source(&self.captured) != Some(self.source) {
+            return Err(refuse("rebake source capture is stale or foreign"));
+        }
+        if !exact_births_current(runtime.pool(), &self.evidence)
+            || !exact_births_current(runtime.pool(), &self.sealed_births)
+        {
+            return Err(refuse("rebake records changed before successor seal"));
+        }
+        let entries: Vec<_> = self.pending.iter().map(|(key, bytes)| (*key, bytes.as_slice())).collect();
+        let staged = runtime.stage_filesystem_replacement_root(
+            &self.captured, self.generation, &self.bytes, &entries, &mut self.credit.staging,
+        )?.ok_or_else(|| refuse("rebake successor could not be staged"))?;
+        Ok(StagedRootMove {
+            captured: self.captured, source: self.source, staged: Arc::new(staged), credit: self.credit, auth: self.auth,
+        })
+    }
 }
 
 fn exact_births_current(pool: &Pool, evidence: &[(ObjectKey, RawReceiptIdentity)]) -> bool {
