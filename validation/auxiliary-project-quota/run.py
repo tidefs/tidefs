@@ -743,6 +743,10 @@ def live_hard_limits(left, right):
                                '24601' if group else '21', str(value)], text=True, timeout=10)
         assert int(raw.split()[0]) == value, raw
 
+    def project_inodes():
+        raw = sp.check_output([ROOT / 'quota', '--inodes', DEVICE, '21'], text=True, timeout=10)
+        return tuple(map(int, raw.split()))
+
     if HARD_INODE_LIMITS:
         policy['quota_max_inodes'] = '2:4'
         before = hashlib.sha256(left.image.read_bytes()).digest()
@@ -774,7 +778,7 @@ def live_hard_limits(left, right):
         fd = os.open(left.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            refuse(checks, 'busy')
+            refuse(checks, 'member storage: MemberBusy')
         finally:
             os.close(fd)
         print('PASS: missing, excessive and busy inode policy refused before ublk export', flush=True)
@@ -786,6 +790,8 @@ def live_hard_limits(left, right):
             until(lambda: staged.is_file() and staged.stat().st_size != 0, log.read_text)
             assert tuple(map(int, staged.read_text().split())) == (3 * BLOCK, 3 * BLOCK)
             assert project_charge(21) == (16, 4 * BLOCK) and not left.packs()
+            if HARD_INODE_LIMITS:
+                assert project_inodes() == (2, 2)
             limit(raised)
         finally:
             release.touch()
@@ -794,6 +800,8 @@ def live_hard_limits(left, right):
         else:
             until(lambda: project_charge(21) == (16 if HARD_INODE_LIMITS else 28, BLOCK), log.read_text)
             assert not left.packs()
+            if HARD_INODE_LIMITS:
+                assert project_inodes() == (4, 1)
         exact(a, 0x21)
         assert left.diskseq == seq
     if not control:
