@@ -18605,15 +18605,28 @@ from seven to ten. At 128 KiB they needed 101 calls instead of ten. Both
 layouts refused a damaged allocation, and reopened exactly after
 restoration. Only the separate layout could read the adjacent block
 before restoration. Reference p95 varied beyond 5% at both request sizes.
-This does not justify changing the default allocation grain. Next isolate
-verification from positioning and queue cost on the packed arm, preserving
-fresh integrity checks. No change to write durability or cache policy.
+This does not justify changing the default allocation grain. No change to
+write durability or cache policy.
+
+Two separate stock Linux probe runs checked 640 populated reads each,
+including 128 warm-up reads, on the same CLI. Each read called the
+production record digest routine six times. Of the 122–123 µs total in
+that routine per read, 104–105 µs followed the packed allocation read.
+All seven positioned reads together took 18–19 µs. Kernel probes slowed
+the workload: use these inclusive timings to locate work, not to predict
+an uninstrumented speedup or assign the remaining latency to ublk alone.
+The current record authenticates the whole allocation. A faster slice
+needs its own checked range and birth binding, as in the
+[authenticated extent design](design/foreground-storage-redesign.md#authenticate-an-exact-extent-with-one-payload-hash).
+Do not skip the full-record check for existing allocations. The read
+performance gate remains open.
 
 | Evidence | SHA-256 |
 | --- | --- |
 | Installed CLI | `0b757cd646107211c9da74b723f43d8073f089f3afae76a362b1cd5a62a7b90a` |
 | Matched, sparse, and corruption run | `fac5df8f5551b0fcb3301278bb9f706a6eb84cd156c7d40b104d38cc55e45187` |
 | Allocation-grain comparison | `90b0ac48644712ce4362bfc5dca8eda12dca9cf65a1bcce63dcd982405253021` |
+| Stock Linux read phase traces summarized | `238968b6077fb7a1773c96725e6834a2cc8d7507ed3354d6ec7b4c563a92d1a1` |
 
 Three [sustained warm-read pairs](../validation/standalone-zvol-read/) each
 checked 65,536 exact 4 KiB reads per carrier. Standalone named ublk ran at
