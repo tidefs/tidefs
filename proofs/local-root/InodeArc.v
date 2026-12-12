@@ -93,3 +93,32 @@ Print Assumptions keyed_unlink_matches_array.
 Print Assumptions indexed_promotion_preserves_hit_and_both_lanes.
 Print Assumptions unlink_subtracts_only_the_found_weight.
 Print Assumptions evict_tail_or_rotate_preserves_prefix.
+
+(* The incoming resident count and payload are already planned. The allocator
+   supplies retained capacity in bytes, independent of occupied cells. The
+   external charge covers other uses of the same ledger. A denied refill
+   publishes neither new backing nor a smaller resident set. *)
+Definition funded_refill (limit external before after : nat) : nat :=
+  if external + before + (after - before) <=? limit then after else before.
+
+Theorem resident_refill_keeps_the_ledger_bounded : forall limit external before after,
+  external + before <= limit ->
+  external + funded_refill limit external before after <= limit.
+Proof.
+  intros. unfold funded_refill.
+  destruct (_ <=? _) eqn:Funded; [apply Nat.leb_le in Funded; lia | lia].
+Qed.
+
+Theorem refused_backing_growth_keeps_the_previous_charge :
+  forall limit external payload backing extra,
+    external + payload + backing <= limit ->
+    limit < external + payload + backing + extra ->
+    funded_refill limit external (payload + backing) (payload + backing + extra)
+      = payload + backing.
+Proof.
+  intros. unfold funded_refill.
+  destruct (_ <=? _) eqn:Funded; [apply Nat.leb_le in Funded; lia | reflexivity].
+Qed.
+
+Print Assumptions resident_refill_keeps_the_ledger_bounded.
+Print Assumptions refused_backing_growth_keeps_the_previous_charge.
