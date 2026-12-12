@@ -37,6 +37,8 @@ def stage(opts, power, dst):
         files = {HERE / 'init': 'init', opts.cli: 'bin/tidefsctl', opts.busybox: 'bin/busybox',
                  opts.ublk: 'ublk.ko', opts.spl: 'spl.ko', opts.zfs: 'zfs.ko',
                  opts.zpool_tool: 'bin/zpool', opts.zfs_tool: 'bin/zfs'}
+        if opts.member_trace:
+            files[HERE / 'member-trace'] = 'member-trace'
         for binary in (opts.cli, opts.zpool_tool, opts.zfs_tool, opts.busybox):
             for path in power['elf_runtime_paths'](binary):
                 files[path] = path.relative_to('/')
@@ -72,8 +74,11 @@ def measure(opts, power, dst, arm, run):
 
     def boot(action, seconds, **requirements):
         mode = f'{arm}-{action}'
+        cmdline = f'bench_profile={opts.profile}'
+        if opts.member_trace and action == 'write':
+            cmdline += ' bench_member_trace=1'
         argv = power['guest_command'](opts.kernel, dst / 'boot.cpio.gz', mode, media[0], media[1:],
-                                      kvm=True, extra_cmdline=f'bench_profile={opts.profile}')
+                                      kvm=True, extra_cmdline=cmdline)
         return power['run_guest'](argv, out, mode, seconds, **requirements)
 
     marker = 'M2:mirror-durable-writes '
@@ -81,6 +86,8 @@ def measure(opts, power, dst, arm, run):
     phase_marker = 'M2:mirror-write-phases '
     phase_requirement = ({'expect': (phase_marker,)} if opts.phase_breakdown
                          else {'forbid': (phase_marker,)})
+    if opts.member_trace:
+        phase_requirement['expect'] = ('M2:member-trace-begin ', 'M2:member-trace-end')
     rows = boot('write', 1500 if opts.profile == 'sustained' else 150,
                 cut_when=(marker,), **phase_requirement)
     if arm == 'ublk' and opts.profile == 'sustained':
@@ -104,6 +111,9 @@ def measure(opts, power, dst, arm, run):
         result.update(write_total_ms=write / 1e6, sync_total_ms=sync / 1e6,
                       write_p95_ms=write_p95 / 1e6, sync_p95_ms=sync_p95 / 1e6,
                       other_total_ms=(elapsed - write - sync) / 1e6)
+    if opts.member_trace:
+        read_trace = runpy.run_path(str(HERE / 'member-trace.py'))['read_trace']
+        result.update(read_trace(rows, count))
     print(json.dumps(result), flush=True)
     for path in media:
         path.unlink()
@@ -134,7 +144,11 @@ def main():
     parser.add_argument('--profile', choices=('sustained', 'smoke'), default='sustained')
     parser.add_argument('--phase-breakdown', action='store_true',
                         help='time each syscall for diagnosis, not performance acceptance')
+    parser.add_argument('--member-trace', action='store_true',
+                        help='correlate member I/O with sync calls in the smoke guest')
     opts = parser.parse_args()
+    if opts.member_trace and (opts.profile != 'smoke' or opts.phase_breakdown):
+        parser.error('--member-trace needs --profile smoke without --phase-breakdown')
     if not re.fullmatch('[0-9a-f]{40}', opts.revision) or digest(opts.cli) != opts.cli_sha256:
         parser.error('pass the exact revision and SHA-256 of the installed CLI')
     if ',' in str(opts.artifacts) or not os.access('/dev/kvm', os.R_OK | os.W_OK):
@@ -153,6 +167,9 @@ def main():
             samples[arm].append(measure(opts, power, opts.artifacts, arm, run))
     if opts.phase_breakdown:
         print('MIRRORED-WRITE-PHASES-EXACT (not timed acceptance)')
+        return 0
+    if opts.member_trace:
+        print('MIRRORED-MEMBER-TRACE-EXACT (smoke only, not timed acceptance)')
         return 0
     if opts.profile == 'smoke':
         print('MIRRORED-CUT-SMOKE-EXACT (not timed acceptance)')

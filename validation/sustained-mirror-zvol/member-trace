@@ -1,0 +1,32 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+[ "$#" = 1 ]
+t=/sys/kernel/tracing
+mount -t tracefs tracefs "$t"
+echo 0 >"$t/tracing_on"
+echo mono >"$t/trace_clock"
+grep -q '\[mono\]' "$t/trace_clock"
+echo 4096 >"$t/buffer_size_kb"
+echo 0 >"$t/events/enable"
+echo 1 >"$t/events/syscalls/sys_enter_fdatasync/enable"
+echo 1 >"$t/events/syscalls/sys_exit_fdatasync/enable"
+echo 1 >"$t/events/block/block_rq_issue/enable"
+echo 1 >"$t/events/block/block_rq_complete/enable"
+: >"$t/trace"
+echo 1 >"$t/tracing_on"
+/bin/consumer write "$1" smoke >/consumer.log 2>&1 &
+consumer=$!
+n=0
+until grep -q '^M2:mirror-durable-writes ' /consumer.log; do
+    if ! kill -0 "$consumer" || [ "$n" -ge 400 ]; then cat /consumer.log; exit 1; fi
+    n=$((n + 1)); sleep .05
+done
+echo 0 >"$t/tracing_on"
+kill -0 "$consumer"
+echo "M2:member-trace-begin $consumer $(cat /sys/block/vda/dev) $(cat /sys/block/vdb/dev)"
+cat "$t/per_cpu/cpu0/stats" "$t/per_cpu/cpu1/stats" "$t/trace"
+echo 'M2:member-trace-end'
+# The host stops the guest at this marker. The consumer still holds its fd.
+cat /consumer.log
+wait "$consumer"

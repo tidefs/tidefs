@@ -10,11 +10,12 @@ exec </dev/console >/dev/console 2>&1
 trap 'rc=$?; if [ -f /owner.log ]; then cat /owner.log; fi; echo "M2:exit=$rc"; poweroff -f' EXIT
 mount -t proc proc /proc
 mount -t sysfs sys /sys
-mode= profile=
+mode= profile= member_trace=
 for arg in $(cat /proc/cmdline); do
     case "$arg" in
         tidefs_m2=*) [ -z "$mode" ]; mode=${arg#*=};;
         bench_profile=*) [ -z "$profile" ]; profile=${arg#*=};;
+        bench_member_trace=1) [ -z "$member_trace" ]; member_trace=1;;
     esac
 done
 case "$profile" in sustained|smoke) ;; *) exit 2;; esac
@@ -68,7 +69,13 @@ case "$mode" in
 esac
 case "$action" in
     seed) consumer seed "$disk" "$profile"; consumer seed-check "$disk" "$profile";;
-    write) consumer write "$disk" "$profile";;
+    write)
+        if [ -n "$member_trace" ]; then
+            [ "$profile" = smoke ]
+            /member-trace "$disk"
+        else
+            consumer write "$disk" "$profile"
+        fi;;
     reopen) consumer check "$disk" "$profile";;
 esac
 case "$mode" in
