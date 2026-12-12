@@ -5810,6 +5810,23 @@ publication unchanged. Re-run the installed ordinary native block success
 and failure paths before using the shared publisher for a filesystem fold.
 This does not cover the mounted ublk Pool workers.
 
+**Installed shared ordinary Pool publisher.** The offline package at
+`tidefs/tidefs@7578505efabf489768fd90407571131f5856b09c` passed the
+ordinary named filesystem and block trials in the Linux 7.0 KVM guest.
+Two native direct 4 KiB writes and flushes advanced all three selectors;
+after a VM kill a cold native block open returned both writes and the
+adjacent zero block. Native VFS read the unchanged sibling dataset, and
+the cold checks left the member unchanged. In a separate run, a lower
+write failure after preparation left both normal selectors on the previous
+root. Both carriers recovered that root, not the prepared bytes. The
+ordinary VFS range, slot retirement, and corruption trials also passed.
+This shares native root publication; a native filesystem producer is next.
+
+Evidence: authorized Proxmox guest `tidefs-dev-b851`,
+`m3-native-shared-publisher-master.Tm5guO` under the session b851 dataset
+trial root, `pack/result=0`, `pack/trial.result=0`, verified manifest
+SHA-256 `c9b5e73b8dd9f5b1806dc61389fced2abff92f4e0799ef994d86823c579a88c3`.
+
 **Installed native slot reuse after a FUSE fold.** The offline package at
 `tidefs/tidefs@7bbb4c01305730513111c011b84d51d9f70f6535` passed the
 ordinary named filesystem and block trials in the Linux 7.0 KVM guest.
