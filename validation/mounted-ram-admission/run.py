@@ -199,6 +199,71 @@ def bind_entry(source, target):
         sp.run(['umount', '--no-canonicalize', target], check=True, timeout=10)
 
 
+def read_window(cli, scratch, control):
+    pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-window-', dir=scratch)) / 'pool', b'w')
+    print('fixture:', pool.row, flush=True)
+    page = 4096
+    offset = 37 * page
+    # Distinct pages make a shifted reply visible even on an aligned request.
+    pool.payload = b''.join(i.to_bytes(4, 'little') * (page // 4) for i in range(512))
+    with ExitStack() as stack:
+        stack.callback(pool.close)
+        configure('one')
+        pool.seed()
+        pool.mount('windows', '--options', 'noatime')
+        with pool.file.open('rb', buffering=0) as f:
+            fd = f.fileno()
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
+
+            def probe(start, n=page):
+                os.posix_fadvise(fd, start, n, os.POSIX_FADV_DONTNEED)
+                assert os.pread(fd, n, start) == pool.payload[start:start+n], start
+
+            for i in range(16):
+                probe(i * page)
+            probe(offset)
+            pool.activity(hits=0, misses=17, fills=0, refused_fills=0)
+            assert pool.status()['mounted_read_cache']['retained_bytes'] == 0
+            probe(offset)
+            pool.activity(hits=0, misses=18, fills=0 if control else 1,
+                          fill_bytes=0 if control else page)
+            used = pool.status()['mounted_read_cache']['retained_bytes']
+            assert used == 0 if control else page < used <= page + 1024, used
+            samples = []
+            for _ in range(256):
+                start = time.perf_counter_ns()
+                probe(offset)
+                samples.append(time.perf_counter_ns() - start)
+            stats = pool.activity(hits=0 if control else len(samples),
+                                  misses=18 + (len(samples) if control else 0),
+                                  hit_bytes=0 if control else len(samples) * page)
+            print('forced partial reads:', json.dumps(dict(activity=stats,
+                reads_per_second=round(1e9 * len(samples) / sum(samples)),
+                p95_us=sorted(samples)[len(samples) * 95 // 100] / 1000)), flush=True)
+            probe(0)
+            probe(offset - page, 3 * page)
+            probe(offset + page)
+            probe(offset)
+            with pool.file.open('r+b', buffering=0) as w:
+                assert os.pwrite(w.fileno(), b'changed', offset + 8) == 7
+                os.fsync(w.fileno())
+                pool.payload = pool.payload[:offset+8] + b'changed' + pool.payload[offset+15:]
+                for _ in range(3):
+                    probe(offset)
+                w.truncate(offset + 17)
+                os.fsync(w.fileno())
+                pool.payload = pool.payload[:offset+17]
+                probe(offset)
+                w.truncate(offset + 2 * page)
+                os.fsync(w.fileno())
+                pool.payload = pool.payload.ljust(offset + 2 * page, b'\0')
+                probe(offset, 2 * page)
+        pool.export()
+        pool.mount('cold', '--read-only')
+        assert pool.file.read_bytes() == pool.payload
+        pool.export()
+
+
 def replacement(cli, scratch, expected):
     # One short and 256 equal-sized whole files. The entry bound is reached
     # before the byte bound. The total distinguishes the actual victim without
@@ -1345,8 +1410,11 @@ def strict_root_remount(cli, scratch, control):
 def main(cli, scratch, replacement_expected, attributes=False, names=False, siblings=False,
          sibling_inodes=False, pool_payload=False, refused_refill=False, expired_names=False,
          strict_negative=False, rollback_observations=None, inode_refill=None, snapshot_ram=None,
-         root_remount=None, rebuild_ram=None, charge=None, balance=None):
+         root_remount=None, rebuild_ram=None, charge=None, balance=None, window=None):
     require_private_runtime()
+    if window:
+        read_window(cli, scratch, window == 'control')
+        return
     if charge:
         table_charge(cli, scratch, charge == 'control')
         return
@@ -1561,6 +1629,8 @@ if __name__ == '__main__':
                       help='verify inode weight isolation and release across two mounted datasets')
     mode.add_argument('--sibling-inodes-control', dest='sibling_inodes', action='store_const', const='control',
                       help='expect repeated misses on the build before local inode replacement')
+    mode.add_argument('--read-window', choices=('reuse', 'control'),
+                      help='check repeated partial reads and window invalidation')
     mode.add_argument('--inode-balance', choices=('weighted', 'control'),
                       help='check repeated scans at the recent/frequent inode boundary')
     mode.add_argument('--table-charge', choices=('funded', 'control'),
@@ -1584,4 +1654,4 @@ if __name__ == '__main__':
          args.replacement, args.attributes, args.names, args.siblings, args.sibling_inodes,
          args.pool_payload, args.refused_refill, args.expired_names, args.strict_negative,
          args.rollback_observations, args.inode_refill, args.snapshot_ram,
-         args.strict_root_remount, args.rebuild_ram, args.table_charge, args.inode_balance)
+         args.strict_root_remount, args.rebuild_ram, args.table_charge, args.inode_balance, args.read_window)

@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! ## Authority Classification (per docs/cache-authority-model.md)
 //!
-//! This is a **Derived** daemon-local whole-file cache over authoritative
+//! This is a **Derived** daemon-local read cache over authoritative
 //! filesystem content. It remains a separate dispatch path from
 //! `tidefs-cache-core::PageCache`; removing the local filesystem's former
 //! whole-file cache does not implicitly route adapter reads through cache-core.
 //! It must not grow dirty-data ownership or page-level authority.
 //!
 use hashbrown::HashMap;
+use std::num::NonZeroU32;
 use std::sync::{Mutex, Weak};
 use std::{collections::{hash_map::RandomState, VecDeque}, fmt};
 use tidefs_cache_core::{BudgetCategory, BudgetPartitionKey, Governor};
@@ -19,9 +20,12 @@ use tidefs_cache_core::{BudgetCategory, BudgetPartitionKey, Governor};
 /// 25 GB and risk OOM.
 pub const DEFAULT_READ_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 
+// A unit of cache addressing, independent of the kernel's page size.
+const WINDOW_UNIT: u64 = 4096;
+
 /// Bounded non-authoritative second-chance read cache keyed by inode ID.
 ///
-/// The cache stores complete file contents for recently read inodes.
+/// Each inode holds a whole file or one verified nonzero read window.
 /// Writes, truncates, and other content-modifying operations invalidate
 /// the corresponding cache entries via `invalidate`.
 ///
@@ -40,6 +44,7 @@ pub struct ReadCache {
     current_bytes: usize,
     pressure: Option<Weak<Mutex<dyn PoolVictims + Send>>>,
     denied: Option<(u64, u64)>,
+    last_window_miss: Option<(u64, NonZeroU32, u32, u64)>,
     next_candidate: usize,
     budget: Option<ReadCacheBudget>,
     pub(crate) stats: ReadCacheStats,
@@ -112,6 +117,9 @@ impl fmt::Debug for ReadCacheBudget {
 struct ReadCacheEntry {
     bytes: Box<[u8]>,
     generation: u64,
+    // None denotes a complete file. A compact index fits next to the
+    // reference bit without enlarging every whole-file slot on 64-bit.
+    window: Option<NonZeroU32>,
     referenced: bool,
 }
 
@@ -134,6 +142,7 @@ impl ReadCache {
             current_bytes: 0,
             pressure: None,
             denied: None,
+            last_window_miss: None,
             next_candidate: 0,
             budget: None,
             stats: ReadCacheStats::default(),
@@ -247,6 +256,9 @@ impl ReadCache {
     #[allow(dead_code)]
     pub fn get(&mut self, ino: u64) -> Option<&[u8]> {
         let entry = self.data.get_mut(&ino)?;
+        if entry.window.is_some() {
+            return None;
+        }
         entry.referenced = true;
         Some(entry.bytes.as_ref())
     }
@@ -291,9 +303,18 @@ impl ReadCache {
             if entry.generation < minimum_generation {
                 return None;
             }
-            let start = usize::try_from(offset).ok()?;
+            let base = match entry.window {
+                None => 0,
+                Some(page) if through_eof => u64::from(page.get()) * WINDOW_UNIT,
+                Some(_) => return None,
+            };
+            let start = usize::try_from(offset.checked_sub(base)?).ok()?;
             let end = start.checked_add(size as usize)?;
-            let end = if through_eof { end.min(entry.bytes.len()) } else { end };
+            let end = if through_eof && entry.window.is_none() {
+                end.min(entry.bytes.len())
+            } else {
+                end
+            };
             let bytes = entry.bytes.get(start..end)?;
             entry.referenced |= !bytes.is_empty();
             Some(bytes.to_vec())
@@ -317,8 +338,33 @@ impl ReadCache {
     /// Otherwise, entries are evicted until both the entry-count bound
     /// and `max_bytes` are satisfied.
     pub fn insert(&mut self, ino: u64, data: impl AsRef<[u8]>, generation: u64) {
-        let data = data.as_ref();
-        if self.try_insert(ino, data, generation) {
+        self.fill(ino, None, data.as_ref(), generation);
+    }
+
+    /// Check demand while the probe lock is held. A scan changes only this hint.
+    pub(crate) fn repeated_window(
+        &mut self,
+        ino: u64,
+        offset: u64,
+        size: u32,
+        generation: u64,
+    ) -> Option<NonZeroU32> {
+        let page = NonZeroU32::new(u32::try_from(offset / WINDOW_UNIT).ok()?)?;
+        if u64::from(page.get()) * WINDOW_UNIT != offset {
+            return None;
+        }
+        let key = (ino, page, size, generation);
+        (self.last_window_miss.replace(key) == Some(key)).then_some(page)
+    }
+
+    pub(crate) fn fill(
+        &mut self,
+        ino: u64,
+        window: Option<NonZeroU32>,
+        data: &[u8],
+        generation: u64,
+    ) {
+        if self.try_insert(ino, window, data, generation) {
             self.stats.fills = self.stats.fills.saturating_add(1);
             self.stats.fill_bytes = self.stats.fill_bytes.saturating_add(data.len() as u64);
         } else {
@@ -326,7 +372,13 @@ impl ReadCache {
         }
     }
 
-    fn try_insert(&mut self, ino: u64, data: &[u8], generation: u64) -> bool {
+    fn try_insert(
+        &mut self,
+        ino: u64,
+        window: Option<NonZeroU32>,
+        data: &[u8],
+        generation: u64,
+    ) -> bool {
         let entry_len = data.len();
         if self.bound == 0 || !self.can_admit_len(entry_len) {
             return false;
@@ -355,6 +407,9 @@ impl ReadCache {
                     // sibling. Only a repeated, still-current whole-file
                     // fill may consult this Pool's inventory. Never wait for
                     // the mount lock: detach can be joining this callback.
+                    if window.is_some() {
+                        return false;
+                    }
                     let key = (ino, generation);
                     if self.denied.replace(key) != Some(key) {
                         return false;
@@ -405,6 +460,7 @@ impl ReadCache {
             ino,
             ReadCacheEntry {
                 bytes: data.into(),
+                window,
                 generation,
                 referenced: false,
             },
@@ -462,6 +518,9 @@ impl ReadCache {
 
     /// Remove a cached entry. Safe to call even if `ino` is not cached.
     pub fn invalidate(&mut self, ino: u64) {
+        if self.last_window_miss.is_some_and(|(id, ..)| id == ino) {
+            self.last_window_miss = None;
+        }
         if self.denied.is_some_and(|(id, _)| id == ino) {
             self.denied = None;
         }
@@ -485,11 +544,12 @@ impl ReadCache {
         Some(bytes)
     }
 
-    /// Remove every derived whole-file entry after a dataset generation
+    /// Remove every derived read entry after a dataset generation
     /// replacement such as snapshot rollback.
     pub fn clear(&mut self) {
         self.stats.invalidations = self.stats.invalidations.saturating_add(self.data.len() as u64);
         self.denied = None;
+        self.last_window_miss = None;
         self.next_candidate = 0;
         let tables = self.release_tables();
         let bytes = std::mem::take(&mut self.current_bytes);
@@ -644,6 +704,33 @@ mod tests {
         cache.insert(2, b"b", 1);
         assert_eq!(cache.get(2), Some(&b"b"[..]));
         assert_eq!(governor.partition_used(dataset, category), (2 + cache.table_bytes()) as u64);
+    }
+
+    #[test]
+    fn window_needs_coverage_and_a_current_whole_inode_fence() {
+        let mut cache = ReadCache::new(4);
+        let base = u64::from(u32::MAX) * WINDOW_UNIT;
+        for offset in [0, base + 1, base + WINDOW_UNIT, u64::MAX] {
+            assert_eq!(cache.repeated_window(1, offset, 5, 3), None);
+            assert_eq!(cache.repeated_window(1, offset, 5, 3), None);
+        }
+        assert_eq!(cache.repeated_window(1, base, 5, 3), None);
+        assert_eq!(cache.repeated_window(1, base, 5, 4), None);
+        let window = cache.repeated_window(1, base, 5, 4);
+        assert_eq!(window, NonZeroU32::new(u32::MAX));
+        cache.fill(1, window, b"slice", 4);
+        assert_eq!(cache.get(1), None);
+        assert_eq!(cache.get_range(1, base, 5, 4), None);
+        assert_eq!(cache.get_through_eof(1, base + 1, 3, 4), Some(b"lic".to_vec()));
+        for (start, size) in [(0, 5), (base - 1, 2), (base + 4, 2), (base + 5, 1), (u64::MAX, 2)] {
+            assert_eq!(cache.get_through_eof(1, start, size, 4), None);
+        }
+        assert_eq!(cache.get_through_eof(1, base, 5, 5), None);
+        cache.invalidate(1);
+        assert_eq!(cache.repeated_window(1, base, 5, 4), None);
+        assert_eq!(cache.used_bytes(), 0);
+        cache.clear();
+        assert_eq!(cache.repeated_window(1, base, 5, 4), None);
     }
 
     #[test]

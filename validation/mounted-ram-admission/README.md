@@ -2,7 +2,7 @@
 
 An ordinary Linux FUSE Pool owner, a rebuild-only mount, or a read-only
 snapshot export can reserve one 40 MiB envelope from the host policy:
-32 MiB for whole-file payload copies and their retained index and eviction
+32 MiB for file and window copies and their retained index and eviction
 queue, and 8 MiB for inode ARC records, their resident tables and eviction
 history, and daemon attribute and name replies. The respective per-dataset
 limits are 16 MiB and 4 MiB. The
@@ -122,6 +122,15 @@ then reserve it and force the live mount to bypass retention. The test
 reopens the live dataset and verifies that it contains the later data,
 not the snapshot bytes. Use `--snapshot-ram control` with the old binary
 to reproduce the unaccounted snapshot mount.
+
+Use `--read-window control` on the build before partial read retention
+and `--read-window reuse` on the new build. The test scans 16 pages of
+a 2 MiB file and reads a different 4 KiB page twice. Only the second
+read can fill the window. It times 256 more reads on the same descriptor,
+including a `DONTNEED` hint before each read, and checks daemon activity
+to exclude Linux page hits. It checks bytes across both window edges,
+a write, truncation, sparse extension and read-only reimport. The timing
+covers forced warm reuse, not a cold scan or a filesystem comparison.
 
 Add `--replacement protect` to the Python command to test the clean
 payload policy. The runner fills all 256 entries, drops a reused file's

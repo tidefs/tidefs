@@ -138,3 +138,54 @@ Print Assumptions served_bytes_are_current.
 Print Assumptions stale_probe_no_hit.
 Print Assumptions join_preserves_sample.
 Print Assumptions incomplete_sample_unavailable.
+
+(* Partial payloads are not EOF witnesses. Only use a window when the
+   entire request lies inside it, rebased to the original file offset. *)
+Definition window_reply (window : file_view) current base offset size :=
+  if (current <=? generation window) && (base <=? offset) &&
+     (offset - base + size <=? length (bytes window))
+  then Some (range (bytes window) (offset - base) size)
+  else None.
+
+Theorem current_window_is_exact live base span current offset size result :
+  window_reply (File (generation live) (range (bytes live) base span))
+    current base offset size = Some result ->
+  current <= generation live /\ base <= offset /\
+  length result = size /\ result = range (bytes live) offset size.
+Proof.
+  unfold window_reply, range. simpl. destruct (_ && _) eqn:ok; [|discriminate].
+  repeat rewrite andb_true_iff in ok. repeat rewrite Nat.leb_le in ok.
+  rewrite firstn_length in ok. intro Reply. inversion Reply; subst.
+  split; [lia|]. split; [lia|]. split.
+  - rewrite firstn_length, skipn_length, firstn_length. lia.
+  - rewrite skipn_firstn_comm, skipn_skipn, firstn_firstn.
+    rewrite Nat.min_l by lia. replace (offset - base + base) with offset by lia.
+    reflexivity.
+Qed.
+
+Theorem stale_or_crossing_window_misses window current base offset size :
+  generation window < current \/ offset < base \/
+  length (bytes window) < offset - base + size ->
+  window_reply window current base offset size = None.
+Proof.
+  unfold window_reply. destruct (_ && _) eqn:ok; [|reflexivity].
+  repeat rewrite andb_true_iff in ok. repeat rewrite Nat.leb_le in ok. lia.
+Qed.
+
+Print Assumptions current_window_is_exact.
+Print Assumptions stale_or_crossing_window_misses.
+
+(* Store the index only if it fits a nonzero word and round trips. *)
+Definition encode_window (unit limit offset : nat) :=
+  let page := offset / unit in
+  if (0 <? page) && (page <=? limit) && (page * unit =? offset)
+  then Some page else None.
+Theorem window_index_round_trips unit limit offset page :
+  encode_window unit limit offset = Some page ->
+  0 < page /\ page <= limit /\ page * unit = offset.
+Proof.
+  unfold encode_window. destruct (_ && _) eqn:ok; [|discriminate].
+  repeat rewrite andb_true_iff in ok. rewrite Nat.ltb_lt, Nat.leb_le, Nat.eqb_eq in ok.
+  intro Encoded. inversion Encoded. subst. tauto.
+Qed.
+Print Assumptions window_index_round_trips.

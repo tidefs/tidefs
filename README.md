@@ -281,16 +281,24 @@ it a `null` value and reports the reason under `carrier_statfs_error` or
 `physical_capacity_error`. A successful status query does not certify data
 integrity; use scrub to check it.
 
-On a live FUSE owner, `tidefsctl pool status tank` also reports whole-file
+On a live FUSE owner, `tidefsctl pool status tank` also reports payload
 read-cache activity since import (`mounted_read_cache.activity` with `--json`).
 `hits` and `misses` count daemon probes, not application reads: Linux page
 hits and reads that bypass this cache count as neither. `hit_bytes` counts
 bytes served, even for short reads. `fills` and `fill_bytes` count accepted
-whole-file copies; `refused_fills` counts rejected attempts, not partial
-reads that never attempted a fill. `evictions` and `evicted_bytes` measure
-capacity removals. `sibling_evictions` counts the subset displaced by
+whole files and partial read windows. `refused_fills` counts rejected
+attempts. A first partial read makes no fill attempt. `evictions` and
+`evicted_bytes` measure capacity removals. `sibling_evictions` counts the subset displaced by
 another dataset in the same Pool. `invalidations` counts entries discarded by
 explicit invalidation or a cache clear. Byte counters exclude table overhead.
+
+On a local buffered `noatime` mount with writeback caching off, the daemon
+can retain one window per inode instead of a whole file. A read-only
+handle must repeat a miss at the same nonzero offset, length and generation.
+The start must be 4 KiB aligned and below 16 TiB. A window serves
+requests contained within it. Reads across either edge go back to the
+filesystem. Windows share the payload budget and cannot take memory
+from another dataset on a refused fill.
 
 When a managed mount cannot fund a whole-file copy, the first refused
 fill leaves all datasets untouched. A repeat for the same inode and
@@ -325,7 +333,7 @@ means the owner had no matching engine when it sampled the ARC.
 Compare two samples from the same owner to see activity over an interval.
 Counters saturate at the unsigned 64-bit maximum, include detached mounts,
 and reset on a new owner. The inode counters are sampled under the
-Pool owner lock. Whole-file counters are sampled separately per mount;
+Pool owner lock. Payload counters are sampled separately per mount;
 if any are unavailable, `mounted_read_cache.activity` is `null`, not a
 partial total. Neither sample is atomic with the memory charges.
 

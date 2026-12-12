@@ -41,7 +41,7 @@ live daemon cache has been consolidated onto cache-core.
 | **local-fs PageCache** | `tidefs-local-filesystem/src/page_cache/` | Page cache mirroring object-store content with its own DirtyPageTracker and reclaim | Derived from object store; never authoritative for durability | **Derived** (delegates to cache-core PageCache for page-level authority) | Merged into kernel page cache in kernel mode |
 | **DirtyPageTracker (range)** | `tidefs-local-filesystem/src/dirty_page_tracker.rs` | Per-inode dirty range tracking with coalescing for writeback flush path | Authoritative for dirty byte ranges awaiting flush | **Authoritative** | Replaced by kernel dirty-folio tracking in kernel mode |
 | **DirtySet** | `tidefs-local-filesystem/src/writeback.rs` | Writeback dirty accounting: data bytes, metadata ops, dirty inodes, catalog dirty flag | Authoritative for dirty-state classification and commit-group triggers | **Authoritative** | Replaced by kernel writeback in kernel mode |
-| **FUSE ReadCache** | `tidefs-posix-filesystem-adapter-daemon` | Whole-file copies keyed by inode within each mount. Ordinary mounts share a 32 MiB retained-payload limit per live Pool owner, with 16 MiB per dataset. | None (non-authoritative by design) | **Derived** (not dispatched through cache-core PageCache) | Not applicable in kernel mode |
+| **FUSE ReadCache** | `tidefs-posix-filesystem-adapter-daemon` | Whole files or repeated nonzero read windows keyed by inode within each mount. Ordinary mounts share a 32 MiB retained-payload limit per live Pool owner, with 16 MiB per dataset. | None (non-authoritative by design) | **Derived** (not dispatched through cache-core PageCache) | Not applicable in kernel mode |
 | **FUSE WritebackInodeCache** | `tidefs-posix-filesystem-adapter-daemon` | Buffered-write inode cache for FUSE writeback-cache path | Delegated to local-filesystem writeback path | **Derived** | Not applicable in kernel mode |
 | **FUSE writeback cache** | `tidefs-posix-filesystem-adapter-daemon` | Optional buffered-write cache in the FUSE daemon hot path | Delegated to local-filesystem writeback path; gated behind `--writeback-cache` flag | **Optional** (off by default per A11/A16 red gate) | Not applicable in kernel mode |
 | **Kernel page cache** | Linux 7.0 VFS | Native kernel folio/page cache for FUSE and kmod mounts | Authoritative in kernel mode; mirrors userspace authorities in FUSE mode | **Authoritative** (kernel mode) / **Experimental** (FUSE mode: kernel decides eviction) | Definitive |
@@ -161,6 +161,34 @@ replacement outweighs the saved work. Report syscall throughput and p95
 separately from hit counts. An OpenZFS comparison requires the same
 attribute sizes, persistence and cache pressure; this local control does
 not establish that comparison or a clustered result.
+
+### Reuse a verified read window without claiming EOF
+
+At `tidefs/tidefs@72910b120`, `dispatch_read` sent all 256 repeated
+4 KiB probes of a 2 MiB file through the engine. A nonzero offset never
+filled `ReadCache`. The whole-file cache could not help, and reading the
+whole file for a single page would multiply the work on a cold miss.
+
+Use the existing local buffered `noatime` path with a read-only handle,
+writeback cache off and a whole-inode generation check. Remember the last
+nonzero miss (inode, offset, length, generation) under the probe lock.
+Only a repeat can fill a window. Require a full reply, check the generation
+again, and use the same charged table, queue and copy as a whole file.
+Each inode can hold one entry. A denied window never reclaims a sibling.
+Direct I/O, block-volume reads and write-only kernel fills cannot seed it.
+
+A window starts at its original offset. Check subtraction and require full
+coverage before taking a slice. A window cannot prove EOF. Invalidation
+and export discard its bytes and hint. No extra reads, persistent data,
+background tasks or locks on streaming misses. A 64-bit offset enlarged each table
+slot and caused two early refusals in the three-dataset refill check.
+Instead, store a nonzero 32-bit index in 4 KiB units. Offsets that do
+not round trip bypass retention. On 64-bit hosts the index fits beside
+the reference flag without enlarging the slot. Competing misses can
+replace the hint before a repeat. Alternating windows may miss on every
+request. Measure against the
+parent with clean Linux pages discarded before each probe. Check exact
+bytes across a boundary, a write, truncation, sparse extension and reopen.
 
 ### Balance recent and frequent inodes by record weight
 

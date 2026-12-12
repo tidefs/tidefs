@@ -3363,7 +3363,7 @@ pub struct FuseVfsAdapter {
     /// has a live projected reference for the same inode.
     removed_lookup_attrs: Mutex<BTreeMap<u64, InodeAttr>>,
     block_volume: Mutex<Option<Box<dyn BlockVolumeWriteTarget + Send>>>,
-    /// Non-authoritative whole-file read cache with byte-size limit.
+    /// Non-authoritative file and window cache with a byte limit.
     /// Checked before VFS engine reads; filled on miss.
     pub(crate) page_cache: Arc<Mutex<ReadCache>>,
     // Set with the fixed mount budget before issuing any FUSE requests.
@@ -5979,10 +5979,17 @@ impl FuseVfsAdapter {
         };
         let read_snapshot =
             retain.then(|| self.data_cache_generation_snapshot(ino, fence_start, fence_len));
+        let mut repeated_window = None;
         if let Some(snapshot) = read_snapshot {
             let cached = self.page_cache.lock().ok().and_then(|mut cache| {
                 if through_eof {
-                    cache.get_through_eof(ino, plan.offset, plan.size, snapshot.generation)
+                    let hit = cache.get_through_eof(ino, plan.offset, plan.size, snapshot.generation);
+                    if hit.is_none() && plan.offset != 0 && plan.size != 0 && !posix_direct_io {
+                        repeated_window = cache.repeated_window(
+                            ino, plan.offset, plan.size, snapshot.generation,
+                        );
+                    }
+                    hit
                 } else {
                     cache.get_range(ino, plan.offset, plan.size, snapshot.generation)
                 }
@@ -6093,11 +6100,18 @@ impl FuseVfsAdapter {
 
         // ── cache fill ────────────────────────────────────────────────
         //
-        // ReadCache stores whole-file blocks only. Range reads
-        // must not be inserted there as byte-zero data, or subsequent reads
-        // can observe shifted content.
-
-        if let Some(snapshot) =
+        // A nonzero window never proves EOF. The probe already required a
+        // local buffered reader and fenced the entire inode. A one-pass scan
+        // takes no second cache lock and retains no partial payload.
+        if let (Some(snapshot), Some(page)) = (read_snapshot.filter(|_| !has_block_volume), repeated_window) {
+            if engine_data.len() == plan.size as usize
+                && self.data_cache_snapshot_still_current(ino, fence_start, fence_len, snapshot)
+            {
+                if let Ok(mut cache) = self.page_cache.lock() {
+                    cache.fill(ino, Some(page), &engine_data, snapshot.generation);
+                }
+            }
+        } else if let Some(snapshot) =
             read_snapshot.filter(|_| plan.offset == 0 && !engine_data.is_empty())
         {
             let whole_file_size = {

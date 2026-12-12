@@ -19044,11 +19044,14 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, reuse repeated partial reads on mounted FUSE.**
-Check repeated buffered reads at a nonzero offset. Retain a verified
-window in the existing `ReadCache` only on reuse, within its Pool and
-dataset limits. Keep generation fencing, direct I/O and EOF semantics.
-This covers `dispatch_read` and `read_cache.rs`, not name caching or ublk.
+**Mounted FUSE can retain a repeated nonzero read window.** In four
+alternating debug pairs against `tidefs/tidefs@72910b120`, one 4 KiB
+copy served all 256 forced rereads of a page inside a 2 MiB file. The
+control missed all 256. Median throughput rose from 817 to 8,315 reads/s.
+Median p95 fell from 1,375 to 156 µs. Both measurements include dropping
+the clean Linux page before each read. The [mounted check](../validation/mounted-ram-admission/README.md)
+also verified changed bytes and read-only reopen. Each inode holds at
+most one window. Interleaved ranges may not see the same benefit.
 
 **The inode ARC balances recent and frequent records by byte weight.**
 After a strict mounted `stat` scan, the second pass over eight names
