@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Compare exact canonical member reads with and without a bounded body span."""
 import argparse
+import contextlib
+import hashlib
 import importlib.util
 import json
 import mmap
@@ -85,14 +87,40 @@ def compare(control, candidate, shim, work):
         assert len(next_) < len(prior) if size > 4096 else next_ == prior
     first_span = next(at for at, n in next_ if n >= 3 * fixture.BLOCK)
     fault_requests(arms, work, member, data, shim, first_span)
-    for trial, order in enumerate((('control', 'span'), ('span', 'control')) * 2, 1):
-        for arm in order:
-            with fixture.attach(arms[arm], work / f'{arm}-timed-{trial}.log') as disk:
-                for size in fixture.READ_SIZES:
-                    rng = random.Random(301 + size)
-                    offsets = [rng.randrange(0, len(data), size) for _ in range(4096)]
-                    result = fixture.measure(disk, data, size, offsets)
-                    print(json.dumps(dict(trial=trial, arm=arm, size=size, **result)), flush=True)
+    compare_zvol(arms, work, data)
+
+
+def compare_zvol(arms, work, data):
+    image = work / 'zvol.img'
+    with image.open('xb') as f:
+        f.truncate(128 << 20)
+    loop = fixture.command('losetup', '--find', '--show', image)
+    name = 'tidefs_span_' + hashlib.sha256(os.fsencode(work)).hexdigest()[:12]
+    active = False
+    try:
+        fixture.command('zpool', 'create', '-o', 'ashift=12', '-O', 'mountpoint=none', name, loop)
+        active = True
+        fixture.command('zfs', 'create', '-V', str(len(data)), '-b', '4096', '-o', 'compression=off',
+                        '-o', 'checksum=on', '-o', 'primarycache=all', '-o', 'sync=standard', f'{name}/read')
+        zvol = Path('/dev/zvol', name, 'read')
+        fixture.wait_for(zvol.is_block_device, lambda: f'no zvol device at {zvol}')
+        fixture.seed(zvol, data)
+        fixture.command('zpool', 'sync', name)
+        orders = (('control', 'span', 'zvol'), ('span', 'zvol', 'control'), ('zvol', 'control', 'span'))
+        for trial, order in enumerate(orders, 1):
+            for arm in order:
+                device = (contextlib.nullcontext(zvol) if arm == 'zvol' else
+                          fixture.attach(arms[arm], work / f'{arm}-timed-{trial}.log'))
+                with device as disk:
+                    for size in fixture.READ_SIZES:
+                        rng = random.Random(301 + size)
+                        offsets = [rng.randrange(0, len(data), size) for _ in range(4096)]
+                        result = fixture.measure(disk, data, size, offsets)
+                        print(json.dumps(dict(trial=trial, arm=arm, size=size, **result)), flush=True)
+    finally:
+        if active:
+            fixture.command('zpool', 'export', name)
+        fixture.command('losetup', '--detach', loop)
 
 
 def main():
