@@ -111,7 +111,7 @@ def sync_actor(path, _mode):
     print('synced', flush=True)
 
 
-def scenario(cli, probe, scratch, mode, append_probe, request_views, renew, mapped):
+def scenario(cli, probe, scratch, mode, append_probe, request_views, renew, mapped, admission_markers):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '42' * 32
@@ -567,6 +567,12 @@ def scenario(cli, probe, scratch, mode, append_probe, request_views, renew, mapp
                 events = [row for row in (root / 'active.log').read_text().splitlines() if row.startswith('QA_DIRECT ')]
                 assert events.count(f'QA_DIRECT refuse withdrawn {first_inode}') == 1, events
                 assert events.count(f'QA_DIRECT exact {peer_inode}') == (3 if renew else 2), events
+                if admission_markers:
+                    assert any(row.startswith('QA_DIRECT withdraw generic ') for row in events), events
+                    refused = {int(row.split()[3]) for row in events
+                               if row.startswith('QA_DIRECT refuse missing-binding ')}
+                    assert refused == ({first_inode} if renew else {first_inode, peer_inode}), events
+                    print('truncate: generic withdrawal and missing bindings identified', flush=True)
             reopened = mount('reopened', readonly=True)
             assert (point / 'file').read_bytes() == expected
             if two:
@@ -606,9 +612,12 @@ if __name__ == '__main__':
         parser.add_argument('--request-views', nargs='?', const='1', choices=('1', 'published'))
         parser.add_argument('--renew', action='store_true')
         parser.add_argument('--mapped', action='store_true')
+        parser.add_argument('--admission-markers', action='store_true')
         args = parser.parse_args()
         if args.renew and args.mode != 'unit-published-truncate':
             parser.error('renewal is scoped to the published truncate trial')
+        if args.admission_markers and args.mode != 'unit-published-truncate':
+            parser.error('admission-marker control requires the published truncate trial')
         if args.mode in REPEATED_READS and args.request_views != 'published':
             parser.error('the published trial requires published views')
         if args.request_views and not args.mode.startswith('unit-'):
@@ -617,4 +626,5 @@ if __name__ == '__main__':
             parser.error('the peer deadline row requires its separate append probe')
         scenario(args.cli.resolve(strict=True), args.probe.resolve(strict=True),
                  args.scratch.resolve(strict=True), args.mode,
-                 args.append_probe.resolve(strict=True) if args.append_probe else None, args.request_views, args.renew, args.mapped)
+                 args.append_probe.resolve(strict=True) if args.append_probe else None, args.request_views, args.renew, args.mapped,
+                 args.admission_markers)
