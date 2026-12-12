@@ -3792,6 +3792,14 @@ the owner is already read-only. The default package from
 `tidefs/tidefs@e0fe3089d` passed the [installed refusal and read-only
 reopen gate](../validation/mounted-volume-preparation/README.md#repeat-a-read-only-pool-import).
 
+**Taken — session six, independent ublk stop during local FUSE shutdown.**
+After the ordinary managed local owner receives a shutdown signal, request
+safe stop for existing ublk attachments before waiting to join FUSE. A FUSE
+alias may retain the Pool and the FUSE session, but must not prevent an idle
+block disk from closing. Keep a busy disk serving its existing openers and
+require both carriers to finish before clean Pool export. Leave explicit
+busy-export refusal and clustered fencing unchanged.
+
 **Installed — local FUSE drain returns a retryable error.** If the normal
 unmount detaches the original path but the FUSE session stays live, managed
 `pool export` and `filesystem unmount` retain the carrier and Pool and report
