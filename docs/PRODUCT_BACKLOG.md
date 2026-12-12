@@ -17330,6 +17330,11 @@ improved read service p95 in none of the pairs and combined wait in only
 one. Guest CPU steal remained 20–24%. Do not extend admission
 from these results. No runtime policy changed.
 
+**Taken — Pool cache delivery:** charge mounted inode ARC ghost buffers to
+the existing `InodeState` dataset and Pool limits. A denied history allocation
+must not fail the filesystem read or displace another dataset's cache. Check
+ordinary Linux FUSE pressure and release; no change to receipt or read routing.
+
 **Taken — Pool cache delivery:** measure backend I/O and latency for repeated
 4 KiB reads through an ordinary named ublk volume, including two readers
 that share a Pool, against a matched OpenZFS zvol. Separate immutable map
