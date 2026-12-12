@@ -7,10 +7,8 @@
 //! whole-file cache does not implicitly route adapter reads through cache-core.
 //! It must not grow dirty-data ownership or page-level authority.
 //!
-use std::{
-    collections::{HashMap, VecDeque},
-    fmt,
-};
+use hashbrown::HashMap;
+use std::{collections::{hash_map::RandomState, VecDeque}, fmt};
 use tidefs_cache_core::{BudgetCategory, BudgetPartitionKey, Governor};
 
 /// Default byte limit for the FUSE read cache (64 MiB).
@@ -34,12 +32,21 @@ pub const DEFAULT_READ_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// truth.  Cache entries only accelerate repeated reads.
 #[derive(Debug)]
 pub struct ReadCache {
-    data: HashMap<u64, ReadCacheEntry>,
+    data: Entries,
     order: VecDeque<u64>,
     bound: usize,
     max_bytes: usize,
     current_bytes: usize,
     budget: Option<ReadCacheBudget>,
+}
+
+type Entries = HashMap<u64, ReadCacheEntry, RandomState>;
+
+// A privately allocated table does not belong to the cache until funded.
+struct TableRefill {
+    data: Option<Entries>,
+    order: Option<VecDeque<u64>>,
+    bytes: usize,
 }
 
 struct ReadCacheBudget(Governor, BudgetPartitionKey);
@@ -69,7 +76,7 @@ impl ReadCache {
     /// Create a new read cache with the given entry-count bound and byte limit.
     pub fn with_byte_limit(bound: usize, max_bytes: usize) -> Self {
         Self {
-            data: HashMap::new(),
+            data: Entries::default(),
             order: VecDeque::new(),
             bound,
             max_bytes,
@@ -95,6 +102,31 @@ impl ReadCache {
                 governor.release_for_partition(*dataset, BudgetCategory::DataCache, bytes as u64);
             }
         }
+    }
+
+    fn table_bytes(&self) -> usize {
+        self.data.allocation_size() + self.order.capacity() * size_of::<u64>()
+    }
+
+    fn prepare_tables(&self) -> Option<TableRefill> {
+        let len = self.data.len();
+        let mut data = None;
+        let mut order = None;
+        if self.data.capacity() == len {
+            // Tombstones can consume the last guaranteed spare bucket even
+            // below the entry bound. Rebuild privately without touching hits.
+            let mut next = Entries::with_hasher(self.data.hasher().clone());
+            next.try_reserve((len * 2).min(self.bound).max(len + 1)).ok()?;
+            data = Some(next);
+        }
+        if self.order.capacity() < (len + 1).min(self.bound) {
+            let mut next = VecDeque::new();
+            next.try_reserve_exact((len * 2).max(len + 1).min(self.bound)).ok()?;
+            order = Some(next);
+        }
+        let bytes = data.as_ref().unwrap_or(&self.data).allocation_size()
+            + order.as_ref().unwrap_or(&self.order).capacity() * size_of::<u64>();
+        Some(TableRefill { data, order, bytes })
     }
 
     /// Convenience constructor: entry-count bound with the default byte limit.
@@ -189,11 +221,20 @@ impl ReadCache {
         if self.bound == 0 || !self.can_admit_len(entry_len) {
             return;
         }
-        // Inspect the exact local victims without moving them or clearing
-        // their second-chance bits. Another dataset may take any uncharged
-        // space, so reserve the growth before touching the working set.
-        let victims = self.refill_victim_bytes(ino, entry_len);
-        let growth = entry_len.saturating_sub(victims);
+        let tables = if self.budget.is_some() {
+            let Some(tables) = self.prepare_tables() else { return };
+            Some(tables)
+        } else {
+            None
+        };
+        let table_bytes = tables.as_ref().map_or(0, |tables| tables.bytes);
+        let Some(remaining) = self.max_bytes.checked_sub(table_bytes + entry_len) else { return };
+        // Fund the final payload and both tables before evicting any victim.
+        // A refused refill leaves the current queue and second chances intact.
+        let victims = self.refill_victim_bytes(ino, remaining);
+        let before = self.current_bytes + tables.as_ref().map_or(0, |_| self.table_bytes());
+        let after = self.current_bytes - victims + entry_len + table_bytes;
+        let growth = after.saturating_sub(before);
         if growth != 0 {
             if let Some(ReadCacheBudget(governor, dataset)) = &self.budget {
                 if governor
@@ -210,7 +251,7 @@ impl ReadCache {
             removed += bytes;
             self.order.retain(|&i| i != ino);
         }
-        while self.data.len() >= self.bound || self.current_bytes > self.max_bytes - entry_len {
+        while self.data.len() >= self.bound || self.current_bytes > remaining {
             removed += self.evict();
         }
         if removed != victims {
@@ -219,9 +260,16 @@ impl ReadCache {
             debug_assert_eq!(removed, victims);
             return;
         }
-        // The victims are gone. Keep their credit for the new copy and
-        // return only the excess to the Pool.
-        self.release(removed.saturating_sub(entry_len));
+        if let Some(TableRefill { data, order, .. }) = tables {
+            if let Some(mut data) = data {
+                data.extend(self.data.drain());
+                self.data = data;
+            }
+            if let Some(mut order) = order {
+                order.append(&mut self.order);
+                self.order = order;
+            }
+        }
 
         self.data.insert(
             ino,
@@ -233,14 +281,16 @@ impl ReadCache {
         );
         self.current_bytes += entry_len;
         self.order.push_back(ino);
+        debug_assert!(self.budget.is_none() || self.table_bytes() == table_bytes);
+        self.release(before.saturating_sub(after));
     }
 
-    fn refill_victim_bytes(&self, ino: u64, incoming: usize) -> usize {
+    fn refill_victim_bytes(&self, ino: u64, remaining: usize) -> usize {
         let replaced = self.data.get(&ino);
         let mut removed = replaced.map_or(0, |entry| entry.bytes.len());
         let mut count = self.data.len() - usize::from(replaced.is_some());
         let need_victim = |count, removed| {
-            count >= self.bound || self.current_bytes - removed > self.max_bytes - incoming
+            count >= self.bound || self.current_bytes - removed > remaining
         };
         if !need_victim(count, removed) {
             return removed;
@@ -282,12 +332,13 @@ impl ReadCache {
     /// Remove a cached entry. Safe to call even if `ino` is not cached.
     pub fn invalidate(&mut self, ino: u64) {
         if let Some(bytes) = self.discard(ino) {
-            if self.data.is_empty() {
-                self.release_tables();
+            let tables = if self.data.is_empty() {
+                self.release_tables()
             } else {
                 self.order.retain(|&i| i != ino);
-            }
-            self.release(bytes);
+                0
+            };
+            self.release(bytes + tables);
         }
     }
 
@@ -302,14 +353,16 @@ impl ReadCache {
     /// Remove every derived whole-file entry after a dataset generation
     /// replacement such as snapshot rollback.
     pub fn clear(&mut self) {
-        self.release_tables();
+        let tables = self.release_tables();
         let bytes = std::mem::take(&mut self.current_bytes);
-        self.release(bytes);
+        self.release(bytes + tables);
     }
 
-    fn release_tables(&mut self) {
-        self.data = HashMap::new();
+    fn release_tables(&mut self) -> usize {
+        let bytes = self.table_bytes();
+        self.data = Entries::default();
         self.order = VecDeque::new();
+        bytes
     }
 
     #[cfg(test)]

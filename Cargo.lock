@@ -3579,6 +3579,7 @@ dependencies = [
  "bincode",
  "blake3",
  "fuser",
+ "hashbrown 0.15.5",
  "libc",
  "rustix",
  "serde",
