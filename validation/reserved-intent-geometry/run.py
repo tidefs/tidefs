@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Exercise the v3 raw Store header under unchanged v2 discovery labels."""
+
+import argparse
+import hashlib
+import os
+import secrets
+import subprocess as sp
+import tempfile
+import time
+from pathlib import Path
+
+
+parser = argparse.ArgumentParser(description=__doc__)
+for name in ('old', 'current', 'stamper', 'scratch'):
+    parser.add_argument(name, type=lambda s: Path(s).resolve(strict=True))
+args = parser.parse_args()
+assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
+assert not list(Path('/sys/fs/fuse/connections').iterdir()), 'expected a disposable host'
+assert args.old != args.current and args.scratch.is_dir()
+env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
+env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '42' * 32
+name = 'qaintent' + secrets.token_hex(4)
+payload = hashlib.shake_256(b'committed before reservation').digest(128 << 10)
+successor = hashlib.shake_256(b'committed after reservation').digest(128 << 10)
+
+
+def ctl(cli, *command):
+    result = sp.run([cli, 'pool', *command], env=env, text=True, capture_output=True, timeout=15)
+    assert result.returncode == 0, (command, result.stdout, result.stderr)
+    return result.stdout
+
+
+with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) as root:
+    root = Path(root)
+    image, point = root / 'member.img', root / 'mount'
+    point.mkdir()
+    with image.open('xb') as media:
+        media.truncate(128 << 20)
+    owner = None
+    entry = point / 'file'
+    log = root / 'mount.log'
+
+    def sha():
+        with image.open('rb') as media:
+            return hashlib.file_digest(media, 'sha256').hexdigest()
+
+    def import_args(cli, readonly):
+        opts = ['--read-only'] if readonly else []
+        return [cli, 'pool', 'import', name, '--foreground', '--mountpoint', point,
+                '-o', 'noatime', *opts, '--devices', image]
+
+    def mount(cli, readonly=False):
+        global owner
+        with log.open('ab') as out:
+            owner = sp.Popen(import_args(cli, readonly), env=env, stdout=out, stderr=sp.STDOUT)
+        until = time.monotonic() + 8
+        while time.monotonic() < until:
+            assert owner.poll() is None, log.read_text()
+            if os.path.ismount(point):
+                seen = sp.run([cli, 'pool', 'status', name], env=env, capture_output=True, timeout=2)
+                if seen.returncode == 0:
+                    return
+            time.sleep(.025)
+        raise AssertionError('mount did not become ready')
+
+    def unmount(cli):
+        ctl(cli, 'export', name)
+        assert owner.wait(timeout=10) == 0 and not os.path.ismount(point)
+
+    def write(path, data, mode):
+        with path.open(mode, buffering=0) as writer:
+            assert writer.write(data) == len(data)
+            os.fsync(writer.fileno())
+
+    try:
+        ctl(args.current, 'create', name, '--file-devices', '--no-mount', '--devices', image)
+        mount(args.old)
+        write(entry, payload, 'xb')
+        unmount(args.old)
+        initial = sha()
+        fixture = sp.run([args.stamper, 'store::block_device_open_tests::stamp_reserved_intent_fixture',
+                          '--exact', '--ignored', '--nocapture'], capture_output=True, text=True, timeout=20,
+                         env=dict(env, TIDEFS_QA_INTENT_MEDIA=str(root)))
+        assert fixture.returncode == 0, (fixture.stdout, fixture.stderr)
+        line, = [line for line in fixture.stdout.splitlines() if line.startswith('reserved fixture: ')]
+        start, end = map(int, line.removeprefix('reserved fixture: ').split())
+        marked = sha()
+        assert marked != initial
+
+        for readonly in (True, False):
+            result = sp.run(import_args(args.old, readonly), env=env, capture_output=True, text=True, timeout=12)
+            assert result.returncode != 0 and 'incompatible version' in result.stderr, result
+            assert not os.path.ismount(point) and sha() == marked
+            print(f'old {"RO" if readonly else "RW"}: refused v3, unchanged member SHA {marked}', flush=True)
+
+        mount(args.current, readonly=True)
+        assert entry.read_bytes() == payload
+        unmount(args.current)
+        assert sha() == marked
+        mount(args.current)
+        assert entry.read_bytes() == payload
+        write(entry, successor, 'wb')
+        unmount(args.current)
+        updated = sha()
+        assert updated != marked
+        mount(args.current, readonly=True)
+        assert entry.read_bytes() == successor
+        unmount(args.current)
+        assert sha() == updated
+        with image.open('rb') as media:
+            media.seek(start)
+            assert media.read(end - start) == b'\xa7' * (end - start)
+        print(f'current: exact predecessor and synced successor; reserved bytes unchanged [{start}, {end})', flush=True)
+    except BaseException:
+        if log.exists():
+            print(log.read_text(), flush=True)
+        raise
+    finally:
+        if owner is not None and owner.poll() is None:
+            owner.kill()
+            owner.wait(timeout=5)
+        if os.path.ismount(point):
+            sp.run(['umount', '--no-canonicalize', point], timeout=5, check=True)

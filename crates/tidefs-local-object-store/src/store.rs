@@ -15132,6 +15132,48 @@ mod block_device_open_tests {
     }
 
     #[test]
+    #[ignore = "fixture for reserved-geometry.py; takes only the scratch image it created"]
+    #[cfg(target_os = "linux")]
+    fn stamp_reserved_intent_fixture() {
+        use tidefs_types_pool_label_core::{PoolState, decode_label};
+        let root = PathBuf::from(std::env::var_os("TIDEFS_QA_INTENT_MEDIA").unwrap());
+        let image = root.join("member.img");
+        assert_eq!(image.canonicalize().unwrap(), image);
+        assert!(image.metadata().unwrap().is_file());
+        assert_ne!(std::fs::read_link("/proc/self/ns/mnt").unwrap(),
+                   std::fs::read_link("/proc/1/ns/mnt").unwrap());
+        let mut file = OpenOptions::new().read(true).write(true).open(&image).unwrap();
+        let label_end = file.metadata().unwrap().len() - POOL_LABEL_SIZE as u64;
+        let mut labels = Vec::new();
+        for at in [0, label_end] {
+            let mut raw = vec![0; POOL_LABEL_SIZE];
+            file.read_exact_at(&mut raw, at).unwrap();
+            let label = decode_label(&raw).unwrap();
+            assert!(label.pool_name_str().starts_with("qaintent"));
+            assert_eq!(label.pool_state, PoolState::Exported);
+            assert_eq!(label.device_count, 1);
+            labels.push((label.pool_guid, label.device_guid));
+        }
+        assert_eq!(labels[0], labels[1]);
+        let id = BlockStoreIdentity { pool_guid: labels[0].0, device_guid: labels[0].1 };
+        let BlockFormatHeaderState::Current(header) = LocalObjectStore::read_block_format_header(
+            &mut file, BLOCK_DEVICE_DATA_REGION_OFFSET).unwrap() else { panic!("expected a formatted image"); };
+        assert_eq!(header.identity, id);
+        assert!(header.intent_arena.is_none());
+        let arena = raw_member_wire::IntentArena { start: label_end - (2 << 20), end: label_end };
+        assert!(LocalObjectStore::block_bootstrap_tail_is_blank(&mut file, arena.start, arena.end).unwrap());
+        let old = LocalObjectStore::open_block_device_read_only_existing(&image, StoreOptions::default(),
+            id.pool_guid, id.device_guid).unwrap();
+        assert!(old.current_offset < arena.start);
+        assert!(old.raw_span.unwrap().epoch() == 0, "fixture needs one unsealed ordinary span");
+        drop(old);
+        file.write_all_at(&raw_member_wire::encode_intent_header(id, arena), BLOCK_DEVICE_DATA_REGION_OFFSET).unwrap();
+        file.write_all_at(&vec![0xa7; (arena.end - arena.start) as usize], arena.start).unwrap();
+        file.sync_all().unwrap();
+        println!("reserved fixture: {} {}", arena.start, arena.end);
+    }
+
+    #[test]
     fn reserved_intent_tail_is_neither_append_space_nor_replay() {
         let dir = tempdir().unwrap();
         let image = create_block_image(&dir);
