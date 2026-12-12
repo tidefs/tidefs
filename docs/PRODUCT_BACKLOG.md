@@ -3792,13 +3792,17 @@ the owner is already read-only. The default package from
 `tidefs/tidefs@e0fe3089d` passed the [installed refusal and read-only
 reopen gate](../validation/mounted-volume-preparation/README.md#repeat-a-read-only-pool-import).
 
-**Taken — session six, independent ublk stop during local FUSE shutdown.**
-After the ordinary managed local owner receives a shutdown signal, request
-safe stop for existing ublk attachments before waiting to join FUSE. A FUSE
-alias may retain the Pool and the FUSE session, but must not prevent an idle
-block disk from closing. Keep a busy disk serving its existing openers and
-require both carriers to finish before clean Pool export. Leave explicit
-busy-export refusal and clustered fencing unchanged.
+**Verified — local ublk stop does not wait for a detached FUSE alias.**
+On `SIGTERM`, the existing owner listener requests safe stop independently
+of the FUSE join. On the exact installed `tidefs/tidefs@242efb72c` package
+(Linux `7.0.0-44-generic`), an idle named disk and its slot disappeared
+while a foreign-namespace FUSE alias stayed live and a second named disk's
+held descriptor still accepted and synced a write. The Pool remained
+`ACTIVE`. After releasing the alias and busy descriptor, shutdown exited
+zero and the Pool became `EXPORTED`. A fresh import checked both volumes
+and the file updated through the alias. No runtime change was needed.
+The work and fixture remain on `session6/mixed-signal-independent-stop`;
+this test does not bound the wait for the remaining references.
 
 **Installed — local FUSE drain returns a retryable error.** If the normal
 unmount detaches the original path but the FUSE session stays live, managed
