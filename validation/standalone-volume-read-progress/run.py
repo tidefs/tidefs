@@ -311,7 +311,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -465,8 +465,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             direct_write(devices['primary'], payload('primary-right'), pair_boundary)
             primary_seed += payload('primary-right')
         for volume in volumes:
-            if volume == 'primary' and unseeded_primary:
-                direct_check(devices[volume], primary_seed)
+            if (volume == 'primary' and unseeded_primary) or (first_pair and volume != 'guard'):
+                direct_check(devices[volume], bytes(ALLOCATION))
                 continue
             if volume == 'primary' and pair_boundary:
                 direct_check(devices[volume], primary_seed, primary_seed_at)
@@ -573,6 +573,11 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
 
         if flush_pair:
             del probed_env['TIDEFS_TEST_STALL_READ']  # Hold the clean member sync, not a read.
+            if hold_pair_encoding:
+                encoding = row / 'encoding'
+                encoding.mkdir()
+                os.mkfifo(encoding / 'release', 0o600)
+                probed_env['TIDEFS_QA_VOLUME_PREPARE'] = str(encoding)
             fault = flush_pair != 'success'
             fault_both = pair_mirror and flush_pair == 'fault'
             peer_failure = row / 'peer-selector-refused'
@@ -601,8 +606,35 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             start(first)
             start(second)
             assert not select([first.stdout, second.stdout], [], [], .25)[0], 'early FLUSH reply'
+            if hold_pair_encoding:
+                (encoding / 'arm').touch(exist_ok=False)
             os.write(gate, b'g')
             synced(blocker)
+            if hold_pair_encoding:
+                deadline = time.monotonic() + 5
+                while not (encoding / 'claimed').exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                assert (encoding / 'claimed').exists(), 'pair did not reach volume-root encoding'
+                fd = os.open(encoding / 'release', os.O_RDWR | os.O_NONBLOCK)
+                try:
+                    deadline = time.monotonic() + 5
+                    while not (encoding / 'held').exists() and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    assert (encoding / 'held').exists(), 'pair encoder did not reach the gate'
+                    blocker = start_actor('guard', devices['guard'], 1, mode='flush-clean')
+                    start(blocker)
+                    overlap = bool(select([blocker.stdout], [], [], 1.5)[0])
+                    assert not select([first.stdout, second.stdout], [], [], 0)[0], 'pair replied before release'
+                    assert max(pool_root_generations(image)) == before[0], 'pair selected before release'
+                    if overlap:
+                        synced(blocker)
+                    os.write(fd, b'g')
+                    if not overlap:
+                        synced(blocker)
+                    print('third export FLUSH ' + ('overlapped the pair encoder' if overlap else 'waited'), flush=True)
+                    assert overlap == require_overlap
+                finally:
+                    os.close(fd)
             if fault:
                 for actor in (first, second):
                     assert select([actor.stdout], [], [], 15)[0]
@@ -626,7 +658,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             devices = attach(env, 'reopen')
             def check_pair(successor):
                 for volume in volumes:
-                    expected = bytearray(payload(volume))
+                    expected = bytearray(ALLOCATION if first_pair and volume != 'guard' else payload(volume))
                     if volume != 'guard' and successor:
                         expected[OFFSET:OFFSET + BLOCK] = payload(f'{volume}-overwrite')[:BLOCK]
                     direct_check(devices[volume], expected)
@@ -924,7 +956,15 @@ if __name__ == "__main__":
                             help='read staged primary blocks while holding a sibling member sync')
         parser.add_argument('--unseeded-primary', action='store_true',
                             help='start with no volume map; hold first FLUSH encoding or probe receipt failure')
+        parser.add_argument('--first-flush-pair', action='store_true',
+                            help='start both participants without a committed map')
+        parser.add_argument('--hold-pair-encoding', action='store_true',
+                            help='gate encoding on a build instrumented with flush-semantic')
         args = parser.parse_args()
+        if args.first_flush_pair and (not args.flush_pair or args.pair_mirror or args.unseeded_primary):
+            parser.error('--first-flush-pair needs a singleton --flush-pair probe')
+        if args.hold_pair_encoding and (not args.first_flush_pair or args.flush_pair != 'success'):
+            parser.error('--hold-pair-encoding needs --first-flush-pair --flush-pair success')
         if args.unseeded_primary and not (args.cold_receipts or (args.flush_primary and args.write_sibling
                 and not (args.hold_volume_map or args.hold_volume_leaf or args.hold_allocation_receipt
                          or args.hold_edit_copy or args.flush_map_level or args.flush_pair_boundary))):
@@ -954,7 +994,8 @@ if __name__ == "__main__":
                 or args.flush_primary or args.fault_flush_map or args.exhaust_while_pinned
                 or args.absent_leaf or args.mapped_hole or args.primary_blocks != 1):
             parser.error('--edit-primary requires a leaf or copy hold and --write-sibling on a populated 4 KiB range')
-        if (args.flush_pair or args.cold_receipts) and (args.require_overlap or args.primary_blocks != 1 or args.hold_volume_map
+        if (args.flush_pair or args.cold_receipts) and ((args.require_overlap and not args.hold_pair_encoding)
+                or args.primary_blocks != 1 or args.hold_volume_map
                 or args.hold_volume_leaf or args.hold_allocation_receipt or args.check_range_fallback
                 or args.mapped_hole or args.absent_leaf or args.flush_primary or args.fault_flush_map
                 or args.write_sibling or args.exhaust_while_pinned or args.resume_at != -1 or args.zeroout):
@@ -994,4 +1035,5 @@ if __name__ == "__main__":
             args.exhaust_while_pinned, args.resume_at, args.zeroout, args.flush_primary,
             args.fault_flush_map, args.flush_pair, args.cold_receipts, args.edit_primary,
             args.edit_map_level or args.flush_map_level,
-            args.pair_mirror, pair_boundary, args.pending_read, args.hold_edit_copy, args.unseeded_primary)
+            args.pair_mirror, pair_boundary, args.pending_read, args.hold_edit_copy, args.unseeded_primary,
+            args.first_flush_pair, args.hold_pair_encoding)
