@@ -558,6 +558,35 @@ verbs route; there is no TCP payload fallback. RXE is not physical RNIC DMA
 qualification. An eight-block run is a smoke test, not a package or performance
 acceptance result.
 
+### Try an explicit standby frame source
+
+This experimental reader accepts an optional `standby` object in its
+private route JSON. It takes `source`, `source_address`, `source_name`, and
+`source_gid`; it uses the top-level `local_gid`. Enroll a distinct read-only
+holder for the standby, and provision that source for the same sink. The
+address and name do not grant access. Each attempted source needs its own
+fresh quorum-checked pair for the same authenticated frame witness.
+
+The reader tries the other route only after a checked absence or a definite
+refusal before posting. It does not switch on an interrupted pair check or
+on a receive error. The last successful route is a preference, not cached
+authority. A warm read still needs a fresh block witness.
+
+With `--rxe-root`, run `--blocks 3 --source-return --standby-source enabled`.
+The original descriptor warms one block through the primary. After the
+primary's committed return, a cold read must fetch both fragments from the
+standby; a repeat sends no payload. After both sources return, an unrelated
+cold block must fail without opening either peer route, while the initial
+block stays readable. A distinct writer then checks all three blocks and
+writes a fourth. Repeat with `--standby-source control` to omit the standby
+from the reader JSON; the first cold read after primary return must fail.
+
+Run `--blocks 2 --sink-ready-cut --standby-source ready-cut` to withhold
+READY after the primary receive posts. The sink must refuse the read and
+discard the receive before returning its grant, without opening the standby
+route. Both sources must return before the successor writes. These checks do
+not qualify automatic route discovery, arbitrary partitions, or latency.
+
 With `--warm-minority-read --blocks 3`, add `--reader-cache-frames 2` to
 check that the last block hits, the first block requires a peer read, and
 the last block then requires a refill. Use `--reader-cache-frames 0` to
