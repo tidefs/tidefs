@@ -32102,6 +32102,12 @@ selected root and retained usage. This is a deterministic overlap
 schedule at the Pool boundary, not a mounted traffic or timing test.
 Runtime policy is unchanged.
 
+**Taken — session six, standalone ublk dirty FLUSH map verification.**
+Reuse the bounded pinned map verifier already used by mounted FLUSH. A
+sibling named volume must make progress during a held map read. Keep
+capacity, live predecessor checks, and durable publication under the Pool
+owner. Leave mounted, mirrored, and clustered paths unchanged.
+
 **Clean standalone named ublk reads the map and its span leaf under one pin.**
 The reader verifies at most two small nodes outside the owner. It then
 checks both frame pairs and any configured read checksums under the same
