@@ -793,12 +793,30 @@ published for both singleton and grouped packs. Cut log SHA-256
 These are local canonical block results, not physical power-cut, named Pool,
 native, S3, or cluster qualification.
 
-**Taken — snajpagent, isolate the allocation that requires an authoritative bank move.**
-Compare an active allocator scanner with and without cleaning on the same
-standalone canonical ublk geometry and retained generations. Require an
-otherwise impossible hole allocation to spend the moved frame with the
-original fd and recover live and snapshot bytes independently. No format,
-write-path or job policy change.
+**A live bank move enables an otherwise impossible ublk allocation.** Two
+byte-identical 36-frame members started with the same live image and
+snapshot. The control published a zero write to a hole (metadata only);
+the clean arm published an authoritative pack move. Both operations cost
+three frames. An identical bridge write aged out the old predecessor and
+exhausted both append suffixes. At generation 11, the active scanner
+examined all 36 slots in each arm: the control granted 20 and the clean
+arm 21. The same 68 KiB write to a new hole returned `ENOSPC` without any
+member change on the control. On the original open clean device and job
+instance it used all 21 frames, overwrote the moved source at byte
+1,146,880, and synced generation 12. Independent readers after `SIGKILL`
+recovered exact live and snapshot bytes in both arms. No format, write
+path, or job policy change.
+
+Optimized source `1b0ea2f7f` passed all 22 Linux ublk pack tests on
+`7.0.0-44-generic`. Separately, eight QEMU kill/cold-boot pairs checked
+singleton and grouped pack publication and physical reuse. These cuts are
+separate from the two-arm allocation test. Carrier log SHA-256
+`131c262b7145bf6d387792780b5b4fe47b8c0d7f4aa74ac2708cd9bcb07131bf`;
+console manifest SHA-256
+`33aa3a526cd617a01220d0bbb6d5d6adb59363518f656d9a70ed4054738a76dc`.
+Subsequent FUSE/read-view and mount-admission changes do not enter this
+standalone ublk route. This does not qualify named mounts, native, S3,
+cluster operations, or ordinary durable-write parity.
 
 **A completed bank move stays visible after a no-space write.** The
 standalone canonical ublk job discards allocation scans from its old cut
