@@ -314,6 +314,7 @@ mod inode_authority;
 mod inode_cache;
 mod transaction_inodes;
 mod intent_log;
+mod reserved_rename;
 mod namespace;
 mod object_keys;
 pub mod open_dispatch;
@@ -15212,9 +15213,14 @@ impl PoolDatasetOwner {
         flags: crate::namespace::rename::RenameAt2Flags,
         retained_overwrite_inode: Option<InodeId>,
     ) -> Result<()> {
+        self.renameat2_inner(old_path.as_ref(), new_path.as_ref(), flags, retained_overwrite_inode, None)
+    }
+
+    fn renameat2_inner(
+        &mut self, old_path: &str, new_path: &str, flags: crate::namespace::rename::RenameAt2Flags,
+        retained_overwrite_inode: Option<InodeId>, replay: Option<reserved_rename::ReplayRename>,
+    ) -> Result<()> {
         self.ensure_mutation_allowed("rename namespace entry")?;
-        let old_path = old_path.as_ref();
-        let new_path = new_path.as_ref();
 
         // ── Step 1: Pre-check (reuse namespace module) ─────────────
         let pre = crate::namespace::rename::pre_check(
@@ -15249,7 +15255,7 @@ impl PoolDatasetOwner {
         // A cap-triggered commit must not publish the upcoming rename intent.
         let mut rename_md_permit = Some(self.admit_namespace_mutation()?);
         // ── Intent-log: record rename before mutation for crash recovery ──
-        let _ = self.filesystem.intent_log_buffer.as_ref().map(|buf| {
+        if let (None, Some(buf)) = (&replay, &self.filesystem.intent_log_buffer) {
             let _frame = buf.append(
                 tidefs_intent_log::IntentLogRecord::Rename {
                     src_parent: old_parent_id.get(),
@@ -15262,7 +15268,7 @@ impl PoolDatasetOwner {
                 },
                 0, // txg_id assigned by TxgCoordinator at drain time
             );
-        });
+        }
 
         // ── Step 2: Lock acquisition ───────────────────────────
         // Acquire parent directory locks in stable inode-number order
@@ -15531,7 +15537,11 @@ impl PoolDatasetOwner {
             }
         }
 
-        self.update_parent_metadata_timestamps(old_parent_id, tick);
+        if let Some(replay) = &replay {
+            self.filesystem.state.apply_parent_change_time(old_parent_id, tick, replay.parent_time);
+        } else {
+            self.update_parent_metadata_timestamps(old_parent_id, tick);
+        }
         if new_parent_id != old_parent_id {
             self.update_parent_metadata_timestamps(new_parent_id, tick);
         }
@@ -15542,8 +15552,10 @@ impl PoolDatasetOwner {
         if let Some(moved_inode) =
             Arc::make_mut(&mut self.filesystem.state.inodes).get_mut(&moved_inode_id)
         {
-            moved_inode.posix_time.ctime_ns =
-                Self::next_metadata_ctime_ns(moved_inode.posix_time.ctime_ns);
+            moved_inode.posix_time.ctime_ns = match &replay {
+                Some(replay) => replay.source_ctime,
+                None => Self::next_metadata_ctime_ns(moved_inode.posix_time.ctime_ns),
+            };
             moved_inode.metadata_version = tick;
         }
         self.filesystem
@@ -15563,7 +15575,10 @@ impl PoolDatasetOwner {
                 self.filesystem.inode_cache.borrow_mut().invalidate(tid);
             }
         }
-        let commit_result = self.commit_mutation(());
+        let commit_result = match replay {
+            Some(replay) => self.commit_reserved_rename(replay.cut),
+            None => self.commit_mutation(()),
+        };
         let release_result =
             self.release_optional_metadata_admission_permit(rename_md_permit.take());
         match (commit_result, release_result) {
@@ -17752,9 +17767,15 @@ impl PoolDatasetOwner {
     }
 
     fn do_commit_with_snapshot_admission(&mut self, protect_snapshot_append: bool) -> Result<()> {
+        self.do_commit_with_intent_coverage(protect_snapshot_append, None)
+    }
+
+    fn do_commit_with_intent_coverage(
+        &mut self, protect_snapshot_append: bool, replay: Option<tidefs_pool_runtime::ReservedIntentReplay>,
+    ) -> Result<()> {
         let mut published = false;
         let mut replay_undo = None;
-        let result = self.do_commit_inner(&mut published, &mut replay_undo, protect_snapshot_append);
+        let result = self.do_commit_inner(&mut published, &mut replay_undo, protect_snapshot_append, replay);
         if result.is_err() && !self.filesystem.mutation_requires_reopen {
             if published {
                 // A selected root is not subject to rollback, even if a later readback fails.
@@ -17771,6 +17792,7 @@ impl PoolDatasetOwner {
         published: &mut bool,
         replay_undo: &mut Option<intent_log::LivePoolReplayUndo>,
         protect_snapshot_append: bool,
+        replay: Option<tidefs_pool_runtime::ReservedIntentReplay>,
     ) -> Result<()> {
         self.ensure_mutation_allowed("commit mounted filesystem state")?;
         #[cfg(not(feature = "data-policy"))]
@@ -17924,6 +17946,7 @@ impl PoolDatasetOwner {
                 checkpoint_retirement.then_some(&mut self.filesystem.publication_chunk_evidence),
                 retain_reclaim_evidence,
                 protect_snapshot_append,
+                replay,
             ) {
                 Ok(publication) => publication,
                 Err(error) => {

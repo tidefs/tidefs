@@ -5401,6 +5401,7 @@ impl PoolDatasetOwner {
                         None,
                         false,
                         false,
+                        None,
                     )?
                     .root;
                 self.store.pool_mut().sync_all()?;
