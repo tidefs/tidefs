@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Verify cold metadata and warm body error handling on a disposable member."""
+
+import argparse
+import errno
+import hashlib
+import mmap
+import os
+from pathlib import Path
+import secrets
+import struct
+import subprocess as sp
+import tempfile
+
+from direct_read import command, ready, stop
+
+CHUNK = 128 << 10
+SIZE = 8 * CHUNK
+
+
+def run(cli, scratch):
+    assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
+    assert not list(Path('/sys/fs/fuse/connections').iterdir())
+    assert not command('zpool', 'list', '-Ho', 'name')
+    assert command('findmnt', '-rn', '-M', '/run/tidefs', '-o', 'FSTYPE') == 'tmpfs'
+    assert not any(Path('/run/tidefs').iterdir())
+    env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
+    env.update(TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32, TIDEFS_CONTENT_CHUNK_SIZE=str(CHUNK))
+    name = 'qamanifest' + secrets.token_hex(4)
+    with tempfile.TemporaryDirectory(prefix='manifest-fault-', dir=scratch) as root:
+        root = Path(root)
+        point, member = root / 'mount', root / 'member'
+        point.mkdir()
+        with member.open('xb') as f:
+            f.truncate(128 << 20)
+        a, b = point / 'a', point / 'b'
+        files = {path: hashlib.shake_256(path.name.encode()).digest(SIZE) for path in (a, b)}
+        owner = None
+
+        def mount(phase, readonly=True):
+            args = [cli, 'pool', 'import', name, '--foreground', '--mountpoint', point,
+                    '-o', 'noatime', '--devices', member]
+            config = dict(env)
+            if readonly:
+                args.append('--read-only')
+                config['TIDEFS_EXPERIMENT_RETAIN_BUFFERED_MANIFEST'] = '1'
+            with (root / phase).open('xb') as log:
+                proc = sp.Popen(args, env=config, stdout=log, stderr=sp.STDOUT, start_new_session=True)
+            try:
+                ready(lambda: os.path.ismount(point), proc)
+                ready(lambda: sp.run([cli, 'pool', 'status', name], env=env, stdout=sp.DEVNULL,
+                                     stderr=sp.DEVNULL, timeout=2).returncode == 0, proc)
+            except BaseException:
+                stop(proc)
+                print((root / phase).read_text(), flush=True)
+                raise
+            return proc
+
+        def export():
+            command(cli, 'pool', 'export', name, env=env)
+            assert owner.wait(timeout=15) == 0 and not os.path.ismount(point)
+
+        def probe(path, chunk, damaged=False):
+            fd = os.open(path, os.O_RDONLY)
+            try:
+                offset = chunk * CHUNK
+                try:
+                    data = os.pread(fd, CHUNK, offset)
+                except OSError as error:
+                    assert damaged and error.errno == errno.EIO, error
+                else:
+                    assert not damaged, (path, chunk, len(data))
+                    assert data == files[path][offset:offset + CHUNK]
+            finally:
+                os.close(fd)
+
+        def unique(image, needle):
+            i = image.find(needle)
+            assert i >= 0 and image.find(needle, i + 1) < 0, (i, needle[:8])
+            return i
+
+        def flip(fd, at):
+            old = os.pread(fd, 1, at)
+            assert len(old) == 1 and os.pwrite(fd, bytes([old[0] ^ 1]), at) == 1
+            os.fsync(fd)
+
+        try:
+            command(cli, 'pool', 'create', name, '--no-mount', '--file-devices', '--devices', member, env=env)
+            owner = mount('seed', readonly=False)
+            for path, data in files.items():
+                with path.open('xb', buffering=0) as writer:
+                    assert writer.write(data) == SIZE
+                    os.fsync(writer.fileno())
+            fd = os.open(point, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            inode = a.stat().st_ino
+            export()
+            owner = None
+            with member.open('r+b', buffering=0) as disk:
+                with mmap.mmap(disk.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                    candidates = []
+                    for magic in (b'VFSCMAN1', b'VFSCMAN2'):
+                        at = media.find(magic)
+                        while at >= 0:
+                            disk_inode, _, size, grain = struct.unpack_from('<QQQI', media, at + 12)
+                            if (disk_inode, size, grain) == (inode, SIZE, CHUNK):
+                                candidates.append(at)
+                            at = media.find(magic, at + 1)
+                    assert len(candidates) == 1, candidates
+                    manifest = candidates[0] + 52 + 24
+                    body = unique(media, files[a][4 * CHUNK:4 * CHUNK + 32])
+                owner = mount('faults')
+                flip(disk.fileno(), manifest)
+                probe(a, 0, damaged=True)
+                flip(disk.fileno(), manifest)
+                probe(a, 1)
+                flip(disk.fileno(), manifest)
+                probe(a, 2)
+                flip(disk.fileno(), body)
+                probe(a, 4, damaged=True)
+                flip(disk.fileno(), body)
+                probe(b, 1)
+                probe(a, 6, damaged=True)
+                flip(disk.fileno(), manifest)
+                probe(a, 7)
+            export()
+            owner = mount('recovery')
+            for path, data in files.items():
+                assert path.read_bytes() == data
+            export()
+            owner = None
+            print('cold damaged manifest EIO; retained metadata exact; damaged body EIO; eviction EIO; exact reopen')
+        finally:
+            stop(owner)
+            if os.path.ismount(point):
+                command('umount', '--no-canonicalize', point)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in ('cli', 'scratch'):
+        parser.add_argument(key, type=lambda s: Path(s).resolve(strict=True))
+    args = parser.parse_args()
+    run(args.cli, args.scratch)

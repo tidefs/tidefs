@@ -93,6 +93,7 @@ def run(args):
             os.posix_fallocate(f.fileno(), 0, 512 * MIB)
         owner, imported = None, False
         zfs = args.arm == 'zfs'
+        retained = args.arm == 'retained'
         data = hashlib.shake_256(b'tidefs-buffered-sequential-64MiB').digest(SIZE)
         digest = hashlib.sha256(data).hexdigest()
         path = mountpoint / 'stream'
@@ -100,14 +101,17 @@ def run(args):
         def mount(phase, readonly=False):
             argv = [args.cli, 'pool', 'import', name, '--foreground', '--mountpoint', mountpoint,
                     '-o', 'noatime', '--devices', disk]
+            config = dict(env)
             if readonly:
+                if retained:
+                    config['TIDEFS_EXPERIMENT_RETAIN_BUFFERED_MANIFEST'] = '1'
                 argv += ['--read-only']
                 if args.trace:
                     argv = ['strace', '-f', '-qq', '-ttt', '-s', '0', '-e', 'pread64', '-P', disk,
                             '-o', args.trace, *argv]
             logpath = root / (phase + '.log')
             with logpath.open('xb') as log:
-                process = sp.Popen(argv, env=env, stdout=log, stderr=sp.STDOUT, start_new_session=True)
+                process = sp.Popen(argv, env=config, stdout=log, stderr=sp.STDOUT, start_new_session=True)
             try:
                 ready(lambda: os.path.ismount(mountpoint), process)
                 ready(lambda: sp.run([args.cli, 'pool', 'status', name], env=env, stdout=sp.DEVNULL,
@@ -171,10 +175,10 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ('cli', 'scratch'):
         parser.add_argument(key, type=lambda s: Path(s).resolve(strict=True))
-    parser.add_argument('arm', choices=('tide', 'zfs'))
+    parser.add_argument('arm', choices=('tide', 'retained', 'zfs'))
     parser.add_argument('round', type=int)
     parser.add_argument('--trace', type=lambda s: Path(s).resolve())
     options = parser.parse_args()
-    if options.trace and (options.arm != 'tide' or options.trace.exists()):
+    if options.trace and (options.arm == 'zfs' or options.trace.exists()):
         parser.error('trace needs an unused output path for the TideFS arm')
     run(options)
