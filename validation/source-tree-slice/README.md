@@ -84,3 +84,39 @@ full archive workload.
 | Synthetic archive | `2c6f1540ca22f701b5b627a7fca38962426f281d92b629cf7cd7da2975190985` |
 | Timing and exact reopen log | `d51bcae7105ebd8fadd117ae0dbf620998451bce8a53d55d31afe0d24c827fcf` |
 | Tar and member syscall traces | `1a223f7b69ff6036027418c72ae844646e241f11d6e6ac546440ba300e5ad365` |
+
+## Check the mounted symlink publication boundary
+
+The private pilot put the final POSIX mode, UID, and GID into the first
+inode record on an auto-committing local mirror. Ordinary FUSE disables
+auto-commit, so the trial used the existing path. Do not enable
+auto-commit just to reach the new path: that would add a foreground
+checkpoint where the mounted policy defers one.
+
+On Linux `7.0.0-44-generic`, a non-root caller created links under a
+setgid directory with a default ACL on fresh two-member, file-backed
+mirrors. Three untraced pairs each created 24 links. The median of
+the run medians was 9.34 ms on the baseline and 9.54 ms on the pilot.
+In a separate eight-link trace per build, each member issued 35
+`pwrite64`, 35 `fdatasync`, and 18 `fsync` calls during the link
+requests on both builds. The pilot did not remove the observed cost.
+
+Clean reopen verified exact link targets, inode numbers, caller UID,
+inherited GID, and the same mode. Linux returned `EOPNOTSUPP` for reading
+the link's access ACL, so this does not verify its stored ACL bytes.
+An owner cut before directory sync recovered none of the 24 links on
+either build; two cuts per build after syncing the parent and root
+directories recovered all 24 exactly. These runs verified the existing
+mounted path, not the pilot path or physical power-loss recovery.
+
+A follow-up should first attribute the separate target and receipt
+writes and test whether the existing mirror batch can fund them, without
+changing when directory sync promises recovery. An atomic durable
+namespace create would need its own recovery and acknowledgment design.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Baseline and private pilot sources | `tidefs/tidefs@fc2b756d5`, `tidefs/tidefs@370512d5b` |
+| Timing and clean-reopen log | `9b7549b92cc27197e2226d9972280a3becc7c134a32625fec5413c7303ab058e` |
+| Owner-cut log | `1d14302a415235dcdfeb432d5878906dd8f57d59c9ae0e5f10102be84a96bc77` |
+| Writer and member syscall traces | `f4b64e9497c97df9962007f70fbb7eed3c5914f0abb0602515e180bccdabbce9` |

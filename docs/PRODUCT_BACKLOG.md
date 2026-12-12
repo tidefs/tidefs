@@ -2701,9 +2701,11 @@ fixture on an exact offline-verified build, not a physical power cut.
 
 ### Mirrored filesystem timing on the offline-verified build
 
-**Taken — snajpagent, put FUSE symlink attributes in the first publication.**
-Keep the existing target writes and acknowledgment floor. Check ACL,
-credentials, cold recovery and the actual mirrored I/O cost.
+**The initial-attribute pilot did not reach ordinary mounted symlink creation.**
+The [FUSE trial](../validation/source-tree-slice/README.md#check-the-mounted-symlink-publication-boundary)
+used the old path because the mount defers auto-commit. It removed no
+member writes or barriers. Keep the pilot private. Preserve the
+directory-sync boundary while examining the target and receipt writes.
 
 **Mirrored extraction spends time before the explicit sync phase.**
 A [small mounted comparison](../validation/source-tree-slice/README.md#attribute-the-cost-of-a-small-mirrored-extraction)
