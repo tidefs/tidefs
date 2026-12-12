@@ -75,3 +75,30 @@ should distinguish a damaged body from a missing allocation reference.
 | --- | --- |
 | Scrub runner | `f2d1b4cf9fa096b49c09662142c50c109b4e17a6b1ae4f481e8da838b292b48d` |
 | Linux scrub run | `7a2bd73c09cc8c5c4d59652c6c3a655555f87d75f44f9b3ac00dd1610c56b8d5` |
+
+## A held read prevents reuse after root release
+
+The Linux filesystem-engine test takes an exact read plan for a selected
+128 KiB body and hands it to a separate thread. The owner truncates the file,
+deletes the last snapshot, and syncs an unrelated file before releasing the
+reader. No selected root still names the old body, but the unrelated write
+uses the next slot. The held reader verifies the original bytes. After the
+read ends, a new write reuses the old slot at a later birth. A new read using
+the old key and birth is refused.
+
+The FUSE-facing path now selects and pins one aligned chunk under the Pool
+owner, releases that owner for positioned I/O, and rechecks the live inode,
+dirty state and open handle before returning data. The ordinary FUSE adapter
+still holds its outer engine lock across the read. The held-read test does
+not go through that adapter. The mounted regressions reran both selector
+cuts and both scrub cases with the new binary; they do not prove same-mount
+progress while a read is held. Use the existing shared host READ path for
+that test, without introducing a per-mount executor.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Read pin implementation | `691b503b341f738cb39bfc13eda047edfeeb8de6` |
+| Linux filesystem-engine tests, 3 passed | `eb4509528f016fa4c8572dbc11ad449d9dc11710` |
+| Linux engine test log | `69d95eb9b0b84ca146e597e2ef5d8af0248d2bb51f7417897ee50aff38d350cf` |
+| Linux FUSE regression log | `42f55884bd7431e6201452477f131159470451fa61d6ef18c284dd99085cfd11` |
+| Rocq lifetime model, nine closed checks | `8bf18aae43edc120d95ea6d610c58611eefa8c99` |

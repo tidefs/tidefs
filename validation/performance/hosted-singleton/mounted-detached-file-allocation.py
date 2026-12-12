@@ -58,7 +58,13 @@ def mount(phase, *options, inject=False):
     end = time.monotonic() + 15
     while owner.poll() is None and time.monotonic() < end:
         if mounted():
-            ctl('pool', 'status', name)
+            try:
+                ctl('pool', 'status', name)
+            except RuntimeError as err:
+                if 'live Pool owner busy or unavailable' not in str(err):
+                    raise
+                time.sleep(.025)
+                continue
             print('mounted', phase, 'pid', owner.pid, Path(f'/proc/{owner.pid}/cmdline').read_bytes().split(b'\0')[0], flush=True)
             return
         time.sleep(.025)
