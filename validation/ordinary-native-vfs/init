@@ -31,6 +31,29 @@ export_pool() {
     tidefsctl pool export "$p"
     wait "$pid"
 }
+shape=$($bb sed -n 's/.* tidefs_shape=\([a-z]*\).*/\1/p' /proc/cmdline)
+[ "$shape" = inline ] || [ "$shape" = indexed ]
+expected_entries() {
+    if [ "$shape" = indexed ]; then
+        i=0
+        while [ "$i" -lt 160 ]; do
+            printf 'entry-%04d-indexed-directory-fixture\n' "$i"
+            i=$((i + 1))
+        done
+    fi
+    printf '%s\n' ordinary
+}
+check_entries() {
+    [ "$($bb ls -A "$1/subdir")" = "$(expected_entries)" ]
+    if [ "$shape" = indexed ]; then
+        for n in 0000 0079 0159; do
+            fpath=$1/subdir/entry-$n-indexed-directory-fixture
+            [ "$($bb stat -c '%a:%s:%h' "$fpath")" = '644:0:1' ]
+            [ -z "$($bb cat "$fpath")" ]
+        done
+        [ ! -e "$1/subdir/entry-0160-indexed-directory-fixture" ]
+    fi
+}
 case "$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)" in
 seed)
     tidefsctl pool create --zero "$p" --no-mount --devices "$f"
@@ -40,6 +63,12 @@ seed)
     $bb mkdir -m 701 /child/subdir
     printf '%s\n' 'ordinary named filesystem' >/child/subdir/ordinary
     $bb chmod 640 /child/subdir/ordinary
+    if [ "$shape" = indexed ]; then
+        expected_entries | while IFS= read -r entry; do
+            [ "$entry" = ordinary ] || : >"/child/subdir/$entry"
+        done
+        check_entries /child
+    fi
     $bb sync -f /child/subdir/ordinary
     export_pool
     echo M3:ordinary-named-seed-verified;;
@@ -49,7 +78,7 @@ native)
     /bin/check-root "$f"
     $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
     [ "$($bb ls -A /native)" = subdir ]
-    [ "$($bb ls -A /native/subdir)" = ordinary ]
+    check_entries /native
     [ "$($bb cat /native/subdir/ordinary)" = 'ordinary named filesystem' ]
     [ "$($bb stat -c '%a:%s:%u:%g:%h' /native/subdir/ordinary)" = '640:26:0:0:1' ]
     [ "$($bb stat -c '%a:%h' /native/subdir)" = '701:2' ]
@@ -71,6 +100,7 @@ corrupt)
     echo M3:ordinary-named-corrupt-verified;;
 reopen)
     import
+    check_entries /child
     [ "$($bb cat /child/subdir/ordinary)" = 'ordinary named filesystem' ]
     [ "$($bb stat -c '%a:%s' /child/subdir/ordinary)" = '640:26' ]
     [ "$($bb stat -c '%a' /child/subdir)" = '701' ]

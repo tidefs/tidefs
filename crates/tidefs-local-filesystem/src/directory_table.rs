@@ -12,9 +12,10 @@ use crate::types::NamespaceEntry;
 
 // Body bytes: u32 name length + name + inode + generation + u32 kind.
 const ROW_HEADER: usize = 24;
-use crate::root_authentication_wire::DIRECTORY_INLINE_MAX as INLINE_MAX;
-const INLINE_RETURN: usize = INLINE_MAX / 2;
-const LEAF_MAX: usize = 4096 - 64;
+use crate::root_authentication_wire::{
+    DIRECTORY_INLINE_MAX as INLINE_MAX, DIRECTORY_INLINE_RETURN as INLINE_RETURN,
+    DIRECTORY_LEAF_MAX as LEAF_MAX,
+};
 
 fn row_bytes(row: &NamespaceEntry) -> usize {
     ROW_HEADER + row.name.len()

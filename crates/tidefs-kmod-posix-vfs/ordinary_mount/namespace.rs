@@ -2,6 +2,7 @@
 //! Verify the ordinary named filesystem's selected namespace before exposing it.
 use super::{
     content::{self, File, Manifest},
+    directory::{self, Pages},
     envelope::{metadata_key, u16_at, u64_at},
 };
 use crate::{
@@ -47,11 +48,11 @@ struct Inode {
     seen: bool,
 }
 
-struct Edge {
-    target: u64,
-    kind: u32,
-    name_len: u8,
-    name: [u8; 255],
+pub(super) struct Edge {
+    pub(super) target: u64,
+    pub(super) kind: u32,
+    pub(super) name_len: u8,
+    pub(super) name: [u8; 255],
 }
 
 pub(super) fn u32_at(bytes: &[u8], at: usize) -> Result<u32> {
@@ -188,8 +189,10 @@ fn inode_object(
     Ok(())
 }
 
+#[inline(never)]
 fn load_directory(
     inodes: &mut RBTree<u64, Inode>,
+    pages: &mut Pages<'_, '_>,
     bytes: &[u8],
     edge_count: &mut usize,
 ) -> Result<()> {
@@ -198,12 +201,6 @@ fn load_directory(
         return Err(dirty());
     }
     let layout = u16_at(bytes, 10)?;
-    if layout == DIRECTORY_INDEXED {
-        return Err(unsupported());
-    }
-    if layout != DIRECTORY_INLINE {
-        return Err(dirty());
-    }
     let owner = u64_at(bytes, 12)?;
     let version = u64_at(bytes, 20)?;
     let count = usize::try_from(u64_at(bytes, 28)?).map_err(|_| dirty())?;
@@ -215,61 +212,32 @@ fn load_directory(
     {
         return Err(dirty());
     }
-    let mut rows = &bytes[36..];
-    if rows.len() > DIRECTORY_INLINE_MAX || count > rows.len() / 25 {
-        return Err(dirty());
-    }
     *edge_count = edge_count
         .checked_add(count)
         .filter(|&n| n <= MAX_EDGES)
         .ok_or_else(unsupported)?;
-    let mut edges = KVVec::new();
+    let tail = &bytes[36..];
+    let edges = match layout {
+        DIRECTORY_INLINE => directory::inline(tail, count)?,
+        DIRECTORY_INDEXED => pages.load(owner, tail.try_into().map_err(|_| dirty())?, count)?,
+        _ => return Err(dirty()),
+    };
     let mut child_dirs: u32 = 0;
-    let mut previous: &[u8] = &[];
-    for _ in 0..count {
-        let len = u32_at(rows, 0)? as usize;
-        let (name, rest) = rows[4..].split_at_checked(len).ok_or_else(dirty)?;
-        if name <= previous
-            || len > 255
-            || name == b"."
-            || name == b".."
-            || name.contains(&0)
-            || name.contains(&b'/')
-        {
-            return Err(dirty());
-        }
-        previous = name;
-        let target = u64_at(rest, 0)?;
-        // The serialized generation is the edge birth. Recovered userspace
-        // compares identity and kind, not current inode metadata generation.
-        let _edge_birth = u64_at(rest, 8)?;
-        let kind = u32_at(rest, 16)?;
-        let child = inodes.get_mut(&target).ok_or_else(dirty)?;
-        if child.kind != kind || target == ROOT {
+    for edge in edges.iter() {
+        let child = inodes.get_mut(&edge.target).ok_or_else(dirty)?;
+        if child.kind != edge.kind || edge.target == ROOT {
             return Err(dirty());
         }
         child.incoming += 1;
-        if kind == DIR {
+        if edge.kind == DIR {
             if child.incoming != 1 {
                 return Err(dirty());
             }
             child_dirs += 1;
         }
-        let mut stored = [0; 255];
-        stored[..len].copy_from_slice(name);
-        edges.push(
-            Edge {
-                target,
-                kind,
-                name_len: len as u8,
-                name: stored,
-            },
-            GFP_KERNEL,
-        )?;
-        rows = &rest[20..];
     }
     let parent = inodes.get_mut(&owner).ok_or_else(dirty)?;
-    if !rows.is_empty() || parent.links != child_dirs + 2 {
+    if parent.links != child_dirs + 2 {
         return Err(dirty());
     }
     parent.edges = Some(edges);
@@ -358,17 +326,19 @@ pub(super) fn load(
         return Err(dirty());
     }
     let mut edge_count = 0;
+    let mut pages = Pages::new(objects, entries, id, root.transaction);
     for row in rows {
         match row[0] {
             3 => load_directory(
                 &mut inodes,
-                &read_edge(objects, row, 4096)?,
+                &mut pages,
+                &read_edge(objects, row, wire::DIRECTORY_PAGE_MAX)?,
                 &mut edge_count,
             )?,
-            8 => return Err(unsupported()),
             _ => (),
         }
     }
+    pages.finish()?;
     validate_graph(&mut inodes, count)?;
     let mut budget = content::RESIDENT_BUDGET;
     // Use the signed versioned keys, not a scan of arbitrary records.
@@ -394,7 +364,7 @@ pub(super) fn load(
 }
 
 impl Edge {
-    fn name(&self) -> &[u8] {
+    pub(super) fn name(&self) -> &[u8] {
         &self.name[..usize::from(self.name_len)]
     }
 }

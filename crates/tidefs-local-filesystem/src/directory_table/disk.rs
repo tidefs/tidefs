@@ -21,13 +21,11 @@ use crate::types::{
 };
 use crate::Result;
 
-use crate::root_authentication_wire::{DIRECTORY_INDEXED as INDEXED, DIRECTORY_INLINE as INLINE};
-const PAGE_MAGIC: [u8; 8] = *b"VFSDPAGE";
-const PAGE_DOMAIN: &[u8] = b"tidefs:filesystem:directory-page";
-const PAGE_MAX: usize = 4096;
-// Every admitted branch is balanced and nonempty. This also caps malicious
-// recursion before untrusted child sizes or height can influence allocation.
-const MAX_HEIGHT: u8 = 64;
+use crate::root_authentication_wire::{
+    DIRECTORY_INDEXED as INDEXED, DIRECTORY_INLINE as INLINE,
+    DIRECTORY_MAX_HEIGHT as MAX_HEIGHT, DIRECTORY_PAGE_DOMAIN as PAGE_DOMAIN,
+    DIRECTORY_PAGE_MAGIC as PAGE_MAGIC, DIRECTORY_PAGE_MAX as PAGE_MAX,
+};
 
 fn corrupt(reason: &'static str) -> FileSystemError {
     FileSystemError::CorruptState { reason }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Select and authenticate an ordinary named filesystem and examine its namespace.
 mod content;
+mod directory;
 mod envelope;
 mod namespace;
 

@@ -33,19 +33,16 @@ with archive.open('xb') as f:
     sp.run(['cpio', '--null', '--quiet', '-o', '-H', 'newc'], cwd=tree,
            input=('\0'.join(names) + '\0').encode(), stdout=f, check=True)
 sp.run(['gzip', '-1', archive], check=True)
-disk = work / 'scratch.raw'
-with disk.open('xb') as f:
-    f.truncate(96 << 20)
-argv = ['qemu-system-x86_64', '-machine', 'q35,accel=kvm', '-cpu', 'host', '-smp', '2', '-m', '768',
-        '-no-user-config', '-nodefaults', '-display', 'none', '-nic', 'none', '-monitor', 'none',
-        '-serial', 'stdio', '-no-reboot', '-kernel', kernel, '-initrd', work / 'initrd.cpio.gz',
-        '-append', 'console=ttyS0 rdinit=/init loglevel=5 panic=-1 bdev_allow_write_mounted=0',
-        '-drive', f'if=none,id=member,format=raw,file={disk},cache=none',
-        '-device', 'virtio-blk-pci,drive=member,serial=tfs-m3-named-qa']
-def boot(phase, evidence_name=None):
-    args = argv.copy()
-    args[args.index('-append') + 1] += f' tidefs_phase={phase}'
-    console = evidence / f'{evidence_name or phase}.console'
+def boot(disk, shape, phase, evidence_name=None):
+    args = ['qemu-system-x86_64', '-machine', 'q35,accel=kvm', '-cpu', 'host', '-smp', '2', '-m', '768',
+            '-no-user-config', '-nodefaults', '-display', 'none', '-nic', 'none', '-monitor', 'none',
+            '-serial', 'stdio', '-no-reboot', '-kernel', kernel, '-initrd', work / 'initrd.cpio.gz',
+            '-append', f'console=ttyS0 rdinit=/init loglevel=5 panic=-1 bdev_allow_write_mounted=0 '
+                       f'tidefs_phase={phase} tidefs_shape={shape}',
+            '-drive', f'if=none,id=member,format=raw,file={disk},cache=none',
+            '-device', 'virtio-blk-pci,drive=member,serial=tfs-m3-named-qa']
+    prefix = 'indexed-' if shape == 'indexed' else ''
+    console = evidence / f'{prefix}{evidence_name or phase}.console'
     with console.open('xb') as f:
         sp.run(args, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, timeout=100, check=True)
     output = console.read_text(errors='replace')
@@ -54,7 +51,6 @@ def boot(phase, evidence_name=None):
     assert output.splitlines().count(f'M3:ordinary-named-{phase}-verified') == 1, output[-6000:]
     assert output.splitlines().count('M3:exit=0') == 1, output[-6000:]
     assert not any(x in output for x in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall')), output[-6000:]
-
     return output
 
 
@@ -62,10 +58,11 @@ def u64(image, at):
     return struct.unpack_from('<Q', image, at)[0]
 
 
-def fixture_targets(image):
-    # The fixture has a unique three-inode filesystem. Find its last signed
-    # root; use its recorded checksums to select the exact dependency
-    # payloads. This is intentionally not an alternate admission reader.
+def fixture_targets(image, shape):
+    # The fixture has a unique inode count for each shape. Use its last
+    # signed root and selected manifest to target actual dependency bytes.
+    # This is intentionally not an alternate admission reader.
+    num_inodes = 3 if shape == 'inline' else 163
     candidates = []
     at = image.find(b'VLOSREC1')
     while at >= 0:
@@ -75,7 +72,7 @@ def fixture_targets(image):
         at = image.find(b'VLOSREC1', at + 8)
     roots = [(at, body) for at, body in candidates
              if image[body:body + 8] == b'VFSROOT1' and u64(image, at + 24) == 192
-             and u64(image, body + 44) == 3]
+             and u64(image, body + 44) == num_inodes]
     _, root = max(roots, key=lambda row: u64(image, row[0] + 16))
     def current_dep(magic, checksum, key=None):
         matching = [(at, body) for at, body in candidates
@@ -85,32 +82,44 @@ def fixture_targets(image):
 
     _, superblock = current_dep(b'VLFSHEAD', u64(image, root + 52))
     manifest_at, manifest = current_dep(b'VLFSPLAN', u64(image, root + 60))
-    yield 'superblock', superblock
-    yield 'manifest', manifest
     end = manifest + u64(image, manifest_at + 24)
-    for tag, role, magic in [('inode', 2, b'VFSINOD1'), ('directory', 3, b'VFSDIRS1'),
-                             ('content-layout', 4, b'VFSCMAN2'), ('content-chunk', 5, b'VFSCHNK1')]:
-        row = next(i for i in range(manifest + 36, end, 44) if image[i:i + 2] == bytes((role, 0)))
-        _, payload = current_dep(magic, u64(image, row + 36), image[row + 4:row + 36])
-        yield tag, payload
+    rows = range(manifest + 36, end, 44)
+    if shape == 'indexed':
+        directory_pages = [current_dep(b'VFSDPAGE', u64(image, row + 36), image[row + 4:row + 36])[1]
+                           for row in rows if image[row:row + 2] == b'\x08\x00']
+        # Force tests to cover a real branch, not merely an indexed leaf.
+        assert len(directory_pages) >= 3
+        yield 'directory-branch', next(body for body in directory_pages if image[body + 24] > 1)
+        yield 'directory-leaf', next(body for body in directory_pages if image[body + 24] == 1)
+    else:
+        yield 'superblock', superblock
+        yield 'manifest', manifest
+        for tag, role, magic in [('inode', 2, b'VFSINOD1'), ('directory', 3, b'VFSDIRS1'),
+                                 ('content-layout', 4, b'VFSCMAN2'), ('content-chunk', 5, b'VFSCHNK1')]:
+            row = next(i for i in rows if image[i:i + 2] == bytes((role, 0)))
+            _, payload = current_dep(magic, u64(image, row + 36), image[row + 4:row + 36])
+            yield tag, payload
 
 
-boot('seed')
-boot('native')
-with disk.open('r+b') as fh, mmap.mmap(fh.fileno(), 0) as image:
-    original = hashlib.sha256(image).digest()
-    targets = list(fixture_targets(image))
-    for tag, payload in targets:
-        previous = image[payload]
-        try:
-            image[payload] ^= 0x80
-            image.flush()
-            os.fsync(fh.fileno())
-            output = boot('corrupt', tag + '-damaged')
-            assert f'ordinary member: payload checksum mismatch at {payload}' in output, output[-6000:]
-        finally:
-            image[payload] = previous
-            image.flush()
-            os.fsync(fh.fileno())
-        assert hashlib.sha256(image).digest() == original
-boot('reopen')
+for shape in ('inline', 'indexed'):
+    disk = work / f'{shape}.raw'
+    with disk.open('xb') as f:
+        f.truncate(96 << 20)
+    boot(disk, shape, 'seed')
+    boot(disk, shape, 'native')
+    with disk.open('r+b') as fh, mmap.mmap(fh.fileno(), 0) as image:
+        original = hashlib.sha256(image).digest()
+        for tag, payload in list(fixture_targets(image, shape)):
+            previous = image[payload]
+            try:
+                image[payload] ^= 0x80
+                image.flush()
+                os.fsync(fh.fileno())
+                output = boot(disk, shape, 'corrupt', tag + '-damaged')
+                assert f'ordinary member: payload checksum mismatch at {payload}' in output, output[-6000:]
+            finally:
+                image[payload] = previous
+                image.flush()
+                os.fsync(fh.fileno())
+            assert hashlib.sha256(image).digest() == original
+    boot(disk, shape, 'reopen')
