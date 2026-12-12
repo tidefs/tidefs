@@ -1339,3 +1339,103 @@ fn exercise_stage_retry(fault: Option<&str>, remount: bool) {
     assert_eq!(view.read_volume_snapshot(VOL, [9; 16], 0, expected.len()).unwrap(), expected);
     eprintln!("stage retry: fault={fault:?} source {source} overwritten, original diskseq retained, cold live and snapshot exact at {tip}");
 }
+
+#[test]
+#[ignore = "requires isolated Linux ublk and private ext4 TMPDIR with fs-verity and project quotas"]
+fn coalesced_pack_releases_capacity_on_the_original_device() {
+    let quota_tool = std::env::var_os("TIDEFS_TEST_QUOTA_TOOL").unwrap();
+    let quota_device = std::env::var_os("TIDEFS_TEST_QUOTA_DEVICE").unwrap();
+    let (f, volume) = Fixture::with_slots(128, Some(3));
+    assert!(Command::new("chattr").args(["-p", "93", "+P"]).arg(&f.tier)
+        .status().unwrap().success());
+    let quota = |kib: Option<String>| -> (u64, u64) {
+        let out = Command::new(&quota_tool).arg(&quota_device).arg("93")
+            .args(kib).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let stdout = std::str::from_utf8(&out.stdout).unwrap();
+        let mut fields = stdout.split_whitespace().map(|n| n.parse().unwrap());
+        (fields.next().unwrap(), fields.next().unwrap())
+    };
+    let (mut owner, dev, fd) = f.attach(
+        volume["generation"].as_u64().unwrap(), volume["root_digest"].as_str().unwrap(),
+    );
+    let caps = fs::read_to_string(format!("/proc/{}/status", owner.0.id())).unwrap();
+    let effective = u64::from_str_radix(
+        caps.lines().find_map(|s| s.strip_prefix("CapEff:\t")).unwrap(), 16,
+    ).unwrap();
+    assert_eq!(effective & (1 << 24), 0);
+    let rdev = fd.metadata().unwrap().rdev();
+    let seq = format!("/sys/dev/block/{}:{}/diskseq", libc::major(rdev), libc::minor(rdev));
+    let diskseq = fs::read_to_string(&seq).unwrap();
+    let status = f.job("status", None);
+    let token = status["instance"].as_str().unwrap();
+    let write = |offset, byte| fd.write_all_at(&Page([byte; 4096]).0, offset).unwrap();
+    let move_one = |want| {
+        f.job("recycle-one", Some(token));
+        f.wait(want)["generation"].as_u64().unwrap()
+    };
+    let names = [0, 1, 2].map(|i| f.tier.join(format!("tidefs-bank-{i}.tpack")));
+    write(4096, 0x11);
+    f.snap(&"09".repeat(16), token, f.job("status", None)["generation"].as_u64().unwrap());
+    write(0, 0x22);
+    move_one("complete");
+    write(8192, 0x33);
+    let before = move_one("complete");
+    let old = [File::open(&names[0]).unwrap(), File::open(&names[1]).unwrap()];
+    let bytes = [fs::read(&names[0]).unwrap(), fs::read(&names[1]).unwrap()];
+    assert!(!names[2].exists());
+    f.job_with_frames("coalesce", Some(token), Some(2));
+    assert_eq!(f.wait("complete")["generation"], before + 1);
+    let group = fs::read(&names[2]).unwrap();
+    assert_eq!(group.len(), 3 * 4096);
+    assert_eq!(&group[4096..8192], &bytes[0][4096..]);
+    assert_eq!(&group[8192..], &bytes[1][4096..]);
+    // The prior descriptor still owns both old packs until a later root.
+    assert_eq!(old[0].metadata().unwrap().nlink(), 1);
+    assert_eq!(old[1].metadata().unwrap().nlink(), 1);
+    let charged = quota(None).1;
+    assert_eq!(charged % 1024, 0);
+    let limit = charged / 1024;
+    assert_eq!(quota(Some(limit.to_string())), (limit, charged));
+    write(16384, 0x44); // rotates the predecessor, not the snapshot
+    fd.sync_all().unwrap();
+    let cut = before + 2;
+    let member_before = fs::read(&f.member).unwrap();
+    assert_eq!(move_one("failed"), cut);
+    let unlinked = old.iter().position(|f| f.metadata().unwrap().nlink() == 0).unwrap();
+    let mut same = vec![0; bytes[unlinked].len()];
+    old[unlinked].read_exact_at(&mut same, 0).unwrap();
+    assert_eq!(same, bytes[unlinked]);
+    assert_eq!(quota(None), (limit, charged));
+    assert_eq!(fs::read(&f.member).unwrap(), member_before);
+    drop(old);
+    let released = quota(None).1;
+    assert!(released < charged);
+    let tip = move_one("complete");
+    assert_eq!(tip, cut + 1);
+    let new_pack = fs::read(&names[unlinked]).unwrap();
+    assert_ne!(new_pack, bytes[unlinked]);
+    assert_eq!(fs::read(&names[2]).unwrap(), group);
+    assert_eq!(fs::read_to_string(seq).unwrap(), diskseq);
+    assert_eq!(f.job("status", None)["instance"], token);
+    let mut expected = vec![0; 20480];
+    for (offset, byte) in [(0, 0x22), (4096, 0x11), (8192, 0x33), (16384, 0x44)] {
+        expected[offset..offset+4096].fill(byte);
+    }
+    let mut live = vec![0; expected.len()];
+    dev.read_exact_at(&mut live, 0).unwrap();
+    assert_eq!(live, expected);
+    fd.sync_all().unwrap();
+    owner.0.kill().unwrap();
+    assert_eq!(owner.0.wait().unwrap().signal(), Some(9));
+    drop(fd);
+    drop(dev);
+    let reader = MemberReader::open_with_authoritative_pack(&f.member, ID, &f.tier).unwrap();
+    let view = reader.recover_pool(tip).unwrap();
+    assert_eq!(view.stamp().generation.get(), tip);
+    assert_eq!(view.read_volume(VOL, 0, expected.len()).unwrap(), expected);
+    expected.fill(0);
+    expected[4096..8192].fill(0x11);
+    assert_eq!(view.read_volume_snapshot(VOL, [9; 16], 0, expected.len()).unwrap(), expected);
+    eprintln!("same diskseq {diskseq:?}: {limit} KiB, charged {charged}, after close {released}; exact coalesced cold tip {tip}");
+}
