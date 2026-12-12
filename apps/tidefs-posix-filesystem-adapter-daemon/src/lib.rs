@@ -2070,6 +2070,14 @@ fn prepare_mount(
         (engine, tracker, dataset_id)
     };
     let shared_pool_owner = base_engine.shared_pool_owner();
+    #[cfg(feature = "root-bound-allocation-trial")]
+    if std::env::var_os("TIDEFS_QA_DETACHED_FILE_ROOT").is_some() && !effective_mode.read_only {
+        if !mount || config.rebuild_only || snapshot_export || config.mount_authority.is_cluster_authorized() {
+            return Err("detached trial requires a local file-backed filesystem mount".to_string());
+        }
+        shared_pool_owner.borrow_mut().enable_detached_filesystem_trial()
+            .map_err(|error| format!("enable detached file trial: {error}"))?;
+    }
     #[cfg(feature = "cluster")]
     if let Some(deadline_ms) = config.mount_authority.external_mutation_deadline() {
         shared_pool_owner

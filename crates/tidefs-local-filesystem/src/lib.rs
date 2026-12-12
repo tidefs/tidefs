@@ -5266,6 +5266,9 @@ impl PoolDatasetOwner {
             return Err(FileSystemError::CorruptState { reason: "detached trial requires a quiescent plain root filesystem" });
         }
         self.stop_background_scheduler();
+        if self.store.pool().trial_detached_file_enabled() {
+            return Ok(());
+        }
         Ok(self.store.trial_enable_filesystem_allocation()?)
     }
 
