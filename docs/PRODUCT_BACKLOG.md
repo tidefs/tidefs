@@ -13227,6 +13227,11 @@ compared with twice for path-based writable open. Conflicting receipt
 generations still refused admission without changing the member.
 Other import modes and cleanup ordering are unchanged.
 
+**Taken — snajpagent, define the first protected singleton startup.**
+Specify how a closed owner drains or retires one authenticated ingest
+assignment before serving writes. No shared wire, carrier API, or
+split-write implementation change.
+
 **Private probe — single-pass singleton ingest recovery boundary.**
 On Linux, two disposable singleton fixtures recovered exact authority
 with the member already open for writing, but without running either
