@@ -233,8 +233,8 @@ def check_range_fallback(member, disk, allocation, receipt, blocks):
     print('damaged allocation refused without a reply; restored range exact', flush=True)
 
 
-def map_positions(image, allocation):
-    # The fixture has one leaf of one span and a level-zero map of one child.
+def map_positions(image, allocation, level=0):
+    # Each node on this seeded path has one child at digit zero.
     # Walk back from the seeded allocation's key, not from either map's size
     # or append order. The sibling volume has a different allocation.
     with image.open('rb') as backing, mmap.mmap(backing.fileno(), 0, access=mmap.ACCESS_READ) as media:
@@ -247,7 +247,9 @@ def map_positions(image, allocation):
         key = media[allocation - 40:allocation - 8]
         # One span at block zero, with all 16 blocks of the allocation.
         leaf_at, leaf = parent(b'TFSVSP01\x01\0\0\0\x10\0\0\0\x10\0' + key)
-        at, _ = parent(b'TFSVMAP1\x01\0\0\x01\0\0' + leaf)
+        key = leaf
+        for depth in range(level + 1):
+            at, key = parent(b'TFSVMAP1\x01\0' + bytes([depth, 1, 0, 0]) + key)
         return at, leaf_at
 
 
@@ -295,7 +297,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -419,7 +421,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         sp.run(["udevadm", "settle", "--timeout=10"], check=True, timeout=12)
         ok("pool", "create", pool, "--no-mount", "--devices", member)
         for volume in volumes:
-            ok("volume", "create", targets[volume], "--size", str(VOLUME_BYTES), "--devices", member)
+            size = ((1 << (20 + 8 * edit_map_level)) + BLOCK
+                    if volume == 'primary' and edit_map_level else VOLUME_BYTES)
+            ok("volume", "create", targets[volume], "--size", str(size), "--devices", member)
         devices = attach(env, "seed")
         for volume in volumes:
             direct_write(devices[volume], payload(volume))
@@ -545,7 +549,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                               TIDEFS_TEST_STALL_RECEIPT_OFFSET=str(receipt_offset))
         held_read = 'allocation receipt' if hold_receipt else 'payload'
         if hold_map or hold_leaf:
-            map_at, leaf_at = map_positions(image, allocation)
+            map_at, leaf_at = map_positions(image, allocation, edit_map_level)
             node = leaf_at if hold_leaf else map_at
             node_offset = row / 'node-offset'
             node_offset.write_text(str(node))
@@ -786,7 +790,11 @@ if __name__ == "__main__":
                             help='probe the first dirty FLUSH after reopening a standalone owner')
         parser.add_argument('--edit-primary', choices=('write', 'fault'),
                             help='hold a fresh overwrite during the committed leaf read')
+        parser.add_argument('--edit-map-level', type=int, choices=(1, 2), default=0,
+                            help='use a two- or three-level map for the primary edit')
         args = parser.parse_args()
+        if args.edit_map_level and not args.edit_primary:
+            parser.error('--edit-map-level requires --edit-primary')
         if args.edit_primary and (not args.hold_volume_leaf or not args.write_sibling
                 or args.flush_primary or args.fault_flush_map or args.exhaust_while_pinned
                 or args.absent_leaf or args.mapped_hole or args.primary_blocks != 1):
@@ -821,4 +829,4 @@ if __name__ == "__main__":
             args.require_overlap, args.primary_blocks, args.hold_allocation_receipt,
             args.check_range_fallback, args.hold_volume_map, args.hold_volume_leaf, offset, args.write_sibling,
             args.exhaust_while_pinned, args.resume_at, args.zeroout, args.flush_primary,
-            args.fault_flush_map, args.flush_pair, args.cold_receipts, args.edit_primary)
+            args.fault_flush_map, args.flush_pair, args.cold_receipts, args.edit_primary, args.edit_map_level)
