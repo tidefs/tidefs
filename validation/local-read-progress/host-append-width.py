@@ -145,12 +145,14 @@ def scenario(cli, provider_bin, scratch, width, owner_loss):
                 os.write(gate, b'g')
                 # Observe release of the original import claim itself, without
                 # taking or modifying a live Pool label as a polling side effect.
-                for _ in range(20):
-                    observation = sp.run([cli, 'pool', 'import', names[0], '--foreground', '--read-only',
-                                          '--mountpoint', points[0], '--devices', members[0]], env=env,
-                                         text=True, stdout=sp.DEVNULL, stderr=sp.PIPE)
-                    deadline = time.monotonic() + 1
+                for attempt in range(20):
+                    log = row / f'takeover-{attempt}.log'
+                    with log.open('xb') as out:
+                        observation = sp.Popen([cli, 'pool', 'import', names[0], '--foreground', '--read-only',
+                                                '--mountpoint', points[0], '--devices', members[0]], env=env,
+                                               stdout=out, stderr=sp.STDOUT)
                     owners.append(observation)
+                    deadline = time.monotonic() + 1
                     while not os.path.ismount(points[0]) and observation.poll() is None and time.monotonic() < deadline:
                         time.sleep(.025)
                     if observation.poll() is None:
@@ -158,7 +160,7 @@ def scenario(cli, provider_bin, scratch, width, owner_loss):
                         until(lambda: sp.run([cli, 'pool', 'status', names[0]], env=env, stdout=sp.DEVNULL,
                                             stderr=sp.DEVNULL, timeout=3).returncode == 0, observation)
                         break
-                    assert 'delegated member I/O in flight' in observation.stderr.read()
+                    assert 'delegated member I/O in flight' in log.read_text(), log.read_text()
                 else:
                     raise AssertionError('write custody did not drain')
                 post_drain = digest()
