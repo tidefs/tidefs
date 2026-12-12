@@ -13092,6 +13092,11 @@ doing cleanup. The [ingest design](design/recovered-ingest-drain.md#recover-the-
 now requires the same Pool owner to restore the hold before either open
 path spends finishing space. No runtime change.
 
+**Taken — snajpagent, bound raw singleton deletion recovery receipt reads.**
+After open validates the complete receipt inventory, recover each committed
+handoff from its exact receipt slot. Keep other carriers and mutation paths
+unchanged. This does not admit a recovered ingest hold.
+
 **Private probe — single-pass singleton ingest recovery boundary.**
 On Linux, two disposable singleton fixtures recovered exact authority
 with the member already open for writing, but without running either
