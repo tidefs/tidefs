@@ -635,18 +635,17 @@ framework is a deliverable.
      work, bytes of index, candidate visits, remote calls, skew, sync p95 and
      refill. Compare with the ring at equal protection. Show a switch pays
      through recovery and doesn't move existing data.
-4. **Fence the selecting owner across sites.**
-   **Taken — session six, design and model only:** specify safe handoff of
-   physical grants with outstanding storage effects. No claim on voter,
-   FUSE, ublk or transport implementation.
-   After topology and placement
-   checks, extend the [delegation models](../proofs/cluster-delegation/README.md)
-   with physical grants and the [publication boundary](design/adaptive-storage.md#scale-the-authority-as-well-as-the-data-path).
-   Start with one authority. Lose a site between remote persistence and
-   reply. Rejoin the old writer during replacement and block stale apply at
-   the member. Prove safe transfer before splitting any group. Require both
-   data recovery and current quorum authority. Check independent traffic
-   continues without a cluster-wide operation per write.
+4. **Fence the selecting owner across sites.** After topology and placement
+   checks, implement [physical grant handoff](design/adaptive-storage.md#hand-off-a-physical-grant)
+   with one authority. Extend the [delegation tests](../proofs/cluster-delegation/README.md)
+   and [clustered block cut](../validation/clustered-ublk-cut/README.md).
+   Hold an old selector write across revocation despite disjoint payloads.
+   Repeat with an empty queue and an old request arriving after closure.
+   Cut the member during drain. Lose a site between persistence and reply,
+   rejoin the old writer and retry the same operation. Require exact recovery,
+   current quorum authority and no stale apply. Check both file and block
+   writers before splitting groups. Measure independent traffic and confirm
+   the steady path does not involve the entire cluster on each write.
 
 #### Reuse the operator journeys
 

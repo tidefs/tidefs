@@ -377,6 +377,65 @@ rejoin, simultaneous transfer and retirement, including an old writer with
 outstanding device work. Keep the software path sufficient without RDMA,
 accelerators, or synchronized wall clocks.
 
+### Hand off a physical grant
+
+Test one group before partitioning. The decision group orders changes of
+owner, records the committed frontier and resolves retries. A node enforces
+the exact grants on its members. An owner may plan locally inside a grant,
+but it cannot acknowledge a result without the required durable targets and
+the group's decision. Neither a majority of voters nor possession of all the
+bytes proves that the outgoing writer can no longer change those bytes.
+
+For example, the old owner can write payload range 0 and selector 9. The
+replacement gets payload range 1 but uses the same selector. Removing the
+old grant prevents new submissions. It does nothing to a selector write
+already accepted by the device. An empty queue checked *before* removing
+the grant has the opposite problem: another selector write can still enter.
+
+1. **Freeze the scope.** Order one transfer against the outgoing holder,
+   incarnation, grant serial and exact committed predecessor. Block competing
+   transfers. Derive the ranges the replacement will read, mutate or rely on,
+   including retained roots, allocator state, receipt counters, labels and
+   selectors. Resolve aliases to the same physical member and affected units.
+   A discard, reset or shared append pointer can affect more than the data
+   interval. Unknown scope means no overlap exemption.
+2. **Close admission at each affected member.** Start with a single accepting
+   owner per physical domain. Serialize checking the serial and recording the
+   outstanding operation with raising the durable closed-through serial.
+   Record before handing work to any queue that can still change media.
+   A [transport check](../../crates/tidefs-transport/src/write_gate.rs) against
+   the [current fence](../../crates/tidefs-cluster/src/write_fence.rs) can
+   reject early but cannot close a path that bypasses it. If another route
+   can still write, require its own effective fence or refuse transfer.
+3. **Drain conflicts.** Collect exact terminal results for all overlapping
+   old commands, including earlier serials and retries. Do not equate cancel,
+   lease expiry, process exit or a lost reply with terminal I/O. After a
+   restart prove both the floor and the fate of pre-crash commands. Without
+   that proof keep the whole affected scope unavailable. A now-disjoint
+   pending operation still owns its range and completion resources. Recheck
+   before expanding the new grant or reusing the range.
+4. **Recover, then grant.** Reconcile the selected frontier and outstanding
+   operation IDs after the last possible old effect. Check the dataset loss
+   envelope again. Bind the member evidence and exact recovery result to the
+   successor decision. If the reply is lost, resolve it from the decision
+   group before another transfer. A returning member cannot lower its floor.
+   A partition may block a handoff without blocking unrelated groups.
+
+[PhysicalGrant.v](../../proofs/local-root/PhysicalGrant.v) complements the
+[holder drain model](../../proofs/cluster-delegation/README.md). For one
+fixed physical scope, `exact_cut` proves that excluding new conflicting old
+submissions **and** clearing outstanding conflicts is necessary and sufficient
+for every future queue state to exclude them in the model. `drained_floor`
+gives a sufficient serial check. This assumes a complete grant inventory,
+monotone enforcement and truthful terminal events. It does not prove a
+device fence, a quorum protocol or that an earlier write was committed.
+
+Use a bounded list of physical intervals for small grants. For many active
+commands index by member and start with subtree maximum end; include shared
+control records explicitly. Compare against a full scan on transfer. Charge
+index maintenance on ordinary writes and measure handoff pauses. A coarse
+whole-member drain is the safe fallback when exact tracking cannot fit.
+
 ## Demonstrate an advantage
 
 The intended savings are fewer verified bytes per small read, fewer copied
