@@ -103,9 +103,9 @@ TideFS refusal console SHA-256: `b3a292001da39458c32cc8aba279eb81c1f67a342805718
 The authenticated offline install of `tidefs/tidefs@39d5cac6` passed both
 smoke arms on stock Ubuntu `7.0.0-44-generic`. Each arm acknowledged 64
 separately synced 4 KiB writes before the whole-VM cut and verified all
-16,384 pages on a fresh boot. The two TideFS member selectors agreed.
-This qualifies the comparator setup, not sustained timing or the
-packaged Linux `7.3.8` image.
+16,384 pages on a fresh boot. The smoke profile does not compare the
+two backing selectors directly. This qualifies the comparator setup,
+not sustained timing or the packaged Linux `7.3.8` image.
 
 The kernel and modules came from Ubuntu Noble HWE packages at
 `7.0.0-44.44~24.04.1`. The ZFS and SPL modules and the Resolute OpenZFS
