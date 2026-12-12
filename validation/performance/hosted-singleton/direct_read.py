@@ -76,7 +76,7 @@ def timed(rows, clients, trace=False):
                     assert buf[:] == data[:CHUNK], path
                     exact = True
                 except BlockingIOError as error:
-                    if not trace or error.errno != errno.EAGAIN:
+                    if error.errno != errno.EAGAIN:
                         raise
                     exact = False
                 finally:
@@ -92,13 +92,14 @@ def timed(rows, clients, trace=False):
         samples = [sample for job in jobs for sample in job.result(timeout=30)]
         elapsed = (time.monotonic_ns() - start) / 1e9
         ticks = [a - b for a, b in zip(cpu_ticks(), before)]
-    if trace:
-        return {'exact_reads': sum(x is not None for x in samples),
-                'eagain_reads': sum(x is None for x in samples)}
-    return {'MiB_s': CHUNK * len(rows) / (1 << 20) / elapsed,
-            'p95_ms': {key: sorted(point[i] for point in samples)[ceil(.95 * len(samples)) - 1] / 1e6
-                       for i, key in enumerate(('file', 'open', 'pread'))},
-            'steal_pct': 100 * ticks[7] / max(1, sum(ticks)), 'operations': len(samples)}
+    exact = [sample for sample in samples if sample is not None]
+    result = {'exact_reads': len(exact), 'eagain_reads': len(samples) - len(exact)}
+    if not trace:
+        result.update(MiB_s=CHUNK * len(exact) / (1 << 20) / elapsed,
+                      p95_ms={key: sorted(point[i] for point in exact)[ceil(.95 * len(exact)) - 1] / 1e6
+                              for i, key in enumerate(('file', 'open', 'pread'))} if exact else None,
+                      steal_pct=100 * ticks[7] / max(1, sum(ticks)), operations=len(samples))
+    return result
 
 
 def run(args):
@@ -126,11 +127,17 @@ def run(args):
                 for i in range(ROWS)]
         owner = provider = None
         imported = False
-        result = {'mode': args.mode, 'clients': args.clients, 'trace': args.trace is not None}
+        result = {'mode': args.mode, 'clients': args.clients, 'trace': args.trace is not None,
+                  'read_slots': args.read_slots if args.mode in ('hosted', 'hosted-unit') else 0}
         with (root / 'mount.log').open('wb') as log:
             def mount(*, hosted=False, readonly=False):
                 options = ['--read-only'] if readonly else []
-                config = dict(env, TIDEFS_EXPERIMENT_HOST_FILE_READ=str(runtime)) if hosted else env
+                config = dict(env)
+                if hosted:
+                    config['TIDEFS_EXPERIMENT_HOST_FILE_READ'] = str(runtime)
+                    config['TIDEFS_EXPERIMENT_HOST_READ_WIDTH'] = str(args.read_slots)
+                    if use_units:
+                        config['TIDEFS_EXPERIMENT_HOST_RECLAIM_JOIN'] = '1'
                 process = sp.Popen([args.cli, 'pool', 'import', name, '--foreground', '--mountpoint',
                                     point, '-o', 'noatime', *options, '--devices', member],
                                    env=config, stdout=log, stderr=sp.STDOUT, start_new_session=True)
@@ -259,6 +266,7 @@ if __name__ == '__main__':
         parser.add_argument(arg, type=lambda s: Path(s).resolve(strict=True))
     parser.add_argument('mode', choices=('native', 'native-large', 'hosted', 'hosted-unit', 'zfs'))
     parser.add_argument('clients', type=int, choices=(1, 2))
+    parser.add_argument('--read-slots', type=int, choices=(1, 2), default=1)
     parser.add_argument('--trace', type=lambda s: Path(s).resolve())
     parser.add_argument('--phases', type=lambda s: Path(s).resolve(),
                         help='collect private in-process markers, separately from benchmark runs')
