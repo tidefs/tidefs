@@ -558,8 +558,8 @@ static void volume_receipt_peer(const char *path, unsigned char choices[3][80], 
     CHECK(close(fd) == 0);
 }
 
-static size_t damage_receipt_body(int raw, unsigned char *image, size_t size,
-                                  const unsigned char choice[80])
+static size_t damage_selected_body(int raw, unsigned char *image, size_t size,
+                                   const unsigned char choice[80], int root)
 {
     uint64_t capacity;
     CHECK(ioctl(raw, BLKGETSIZE64, &capacity) == 0 && capacity == size);
@@ -574,13 +574,32 @@ static size_t damage_receipt_body(int raw, unsigned char *image, size_t size,
     }
     CHECK(selected);
     size_t damaged = selected + 96 + 76;
+    if (root) {
+        // This fixture writes the plain root and its receipt as an adjacent
+        // pair. Match the root key, length and birth before changing its body.
+        const unsigned char *receipt = image + selected + 96;
+        uint64_t len, birth, root_birth, stored_len;
+        memcpy(&len, receipt + 60, sizeof len);
+        len = le64toh(len);
+        CHECK(len >= 16 && selected >= 294912 + 224 && len <= selected - 294912 - 224);
+        size_t record = selected - 224 - len;
+        const unsigned char *header = image + record;
+        memcpy(&birth, choice + 8, sizeof birth);
+        memcpy(&root_birth, header + 16, sizeof root_birth);
+        memcpy(&stored_len, header + 24, sizeof stored_len);
+        CHECK(le64toh(root_birth) + 1 == le64toh(birth) && le64toh(stored_len) == len);
+        CHECK(!memcmp(header, "VLOSREC1", 8) && !header[14] && !header[15]);
+        CHECK(!memcmp(header + 56, receipt + 8, 32) && !memcmp(header + 96, "TFSPOOL1", 8));
+        CHECK(!memcmp(image + selected - 112, "VLOSINT4", 8));
+        damaged = record + 96 + 8;
+    }
     image[damaged] ^= 0x80;
     CHECK(pwrite(raw, image + damaged, 1, damaged) == 1 && fdatasync(raw) == 0);
-    return selected;
+    return root ? damaged : selected;
 }
 
 static void volume_receipt_body_lost(const char *volume, const char *member,
-                                     const char *peer, int damage_peer)
+                                     const char *peer, int damage_peer, int root)
 {
     int fd = open(volume, O_RDWR | O_DIRECT | O_NOFOLLOW);
     CHECK(fd >= 0);
@@ -600,7 +619,7 @@ static void volume_receipt_body_lost(const char *volume, const char *member,
         CHECK(raw[i] >= 0 && images[i]);
         volume_receipt_peer(paths[i], choices[i], 0);
         if (i == 0 || damage_peer)
-            offsets[i] = damage_receipt_body(raw[i], images[i], size, choices[i][0]);
+            offsets[i] = damage_selected_body(raw[i], images[i], size, choices[i][0], root);
         else
             CHECK(pread(raw[i], images[i], size, 0) == (ssize_t)size);
         CHECK(pread(raw[i], after, size, 0) == (ssize_t)size && !memcmp(images[i], after, size));
@@ -612,6 +631,8 @@ static void volume_receipt_body_lost(const char *volume, const char *member,
     if (peer)
         printf("M2:ublk-mirror-clean-body-flush first=%zu second=%zu result=%d errno=%d\n",
                offsets[0], offsets[1], flush, sync_error);
+    else if (root)
+        printf("M2:ublk-clean-root-flush offset=%zu result=%d errno=%d\n", offsets[0], flush, sync_error);
     else
         printf("M2:ublk-receipt-clean-body-flush offset=%zu result=%d errno=%d\n", offsets[0], flush, sync_error);
     if (flush == -1 && sync_error == EIO) {
@@ -619,7 +640,7 @@ static void volume_receipt_body_lost(const char *volume, const char *member,
         CHECK(pwrite(fd, page, FRAME, FRAME) == -1 && errno == EIO);
         CHECK(fdatasync(fd) == -1 && errno == EIO);
     } else {
-        CHECK(peer && flush == 0 && sync_error == 0);
+        CHECK((peer || root) && flush == 0 && sync_error == 0);
     }
     for (int i = 0; i < count; ++i) {
         volume_receipt_peer(paths[i], choices[i], 1);
@@ -1153,10 +1174,12 @@ int main(int argc, char **argv)
     else if (strcmp(argv[1], "volume-receipt-mate-lost") == 0 && argc == 4)
         volume_receipt_mate(argv[2], argv[3], NULL, 1, 1);
     else if (strcmp(argv[1], "volume-receipt-clean-body-lost") == 0 && argc == 4)
-        volume_receipt_body_lost(argv[2], argv[3], NULL, 0);
+        volume_receipt_body_lost(argv[2], argv[3], NULL, 0, 0);
+    else if (strcmp(argv[1], "volume-receipt-clean-root-lost") == 0 && argc == 4)
+        volume_receipt_body_lost(argv[2], argv[3], NULL, 0, 1);
     else if ((strcmp(argv[1], "volume-mirror-body-one") == 0 ||
               strcmp(argv[1], "volume-mirror-body-both") == 0) && argc == 5)
-        volume_receipt_body_lost(argv[2], argv[3], argv[4], strcmp(argv[1], "volume-mirror-body-both") == 0);
+        volume_receipt_body_lost(argv[2], argv[3], argv[4], strcmp(argv[1], "volume-mirror-body-both") == 0, 0);
     else if ((strcmp(argv[1], "volume-receipt-clean-lost") == 0 ||
               strcmp(argv[1], "volume-receipt-clean-healthy") == 0) && (argc == 4 || argc == 5))
         volume_receipt_mate(argv[2], argv[3], argc == 5 ? argv[4] : NULL, 0,

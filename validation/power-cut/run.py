@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Cut a disposable Linux VM after consumer acknowledgements and during takeover."""
 import argparse
+import errno
 import hashlib
 import mmap
 import os
@@ -109,7 +110,7 @@ def stage(opts, dst):
                     raise RuntimeError('expected one bounded PoolVolume::flush_inner symbol in the installed CLI')
                 (out / 'clean-ublk-flush-symbol').write_text(' '.join(spans[0]) + '\n')
             injector = 'checkpoint-cut'
-        elif opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or opts.clean_mirror_receipt or opts.ordinary_native_checkpoint:
+        elif opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or opts.clean_raw_root or opts.clean_mirror_receipt or opts.ordinary_native_checkpoint:
             files.append((here / 'volume-fence', 'volume-fence'))
             injector = 'checkpoint-cut' if (opts.reuse_mirror_cut or opts.ordinary_ublk_receipt_witness or
                                               opts.raw_retirement_read_retry or
@@ -173,7 +174,7 @@ def stage(opts, dst):
 
 def boot(opts, mode, disk, cut_when=(), expect=(), forbid=(), members=(), extra_cmdline="", console=None, exit_status=0):
     dst = opts.artifacts
-    kvm = opts.ordinary_ublk_queue_loss or opts.ordinary_native_checkpoint or opts.ordinary_ublk_fence or opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or bool(members) or opts.ordinary_fuse_snapshots or mixed_guest(opts) or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
+    kvm = opts.ordinary_ublk_queue_loss or opts.ordinary_native_checkpoint or opts.ordinary_ublk_fence or opts.ordinary_ublk_reuse or opts.ordinary_ublk_receipt_witness or opts.clean_raw_root or bool(members) or opts.ordinary_fuse_snapshots or mixed_guest(opts) or opts.ordinary_ublk_map or opts.ordinary_ublk_status or opts.ordinary_ublk_siblings or opts.ordinary_ublk_startup or opts.volume_snapshot_scrub or opts.import_pid_reuse
     machine, cpu = ('q35,accel=kvm', 'host') if kvm else ('q35,accel=tcg', 'max')
     argv = ['qemu-system-x86_64', '-machine', machine, '-cpu', cpu,
             '-smp', '2', '-m', '1024M', '-no-user-config', '-nodefaults', '-display', 'none',
@@ -305,6 +306,39 @@ def clean_mirror_receipt_body(opts, seed):
              restored[0], members=restored[1:], console=f'{phase}-restored',
              expect=('M2:ublk-receipt-witness-live-exact', 'M2:ublk-receipt-witness-snapshot-exact',
                      'M2:ublk-receipt-clean-advanced'))
+
+
+def clean_raw_root(opts):
+    seed = opts.artifacts / 'seed.raw'
+    with seed.open('xb') as image:
+        image.truncate(16 << 20)
+    boot(opts, 'volume-fence-witness-seed', seed, expect=('M2:ublk-receipt-witness-seed',))
+    disk = opts.artifacts / 'root-damaged.raw'
+    shutil.copyfile(seed, disk)
+    marker = 'M2:ublk-clean-root-flush '
+    seen = boot(opts, 'volume-fence-witness-clean-root-lost', disk,
+                cut_when=('M2:ublk-receipt-witness-clean-root-lost-checked',), expect=(marker,))
+    result = dict(field.split('=') for line in seen if line.startswith(marker)
+                  for field in line.removeprefix(marker).split())
+    offset = int(result['offset'])
+    damaged = disk.read_bytes()
+    boot(opts, 'volume-fence-witness-refuse-root', disk,
+         expect=('M2:ublk-selected-root-damage-refused',))
+    if disk.read_bytes() != damaged:
+        raise RuntimeError('cold refusal changed the damaged singleton')
+    restored = opts.artifacts / 'root-restored.raw'
+    restored.write_bytes(damaged[:offset] + bytes([damaged[offset] ^ 0x80]) + damaged[offset + 1:])
+    exact = ('M2:ublk-receipt-witness-live-exact', 'M2:ublk-receipt-witness-snapshot-exact',
+             'M2:ublk-receipt-clean-advanced')
+    boot(opts, 'volume-fence-witness-cold-after-witness-clean-root-restored', restored, expect=exact)
+    if (result['result'], result['errno']) != ('-1', str(errno.EIO)):
+        raise RuntimeError(f'clean flush did not refuse the damaged Pool root: {result}')
+    healthy = opts.artifacts / 'root-healthy.raw'
+    shutil.copyfile(seed, healthy)
+    boot(opts, 'volume-fence-witness-clean-healthy', healthy,
+         cut_when=('M2:ublk-receipt-witness-clean-healthy-checked',),
+         expect=('M2:ublk-receipt-live-mate-healthy',))
+    boot(opts, 'volume-fence-witness-cold-after-witness-clean-healthy', healthy, expect=exact)
 
 
 def ordinary_ublk_receipt_witness(opts):
@@ -1214,6 +1248,8 @@ def main():
                        help='with --ordinary-ublk-reuse, fail one exact raw omission payload read')
     modes.add_argument('--ordinary-ublk-receipt-witness', action='store_true',
                        help='test exact recovery or refusal after loss of standalone receipt selectors')
+    modes.add_argument('--clean-raw-root', action='store_true',
+                       help='test clean ordinary singleton flush with a damaged selected Pool root')
     modes.add_argument('--clean-mirror-receipt', action='store_true',
                        help='test a clean standalone mirror flush after one member loses a receipt selector')
     p.add_argument('--mirror-receipt-body', action='store_true',
@@ -1459,6 +1495,9 @@ def main():
         return
     if opts.ordinary_ublk_receipt_witness:
         ordinary_ublk_receipt_witness(opts)
+        return
+    if opts.clean_raw_root:
+        clean_raw_root(opts)
         return
     if opts.clean_mirror_receipt:
         clean_mirror_receipt(opts)

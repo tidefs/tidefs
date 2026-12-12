@@ -260,7 +260,7 @@ span-live-*)
     echo M2:ublk-span-live-mate-fenced
     while :; do $bb sleep 60; done
     ;;
-witness-live-mate|witness-clean-lost|witness-clean-healthy|witness-clean-body-lost|witness-clean-mirror-*)
+witness-live-mate|witness-clean-lost|witness-clean-healthy|witness-clean-body-lost|witness-clean-root-lost|witness-clean-mirror-*)
     member=/dev/vda; peer=
     case "$phase" in
         witness-clean-mirror-*)
@@ -294,6 +294,13 @@ witness-live-mate|witness-clean-lost|witness-clean-healthy|witness-clean-body-lo
     [ "$($bb cat /sys/class/block/ublkb0/diskseq)" = "$sequence" ]
     case "$phase" in
         *-healthy) check_pool_access ReadWrite;;
+        witness-clean-root-lost)
+            if $bb grep -Eq '^M2:ublk-clean-root-flush .* result=0 errno=0$' /receipt.log; then
+                check_pool_access ReadWrite
+            else
+                check_pool_access ReopenRequired
+            fi
+            ;;
         witness-clean-mirror-body-*)
             if $bb grep -Fxq 'M2:mirror-body-acked' /receipt.log; then
                 check_pool_access ReadWrite
@@ -406,8 +413,8 @@ witness-cold-*)
     close_disk
     exit 0
     ;;
-witness-refuse|witness-refuse-body|witness-refuse-record-digest)
-    if [ "$phase" != witness-refuse ]; then
+witness-refuse|witness-refuse-body|witness-refuse-root|witness-refuse-record-digest)
+    if [ "$phase" != witness-refuse ] && [ "$phase" != witness-refuse-root ]; then
         bad_offset=
         for arg in $($bb cat /proc/cmdline); do
             case "$arg" in tidefs_bad_receipt_offset=*) bad_offset=${arg#*=};; esac
@@ -415,12 +422,14 @@ witness-refuse|witness-refuse-body|witness-refuse-record-digest)
         case "$bad_offset" in ''|*[!0-9]*) exit 1;; esac
     fi
     for attempt in 1 2; do
-        if $bb timeout 12 tidefsctl block attach "$volume" --devices /dev/vda >"/owner.log" 2>&1; then
-            exit 1
-        fi
+        rc=0
+        $bb timeout 12 tidefsctl block attach "$volume" --devices /dev/vda >"/owner.log" 2>&1 || rc=$?
+        [ "$rc" != 0 ] && [ "$rc" -lt 124 ]
         case "$phase" in
             witness-refuse-body)
                 $bb grep -F "checksum mismatch at segment 0, offset $bad_offset:" /owner.log >/dev/null ;;
+            witness-refuse-root)
+                $bb grep -F 'strict read could not read every replicated placement target' /owner.log ;;
             witness-refuse-record-digest)
                 $bb grep -F "production integrity record digest mismatch at segment 0, offset $bad_offset:" /owner.log >/dev/null ;;
             *) $bb grep -F 'no authenticated raw receipt selector' /owner.log ;;
@@ -429,6 +438,7 @@ witness-refuse|witness-refuse-body|witness-refuse-record-digest)
     done
     case "$phase" in
         witness-refuse-body) echo M2:ublk-selected-body-damage-refused;;
+        witness-refuse-root) echo M2:ublk-selected-root-damage-refused;;
         witness-refuse-record-digest) echo M2:ublk-selected-record-digest-refused;;
         *) echo M2:ublk-no-receipt-witness-refused;;
     esac
