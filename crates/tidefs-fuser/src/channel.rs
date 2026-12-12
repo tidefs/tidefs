@@ -38,14 +38,14 @@ impl Channel {
     #[cfg(target_os = "linux")]
     pub(crate) fn wait_for_kernel(
         &self,
-        completions: [Option<std::os::fd::BorrowedFd<'_>>; 2],
+        completions: [Option<std::os::fd::BorrowedFd<'_>>; 3],
         prefer_kernel: bool,
         accept_kernel: bool,
         deadline: Option<std::time::Instant>,
     ) -> io::Result<bool> {
         let mut fds = [
             libc::pollfd { fd: self.0.as_raw_fd(), events: if accept_kernel { libc::POLLIN } else { 0 }, revents: 0 },
-            read_completion_fd(completions[0]), read_completion_fd(completions[1]),
+            read_completion_fd(completions[0]), read_completion_fd(completions[1]), read_completion_fd(completions[2]),
         ];
         loop {
             // SAFETY: poll writes only within this array. The channel and the
@@ -128,10 +128,23 @@ mod tests {
         let (completion, mut provider) = UnixStream::pair().unwrap();
         let channel = Channel::new(Arc::new(File::from(OwnedFd::from(kernel))));
         provider.write_all(b"d").unwrap();
-        assert!(!channel.wait_for_kernel([Some(completion.as_fd()), None], true, true, None).unwrap());
+        assert!(!channel.wait_for_kernel([Some(completion.as_fd()), None, None], true, true, None).unwrap());
         request.write_all(b"k").unwrap();
-        assert!(channel.wait_for_kernel([Some(completion.as_fd()), None], true, true, None).unwrap());
-        assert!(!channel.wait_for_kernel([None, Some(completion.as_fd())], false, true, None).unwrap());
+        assert!(channel.wait_for_kernel([Some(completion.as_fd()), None, None], true, true, None).unwrap());
+        assert!(!channel.wait_for_kernel([None, Some(completion.as_fd()), None], false, true, None).unwrap());
+    }
+
+    #[test]
+    fn later_read_completion_does_not_wait_for_the_first() {
+        let (kernel, _request) = UnixStream::pair().unwrap();
+        let (first, _first_provider) = UnixStream::pair().unwrap();
+        let (second, mut second_provider) = UnixStream::pair().unwrap();
+        let channel = Channel::new(Arc::new(File::from(OwnedFd::from(kernel))));
+        second_provider.write_all(b"d").unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        assert!(!channel.wait_for_kernel([None, Some(first.as_fd()), Some(second.as_fd())],
+            true, true, Some(deadline)).unwrap());
+        assert!(std::time::Instant::now() < deadline);
     }
 
     #[test]
@@ -141,7 +154,7 @@ mod tests {
         let channel = Channel::new(Arc::new(File::from(OwnedFd::from(kernel))));
         provider.write_all(b"d").unwrap();
         drop(request);
-        assert!(channel.wait_for_kernel([None, Some(completion.as_fd())], false, true, None).unwrap());
+        assert!(channel.wait_for_kernel([None, Some(completion.as_fd()), None], false, true, None).unwrap());
         assert_eq!(channel.receive(&mut [0; 1]).unwrap(), 0);
     }
 }
