@@ -102,6 +102,25 @@ def timed(rows, clients, trace=False):
     return result
 
 
+def sealed_frames(trace):
+    pending = set()
+    count = 0
+    for line in trace.splitlines():
+        tid, call = line.split(maxsplit=1)
+        if 'F_ADD_SEALS,' in call:
+            if call.endswith('<unfinished ...>'):
+                assert tid not in pending
+                pending.add(tid)
+                continue
+        elif call.startswith('<... fcntl resumed>') and tid in pending:
+            pending.remove(tid)
+        else:
+            continue
+        count += bool(re.search(r'\)\s+= 0$', call))
+    assert not pending, 'truncated worker seal trace'
+    return count
+
+
 def run(args):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     assert not list(Path('/sys/fs/fuse/connections').iterdir()), 'expected a disposable host'
@@ -243,8 +262,7 @@ def run(args):
                     command('umount', '--no-canonicalize', point)
         if args.trace:
             trace = args.trace.read_text()
-            result['worker_frames'] = sum(bool(re.search(r'\bF_ADD_SEALS,.*?\)\s+= 0$', line))
-                                          for line in trace.splitlines())
+            result['worker_frames'] = sealed_frames(trace)
             magics = {'strict': rb'TFR1', 'unit': rb'TUR1', 'manifest': rb'TMR1'}
             result['worker_requests'] = {
                 label: trace.count('iov_base="' + ''.join(f'\\x{byte:02x}' for byte in magic))
