@@ -161,6 +161,25 @@ dispatch window alone is not an equal-guarantee performance result.
    replaces. A rebake that only stages an object leaves that debt unchanged.
    Preserve existing selector order, exact frame checks and refusal paths.
 
+### Refuse a signed move that cannot finish on its grant
+
+At the first seal, the signed acceptance path now refuses an attempt if its
+staging grant cannot pay for two barriers or its separate selection grant
+cannot pay for four writes and two barriers. Even an exact restage takes a
+barrier. The check does not reserve space or predict service time. Both
+staging seals and selection still check and debit their exact costs.
+
+In the Linux loop-device trial (`tidefs/tidefs@522ac2ef7`), a grant one
+staging barrier, one selection write, or one selection barrier short
+issued no member reads, writes, or sync calls at the first-seal boundary.
+Read-only reopen found the predecessor and retained snapshot intact, with
+no newly staged chunk or layout. The funded control selected and reopened
+the successor. Source preparation still ran; this trial does not qualify
+mounted admission, queue isolation, or a non-preemptible delay bound.
+
+Loop trial log SHA-256:
+`6ba1c7e8b4c9e36e68526568f8469c31b9a7b7557a08d081b575c0a129e6925d`.
+
 ## When a floor does not fit
 
 On a healthy queue, service durable drain from its reserved share with
