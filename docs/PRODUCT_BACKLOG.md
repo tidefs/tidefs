@@ -4809,6 +4809,10 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — detach the second manifest read for warm aligned shrink (snajpagent):**
+for nonzero shrink to a chunk boundary, confirm the manifest outside the
+Pool lock and keep the live receipt check. Verify exact EOF and zero regrowth.
+
 **Warm FUSE resize verifies the boundary chunk and manifest together:**
 an unrelated writer synced during the held second manifest read for
 attached-mount shrink and primary-mount short-tail growth. Both baselines
