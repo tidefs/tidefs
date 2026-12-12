@@ -216,7 +216,7 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
 def scenario(cli, work, mode, require_overlap, read_first, replace_child, active_worker_limit,
              offset, status_mode, sibling_writer, observe_capacity, second_child, append_writer,
              directory_sync, file_sync, expect_wait, catalog_mode, punch_mode, second_file, placement, sparse,
-             short_read, second_handle, primary_reader, writer_manifest, reader_manifest, overwrite_admission):
+             short_read, second_handle, primary_reader, writer_manifest, reader_manifest, overwrite_admission, manifest_provider):
     clean_env = dict(os.environ)
     if overwrite_admission in ("overwrite-eof", "overwrite-eof-gap"):
         # Leave committed bytes on both sides of the last chunk boundary.
@@ -226,6 +226,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         offset = 3 * CHUNK
     pressure = overwrite_admission == "append-enospc"
     clean_env.pop("LD_PRELOAD", None)
+    clean_env.pop("TIDEFS_EXPERIMENT_HOST_MANIFEST_READ", None)
     clean_env.pop("TIDEFS_CONTENT_CHUNK_SIZE", None)
     env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
     row = Path(tempfile.mkdtemp(prefix="local-read-progress-", dir=work))
@@ -248,7 +249,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
     sp.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
             "-o", interposer, Path(__file__).with_name("stall.c"), "-ldl"],
            check=True, timeout=30, env=clean_env)
-    owner = writer = reader = other_reader = file_reader = blocker = None
+    owner = writer = reader = other_reader = file_reader = blocker = provider = None
     pending_status = []
 
     def ctl(*args):
@@ -380,6 +381,18 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         if hold_sync:
             child_env.update(TIDEFS_TEST_SYNC_ARM=str(sync_arm), TIDEFS_TEST_SYNC_READY=str(sync_ready),
                              TIDEFS_TEST_SYNC_RELEASE=str(sync_release))
+        if manifest_provider:
+            sockets = row / "io"
+            sockets.mkdir(mode=0o700)
+            with (row / "provider.log").open("xb") as log:
+                provider = sp.Popen([manifest_provider, sockets, "1"], env=child_env,
+                                    stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
+            deadline = time.monotonic() + 5
+            while not (sockets / "manifest-read").is_socket() and provider.poll() is None:
+                assert time.monotonic() < deadline, "provider socket absent"
+                time.sleep(.025)
+            assert provider.poll() is None, (row / "provider.log").read_text()
+            child_env = dict(env, TIDEFS_EXPERIMENT_HOST_MANIFEST_READ=str(sockets))
         owner = mount("cold", child_env)
         wait_ready(owner)
         if active_worker_limit is not None:
@@ -803,8 +816,15 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 process.wait(timeout=10)
         unmount_remaining()
         mnt.rmdir()
+        if provider is not None:
+            provider.terminate()
+            provider.wait(timeout=10)
         for path in row.iterdir():
-            path.unlink()
+            if manifest_provider and path == row / "io":
+                (path / "manifest-read").unlink(missing_ok=True)
+                path.rmdir()
+            else:
+                path.unlink()
         row.rmdir()
 
 
@@ -863,7 +883,12 @@ if __name__ == "__main__":
                             help="read through a second direct handle on the same inode")
         parser.add_argument("--primary-reader", action="store_true",
                             help="read the primary mount while an attached sibling writes")
+        parser.add_argument("--manifest-provider", type=Path,
+                            help="use a separately instrumented host worker for the same-mount manifest hold")
         args = parser.parse_args()
+        if args.manifest_provider and (args.mode != "same" or args.writer_manifest != "first"
+                                      or not args.require_overlap):
+            parser.error("--manifest-provider requires same --writer-manifest first --require-overlap")
         if args.overwrite_admission == "append-enospc" and (args.primary_reader or not args.require_overlap):
             parser.error("append-enospc requires an attached append with --require-overlap")
         if args.overwrite_admission == SHRINK_OWNER_LOSS and not args.require_overlap:
@@ -963,4 +988,5 @@ if __name__ == "__main__":
                  args.second_child, args.append_writer, args.directory_sync, args.file_sync, args.expect_wait,
                  args.catalog_during_barrier, args.punch, args.second_file, args.placement, args.sparse,
                  args.short_read, args.second_handle, args.primary_reader, args.writer_manifest,
-                 args.reader_manifest, args.overwrite_admission)
+                 args.reader_manifest, args.overwrite_admission,
+                 args.manifest_provider.resolve(strict=True) if args.manifest_provider else None)
