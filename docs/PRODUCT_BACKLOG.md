@@ -11719,6 +11719,10 @@ measured about 26 µs for connection setup and 120 µs for worker
 transfer and sealing. Keep one-shot connections. Investigate the
 held-open batch that refused reads before worker admission.
 
+**Taken — shared execution redesign:** diagnose the held-open hosted read
+refusal before worker admission. Trace descriptor publication, withdrawal,
+and pin admission with normal maintenance enabled.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
