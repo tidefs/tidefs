@@ -31598,6 +31598,14 @@ The OpenZFS gate remains open.
 
 <a id="matched-ublk-mirror-prefix-comparison"></a>
 
+**Taken — session four, sustained local mirrored ublk timing and cut.**
+Compare the ordinary named ublk device with an OpenZFS zvol on equivalent
+local mirrors. Alternate sustained direct 4 KiB QD1 writes through
+`fdatasync`, then cut each VM and verify the full volume in a fresh guest.
+Keep this separate from short clean-reopen timings, native and clustered
+carriers, and the standalone ready-FLUSH grouping trial. This takes the
+matched validation path, not runtime publication, reclaim, or routing.
+
 **Not landed — reuse the bounded mirror prefix for prepared receipt readback.**
 On default Nix installs in Linux `7.0.0-44-generic` KVM, `23b2a0889` removed
 both separate prepared-receipt reads on each member before either selector
