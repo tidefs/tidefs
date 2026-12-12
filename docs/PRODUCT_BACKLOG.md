@@ -10637,11 +10637,12 @@ followed by `EIO` selected the new root and its coverage. Both fenced the
 live owner. Qualify recovery admission and media power loss before
 enabling this path.
 
-**Taken — foreground storage redesign agent:** qualify read-only and
-writable mount admission for the private reserved log trial. Distinguish
-inactive reservations from selected log activation. Scope: disposable
-local singleton FUSE and shared-owner filesystem attachments. Ordinary
-mounts and explicit recovery of the private log stay separate.
+**Private trial — reserved log mount admission.** The local FUSE prototype
+admits inactive reservations and refuses an active log that is invalid or
+not covered by the selected Pool root. Both fresh imports and live child
+attachments refused without writing in disposable Linux checks. Explicit
+replay remains separate. Qualify activation and the remaining recovery and
+retirement boundaries before using this format for synchronous replies.
 
 **Open — synchronous metadata and data integration.** Map actual
 carrier policies to the dataset log. Start with file `fsync` and one

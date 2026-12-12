@@ -230,6 +230,25 @@ each injected error. The host and its page cache stay up. A complete
 transfer followed by `EIO` is not proof of persistence through power loss.
 The ordinary publisher, import, and rename acknowledgment are unchanged.
 
+### Mount admission for an active reserved log
+
+The selected Pool root distinguishes an inactive extent reservation from
+an active log, even when the log is empty. Fresh local FUSE startup checks
+coverage before activating writable labels and again under the opened
+owner. Live child attachment checks coverage before opening that dataset's
+filesystem engine. Neither path attempts replay.
+
+On disposable Linux media, both read-only and writable imports admitted
+the test's empty active log and the covered successor. They refused an
+uncovered record, an erased head, and valid heads behind the selected
+coverage. Refusals left the member image unchanged. A live Pool also
+refused both attachment modes for a child with pending replay while its
+primary filesystem remained readable. All 111 Pool runtime regression
+tests passed.
+
+Activation is fixture-only. The trial does not qualify whole-root
+rollback, power loss, log retirement, or synchronous acknowledgment.
+
 | Item | Revision or SHA-256 |
 | --- | --- |
 | Base revision | `0321be620371e7d402d06aaa4be95b918ff1908e` |
@@ -281,3 +300,7 @@ The ordinary publisher, import, and rename acknowledgment are unchanged.
 | First selector write fault fixture executable | `11a8f99bcecdc850dcb29bb4040406b197824114150221c1d7fdac11f69c484f` |
 | First selector write fault interposer | `0dd1a19734f6c44f7d66935cc11f5bfa34d1f7d03f087c994956b8ef862b0e8a` |
 | First selector write fault and Pool regression log | `5e29d0353b906bd86f1b4122a96b2497ab9f78da29c24c0702199b1309b2fa3a` |
+| Reserved log mount admission trial tip | `2071021e6fa842477b885718f139bba91afd68b9` |
+| Reserved log mount admission Linux CLI | `c5724b7bf4688a9a6467defde41c211c6caf7827d202ff7038a5a5decb821de0` |
+| Admission mount and regression log | `aa708c71c3c3ecd73e47d755115dbad402b45036fa879c82cdfe73f310a51986` |
+| Admission Rocq log | `50a42f93a901ca30c1167e2e22f36739f962dc64ac817384ead7c2ae5cc11f2f` |
