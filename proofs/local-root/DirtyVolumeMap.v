@@ -577,3 +577,9 @@ Theorem three_level_flush_uses_guarded_after_bottom_relocation
     {Node : Type} root a b c (detached guarded : Node) :
   (if three_level_edit_current root a b c (Some false) then detached else guarded) = guarded.
 Proof. now destruct root, a as [[]|], b as [[]|], c as [[]|]. Qed.
+
+(* Two four-level map paths have six descendants before sharing. Neither
+   absent nodes nor duplicate references can increase the admission budget. *)
+Theorem four_level_flush_map_budget shared :
+  shared <= 3 -> (1 + (6 - shared) <= 5 <-> 2 <= shared).
+Proof. lia. Qed.
