@@ -484,6 +484,9 @@ impl PackDirectory {
                     {
                         use rustix::fs::{linkat, AtFlags, CWD};
                         self.check_directory_quota()?;
+                        if let Some(expected) = self.quota {
+                            expected.check(&f, false)?;
+                        }
                         use std::os::fd::AsRawFd;
                         // Open the same inode read-only before linking. If this
                         // fails, no name needs cleanup. The writable stage never

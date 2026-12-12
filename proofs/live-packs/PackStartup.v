@@ -99,3 +99,15 @@ Theorem unmarked_admission_refuses_a_new_owner observed :
 Proof. destruct observed; simpl; congruence. Qed.
 
 Print Assumptions unmarked_admission_refuses_a_new_owner.
+
+(* The directory can retain its original quota identity while the
+   anonymous inode has moved to a different group or project. Check the
+   staged descriptor again after sync. Observations do not freeze metadata. *)
+Definition quota_allows_link directory_ok inode_ok := directory_ok && inode_ok.
+
+Theorem pack_link_requires_both_quota_identities directory_ok inode_ok :
+  quota_allows_link directory_ok inode_ok = true ->
+  directory_ok = true /\ inode_ok = true.
+Proof. apply andb_true_iff. Qed.
+
+Print Assumptions pack_link_requires_both_quota_identities.
