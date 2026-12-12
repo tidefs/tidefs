@@ -7392,6 +7392,11 @@ control. Direct reads and reopen verified the cleared range and retained
 neighbors. Holes need no tombstone, and live admission still rechecks the
 exact predecessor and reserves capacity before applying either edit.
 
+**Taken — mounted ublk edit reads through three map levels (snajpagent):**
+verify only the one or two touched paths under a bounded pin, recheck every
+observed birth before admission, and hold the physical leaf read on Linux.
+Keep deeper maps and standalone admission unchanged.
+
 **Mounted ublk edits can verify two fresh leaves across a branch boundary
 outside the Pool lock.** One pin covers the two-level root and both paths.
 If the second branch changes, neither plan is used for admission. On Linux,
