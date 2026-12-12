@@ -14,7 +14,7 @@ import time
 
 parse = argparse.ArgumentParser(description=__doc__)
 parse.add_argument('cli', type=lambda path: Path(path).resolve(strict=True))
-parse.add_argument('mode', choices=('clean', 'cut-first', 'cut-second', 'lose-first'))
+parse.add_argument('mode', choices=('clean', 'cut-first', 'cut-second', 'lose-first', 'scoped-read-error'))
 args = parse.parse_args()
 assert os.geteuid() == 0
 assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
@@ -28,8 +28,14 @@ with tempfile.TemporaryDirectory(prefix='tidefs-selector-qa-', dir='/var/tmp') a
         f.truncate(256 << 20)
     sp.run(['cc', '-shared', '-fPIC', '-O2', '-Wall', '-Wextra', '-Werror', '-o', shim,
             Path(__file__).with_name('fault.c'), '-ldl'], check=True, timeout=15)
-    env = dict(os.environ, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32)
-    env.pop('LD_PRELOAD', None)
+    env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
+    env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '42' * 32
+    if args.mode == 'scoped-read-error':
+        symbols = sp.check_output(['nm', '-nSC', args.cli], text=True, timeout=15)
+        functions = [line.split()[:2] for line in symbols.splitlines()
+                     if line.endswith(' tidefs_local_object_store::pool::Pool::try_reuse_scoped_file_barrier')]
+        assert len(functions) == 1, functions
+        env['TIDEFS_SELECTOR_QA_REUSE_START'], env['TIDEFS_SELECTOR_QA_REUSE_SIZE'] = functions[0]
     pool = 'qaselector' + secrets.token_hex(5)
     log = work / 'owner.log'
     data = hashlib.shake_256(b'new selector').digest(64 << 10)
@@ -37,6 +43,8 @@ with tempfile.TemporaryDirectory(prefix='tidefs-selector-qa-', dir='/var/tmp') a
     guard = hashlib.shake_256(b'guard stays').digest(len(data))
     path = mnt / 'file'
     owner = None
+    assert not list(Path('/sys/fs/fuse/connections').iterdir())
+    assert not sp.check_output(['zpool', 'list', '-Ho', 'name'], text=True).strip()
 
     def ctl(*command):
         return sp.run([args.cli, 'pool', *command], env=env, check=True, timeout=25,
@@ -86,6 +94,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-selector-qa-', dir='/var/tmp') a
             assert dest.write_bytes(content) == len(content)
             sync(dest, os.O_RDONLY)
         sync(mnt, os.O_RDONLY | os.O_DIRECTORY)
+        fenced = args.mode in ('lose-first', 'scoped-read-error')
         target = os.open(path, os.O_RDWR)
         try:
             assert os.write(target, data) == len(data)
@@ -95,28 +104,32 @@ with tempfile.TemporaryDirectory(prefix='tidefs-selector-qa-', dir='/var/tmp') a
             if args.mode == 'clean':
                 os.fsync(target)
             else:
-                for attempt in range(2 if args.mode == 'lose-first' else 1):
+                for attempt in range(2 if fenced else 1):
                     try:
                         os.fsync(target)
                     except OSError as exc:
-                        assert exc.errno in ({errno.EIO} if args.mode == 'lose-first' else {errno.ENOTCONN, errno.ECONNABORTED, errno.EIO}), exc
+                        assert exc.errno in ({errno.EIO} if fenced else {errno.ENOTCONN, errno.ECONNABORTED, errno.EIO}), exc
                     else:
                         raise AssertionError((args.mode, attempt, 'unexpected sync success'))
         finally:
             try:
                 os.close(target)
             except OSError as exc:
-                expected = {'lose-first': (errno.EIO,), 'cut-first': (errno.ENOTCONN, errno.ECONNABORTED),
+                expected = {'lose-first': (errno.EIO,), 'scoped-read-error': (errno.EIO,), 'cut-first': (errno.ENOTCONN, errno.ECONNABORTED),
                             'cut-second': (errno.ENOTCONN, errno.ECONNABORTED)}
                 assert exc.errno in expected.get(args.mode, ()), exc
         current = copies()
         changed = sum(a != b for a, b in zip(previous, current))
-        assert changed == {'clean': 2, 'cut-first': 0, 'cut-second': 1, 'lose-first': 2}[args.mode]
+        assert changed == {'clean': 2, 'cut-first': 0, 'cut-second': 1, 'lose-first': 2, 'scoped-read-error': 2}[args.mode]
         if args.mode == 'clean':
             export()
-        elif args.mode == 'lose-first':
-            assert log.read_text().count('QA_LOST_FIRST_SELECTOR') == 1
-            assert current.count(bytes(80)) == 1
+        elif fenced:
+            if args.mode == 'lose-first':
+                assert log.read_text().count('QA_LOST_FIRST_SELECTOR') == 1
+                assert current.count(bytes(80)) == 1
+            else:
+                assert log.read_text().count('QA_SCOPED_SELECTOR_READ_ERROR') == 1
+                assert current[0] == current[1] and any(current[0])
             owner.kill()
             assert owner.wait(timeout=6) == -9
             detach()
