@@ -49,12 +49,12 @@ class Pool:
         assert p.returncode == 0, (args, p.stdout, p.stderr)
         return p.stdout
 
-    def mount(self, phase, *args):
+    def mount(self, phase, *args, devices=None):
         assert self.owner is None and not mounted(self.mnt)
         log = self.row / f'{phase}.log'
         with log.open('xb') as out:
             self.owner = sp.Popen([self.cli, 'pool', 'import', self.name, '--foreground',
-                                   '--mountpoint', self.mnt, '--devices', self.member, *args], stdin=sp.DEVNULL,
+                                   '--mountpoint', self.mnt, '--devices', *(devices or (self.member,)), *args], stdin=sp.DEVNULL,
                                   stdout=out, stderr=sp.STDOUT, env=self.env)
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline and self.owner.poll() is None:
@@ -928,6 +928,76 @@ def snapshot_budget(cli, scratch, expected):
     print(f'{expected}: exact live and snapshot reads; snapshot holds shared slot: {expected != "control"}', flush=True)
 
 
+def rebuild_budget(cli, scratch, control):
+    work = Path(tempfile.mkdtemp(prefix='rebuild-ram-', dir=scratch))
+    with ExitStack() as stack:
+        live, mirror = Pool(cli, work / 'live', b'l'), Pool(cli, work / 'mirror', b'm')
+        stack.callback(mirror.close)
+        stack.callback(live.close)
+        live.seed()
+        missing = mirror.row / 'missing'
+        replacement = mirror.row / 'replacement'
+        for path in (mirror.member, missing, replacement):
+            with path.open('xb') as f:
+                f.truncate(128 << 20)
+        mirror.ctl('pool', 'create', mirror.name, '--file-devices', '--no-mount',
+                   '--redundancy', 'replicated=2', '--devices', missing, mirror.member)
+        mirror.mount('seed', devices=(missing, mirror.member))
+        with mirror.file.open('xb') as f:
+            assert f.write(mirror.payload) == len(mirror.payload)
+            f.flush()
+            os.fsync(f.fileno())
+        members = json.loads(mirror.ctl('device', 'status', mirror.name, '--json'))['members']
+        missing_guid = next(row['device_guid'] for row in members if row['runtime_locator'] == str(missing))
+        mirror.export()
+        missing.rename(mirror.row / 'detached')
+        slot = configure('one') / 'slot-0'
+        live.mount('hold-slot')
+        with ExitStack() as opened:
+            live.read(opened, 'reserved')
+            mirror.mount('degraded-full', '--read-only', '--rebuild-only')
+            admission = 'not_configured' if control else 'bypassed'
+            with ExitStack() as recovering:
+                f = mirror.read(recovering, admission)
+                pid = mirror.owner.pid
+                assert_locked(slot, True)
+                try:
+                    (mirror.mnt / 'forbidden').write_bytes(b'no')
+                except OSError as e:
+                    assert e.errno == errno.EROFS, e
+                else:
+                    raise AssertionError('degraded mount admitted a write')
+                opened.close()
+                live.export()
+                assert_locked(slot, False)
+                assert os.pread(f.fileno(), len(mirror.payload), 0) == mirror.payload
+                assert mirror.owner.pid == pid
+                mirror.assert_status(admission, control)
+            mirror.export()
+
+        mirror.mount('degraded-fresh', '--read-only', '--rebuild-only')
+        with ExitStack() as opened:
+            mirror.read(opened, 'not_configured' if control else 'reserved')
+            assert_locked(slot, not control)
+            live.mount('while-rebuild-holds')
+            live.read(opened, 'reserved' if control else 'bypassed')
+            result = json.loads(mirror.ctl('device', 'rebuild', mirror.name, missing_guid,
+                                           replacement, '--json'))
+            assert result['status'] == 'completed' and result['topology_committed'] is True, result
+            assert result['namespace_read_only'] is True and result['objects_failed'] == 0, result
+            assert result['objects_rebuilt'] == result['verified_receipt_count'] > 0, result
+            assert mirror.file.read_bytes() == mirror.payload
+        live.export()
+        mirror.export()
+        assert_locked(slot, False)
+        mirror.mount('successor', '--read-only', devices=(mirror.member, replacement))
+        assert mirror.file.read_bytes() == mirror.payload
+        mirror.export()
+        assert_locked(slot, False)
+    print(f'PASS: degraded mount retained {64 << 10 if control else 0} payload bytes on a full host; '
+          'exact read-only reads, fresh admission, receipt-backed rebuild and exact reopen', flush=True)
+
+
 def strict_root_remount(cli, scratch, control):
     work = Path(tempfile.mkdtemp(prefix='strict-root-remount-', dir=scratch))
     with ExitStack() as stack:
@@ -979,8 +1049,11 @@ def strict_root_remount(cli, scratch, control):
 def main(cli, scratch, replacement_expected, attributes=False, names=False, siblings=False,
          sibling_inodes=False, pool_payload=False, refused_refill=False, expired_names=False,
          strict_negative=False, rollback_observations=None, inode_refill=None, snapshot_ram=None,
-         root_remount=None):
+         root_remount=None, rebuild_ram=None):
     require_private_runtime()
+    if rebuild_ram:
+        rebuild_budget(cli, scratch, rebuild_ram == 'control')
+        return
     if root_remount:
         strict_root_remount(cli, scratch, root_remount == 'control')
         return
@@ -1195,6 +1268,8 @@ if __name__ == '__main__':
                       help='check inode replacement when FUSE replies share the allowance')
     mode.add_argument('--snapshot-ram', choices=('shared', 'control'),
                       help='check shared host admission for read-only snapshot mounts')
+    mode.add_argument('--rebuild-ram', choices=('shared', 'control'),
+                      help='check host cache admission while a mirror is degraded')
     mode.add_argument('--strict-root-remount', choices=('preserved', 'control'),
                       help='check payload retention and host RAM across a strict root remount')
     mode.add_argument('--rollback-observations', choices=('bounded', 'below-limit', 'control'),
@@ -1203,4 +1278,5 @@ if __name__ == '__main__':
     main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True),
          args.replacement, args.attributes, args.names, args.siblings, args.sibling_inodes,
          args.pool_payload, args.refused_refill, args.expired_names, args.strict_negative,
-         args.rollback_observations, args.inode_refill, args.snapshot_ram, args.strict_root_remount)
+         args.rollback_observations, args.inode_refill, args.snapshot_ram,
+         args.strict_root_remount, args.rebuild_ram)
