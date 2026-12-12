@@ -33583,6 +33583,11 @@ selected root and retained usage. This is a deterministic overlap
 schedule at the Pool boundary, not a mounted traffic or timing test.
 Runtime policy is unchanged.
 
+**Taken — standalone ublk edit copy after capacity admission (snajpagent):**
+keep the exact reservation and checkpoint retry, release the Pool owner
+before private staging, and hold the copy while a sibling writes and syncs.
+Check append-limit retry and reopen. Cluster admission is unchanged.
+
 **Standalone ublk reads supplied entirely by staged edits bypass the Pool
 owner.** On Linux, a fully staged 32 KiB read, including a zeroed block,
 returned exact bytes while a sibling's member sync was held. The baseline
