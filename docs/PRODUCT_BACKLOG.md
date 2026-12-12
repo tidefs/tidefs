@@ -4713,6 +4713,24 @@ canonical native mount still refused this ordinary member. This test did not
 mount it through the ordinary native VFS path. Installed evidence manifest
 SHA-256: `afc933bf69494bea6a3c1a5cc0c695962344c8c3c4002e517f5df599db35f152`.
 
+**Native named filesystem root authentication.**
+`tidefs/tidefs@750987ed01df4164a7ef6a4fb8a6149936c7e867` authenticates the
+selected typed filesystem root under custody of one whole block member.
+The exact installed package refused missing, text, unsealed, and wrong
+keys, a live writer, an absent name, a volume path, and a writable mount.
+The correct sealed key reached root authentication, but the kernel still
+refused to mount. The whole member stayed unchanged; FUSE reopened the
+same file and checked its bytes and modes. Evidence manifest SHA-256:
+`1c579d025ba61b8c774c0bdab19f105ed670adf4872da46c4795c94df41df974`.
+
+**Taken — session b851, M3 native authenticated transaction envelope.**
+Under the same whole-member custody, verify the authenticated superblock
+and logical transaction manifest. Require current placement receipts,
+including per-page receipts for a paged manifest. Bind the metadata to the
+selected filesystem ID, root generation and transaction. Exercise the
+ordinary FUSE-to-native member handoff and require refusal if any required
+object cannot be verified. No root dentry until namespace validation.
+
 **Open: independent native Pool ownership.** The current canonical kernel
 validation carrier owns a single mount, not an independently imported Pool.
 `pool import --owner kernel` refuses before opening members and never falls back
