@@ -3039,7 +3039,7 @@ impl SharedPoolDatasetOwner {
     fn borrow_for_resize(
         &self,
         inode: InodeId,
-        size: u64,
+        new_size: Option<u64>,
         allocation_offset: Option<u64>,
     ) -> (SharedPoolOwnerGuard<'_>, Option<RetainedPatchManifest>) {
         // Zero truncate may have to drain an earlier acknowledged prefix.
@@ -3058,8 +3058,9 @@ impl SharedPoolDatasetOwner {
                 return None;
             }
             let record = owner.inode(inode).ok()?;
+            let size = new_size.unwrap_or(record.size);
             if allocation_offset.is_some_and(|offset| !Self::clean_aligned_allocation(&owner, &record, offset))
-                || !Self::plain_member_file(&owner, &record) || size == record.size
+                || !Self::plain_member_file(&owner, &record) || new_size == Some(record.size)
                 || (size == 0 && !clean_zero(&owner, &record))
             {
                 return None;
@@ -3099,33 +3100,39 @@ impl SharedPoolDatasetOwner {
                 return (owner, None);
             }
         }
-        if size == 0 && !owner.inode(inode).is_ok_and(|record| clean_zero(&owner, &record)) {
+        if new_size == Some(0) && !owner.inode(inode).is_ok_and(|record| clean_zero(&owner, &record)) {
             return (owner, None);
         }
-        let (cold, tail, confirm) = (|| {
+        let Some((size, cold, tail, confirm)) = (|| {
             let record = owner.inode(inode).ok()?;
+            let size = new_size.unwrap_or(record.size);
             if owner.has_buffered_file_state(inode)
                 || owner.inode_has_pending_sync_work(inode)
                 || !Self::plain_member_file(&owner, &record)
                 || record.nlink == 0
                 || owner.filesystem.allocator_policy.content_capacity_bytes != u64::MAX
-                || size == record.size
+                || new_size == Some(record.size)
             {
                 return None;
             }
             let reader = owner.mounted_content_reader();
             if owner.filesystem.authenticated_content_allocation_cache.live_entries(&record).is_none() {
-                Some((reader.capture_cold_allocation(&record, &retained, &receipt), None, None))
+                Some((size, reader.capture_cold_allocation(&record, &retained, &receipt), None, None))
             } else {
-                let confirm = reader.capture_aligned_resize_confirmation(&record, size, &retained);
-                let tail = if confirm.is_none() {
+                // KEEP_SIZE still rewrites the manifest, but it never changes a tail.
+                let confirm = if new_size.is_none() {
+                    reader.prepare_initial_patch_manifest(&record).ok().flatten()
+                } else {
+                    reader.capture_aligned_resize_confirmation(&record, size, &retained)
+                };
+                let tail = if new_size.is_some() && confirm.is_none() {
                     reader.capture_warm_resize_tail(&record, size, &retained, &receipt)
                 } else {
                     None
                 };
-                Some((None, tail, confirm))
+                Some((size, None, tail, confirm))
             }
-        })().unwrap_or_default();
+        })() else { return (owner, (new_size != Some(0)).then_some(retained)); };
         if cold.is_none() && tail.is_none() && confirm.is_none() {
             // A zero truncate without a verification plan stays guarded.
             return (owner, (size != 0).then_some(retained));
@@ -13723,6 +13730,7 @@ impl PoolDatasetOwner {
             path,
             offset,
             length,
+            None,
         )
     }
 
@@ -13731,6 +13739,7 @@ impl PoolDatasetOwner {
         inode_id: InodeId,
         offset: u64,
         length: u64,
+        retained: Option<&mut RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
         let inode_ancestors = self.quota_ancestors_for_inode(inode_id);
         self.reserve_unwritten_by_inode_with_ancestors(
@@ -13739,6 +13748,7 @@ impl PoolDatasetOwner {
             &format!("inode:{}", inode_id.get()),
             offset,
             length,
+            retained,
         )
     }
 
@@ -13749,6 +13759,7 @@ impl PoolDatasetOwner {
         target: &str,
         offset: u64,
         length: u64,
+        retained: Option<&mut RetainedPatchManifest>,
     ) -> Result<InodeRecord> {
         self.ensure_mutation_allowed("reserve unwritten file range by inode")?;
         let record = self.inode(inode_id)?.clone();
@@ -13833,7 +13844,8 @@ impl PoolDatasetOwner {
         }
         let result = if reserve_bytes > 0 {
             let committed = self.committed_inode_record(inode_id)?;
-            self.rewrite_content_with_overlay(inode_id, committed, 0, &[], record.size, true, None)?
+            let retained = retained.filter(|_| SharedPoolDatasetOwner::clean_aligned_allocation(self, &committed, offset));
+            self.rewrite_content_with_overlay(inode_id, committed, 0, &[], record.size, true, retained)?
         } else {
             record
         };

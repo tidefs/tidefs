@@ -7090,7 +7090,7 @@ impl VfsEngine for VfsLocalFileSystem {
         }
 
         let (mut fs, mut retained) = if attr.valid & FATTR_SIZE != 0 {
-            self.fs.borrow_for_resize(inode, attr.size, None)
+            self.fs.borrow_for_resize(inode, Some(attr.size), None)
         } else {
             (self.fs.borrow_mut(), None)
         };
@@ -7910,10 +7910,10 @@ impl VfsEngine for VfsLocalFileSystem {
             return self.fs.zero_range_open_handle(inode, offset, length, self.timestamp_policy)
                 .map_err(|error| map_errno(&error));
         }
-        let (mut fs, mut retained) = if op == Op::Allocate {
-            self.fs.borrow_for_resize(inode, end, Some(offset))
-        } else {
-            (self.fs.borrow_mut(), None)
+        let (mut fs, mut retained) = match op {
+            Op::Allocate => self.fs.borrow_for_resize(inode, Some(end), Some(offset)),
+            Op::Reserve => self.fs.borrow_for_resize(inode, None, Some(offset)),
+            _ => (self.fs.borrow_mut(), None),
         };
         let timestamp = match op {
             Op::Allocate => {
@@ -7922,7 +7922,7 @@ impl VfsEngine for VfsLocalFileSystem {
                 TimestampUpdate::Write
             }
             Op::Reserve => {
-                fs.reserve_unwritten_by_inode(inode, offset, length)
+                fs.reserve_unwritten_by_inode(inode, offset, length, retained.as_mut())
                     .map_err(|e| map_errno(&e))?;
                 TimestampUpdate::MetadataChange
             }
