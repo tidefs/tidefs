@@ -1013,7 +1013,15 @@ impl RawReadLease {
         // Reopen the already pinned description read-only, not its pathname.
         let member = File::open(format!("/proc/self/fd/{}", self.current_file.as_raw_fd()))
             .map_err(|error| io_error("open leased member read-only", &self.path, error))?;
-        crate::host_manifest_read::post(directory, &member, fence, kind, [first?, second?])
+        let mut second = second?; // Bound the entire indexed frame before projecting its ranges.
+        if matches!(kind, crate::host_manifest_read::FrameReadKind::FirstUnit) {
+            use crate::host_manifest_read::{GROUP_BYTES, UNIT_BYTES, UNIT_PREFIX};
+            if pair[1].location.payload_len != (GROUP_BYTES + UNIT_PREFIX) as u64 {
+                return Err(invalid());
+            }
+            second.1 = RECORD_HEADER_LEN + UNIT_PREFIX + UNIT_BYTES;
+        }
+        crate::host_manifest_read::post(directory, &member, fence, kind, [first?, second])
             .map_err(|error| io_error("post leased read frames", directory, error))
     }
 
@@ -1048,6 +1056,42 @@ impl RawReadLease {
             header, header_bytes, range, payload, Some(location))?;
         if !trailer.is_empty() { return Err(invalid()); }
         self.verify_pinned_checksum(record, payload)?;
+        Ok(payload)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn verify_host_first_unit<'a>(
+        &self, record: &LeasedRawRecord, frame: &'a [u8],
+        checksum: IntegrityDigest64, digest: &[u8; 32],
+    ) -> Result<&'a [u8]> {
+        use crate::host_manifest_read::{GROUP_BYTES, UNIT_BYTES, UNIT_PREFIX};
+        assert!(self.held);
+        let at = record.location;
+        let corrupt = || StoreError::CorruptHeader {
+            segment_id: at.segment_id, offset: at.record_offset,
+            reason: "host unit differs from the leased production record",
+        };
+        LocalObjectStore::validate_indexed_payload_offset(at)?;
+        if at.payload_len != (GROUP_BYTES + UNIT_PREFIX) as u64 || at.payload_checksum != checksum
+            || frame.len() != RECORD_HEADER_LEN + UNIT_PREFIX + UNIT_BYTES + RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN {
+            return Err(corrupt());
+        }
+        let (raw, bytes) = frame.split_at(RECORD_HEADER_LEN);
+        let header = decode_header(raw.try_into().map_err(|_| corrupt())?, at.segment_id, at.record_offset)?;
+        validate_location_header(at, header)?;
+        let range = checked_record_range(header, at.segment_id, at.record_offset)?;
+        if header.format_version != RECORD_FORMAT_VERSION || header.compression_algorithm != 0
+            || range.end_offset > self.data_end {
+            return Err(corrupt());
+        }
+        let (payload, tail) = bytes.split_at(UNIT_PREFIX + UNIT_BYTES);
+        let (footer, trailer) = tail.split_at(RECORD_FOOTER_LEN);
+        decode_footer(footer.try_into().map_err(|_| corrupt())?, header, at.segment_id, range.footer_offset)?;
+        let trailer = decode_integrity_trailer_v2(trailer.try_into().map_err(|_| corrupt())?)?;
+        record_wire::verify_trailer_header(trailer.format_version, trailer.digest_suite, header.format_version)
+            .map_err(|_| corrupt())?;
+        if blake3::hash(&payload[UNIT_PREFIX..]).as_bytes() != digest { return Err(corrupt()); }
+        // The filesystem must match the prefix to its selected row before reply.
         Ok(payload)
     }
 

@@ -37,6 +37,11 @@ use crate::object_keys::{
 use crate::types::*;
 use crate::{ContentChunkObject, ContentChunkRef, ContentLayout, ContentManifestObject, Result};
 
+#[cfg(target_os = "linux")]
+pub(super) fn pilot_content_units_enabled() -> bool {
+    std::env::var_os("TIDEFS_EXPERIMENT_CONTENT_UNITS").is_some_and(|opt| opt == "1")
+}
+
 /// Trait abstracting content-store I/O so that mutation functions can accept
 /// either a receipt-producing [`PoolStoreMut`] (VFS write path) or a raw
 /// [`LocalObjectStore`] (transaction serialisation path). Pool-backed reads
@@ -112,6 +117,9 @@ pub(crate) trait ContentWriteStore {
 
     /// Observe a physical identity after an immutable batch has been sealed.
     /// A birth alone is not evidence that the submitted payload was valid.
+    #[cfg(target_os = "linux")]
+    fn supports_pilot_units(&self) -> bool { false }
+
     fn current_raw_birth(&self, _key: ObjectKey) -> Option<RawReceiptIdentity> {
         None
     }
@@ -232,6 +240,9 @@ impl<S: ContentWriteStore> ContentWriteStore for FilesystemContentWriteStore<S> 
         self.inner.current_raw_birth(self.keyspace.scope(key))
     }
 
+    #[cfg(target_os = "linux")]
+    fn supports_pilot_units(&self) -> bool { self.inner.supports_pilot_units() }
+
     fn raw_store(&self) -> &LocalObjectStore {
         self.inner.raw_store()
     }
@@ -283,6 +294,9 @@ impl<'a> ContentWriteStore for PoolStoreMut<'a> {
     fn current_raw_birth(&self, key: ObjectKey) -> Option<RawReceiptIdentity> {
         self.raw_placement_birth(key)
     }
+
+    #[cfg(target_os = "linux")]
+    fn supports_pilot_units(&self) -> bool { self.supports_experimental_content_units() }
 
     fn raw_store(&self) -> &LocalObjectStore {
         PoolStoreMut::raw_store(self)
@@ -1568,6 +1582,8 @@ fn plain_content_frame_len(chunk: &ContentChunkRef) -> u64 {
 }
 
 pub(crate) struct MemberReadPlan {
+    #[cfg(target_os = "linux")]
+    first_unit: Option<tidefs_local_object_store::pool::ExperimentalContentUnits>,
     manifest: ContentManifestObject,
     read: Option<tidefs_local_object_store::pool::PreparedMemberReads>,
     offset: u64,
@@ -1594,7 +1610,22 @@ impl PendingChunkRead {
     }
 
     pub(crate) fn poll(&mut self) -> Result<Option<Vec<u8>>> {
-        let Some(bytes) = self.pending.poll()? else { return Ok(None); };
+        let Some(mut bytes) = self.pending.poll()? else { return Ok(None); };
+        if self.pending.is_first_unit() {
+            let [row] = self.manifest.chunks.as_slice() else { unreachable!("qualified first unit") };
+            let mut prefix = [0; 44];
+            prefix[..8].copy_from_slice(&CONTENT_CHUNK_MAGIC);
+            prefix[8..10].copy_from_slice(&FILESYSTEM_FORMAT_VERSION.to_le_bytes());
+            prefix[12..20].copy_from_slice(&self.manifest.inode_id.get().to_le_bytes());
+            prefix[20..28].copy_from_slice(&row.data_version.to_le_bytes());
+            prefix[28..36].copy_from_slice(&row.chunk_index.to_le_bytes());
+            prefix[36..44].copy_from_slice(&u64::from(row.len).to_le_bytes());
+            if !bytes.starts_with(&prefix) {
+                return Err(FileSystemError::CorruptState { reason: "host unit prefix differs from selected row" });
+            }
+            bytes.drain(..prefix.len());
+            return Ok(Some(bytes));
+        }
         MemberReadPlan::decode_window(&self.manifest, self.offset, self.len, [Ok(bytes)])?
             .ok_or(FileSystemError::CorruptState { reason: "host file read is not a plain leaf" })
             .map(Some)
@@ -1653,6 +1684,18 @@ impl MemberReadPlan {
         let Some(manifest) = decode_detached_manifest_window(inode_id, record, &bytes, offset, clipped)? else {
             return Ok(None);
         };
+        #[cfg(target_os = "linux")]
+        if pilot_content_units_enabled() && short && offset == 0 && clipped == len {
+            if let Some(units) = crate::encoding::read_pilot_units(&bytes)? {
+                let [row] = manifest.chunks.as_slice() else { return Ok(None); };
+                if row.chunk_index != 0 || row.is_hole() || row.len != 1 << 20 {
+                    return Err(FileSystemError::CorruptState { reason: "invalid host unit manifest row" });
+                }
+                let mut plan = Self::prepare_window(manifest, keyspace, inode_id, offset, clipped, |keys| reader.prepare(keys))?;
+                if let Some(plan) = &mut plan { plan.first_unit = Some(units); }
+                return Ok(plan);
+            }
+        }
         // A short request reads at most two payload rows, regardless of alignment.
         if short && manifest.chunk_size as usize != len {
             return Ok(None);
@@ -1714,7 +1757,11 @@ impl MemberReadPlan {
             let Some(read) = prepare(&keys)? else { return Ok(None); };
             Some(read)
         };
-        Ok(Some(Self { manifest, read, offset, len }))
+        Ok(Some(Self {
+            manifest, read, offset, len,
+            #[cfg(target_os = "linux")]
+            first_unit: None,
+        }))
     }
 
     pub(crate) fn has_parallel_payloads(&self) -> bool {
@@ -1722,7 +1769,7 @@ impl MemberReadPlan {
     }
 
     pub(crate) fn read(self, workers: Option<&rayon::ThreadPool>) -> Result<Option<Vec<u8>>> {
-        let Self { manifest, read, offset, len } = self;
+        let Self { manifest, read, offset, len, .. } = self;
         let Some(read) = read else { return Ok(Some(vec![0; len])); };
         let Some(output) = read.read(workers) else {
             return Ok(None);
@@ -1732,9 +1779,14 @@ impl MemberReadPlan {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn post_single_chunk(self, directory: &std::path::Path, fence: &std::fs::File) -> Result<Option<PendingChunkRead>> {
-        let Self { manifest, offset, len, read } = self;
+        let Self { manifest, offset, len, read, first_unit } = self;
         let Some(read) = read else { return Ok(None); };
-        let Some(pending) = read.post_single_file(directory, fence)? else { return Ok(None); };
+        let pending = if let Some(units) = first_unit {
+            read.post_first_unit(directory, fence, manifest.chunks[0].checksum, units)?
+        } else {
+            read.post_single_file(directory, fence)?
+        };
+        let Some(pending) = pending else { return Ok(None); };
         Ok(Some(PendingChunkRead { manifest, offset, len, pending }))
     }
 
@@ -3669,6 +3721,32 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
         &mut tidefs_quorum_write_runtime::QuorumObjectStore,
     >,
 ) -> Result<ContentWriteOutcome> {
+    #[cfg(target_os = "linux")]
+    let pilot_units = if pilot_content_units_enabled() && chunks.is_empty() && store.supports_pilot_units() {
+        use tidefs_local_object_store::pool::{ExperimentalContentUnits, EXPERIMENT_CONTENT_GROUP_BYTES, EXPERIMENT_CONTENT_UNIT_BYTES};
+        match chunk_batch.as_slice() {
+            [chunk] if grain as usize == EXPERIMENT_CONTENT_GROUP_BYTES
+                && record.size == u64::from(grain) && chunk.index == 0 && chunk.len == grain => {
+                crate::encoding::decode_content_chunk_frame(&chunk.encoded).ok().filter(|frame| {
+                    frame.algorithm == ContentCompressionAlgorithm::None
+                        && frame.payload.len() == grain as usize
+                        && frame.inode_id == record.inode_id
+                        && frame.data_version == record.data_version && frame.chunk_index == 0
+                }).map(|frame| ExperimentalContentUnits {
+                    payload_digest: *blake3::hash(&chunk.encoded).as_bytes(),
+                    units: std::array::from_fn(|i| {
+                        let start = i * EXPERIMENT_CONTENT_UNIT_BYTES;
+                        *blake3::hash(&frame.payload[start..start + EXPERIMENT_CONTENT_UNIT_BYTES]).as_bytes()
+                    }),
+                })
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+    #[cfg(all(target_os = "linux", feature = "quorum-write"))]
+    let pilot_units = pilot_units.filter(|_| quorum_store.is_none());
     let payloads: Vec<_> = chunk_batch
         .iter()
         .map(|chunk| (chunk.key, chunk.encoded.as_slice()))
@@ -3684,7 +3762,12 @@ fn publish_sparse_patch_batch<S: ContentWriteStore>(
                 &chunk_batch,
                 leaves,
             );
-            let bytes = encode_content_manifest_sparse(&manifest);
+            let bytes = || encode_content_manifest_sparse(&manifest);
+            #[cfg(target_os = "linux")]
+            let bytes = || pilot_units.as_ref().map_or_else(bytes, |units| {
+                crate::encoding::encode_pilot_manifest(&manifest, units)
+            });
+            let bytes = bytes();
             prepared = Some(manifest);
             bytes
         })?;

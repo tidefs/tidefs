@@ -2023,6 +2023,18 @@ pub struct PrepublicationLeaf {
     pub checksum: IntegrityDigest64,
 }
 
+/// Private logical witness encoded by the selected filesystem mapping.
+#[cfg(target_os = "linux")]
+pub struct ExperimentalContentUnits {
+    pub payload_digest: [u8; 32],
+    pub units: [[u8; 32]; 8],
+}
+
+#[cfg(target_os = "linux")]
+pub const EXPERIMENT_CONTENT_GROUP_BYTES: usize = crate::host_manifest_read::GROUP_BYTES;
+#[cfg(target_os = "linux")]
+pub const EXPERIMENT_CONTENT_UNIT_BYTES: usize = crate::host_manifest_read::UNIT_BYTES;
+
 type EncodeBatchParent<'a> = dyn FnMut(usize, &[PrepublicationLeaf]) -> Vec<u8> + 'a;
 
 enum BatchParent<'a> {
@@ -2461,6 +2473,7 @@ pub struct PreparedMemberReads {
 pub struct PendingMemberFileRead {
     plan: PreparedMemberReads,
     frames: crate::host_manifest_read::PendingReadFrames,
+    unit: Option<(IntegrityDigest64, [u8; 32])>,
 }
 
 #[cfg(target_os = "linux")]
@@ -2476,6 +2489,8 @@ impl PendingMemberFileRead {
         })
     }
 
+    pub fn is_first_unit(&self) -> bool { self.unit.is_some() }
+
     /// The worker transfers bytes only. Verify the raw frames and the same
     /// receipt observed during selection before returning the encoded leaf.
     pub fn poll(&mut self) -> Result<Option<Vec<u8>>> {
@@ -2490,8 +2505,13 @@ impl PendingMemberFileRead {
         })?;
         let raw = self.plan.accounting.observe(self.plan.lease.verify_host_frame(&plan.copy, raw))?;
         confirm_observed_read_receipt(raw, expected)?;
-        let payload = self.plan.accounting.observe(self.plan.lease.verify_host_frame(&plan.payload, bytes))?;
-        verify_detached_payload(payload, expected)?;
+        let payload = if let Some((checksum, digest)) = self.unit {
+            self.plan.accounting.observe(self.plan.lease.verify_host_first_unit(&plan.payload, bytes, checksum, &digest))?
+        } else {
+            let payload = self.plan.accounting.observe(self.plan.lease.verify_host_frame(&plan.payload, bytes))?;
+            verify_detached_payload(payload, expected)?;
+            payload
+        };
         let payload_len = payload.len();
         let start = len + crate::RECORD_HEADER_LEN;
         frames.copy_within(start..start + payload_len, 0);
@@ -2532,7 +2552,26 @@ impl PreparedMemberReads {
         }
         let frames = self.lease.host_frames(directory, fence,
             crate::host_manifest_read::FrameReadKind::File, [&plan.copy, &plan.payload])?;
-        Ok(Some(PendingMemberFileRead { plan: self, frames }))
+        Ok(Some(PendingMemberFileRead { plan: self, frames, unit: None }))
+    }
+
+    /// Use the selected first unit witness and the same exact receipt pair.
+    #[cfg(target_os = "linux")]
+    pub fn post_first_unit(self, directory: &Path, fence: &fs::File, checksum: IntegrityDigest64,
+        units: ExperimentalContentUnits,
+    ) -> Result<Option<PendingMemberFileRead>> {
+        let [plan] = self.plans.as_slice() else { return Ok(None); };
+        let PreparedReadReceipt::Observed(receipt) = &plan.receipt else { return Ok(None); };
+        if plan.payload.stored_len() != (EXPERIMENT_CONTENT_GROUP_BYTES + crate::host_manifest_read::UNIT_PREFIX) as u64
+            || plan.copy.stored_len() > 4096 || !plan.payload.precedes(&plan.copy) {
+            return Ok(None);
+        }
+        if receipt.payload_digest != units.payload_digest {
+            return Err(StoreError::InvalidOptions { reason: "host unit mapping differs from the exact receipt" });
+        }
+        let frames = self.lease.host_frames(directory, fence,
+            crate::host_manifest_read::FrameReadKind::FirstUnit, [&plan.copy, &plan.payload])?;
+        Ok(Some(PendingMemberFileRead { plan: self, frames, unit: Some((checksum, units.units[0])) }))
     }
 
     /// Execute exact positioned reads and check the same receipt copy again.
@@ -18274,6 +18313,12 @@ impl<'a> PoolStoreMut<'a> {
     /// Store an object, compressing/encrypting transparently.
     pub fn put(&mut self, key: ObjectKey, payload: &[u8]) -> Result<StoredObject> {
         self.pool.put(IoClass::Data, key, payload)
+    }
+
+    /// Keep writes with a unit witness on the private singleton path.
+    #[cfg(target_os = "linux")]
+    pub fn supports_experimental_content_units(&self) -> bool {
+        self.pool.has_single_raw_checkpoint_inventory()
     }
 
     /// Compare the selected ordinary Data birth within this live Pool owner.

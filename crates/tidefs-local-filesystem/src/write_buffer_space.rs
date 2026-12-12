@@ -50,6 +50,17 @@ impl PoolDatasetOwner {
         let bytes = encoding::manifest_wire_len(entries).ok_or(FileSystemError::SizeOverflow {
             requested: u64::MAX,
         })?;
+        // A pilot publication can add one witness to this mapping. Reserve
+        // it once for the epoch, even if a later range makes it ineligible.
+        #[cfg(target_os = "linux")]
+        let bytes = if content::pilot_content_units_enabled()
+            && self.store.pool().has_single_raw_checkpoint_inventory()
+        {
+            bytes.checked_add(encoding::PILOT_TRAILER_BYTES as u64)
+                .ok_or(FileSystemError::SizeOverflow { requested: u64::MAX })?
+        } else {
+            bytes
+        };
         self.store
             .pool()
             .data_object_append_cost(bytes)?

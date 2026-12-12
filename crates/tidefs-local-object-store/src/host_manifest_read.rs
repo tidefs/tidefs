@@ -19,6 +19,12 @@ use rustix::pipe::{pipe_with, splice, PipeFlags, SpliceFlags};
 
 const MANIFEST_MAGIC: [u8; 4] = *b"TMR1";
 const FILE_MAGIC: [u8; 4] = *b"TFR1";
+const UNIT_MAGIC: [u8; 4] = *b"TUR1";
+pub(crate) const UNIT_PREFIX: usize = 44;
+pub(crate) const UNIT_BYTES: usize = 128 << 10;
+pub(crate) const GROUP_BYTES: usize = 1 << 20;
+const UNIT_HEAD: usize = crate::RECORD_HEADER_LEN + UNIT_PREFIX + UNIT_BYTES;
+const UNIT_TAIL: usize = crate::record_wire::RECORD_FOOTER_LEN + crate::record_wire::INTEGRITY_TRAILER_V2_LEN;
 const READ_LANE: &str = "manifest-read";
 const MAX_SMALL_FRAME: usize = 9 * 1024;
 const MAX_FILE_FRAME: usize = 132 * 1024;
@@ -55,23 +61,35 @@ fn immutable_seals() -> SealFlags {
 pub(crate) enum FrameReadKind {
     Manifest,
     File,
+    FirstUnit,
 }
 
 impl FrameReadKind {
     fn magic(self) -> [u8; 4] {
-        match self { Self::Manifest => MANIFEST_MAGIC, Self::File => FILE_MAGIC }
+        match self { Self::Manifest => MANIFEST_MAGIC, Self::File => FILE_MAGIC, Self::FirstUnit => UNIT_MAGIC }
     }
 
     fn checked_len(self, ranges: [(u64, usize); 2]) -> io::Result<usize> {
         // Both requests start with a small receipt. Only File allows a
         // full data frame as the second range. Total output stays bounded.
-        let payload_max = match self { Self::Manifest => MAX_SMALL_FRAME, Self::File => MAX_FILE_FRAME };
+        let payload_max = match self { Self::Manifest => MAX_SMALL_FRAME, Self::File | Self::FirstUnit => MAX_FILE_FRAME };
         for ((offset, len), max) in ranges.into_iter().zip([MAX_SMALL_FRAME, payload_max]) {
             if !(1..=max).contains(&len) || offset > i64::MAX as u64 - len as u64 {
                 return Err(invalid("host read range outside the admitted bound"));
             }
         }
-        Ok(ranges[0].1 + ranges[1].1)
+        let tail = self.unit_tail(ranges)?.map_or(0, |(_, len)| len);
+        Ok(ranges[0].1 + ranges[1].1 + tail)
+    }
+
+    fn unit_tail(self, ranges: [(u64, usize); 2]) -> io::Result<Option<(u64, usize)>> {
+        if !matches!(self, Self::FirstUnit) { return Ok(None); }
+        let (offset, len) = ranges[1];
+        let tail = offset + (crate::RECORD_HEADER_LEN + UNIT_PREFIX + GROUP_BYTES) as u64;
+        if len != UNIT_HEAD || tail > i64::MAX as u64 - UNIT_TAIL as u64 {
+            return Err(invalid("host unit range has the wrong geometry"));
+        }
+        Ok(Some((tail, UNIT_TAIL)))
     }
 }
 
@@ -188,7 +206,7 @@ pub(crate) fn post(
     Ok(PendingReadFrames { status: HostStatus::new(stream), output, len })
 }
 
-fn copy_frames(member: &File, output: &File, ranges: [(u64, usize); 2]) -> io::Result<()> {
+fn copy_frames(member: &File, output: &File, ranges: impl IntoIterator<Item = (u64, usize)>) -> io::Result<()> {
     let (pipe_in, pipe_out) = pipe_with(PipeFlags::CLOEXEC)?;
     let mut dest = 0;
     for (mut offset, mut left) in ranges {
@@ -235,6 +253,7 @@ fn serve_request(stream: &mut UnixStream) -> io::Result<()> {
     let kind = match request[..4].try_into().unwrap() {
         MANIFEST_MAGIC => FrameReadKind::Manifest,
         FILE_MAGIC => FrameReadKind::File,
+        UNIT_MAGIC => FrameReadKind::FirstUnit,
         _ => return Err(invalid("unknown host read request")),
     };
     let mut ranges = [(0, 0); 2];
@@ -250,7 +269,7 @@ fn serve_request(stream: &mut UnixStream) -> io::Result<()> {
     {
         return Err(invalid("unexpected host read descriptor rights"));
     }
-    copy_frames(&member, &output, ranges)
+    copy_frames(&member, &output, ranges.into_iter().chain(kind.unit_tail(ranges)?))
 }
 
 /// Serve a single host endpoint, shared by every Pool process that connects.
