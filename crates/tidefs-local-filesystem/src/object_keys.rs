@@ -257,7 +257,7 @@ pub fn intent_log_data_object_key(entry_id: u64) -> ObjectKey {
 }
 
 pub fn intent_log_head_object_key() -> ObjectKey {
-    ObjectKey::from_name(format!("{FILESYSTEM_INTENT_LOG_OBJECT_PREFIX}/head"))
+    ObjectKey::from_name(crate::root_authentication_wire::INTENT_HEAD_NAME)
 }
 
 pub fn content_dedup_object_key(fingerprint: &crate::types::ContentFingerprint) -> ObjectKey {

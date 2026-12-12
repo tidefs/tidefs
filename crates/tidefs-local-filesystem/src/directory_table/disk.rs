@@ -21,8 +21,7 @@ use crate::types::{
 };
 use crate::Result;
 
-const INLINE: u16 = 1;
-const INDEXED: u16 = 2;
+use crate::root_authentication_wire::{DIRECTORY_INDEXED as INDEXED, DIRECTORY_INLINE as INLINE};
 const PAGE_MAGIC: [u8; 8] = *b"VFSDPAGE";
 const PAGE_DOMAIN: &[u8] = b"tidefs:filesystem:directory-page";
 const PAGE_MAX: usize = 4096;

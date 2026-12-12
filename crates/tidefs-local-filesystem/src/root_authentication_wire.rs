@@ -19,6 +19,16 @@ pub(crate) const ROOT_AUTHENTICATION_SUPERBLOCK_DOMAIN: &[u8] =
     b"tidefs.local-filesystem.root-authentication.superblock.v1";
 pub(crate) const ROOT_AUTHENTICATION_MANIFEST_DOMAIN: &[u8] =
     b"tidefs.local-filesystem.root-authentication.manifest.v1";
+pub const FILESYSTEM_INTENT_LOG_OBJECT_PREFIX: &str = "tidefs.local-filesystem.v1.intent-log";
+pub(crate) const INTENT_HEAD_NAME: &[u8] = b"tidefs.local-filesystem.v1.intent-log/head";
+pub(crate) const INODE_MAGIC: [u8; 8] = *b"VFSINOD1";
+pub(crate) const DIRECTORY_MAGIC: [u8; 8] = *b"VFSDIRS1";
+pub(crate) const INODE_PAGE_MAGIC: [u8; 8] = *b"VFSIPAGE";
+pub(crate) const INODE_PAGE_MAX: usize = 16 * 1024;
+pub(crate) const INODE_PAGE_COUNT_MAX: usize = 64;
+pub(crate) const DIRECTORY_INLINE: u16 = 1;
+pub(crate) const DIRECTORY_INDEXED: u16 = 2;
+pub(crate) const DIRECTORY_INLINE_MAX: usize = 1024;
 pub(crate) const SUPERBLOCK_MAGIC: [u8; 8] = *b"VLFSHEAD";
 pub(crate) const TRANSACTION_MANIFEST_MAGIC: [u8; 8] = *b"VLFSPLAN";
 pub const FORMAT_VERSION_EXTENSION_MAGIC_BYTES: [u8; 8] = *b"VFSFMTV1";

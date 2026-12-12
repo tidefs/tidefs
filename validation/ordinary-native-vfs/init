@@ -47,8 +47,8 @@ native)
     $bb sha256sum "$f" >/before
     $bb insmod /vfs.ko
     /bin/check-root "$f"
-    $bb dmesg | $bb grep -Fq "ordinary filesystem: authenticated transaction envelope; namespace verification unavailable"
-    echo M3:ordinary-native-envelope-authenticated
+    $bb dmesg | $bb grep -Fq "ordinary filesystem: verified rooted namespace metadata; file reads unavailable"
+    echo M3:ordinary-native-namespace-metadata-verified
     $bb rmmod tidefs_posix_vfs
     $bb sha256sum -c /before
     echo M3:ordinary-named-native-verified;;

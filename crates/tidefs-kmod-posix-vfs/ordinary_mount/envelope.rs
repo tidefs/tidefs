@@ -17,12 +17,12 @@ use kernel::{
 const MAX_LOGICAL_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SUPERBLOCK_BYTES: usize = 1024 * 1024;
 
-fn u16_at(bytes: &[u8], at: usize) -> Result<u16> {
+pub(super) fn u16_at(bytes: &[u8], at: usize) -> Result<u16> {
     let part = bytes.get(at..at + 2).ok_or_else(dirty)?;
     Ok(u16::from_le_bytes(part.try_into().map_err(|_| dirty())?))
 }
 
-fn u64_at(bytes: &[u8], at: usize) -> Result<u64> {
+pub(super) fn u64_at(bytes: &[u8], at: usize) -> Result<u64> {
     let part = bytes.get(at..at + 8).ok_or_else(dirty)?;
     Ok(u64::from_le_bytes(part.try_into().map_err(|_| dirty())?))
 }
@@ -39,7 +39,7 @@ fn matches_digest(domain: &[u8], bytes: &[u8], digest: &[u8; 32], checksum: u64)
     hasher.finalize().as_bytes() == digest
 }
 
-fn metadata_key(id: [u8; 16], name: &[u8]) -> [u8; 32] {
+pub(super) fn metadata_key(id: [u8; 16], name: &[u8]) -> [u8; 32] {
     scope_filesystem_key(id, record_wire::name_key(name))
 }
 
@@ -195,5 +195,6 @@ pub(super) fn verify(
     let stored_key = metadata_key(id, &wire::manifest_name(root.transaction));
     let stored = objects.read_receipted(stored_key, wire::MANIFEST_INLINE_BYTES)?;
     let logical = reassemble(objects, id, root, stored, logical_len)?;
-    verify_manifest(logical.as_slice(), root, auth, superblock_key)
+    verify_manifest(logical.as_slice(), root, auth, superblock_key)?;
+    super::namespace::load(objects, id, root, &superblock, &logical)
 }

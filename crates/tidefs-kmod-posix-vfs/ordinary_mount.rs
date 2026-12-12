@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-//! Select and authenticate an ordinary named filesystem root. No namespace
-//! can be published from this envelope alone.
+//! Select and authenticate an ordinary named filesystem and examine its namespace.
 mod envelope;
+mod namespace;
 
 use crate::{
     blake3,

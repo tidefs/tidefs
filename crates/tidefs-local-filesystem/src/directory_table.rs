@@ -12,7 +12,7 @@ use crate::types::NamespaceEntry;
 
 // Body bytes: u32 name length + name + inode + generation + u32 kind.
 const ROW_HEADER: usize = 24;
-const INLINE_MAX: usize = 1024;
+use crate::root_authentication_wire::DIRECTORY_INLINE_MAX as INLINE_MAX;
 const INLINE_RETURN: usize = INLINE_MAX / 2;
 const LEAF_MAX: usize = 4096 - 64;
 

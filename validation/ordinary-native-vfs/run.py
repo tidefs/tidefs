@@ -50,7 +50,7 @@ def boot(phase, evidence_name=None):
         sp.run(args, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, timeout=100, check=True)
     output = console.read_text(errors='replace')
     if phase == 'native':
-        assert output.splitlines().count('M3:ordinary-native-envelope-authenticated') == 1, output[-6000:]
+        assert output.splitlines().count('M3:ordinary-native-namespace-metadata-verified') == 1, output[-6000:]
     assert output.splitlines().count(f'M3:ordinary-named-{phase}-verified') == 1, output[-6000:]
     assert output.splitlines().count('M3:exit=0') == 1, output[-6000:]
     assert not any(x in output for x in ('WARNING:', 'Kernel panic', 'BUG:', 'rcu: stall')), output[-6000:]
@@ -77,10 +77,20 @@ def fixture_targets(image):
              if image[body:body + 8] == b'VFSROOT1' and u64(image, at + 24) == 192
              and u64(image, body + 44) == 3]
     _, root = max(roots, key=lambda row: u64(image, row[0] + 16))
-    for tag, magic, field in [('superblock', b'VLFSHEAD', 52), ('manifest', b'VLFSPLAN', 60)]:
+    def current_dep(magic, checksum, key=None):
         matching = [(at, body) for at, body in candidates
-                    if image[body:body + 8] == magic and u64(image, at + 32) == u64(image, root + field)]
-        _, payload = max(matching, key=lambda row: u64(image, row[0] + 16))
+                    if image[body:body + 8] == magic and u64(image, at + 32) == checksum
+                    and (key is None or image[at + 56:at + 88] == key)]
+        return max(matching, key=lambda row: u64(image, row[0] + 16))
+
+    _, superblock = current_dep(b'VLFSHEAD', u64(image, root + 52))
+    manifest_at, manifest = current_dep(b'VLFSPLAN', u64(image, root + 60))
+    yield 'superblock', superblock
+    yield 'manifest', manifest
+    end = manifest + u64(image, manifest_at + 24)
+    for tag, role, magic in [('inode', 2, b'VFSINOD1'), ('directory', 3, b'VFSDIRS1')]:
+        row = next(i for i in range(manifest + 36, end, 44) if image[i:i + 2] == bytes((role, 0)))
+        _, payload = current_dep(magic, u64(image, row + 36), image[row + 4:row + 36])
         yield tag, payload
 
 

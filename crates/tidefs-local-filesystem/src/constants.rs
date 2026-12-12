@@ -113,7 +113,7 @@ pub const ONLINE_VERIFIER_IS_NOT_FSCK: &str = "online verification reports issue
 pub const POSIX_SUBSET_SPEC: &str = "TideFS storage item 104 POSIX subset: first FUSE work must use an explicit included, blocked, deferred, or unsupported syscall and semantic matrix before claiming userspace mount capability";
 pub const POSIX_SUBSET_POLICY_VERSION: u16 = 1;
 
-pub const FILESYSTEM_INTENT_LOG_OBJECT_PREFIX: &str = "tidefs.local-filesystem.v1.intent-log";
+pub use crate::root_authentication_wire::FILESYSTEM_INTENT_LOG_OBJECT_PREFIX;
 pub const INTENT_LOG_MAGIC_ASCII: &str = "VFSILOG1";
 pub const INTENT_LOG_MAGIC_BYTES: [u8; 8] = *b"VFSILOG1";
 /// Version 3 binds replayable data to its exact committed-root base and inode

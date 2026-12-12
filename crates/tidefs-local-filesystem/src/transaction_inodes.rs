@@ -5,9 +5,9 @@ use crate::encoding::{decode_inode, try_encode_inode, Decoder};
 use crate::error::FileSystemError;
 use crate::{InodeRecord, Result};
 
-const MAGIC: [u8; 8] = *b"VFSIPAGE";
-const MAX_BYTES: usize = 16 * 1024;
-const MAX_INODES: usize = 64;
+use crate::root_authentication_wire::{
+    INODE_PAGE_COUNT_MAX as MAX_INODES, INODE_PAGE_MAGIC as MAGIC, INODE_PAGE_MAX as MAX_BYTES,
+};
 
 // A packed inode has no dependent content or directory row to interleave in
 // the manifest. The ordinary singleton also represents objects of this kind.

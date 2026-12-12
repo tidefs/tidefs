@@ -222,6 +222,16 @@ impl Object {
 }
 
 impl Objects<'_> {
+    pub(crate) fn read_raw_optional(&self, key: [u8; 32], max: usize) -> Result<Option<KVVec<u8>>> {
+        if key == self.canonical_receipt_key {
+            return Err(dirty());
+        }
+        self.index
+            .current(self.member, self.end, self.canonical_receipt_key, key)?
+            .map(|(record, range)| read_plain(self.member, record, range, max))
+            .transpose()
+    }
+
     /// The caller still has to bind this exact current payload to an
     /// authenticated graph edge. A receipt proves placement, not membership.
     pub(crate) fn read_receipted(&self, key: [u8; 32], max: usize) -> Result<KVVec<u8>> {
@@ -284,7 +294,7 @@ impl Objects<'_> {
         } else if require_receipt {
             return Err(corrupt(
                 self.end,
-                "missing placement receipt for referenced dataset root",
+                "missing placement receipt for referenced object",
             ));
         } else {
             expected.ok_or_else(dirty)?
