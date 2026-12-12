@@ -123,6 +123,28 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
                 if not interrupted or error.errno not in disconnect:
                     raise
         print("interrupted", flush=True)
+    elif kind == "manifest-writer-owner-loss":
+        fd = os.open(path, os.O_RDWR)
+        disconnected = (errno.ECONNABORTED, errno.ENOTCONN, errno.EIO)
+        try:
+            print("open", flush=True)
+            assert sys.stdin.buffer.read(1) == b"g"
+            start = CHUNK + CHUNK // 4
+            assert os.pwrite(fd, MANIFEST_PATCH, start) == len(MANIFEST_PATCH)
+            print("staged", flush=True)
+            assert sys.stdin.buffer.read(1) == b"g"
+            try:
+                os.fsync(fd)
+            except OSError as error:
+                assert error.errno in disconnected, error
+            else:
+                raise AssertionError("fsync acknowledged after owner loss")
+        finally:
+            try:
+                os.close(fd)
+            except OSError as error:
+                assert error.errno in disconnected, error
+        print("disconnected", flush=True)
     elif kind == "dirty-close":
         fd = os.open(path, os.O_RDWR)
         try:
@@ -171,7 +193,7 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
             if kind == "punch-writer":
                 punch(f.fileno(), offset, len(HOLE))
                 print("punched", flush=True)
-            elif kind.startswith("manifest-writer"):
+            elif kind in ("manifest-writer", "manifest-writer-eio"):
                 assert os.pwrite(f.fileno(), MANIFEST_PATCH, CHUNK + CHUNK // 4) == len(MANIFEST_PATCH)
                 print("staged", flush=True)
                 assert sys.stdin.buffer.read(1) == b"g"
@@ -221,15 +243,6 @@ def actor(kind, path, offset, keep_open, read_len, second_handle):
                 assert f.write(payload) == len(payload)
                 if kind in PLACEMENT:
                     print("written", flush=True)
-            if kind == "manifest-writer-owner-loss":
-                try:
-                    os.fsync(f.fileno())
-                except OSError as error:
-                    assert error.errno in (errno.ECONNABORTED, errno.ENOTCONN, errno.EIO), error
-                else:
-                    raise AssertionError("fsync acknowledged after owner loss")
-                print("disconnected", flush=True)
-                return
             if kind == "manifest-writer-eio":
                 try:
                     os.fsync(f.fileno())
