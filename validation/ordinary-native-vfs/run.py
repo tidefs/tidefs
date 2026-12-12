@@ -62,6 +62,8 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra=""):
               'wholefault': 'M3:ordinary-wholefault-cut',
               'repairwrite': 'M3:ordinary-repairwrite-cut',
               'repairseal': 'M3:ordinary-repairseal-cut',
+              'partfault': 'M3:ordinary-partfault-cut',
+              'partnext': 'M3:ordinary-partnext-cut',
               'foldretirefault': 'M3:ordinary-foldretirefault-cut',
               'resumezero': 'M3:ordinary-native-resume-ack',
               'resumeone': 'M3:ordinary-native-resume-ack',
@@ -255,6 +257,41 @@ def selected_payload_damage(disk):
         os.fsync(fh.fileno())
     output = boot(arm, 'inline', 'pendingbad')
     assert f'ordinary member: payload checksum mismatch at {payload}' in output, output[-6000:]
+
+
+def native_partial_fold(full):
+    slots = (282624, 286720, 290816)
+    def selected(path):
+        with path.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
+            return [media[o:o + 80] for o in slots]
+    original = selected(full)
+    assert original == [original[0]] * 3
+    generation, birth = struct.unpack_from('<QQ', original[0])
+    config = evidence / 'native-partial-fold-fault.conf'
+    config.write_text(''.join(f'[set-state]\nevent = "flush_to_disk"\nstate = "{i}"\n'
+                              f'new_state = "{i + 1}"\n\n' for i in (1, 2))
+                      + '[inject-error]\nevent = "write_aio"\nerrno = "5"\nstate = "3"\n')
+    for armed in (True, False):
+        image = work / ('partial-fold-fault.raw' if armed else 'partial-fold-clean.raw')
+        sp.run(['cp', '--sparse=always', full, image], check=True)
+        suffix = 'prepared' if armed else 'clean'
+        if armed:
+            output = boot(image, 'inline', 'partfault', fault=f'blkdebug:{config}:{image}')
+            assert 'I/O error, dev vda' in output and 'Structure needs cleaning' in output
+            staged = selected(image)
+            assert staged[:2] == original[:2]
+            assert u64(staged[2], 0) == generation + 1 and u64(staged[2], 8) > birth
+            boot(image, 'inline', 'pending', 'partfold-fault-pending')
+        boot(image, 'inline', 'partnext', f'partfold-{suffix}-continue')
+        final = selected(image)
+        assert final == [final[0]] * 3 and u64(final[0], 0) == generation + 1
+        assert u64(final[0], 8) > birth
+        if armed:
+            assert final == [staged[2]] * 3
+        boot(image, 'inline', 'partcheck', f'partfold-{suffix}-reopen')
+        (evidence / f'native-partial-fold-{suffix}.txt').write_text(
+            f'old-birth={birth} new-birth={u64(final[0], 8)} repaired-witness={armed}\n')
+        image.unlink()
 
 
 def native_whole_fold(disk):
@@ -571,6 +608,7 @@ for shape in ('inline', 'indexed', 'sparse'):
             boot(changed, shape, phase)
             boot(changed, shape, 'pending', phase + '-pending')
             if phase == 'cut':
+                native_partial_fold(changed)
                 selected_payload_damage(changed)
                 selected_before_retirement(changed)
             boot(changed, shape, 'replay', phase + '-replay')

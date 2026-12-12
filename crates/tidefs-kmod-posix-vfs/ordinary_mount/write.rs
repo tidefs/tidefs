@@ -25,6 +25,20 @@ pub(super) struct Writer {
 #[derive(Default)]
 pub(super) struct Ranges(KVVec<Range>);
 
+pub(super) enum CheckpointBytes<'a> {
+    Borrowed(&'a [u8]),
+    Staged(KVVec<u8>),
+}
+
+impl CheckpointBytes<'_> {
+    pub(super) fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Borrowed(bytes) => bytes,
+            Self::Staged(bytes) => bytes.as_slice(),
+        }
+    }
+}
+
 struct Range {
     inode: u64,
     start: u64,
@@ -279,11 +293,43 @@ impl Ranges {
         Ok(Self(ranges))
     }
 
-    pub(super) fn whole_file<'a>(
+    /// Whole-file writes can use the final payload directly. At the slot
+    /// limit, a single plain extent can also absorb a partial history.
+    /// Both normal publication and prepared recovery call this same fold.
+    #[inline(never)]
+    pub(super) fn checkpoint_file<'a>(
         &'a self,
-        ns: &Namespace,
+        ns: &'a Namespace,
         head: u64,
-    ) -> Option<(u64, u64, &'a [u8])> {
+    ) -> Result<Option<(u64, u64, CheckpointBytes<'a>)>> {
+        if let Some((inode, version, bytes)) = self.whole_file(ns, head) {
+            return Ok(Some((inode, version, CheckpointBytes::Borrowed(bytes))));
+        }
+        if head != MAX_RANGES as u64 || self.0.len() != MAX_RANGES {
+            return Ok(None);
+        }
+        let inode = self.0[0].inode;
+        if self.0.iter().any(|row| row.inode != inode) {
+            return Ok(None);
+        }
+        let Some((version, old)) = ns.single_checkpoint_extent(inode, MAX_BYTES)? else {
+            return Ok(None);
+        };
+        let mut bytes = KVVec::new();
+        bytes.extend_from_slice(old, GFP_KERNEL)?;
+        for row in self.0.iter() {
+            let start = usize::try_from(row.start).map_err(|_| dirty())?;
+            let stop = start.checked_add(row.bytes.len()).ok_or_else(dirty)?;
+            bytes
+                .as_mut_slice()
+                .get_mut(start..stop)
+                .ok_or_else(dirty)?
+                .copy_from_slice(&row.bytes);
+        }
+        Ok(Some((inode, version, CheckpointBytes::Staged(bytes))))
+    }
+
+    fn whole_file<'a>(&'a self, ns: &Namespace, head: u64) -> Option<(u64, u64, &'a [u8])> {
         let last = self.0.last()?;
         if self.0.len() as u64 != head
             || !self.0.iter().all(|row| {

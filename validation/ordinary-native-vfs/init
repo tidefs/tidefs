@@ -235,8 +235,8 @@ write|cut|fault|partial)
     fi
     $bb umount /native
     $bb sha256sum "$f" >/before
-    tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
-    /bin/check-write full /native/subdir/ordinary
+    tidefsctl filesystem mount "$target" /native --owner kernel --read-only
+    /bin/check-write check /native/subdir/ordinary
     $bb umount /native
     $bb sha256sum -c /before
     tidefsctl pool export "$p" --owner kernel
@@ -317,6 +317,33 @@ foldcut)
     tidefsctl filesystem mount "$target" /child
     $bb cat /owner.log
     exit 18;;
+partfault|partnext)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
+    if [ "$phase" = partfault ]; then
+        if tidefsctl filesystem mount "$target" /native --owner kernel --range-writes; then exit 31; fi
+        if tidefsctl filesystem mount "$target" /native --owner kernel --read-only; then exit 32; fi
+    else
+        tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
+        /bin/check-write partnext /native/subdir/ordinary
+    fi
+    echo "M3:ordinary-$phase-cut"
+    while :; do $bb sleep 1; done;;
+partcheck)
+    $bb sha256sum "$f" >/before
+    $bb insmod /vfs.ko
+    tidefsctl pool import "$p" --owner kernel --read-only --no-mount --devices "$f"
+    tidefsctl filesystem mount "$target" /native --owner kernel --read-only
+    /bin/check-write partcheck /native/subdir/ordinary
+    [ "$($bb stat -c '%a:%s:%u:%g:%h' /native/subdir/ordinary)" = '640:26:0:0:1' ]
+    $bb umount /native
+    tidefsctl pool export "$p" --owner kernel
+    $bb sha256sum -c /before
+    import
+    /bin/check-write partcheck /child/subdir/ordinary
+    export_pool
+    echo M3:ordinary-named-partcheck-verified;;
 whole|wholefold|wholefault)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb insmod /vfs.ko

@@ -101,15 +101,31 @@ fn verify_root_once(
         write::Ranges::read_selected(&objects, reference.id, &root, &state.namespace, head)?;
     if held.prepared.is_some() {
         let started = fold_started.ok_or_else(ordinary::unsupported)?;
-        let whole = ranges
-            .whole_file(&state.namespace, head)
+        let (inode, version, bytes) = ranges
+            .checkpoint_file(&state.namespace, head)?
             .ok_or_else(ordinary::unsupported)?;
-        fold::recover(&held, row, reference, &root, &state, whole, key, started)?;
+        fold::recover(
+            &held,
+            row,
+            reference,
+            &root,
+            &state,
+            (inode, version, bytes.as_slice()),
+            key,
+            started,
+        )?;
         return Ok(None);
     }
     if let Some(started) = fold_started {
-        if let Some(whole) = ranges.whole_file(&state.namespace, head) {
-            if let Some((graph, birth)) = fold::plan(&held, reference, &root, &state, whole, key)? {
+        if let Some((inode, version, bytes)) = ranges.checkpoint_file(&state.namespace, head)? {
+            if let Some((graph, birth)) = fold::plan(
+                &held,
+                reference,
+                &root,
+                &state,
+                (inode, version, bytes.as_slice()),
+                key,
+            )? {
                 use ordinary::publish::{self, WriteBase};
                 let mut base = WriteBase::from_held(held, row, reference)?;
                 if base.first_placement_generation()? != birth {

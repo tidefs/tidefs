@@ -56,6 +56,19 @@ int main(int argc, char **argv)
         REQUIRE(close(buffered) == 0);
         return 0;
     }
+    if (!strcmp(argv[1], "partnext") || !strcmp(argv[1], "partcheck")) {
+        if (!strcmp(argv[1], "partnext")) {
+            content(buffered, new);
+            fd = open(argv[2], O_RDWR | O_DSYNC | O_CLOEXEC);
+            REQUIRE(fd >= 0);
+            REQUIRE(pwrite(fd, "!", 1, 24) == 1);
+            REQUIRE(fdatasync(fd) == 0);
+            REQUIRE(close(fd) == 0);
+        }
+        content(buffered, "Ordinary frZYh FSlesyste!\n");
+        REQUIRE(close(buffered) == 0);
+        return 0;
+    }
     if (!strcmp(argv[1], "wholecheck")) {
         content(buffered, "Ordinary native committed\n");
         REQUIRE(close(buffered) == 0);
@@ -77,15 +90,11 @@ int main(int argc, char **argv)
         REQUIRE(close(buffered) == 0);
         return 0;
     }
-    if (!strcmp(argv[1], "resumezero") || !strcmp(argv[1], "resumeone") ||
-            !strcmp(argv[1], "full")) {
+    if (!strcmp(argv[1], "resumezero") || !strcmp(argv[1], "resumeone")) {
         int zero = !strcmp(argv[1], "resumezero");
         fd = open(argv[2], O_RDWR | O_DSYNC | O_CLOEXEC);
         REQUIRE(fd >= 0);
-        if (!strcmp(argv[1], "full")) {
-            content(buffered, new);
-            REQUIRE(pwrite(fd, "bad", 3, 0) == -1 && errno == ENOSPC);
-        } else if (zero) {
+        if (zero) {
             content(buffered, old);
             REQUIRE(pwrite(fd, "other", 5, 9) == 5);
             content(buffered, "ordinary other filesystem\n");

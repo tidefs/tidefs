@@ -368,6 +368,26 @@ impl Namespace {
             .then_some(inode.data_version)
     }
 
+    pub(super) fn single_checkpoint_extent(
+        &self,
+        n: u64,
+        limit: usize,
+    ) -> Result<Option<(u64, &[u8])>> {
+        let inode = self.0.get(&n).ok_or_else(dirty)?;
+        if inode.kind != FILE || inode.links != 1 || inode.size == 0 || inode.size > limit as u64 {
+            return Ok(None);
+        }
+        let file = inode.file.as_ref().ok_or_else(dirty)?;
+        let [extent] = file.as_slice() else {
+            return Ok(None);
+        };
+        let data = extent.bytes.get(extent.payload..).ok_or_else(dirty)?;
+        if extent.start != 0 || data.len() as u64 != inode.size {
+            return Ok(None);
+        }
+        Ok(Some((inode.data_version, data)))
+    }
+
     pub(super) fn max_data_version(&self) -> u64 {
         self.0
             .iter()
