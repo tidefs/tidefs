@@ -11780,6 +11780,10 @@ read was refused. The original handles returned exact bytes after
 reclaim settled. Matched performance and checkpoint interference at
 this depth remain open.
 
+**Taken — shared execution redesign:** measure the clean hosted read
+candidate and OpenZFS at read depths one, two, and four. Verify exact
+outputs and run worker traces separately on disposable Linux pools.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
