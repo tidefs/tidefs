@@ -13103,6 +13103,10 @@ adding optional rebake work. The test did not simulate power loss.
 Trace and sample archive SHA-256:
 `70a3eb88120622d668fbdbbb88387d43970bd6ddc29502251f4df71acd716773`.
 
+**Taken — snajpagent, exercise the queued FUSE maintenance gate.**
+Use the current single-root Linux carrier and hold the receiver before
+its next dequeue. Keep the candidate private through carrier validation.
+
 **A queued FUSE request is visible before dispatch.** On the
 [Linux mount probe](../validation/performance/hosted-singleton/FUSE-MAINTENANCE-READINESS.md),
 the live channel was readable while the owner was stopped, and a fresh
