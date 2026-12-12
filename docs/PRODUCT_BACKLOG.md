@@ -12246,6 +12246,11 @@ scheduler planning also deferred the next tick without a debit. The flag
 does not represent queued kernel requests or stop an admitted tick. This
 fix leaves rebake disabled and makes no foreground latency claim.
 
+**Taken — snajpagent, exercise the fresh signed rebake single-seal path.**
+Use the existing funded Store path and private Linux fixture. Compare the
+old two seals; exercise a spent quote and interrupted staging. No mount
+registration, geometry changes or automatic retry.
+
 **One-stage signed rebake has a design and model, not an enabled path.**
 The [single-seal design](design/rebake-combined-staging.md) quotes the
 next leaf receipt without taking it from foreground work. The original
