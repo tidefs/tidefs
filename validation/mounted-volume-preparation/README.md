@@ -244,6 +244,23 @@ custody; socket behavior is a platform assumption tested here on Linux.
 | Installed refusal and reopen | `b77e5078d5fdf8e930fe6f2cb101a8bd22086cb34247c2e389b4a9bb2b16d19b` |
 | FUSE and ublk handoff logs (same markers) | `cbb43ca0fe4daebf670c2ee9c5785b5e79f136576ae179fccec10b9c8f168c59` |
 
+The extended gate also connects an admin client before signaling, waits for
+the server to accept that socket, and sends `pool set` only after the idle disk
+stops. The `tidefs/tidefs@2518395ff` control returned success and changed
+`perf.write-workers` from `2` to `3` across reopen. The default Nix install from
+`tidefs/tidefs@3b1f85932` refused the edit and reopened with `2`. File and
+volume bytes remained exact, and both KVM owner-handoff runs preserved export
+replies for requests already dispatched. `LocalOwnerEndpoint.v` checks this
+distinction; it does not bound either carrier drain or work already dispatched.
+
+| Late-request evidence | SHA-256 or NAR hash |
+| --- | --- |
+| Landed source archive | `1d6ca5d364e5b2850cef485d1e2931ae08b825ff3c6f9b6c97a80ab066609ced` |
+| Installed CLI | `cd32dca5f0a5595ecdccd745200dfe3393739f4de4f83edf1b40c7c73326eae5` |
+| Installed package NAR | `sha256-/Ekg+uJ5w/jl18wjisv3CSTZqdWu5xml9PrNLS2FmDs=` |
+| Control persisted edit | `ac8db67c6d6bf850ef9b1771df46467e6354361a7c7284be47daf2587b707cd9` |
+| Installed refusal and reopen | `5093ab7a73c8977e1dac6e90b7f824821e61400cb872c215ed8291a6aac8644f` |
+
 ### Drain a detached local FUSE carrier
 
 Run `fuse-detached-drain` with the installed package in a private mount

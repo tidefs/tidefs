@@ -3948,11 +3948,13 @@ same installed build delivered in-flight export replies and passed the
 FUSE and standalone ublk old-owner handoff gates. This bounds neither
 carrier drain nor the wait for work accepted before shutdown.
 
-**Taken — session six, late admin requests on pre-existing connections.**
-Check whether a complete admin request sent on an already-connected socket
-can start a metadata edit after local owner shutdown begins. If it can,
-refuse it at request admission without interrupting an export already waiting
-for the result or either draining carrier. Use the existing mixed signal gate.
+**Installed — pre-existing admin connections cannot start requests during drain.**
+The [mixed shutdown gate](../validation/mounted-volume-preparation/README.md#new-status-during-local-owner-shutdown)
+sent `pool set` on an accepted connection after shutdown began.
+`tidefs/tidefs@2518395ff` returned success and persisted the edit.
+`tidefs/tidefs@3b1f85932` refused the request and retained the original value
+after reopen. Both retained carriers still synced and reopened exact.
+FUSE and standalone ublk handoff preserved admitted export replies.
 
 **Verified — local ublk stop does not wait for a detached FUSE alias.**
 On `SIGTERM`, the existing owner listener requests safe stop independently
