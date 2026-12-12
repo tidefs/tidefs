@@ -11208,6 +11208,10 @@ waited for four reclaim entries and returned exact bytes. Truncate still
 refused the old reply. The join is opt-in and off master; performance
 and wider same-mount admission remain open.
 
+**Taken — shared execution redesign:** admit two private first-unit
+requests from one FUSE session onto the shared host read workers. Prove
+worker routing, completion order and explicit bounded saturation.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
