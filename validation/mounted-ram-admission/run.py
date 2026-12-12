@@ -818,10 +818,12 @@ def sibling_inode_budget(cli, scratch):
         before = inode_weights()
         quiet_charge = before[dataset]
         assert quiet_charge >= size, before
+        pressure = []
         for i, path in enumerate(paths):
             assert os.getxattr(path, key) == value(i), i
             rows = inode_weights()
             assert rows[dataset] == quiet_charge and set(rows) == {ROOT, dataset}, rows
+            pressure.append(rows[ROOT])
         # A hundred light names can fit. Requiring a near-full inode charge
         # makes this a byte-pressure test, not just a pair of mounts.
         assert cap - 2 * size < rows[ROOT] <= cap, rows
@@ -843,7 +845,8 @@ def sibling_inode_budget(cli, scratch):
         pool.export()
         assert_locked(policy / 'slot-0', False)
     print(json.dumps(dict(reads=count, inode_limit=cap, before=before, pressure=rows,
-                          before_unmount=before_unmount, after_mount=after_mount, reopened=reopened)), flush=True)
+                          before_unmount=before_unmount, after_mount=after_mount, reopened=reopened,
+                          pressure_series=pressure)), flush=True)
 
 
 def inode_refill_budget(cli, scratch, expected):
