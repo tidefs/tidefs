@@ -53,6 +53,42 @@ Choose Kôika rules in Rocq for the participant state and scheduled circuit, wit
 
 A full receipt queue backpressures the host; it never silently drops an in-scope successful receipt. A host that stops consuming completions may halt progress without weakening safety. Bound stalled-state storage by the ring depths, 16 scoreboards, 8 KiB staging and fixed compression/FIFO state. Clock-domain crossings use dual-clock FIFOs with synchronized pointer handoff, per-domain reset release and a two-sided generation handshake. Start with a 200 MHz compute-clock constraint, not a measured frequency. Bind widths, FIFO depth, clocks and vendor PCIe/DMA shell to the circuit profile. Wider datapaths or extra contexts need a new resource/timing assessment.
 
+### Choosing the compression schedule
+
+At `1acabd06d` the [slot](../../../gateware/frame/README.md#single-slot-fpga-synthesis)
+misses 200 MHz in the ECP5 trial. The limiting path crosses both BLAKE3
+layers and the final fold. The clock estimate alone does not tell us how
+long a writer waits. In the file-backed `rtl_join` replay the first `Late`
+descriptor was accepted on edge 588 and its completion transferred on
+edge 1494. Those 906 elapsed clocks include stalled reads, receipt handling
+and completion backpressure. They exclude the time the host spends writing
+and flushing media between edges. They are not a storage benchmark.
+
+Test a single bank of four G lanes shared by columns and diagonals. Retain
+the intermediate words in the existing mix register. Only the diagonal
+step may advance the round, permute the message or finish a block. Neither
+step owns admission, receipts or completion credit. Reset or abort between
+steps must invalidate the partial calculation. The writer must still get
+either a verified, receipt-backed completion for those bytes or no success;
+recovery must reopen the last committed placement after a failed overwrite.
+
+This trades a shorter path for one extra clock in each of 67 × 7 rounds.
+It needs no new frame buffer, media format or host ABI. Duplicating engines
+would not shorten the dependency within a single frame, and the current
+slot cannot supply a second independent command. Keep the software path on
+hosts without a card. At high concurrency this one slot still serializes
+reads and waits for receipts; do not extrapolate its rate to 16 slots.
+
+Keep the current schedule unless the candidate beats its elapsed time on
+the same file transaction, with the same stalls, part, clock constraint
+and routing seed. At 1,375 elapsed clocks that requires more than 42.75 MHz
+against the 28.17 MHz baseline. Also compare resources, prove that the two
+steps compose to the emitted round, check clock correspondence and rerun
+the invalid, aborted, stale and lost-completion cases through recovery.
+A failure sends the schedule back to design. Neither a win here nor a faster
+hash in isolation establishes U250 timing closure or a product advantage
+over the software participant.
+
 ## Failure, trust and acceptance
 
 1. On link loss, timeout or function reset, stop admission and quarantine all old mappings. Disable/drain bus mastering and outstanding PCIe/DMA transactions using the selected shell/platform's documented completion guarantee; require IOMMU invalidation completion before reusing addresses. **If containment cannot be established, leave pages pinned, isolate the board and refuse restart.** Incrementing a tag cannot cancel physical DMA. Use the [Linux DMA API](https://docs.kernel.org/core-api/dma-api-howto.html) for ownership, cache sync and publication barriers.

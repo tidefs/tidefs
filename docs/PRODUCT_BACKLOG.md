@@ -40480,9 +40480,12 @@ All five quarantine checks now pass after coarse ECP5 synthesis and on
 both exported netlists with unconstrained register state. A held-result
 fault in the mapped ECP5 simulation failed before the fix and passed
 afterward. The full source RTL replay passed, including Pool recovery and
-guest I/O. Mapped handoff is not yet qualified: a compiled simulation of
-the `xcup` cells refused a fresh head after a stale descriptor. Check the
-same edges against the exported logic before attributing this to the slot.
+guest I/O. In one compiled simulation the `xcup` cells refused a fresh
+head after a stale descriptor. Independent event simulation with unit
+combinational delays matched the RTL on all 1,511 recorded edges, including
+that transfer. This checks the disputed prefix, not a full mapped handoff.
+The [schedule comparison](../openspec/changes/design-verified-tidefs/fpga-participant.md#choosing-the-compression-schedule)
+uses the first verified late receipt in that trace.
 
 [Single-slot synthesis](../gateware/frame/README.md#single-slot-fpga-synthesis)
 with Yosys 0.33 mapped 4,462 flip-flops on both targets. The `xcup` flow
