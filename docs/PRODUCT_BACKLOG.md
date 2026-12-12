@@ -12385,10 +12385,12 @@ released the dirty buffer and ran the ordinary commit tail and final
 sync. Live and read-only reopen checks passed. No FUSE reply, crash cut,
 performance result, or runtime change on master.
 
-**Taken — snajpagent, exercise fresh-file shared prepare through FUSE `fsync`.**
-Use a private build and disposable raw singleton; keep data-only sync,
-close batches, native publication, and overwrite publication unchanged.
-Check a held-open file's live bytes and reopen after loss of the owner.
+**Private FUSE trial — recover an acknowledged fresh-file checkpoint.**
+On a Linux file-backed singleton, a held-open 4 KiB `fsync` took
+[shared prepare](design/foreground-storage-redesign.md#share-a-prepare-barrier-only-when-the-whole-file-commit-fits).
+A sparse write and cold import fell back. An injected post-selection
+error returned `EIO` and refused retry. All four cases recovered exact
+bytes after owner loss. No power-loss, speedup, or shipped-runtime claim.
 
 **An identical singleton control retry consumes another append prefix.**
 In two [Linux loop trials](../validation/performance/hosted-singleton/DIRECT-INGEST.md#retry-an-unselected-control-append),

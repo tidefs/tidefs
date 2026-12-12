@@ -899,16 +899,28 @@ Log SHA-256: `9409e4905d95184a79c157b336683f38c4e0812f08eb8c25724370a8c9832ac5`.
 The fixture calls installation directly; it does not exercise a FUSE
 reply, owner loss, or a failure during installation.
 
-Test admitted FUSE sync against the current path, exact-fit
-and one-short refusal, a stale generation with the same root, and short
+A private hosted FUSE build (`tidefs/tidefs@e35637670`) took the ordered
+path for a held-open 4 KiB write on a warm Linux file-backed singleton.
+Full `fsync` returned success after installation and final sync, and a
+read on the same descriptor matched. A sparse write and the first write
+after a cold writable import used ordinary sync instead. The cold import
+had burned the old receipt reservation; do not extend it inside a path
+that promises a read-only decline. An injected error after selection but
+before installation returned `EIO`; retry returned `EIO` too. After
+killing each owner without export, read-only FUSE imports returned the
+expected file and unchanged guard, including the already-selected file
+that had not been acknowledged. Linux `7.0.0-44-generic` log SHA-256:
+`ac199de19360445bf8366c5ec607b27dde342255b01bfb09132ed832eb9e482d`.
+
+This verifies the process-loss boundary on the tested carrier, not a
+power cut or a speedup. Test exact-fit and one-short admission, short
 append, failed barrier, and damaged readback. Cut before and during
-selection; check the predecessor or exact successor on cold reopen and
-require no successful reply on an uncertain attempt. Compare total time
-through export and unrelated same-mount latency with the same sync
-boundaries. Shorter local I/O on
-cheap hardware would justify only this bounded case; supercomputer
-streams need independent, budgeted placement work, not a wider serial
-owner hold. This design does not change the runtime or enable rebake.
+selection and check the predecessor or exact successor on cold reopen.
+Compare total time through export and unrelated same-mount latency with
+matched sync boundaries. Shorter local I/O on cheap hardware would
+justify only this bounded case; supercomputer streams need independent,
+budgeted placement work, not a wider serial owner hold. No default
+runtime change or rebake enablement follows from this trial.
 
 #### Make large scratch retention optional
 
