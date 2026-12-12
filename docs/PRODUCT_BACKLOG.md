@@ -18303,6 +18303,19 @@ A fresh Linux guest cut and rebuild recovered both file prefixes, both
 returned `ENOSPC` at byte 4,354,048. The rebuilt pair still needs room to
 spend the grants before the second cut can verify the final data.
 
+The healthy control for that build spent both grants and recovered both
+8 MiB files, the 63 MiB volume prefix and zero balances after the second
+whole-guest cut. Replaying a saved rebuilt pair instead reached byte
+8,249,344 of file 1 before `ENOSPC`.
+
+A survivor that retires verified old and current receipts can now move a
+live record to join two holes when a direct checkpoint would shrink the
+append window. The move uses the existing copy limit and must grow that
+window. In a 16 MiB mirror test, cold import verified the moved 2 MiB
+record and its original receipt, the unchanged location of a pinned record
+and the absence of both retired objects. This case does not establish that
+the entire 96 MiB replacement workload fits.
+
 **Mirrored reservations survive guest loss without a preparatory reimport.**
 On two 96 MiB raw devices, a sibling volume could sync 63 MiB before a file
 hit `ENOSPC` less than 1.4 MiB into its 8 MiB reservation (`9475229d0`).
