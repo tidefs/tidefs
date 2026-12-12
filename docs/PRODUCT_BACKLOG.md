@@ -35405,6 +35405,10 @@ The pair selected one generation and all three volumes reopened exactly.
 An injected selector failure fenced both retries and preserved the empty
 predecessors. Populated maps and live publication checks are unchanged.
 
+**Taken — serial FLUSH packing when the ready pair is full (snajpagent).**
+Let a third bounded standalone ublk FLUSH pack during a held member sync
+without changing the original pair. Check two publications and exact reopen.
+
 **Serial-only FLUSHes can pack while a sibling holds a member sync.**
 On Linux the single-member baseline waited; the candidate reached packing
 on both a single member and a complete raw mirror. The Pool did not select
