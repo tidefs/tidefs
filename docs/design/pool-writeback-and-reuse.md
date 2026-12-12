@@ -436,6 +436,74 @@ proves this. Fix turnover or refuse the initial promise. Do not narrow an
 existing grant to one convenient write size. Use the [alternating write-size
 case](foreground-storage-redesign.md#two-grants-changing-write-size-must-still-work).
 
+#### Fund reclaim to the next safe stop
+
+Reclaim can consume the last space it needs to record a deletion. Quote
+through the next point where the selected state is safe to replay and all
+older grants are still payable. A smaller batch is useful only if it can
+reach such a point. Use the same rule for a volume retirement and a file
+handoff. The cost and the evidence of completion differ.
+
+At `14c49312d` the [mounted drain](../../crates/tidefs-local-filesystem/src/lib.rs) has
+two queue writes with different consequences. A serial deletion can change
+a deduplication count and enqueue the canonical key. The ordering sync
+in `persist_local_reclaim_queue(true)` must cover the handoff while the old
+entries remain. Only then can `forget_completed_reclaim_entries` remove the
+originals. A refused removal can leave an exact replayable queue. A missed
+handoff cannot be treated as a redundant removal.
+
+For each member and resource, price the ordered steps backwards. Start
+with the surviving [publication budget](../../proofs/local-root/PublicationBudget.v)
+at the stop. Each step has three numbers:
+
+- `peak`: total required before the step, including sibling protection,
+  transient space, the debit and every losing outcome with its recovery.
+- `debit`: new occupancy on the verified forward path.
+- `give`: a lower bound on space the allocator can actually reuse after
+  verification. Use zero for a deletion that leaves a pin or only creates
+  future checkpoint work. Do not spend a return on a different member.
+
+```text
+need(step, after) = max(peak, debit + after - give)
+```
+
+Use checked addition and subtract down to zero. For example, keep four
+units for other writers. Deletion appends two units. Publishing its handoff
+appends three more, then makes six reusable. Although this gains one unit,
+the plan needs nine to start. With eight, starting deletion would leave six
+when publication needs seven. Decline the plan **before** deletion.
+
+[ReclaimRunway.v](../../proofs/local-root/ReclaimRunway.v) checks the
+backward price against forward execution and the surviving grant budget.
+It also checks an ordered merge: for adjacent segments `a` then `b`, use
+`need(a, b.peak)` as the combined peak and sum their debits and returns.
+Fold a short plan directly. For many repeated edits to a stable plan, cache
+these three numbers per coordinate in an ordered tree. A changed leaf costs
+one path, unless it changes later prices. Invalidate those too. Never sort
+steps by their returns. The proof assumes a fixed order and correct costs,
+not range availability, replay safety or eventual progress.
+
+At admission, require **one plan** to fit every coordinate on the same
+verified view. Hold its budget through the stop. Do not count sibling
+claims twice. If mandatory maintenance is the only way to spend a grant,
+reserve its cost when making the grant, not when the last write arrives.
+
+| Observation | Action |
+| --- | --- |
+| Optional proposal refused before any effect since a verified stop | Keep the exact old queue and balances. Report zero new progress. Resume other funded work. Retry after a relevant change in space, pins or plan, not on every write. |
+| Earlier handoff verified, optional removal refused before writing | Apply the [replay check](../../proofs/local-root/DeferredInlineQueueCleanup.v) at that stop. Account for the handoff once. Do not credit removal or repeat a refcount change. |
+| Started operation with uncertain result, incomplete handoff or missing required receipt | Preserve debt and the original error. Fence the affected writer and reconcile before reuse. An `ENOSPC` label alone never establishes a clean refusal. |
+
+The [mixed grant runs](../PRODUCT_BACKLOG.md#mixed-file-grants-after-mirror-rebuild)
+at `01d65ff7` reported no space during healthy reclaim and a missing receipt
+after replacement. Neither identifies the failed step. Compare the first
+failed phase with and without the new plan on identical starting images.
+Check the second cut before comparing usable refill and sync latency. Reject
+the plan if it protects grants only by starving turnover or strands more
+space each cycle. On a small host cap the batch and planning memory. With
+many writers measure time waiting for the common publisher. Faster price
+lookups do not help if each deletion still holds it across device I/O.
+
 #### Bound the cost of checking other writers
 
 Start with inline member entries and a bounded flat fold over active rows.

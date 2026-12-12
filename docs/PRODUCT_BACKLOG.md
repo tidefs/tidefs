@@ -521,9 +521,14 @@ framework is a deliverable.
      replacement arms](../validation/power-cut/README.md#partly-spent-file-reservations-on-a-healthy-mirror)
      through the second cut. Check actual refill and mixed latency. Do not
      buy a safe refusal by making the last usable space inaccessible.
-  4. **Taken — session six, design and model only:** specify when a refused
-     maintenance step can leave an older spend runnable. No claim on either
-     recovery arm, queue pricing or carrier code.
+  4. **Maintenance:** [fund reclaim to a safe stop](design/pool-writeback-and-reuse.md#fund-reclaim-to-the-next-safe-stop).
+     In the same mixed runs, record the first failed phase, member, held
+     balance, debit, reusable return and last verified queue. Refuse one
+     unit short before deletion. Then force a clean refusal of optional
+     removal after a durable handoff. Require both older spends to finish
+     without a second decrement. Contrast a cut before the handoff sync
+     and a missing receipt on the rebuilt pair. Neither permits treating
+     the queue as clean. Compare the quote with physical writes and reuse.
 - **Share preparation without sharing replies.** Extend the existing
   [transaction buffer work](design/transaction-writeback.md#implementation-pieces-contributors-can-take).
   Move physical batch eligibility out of file and volume branches into
