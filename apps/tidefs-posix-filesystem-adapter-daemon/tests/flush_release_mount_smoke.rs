@@ -216,3 +216,54 @@ fn flush_release_open_close_clean_file_returns_no_error() {
     let readback = fs::read(&path).expect("read clean file after close");
     assert!(readback.is_empty(), "clean file must be empty after close");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn snapshot_capacity_refusal_does_not_depend_on_retained_ram() {
+    use std::os::unix::fs::{FileExt, OpenOptionsExt};
+    use tidefs_cache_core::BudgetCategory::InodeState;
+    use tidefs_local_filesystem::{
+        LocalFileSystem, LocalFileSystemOpenConfig, LocalStorageAllocatorPolicy,
+        RootAuthenticationKey, content_chunk_size, vfs_engine_impl::VfsLocalFileSystem,
+    };
+
+    let _guard = serial_test_guard();
+    let grain = u64::from(content_chunk_size());
+    let mut budget = None;
+    let mut mnt = MountedVfs::new_with_engine(FS_NAME, |store| {
+        let mut fs = LocalFileSystem::open_with_allocator_policy_and_root_authentication_key(
+            store,
+            LocalFileSystemOpenConfig {
+                options: Default::default(),
+                allocator_policy: LocalStorageAllocatorPolicy::new(2 * grain, 128),
+                root_authentication_key: RootAuthenticationKey::demo_key(),
+                encryption: None,
+                compression: None,
+                log_device_device_path: None,
+                recovery_policy: Default::default(),
+                block_devices: None,
+            },
+        ).unwrap();
+        fs.create_file("/payload", 0o600).unwrap();
+        fs.replace_file("/payload", &[0x31; 32]).unwrap();
+        fs.create_snapshot("keep").unwrap();
+        fs.replace_file("/payload", &[0x42; 32]).unwrap();
+        let engine = VfsLocalFileSystem::new(fs);
+        let (governor, dataset) = engine.shared_pool_owner().read_cache_budget();
+        let grant = governor.partition_limit(dataset, InodeState);
+        assert!(grant > 0);
+        governor.admit_for_partition(dataset, InodeState, grant).unwrap();
+        budget = Some((governor, dataset, grant));
+        engine
+    });
+    let path = mnt.path("payload");
+    let (governor, dataset, grant) = budget.unwrap();
+    let file = OpenOptions::new().read(true).write(true).custom_flags(libc::O_SYNC).open(&path).unwrap();
+    assert_eq!(file.write_at(&[0x51], grain).unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+    assert_eq!(governor.partition_used(dataset, InodeState), grant);
+    assert_eq!(read_file(&path), [0x42; 32]);
+    drop(file);
+    governor.release_for_partition(dataset, InodeState, grant);
+    mnt.remount();
+    assert_eq!(read_file(&path), [0x42; 32]);
+}
