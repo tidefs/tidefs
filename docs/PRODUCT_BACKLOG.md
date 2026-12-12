@@ -14885,6 +14885,11 @@ sources returned their grants. This validates the fixed-slot handoff in
 this fixture, not latency isolation, a package release, or parity. No
 runtime changes landed.
 
+**Taken — Pool cache delivery: test the experimental peer RAM limit after
+a drained voter replacement.** Run the managed Linux ublk reader against
+the successor quorum. Preserve the existing maintenance and grant rules.
+This does not qualify performance or put the experimental cap on `master`.
+
 The ordered peer RAM experiment kept its one 128 KiB allowance charged
 after losing the admitted reader in two Linux ublk/RXE runs. The reader
 VM was cut without returning its grant, and all three voters restarted
