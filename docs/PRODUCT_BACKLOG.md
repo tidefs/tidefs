@@ -18184,10 +18184,11 @@ adding payload retention reduced reader and synced-writer p95 in both
 windows of four pairs. All eight read-only reopens matched after owner
 loss. This fixed-demand case does not qualify wider admission.
 
-**Taken — snajpagent, measure mounted payload invalidation and clean drain.**
-On the same Pool owner, replace the warm reader's bytes between two
-offered windows. Check the invalidation, refill, writer p95, and clean
-export without changing the release policy.
+**Payload retention refilled correctly after a synced edit.**
+In [four same-Pool timing pairs](../validation/mounted-ram-admission/README.md#invalidate-the-retained-file-between-windows),
+all first reads after invalidation and all eight clean reopens returned
+exact bytes. Charged wait fell 2.7–6.1%, but writer p95 rose in one window.
+This tests invalidation, not capacity eviction. Keep the current policy.
 
 The [adaptive serving payback design](design/foreground-storage-redesign.md#measure-payback-before-changing-the-serving-path)
 uses matched, completed demand and a positive margin before proposing

@@ -56,7 +56,7 @@ class StatusPool(Pool):
             time.sleep(.075)
 
 
-def arm(cli, row, retained, traced, interval):
+def arm(cli, row, retained, traced, interval, invalidate=False):
     pool = StatusPool(cli, row, b'r')
     pool.env.pop('TIDEFS_QA_BYPASS_PAYLOAD', None)
     if not retained:
@@ -72,6 +72,10 @@ def arm(cli, row, retained, traced, interval):
         pool.export()
 
         pool.mount('wave')
+        edit_ns = 0
+        edit_read_ns = None
+        payload = pool.payload
+        samples = []
         with (pool.file.open('rb', buffering=0) as reader,
               target.open('r+b', buffering=0) as writer,
               mmap.mmap(reader.fileno(), len(pool.payload), access=mmap.ACCESS_COPY) as mapping):
@@ -79,29 +83,45 @@ def arm(cli, row, retained, traced, interval):
             pool.assert_status('reserved', retained)
             with trace_origin(pool, traced), ThreadPoolExecutor(max_workers=1) as threads:
                 ticks, steal = cpu_ticks()
-                start = time.monotonic_ns() + 100_000_000
-                pending = threads.submit(write_wave, writer.fileno(), start, interval)
-                reads = [read_one(reader.fileno(), mapping, pool.payload,
-                                  start + i * (interval // 2)) for i in range(READS)]
-                writes = pending.result(timeout=30)
+                for first, count in ([(0, WRITES // 2), (WRITES // 2, WRITES // 2)]
+                                     if invalidate else [(0, WRITES)]):
+                    if first:
+                        payload = b'e' * 4096 + payload[4096:]
+                        edit_start = time.monotonic_ns()
+                        with pool.file.open('r+b', buffering=0) as edited:
+                            assert os.pwrite(edited.fileno(), payload[:4096], 0) == 4096
+                            os.fsync(edited.fileno())
+                        edit_ns = time.monotonic_ns() - edit_start
+                        pool.assert_status('reserved', False)
+                    start = time.monotonic_ns() + 100_000_000
+                    pending = threads.submit(write_wave, writer.fileno(), start, interval, first, count)
+                    reads = [read_one(reader.fileno(), mapping, payload,
+                                      start + i * (interval // 2)) for i in range(2 * count)]
+                    writes = pending.result(timeout=30)
+                    samples.append((start, reads, writes))
+                    if first:
+                        edit_read_ns = reads[0][1] - reads[0][0]
                 end_ticks, end_steal = cpu_ticks()
         pool.assert_status('reserved', retained)
         teardown = time.monotonic_ns()
-        pool.kill()
+        if invalidate:
+            pool.export()
+        else:
+            pool.kill()
         teardown_ns = time.monotonic_ns() - teardown
         pool.mount('reopen', read_only=True)
         opts = subprocess.check_output(['findmnt', '-rn', '-o', 'OPTIONS', '-M', pool.mnt],
                                        text=True, timeout=5).strip().split(',')
         assert 'ro' in opts, opts
         assert target.read_bytes() == bytes([WRITES]) * 4096
-        assert pool.file.read_bytes() == pool.payload
+        assert pool.file.read_bytes() == payload
         pool.export()
         pool.member.unlink()
         preads, fuse_reads, _ = trace_reads(pool) if traced else (None, None, None)
         if traced:
             assert fuse_reads == READS, (preads, fuse_reads)
-        read_wait = offered_wait(reads, start, interval // 2)
-        write_wait = offered_wait(writes, start, interval)
+        read_wait = [ns for start, reads, _ in samples for ns in offered_wait(reads, start, interval // 2)]
+        write_wait = [ns for start, _, writes in samples for ns in offered_wait(writes, start, interval)]
         windows = []
         for i in range(2):
             r = read_wait[i * (READS // 2):(i + 1) * (READS // 2)]
@@ -110,11 +130,13 @@ def arm(cli, row, retained, traced, interval):
                                 read_wait_ns=sum(r), write_wait_ns=sum(w),
                                 missed_reads=sum(ns > interval // 2 for ns in r),
                                 missed_writes=sum(ns > interval for ns in w)))
-        return dict(retained=retained, traced=traced, windows=windows,
+        return dict(retained=retained, traced=traced, windows=windows, clean_export=invalidate,
                     fill_ns=fill[1] - fill[0], teardown_ns=teardown_ns,
-                    wave_ns=max(reads[-1][1], writes[-1][1]) - start,
+                    edit_ns=edit_ns, first_post_edit_read_ns=edit_read_ns,
+                    wave_ns=sum(max(reads[-1][1], writes[-1][1]) - start
+                                for start, reads, writes in samples),
                     overlaps=sum(any(lo < stop and begin < hi for lo, hi in writes)
-                                 for begin, stop in reads),
+                                 for _, reads, writes in samples for begin, stop in reads),
                     steal_pct=100 * (end_steal - steal) / (end_ticks - ticks),
                     origin_preads=preads, fuse_reads=fuse_reads, exact_reopen=True)
     finally:
@@ -130,6 +152,8 @@ def main():
     parser.add_argument('scratch', type=Path)
     parser.add_argument('--pairs', type=int, choices=range(1, 5), default=4)
     parser.add_argument('--trace', action='store_true')
+    parser.add_argument('--invalidate', action='store_true',
+                        help='sync a change between offered windows and use clean export')
     opts = parser.parse_args()
     require_private_runtime()
     cli = opts.cli.resolve(strict=True)
@@ -140,7 +164,7 @@ def main():
     print(json.dumps(dict(fixture=str(work), interval_ns=interval, read_count=READS, write_count=WRITES)), flush=True)
     for pair in range(opts.pairs):
         for retained in ((False, True) if pair % 2 == 0 else (True, False)):
-            result = arm(cli, work / f'{pair}-{retained}', retained, opts.trace, interval)
+            result = arm(cli, work / f'{pair}-{retained}', retained, opts.trace, interval, opts.invalidate)
             print(json.dumps(dict(pair=pair, **result)), flush=True)
 
 

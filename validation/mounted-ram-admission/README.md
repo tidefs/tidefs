@@ -395,6 +395,31 @@ bounded repeat under pressure, not wider admission.
 Result log SHA-256:
 `1d145b7356bacd75429608ba00d94540048a656444518500121a4d7625fa406d`.
 
+#### Invalidate the retained file between windows
+
+Add `--invalidate` to the same runner. Between the two offered windows,
+it overwrites and syncs the first 4 KiB of the reader's file through a
+second descriptor. The warmed payload charge must drop to zero before
+the second window. The original descriptor must then read the updated
+bytes, and the retention arm must refill its charge. This variant times
+clean export rather than killing the owner. It charges the initial fill,
+synced edit, offered read and write wait (including the first refill), and
+export once each.
+
+Four alternating timing pairs missed no slots and verified both files on
+all eight read-only reopens. Payload retention improved reader p95 in
+all eight windows and writer p95 in seven. Both p95 values improved in
+both windows in three of four pairs. Charged wait fell 2.7–6.1% across
+the four pairs. Median clean export took about 853 ms in each arm, and
+includes whole-Pool shutdown. A separate traced pair counted 48 FUSE
+READs in each arm and 3,337 versus 3,062 member preads without and with
+payload retention, including the writer's I/O.
+
+This checks one observed invalidation and refill, not capacity eviction,
+repeated edits, or a recovery cut. With a writer-tail regression in one
+window, it does not qualify wider admission. Result log SHA-256:
+`a5833e32d9c727b53a3d5c398a6abb48734b3fe5ee41362a108b6cc413ae3be9`.
+
 ### Measure retention with resident Linux file pages
 
 The existing host slot cut cold-page reader p95, but the resident-page

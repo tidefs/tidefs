@@ -56,10 +56,10 @@ def read_one(fd, mapping, expected, deadline=None, resident=False):
     return [start, stop]
 
 
-def write_wave(fd, start, interval_ns):
+def write_wave(fd, start, interval_ns, first=0, count=WRITES):
     samples = []
-    for i in range(WRITES):
-        data = bytes([i + 1]) * 4096
+    for i in range(count):
+        data = bytes([first + i + 1]) * 4096
         wait_for(start + i * interval_ns)
         begin = time.monotonic_ns()
         assert os.pwrite(fd, data, 0) == len(data)
