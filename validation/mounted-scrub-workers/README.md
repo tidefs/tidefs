@@ -22,6 +22,37 @@ builds on the same guest. Each invocation checks five full scans and
 reports their individual durations and median. This is not a repair or
 OpenZFS comparison.
 
+## Separate the owner hold from the member pin
+
+In three alternating pairs on Linux FUSE, `pool scrub --json` scanned an
+8 MiB file and a separate 256 KiB guard on a read-only singleton mount.
+Each run used a fresh file member. A foreground client read the guard with
+`O_DIRECT`; the no-hold open-and-read control took 2.58–3.30 ms.
+
+| Scrub hold | Already-open guard read | Fresh open and guard read |
+| --- | --- | --- |
+| At the first manifest read, after the syscall returned | Exact before release in all three runs (1.75–1.88 ms) | Waited for release in all three runs |
+| On a scrub worker, before its payload read | Waited for release in all three runs | Waited for release in all three runs |
+
+The probe offered the already-open read first and gave each request up to
+500 ms before releasing the scrub. The worker arm can therefore include
+dispatch wait behind the already-open request for the fresh open. Every
+run reported all 68 blocks clean without repair, and a fresh read-only
+import returned both files byte-for-byte after file and directory `fsync`
+in setup.
+
+The owner stays borrowed in both arms. The worker wave also takes an
+exclusive member pin, which refuses a new detached read pin even though
+the held worker has not submitted its payload read. A separate worker
+alone does not remove either wait. Try sharing pins only for verified
+read-only work that cannot cross raw reuse or checkpoint admission. Keep
+fresh-open progress and real device-queue interference as separate tests.
+This was a userspace hold, not a device stall or throughput comparison.
+
+Linux `7.0.0-44-generic`, release build `tidefs/tidefs@846628646`.
+Trial log SHA-256:
+`b4a99f3b032763a0456cb4e863243501450c818b72de0066a01de8bff5aeae4a`.
+
 ## Verify compressed reads and scrub
 
 With a release binary built with `data-policy`, pass `--codec zstd` or
