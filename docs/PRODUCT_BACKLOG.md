@@ -4894,16 +4894,6 @@ paged manifests still need carrier coverage. The kernel still publishes no
 namespace. Evidence manifest SHA-256:
 `7684ef84e8689abd10e0dffe5e22c3182e631dc0c686e3c9cd634e01e11aa8b7`.
 
-**Taken — session b851, M3 native named filesystem read-only namespace.**
-Validate inode pages, allocation and directory edges against the selected
-transaction under the held member. Refuse an unreplayed intent log and
-namespace features that cannot be represented. Keep custody until unmount
-if a namespace is published. Test an ordinary FUSE-written directory and
-file through a real read-only native mount and hand the unchanged member
-back to FUSE. Also reject damage to the selected namespace without opening
-a canonical mount or repairing on read. Writable and headless ownership
-are separate.
-
 **Native named filesystem namespace checks.**
 `tidefs/tidefs@1217eca8697f3b67ca6b0ce2f3c7289c40d87bb9` verifies checked
 inode records and inline directories against the allocation bitmap and
@@ -4915,14 +4905,29 @@ modes. This is metadata admission only. It covers inline directories, not
 indexed directories or Linux file reads. Evidence manifest SHA-256:
 `eb07328ce1af2cebae02e621df0cf7284bc999167c4827f351d7c7776c27bc98`.
 
-**Taken — session b851, M3 native named filesystem content and mount.**
-Bind each file layout and referenced chunk to the selected signed manifest
-and current placement authority. Refuse unrepresentable layouts, an
-invalid present chunk, or an unfinished intent log; synthesize zeros only
-for authenticated holes. Keep the whole member claimed until the final
-native unmount. Exercise lookup, listing, metadata and real reads across
-FUSE, native VFS and FUSE on the same member, with no format conversion.
-Do not treat the first bounded read-only mount as the full M3 gate.
+**Native named filesystem read-only handoff.**
+The exact installed package at `tidefs/tidefs@83f31d20f522263702e710dcf20b5f48ed9d4f1b`
+mounted the ordinary singleton member written and exported by host FUSE.
+The native Linux VFS listed the two directories, read the full file and a
+nonzero-offset range, and checked modes, file size, ownership and links.
+It refused a writable remount and blocked a raw writer while mounted. The
+whole member hash matched after unmount. In separate cold boots, corruption
+of the selected superblock, manifest, inode, directory, file layout or
+chunk refused admission without changing the member. After the fixture
+restored the original bytes, host FUSE reopened the file and matched its
+contents and modes. The bounded mount retains at most 32 MiB of verified
+content; this run covers a small uncompressed regular file, not sparse
+readback, paged directories, native writes, independent ownership or parity.
+Evidence manifest SHA-256:
+`e96a4352ed4872c7b559048f1669f47060ea13abc86557c372ec0f74976451b4`.
+
+**Taken — session b851, M3 native indexed-directory handoff.**
+Read the existing authenticated directory pages through the ordinary native
+mount, checking scoped keys, ordered ranges, page depth and parent/rank
+bounds. Grow a directory with ordinary host FUSE until it indexes, list
+and open its entries through native VFS, and prove that damage to a selected
+page refuses the mount without changing the member. Keep the inline fixture
+as a separate regression. Writable and headless ownership are separate.
 
 **Open: independent native Pool ownership.** The current canonical kernel
 validation carrier owns a single mount, not an independently imported Pool.
