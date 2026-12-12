@@ -482,10 +482,12 @@ it models custody, not Linux disk behavior or physical power loss.
 Installed CLI SHA-256:
 `7c241ca9d967f503a126fd7b8ba4feee3e7b66eaa8b27fb0bd02a16e65ada809`.
 
-**Taken — session 926a, expose selected named-volume release debt.**
-Report durable pending plan and candidate counts from the existing Pool owner
-in live `pool status`. Exercise the held-write and drained states on the same
-Linux FUSE/ublk owner; do not infer free bytes or external placement from it.
+**Live Pool status shows the named-volume release queue.**
+`tidefsctl pool status POOL --json` reports `volume_reclaim.pending_plans`
+and `volume_reclaim.pending_objects` from the selected root on the local
+userspace owner. The text view reports the same counts. A completed plan
+can remain pending with zero objects until its cursor is removed. These
+counts exclude offline inspection and do not measure free or erased space.
 
 **Mounted raw mirror release survives split inventory selection and funds refill.**
 On two fixed 16 MiB members, the host cuts before the first selector or after
