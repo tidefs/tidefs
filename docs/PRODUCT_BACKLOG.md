@@ -2045,6 +2045,18 @@ or retrying the first cold read in the fixture.
 | Failing Linux reader console | `71b6e441af879ed88243245e57c7ee69721862849328b4e9750e4d0a323dfcb4` |
 | Failing split-arm switch trace | `f0b70b541f00a5d4cab86d7604987153934186ff7e54b08eaa4c0ac53e263e5b` |
 
+### Clustered block volume geometry and local resize admission
+
+**Taken — session four, independent operator verification.** Check that
+ordinary local resize refuses a quorum-bound block volume without
+changing the selected root, even after the voter stops. Compare with a
+positive resize on an unbound seed. Restart the original voter group and
+check the same Linux ublk capacity, acknowledged data and later writer.
+This does not change Raft routing, rejoin, or replica rebuild. If local
+resize can change the enrolled volume, fix the admission in the owning
+Pool layer and verify the refusal on the installed build. This test does
+not implement coordinated cluster resize or qualify performance.
+
 ### Installed first cold read at the Raft rejoin boundary
 
 On stock Linux `7.0.0-44-generic`, five runs kept frame source voter 2 out
