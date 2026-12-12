@@ -5405,6 +5405,12 @@ media, not physical power loss or a performance result.
 
 Carrier log SHA-256: `8d5dd4031311da8633a2dbbe7bc2350e953b01c572ae2e843d82832fd8736038`.
 
+**Taken — session six, ordinary ublk synchronous-write refusal.** On a
+real named ublk device, fail the backing sync used by `O_DIRECT | O_DSYNC`
+and check that the syscall does not acknowledge the write. Use an abrupt
+guest cut and verify the prior state and guard on fresh attach. This does
+not change FUA advertisement or the Pool publication format.
+
 The installed package from `tidefs/tidefs@e82ba8d3` passed the named ublk
 synchronous-write barrier
 on Linux `7.0.0-44-generic`. The queue reported write-back caching and no
