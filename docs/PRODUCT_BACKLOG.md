@@ -3546,6 +3546,11 @@ root, a replacement mount, or a failed close still prevents remount.
 The [installed regression](../validation/mounted-volume-preparation/README.md#external-fuse-root-unmount)
 verified exact bytes, fresh reopen, and unchanged `--exit-on-unmount`.
 
+**Taken — session six, remount a named child after clean Linux unmount.**
+Reuse the root carrier's detached-session check and the ordinary child
+close path. Keep active or replacement mounts intact; a failed child close
+must still reach the caller and prevent a clean export.
+
 ### Installed named filesystem lifecycle
 
 The default Nix install from `tidefs/tidefs@c1fd2779` on Linux

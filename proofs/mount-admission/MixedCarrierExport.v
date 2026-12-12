@@ -191,3 +191,23 @@ Proof. reflexivity. Qed.
 
 Print Assumptions remount_requires_detach_and_clean_close.
 Print Assumptions clean_detached_root_can_remount.
+
+(* Remount considers only the row for the requested dataset. Exit-on-unmount
+   governs the owner's managed root, not an independently mounted child. *)
+Definition may_replace_fuse_carrier same_dataset root exit prior finished mounted close :=
+  same_dataset && may_remount_detached_root prior (root && exit) finished mounted close.
+
+Theorem remount_finishes_only_the_requested_detached_carrier same root exit prior finished mounted close :
+  may_replace_fuse_carrier same root exit prior finished mounted close = true ->
+  same = true /\ prior = false /\ finished = true /\ mounted = false /\ close = true.
+Proof.
+  unfold may_replace_fuse_carrier. intros H. apply andb_true_iff in H as [Same H].
+  apply remount_requires_detach_and_clean_close in H. tauto.
+Qed.
+
+Theorem child_remount_preserves_the_root_exit_policy exit :
+  may_replace_fuse_carrier true false exit false true false true = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions remount_finishes_only_the_requested_detached_carrier.
+Print Assumptions child_remount_preserves_the_root_exit_policy.
