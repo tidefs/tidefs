@@ -23878,6 +23878,16 @@ an empty offline receiver for the candidate.
 | Rocq log | `7ccca6ca1c77045d516761a1838e64ece830d89692082f5111947393e4ffd4ad` |
 | Installed candidate cut | `5bad8419d701b2b84b270f2077bbb83eba883c6283333cdef4eb8d4deccec15d` |
 
+<a id="clustered-block-local-rollback-refusal"></a>
+
+**Taken — session four, local rollback of a snapshot captured before enrollment.**
+Check the ordinary Linux `snapshot rollback --devices` command against an
+exported voter carrying an older local snapshot. Compare the selected source,
+snapshot lineage, and member bytes. Then reopen the original voters and check
+acknowledged blocks and grant handback through ublk. A matching unbound
+volume must still be able to restore. This slice does not add coordinated
+quorum restore, change clone semantics, or claim voter rejoin.
+
 ### M5: installed snapshot-admission candidate on clustered guest block
 
 The installed `b9788312d5f1c6ee0d1203ece2cc0488050198d7` candidate passed two histories
