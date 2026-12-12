@@ -2344,17 +2344,29 @@ impl PreparedMemberNodeWalk {
         self,
         select_child: impl FnOnce(&[u8]) -> Option<Option<(ObjectKey, [u8; 32])>>,
     ) -> Option<(ObservedMemberNode, Option<(ObservedMemberNode, Vec<u8>)>)> {
+        let (root, [child, _]) = self.read_children(|bytes| Some([select_child(bytes)?, None]))?;
+        Some((root, child))
+    }
+
+    /// Verify at most two edges selected from the same verified root image.
+    pub fn read_children(
+        self,
+        select_children: impl FnOnce(&[u8]) -> Option<[Option<(ObjectKey, [u8; 32])>; 2]>,
+    ) -> Option<(ObservedMemberNode, [Option<(ObservedMemberNode, Vec<u8>)>; 2])> {
         let (root, bytes) = self.read_node(self.root, self.digest).ok()??;
-        let Some((key, digest)) = select_child(&bytes)? else { return Some((root, None)); };
-        if key == Pool::canonical_root_key() || crate::is_pool_placement_scan_internal_key(key)
-            || crate::store::is_strict_pool_authority_key(key) || key == self.root.payload.key
-        {
-            return None;
+        let mut children = [None, None];
+        for (result, reference) in children.iter_mut().zip(select_children(&bytes)?) {
+            let Some((key, digest)) = reference else { continue; };
+            if key == Pool::canonical_root_key() || crate::is_pool_placement_scan_internal_key(key)
+                || crate::store::is_strict_pool_authority_key(key) || key == self.root.payload.key
+            {
+                return None;
+            }
+            let (payload, receipt) = self.raw.receipt_pair(key, placement_receipt_object_key(key))?;
+            let birth = RawReceiptIdentity { payload, receipt, ..self.root };
+            *result = Some(self.read_node(birth, digest).ok()??);
         }
-        let (payload, receipt) = self.raw.receipt_pair(key, placement_receipt_object_key(key))?;
-        let birth = RawReceiptIdentity { payload, receipt, ..self.root };
-        let child = self.read_node(birth, digest).ok()??;
-        Some((root, Some(child)))
+        Some((root, children))
     }
 }
 
