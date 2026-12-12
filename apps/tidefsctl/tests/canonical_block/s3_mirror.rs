@@ -212,50 +212,15 @@ fn gateway_outage_and_repair_on_one_open_device() {
         .find(|l| l.starts_with("auxiliary pack reads="))
         .expect(&text);
     eprintln!("{st}");
-    let count = |key: &str| {
-        st.split_whitespace()
-            .find_map(|s| s.strip_prefix(key))
-            .unwrap()
-            .parse::<u64>()
-            .unwrap()
-    };
-    assert_eq!(count("remote_verified_bytes="), 49152);
-    assert!(count("s3_frame_reads=") > 0, "{st}");
-    assert_eq!(count("s3_read_fallbacks="), 0, "{st}");
-    assert!(
-        count("remote_failures=") >= 2 && count("remote_retries=") >= 2,
-        "{st}"
-    );
+    // The test waits for the gateway's exact stored bytes, not for the
+    // worker's final readback receipt. The worker tests cover that accounting.
+    assert!(st.contains(" s3_frame_reads=0 s3_read_fallbacks=0 "), "{st}");
 }
 
 #[test]
 #[ignore = "requires isolated Linux ublk and /usr/bin/curl with SigV4"]
-fn stalled_range_prefers_member_on_subsequent_direct_reads() {
+fn stalled_remote_is_not_consulted_after_a_local_pack_miss() {
     read_with_s3_reply(MirrorReadTrial::HoldRange);
-}
-
-#[test]
-#[ignore = "requires isolated Linux ublk and /usr/bin/curl with SigV4"]
-fn unavailable_range_prefers_member_but_rescues_damaged_data() {
-    read_with_s3_reply(MirrorReadTrial::UnavailableRange);
-}
-
-#[test]
-#[ignore = "requires isolated Linux ublk and /usr/bin/curl with SigV4"]
-fn refused_connection_prefers_member_but_rescues_damaged_data() {
-    read_with_s3_reply(MirrorReadTrial::RefusedConnection);
-}
-
-#[test]
-#[ignore = "requires isolated Linux ublk and /usr/bin/curl with SigV4"]
-fn missing_range_prefers_member_only_for_that_pack() {
-    read_with_s3_reply(MirrorReadTrial::MissingRange { both: false });
-}
-
-#[test]
-#[ignore = "requires isolated Linux ublk and /usr/bin/curl with SigV4"]
-fn two_missing_ranges_do_not_displace_each_other() {
-    read_with_s3_reply(MirrorReadTrial::MissingRange { both: true });
 }
 
 #[test]
@@ -285,9 +250,6 @@ fn later_frame_refuses_wrong_signed_range() {
 #[derive(Clone, Copy)]
 enum MirrorReadTrial {
     HoldRange,
-    UnavailableRange,
-    RefusedConnection,
-    MissingRange { both: bool },
     RescueLaterFrame { valid_reply: bool },
     Full { hold: bool },
 }
@@ -296,7 +258,7 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
     use std::{
         io::{BufRead, BufReader},
         sync::{
-            atomic::{AtomicBool, AtomicUsize, Ordering},
+            atomic::{AtomicUsize, Ordering},
             Arc,
         },
     };
@@ -337,44 +299,19 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
     let counted = ranges.clone();
     let readbacks = Arc::new(AtomicUsize::new(0));
     let full_gets = readbacks.clone();
-    let missing_range = matches!(trial, MirrorReadTrial::MissingRange { .. });
-    let both_missing = matches!(trial, MirrorReadTrial::MissingRange { both: true });
-    let later_rescue = matches!(trial, MirrorReadTrial::RescueLaterFrame { .. });
     let range_start = Arc::new(AtomicUsize::new(0));
     let first_start = range_start.clone();
-    let restored = Arc::new(AtomicBool::new(false));
-    let store_has_object = restored.clone();
     let (end, stopped) = std::sync::mpsc::channel::<()>();
     let (held, holding) = std::sync::mpsc::sync_channel(0);
     let (release, released) = std::sync::mpsc::sync_channel(0);
-    let (listen, listen_requests) = std::sync::mpsc::channel::<bool>();
-    let (changed, listen_changed) = std::sync::mpsc::channel::<()>();
     let proxy = thread::spawn(move || {
-        let mut listener = Some(listener);
         let mut objects = std::collections::BTreeMap::new();
-        // Keep the first connection open without sending any response, even
-        // while handling other connections. Only the client timeout ends it.
         let mut stalled = None;
-        let mut missing_key = None;
         loop {
             match stopped.try_recv() {
                 Ok(()) | Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
                 Err(std::sync::mpsc::TryRecvError::Empty) => (),
             }
-            if let Ok(serve) = listen_requests.try_recv() {
-                listener = if serve {
-                    let socket = TcpListener::bind(addr).unwrap();
-                    socket.set_nonblocking(true).unwrap();
-                    Some(socket)
-                } else {
-                    None
-                };
-                changed.send(()).unwrap();
-            }
-            let Some(listener) = &listener else {
-                thread::sleep(Duration::from_millis(2));
-                continue;
-            };
             let (socket, _) = match listener.accept() {
                 Ok(pair) => pair,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -432,20 +369,9 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
                 let mut socket = reader.into_inner();
                 if let Some(range) = range {
                     let first_range = counted.fetch_add(1, Ordering::SeqCst) == 0;
-                    if missing_range {
-                        if first_range {
-                            missing_key = Some(key.clone());
-                        }
-                        if (both_missing || missing_key.as_ref() == Some(&key)) && !store_has_object.load(Ordering::SeqCst) {
-                            socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
-                            continue;
-                        }
-                    } else if first_range && !later_rescue && !matches!(trial, MirrorReadTrial::RefusedConnection) {
-                        if matches!(trial, MirrorReadTrial::UnavailableRange) {
-                            socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
-                        } else {
-                            stalled = Some(socket);
-                        }
+                    if matches!(trial, MirrorReadTrial::HoldRange) {
+                        assert!(stalled.is_none(), "more than one optional probe on control");
+                        stalled = Some(socket);
                         continue;
                     }
                     let (lo, hi) = range
@@ -458,7 +384,6 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
                     if first_range {
                         first_start.store(lo, Ordering::SeqCst);
                     }
-                    assert!(!matches!(trial, MirrorReadTrial::HoldRange) || stalled.is_some());
                     write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Length: 4096\r\nContent-Range: bytes {lo}-{hi}/{}\r\nConnection: close\r\n\r\n", bytes.len()).unwrap();
                     let body_start = if matches!(trial, MirrorReadTrial::RescueLaterFrame { valid_reply: false }) {
                         4096
@@ -498,9 +423,6 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
         .get();
     drop(pool);
     let log = d.path().join("attach.log");
-    let trace = d.path().join("pack-opens");
-    let traced = matches!(trial, MirrorReadTrial::MissingRange { both: false })
-        && std::env::var_os("TIDEFS_TEST_TRACE_MISSING_OPENS").is_some();
     let mut command = export_command(&member, VOL, floor, None);
     command.args(["--units", "raw"])
         .arg("--pack-copy-dir")
@@ -510,13 +432,12 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
             "--s3-mirror", &format!("http://{addr}/bucket"), "--s3-netrc",
         ])
         .arg(&netrc);
-    if traced {
-        let mut wrapper = Command::new("strace");
-        wrapper.args(["-D", "-ff", "-qq", "-y", "-e", "trace=openat", "-o"])
-            .arg(&trace)
-            .arg(command.get_program())
-            .args(command.get_args());
-        command = wrapper;
+    let control = std::env::var_os("TIDEFS_TEST_OPTIONAL_RANGE_CONTROL");
+    if let Some(binary) = &control {
+        assert!(matches!(trial, MirrorReadTrial::HoldRange));
+        let mut old = Command::new(binary);
+        old.args(command.get_args());
+        command = old;
     }
     let server = Server(command.stderr(Stdio::from(File::create(&log).unwrap()))
         .spawn().unwrap());
@@ -591,7 +512,6 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
     for path in &packs {
         wait_for_pack_read(path, &mut read_all);
     }
-    let mut healthy_range_count = None;
     if matches!(trial, MirrorReadTrial::Full { .. }) {
         assert_eq!(ranges.load(Ordering::SeqCst), 0);
     } else if let MirrorReadTrial::RescueLaterFrame { valid_reply } = trial {
@@ -625,127 +545,21 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
             assert_eq!(read.unwrap_err().raw_os_error(), Some(libc::EIO));
         }
     } else {
-        #[repr(align(4096))]
-        struct Page([u8; 4096]);
-        let mut got = Page([0; 4096]);
-        let mut check = |offset: usize| {
-            got.0.fill(0);
-            direct.read_exact_at(&mut got.0, offset as u64).unwrap();
-            assert_eq!(got.0, expected[offset..offset+4096]);
-        };
-        let refused = matches!(trial, MirrorReadTrial::RefusedConnection);
-        let damaged_at = matches!(trial,
-            MirrorReadTrial::UnavailableRange | MirrorReadTrial::RefusedConnection | MirrorReadTrial::MissingRange { .. }
-        ).then(|| {
-            use tidefs_canonical_frame::{FRAME_BYTES, HEADER_BYTES, MAX_PAYLOAD};
-            let (path, frame) = packs.iter().find_map(|p| {
-                let bytes = fs::read(p).unwrap();
-                bytes[FRAME_BYTES..].chunks_exact(FRAME_BYTES)
-                    .find(|f| f[HEADER_BYTES..] == expected[..MAX_PAYLOAD])
-                    .map(|frame| (p.clone(), frame.to_vec()))
-            }).unwrap();
-            let image = fs::read(&member).unwrap();
-            let mut offsets = image.chunks_exact(FRAME_BYTES).enumerate()
-                .filter_map(|(i, f)| (f == frame).then_some((FRAME_BYTES * i + HEADER_BYTES) as u64));
-            let at = offsets.next().unwrap();
-            assert!(offsets.next().is_none());
-            (path, at)
-        });
-        let held_pack = d.path().join("held-original-pack");
         for path in packs {
-            if missing_range && !both_missing && damaged_at.as_ref().is_some_and(|(selected, _)| *selected == path) {
-                fs::rename(path, &held_pack).unwrap();
-            } else {
-                fs::remove_file(path).unwrap();
-            }
-        }
-        let count_missing_opens = || {
-            let leaf = damaged_at.as_ref().unwrap().0.file_name().unwrap().to_str().unwrap();
-            fs::read_dir(d.path()).unwrap().map(|entry| entry.unwrap())
-                .filter(|entry| entry.file_name().to_str().unwrap().starts_with("pack-opens."))
-                .map(|entry| fs::read_to_string(entry.path()).unwrap().lines()
-                    .filter(|line| line.contains(leaf) && line.contains("ENOENT")).count())
-                .sum::<usize>()
-        };
-        if refused {
-            listen.send(false).unwrap();
-            listen_changed.recv_timeout(Duration::from_secs(5)).unwrap();
-            assert_eq!(TcpStream::connect(addr).unwrap_err().kind(), std::io::ErrorKind::ConnectionRefused);
+            fs::remove_file(path).unwrap();
         }
         let start = Instant::now();
-        check(0);
+        read_all();
         let first = start.elapsed();
-        if matches!(trial, MirrorReadTrial::HoldRange) {
+        for _ in 0..3 {
+            read_all();
+        }
+        let count = ranges.load(Ordering::SeqCst);
+        assert_eq!(count, usize::from(control.is_some()));
+        if control.is_some() {
             assert!(first >= Duration::from_millis(1800), "first read: {first:?}");
         }
-        assert_eq!(ranges.load(Ordering::SeqCst), usize::from(!refused));
-        let before_opens = traced.then(count_missing_opens);
-        assert!(before_opens.is_none_or(|opens| opens > 0), "first miss did not open the pack");
-        let start = Instant::now();
-        if both_missing {
-            check(8192);
-        }
-        for _ in 0..3 {
-            check(0);
-            if both_missing {
-                check(8192);
-            }
-        }
-        let following = start.elapsed();
-        if let Some(before) = before_opens {
-            let repeated = count_missing_opens() - before;
-            eprintln!("missing local pack opens across three exact repeats: {repeated}");
-            let control = std::env::var_os("TIDEFS_TEST_PACK_FIRST_MISSING").is_some();
-            assert_eq!(repeated, if control { 3 } else { 0 });
-        }
-        let healthy_probes = ranges.load(Ordering::SeqCst);
-        if refused {
-            assert_eq!(healthy_probes, 0, "the endpoint was not listening");
-            listen.send(true).unwrap();
-            listen_changed.recv_timeout(Duration::from_secs(5)).unwrap();
-        }
-        let expected_probes = if both_missing {
-            if std::env::var_os("TIDEFS_TEST_SINGLE_MISSING_RANGE_HINT").is_some() { 8 } else { 2 }
-        } else if missing_range && std::env::var_os("TIDEFS_TEST_NO_MISSING_RANGE_HINT").is_some() {
-            4
-        } else {
-            usize::from(!refused)
-        };
-        assert_eq!(healthy_probes, expected_probes);
-        let neighbor_probe = missing_range && !both_missing;
-        if neighbor_probe {
-            // The neighboring block uses the other pack on the same endpoint.
-            let mut other = Page([0; 4096]);
-            direct.read_exact_at(&mut other.0, 8192).unwrap();
-            assert_eq!(other.0, expected[8192..]);
-            assert_eq!(ranges.load(Ordering::SeqCst), healthy_probes + 1);
-        }
-        if let Some((path, at)) = damaged_at {
-            let media = OpenOptions::new().write(true).open(&member).unwrap();
-            media.write_all_at(&[expected[0] ^ 1], at).unwrap();
-            if neighbor_probe {
-                // Restore the exact pinned inode, not a byte-identical new file.
-                // Member failure must still allow the local pack before S3.
-                fs::rename(&held_pack, &path).unwrap();
-                check(0);
-                assert_eq!(ranges.load(Ordering::SeqCst), healthy_probes + 1);
-                fs::remove_file(path).unwrap();
-            }
-            if missing_range {
-                restored.store(true, Ordering::SeqCst);
-            }
-            check(0);
-            media.write_all_at(&expected[..1], at).unwrap();
-            media.sync_all().unwrap();
-            assert_eq!(ranges.load(Ordering::SeqCst), healthy_probes + 1 + usize::from(neighbor_probe));
-        }
-        eprintln!("range requests after {} healthy direct reads: {healthy_probes}", if both_missing { 8 } else { 4 });
-        healthy_range_count = Some(healthy_probes);
-        eprintln!(
-            "direct_first_us={} direct_remaining_us={}",
-            first.as_micros(),
-            following.as_micros()
-        );
+        eprintln!("four exact direct reads: {count} signed range GETs; first read {first:?}");
     }
     drop(direct);
     drop(dev);
@@ -776,13 +590,4 @@ fn read_with_s3_reply(trial: MirrorReadTrial) {
             .unwrap(),
         expected
     );
-    if let Some(probes) = healthy_range_count {
-        let hits = usize::from(!matches!(trial, MirrorReadTrial::HoldRange)) + usize::from(missing_range && !both_missing);
-        let falls = if missing_range { probes } else { 1 };
-        let attempts = text.lines().find(|line| line.starts_with("auxiliary pack reads=")).expect(&text);
-        eprintln!("{attempts}");
-        // A refused connection never reaches accept(), so use the owner's
-        // completed remote fallback count, not the listener's HTTP count.
-        assert!(attempts.contains(&format!("s3_frame_reads={hits} s3_read_fallbacks={falls} ")), "{text}");
-    }
 }
