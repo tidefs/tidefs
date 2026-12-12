@@ -4395,6 +4395,11 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — detached planning manifest for clean FUSE growth (snajpagent):**
+move the first verified manifest read for an extension across a partial
+committed EOF. Preserve the guarded tail rewrite and buffered regrowth
+path. Check independent sync and exact zero extension after reopen.
+
 **Owner loss during bounded cold FUSE truncate:** on primary and attached
 mounts, the unrelated writer synced while the read beyond the proposed EOF
 was held. The Pool owner was killed without releasing the read. The
