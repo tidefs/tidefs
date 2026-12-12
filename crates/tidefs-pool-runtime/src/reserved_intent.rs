@@ -165,18 +165,32 @@ mod tests {
         let name = std::env::var("TIDEFS_QA_INTENT_POOL").unwrap();
         assert!(name.starts_with("qaintent"));
         let metadata = root.join("extent-metadata");
-        fs::create_dir(&metadata).unwrap();
+        fs::create_dir_all(&metadata).unwrap();
         let opts = StoreOptions::default();
         let policy = PoolRedundancyPolicy::replicated(1);
         let devices = std::slice::from_ref(&member);
-        let mut owner = PoolRuntime::open_block_devices(&metadata, devices, &name, policy, &opts).unwrap();
-        let (_, capacity) = owner.pool.reserved_intent_member().unwrap();
         let identity = |owner: &PoolRuntime, path: &str| {
             let id = owner.root.catalog.lookup(path).unwrap();
             let (_, _, kind, birth, _, _) = owner.root.catalog.get_by_id(&id).unwrap();
             assert_eq!(kind, DatasetType::Filesystem);
             (id, birth)
         };
+        if std::env::var_os("TIDEFS_QA_INTENT_CHECK_RECREATED").is_some() {
+            let owner = PoolRuntime::open_block_devices_read_only(&metadata, devices, &name, policy, &opts).unwrap();
+            let find = |leaf| owner.root.catalog.list_all().into_iter().find(|(path, ..)| {
+                path == leaf || path == &format!("{name}/{leaf}")
+            }).unwrap();
+            let (_, old, _, birth, _, _) = find("renamed");
+            let (_, replacement, _, replacement_birth, _, _) = find("alpha");
+            assert_ne!(replacement, old);
+            assert_ne!(replacement_birth, birth);
+            assert_eq!(owner.reserved_intent_extent(old, birth).unwrap().offset, 0);
+            assert!(owner.reserved_intent_extent(replacement, replacement_birth).is_none());
+            println!("recreated name has a new durable identity and no extent");
+            return;
+        }
+        let mut owner = PoolRuntime::open_block_devices(&metadata, devices, &name, policy, &opts).unwrap();
+        let (_, capacity) = owner.pool.reserved_intent_member().unwrap();
         let paths = ["alpha", "beta", "extra"].map(|leaf| format!("{name}/{leaf}"));
         // Mounted named datasets may be keyed by the leaf, not the Pool name.
         let paths = paths.map(|path| if owner.root.catalog.contains(&path) {
@@ -218,18 +232,6 @@ mod tests {
 
         let renamed = paths[0].strip_suffix("alpha").unwrap().to_string() + "renamed";
         assert_eq!(owner.rename_dataset(&paths[0], &renamed).unwrap(), a);
-        let (_, _, kind, _, flags, _) = owner.root.catalog.get_by_id(&a).unwrap();
-        let replacement = owner.next_named_dataset_id().unwrap();
-        let semantic_root = owner.load_dataset_root(a, crate::DatasetRootKind::Filesystem).unwrap();
-        owner.dataset_catalog_mut().unwrap().create(
-            &paths[0], replacement, kind, generation + 10, Vec::new(), flags,
-            tidefs_dataset_catalog::SyncGuarantee::Local,
-        ).unwrap();
-        // A catalog entry for the old name is not part of the selected root.
-        assert!(owner.reserved_intent_extent(replacement, generation + 10).is_none());
-        owner.discard_metadata_candidate();
-        // The real carrier will create the replacement under its own root authentication key.
-        assert!(!semantic_root.is_empty());
         drop(owner);
         let owner = PoolRuntime::open_block_devices_read_only(&metadata, devices, &name, policy, &opts).unwrap();
         assert_eq!(identity(&owner, &renamed), (a, birth_a));

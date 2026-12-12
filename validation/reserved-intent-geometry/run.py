@@ -157,16 +157,23 @@ with tempfile.TemporaryDirectory(prefix='reserved-geometry-', dir=args.scratch) 
         assert export.returncode == 0, (export.stdout, export.stderr)
         print('generic Pool export preserved both physical-capacity labels', flush=True)
         if args.bindings:
-            bound = sp.run([args.bindings, 'reserved_intent::tests::selected_extent_fixture',
-                            '--exact', '--ignored', '--nocapture'], capture_output=True, text=True, timeout=30,
-                           env=dict(env, TIDEFS_QA_INTENT_MEDIA=str(root), TIDEFS_QA_INTENT_POOL=name))
-            assert bound.returncode == 0, (bound.stdout, bound.stderr)
-            print(bound.stdout, flush=True)
+            def check_bindings(**opts):
+                bound = sp.run([args.bindings, 'reserved_intent::tests::selected_extent_fixture',
+                                '--exact', '--ignored', '--nocapture'], capture_output=True, text=True,
+                               timeout=30, env=dict(env, TIDEFS_QA_INTENT_MEDIA=str(root),
+                                                    TIDEFS_QA_INTENT_POOL=name, **opts))
+                assert bound.returncode == 0, (bound.stdout, bound.stderr)
+                print(bound.stdout, flush=True)
+
+            check_bindings()
             mount(args.current)
             recreated = sp.run([args.current, 'filesystem', 'create', f'{name}/alpha', '--no-mount'],
                                env=env, text=True, capture_output=True, timeout=15)
             assert recreated.returncode == 0, recreated
             unmount(args.current)
+            before = sha()
+            check_bindings(TIDEFS_QA_INTENT_CHECK_RECREATED='1')
+            assert sha() == before
         exported = sha()
         mount(args.current, readonly=True)
         assert entry.read_bytes() == successor
