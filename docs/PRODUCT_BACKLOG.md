@@ -19040,6 +19040,10 @@ blocking seal as mounted idle work. It specifies exact-member custody,
 uncertain-outcome recovery, and a separate release result. No command
 or serving path changed.
 
+**Taken — snajpagent, recheck singleton label selection under the import claim.**
+On deferred single-member admission, reject a stale pre-claim selection
+before it reaches the writable Pool. No new caller or export behavior.
+
 **With a busy peer, CPU locality traded aggregate bandwidth for foreground tail.**
 The [paced-reader comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-under-independent-read-load)
 moved only the foreground client. Across eight loaded pairs, sharing
