@@ -23205,6 +23205,24 @@ claim does not cover named-volume planning, replica repair, or a new
 product mode. Gate on repeated full copies and exact mounted and cold
 readback, including a retained guard and the release and reuse cuts.
 
+**Six-copy control and first refusal on `abf2376e2`.** On fresh 256 MiB
+Linux loop members both profiles filled 257,687,552 bytes and 61 complete
+files, then reached 3,145,728 bytes and no complete file on copy two
+(72 `ENOSPC` errors each). Neither reached the six-copy cold gate. Recent
+buffered-write and truncate fixes did not move this boundary.
+
+A separate Strict run stopped after copying only the first replacement
+operand. The same 3 MiB was visible before owner loss; no `fsync` was added.
+Read-only FUSE recovered EOF zero, the exact neighboring file and guard,
+and left the image unchanged. Store replay selected epoch 32, receipt
+birth 4673, with only 99,719 bytes of ordinary append credit. It recovered
+4,382 current records and zero raw-retired births. The raw index is not
+filesystem reachability: use the selected reclaim queue, retained roots
+and exact Pool receipts before making any old payload sector available.
+The two log archives are `linux-abf2376e2-six-copy.tar.gz` and
+`linux-abf2376e2-first-refusal.tar.gz` in the December 11 raw-release
+handoff. This is not power-loss evidence or a runtime fix.
+
 **Session three — reuse retired PUT payloads without changing replay framing.**
 The selected control stream still needs each retired PUT's header and footer.
 Test whether its payload interval can carry a new receipt-bound body after
