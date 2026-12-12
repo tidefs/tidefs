@@ -12,8 +12,8 @@ use super::{
     validate_location_header,
 };
 
-pub(super) const UNIT: usize = 128 * 1024;
-pub(super) const MAX_UNITS: usize = 8;
+pub(crate) const UNIT: usize = 128 * 1024;
+pub(crate) const MAX_UNITS: usize = 8;
 const ENVELOPE_LEN: usize = RECORD_HEADER_LEN + RECORD_FOOTER_LEN + INTEGRITY_TRAILER_V2_LEN;
 
 const CONTENT_V6_PREFIX: usize = 44;
@@ -21,6 +21,7 @@ const CONTENT_V6_PREFIX: usize = 44;
 /// The selected layout, never inferred from unverified record bytes.
 #[derive(Clone, Copy)]
 pub(crate) enum PlainUnitLayout {
+    #[cfg(test)]
     Raw,
     ContentV6,
 }
@@ -28,6 +29,7 @@ pub(crate) enum PlainUnitLayout {
 impl PlainUnitLayout {
     pub(crate) const fn prefix_len(self) -> usize {
         match self {
+            #[cfg(test)]
             Self::Raw => 0,
             Self::ContentV6 => CONTENT_V6_PREFIX,
         }
@@ -42,20 +44,20 @@ impl PlainUnitLayout {
 }
 
 /// Supplied by an authenticated selected mapping, not by inspecting the read candidate.
-pub(super) struct PlainUnitWitness<'a> {
-    pub(super) layout: PlainUnitLayout,
-    pub(super) location: ObjectLocation,
-    pub(super) envelope: blake3::Hash,
-    pub(super) units: &'a [blake3::Hash],
+pub(crate) struct PlainUnitWitness<'a> {
+    pub(crate) layout: PlainUnitLayout,
+    pub(crate) location: ObjectLocation,
+    pub(crate) envelope: blake3::Hash,
+    pub(crate) units: &'a [blake3::Hash],
 }
 
 /// Witness for the exact submitted bytes as verified after dependency sealing.
 /// The publisher must still bind the Pool receipt and select the parent.
 pub(crate) struct SealedPlainUnits {
-    pub(super) layout: PlainUnitLayout,
-    pub(super) location: ObjectLocation,
-    pub(super) envelope: blake3::Hash,
-    pub(super) units: Vec<blake3::Hash>,
+    pub(crate) layout: PlainUnitLayout,
+    pub(crate) location: ObjectLocation,
+    pub(crate) envelope: blake3::Hash,
+    pub(crate) units: Vec<blake3::Hash>,
 }
 
 impl LocalObjectStore {
@@ -132,8 +134,9 @@ impl SealedPlainUnits {
     }
 }
 
+#[cfg(test)]
 impl RawReadLease {
-    pub(super) fn observe_sealed_plain_units(
+    pub(crate) fn observe_sealed_plain_units(
         &self,
         record: &super::LeasedRawRecord,
         layout: PlainUnitLayout,
@@ -181,7 +184,7 @@ impl RawReadLease {
 /// Verified bytes for this request only. The caller still owes live-view
 /// authorization and physical custody through reply delivery.
 #[must_use]
-pub(super) struct VerifiedUnits {
+pub(crate) struct VerifiedUnits {
     prefix: [u8; CONTENT_V6_PREFIX],
     prefix_len: usize,
     buffer: Vec<u8>,
@@ -190,7 +193,7 @@ pub(super) struct VerifiedUnits {
 
 impl VerifiedUnits {
     /// A filesystem caller must still check the decoded identity and codec.
-    pub(super) fn authenticated_prefix(&self) -> &[u8] {
+    pub(crate) fn authenticated_prefix(&self) -> &[u8] {
         &self.prefix[..self.prefix_len]
     }
 }
@@ -204,7 +207,7 @@ impl AsRef<[u8]> for VerifiedUnits {
 impl RawReadLease {
     /// Read one run of complete units, including a possibly short last unit.
     /// Do not use this as a whole-record scrub verdict.
-    pub(super) fn read_authenticated_plain_units(
+    pub(crate) fn read_authenticated_plain_units(
         &self,
         witness: &PlainUnitWitness<'_>,
         request: Range<usize>,

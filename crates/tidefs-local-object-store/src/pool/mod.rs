@@ -741,6 +741,21 @@ pub struct PlacementReceiptTarget {
     pub stored_digest: [u8; 32],
 }
 
+/// Private mounted trial: one full-sized plain v6 content chunk.
+#[cfg(target_os = "linux")]
+pub const EXPERIMENT_CONTENT_UNIT_BYTES: usize = 128 * 1024;
+
+#[cfg(target_os = "linux")]
+pub const EXPERIMENT_CONTENT_GROUP_BYTES: usize = 8 * EXPERIMENT_CONTENT_UNIT_BYTES;
+
+#[cfg(target_os = "linux")]
+pub struct ExperimentalContentUnits {
+    pub offset: u64,
+    pub sequence: u64,
+    pub envelope: [u8; 32],
+    pub units: [[u8; 32]; 8],
+}
+
 /// Live-process identity of an ordinary receipted object on a raw singleton.
 /// This compares already checked evidence; it does not authorize a read,
 /// publication, or deletion on its own. Never persist or transfer it.
@@ -2029,14 +2044,14 @@ enum BatchParent<'a> {
     Checkpoint(&'a mut RootAppendPlan, Option<&'a mut bool>),
     SharedCheckpoint(&'a mut SharedCheckpoint<'a>),
     ProtectedStaging(u64),
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     PlainUnitWitness(
         crate::store::authenticated_plain_units::PlainUnitLayout,
         &'a mut Option<SealedUnitDependency>,
     ),
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(target_os = "linux")]
 type SealedUnitDependency = (
     PlacementReceipt,
     crate::store::authenticated_plain_units::SealedPlainUnits,
@@ -9636,14 +9651,14 @@ impl Pool {
             }
         }
         let mut newly_staged = BTreeSet::new();
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         let mut unit_witness = None;
         let (checkpoint, mut shared, protected_staging, serial_member_write) = match parent {
             Some(BatchParent::Checkpoint(plan, start)) => (Some(plan), None, None, start),
             Some(BatchParent::SharedCheckpoint(shared)) => (None, Some(shared), None, None),
             Some(BatchParent::ProtectedStaging(protected)) => (None, None, Some(protected), None),
             Some(BatchParent::Immutable { protected_data, .. }) => (None, None, protected_data, None),
-            #[cfg(all(test, target_os = "linux"))]
+            #[cfg(target_os = "linux")]
             Some(BatchParent::PlainUnitWitness(layout, out)) => {
                 unit_witness = Some((layout, out));
                 (None, None, None, None)
@@ -9908,7 +9923,7 @@ impl Pool {
                     }
                 }
             }
-            #[cfg(all(test, target_os = "linux"))]
+            #[cfg(target_os = "linux")]
             if let Some((layout, out)) = unit_witness.filter(|_| newly_staged.len() == 1) {
                 let key = *newly_staged.first().expect("one staged key");
                 let receipt = &expected_receipts[&key];
@@ -10243,7 +10258,7 @@ impl Pool {
         self.finish_canonical_root_dependencies(batch)
     }
 
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     pub(crate) fn seal_plain_unit_dependency(
         &mut self,
         key: ObjectKey,
@@ -16907,6 +16922,49 @@ impl Pool {
             && self.devices.iter().all(Device::has_single_raw_receipt_slot)
     }
 
+    /// Under the selected filesystem owner, check the exact receipt and pin
+    /// its raw birth before reading only the named units. Never treats a
+    /// corrupt covered frame as an unsupported layout.
+    #[cfg(target_os = "linux")]
+    pub fn read_experimental_content_units(
+        &self,
+        key: ObjectKey,
+        generation: u64,
+        checksum: IntegrityDigest64,
+        witness: &ExperimentalContentUnits,
+        range: std::ops::Range<usize>,
+    ) -> Result<Option<([u8; 44], Vec<u8>)>> {
+        use crate::store::authenticated_plain_units::{PlainUnitLayout, PlainUnitWitness};
+        if !self.is_read_only() || self.mutation_requires_reopen() {
+            return Ok(None);
+        }
+        let Some(birth) = self.raw_receipt_identity(IoClass::Data, key) else { return Ok(None); };
+        let at = birth.payload;
+        if at.record_offset != witness.offset || at.sequence != witness.sequence
+            || at.payload_checksum != checksum || at.payload_len != (EXPERIMENT_CONTENT_GROUP_BYTES + 44) as u64
+        {
+            return Ok(None);
+        }
+        let (receipt, copies) = self.observe_current_placement_receipt_strict(&[0], key, true)?;
+        let Some(receipt) = receipt else { return Ok(None); };
+        if receipt.generation != generation || receipt.epoch != birth.topology
+            || receipt.payload_len != at.payload_len
+            || receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+        {
+            return Ok(None);
+        }
+        self.verify_observed_receipt_target_copies(&receipt, copies)?;
+        let Some(source) = self.raw_primary_store().raw_read_source()? else { return Ok(None); };
+        let Some(lease) = source.pin_shared() else { return Ok(None); };
+        let verified = lease.read_authenticated_plain_units(&PlainUnitWitness {
+            layout: PlainUnitLayout::ContentV6,
+            location: at,
+            envelope: blake3::Hash::from_bytes(witness.envelope),
+            units: &witness.units.map(blake3::Hash::from_bytes),
+        }, range)?;
+        Ok(Some((verified.authenticated_prefix().try_into().expect("v6 prefix"), verified.as_ref().to_vec())))
+    }
+
     /// Bytes a competing volume must leave for a raw file-grant conversion,
     /// in addition to the framed file records. One shared relocation, not
     /// one per writer; a small remaining grant does not withhold a full span.
@@ -18257,6 +18315,30 @@ pub struct PoolStoreMut<'a> {
 }
 
 impl<'a> PoolStoreMut<'a> {
+    /// Only the experimental complete fresh chunk path calls this. The
+    /// existing seal completes before the caller can publish its mapping.
+    #[cfg(target_os = "linux")]
+    pub fn seal_experimental_content_units(
+        &mut self, key: ObjectKey, frame: &[u8],
+    ) -> Result<Option<(PrepublicationLeaf, ExperimentalContentUnits)>> {
+        use crate::store::authenticated_plain_units::PlainUnitLayout;
+        if frame.len() != EXPERIMENT_CONTENT_GROUP_BYTES + 44 {
+            return Ok(None);
+        }
+        let Some((receipt, units)) = self.pool.seal_plain_unit_dependency(key, frame, PlainUnitLayout::ContentV6)? else {
+            return Ok(None);
+        };
+        let digests: [blake3::Hash; 8] = units.units.try_into().expect("full unit group");
+        Ok(Some((PrepublicationLeaf {
+            generation: receipt.generation, checksum: units.location.payload_checksum,
+        }, ExperimentalContentUnits {
+            offset: units.location.record_offset,
+            sequence: units.location.sequence,
+            envelope: *units.envelope.as_bytes(),
+            units: digests.map(|hash| *hash.as_bytes()),
+        })))
+    }
+
     /// Produce a read-only `PoolStore` from this mutable handle.
     pub fn as_read(&self) -> PoolStore<'_> {
         PoolStore { pool: self.pool }
