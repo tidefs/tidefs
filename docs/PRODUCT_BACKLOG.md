@@ -2060,17 +2060,14 @@ This does not qualify an official release, clustered I/O, or performance.
 
 <a id="offline-operator-profile-install"></a>
 
-**Taken — session four: install an authenticated offline pilot profile.**
-The README leads disconnected operators to a test that makes its own signing
-keys and runs guest cuts. The separate verification command stops at staging.
-Provide the operator path from an existing signed bundle and independently
-selected key and revision to a new private profile. Keep signing keys,
-verification policy and QA fixtures outside the installer. Reuse the same
-receiver in the empty-store gate. Refuse an unauthenticated bundle before
-import, and do not install a profile until its full closure, installed bytes
-and both module releases match. Scope: offline installation and its README
-entry, not creating official signatures, changing the trust policy or claiming
-an offline product release.
+**Disconnected pilot installation uses the same receiver as QA.**
+The [operator command](../validation/offline-transfer/README.md#install-a-transferred-pilot-bundle)
+accepts an existing bundle against an independently selected signer and
+revision. It publishes only a new private profile after checking the
+imported closure, programs and both native modules. The gate repeated all
+three local recovery histories with the `d9d221b2` payload and refused two
+signed but inconsistent bundles without exposing a profile. No official
+release signature or broader Product Contract qualification is implied.
 
 ### Local recovery and sustained reads on `fc2b756d`
 

@@ -607,7 +607,7 @@ Keep the revision with your run records: `--version` alone does not identify
 it. Use that profile's `bin/tidefsctl` for the create, status, export, and
 reimport commands above. To test a different revision, use a separate profile.
 For a disconnected receiver, see the
-[offline transfer gate](validation/offline-transfer/README.md).
+[offline installation instructions](validation/offline-transfer/README.md#install-a-transferred-pilot-bundle).
 
 
 The Linux development and QEMU validation baseline is pinned in

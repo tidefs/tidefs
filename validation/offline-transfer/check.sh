@@ -29,14 +29,7 @@ mapfile -t roots < <(awk '{print $2}' "$evidence/output-paths.txt")
 [ "$(awk '{printf "%s ",$1}' "$evidence/output-paths.txt")" = 'default tidefsPosixVfsKmod tidefsBlockKmod linuxKernelStable ' ]
 for p in "${roots[@]}"; do [[ "$p" =~ ^/nix/store/[a-z0-9]{32}-[^/[:space:]]+$ ]] && [ -d "$p" ]; done
 mkdir "$scratch/receiver" "$scratch/transfer-cases"
-manifest() {
-    nx path-info --offline --recursive --json "${roots[@]}" | python3 -c '
-import json, sys
-rows = json.load(sys.stdin)
-print(json.dumps(sorted((r["path"], r["narHash"], r["narSize"], sorted(r["references"]))
-                        for r in rows), indent=2))'
-}
-manifest > "$evidence/producer-closure.json"
+bash "$here/closure.sh" "${roots[@]}" > "$evidence/producer-closure.json"
 mapfile -t closure < <(nix-store --query --requisites "${roots[@]}" | sort -u)
 [ "${#closure[@]}" -ge "${#roots[@]}" ]
 incoming="$scratch/incoming"
@@ -59,6 +52,22 @@ cp "$incoming/manifest" "$keys/wrong-manifest"
 ssh-keygen -Y sign -f "$keys/signer" -n tidefs-offline-v1 "$incoming/manifest"
 ssh-keygen -Y sign -f "$keys/wrong" -n tidefs-offline-v1 "$keys/wrong-manifest"
 mv "$keys/wrong-manifest.sig" "$policy/wrong.sig"
+# These bundles have a valid signature. They must pass authentication but
+# fail later without publishing a profile, even if Nix registers the paths.
+for case in signed-closure signed-swapped-modules; do
+    copy="$scratch/$case"
+    mkdir "$copy"
+    cp "$incoming/"{output-paths.txt,closure.json} "$copy/"
+    ln "$bundle" "$copy/transfer.nix-export.zst"
+    case $case in
+        signed-closure) printf '\n' >> "$copy/closure.json";;
+        signed-swapped-modules)
+            printf 'default %s\ntidefsPosixVfsKmod %s\ntidefsBlockKmod %s\nlinuxKernelStable %s\n' \
+                "${roots[0]}" "${roots[2]}" "${roots[1]}" "${roots[3]}" > "$copy/output-paths.txt";;
+    esac
+    bash "$here/manifest.sh" "$copy" "$revision" > "$copy/manifest"
+    ssh-keygen -Y sign -f "$keys/signer" -n tidefs-offline-v1 "$copy/manifest"
+done
 rm -- "$keys/"{signer,signer.pub,wrong,wrong.pub,wrong-manifest}
 rmdir "$keys"
 cp "$policy/signers" "$incoming/manifest" "$incoming/manifest.sig" "$evidence/"
@@ -72,20 +81,16 @@ bound=1
 mkdir -p /nix/store /nix/var/nix
 [ -z "$(ls -A /nix/store)" ]
 for p in "${roots[@]}"; do [ ! -e "$p" ]; done
-auth() {
-    local received=$1 stage=$2 expected=$3
-    bash "$here/authenticate.sh" "$received" "$stage" "$policy/signers" "$expected" >&2 || return
-    zstd -qdc "$stage/transfer.nix-export.zst" | nix-store --import
-}
 reject() {
     local case=$1 path=$2 expected=$3 diagnostic=$4
-    if auth "$path" "$scratch/rejected-$case" "$expected" > "$evidence/reject-$case.log" 2>&1; then
+    if bash "$here/install.sh" "$path" "$scratch/rejected-$case" "$policy/signers" "$expected" \
+            > "$evidence/reject-$case.log" 2>&1; then
         echo "unexpected import: $case" >&2
         return 1
     fi
     grep -Eq "$diagnostic" "$evidence/reject-$case.log"
     [ -z "$(ls -A /nix/store)" ]
-    [ ! -e "$scratch/receiver-profile" ]
+    [ ! -e "$scratch/rejected-$case" ]
     printf 'refused %s before import\n' "$case"
 }
 mkdir "$scratch/unsigned" "$scratch/wrong-key" "$scratch/changed-bytes" \
@@ -112,43 +117,47 @@ reject wrong-revision "$incoming" "$other" 'does not match the selected revision
 reject changed-archive "$scratch/changed-bytes" "$revision" 'does not match the received bytes'
 reject changed-roots "$scratch/changed-roots" "$revision" 'does not match the received bytes'
 reject changed-closure "$scratch/changed-closure" "$revision" 'does not match the received bytes'
-auth "$incoming" "$scratch/authenticated" "$revision" > "$evidence/imported-paths.txt" \
+for case in signed-closure signed-swapped-modules; do
+    if bash "$here/install.sh" "$scratch/$case" "$scratch/rejected-$case" "$policy/signers" "$revision" \
+            > "$evidence/reject-$case.log" 2>&1; then
+        echo "unexpected profile: $case" >&2
+        exit 1
+    fi
+    case $case in
+        signed-closure) diagnostic='registered closure does not match signed metadata';;
+        signed-swapped-modules) diagnostic='incorrect installed .*tidefs_posix_vfs.ko';;
+    esac
+    grep -Eq "$diagnostic" "$evidence/reject-$case.log"
+    [ ! -e "$scratch/rejected-$case" ]
+    [ -n "$(ls -A /nix/store)" ]
+    printf 'refused %s before publishing a profile\n' "$case"
+done
+# Keep the six pre-import controls and the successful installation on a store
+# that did not inherit any paths from those post-import rejection attempts.
+umount /nix
+bound=0
+mkdir "$scratch/fresh-receiver"
+mount --bind "$scratch/fresh-receiver" /nix
+bound=1
+mkdir -p /nix/store /nix/var/nix
+[ -z "$(ls -A /nix/store)" ]
+install_dir="$scratch/installed"
+bash "$here/install.sh" "$incoming" "$install_dir" "$policy/signers" "$revision" \
     2> "$evidence/signature-verification.log"
-# The receiver uses its authenticated copy of the metadata. The producer's
-# copy is used only as a control for the same-host gate.
-cmp "$scratch/authenticated/output-paths.txt" "$evidence/output-paths.txt"
-mapfile -t roots < <(awk '{print $2}' "$scratch/authenticated/output-paths.txt")
-sort -u "$evidence/imported-paths.txt" > "$scratch/import-set"
-printf '%s\n' "${closure[@]}" | cmp - "$scratch/import-set"
-manifest > "$evidence/receiver-closure.json"
-cmp "$scratch/authenticated/closure.json" "$evidence/receiver-closure.json"
-# Check the registered paths against their actual NAR bytes. The detached
-# distribution signature was checked before the local import above.
-nx store verify --offline --recursive --no-trust "${roots[@]}"
-profile="$scratch/receiver-profile"
-nx profile install --offline --profile "$profile" "${roots[@]}"
+# Compare with producer evidence only after the standalone receiver accepts.
+cmp "$install_dir/output-paths.txt" "$evidence/output-paths.txt"
+printf '%s\n' "${closure[@]}" | cmp - "$install_dir/imported-paths.txt"
+cp "$install_dir/imported-paths.txt" "$evidence/imported-paths.txt"
+cp "$install_dir/closure.json" "$evidence/receiver-closure.json"
+profile="$install_dir/profile"
 nx profile list --offline --profile "$profile" --json > "$evidence/receiver-profile.json"
-cli=$(readlink -f "$profile/bin/tidefsctl")
-worker=$(readlink -f "$profile/bin/tidefs-virtiofs-worker")
-kernel="${roots[3]}/bzImage"
+cli=$(readlink -e "$profile/bin/tidefsctl")
+worker=$(readlink -e "$profile/bin/tidefs-virtiofs-worker")
+kernel=$(readlink -e "$profile/bzImage")
 release=$(python3 -IB "$here/kernel-release.py" "$kernel")
 module_dir="lib/modules/$release/extra"
 vfs=$(readlink -e "$profile/$module_dir/tidefs_posix_vfs.ko")
 block=$(readlink -e "$profile/$module_dir/tidefs_block_kmod.ko")
-[ "$cli" = "${roots[0]}/bin/tidefsctl" ]
-[ "$worker" = "${roots[0]}/bin/tidefs-virtiofs-worker" ]
-[ "$vfs" = "${roots[1]}/$module_dir/tidefs_posix_vfs.ko" ]
-[ "$block" = "${roots[2]}/$module_dir/tidefs_block_kmod.ko" ]
-[ -x "$cli" ] && [ -x "$worker" ] && [ -s "$vfs" ] && [ -s "$block" ] && [ -s "$kernel" ]
-for module in "$vfs" "$block"; do
-    vermagic=$(modinfo -F vermagic "$module")
-    if [ "${vermagic%% *}" != "$release" ]; then
-        printf '%s: vermagic does not match boot image release %s\n' "$module" "$release" >&2
-        exit 1
-    fi
-done
-printf 'verified kernel and native module release: %s\n' "$release"
-"$cli" --version
 sha256sum "$cli" "$worker" "$vfs" "$block" "$kernel" "$busybox" > "$evidence/receiver-runtime.sha256"
 printf 'verified closure paths: %s\n' "${#closure[@]}"
 cd "$src"

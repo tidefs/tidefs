@@ -1,4 +1,43 @@
-# Verify an offline TideFS package transfer
+# Install and test an offline TideFS pilot package
+
+## Install a transferred pilot bundle
+
+Use a disconnected x86-64 Linux test host with local Nix, Bash, Python 3,
+`zstd`, `modinfo`, and OpenSSH `ssh-keygen` with `-Y verify`. The installer
+uses the local Nix store and needs permission to import to it. It does not
+need QEMU, access to the build host, or a signing key.
+
+1. Obtain the expected full Git revision and the publisher's public key
+   through a trusted channel independent of the bundle. Enroll the key in
+   an OpenSSH allowed-signers file under your control, using principal
+   `tidefs-release` and namespace `tidefs-offline-v1`. Use a trusted checkout
+   for this installer. Do not take the installer, key, or expected revision
+   from the bundle.
+2. Receive the publisher's five files in one directory: `manifest`,
+   `manifest.sig`, `output-paths.txt`, `closure.json`, and
+   `transfer.nix-export.zst`.
+3. Set `install_dir` to a new absolute path under a receiver-controlled
+   directory with enough space to stage the archive. The local Nix store
+   also needs space for the uncompressed closure. Run:
+
+   ```sh
+   bash validation/offline-transfer/install.sh \
+       "$incoming" "$install_dir" "$trusted_signers" "$expected_revision"
+   ```
+
+4. Use `"$install_dir/profile/bin/tidefsctl"` for the pilot operations in
+   the [project README](../../README.md#install-the-pilot-package). For the
+   native modules, use the packaged `profile/bzImage` kernel. Keep the
+   install directory in place and use a separate directory for each revision.
+   The `revision` file records the exact installed Git revision.
+
+The installer rejects an unauthenticated bundle before import. If a later
+check fails, the requested `profile` is not published; already imported
+paths can remain in the local Nix store. An existing installation is not
+updated. The signature authenticates the publisher's choice of bytes and
+revision, not build correctness or release acceptance.
+
+## Run the empty-store recovery gate
 
 This gate transfers the default package, both native modules, and their
 matching kernel to an empty Nix store. The receiver verifies a detached
@@ -106,32 +145,9 @@ performance acceptance.
 | Identical producer and receiver closure manifests | `f17c818c360549bdbf91a64c82e44a9a8ce01c928ab43e54f0373295fcdd783f` |
 | Receiver runtime hash list | `30a64800867d973f23f65cd16eed3f2535af54558f940fb06571dd0489ca4e06` |
 
-## Verify a transferred bundle
-
-Before receiving a bundle, obtain the full expected Git revision and the
-publisher's public key through a trusted channel independent of the bundle.
-Store the key in an OpenSSH allowed-signers file under your control, using
-principal `tidefs-release` and namespace `tidefs-offline-v1`. Do not trust a
-key, an expected revision, or the verifier itself from the bundle. You need
-a trusted copy of the verifier and its sibling `manifest.sh`.
-
-The publisher runs `manifest.sh` with the bundle directory and exact Git
-revision, writes the result to `manifest`, then signs it with
-`ssh-keygen -Y sign -n tidefs-offline-v1`. Transfer the resulting
-`manifest.sig`, `manifest`, `output-paths.txt`, `closure.json`, and
-`transfer.nix-export.zst` as regular files. Keep the signing key private.
-
-Pass a new stage directory under a receiver-controlled parent with enough
-free space to copy the bundle:
-
-```sh
-bash validation/offline-transfer/authenticate.sh \
-    "$incoming" "$stage" "$trusted_signers" "$expected_revision"
-```
-
-If verification fails, do not import anything; discard the stage. If it
-succeeds, use only the authenticated files in the stage. The gate exercises
-that import, closure verification, and profile installation against an
-empty store. Signature verification authenticates the publisher's choice
-of bytes and revision; it does not prove that the publisher's build was
-correct or that its tests passed.
+The operator installer repeated this transfer and all three recovery
+histories with the same package and runtime hashes. It also rejected two
+correctly signed bundles after import: one with mismatched closure metadata
+and one with swapped module roots. Neither rejection exposed a profile. The
+operator gate log SHA-256 is
+`5d085abf4702b42f1b055800e67fd6e695fb4607f028ed57c251637b4eb660c6`.

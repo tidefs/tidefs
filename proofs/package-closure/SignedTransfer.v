@@ -66,3 +66,65 @@ Proof.
   destruct admit as [_ [_ [_ [_ [release [Hboot [Hv Hb]]]]]]].
   inversion Hboot; inversion Hv; inversion Hb; subst. tauto.
 Qed.
+
+(* The unpublished Nix candidate is private to the receiver. An attempt can
+   register authenticated paths without exposing a profile. NAR verification,
+   closure equality, exact profile paths and the final link are observations
+   at the Nix/filesystem boundary, not properties of their implementations. *)
+Definition may_publish_profile
+    (signature revision archive roots signed_closure
+     exact_import registered_closure verified_nars
+     exact_programs exact_kernel exact_vfs exact_block : bool)
+    (boot_release vfs_release block_release : option nat) : bool :=
+  may_import signature revision archive roots signed_closure &&
+  exact_import && registered_closure && verified_nars &&
+  exact_programs && exact_kernel &&
+  may_start_recovery true true exact_vfs exact_block
+    boot_release vfs_release block_release.
+
+(* No update: an existing requested profile keeps its selected revision.
+   The operator's revision becomes visible through one final publication. *)
+Definition publish_new_profile (existing : option nat)
+    (admitted : bool) (revision : nat) : option nat :=
+  match existing, admitted with
+  | None, true => Some revision
+  | _, _ => existing
+  end.
+
+Theorem publication_requires_authenticated_install :
+  forall s r a p c imported registered nars programs kernel v b boot vr br id,
+  publish_new_profile None
+    (may_publish_profile s r a p c imported registered nars programs kernel v b boot vr br) id
+  = Some id ->
+  may_import s r a p c = true /\ imported = true /\ registered = true /\
+  nars = true /\ programs = true /\ kernel = true /\ v = true /\ b = true /\
+  exists release, boot = Some release /\ vr = Some release /\ br = Some release.
+Proof.
+  intros s r a p c imported registered nars programs kernel v b boot vr br id.
+  remember (may_publish_profile s r a p c imported registered nars programs kernel v b boot vr br)
+    as admitted eqn:Hadmit.
+  destruct admitted; [|discriminate]. intros _.
+  symmetry in Hadmit. unfold may_publish_profile in Hadmit.
+  repeat rewrite andb_true_iff in Hadmit.
+  destruct Hadmit as [[[[[[Hauth Hi] Hr] Hn] Hp] Hk] Hmods].
+  apply recovery_requires_one_release_and_both_exact_paths in Hmods.
+  destruct Hmods as [_ [_ [Hv [Hb Hrelease]]]].
+  repeat split; assumption.
+Qed.
+
+Theorem refused_profile_is_not_visible : forall selected,
+  publish_new_profile None false selected = None.
+Proof. reflexivity. Qed.
+
+Theorem existing_profile_is_unchanged : forall old admitted selected,
+  publish_new_profile (Some old) admitted selected = Some old.
+Proof. reflexivity. Qed.
+
+Theorem complete_install_can_publish_selected_revision : forall release selected,
+  publish_new_profile None
+    (may_publish_profile true true true true true true true true true true true true
+       (Some release) (Some release) (Some release)) selected = Some selected.
+Proof.
+  intros. unfold may_publish_profile. rewrite matching_release_can_start_recovery.
+  reflexivity.
+Qed.
