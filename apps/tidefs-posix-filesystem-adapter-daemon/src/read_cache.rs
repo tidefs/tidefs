@@ -110,19 +110,21 @@ impl ReadCache {
 
     fn prepare_tables(&self, ino: u64) -> Option<TableRefill> {
         let len = self.data.len();
-        // Replacing an entry, or evicting at the entry bound, reuses the
-        // current tables. Only a net-new resident can require table growth.
-        let final_len = len + usize::from(!self.data.contains_key(&ino) && len < self.bound);
+        let grows = len < self.bound && !self.data.contains_key(&ino);
+        let final_len = len + usize::from(grows);
+        let reserve = if grows { (len * 2).min(self.bound).max(final_len) } else { len };
         let mut data = None;
         let mut order = None;
-        if self.data.capacity() < final_len {
+        if self.data.capacity() == len {
+            // Removing a victim might leave a tombstone, not an insertable
+            // slot. Rebuild privately if no spare bucket is guaranteed.
             let mut next = Entries::with_hasher(self.data.hasher().clone());
-            next.try_reserve((len * 2).min(self.bound).max(final_len)).ok()?;
+            next.try_reserve(reserve).ok()?;
             data = Some(next);
         }
         if self.order.capacity() < final_len {
             let mut next = VecDeque::new();
-            next.try_reserve_exact((len * 2).max(final_len).min(self.bound)).ok()?;
+            next.try_reserve_exact(reserve).ok()?;
             order = Some(next);
         }
         let bytes = data.as_ref().unwrap_or(&self.data).allocation_size()
