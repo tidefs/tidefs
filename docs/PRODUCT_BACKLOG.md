@@ -12084,6 +12084,10 @@ showed cross-Pool read transfer progress while the verifier was stopped.
 Verifier loss failed pending reads without inline fallback. Keep the
 prototype off master pending identity, lifetime, and performance tests.
 
+**Taken — shared execution redesign:** compare the asynchronous
+verifier with inline hashing on the same TideFS build and with OpenZFS.
+Record exact reads, p95, and throughput at one, two, and four clients.
+
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
 for the next slice. Maintain one ordered Pool publisher and separate
