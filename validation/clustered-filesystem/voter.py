@@ -681,7 +681,7 @@ def main():
             if args.observation_member_reads:
                 def counts():
                     return tuple(sum(f'<{lab.member(slot)[0]}>' in row and 'pread64(' in row
-                                     and ' = 4096' in row for trace in args.work.glob(f'cold-pread-{slot}.*')
+                                     and ' = 4096' in row for trace in args.work.glob(f'mounted-pread-{slot}.*')
                                      for row in trace.read_text().splitlines()) for slot in SLOTS)
 
                 before = counts()
