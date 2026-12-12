@@ -111,6 +111,31 @@ mod tests {
         fs.delete_snapshot("save").unwrap();
         check(&fs, false, true);
         assert_eq!(fs.extract_snapshot_file_from_open_pool("last", "/file").unwrap(), data);
+
+        let runtime = fs.pool_runtime();
+        let source = runtime.trial_filesystem_snapshot_sources(ROOT_DATASET_ID, &[]).unwrap();
+        assert_eq!(source.len(), 1);
+        let mut wrong = tracked.clone();
+        wrong.values_mut().next().unwrap().0 ^= 1;
+        assert!(project(runtime, ROOT_DATASET_ID, &[], &read_manifest(&fs), &wrong, key).is_err());
+        assert!(project(runtime, ROOT_DATASET_ID, &[], &read_manifest(&fs), &tracked,
+            RootAuthenticationKey::from_bytes32([19; 32])).is_err());
+
+        let path = format!("{}@last", fs.mounted_dataset_path());
+        let clone = runtime.dataset_catalog().lookup(&path).unwrap();
+        let generation = runtime.generation();
+        let before = *runtime.dataset_root(clone).unwrap();
+        fs.pool_runtime_mut("stage clone deletion for trial").unwrap()
+            .dataset_catalog_mut().unwrap().destroy(&path).unwrap();
+        // This answer is for the proposed catalog only. Before a successful
+        // publication, replay still needs the range and the selected clone.
+        check(&fs, false, false);
+        assert_eq!(fs.pool_runtime().generation(), generation);
+        assert_eq!(fs.pool_runtime().dataset_root(clone), Some(&before));
+        assert!(fs.pool_runtime().committed_dataset_catalog().snapshot().unwrap().contains(&path));
+        fs.pool_runtime_mut("discard proposed clone deletion").unwrap().discard_metadata_candidate();
+        check(&fs, false, true);
+
         fs.delete_clone("last").unwrap();
         check(&fs, false, false);
         drop(fs);
