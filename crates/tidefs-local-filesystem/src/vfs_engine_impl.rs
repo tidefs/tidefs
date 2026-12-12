@@ -1385,7 +1385,7 @@ impl VfsLocalFileSystem {
                         self.live_dataset_create(pool, &args, wants_json, units)
                     }
                     LivePoolAdminCommand::DatasetList => {
-                        self.fs.list_live_datasets(request, self.live_mountpoint.as_deref())
+                        self.fs.list_live_datasets(request, self.live_mountpoint.as_deref(), &BTreeMap::new())
                     }
                     LivePoolAdminCommand::DatasetResize => {
                         self.live_dataset_resize(pool, &args, wants_json, units)
@@ -3475,6 +3475,7 @@ impl SharedPoolDatasetOwner {
         &self,
         request: &LivePoolAdminRequest,
         initial_mountpoint: Option<&str>,
+        mountpoints: &BTreeMap<[u8; 16], String>,
     ) -> LivePoolAdminResponse {
         let pool = request.pool.as_str();
         let units = request.byte_units;
@@ -3486,10 +3487,6 @@ impl SharedPoolDatasetOwner {
         };
         let Some(catalog) = self.committed_catalog.snapshot() else {
             return live_admin_error(1, "live dataset catalog lock poisoned");
-        };
-        let mountpoints = match self.mountpoints.lock() {
-            Ok(paths) => paths.clone(),
-            Err(_) => return live_admin_error(1, "live dataset mounts lock poisoned"),
         };
         let mountpoint = |id: &DatasetId| {
             mountpoints.get(id.as_bytes()).map(String::as_str).or_else(|| {

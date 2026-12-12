@@ -7,7 +7,6 @@
 //! When a client knows the pool UUID, the request carries it and this owner
 //! must prove the UUID matches before serving live cached state.
 
-#[cfg(feature = "block-volume")]
 use std::collections::BTreeMap;
 use std::fs;
 #[cfg(feature = "block-volume")]
@@ -565,7 +564,6 @@ impl SecondaryFilesystemMount {
         })();
         match mount {
             Ok((session, unmount, engine, dataset_id, read_only, dataset_replacement)) => {
-                selected.set_secondary_mountpoint(Some(unmount.path.display().to_string()));
                 Ok(Self {
                     owner: selected,
                     dataset_id,
@@ -595,7 +593,6 @@ impl SecondaryFilesystemMount {
     }
 
     fn close(self, primary: &SharedPoolDatasetOwner) -> Result<(), String> {
-        self.owner.set_secondary_mountpoint(None);
         let session = self.session.join().map_err(|error| format!("FUSE carrier: {error}"));
         // Leave the directory in place for reopen. Return storage custody even
         // on a failed join; the carrier error still prevents a clean export.
@@ -628,6 +625,27 @@ struct SecondaryFilesystemMounts {
 
 #[cfg(target_os = "linux")]
 impl SecondaryFilesystemMounts {
+    fn visible_dataset_paths(&self) -> (Option<String>, BTreeMap<[u8; 16], String>) {
+        let mut paths = BTreeMap::new();
+        if self.mounts.is_empty() && self.primary_mount.is_none() {
+            return (None, paths);
+        }
+        let Ok(table) = fs::read("/proc/self/mountinfo") else { return (None, paths); };
+        let visible = |mount: &FuseExportUnmount| {
+            FuseExportUnmount::mount_id_from_table(&mount.path, &table)
+                .is_ok_and(|id| id == mount.mount_id)
+        };
+        for mount in &self.mounts {
+            if !mount.session.guard.is_finished() && visible(&mount.unmount) {
+                paths.insert(mount.dataset_id, mount.unmount.path.display().to_string());
+            }
+        }
+        let primary = self.primary_mount.as_ref()
+            .filter(|mount| visible(mount))
+            .map(|mount| mount.path.display().to_string());
+        (primary, paths)
+    }
+
     fn sole_writable_root_is_serving(&self) -> bool {
         let [root] = self.mounts.as_slice() else { return false };
         self.first_close_error.is_none()
@@ -840,7 +858,6 @@ pub(crate) fn start_local_fuse_owner(
                         return Err(error);
                     }
                 };
-                pool_owner.set_secondary_mountpoint(Some(unmount.path.display().to_string()));
                 Some(SecondaryFilesystemMount {
                     owner: pool_owner.clone(),
                     dataset_id: [0; 16],
@@ -1417,10 +1434,26 @@ fn dispatch_request(
             snapshot_scrub(&request, admin, export_completion, shutdown)
         }
         LivePoolAdminCommand::DatasetList => match admin {
-            LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner.list_live_datasets(
-                &request,
-                (!manifest.mountpoint.is_empty()).then_some(manifest.mountpoint.as_str()),
-            ),
+            LiveOwnerAdmin::Fuse { pool_owner, .. } => {
+                #[cfg(target_os = "linux")]
+                if let Some(registry) = &export_completion.state.secondary {
+                    let (primary, paths) = match registry.try_lock() {
+                        Ok(mounts) => mounts.visible_dataset_paths(),
+                        // Catalog inventory need not wait for mount or export
+                        // to finish. Do not report paths we cannot observe.
+                        Err(std::sync::TryLockError::WouldBlock) => (None, BTreeMap::new()),
+                        Err(std::sync::TryLockError::Poisoned(_)) => {
+                            return LivePoolAdminResponse::error(1, "filesystem mount lock poisoned");
+                        }
+                    };
+                    return pool_owner.list_live_datasets(&request, primary.as_deref(), &paths);
+                }
+                pool_owner.list_live_datasets(
+                    &request,
+                    (!manifest.mountpoint.is_empty()).then_some(manifest.mountpoint.as_str()),
+                    &BTreeMap::new(),
+                )
+            }
             #[cfg(feature = "block-volume")]
             LiveOwnerAdmin::StandaloneBlock { .. } => delegate_admin_request(&request, admin),
         },

@@ -2694,7 +2694,6 @@ impl Drop for PreparationPermit<'_> {
 pub struct SharedPoolDatasetOwner {
     owner: Arc<Mutex<PoolDatasetOwner>>,
     committed_catalog: tidefs_pool_runtime::CommittedDatasetCatalog,
-    mountpoints: Arc<Mutex<BTreeMap<[u8; 16], String>>>,
     dataset: [u8; 16],
     read_cache_budget: tidefs_cache_core::Governor,
     member_read_workers: Arc<std::sync::OnceLock<Option<rayon::ThreadPool>>>,
@@ -2733,7 +2732,6 @@ impl SharedPoolDatasetOwner {
         Self {
             worker_budget: owner.worker_budget.clone(),
             committed_catalog: owner.store.committed_dataset_catalog(),
-            mountpoints: Arc::default(),
             owner: Arc::new(Mutex::new(owner)),
             read_cache_budget,
             member_read_workers: Arc::new(std::sync::OnceLock::new()),
@@ -3350,18 +3348,7 @@ impl SharedPoolDatasetOwner {
         let result = owner.close_selected_filesystem(false);
         owner.select_attached_filesystem(previous);
         owner.parked_filesystems.remove(&secondary.dataset);
-        secondary.set_secondary_mountpoint(None);
         result
-    }
-
-    /// Publish or withdraw the path of a secondary FUSE carrier.
-    pub fn set_secondary_mountpoint(&self, path: Option<String>) {
-        let mut mountpoints = self.mountpoints.lock().unwrap();
-        if let Some(path) = path {
-            mountpoints.insert(self.dataset, path);
-        } else {
-            mountpoints.remove(&self.dataset);
-        }
     }
 
     /// Open an independent filesystem against this same live Pool runtime.
@@ -3372,7 +3359,6 @@ impl SharedPoolDatasetOwner {
         Ok(Self {
             owner: Arc::clone(&self.owner),
             committed_catalog: self.committed_catalog.clone(),
-            mountpoints: Arc::clone(&self.mountpoints),
             worker_budget: self.worker_budget.clone(),
             read_cache_budget: self.read_cache_budget.clone(),
             member_read_workers: Arc::clone(&self.member_read_workers),
