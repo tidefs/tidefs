@@ -14992,6 +14992,10 @@ data without retention. After the source returned, quorum still reported
 the exact lost reader grant and refused a distinct writer. The clean-return
 control also passed. No runtime, cluster budget, or fencing policy changed.
 
+**Taken — Pool cache delivery: account for local Linux FUSE snapshot exports
+in the shared host RAM policy.** Verify contention with a live Pool mount
+and exact snapshot bytes when retention is denied. No authority changes.
+
 Managed Linux ublk readers now lock the dataset allowance on `slot-0`,
 outside its payload cell range. In the [same-dataset regression](../validation/clustered-ublk-cut/#check-the-dataset-lock-across-count-file-replacement),
 replacing only the `limit` inode let the old build admit a second cache.
