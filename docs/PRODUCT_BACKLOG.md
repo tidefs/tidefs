@@ -30734,6 +30734,12 @@ open disk, and the volume's data matched after export and reopen. This
 is fault-path evidence from debug builds and a signed loopback endpoint,
 not a production latency estimate or a test of concurrent demand.
 
+**Taken — Pool cache delivery:** rescue two adjacent frames of one aligned
+canonical ublk read with one bounded signed range from the same pinned
+auxiliary pack. Check both local routes before expanding the request and
+verify both frames and the current cut before returning bytes. No change
+to the healthy path, remote write credit, or clustered carriers.
+
 **Local ublk consults S3 only when neither local copy can serve the frame.**
 With a missing pack and a signed loopback endpoint withholding its reply,
 four exact direct reads made one range GET on the old build and none on
