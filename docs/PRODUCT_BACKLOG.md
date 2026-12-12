@@ -18974,9 +18974,11 @@ run. The quiet sibling kept its charge. An unfunded larger refill at the
 entry limit still left all three charges intact. One syscall can trigger
 replacement. Scan resistance and release performance remain unqualified.
 
-**Taken — Pool cache delivery:** charge the live positive-name cache's
-lookup table and LRU queue to the mounted inode allowance. Verify on Linux
-FUSE that name invalidation does not free credit for retained backing.
+**Shipped — charge the FUSE positive-name table and LRU queue to the mounted inode allowance.**
+On Linux FUSE, invalidating one of two replies reduced the charge from
+952 to 934 bytes: only the two copies of that name were freed. Invalidating
+the last reply released the rest without changing the sibling's charge.
+Growth refusal leaves live replies and their eviction order intact.
 
 **Shipped — charge the FUSE negative-name vector to the mounted inode allowance.**
 Name bytes are released on expiry or invalidation. The vector stays
