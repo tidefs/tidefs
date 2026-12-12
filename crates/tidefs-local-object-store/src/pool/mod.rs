@@ -10557,13 +10557,22 @@ impl Pool {
         const MAX_FRAMED_BYTES: u64 = 256 * 1024;
         let key = Self::canonical_root_key();
         let count = entries.len() + 1;
+        let roster: &[usize] = if entries.is_empty() && retirement.is_some()
+            && self.has_complete_raw_protection_mirror()
+        {
+            &[0, 1]
+        } else if self.has_single_raw_checkpoint_inventory()
+            && self.has_complete_raw_canonical_roster(IoClass::Data, key, &[0])
+            && self.devices[0].status().state == DeviceState::Online
+        {
+            &[0]
+        } else {
+            return Ok(false);
+        };
         if count > 128
-            || !self.has_single_raw_checkpoint_inventory()
-            || !self.has_complete_raw_canonical_roster(IoClass::Data, key, &[0])
             // Legacy metadata and the combined Data batch otherwise check
             // different deletion namespaces even on this common roster.
             || !self.pending_deletions.is_empty()
-            || self.devices[0].status().state != DeviceState::Online
             || self.persisted_label_epoch != Some(self.placement_epoch)
             || self.properties.low_watermark_bytes != 0
             || self.next_placement_receipt_generation == 0
@@ -10576,19 +10585,6 @@ impl Pool {
             return Ok(false);
         }
         self.ensure_writable("price combined filesystem checkpoint")?;
-        let member = &self.devices[0];
-        let Some((capacity, free)) = member.store().pool_member_append_capacity() else {
-            return Ok(false);
-        };
-        let receipts = self.placement_receipt_record_bytes()?.saturating_mul(count as u64);
-        let bodies = entries.iter().fold(0u64, |sum, (_, bytes)| {
-            sum.saturating_add(member.payload_append_cost(bytes.len() as u64))
-        });
-        let framed = bodies.saturating_add(receipts)
-            .saturating_add(member.payload_append_cost(root_len as u64));
-        if framed > MAX_FRAMED_BYTES {
-            return Ok(false);
-        }
         // Use the ordinary root planner so framing, current Store work and
         // fail-closed predecessor checks agree with execution. Charge all
         // input bodies and receipts, even if some exact receipts are reused.
@@ -10596,37 +10592,52 @@ impl Pool {
             key, len: root_len, predecessor: None, placement: None,
             protected_data: Some(protected_data),
         };
-        let left = (|| {
+        let remaining = (|| {
             // Cold writable reopen burns the old receipt ceiling. The
             // ordinary publisher may extend it; this planner charges the
             // marker (and its possible seal gap) before quoting the root.
-            let mut credit = self.batch_member_credit(IoClass::Data, &[0], count, true)?;
-            self.reserve_root_append(&mut plan, &[0], &mut credit)?;
-            Ok(credit[&0])
+            let mut credit = self.batch_member_credit(IoClass::Data, roster, count, true)?;
+            self.reserve_root_append(&mut plan, roster, &mut credit)?;
+            Ok(credit)
         })();
-        match left {
-            Ok(left) => {
-                let Some(spent) = free.checked_sub(left)
-                    .and_then(|spent| spent.checked_add(bodies))
-                    .and_then(|spent| spent.checked_add(retirement.unwrap_or(0))) else { return Ok(false) };
-                let available = data_append_credit(capacity, free);
-                let Some(total) = spent.checked_add(protected_data) else { return Ok(false) };
-                // Every appended record consumes at least a zero-payload
-                // frame. Check the combined sequence frontier, not just the
-                // retirement prefix, without assuming receipt reuse.
-                let fits_prefix = retirement.is_none() || {
-                    let store = member.store();
-                    let record_bound = spent / LocalObjectStore::checked_record_total_len_u64(0);
-                    store.can_append_raw_deletion_prefix(spent)
-                        && store.raw_member_next_record()
-                            .and_then(|next| next.checked_add(record_bound))
-                            .is_some_and(|end| end < u64::MAX)
-                };
-                Ok(plan.predecessor.is_some() && total <= available && fits_prefix)
-            }
-            Err(StoreError::NoSpace) => Ok(false),
-            Err(error) => Err(error),
+        let remaining = match remaining {
+            Ok(remaining) => remaining,
+            Err(StoreError::NoSpace) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if plan.predecessor.is_none() {
+            return Ok(false);
         }
+        let receipts = self.placement_receipt_record_bytes()?.saturating_mul(count as u64);
+        Ok(roster.iter().all(|idx| {
+            let member = &self.devices[*idx];
+            let store = member.store();
+            let Some((capacity, free)) = store.pool_member_append_capacity() else {
+                return false;
+            };
+            let bodies = entries.iter().fold(0u64, |sum, (_, bytes)| {
+                sum.saturating_add(member.payload_append_cost(bytes.len() as u64))
+            });
+            if bodies.saturating_add(receipts)
+                .saturating_add(member.payload_append_cost(root_len as u64)) > MAX_FRAMED_BYTES
+            {
+                return false;
+            }
+            let Some(spent) = remaining.get(idx).and_then(|left| free.checked_sub(*left))
+                .and_then(|spent| spent.checked_add(bodies))
+                .and_then(|spent| spent.checked_add(retirement.unwrap_or(0))) else { return false; };
+            let Some(total) = spent.checked_add(protected_data) else { return false; };
+            // Every appended record consumes at least a zero-payload frame.
+            // Bound the combined sequence frontier without assuming receipt reuse.
+            let fits_prefix = retirement.is_none() || {
+                let record_bound = spent / LocalObjectStore::checked_record_total_len_u64(0);
+                store.can_append_raw_deletion_prefix(spent)
+                    && store.raw_member_next_record()
+                        .and_then(|next| next.checked_add(record_bound))
+                        .is_some_and(|end| end < u64::MAX)
+            };
+            total <= data_append_credit(capacity, free) && fits_prefix
+        }))
     }
 
     /// Prepare a root's immutable objects and publish the planned root under
@@ -12913,8 +12924,8 @@ impl Pool {
         self.try_raw_retirement(keys, permits_payload, None)
     }
 
-    /// Admit the exact set on one raw member only if its subsequent queue
-    /// checkpoint can also fit. Accept already absent subjects only by the
+    /// Admit the exact set only if its successor checkpoint also fits. A
+    /// complete raw mirror supports root-only successors. Accept already absent subjects only by the
     /// strict read and after excluding pending handoffs. The caller must
     /// retain the same owner and publish those exact dependencies before
     /// starting other mutation.
@@ -12950,13 +12961,13 @@ impl Pool {
             return Ok(Vec::new());
         };
         let mirror = roster.len() == 2;
-        let minimum = if mirror { 2 } else { 1 };
+        let minimum = if mirror && checkpoint.is_none() { 2 } else { 1 };
         if !(minimum..=MAX_DELETIONS).contains(&keys.len()) {
             return Ok(Vec::new());
         }
         self.ensure_writable("batch raw deletions")?;
         self.validate_receipt_generation_high_water()?;
-        if checkpoint.is_some() && (mirror || !self.pending_deletions.is_empty()) {
+        if checkpoint.is_some() && !self.pending_deletions.is_empty() {
             return Ok(Vec::new());
         }
         let mut absent = Vec::new();
@@ -12982,10 +12993,12 @@ impl Pool {
             let (payload, receipt) = match self.get_with_current_receipt(IoClass::Data, key) {
                 Ok(Some(live)) => live,
                 Ok(None) if checkpoint.is_some() => {
-                    // The roster has one exact current copy slot. The strict
-                    // read checked receipt and payload absence, and no pending
-                    // handoff can have hidden a still-present version.
-                    if ![key, placement_receipt_object_key(key)].into_iter().all(|k| unique.insert(k)) {
+                    // A retry can follow durable deletion but precede the
+                    // cursor checkpoint. Do not equate a split pair with absence.
+                    let names = [key, placement_receipt_object_key(key)];
+                    if !names.into_iter().all(|k| unique.insert(k)
+                        && roster.iter().all(|&idx| self.devices[idx].store().location_of(k).is_none()))
+                    {
                         return Ok(Vec::new());
                     }
                     absent.push(key);

@@ -2897,7 +2897,7 @@ impl PoolRuntime {
             .sum()
     }
 
-    /// The local singleton can fund a deletion and its successor cursor.
+    /// Admit cursor work on a raw singleton or a complete direct mirror.
     /// Idle work must not spend any outstanding foreground append credit.
     pub fn has_mounted_volume_reclaim_work(&self) -> bool {
         !self.root.volume_reclaim_cursors.is_empty()
@@ -2907,7 +2907,8 @@ impl PoolRuntime {
             && self.pending_payload.total() == 0
             && !self.publication_requires_reopen()
             && !self.pool.is_read_only()
-            && self.pool.has_single_raw_checkpoint_inventory()
+            && (self.pool.has_single_raw_checkpoint_inventory()
+                || self.pool.has_complete_raw_protection_mirror())
     }
 
     /// Advance one bounded prefix of an already selected release plan.
