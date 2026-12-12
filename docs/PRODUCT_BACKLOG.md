@@ -4784,14 +4784,6 @@ refused to mount. The whole member stayed unchanged; FUSE reopened the
 same file and checked its bytes and modes. Evidence manifest SHA-256:
 `1c579d025ba61b8c774c0bdab19f105ed670adf4872da46c4795c94df41df974`.
 
-**Taken — session b851, M3 native authenticated transaction envelope.**
-Under the same whole-member custody, verify the authenticated superblock
-and logical transaction manifest. Require current placement receipts,
-including per-page receipts for a paged manifest. Bind the metadata to the
-selected filesystem ID, root generation and transaction. Exercise the
-ordinary FUSE-to-native member handoff and require refusal if any required
-object cannot be verified. No root dentry until namespace validation.
-
 **Native authenticated transaction envelope.**
 `tidefs/tidefs@56eacb9d41615afb0ec00c4885bd96468f085e0f` verifies the
 receipt-backed superblock and logical manifest selected by the authenticated
@@ -4802,6 +4794,16 @@ matched its contents and modes. The fixture covered an inline manifest;
 paged manifests still need carrier coverage. The kernel still publishes no
 namespace. Evidence manifest SHA-256:
 `7684ef84e8689abd10e0dffe5e22c3182e631dc0c686e3c9cd634e01e11aa8b7`.
+
+**Taken — session b851, M3 native named filesystem read-only namespace.**
+Validate inode pages, allocation and directory edges against the selected
+transaction under the held member. Refuse an unreplayed intent log and
+namespace features that cannot be represented. Keep custody until unmount
+if a namespace is published. Test an ordinary FUSE-written directory and
+file through a real read-only native mount and hand the unchanged member
+back to FUSE. Also reject damage to the selected namespace without opening
+a canonical mount or repairing on read. Writable and headless ownership
+are separate.
 
 **Open: independent native Pool ownership.** The current canonical kernel
 validation carrier owns a single mount, not an independently imported Pool.
