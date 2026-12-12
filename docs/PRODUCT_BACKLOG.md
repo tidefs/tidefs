@@ -445,6 +445,13 @@ This does not qualify clustered resize or physical power loss.
 
 Work in connected operator flows. Land scoped, tested commits on `master` by normal non-forced fast-forward; after concurrent work lands, reconcile and retest the affected paths. A task may carry a short checklist here when it helps coordination. Don't recreate a ticket or PR gate around each commit. GitHub numbers below are migration provenance, not a workflow dependency, and their administrative closure does not mean the underlying work shipped.
 
+**Taken — session 926a, coalesce two live local authoritative bank packs.**
+Use the existing canonical ublk Pool owner, job socket, immutable bank and
+retained-root marks. Try a bounded merge into an unused slot, then test a
+fresh tier allocation that needs the released capacity on the original
+attachment. Verify exact live and snapshot bytes in a separate recovery.
+No format change, remote locator, shared named mount or write claim.
+
 **Canonical ublk can restart at the same job-socket path.**
 `999c82c96` keeps a per-name lock and a second link to the socket inode in
 an operator-owned private directory. It replaces only a socket matching
