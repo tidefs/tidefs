@@ -548,6 +548,19 @@ Proof.
     exists (edit :: staged). simpl. now rewrite Rest, Content.
 Qed.
 
+(* A fully covered local read needs neither a media lease nor owner admission. *)
+Definition local_pending_reply (local : bool) block edits :=
+  if local then read_pending_blocks block edits else None.
+
+Theorem local_pending_reply_uses_only_admitted_bytes local block edits bytes :
+  local_pending_reply local block edits = Some bytes ->
+  local = true /\ exists staged, edits = map Some staged /\
+    bytes = concat (map (staged_read_bytes block) staged).
+Proof.
+  destruct local; [|discriminate]. intros H. split; [reflexivity|].
+  now apply pending_block_read_requires_exact_coverage.
+Qed.
+
 (* Standalone range dispatch uses the same bounded plan as mounted ublk.
    A plan holds the exact leases until materialization. Failed plan/read
    results are not data; the fallback reacquires the guarded Pool path. *)
