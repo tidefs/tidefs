@@ -770,3 +770,49 @@ fixture changed; the runtime did not.
 | Fixture revision | `77306df2ef9b67de43e76183b7dea00dc4a55ab3` |
 | Fixture bytes | `22cb5e5ad797c74f8d9bcc26aa2c70c08e1e567d952556e056d2f38b84ab1d67` |
 | Three paired runs | `0b876e4d3035493aa69d114a3a5b7560b0f4281f694b69f0c117af660b9d74d2` |
+
+## Open, read, and close costs
+
+The two-client latency gap spans `pread` and pathname open/close.
+Comparing the bytes in the fixture costs about the same on both
+systems. Keep these costs separate when evaluating a worker change.
+
+| Ordinary open/read/close, two clients | Open, µs | `pread`, µs | Compare, µs | Close, µs |
+| --- | ---: | ---: | ---: | ---: |
+| TideFS hosted first unit, two slots | 183 | 692 | 75 | 188 |
+| TideFS native, 128 KiB allocation | 677 | 798 | 77 | 140 |
+| OpenZFS direct, 128 KiB records | 97 | 513 | 75 | 24 |
+
+Each entry is the median of six per-run means over sixteen files.
+These are per-request elapsed times, with possible overlap across
+clients. They are not additive throughput contributions. The 72
+untraced runs used the same single-member file-backed comparison as the
+[width bracket](#two-slot-performance). Every request returned exact
+bytes and every pool reopened byte-exact. OpenZFS counted sixteen
+direct reads and 2 MiB per run.
+
+Opening all sixteen files before issuing reads changed the route. At
+both client counts, separate traces showed two sealed first-unit
+requests with all files held open, versus sixteen with ordinary
+open/read/close. The ordinary root reserves two distinct inode views.
+It does not publish a view for another inode while both are occupied.
+The two completion slots are a separate bound. The remaining reads
+succeeded without the host service. Their mixed-route latency cannot
+isolate hosted `pread` from open/close.
+
+Before widening this route, move eligibility away from the lifetime of
+unrelated idle open files. Bound views and generation pins by admitted
+work, retain exact handle and generation checks, and keep metadata
+selection off the FUSE dispatcher when it needs I/O. Use sixteen held-open
+files at depth two as the routing regression: require sixteen sealed
+requests and sixteen exact replies with no extra simultaneous pins.
+Keep the ordinary bracket as a separate matched performance check.
+Internal handoff and worker phase costs have not been attributed yet.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Candidate runtime | `fd2c49cd8a4b7ac4ebf836a9f7faa7cc560a74da` |
+| Fixture revision | `4f1124fa2ab7f95e5013b92c57ca0a0052b3bf55` |
+| 72 duration rows | `827bb0887a5ef2ecd6a8a00076cf3e202ef78dcf1ba0f07b0293171f2a837eb7` |
+| Four routing controls | `ecb4d2cb76cf35679b823571250aad36fff562c3a19727b4cc16873bfdb9bcd9` |
+| Final fixture smoke bracket | `d7081db92f6d021ba3d88841467130adeb239c12f64b6b1509d48ad45a782a21` |

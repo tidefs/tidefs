@@ -11362,9 +11362,12 @@ The peer read completed before the interrupted transfer resumed.
 returned exact bytes through the host workers while the hosted append
 was held. A rename stayed blocked; a second Pool synced independently.
 
-**Taken — shared execution redesign:** isolate first-read time from
-pathname open and close against matched OpenZFS, and use that result to
-scope the next private host read optimization.
+**Private mounted trial — held-open routing limit.** The [read
+phase comparison](../validation/performance/hosted-singleton/AUTHENTICATED-READ-CARRIER.md#open-read-and-close-costs)
+found two hosted reads out of sixteen when all sixteen files stayed
+open, versus sixteen out of sixteen with open/read/close. This is a
+read-view eligibility limit, separate from the two completion slots.
+The ordinary latency gap spans both `pread` and open/close.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
