@@ -607,12 +607,13 @@ framework is a deliverable.
      of the other, degraded scrub counts and no writable open. Repeat with
      damaged common evidence and require refusal, not rollback.
 2. **Preserve promises through loss and policy change.** Requires the first
-   task. **Taken — session six, design and model only:** specify when a
-   live upgrade can report mirrored coverage despite overlapping writes
-   and pinned snapshots. No claim on repair, carrier or placement code.
-   Extend [protection coverage](../proofs/local-root/DatasetProtection.v)
-   through activation and retirement. Cut each migration phase with a snapshot
-   and a concurrently edited range. Remove the disk holding a weaker sibling.
+   task. Implement the [live upgrade walk](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#finish-a-live-upgrade-without-restarting-the-walk)
+   for files and volumes. Check cursor progress against a full dependency
+   walk after a concurrent overwrite, split and attempted snapshot restore
+   behind the cursor. Cut before and after each selection, including zero
+   remaining entries before activation. Require the old promise until the
+   switch and no early reclaim of pinned bytes. Extend the [model](../proofs/local-root/PolicyUpgrade.v)
+   through retirement. Remove the disk holding a weaker sibling.
    Verify the protected sibling, explicit loss of the weaker one, safe refusal
    on uncertain shared state, and exact old snapshot or clone references.
    Exercise replacement and scrub before reporting convergence.

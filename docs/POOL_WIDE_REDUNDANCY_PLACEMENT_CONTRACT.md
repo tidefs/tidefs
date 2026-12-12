@@ -336,6 +336,46 @@ Show the blocking constraint, affected views and remaining migration work.
   constraints or use separate objects. Recompute the common obligation only
   when the last dependent reference leaves.
 
+### Finish a live upgrade without restarting the walk
+
+For the first one-copy to two-copy trial, pin the exact live root at prepare.
+Walk its immutable dependencies in a deterministic order, including maps,
+receipts and replay. Persist a bounded traversal cursor under the selected
+transition, not a second list of every block. Bind the walk to the dataset,
+source root, target revision and topology. Drain prior writers or prove that
+their pending installs obey the transition. Charge the pinned graph and
+the peak overlap. If that cannot fit, refuse before starting.
+
+The cursor separates old references already settled from those still to
+check. Enforce two rules at the common publication boundary:
+
+1. A live edit may keep an exact current reference or remove it. Any new
+   reference must satisfy both policies, even if it reuses old bytes through
+   a clone, replay or deduplication. Reattaching an old snapshot reference
+   behind the cursor counts as new. Do not equate references by digest alone.
+2. Advance only after checking that the exact occurrence now meets the target
+   or no longer belongs to the live view. Use a stable logical key and
+   version, not a physical page slot. Replacing a parent does not establish
+   that its children disappeared. When a map splits, prove that all retained
+   slices remain tracked or qualify them as new. Select the cursor with the
+   changed root or later against its verified successor, never ahead of it.
+
+Suppose a snapshot holds block `x` and a worker copies `x` while the writer
+replaces it with `y`. Reject the stale install. Check `y` under both policies.
+The live walk can now pass `x`; the snapshot still owns its old copy. Restoring
+`x` without qualifying it would make an empty cursor lie about coverage.
+
+[PolicyUpgrade.v](../proofs/local-root/PolicyUpgrade.v) proves that every
+unqualified live occurrence stays in the unvisited suffix across arbitrary
+such edits. At the end, the live view and retained views satisfy their own
+loss cases **provided** common dependencies cover the target and retained
+views remain protected. The proof assumes complete enumeration, stable
+reference identity, correct admission checks and fixed failure domains.
+It does not prove a disk cursor or worker progress. Stop on lost evidence or
+topology change. Recheck shared coverage and physical health before selecting
+activation. Until that selection, report the old policy as active, even at
+zero remaining entries. Report snapshot protection and reclaim separately.
+
 A topology change is not a policy edit. Check the projected loss envelope
 for planned evacuation, rebuild, and rebalancing before removing the old
 target. On actual loss, report diminished protection, preserve the original
