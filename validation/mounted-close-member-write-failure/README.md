@@ -1,4 +1,4 @@
-# Mounted close errors from a raw member write or barrier
+# Mounted close errors from a raw member write, barrier, or readback
 
 Run as root on a disposable Linux QA guest with FUSE, a C compiler and a
 fresh scratch parent. Use an installed, dynamically linked `tidefsctl`:
@@ -6,6 +6,7 @@ fresh scratch parent. Use an installed, dynamically linked `tidefsctl`:
 ```sh
 bash validation/mounted-close-member-write-failure/run.sh /path/to/tidefsctl /path/to/scratch write
 bash validation/mounted-close-member-write-failure/run.sh /path/to/tidefsctl /path/to/scratch barrier
+bash validation/mounted-close-member-write-failure/run.sh /path/to/tidefsctl /path/to/scratch tail
 bash validation/mounted-close-member-write-failure/run.sh /path/to/tidefsctl /path/to/scratch complete-cut
 bash validation/mounted-close-member-write-failure/run.sh /path/to/tidefsctl /path/to/scratch torn-cut
 ```
@@ -25,6 +26,11 @@ file's distinctive bytes. The buffered write must succeed in all cases:
   client kills the owner. A fresh mount checks the earlier acknowledged
   guard twice and confirms the refused create is absent. It does not
   require the unsynchronized target entry to survive or disappear.
+- `tail` lets the write and member barrier succeed, then changes one byte
+  of the raw append terminator before the batch readback. The fixture
+  confirms that the readback saw the changed byte. Close reports `EIO` and
+  the same operations fail before reopen. Both fresh writable passes
+  recover the acknowledged guard.
 
 - `complete-cut` and `torn-cut` first sync an empty target and its parent
   directory. The interposer persists either the entire append including
@@ -40,8 +46,9 @@ specific byte images and lose the owner; they do not model physical
 power loss or establish recovery at every split point. The scratch
 directory keeps logs; a successful trial removes its member image.
 
-Two repetitions of all four cases passed on Linux `7.0.0-44-generic`
-with ext4 on the guest's dedicated SSD-backed disk. The complete write
+Two repetitions of the `write`, `barrier`, `complete-cut`, and `torn-cut`
+cases passed on Linux `7.0.0-44-generic` with ext4 on the guest's dedicated
+SSD-backed disk. The complete write
 was 5,762 bytes. Both cut modes returned `ECONNABORTED` to the caller.
 
 | Item | Pin |

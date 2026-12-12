@@ -2,13 +2,14 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 set -euo pipefail
 if [[ $# -lt 2 || $# -gt 3 || $EUID != 0 ]]; then
-    echo "usage (root on a disposable Linux QA guest): $0 TIDEFSCTL SCRATCH_PARENT [write|barrier|complete-cut|torn-cut]" >&2
+    echo "usage (root on a disposable Linux QA guest): $0 TIDEFSCTL SCRATCH_PARENT [write|barrier|tail|complete-cut|torn-cut]" >&2
     exit 2
 fi
 stage=${3:-write}
 case $stage in
     write) injected=S8_INJECTED_PWRITE64 ;;
     barrier) injected=S8_INJECTED_MEMBER_BARRIER ;;
+    tail) injected=S8_INJECTED_POST_SYNC_STOP ;;
     complete-cut|torn-cut) injected=S8_INJECTED_CLOSE_CUT ;;
     *) echo "unknown member failure stage: $stage" >&2; exit 2 ;;
 esac
@@ -66,6 +67,7 @@ rc=0; wait "$worker" || rc=$?; worker=
 test "$rc" = 137
 test "$(grep -c '^S8_INJECTED_' "$work/fault.log")" = 1
 grep "^$injected " "$work/fault.log"
+if [[ $stage == tail ]]; then grep -x S8_OBSERVED_POST_SYNC_RANGE "$work/fault.log"; fi
 umount -- "$mountpoint"; ! ismounted
 export_owner(){
     timeout -k 5 30 "$ctl" pool export "$pool"

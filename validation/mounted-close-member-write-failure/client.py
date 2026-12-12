@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 stage, kind, mount, *owner = sys.argv[1:]
-assert stage in {'write', 'barrier', 'complete-cut', 'torn-cut'}
+assert stage in {'write', 'barrier', 'tail', 'complete-cut', 'torn-cut'}
 cut = stage in {'complete-cut', 'torn-cut'}
 root = Path(mount)
 assert root.is_mount()
@@ -47,7 +47,7 @@ elif kind == 'write':
     guard.write_bytes(contents['guard'])
     sync(guard)
     sync(root, os.O_RDONLY | os.O_DIRECTORY)
-    if stage == 'barrier':
+    if stage in {'barrier', 'tail'}:
         # Open before injection so the probes exercise the actual sync calls.
         guard_fd = os.open(guard, os.O_RDONLY)
         dir_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
@@ -81,7 +81,11 @@ elif kind == 'write':
         expect_eio('directory fsync before reopen', lambda: os.fsync(dir_fd))
         expect_eio('independent create before reopen',
                    lambda: os.open(nxt, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
-    os.kill(int(owner[0]), signal.SIGKILL)
+    pidfd = os.pidfd_open(int(owner[0]))
+    try:
+        signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+    finally:
+        os.close(pidfd)
 else:
     assert kind == 'verify' or (cut and kind == 'verify-rewrite')
     expected = contents if stage == 'write' else {'guard': contents['guard']}
