@@ -10449,7 +10449,7 @@ impl LocalObjectStore {
         }
         let mut omitted_keys = Vec::new();
         let mut retired_live_pair = false;
-        let mut retired_rebuild_history = false;
+        let mut retired_mirror_pair = false;
         for &(key, receipt) in unreachable {
             // Pair removal is indivisible. Do not orphan any held birth or
             // consume a lower queue row without its own release evidence.
@@ -10471,7 +10471,12 @@ impl LocalObjectStore {
                 _ => false,
             };
             if !eligible { continue; }
-            retired_rebuild_history |= receipts.len() == 2;
+            // The Pool supplies a witness for a current pair verified on
+            // both members. An absent pair can finish a queue entry, but
+            // cannot justify moving retained data to make that entry fit.
+            if !retired_mirror_pair && !receipts.is_empty() {
+                retired_mirror_pair = receipts.len() == 2 || mirror_omissions.contains_key(&key);
+            }
             for k in [key, receipt] {
                 retired_live_pair |= projected.remove(&k).is_some();
                 projected_index.remove(&k);
@@ -10580,10 +10585,10 @@ impl LocalObjectStore {
                 // this copy, not an already absent queue acknowledgement.
                 (credit(direct) < raw_span::ACTIVATION_DATA_FLOOR)
                     .then_some(overhead + raw_span::ACTIVATION_DATA_FLOOR)
-            } else if retired_rebuild_history && direct < minimum {
-                // The survivor carries the old and current receipts. If a
-                // direct inventory would shrink its append window, allow
-                // the existing bounded copy budget only for strict growth.
+            } else if retired_mirror_pair && direct < minimum {
+                // Either member can need the bounded copy budget, even
+                // after the last pre-rebuild receipt is gone. Require
+                // strict growth rather than spending existing room.
                 minimum.checked_add(1)
             } else {
                 None

@@ -504,6 +504,33 @@ space each cycle. On a small host cap the batch and planning memory. With
 many writers measure time waiting for the common publisher. Faster price
 lookups do not help if each deletion still holds it across device I/O.
 
+#### Keep both append windows usable after replacement
+
+A file reservation can stall long after a blank replacement has caught up.
+On a copy of the stopped pair from the `30f06751` workload, the mounted
+checkpoint at `51b18fe3` nominated 1,724 names and 982 file entries. The
+survivor and replacement had 6,161,858 and 6,648,492 bytes of append space.
+The direct plans left 5,623,808 and 6,115,328 bytes. Both refused, correctly.
+Neither batch contained a payload with two receipt generations: the
+special case for old survivor receipts cannot make later batches progress.
+
+Use the [same strict growth rule](../../proofs/local-root/GrantAppendWindow.v)
+when a member actually retires a pair verified on both members. The Pool
+still checks reachability, both receipts and both plans for a shared name.
+The Store may stage whole unpinned records within its existing copy limit
+when the direct plan would shrink the window. An absent pair alone cannot
+pay for this work. Do not spend the peer's room, count an unselected gap,
+or change the on-disk recovery protocol. Extra copying can occupy the
+publisher and saturate a small disk; retain the per-frontier attempt limit.
+
+Compare the same stopped pair before and after the change. Require growth
+on both sides, cold reads with exact receipts and no movement of pins.
+A quiet or refusing peer must still prevent a split retirement. Reject the
+mechanism for the full workload if it just shifts the refusal: repeat the
+96 MiB FUSE and ublk run through both cuts and check both grants and the
+volume. Compare sync cost and refill against the healthy mirror at the
+same durability before drawing any throughput conclusion.
+
 #### Reserve space for repeated cuts during replay
 
 An edit can fit on the leader and still strand a returning voter. The

@@ -44,3 +44,30 @@ Proof.
 Qed.
 Print Assumptions rebuild_copy_requires_retirement.
 Print Assumptions rebuild_growth_preserves_payable_window.
+
+(* After the Store has checked pins and exact slot histories, a live
+   candidate has one receipt or an authenticated survivor history. A
+   witness on its own (for example during replay) is not retirement. *)
+Definition mirror_retirement (live survivor witnessed : bool) :=
+  andb live (orb survivor witnessed).
+
+Theorem mirror_growth_needs_a_live_pair live survivor witnessed direct current floor :
+  rebuild_floor (mirror_retirement live survivor witnessed) direct current = Some floor ->
+  live = true /\ (survivor = true \/ witnessed = true) /\ direct < current /\ floor = S current.
+Proof.
+  intro H. apply rebuild_copy_requires_retirement in H.
+  destruct live, survivor, witnessed; simpl in H; intuition discriminate.
+Qed.
+
+Theorem current_pair_restores_payable_window direct current next stop reserve receipts demand :
+  direct < current -> S current <= next -> payable current stop reserve receipts demand ->
+  rebuild_floor (mirror_retirement true false true) direct current = Some (S current) /\
+  current < next /\ payable next stop reserve receipts demand.
+Proof.
+  intros Hdirect Hnext Hpay.
+  assert (Hfloor : rebuild_floor (mirror_retirement true false true) direct current = Some (S current)).
+  { unfold rebuild_floor. rewrite (proj2 (Nat.ltb_lt direct current) Hdirect). reflexivity. }
+  split; [exact Hfloor|]. eapply rebuild_growth_preserves_payable_window; eassumption.
+Qed.
+Print Assumptions mirror_growth_needs_a_live_pair.
+Print Assumptions current_pair_restores_payable_window.
