@@ -311,7 +311,7 @@ def check_warmed_mapping(member, disk, at, leaf):
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -335,6 +335,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
     arm, held, release = (row / name for name in ("arm", "held", "release"))
     os.mkfifo(release, 0o600)
     gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
+    extra_sync_gate = None
     interposer = row / "stall.so"
     sp.run([
         "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
@@ -573,6 +574,20 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
 
         if flush_pair:
             del probed_env['TIDEFS_TEST_STALL_READ']  # Hold the clean member sync, not a read.
+            sync_arm, sync_held, sync_gate = arm, held, gate
+            if hold_pair_map:
+                allocation, _ = allocation_positions(image, payload('primary'))
+                node, _ = map_positions(image, allocation)
+                node_offset = row / 'pair-map-offset'
+                node_offset.write_text(str(node))
+                sync_arm, sync_held, sync_release = (row / f'sync-{name}' for name in ('arm', 'held', 'release'))
+                os.mkfifo(sync_release, 0o600)
+                sync_gate = extra_sync_gate = os.open(sync_release, os.O_RDWR | os.O_NONBLOCK)
+                probed_env.update(TIDEFS_TEST_SYNC_ARM=str(sync_arm),
+                                  TIDEFS_TEST_SYNC_READY=str(sync_held),
+                                  TIDEFS_TEST_SYNC_RELEASE=str(sync_release),
+                                  TIDEFS_TEST_STALL_MANIFEST='volume-map',
+                                  TIDEFS_TEST_STALL_MAP_OFFSET=str(node_offset))
             if hold_pair_encoding:
                 encoding = row / 'encoding'
                 encoding.mkdir()
@@ -597,19 +612,41 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             blocker = start_actor('guard', devices['guard'], 1, mode='flush-clean')
             before = [max(pool_root_generations(path)) for path in images]
             assert len(set(before)) == 1, before
-            arm.touch(exist_ok=False)
+            sync_arm.touch(exist_ok=False)
             start(blocker)
             deadline = time.monotonic() + 5
-            while not held.exists() and time.monotonic() < deadline:
+            while not sync_held.exists() and time.monotonic() < deadline:
                 time.sleep(.01)
-            assert held.exists(), 'clean guard FLUSH did not hold the owner'
+            assert sync_held.exists(), 'clean guard FLUSH did not hold the owner'
             start(first)
             start(second)
             assert not select([first.stdout, second.stdout], [], [], .25)[0], 'early FLUSH reply'
             if hold_pair_encoding:
                 (encoding / 'arm').touch(exist_ok=False)
-            os.write(gate, b'g')
+            if hold_pair_map:
+                arm.touch(exist_ok=False)
+            os.write(sync_gate, b'g')
+            if hold_pair_map:
+                os.close(sync_gate)
+                extra_sync_gate = None
             synced(blocker)
+            if hold_pair_map:
+                deadline = time.monotonic() + 5
+                while not held.exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                assert held.exists(), 'pair did not read the exact primary map'
+                blocker = start_actor('guard', devices['guard'], 1, mode='flush-clean')
+                start(blocker)
+                overlap = bool(select([blocker.stdout], [], [], 1.5)[0])
+                assert not select([first.stdout, second.stdout], [], [], 0)[0], 'pair replied before map release'
+                assert max(pool_root_generations(image)) == before[0], 'pair selected before map release'
+                if overlap:
+                    synced(blocker)
+                os.write(gate, b'g')
+                if not overlap:
+                    synced(blocker)
+                print('third export FLUSH ' + ('overlapped the held map read' if overlap else 'waited'), flush=True)
+                assert overlap == require_overlap
             if hold_pair_encoding:
                 deadline = time.monotonic() + 5
                 while not (encoding / 'claimed').exists() and time.monotonic() < deadline:
@@ -880,6 +917,11 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         )
         print("exact direct bytes after clean reopen", flush=True)
     finally:
+        if extra_sync_gate is not None:
+            try:
+                os.write(extra_sync_gate, b'g')
+            finally:
+                os.close(extra_sync_gate)
         try:
             os.write(gate, b"g")
         except OSError:
@@ -960,7 +1002,12 @@ if __name__ == "__main__":
                             help='start both participants without a committed map')
         parser.add_argument('--hold-pair-encoding', action='store_true',
                             help='gate pair preparation on an instrumented build')
+        parser.add_argument('--hold-pair-map', action='store_true',
+                            help='hold the exact primary map during a populated singleton FLUSH pair')
         args = parser.parse_args()
+        if args.hold_pair_map and (args.flush_pair != 'success' or args.first_flush_pair
+                                   or args.hold_pair_encoding or args.pair_mirror):
+            parser.error('--hold-pair-map needs a populated singleton --flush-pair success without an encoder hold')
         if args.first_flush_pair and (not args.flush_pair or args.pair_mirror or args.unseeded_primary):
             parser.error('--first-flush-pair needs a singleton --flush-pair probe')
         if args.hold_pair_encoding and args.flush_pair != 'success':
@@ -994,7 +1041,7 @@ if __name__ == "__main__":
                 or args.flush_primary or args.fault_flush_map or args.exhaust_while_pinned
                 or args.absent_leaf or args.mapped_hole or args.primary_blocks != 1):
             parser.error('--edit-primary requires a leaf or copy hold and --write-sibling on a populated 4 KiB range')
-        if (args.flush_pair or args.cold_receipts) and ((args.require_overlap and not args.hold_pair_encoding)
+        if (args.flush_pair or args.cold_receipts) and ((args.require_overlap and not (args.hold_pair_encoding or args.hold_pair_map))
                 or args.primary_blocks != 1 or args.hold_volume_map
                 or args.hold_volume_leaf or args.hold_allocation_receipt or args.check_range_fallback
                 or args.mapped_hole or args.absent_leaf or args.flush_primary or args.fault_flush_map
@@ -1036,4 +1083,4 @@ if __name__ == "__main__":
             args.fault_flush_map, args.flush_pair, args.cold_receipts, args.edit_primary,
             args.edit_map_level or args.flush_map_level,
             args.pair_mirror, pair_boundary, args.pending_read, args.hold_edit_copy, args.unseeded_primary,
-            args.first_flush_pair, args.hold_pair_encoding)
+            args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map)
