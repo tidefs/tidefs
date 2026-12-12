@@ -25,7 +25,7 @@ def until(predicate, witness, timeout=5):
         time.sleep(.01)
 
 
-def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed_out):
+def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed_out, interrupt):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '42' * 32
@@ -114,7 +114,7 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
                        for point in points]
             guard = (request(0, 'read-loss') if read_progress else None) if owner_loss else request(0, 'read')
             mutation = request(0, 'rename') if read_progress and not owner_loss else None
-            a = request(0, 'deadline' if timed_out else 'owner-loss' if owner_loss else 'sync')
+            a = request(0, 'deadline' if timed_out else 'owner-loss' if owner_loss else 'interrupt' if interrupt else 'sync')
             b = request(1, 'sync')
             for process in (a, b):
                 process.stdin.write(b'w')
@@ -210,7 +210,24 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
                 return
             if not read_progress:
                 assert not select([guard.stdout], [], [], .25)[0]
-            os.write(gate, b'g')
+            if interrupt:
+                # Wait until the actor has entered the actual fsync syscall.
+                def in_sync():
+                    return Path(f'/proc/{a.pid}/wchan').read_text() in ('request_wait_answer', 'fuse_simple_request')
+
+                until(in_sync, a, timeout=1)
+                a.send_signal(signal.SIGUSR1)
+                assert not select([a.stdout], [], [], .2)[0], 'interrupt freed custody before the release'
+                os.write(gate, b'g')
+                expect(a, b'interrupted\n')
+                # The live buffer remains intact. Retry without an interrupt
+                # through the ordinary fsync and check persistence on reopen.
+                a.stdin.write(b'r')
+                a.stdin.flush()
+                expect(a, b'retry synced\n')
+                print('interrupted fsync joined its worker; retry synced on the same live owner', flush=True)
+            else:
+                os.write(gate, b'g')
             assert a.wait(timeout=5) == 0 and b.wait(timeout=5) == 0 and peer.exists()
             if not read_progress:
                 expect(guard, b'exact\n')
@@ -257,13 +274,27 @@ def actor(operation, path):
     disconnected = (errno.ENOTCONN, errno.ECONNABORTED, errno.EIO)
     try:
         print('open', flush=True)
-        if operation in ('sync', 'owner-loss', 'deadline'):
+        if operation in ('sync', 'owner-loss', 'deadline', 'interrupt'):
             assert sys.stdin.buffer.read(1) == b'w'
             assert os.write(fd, PAYLOAD) == len(PAYLOAD)
             print('staged', flush=True)
         assert sys.stdin.buffer.read(1) == b'g'
+        if operation == 'interrupt':
+            import ctypes
+            signal.signal(signal.SIGUSR1, lambda *_: None)
+            signal.siginterrupt(signal.SIGUSR1, True)
+            sync = ctypes.CDLL(None, use_errno=True).fsync
+            sync.argtypes = [ctypes.c_int]
+            sync.restype = ctypes.c_int
         print('issued', flush=True)
-        if operation == 'owner-loss':
+        if operation == 'interrupt':
+            # Python's os.fsync may retry EINTR, obscuring the kernel reply.
+            assert sync(fd) == -1 and ctypes.get_errno() == errno.EINTR
+            print('interrupted', flush=True)
+            assert sys.stdin.buffer.read(1) == b'r'
+            os.fsync(fd)
+            print('retry synced', flush=True)
+        elif operation == 'owner-loss':
             try:
                 os.fsync(fd)
             except OSError as error:
@@ -312,10 +343,13 @@ if __name__ == '__main__':
     parser.add_argument('--owner-loss', action='store_true')
     parser.add_argument('--read-progress', action='store_true')
     parser.add_argument('--deadline', action='store_true')
+    parser.add_argument('--interrupt', action='store_true')
     args = parser.parse_args()
+    if args.interrupt and (not args.read_progress or args.owner_loss or args.width != 2):
+        parser.error('the interrupt row uses two workers and --read-progress without --owner-loss')
     if args.deadline and not (args.owner_loss and args.read_progress):
         parser.error('the deadline row also requires --owner-loss and --read-progress')
     if args.owner_loss and args.width != 2:
         parser.error('the owner-loss row needs B to sync before A is released')
     scenario(args.cli.resolve(strict=True), args.provider.resolve(strict=True),
-             args.scratch.resolve(strict=True), args.width, args.owner_loss, args.read_progress, args.deadline)
+             args.scratch.resolve(strict=True), args.width, args.owner_loss, args.read_progress, args.deadline, args.interrupt)
