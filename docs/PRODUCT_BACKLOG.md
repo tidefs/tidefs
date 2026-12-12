@@ -33320,6 +33320,11 @@ requests and voter control refusal, not Pool/journal apply, frame residency,
 or the guest block carrier. Keep fresh quorum checks and never retry a
 posted receive or SEND.
 
+**Taken — Pool cache delivery: preserve a witnessed block's resident
+fragment when its missing peer fragment fits.** Scope: managed Linux ublk
+sink retention and a two-frame RXE regression after a mixed-block read.
+No source, voter, authority, transport, or cache-limit change.
+
 **Taken — session nine (within #2719):** trace the cold-read failure in
 `96271eb87` before orderly handoff. The reader got Linux EIO at sector 0
 while the source was waiting before SEND. Voter pair and witness lookups,
