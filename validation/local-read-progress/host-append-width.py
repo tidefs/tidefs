@@ -64,7 +64,7 @@ def scenario(cli, provider_bin, scratch, width):
         def request(index, operation):
             program = {
                 'sync': 'import os,sys; f = os.open(sys.argv[1], os.O_RDWR); os.fsync(f); os.close(f)',
-                'read': 'import sys; sys.stdout.buffer.write(open(sys.argv[1], "rb").read())',
+                'read': 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest(), flush=True)',
             }[operation]
             point = points[index] / ('payload' if operation == 'sync' else 'guard')
             process = sp.Popen(['python3', '-c', program, point], stdout=sp.PIPE, env=env)
@@ -92,6 +92,10 @@ def scenario(cli, provider_bin, scratch, width):
             until((sockets / 'append-write').is_socket, provider)
             active = [mount(i, 'active', hosted=True) for i in range(2)]
             assert active[0].pid != active[1].pid
+            # A fresh stat of a mounted root can wait behind its sync. Pin
+            # the fixture's fusectl paths before it starts either writer.
+            waiting = [Path(f'/sys/fs/fuse/connections/{os.minor(point.stat().st_dev)}/waiting')
+                       for point in points]
             for i in range(2):
                 staged.append((points[i] / 'payload').open('rb+', buffering=0))
                 assert staged[-1].write(PAYLOAD) == len(PAYLOAD)
@@ -99,10 +103,9 @@ def scenario(cli, provider_bin, scratch, width):
             until(held.is_file, a)
             guard = request(0, 'read')
             b = request(1, 'sync')
-            minor = os.minor(points[1].stat().st_dev)
+            until(lambda: int(waiting[0].read_text()) >= 2, guard, timeout=2)
             if width == 1:
-                queue = Path(f'/sys/fs/fuse/connections/{minor}/waiting')
-                until(lambda: int(queue.read_text()) > 0, b, timeout=2)
+                until(lambda: int(waiting[1].read_text()) > 0, b, timeout=2)
                 time.sleep(.3)
                 assert not peer.exists() and b.poll() is None
             else:
@@ -111,7 +114,8 @@ def scenario(cli, provider_bin, scratch, width):
             assert a.poll() is None and guard.poll() is None
             os.write(gate, b'g')
             assert a.wait(timeout=5) == 0 and b.wait(timeout=5) == 0 and peer.exists()
-            assert guard.communicate(timeout=5)[0] == GUARD and guard.returncode == 0
+            assert guard.communicate(timeout=5)[0].strip() == hashlib.sha256(GUARD).hexdigest().encode()
+            assert guard.returncode == 0
             print(f'width={width}: B {"waited for release" if width == 1 else "synced before release"}; A guard waited', flush=True)
             for f in staged:
                 f.close()
