@@ -169,3 +169,36 @@ data and commit a synced write. A second boot without the NVMe controller
 opens the exact committed root read-only and verifies both written blocks
 and a hole. This exercises the Linux carrier and device-loss fallback,
 not physical NVMe performance or power loss.
+
+## Exercise a Pool-selected local pack on ordinary named ublk
+
+The ignored `storage_backend::pack_ublk_test::selected_local_pack_funds_a_new_write_on_original_named_ublk_fd`
+carrier in `tidefs-block-volume-adapter-daemon` uses an isolated Linux guest with
+ublk, a private fs-verity ext4 mount, and two independent disposable raw members.
+Build the test with `--features ublk-host,tidefs-pool-runtime/root-sync-fault`.
+In the guest set `TIDEFS_TEST_ISOLATED_UBLK=1` and point
+`TIDEFS_TEST_NAMED_PACK_MOUNT`, `TIDEFS_TEST_NAMED_PACK_CONTROL_MEMBER`, and
+`TIDEFS_TEST_NAMED_PACK_MEMBER` at the mount and the raw members. Do not run
+these cuts on an existing Pool. Each cut uses fresh images. Stop QEMU with
+`SIGKILL` at the indicated marker, then boot the same images with the same mode
+and the marker's payload in `TIDEFS_TEST_NAMED_PACK_WITNESS`.
+
+| `TIDEFS_TEST_NAMED_PACK_CUT` | Stop at | What the live carrier checks |
+| --- | --- | --- |
+| `retire-custody` | `NAMED-PACK-CUSTODY-CUT` | Replace a selected victim's staging entry and unlink its old staging name after verifying the pack ranges for that exact raw retirement. Confirm the original ublk descriptor still reads the victim after the raw birth is gone. |
+| `1` | `NAMED-PACK-CUT` | Compare with an equal-capacity unmoved control that reaches `ENOSPC`. Confirm address overlap with a retired birth, another acknowledged allocation, and all live bytes on the original descriptor. |
+
+Require the same witness in `NAMED-PACK-COLD` and a passing test in the second
+boot. The cold test checks the recovered root, exact live and snapshot bytes,
+and the absence of the retired raw birth. These tests cut the guest, not
+physical power to the backing media.
+
+The Pool links the held, sealed inode into its private `.selected` directory,
+syncs the inode and both directories, and checks cold reachability and inode
+identity before publishing the root. Selected reads never fall back to the
+staging name. [`VolumeHandleRetirement.v`](../../proofs/local-root/VolumeHandleRetirement.v)
+checks the inode equality decision used here and models independent bindings
+for selected and staging entries. This assumes the backing filesystem honors
+hard-link and directory-sync semantics and that only the Pool owner controls
+`.selected`. It does not guard against privileged tampering with that private
+namespace or qualify pack unlink, coalescing, or mirror performance.

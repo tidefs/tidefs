@@ -533,6 +533,8 @@ pub struct PoolVolumeBackend {
     geometry: BlockDeviceGeometry,
     read_only: bool,
     clustered_authority: Option<ClusteredPoolVolumeAuthority>,
+    #[cfg(all(test, target_os = "linux", feature = "ublk-host"))]
+    pack_test_requests: Option<pack_ublk_test::Requests>,
 }
 
 impl PoolVolumeBackend {
@@ -683,6 +685,8 @@ impl PoolVolumeBackend {
             geometry,
             read_only,
             clustered_authority: None,
+            #[cfg(all(test, target_os = "linux", feature = "ublk-host"))]
+            pack_test_requests: None,
         })
     }
 
@@ -892,7 +896,10 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
     }
 
     fn maintain_writer_authority(&mut self) -> Result<(), BackendError> {
-        self.maintain_clustered_authority()
+        self.maintain_clustered_authority()?;
+        #[cfg(all(test, target_os = "linux", feature = "ublk-host"))]
+        pack_ublk_test::step(self);
+        Ok(())
     }
 
     fn read_blocks(
@@ -1649,6 +1656,10 @@ impl UblkIoBackend for UblkIoFileImageBackend {
         self.apply_range(BlockVolumeRequestClass::WriteZeroes, byte_offset, byte_len)
     }
 }
+
+#[cfg(all(test, target_os = "linux", feature = "ublk-host"))]
+#[path = "storage_backend/pack_ublk_test.rs"]
+mod pack_ublk_test;
 
 #[cfg(test)]
 mod ublk_io_backend_tests {

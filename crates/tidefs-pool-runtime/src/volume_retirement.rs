@@ -32,6 +32,8 @@ fn mounted_release_protection(
                 held.add_volume(&runtime.pool, root, false)?;
             }
         }
+        protected.verify_pack_ranges(&runtime.pool)?;
+        held.verify_pack_ranges(&runtime.pool)?;
         Ok((protected.keys, held.keys))
     };
     match scan() {
@@ -200,6 +202,12 @@ fn select(
     for &pin in &detached {
         held.add_volume(&runtime.pool, pin, false)?;
     }
+    if !detached.is_empty() {
+        // Keep the existing guard before mounted cursor publication. The
+        // standalone owner already deferred detached views above.
+        protected.verify_pack_ranges(&runtime.pool)?;
+        held.verify_pack_ranges(&runtime.pool)?;
+    }
     // A selected graph can nominate its own later retirement when it stops
     // retaining a key. The detached keys have no such future root.
     let mut unowned: BTreeSet<_> = held.keys.difference(&protected.keys).copied().collect();
@@ -265,9 +273,14 @@ fn select(
         },
     )?;
     let Some(selection) = selection else { return Ok(None); };
-    historical.keys.retain(|key| !protected.keys.contains(key));
+    historical.keys.retain(|key| include!("named_raw_candidate.inc"));
     let files: Vec<_> = files.iter().copied().filter(|key| !protected.keys.contains(key)).collect();
-    Ok(Some(selection.select(&historical.keys, latest, &files, permits_file_payload)?))
+    Ok(Some(selection.select(&historical.keys, latest, &files, permits_file_payload, |pool| -> RetirementScanResult<()> {
+        if detached.is_empty() {
+            protected.verify_pack_ranges(pool)?;
+        }
+        Ok(())
+    })?))
 }
 
 enum VolumeRetirementScanError {
@@ -294,16 +307,28 @@ struct DatasetRetirementGraph {
     keys: BTreeSet<ObjectKey>,
     volume_roots: BTreeSet<ObjectKey>,
     seen: BTreeMap<ObjectKey, [u8; 32]>,
+    packs: BTreeSet<(ObjectKey, u16, u16, [u8; 32])>,
 }
 
 impl DatasetRetirementGraph {
     fn new(key_limit: usize) -> Self {
-        Self { key_limit, keys: BTreeSet::new(), volume_roots: BTreeSet::new(), seen: BTreeMap::new() }
+        Self { key_limit, keys: BTreeSet::new(), volume_roots: BTreeSet::new(), seen: BTreeMap::new(), packs: BTreeSet::new() }
     }
 
     fn nominate(&mut self, key: ObjectKey) -> RetirementScanResult<()> {
         if self.keys.insert(key) && self.keys.len() > self.key_limit {
             return Err(VolumeRetirementScanError::Deferred);
+        }
+        Ok(())
+    }
+
+    fn verify_pack_ranges(&self, pool: &Pool) -> RetirementScanResult<()> {
+        #[cfg(target_os = "linux")]
+        pool.verify_named_pack_allocations(&self.packs)?;
+        #[cfg(not(target_os = "linux"))]
+        if !self.packs.is_empty() {
+            let _ = pool;
+            return Err(PoolRuntimeError::InvalidVolume("selected pack requires Linux").into());
         }
         Ok(())
     }
@@ -414,7 +439,18 @@ impl DatasetRetirementGraph {
                 continue;
             };
             for span in volume_ranges::decode(&leaf)? {
-                self.nominate(span.reference.object_key)?;
+                if let Some(page) = span.pack_page {
+                    // Collect exact ranges now; read their bytes at admission.
+                    if !historical && self.packs.insert((
+                        span.reference.object_key, page, span.object_blocks, span.reference.digest,
+                    )) {
+                        if self.packs.len() > self.key_limit.min(MOUNTED_RELEASE_SCAN_LIMIT) {
+                            return Err(VolumeRetirementScanError::Deferred);
+                        }
+                    }
+                } else {
+                    self.nominate(span.reference.object_key)?;
+                }
             }
         }
         Ok(())

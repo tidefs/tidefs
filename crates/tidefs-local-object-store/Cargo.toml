@@ -49,11 +49,13 @@ zstd = { version = "0.13", default-features = false }
 tracing = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
+tidefs-linux-fsverity = { path = "../tidefs-linux-fsverity" }
 tidefs-pool-scan = { workspace = true }
 
 [features]
 default = []
+root-sync-fault = []
 cluster-import = ["dep:tidefs-cluster"]
 distributed-repair = [
     "cluster-import",

@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! Bounded named-volume movement through the ordinary Pool publisher.
+
+use super::*;
+
+impl PoolRuntime {
+    /// Select a local directory for this plain singleton Pool. Once selected,
+    /// its path cannot be removed or replaced by an ordinary property edit.
+    pub fn configure_named_pack_directory(&mut self, path: &Path) -> Result<()> {
+        self.check_named_pack_owner()?;
+        let path = volume_pack_path(path.as_os_str().as_encoded_bytes())?;
+        match &self.root.pack_directory {
+            Some(selected) if *selected == path => return Ok(self.pool.verify_named_pack_directory()?),
+            Some(_) => return Err(PoolRuntimeError::InvalidVolume("pack directory already selected")),
+            None => {}
+        }
+        let mut next = self.root.clone();
+        next.generation = next_generation(next.generation)?;
+        next.pack_directory = Some(path.clone());
+        self.pool.open_named_pack_directory(&path)?;
+        let result = (|| {
+            let probe = self.pool.probe_named_pack_directory();
+            include!("named_pack_admission.inc");
+            self.pool.verify_named_pack_directory()?;
+            self.publish_administrative_root(next)
+        })();
+        if result.is_err() && !self.publication_requires_reopen() {
+            self.pool.close_unselected_named_pack_directory();
+        }
+        result
+    }
+
+    fn check_named_pack_owner(&self) -> Result<()> {
+        self.ensure_publishable()?;
+        if self.pool.is_read_only() || !self.can_protect_ordinary_root()
+            || self.root.replicated_volume.is_some() || self.pending_metadata.is_some()
+        {
+            return Err(PoolRuntimeError::InvalidVolume(
+                "named packs need an eligible writable local singleton Pool with settled metadata",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl PoolVolume {
+    /// Copy the selected raw allocations of one leaf into one sealed pack and
+    /// advance this same live writer. Ordinary snapshots and unrelated pinned
+    /// views retain their old graphs. Ordinary named retirement, not the pack
+    /// writer, decides when the old raw births can be physically reclaimed.
+    pub fn move_named_pack(&mut self, runtime: &mut PoolRuntime, chunk: u64) -> Result<bool> {
+        runtime.check_named_pack_owner()?;
+        self.claim.check_owner(runtime, self.dataset_id)?;
+        self.check_flush_predecessor(runtime, false)?;
+        let (path, ..) = runtime.root.catalog.get_by_id(&self.dataset_id)
+            .ok_or(PoolRuntimeError::StaleVolumeHandle(self.dataset_id))?;
+        if runtime.root.pack_directory.is_none()
+            || volume_read_only_from_catalog(&runtime.root.catalog, &path)?
+            || !self.dirty_ranges.is_empty()
+        {
+            return Err(PoolRuntimeError::InvalidVolume("pack move requires a configured clean writable volume"));
+        }
+        if chunk >= self.root.geometry.chunk_count() {
+            return Err(PoolRuntimeError::Bounds);
+        }
+        let map_level = self.root.geometry.map_level();
+        let Some(leaf) = lookup_volume_map(&runtime.pool, self.root.map_root, map_level, chunk)? else {
+            return Ok(false);
+        };
+        let mut spans = volume_leaf_spans(&runtime.pool, leaf)?;
+        let mut bytes = Vec::new();
+        let mut pages = BTreeMap::new();
+        let mut moved = Vec::new();
+        for (index, span) in spans.iter().copied().enumerate() {
+            if span.pack_page.is_some() {
+                continue;
+            }
+            let binding = (span.reference.object_key, span.reference.digest, span.object_blocks);
+            let page = if let Some(&page) = pages.get(&binding) {
+                page
+            } else {
+                let page = (bytes.len() / volume_ranges::BLOCK) as u16;
+                if page + span.object_blocks > volume_map_wire::MAX_PACK_BLOCKS {
+                    continue;
+                }
+                let (payload, receipt) = runtime.pool
+                    .get_with_current_receipt(DeviceIoClass::Data, span.reference.object_key)?
+                    .ok_or(PoolRuntimeError::CorruptRoot("pack source has no current receipt"))?;
+                if receipt.payload_digest != span.reference.digest {
+                    return Err(PoolRuntimeError::CorruptRoot("pack source digest differs"));
+                }
+                bytes.extend(check_volume_span_length(span, payload)?);
+                pages.insert(binding, page);
+                page
+            };
+            moved.push((index, page));
+        }
+        if moved.is_empty() {
+            return Ok(false);
+        }
+        let prepared = runtime.pool.prepare_named_pack(&bytes)?;
+        let pack = prepared.key();
+        // Validation-only cut after destination custody, before any successor
+        // root dependencies or selectors are written.
+        #[cfg(feature = "root-sync-fault")]
+        if std::env::var("TIDEFS_TEST_NAMED_PACK_CUT").as_deref() == Ok("staged") {
+            println!("NAMED-PACK-STAGED {pack}");
+            loop { std::thread::park(); }
+        }
+        for (index, page) in moved {
+            spans[index].pack_page = Some(page);
+            spans[index].reference.object_key = pack;
+        }
+        let mut objects = Vec::new();
+        let leaf = prepare_volume_leaf(self.dataset_id, &spans, &mut objects);
+        let map = prepare_volume_map(
+            &mut VolumeMapSource::Guarded(&runtime.pool), self.dataset_id,
+            self.root.map_root, map_level, &[(chunk, leaf)], &mut objects,
+        )?;
+        let EncodedVolumeRoot { root, reference, bytes } =
+            self.encode_successor(next_generation(self.root.generation)?, map);
+        objects.push((reference.object_key, bytes));
+        let entries = objects.iter().map(|(key, payload)| (*key, payload.as_slice())).collect::<Vec<_>>();
+        let next = runtime.next_dataset_root(reference)?;
+        runtime.validate_root_publication(&next)?;
+        let credit = runtime.held_administrative_payload_bytes()?;
+        #[cfg(feature = "root-sync-fault")]
+        if std::env::var("TIDEFS_TEST_NAMED_PACK_CUT").as_deref() == Ok("pack-publication") {
+            let fixture = runtime.root.pack_directory.as_ref().unwrap().parent().unwrap();
+            if !fixture.join("publication-resume").exists() {
+                std::fs::write(fixture.join("publication-prepared"), pack.to_string()).unwrap();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                while !fixture.join("publication-resume").exists() {
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+        }
+        runtime.pool.secure_prepared_named_pack(&prepared)?;
+        // The isolated Linux crash carrier pauses at the actual raw selector
+        // I/O; armed only after successful pack preparation and validation.
+        #[cfg(feature = "root-sync-fault")]
+        if std::env::var("TIDEFS_TEST_NAMED_PACK_CUT").as_deref() == Ok("selector") {
+            println!("NAMED-PACK-SUCCESSOR {}:{pack}", reference.object_key);
+            std::fs::File::create("/arm").expect("arm isolated selector crash test");
+        }
+        #[cfg(feature = "root-sync-fault")]
+        if std::env::var("TIDEFS_TEST_NAMED_PACK_CUT").as_deref() == Ok("uncertain") {
+            println!("NAMED-PACK-SUCCESSOR {}:{pack}", reference.object_key);
+            runtime.fail_next_root_sync_for_test(std::io::Error::other("injected pack publication completion failure"));
+        }
+        runtime.publish_root_with_required_dependencies(next, &entries, Some(credit))?;
+        self.root = root;
+        self.committed_reference = reference;
+        self.read_pin.advance(reference);
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    // The test runner supplies a private directory on mounted, fs-verity
+    // enabled ext4. tmpfs and an unqualified host root are not substitutes.
+    #[test]
+    fn selected_pack_reads_live_and_cold_without_falling_back() {
+        let Some(mount) = std::env::var_os("TIDEFS_TEST_NAMED_PACK_MOUNT") else {
+            eprintln!("skipped: supply a mounted fs-verity filesystem");
+            return;
+        };
+        let dir = tempfile::tempdir_in(mount).unwrap();
+        let packs = tempfile::tempdir_in(dir.path()).unwrap();
+        std::fs::set_permissions(packs.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let media = dir.path().join("device.img");
+        let mut owner = crate::tests::runtime(dir.path());
+        let id = crate::tests::create_volume(&mut owner, "volume", 11);
+        let mut writer = owner.open_volume("volume").unwrap();
+        let old = vec![0x21; 16 * 4096];
+        let live = vec![0x4e; 16 * 4096];
+        writer.write_blocks(&owner, 0, &old).unwrap();
+        writer.flush(&mut owner).unwrap();
+        owner.create_volume_snapshot("volume@old").unwrap();
+        let pinned = owner.open_volume("volume").unwrap();
+        drop(writer);
+        let mut writer = owner.open_volume_export("volume").unwrap();
+        writer.write_blocks(&owner, 0, &live).unwrap();
+        writer.flush(&mut owner).unwrap();
+        let before = *owner.dataset_root(id).unwrap();
+        owner.configure_named_pack_directory(packs.path()).unwrap();
+        assert!(writer.move_named_pack(&mut owner, 0).unwrap());
+        assert_ne!(*owner.dataset_root(id).unwrap(), before);
+        assert!(!writer.move_named_pack(&mut owner, 0).unwrap());
+        assert_eq!(writer.read_blocks(&owner, 0, 16).unwrap(), live);
+        assert_eq!(pinned.read_blocks(&owner, 0, 16).unwrap(), old);
+        let pack = std::fs::read_dir(packs.path().join(".selected")).unwrap().next().unwrap().unwrap().path();
+        let hidden = packs.path().join("withheld");
+        std::fs::rename(&pack, &hidden).unwrap();
+        assert!(writer.read_blocks(&owner, 0, 16).is_err());
+        assert_eq!(pinned.read_blocks(&owner, 0, 16).unwrap(), old);
+        std::fs::rename(&hidden, &pack).unwrap();
+        writer.write_blocks(&owner, 1, &[0x35; 4096]).unwrap();
+        writer.flush(&mut owner).unwrap();
+        let mut expected = live;
+        expected[4096..8192].fill(0x35);
+        assert_eq!(writer.read_blocks(&owner, 0, 16).unwrap(), expected);
+        drop(pinned);
+        drop(writer);
+        drop(owner);
+        let cold = PoolRuntime::open_block_devices_read_only(
+            dir.path(), &[media], "tank", PoolRedundancyPolicy::default(), &StoreOptions::default(),
+        ).unwrap();
+        assert_eq!(cold.open_volume("volume").unwrap().read_blocks(&cold, 0, 16).unwrap(), expected);
+        let (_, _, snapshot) = cold.open_volume_snapshot("volume@old").unwrap();
+        let root = decode_volume_root(&load_immutable_object(&cold.pool, snapshot.source_reference).unwrap()).unwrap();
+        let leaf = lookup_volume_map(&cold.pool, root.map_root, root.geometry.map_level(), 0).unwrap().unwrap();
+        let mut actual = vec![0; old.len()];
+        read_volume_spans(&cold.pool, &volume_leaf_spans(&cold.pool, leaf).unwrap(), 0, &mut actual).unwrap();
+        assert_eq!(actual, old);
+    }
+
+    #[test]
+    #[ignore = "requires mounted fs-verity and a fixed-capacity raw member"]
+    fn selected_packs_can_retire_raw_payload_births_at_pressure() {
+        use volume_ranges::{BLOCK, BLOCKS, PAYLOAD_BLOCKS};
+        let mount = std::env::var_os("TIDEFS_TEST_NAMED_PACK_MOUNT").expect("mounted fs-verity ext4");
+        let dir = tempfile::tempdir_in(mount).unwrap();
+        let packs = tempfile::tempdir_in(dir.path()).unwrap();
+        std::fs::set_permissions(packs.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let media = dir.path().join("member.img");
+        std::fs::File::create(&media).unwrap().set_len(16 * 1024 * 1024).unwrap();
+        let members = [media];
+        let mut owner = PoolRuntime::open_block_devices(
+            dir.path(), &members, "tank", PoolRedundancyPolicy::default(), &StoreOptions::default(),
+        ).unwrap();
+        let id = DatasetId::from_bytes([61; 16]);
+        owner.create_volume(
+            "vol", id, 256 * VOLUME_CHUNK_SIZE as u64, Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local,
+        ).unwrap();
+        let mut initial = owner.open_volume("vol").unwrap();
+        initial.write_blocks(&owner, 0, &[0x79; BLOCK]).unwrap();
+        initial.flush(&mut owner).unwrap();
+        drop(initial);
+        owner.create_volume_snapshot("vol@first").unwrap();
+        owner.configure_named_pack_directory(packs.path()).unwrap();
+        let mut writer = owner.open_volume_export("vol").unwrap();
+        let raw_location = |owner: &PoolRuntime, writer: &PoolVolume, chunk| {
+            let leaf = lookup_volume_map(&owner.pool, writer.root.map_root, writer.root.geometry.map_level(), chunk).unwrap().unwrap();
+            let span = volume_leaf_spans(&owner.pool, leaf).unwrap()[0];
+            assert!(span.pack_page.is_none());
+            let key = span.reference.object_key;
+            (key, owner.pool.raw_primary_store().location_of(key).unwrap())
+        };
+        let mut victims = Vec::new();
+        for chunk in 1..=64u64 {
+            writer.write_blocks(&owner, chunk * u64::from(BLOCKS), &vec![chunk as u8; PAYLOAD_BLOCKS * BLOCK]).unwrap();
+            writer.flush(&mut owner).unwrap();
+            victims.push(raw_location(&owner, &writer, chunk));
+        }
+        for chunk in 1..=64u64 {
+            assert!(writer.move_named_pack(&mut owner, chunk).unwrap());
+        }
+        for chunk in 65..256u64 {
+            owner.checkpoint_standalone_raw_retirement().unwrap();
+            let block = chunk * u64::from(BLOCKS);
+            let data = vec![chunk as u8; PAYLOAD_BLOCKS * BLOCK];
+            match writer.write_blocks(&owner, block, &data) {
+                Err(PoolRuntimeError::PhysicalNoSpace { .. }) => break,
+                other => other.unwrap(),
+            }
+            writer.flush(&mut owner).unwrap();
+            let (_, fresh) = raw_location(&owner, &writer, chunk);
+            if let Some((old, prior)) = victims.iter().find(|(old, prior)| {
+                owner.pool.raw_retirement_slots_empty(*old)
+                    && fresh.payload_offset < prior.payload_offset + prior.payload_len
+                    && prior.payload_offset < fresh.payload_offset + fresh.payload_len
+            }) {
+                eprintln!("chunk {chunk}: retired {old} at {} and filled that range at {}", prior.payload_offset, fresh.payload_offset);
+                assert_eq!(writer.read_blocks(&owner, 0, 1).unwrap(), [0x79; BLOCK]);
+                for sample in 1..=chunk {
+                    let expected = vec![sample as u8; PAYLOAD_BLOCKS * BLOCK];
+                    assert_eq!(writer.read_blocks(&owner, sample * u64::from(BLOCKS), PAYLOAD_BLOCKS as u64).unwrap(), expected);
+                }
+                return;
+            }
+        }
+        let absent = victims.iter().filter(|(key, _)| owner.pool.raw_retirement_slots_empty(*key)).count();
+        panic!("none of {absent}/{} retired pack sources was reused; raw pressure {:?}", victims.len(), owner.pool.raw_member_next_records());
+    }
+}

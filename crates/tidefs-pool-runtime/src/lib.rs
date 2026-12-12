@@ -38,6 +38,8 @@ use tidefs_local_object_store::{
 
 mod replicated_volume;
 mod volume_ranges;
+#[cfg(target_os = "linux")]
+mod volume_packs;
 mod volume_retirement;
 mod volume_scrub;
 pub use volume_scrub::{VolumeScrub, VolumeScrubReport};
@@ -556,6 +558,7 @@ struct CanonicalPoolRoot {
     filesystem_reclaim_indexes: BTreeMap<DatasetId, [u8; 32]>,
     file_reservations: FileReservations,
     volume_reclaim_cursors: Vec<VolumeReclaimCursor>,
+    pack_directory: Option<PathBuf>,
     replicated_volume: Option<replicated_volume::Binding>,
     member_next_records: BTreeMap<[u8; 16], u64>,
 }
@@ -706,6 +709,7 @@ impl PoolRuntime {
                     file_reservations: FileReservations::default(),
                     filesystem_reclaim_indexes: BTreeMap::new(),
                     volume_reclaim_cursors: Vec::new(),
+                    pack_directory: None,
                     replicated_volume: None,
                     member_next_records: BTreeMap::new(),
                 },
@@ -713,6 +717,18 @@ impl PoolRuntime {
         validate_catalog_root_types(&root.catalog, &root.dataset_roots)?;
         pool.verify_raw_member_next_records(&root.member_next_records)?;
         replicated_volume::verify_head(&pool, &root)?;
+        #[cfg(target_os = "linux")]
+        let pool = {
+            let mut pool = pool;
+            if let Some(directory) = &root.pack_directory {
+                pool.open_named_pack_directory(directory)?;
+            }
+            pool
+        };
+        #[cfg(not(target_os = "linux"))]
+        if root.pack_directory.is_some() {
+            return Err(PoolRuntimeError::InvalidVolume("selected pack directory requires Linux"));
+        }
         for reference in root.dataset_roots.values().copied() {
             let bytes = load_immutable_object(&pool, reference)?;
             if reference.kind == DatasetRootKind::Volume {
@@ -3442,6 +3458,11 @@ impl PoolRuntime {
 
     fn validate_root_publication(&self, next: &CanonicalPoolRoot) -> Result<()> {
         self.ensure_publishable()?;
+        if next.pack_directory.is_some() && next.replicated_volume.is_some() {
+            return Err(PoolRuntimeError::InvalidVolume(
+                "local pack custody cannot be combined with a voter binding",
+            ));
+        }
         validate_catalog_root_types(&next.catalog, &next.dataset_roots)?;
         if let Some(old) = self.root.replicated_volume {
             let new = next.replicated_volume.ok_or(PoolRuntimeError::CorruptRoot(
@@ -4354,7 +4375,7 @@ struct VolumeReadPlan {
 fn volume_span_read_binding(span: &volume_ranges::Span) -> Option<(ObjectKey, [u8; 32], u64)> {
     use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
     let len = usize::from(span.object_blocks) * BLOCK;
-    (len <= PAYLOAD_BLOCKS * BLOCK)
+    (span.pack_page.is_none() && len <= PAYLOAD_BLOCKS * BLOCK)
         .then_some((span.reference.object_key, span.reference.digest, len as u64))
 }
 
@@ -6072,6 +6093,7 @@ impl PoolVolume {
                         count: end - start,
                         offset,
                         object_blocks: object_blocks as u16,
+                        pack_page: None,
                         reference,
                     }),
                 );
@@ -6322,6 +6344,17 @@ fn append_volume_dependencies(pool: &mut Pool, objects: &[(ObjectKey, Vec<u8>)])
 }
 
 fn load_volume_span(pool: &Pool, span: volume_ranges::Span) -> Result<Vec<u8>> {
+    if let Some(page) = span.pack_page {
+        #[cfg(target_os = "linux")]
+        return Ok(pool.read_named_pack_allocation(
+            span.reference.object_key, page, span.object_blocks, span.reference.digest,
+        )?);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = page;
+            return Err(PoolRuntimeError::InvalidVolume("selected pack requires Linux"));
+        }
+    }
     check_volume_span_length(span, load_immutable_ref(pool, span.reference)?)
 }
 
@@ -6365,7 +6398,7 @@ fn copy_volume_spans(
     let mut ordered = spans.iter();
     if spans.len() > 2 {
         grouped.extend_from_slice(spans);
-        grouped.sort_unstable_by_key(|span| (span.reference.object_key, span.reference.digest));
+        grouped.sort_unstable_by_key(|span| (span.reference.object_key, span.pack_page, span.reference.digest));
         ordered = grouped.iter();
     }
     let mut reference = None;
@@ -6373,10 +6406,11 @@ fn copy_volume_spans(
     for &span in ordered {
         // Group the reads only: each slice still targets its original offset.
         // At most one authenticated payload is kept, and never across requests.
-        if reference != Some(span.reference) {
+        let binding = (span.reference, span.pack_page);
+        if reference != Some(binding) {
             drop(payload);
             payload = load(span)?;
-            reference = Some(span.reference);
+            reference = Some(binding);
         }
         if payload.len() != usize::from(span.object_blocks) * block {
             return Err(PoolRuntimeError::InvalidVolume(
@@ -6415,7 +6449,7 @@ fn visit_volume_root_object_keys(
 fn distinct_volume_payloads(spans: Vec<volume_ranges::Span>) -> impl Iterator<Item = volume_ranges::Span> {
     let mut verified = BTreeSet::new();
     spans.into_iter().filter(move |span| verified.insert((
-        span.reference.object_key, span.reference.digest, span.object_blocks,
+        span.reference.object_key, span.reference.digest, span.pack_page, span.object_blocks,
     )))
 }
 
@@ -6432,7 +6466,9 @@ fn visit_volume_map_object_keys(
             visit(child.object_key);
             for span in distinct_volume_payloads(volume_leaf_spans(pool, child)?) {
                 load_volume_span(pool, span)?;
-                visit(span.reference.object_key);
+                if span.pack_page.is_none() {
+                    visit(span.reference.object_key);
+                }
             }
         } else {
             visit_volume_map_object_keys(pool, child, expected_level - 1, visit)?;
@@ -6869,7 +6905,7 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
     bytes.extend_from_slice(&(root.dataset_roots.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&(root.volume_reclaim_cursors.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&(root.member_next_records.len() as u32).to_le_bytes());
-    bytes.push(u8::from(root.replicated_volume.is_some()));
+    bytes.push(if root.pack_directory.is_some() { 2 } else { u8::from(root.replicated_volume.is_some()) });
     if version == POOL_ROOT_VERSION_RECLAIM {
         bytes.extend_from_slice(&(root.filesystem_reclaim_indexes.len() as u32).to_le_bytes());
     }
@@ -6902,13 +6938,29 @@ fn encode_pool_root(root: &CanonicalPoolRoot) -> Vec<u8> {
         bytes.extend_from_slice(id.as_bytes());
         bytes.extend_from_slice(digest);
     }
+    if let Some(directory) = &root.pack_directory {
+        bytes.extend_from_slice(directory.as_os_str().as_encoded_bytes());
+    }
     let digest = blake3::hash(&bytes);
     bytes.extend_from_slice(digest.as_bytes());
     bytes
 }
 
+fn volume_pack_path(bytes: &[u8]) -> Result<PathBuf> {
+    let path = std::str::from_utf8(bytes)
+        .map(PathBuf::from)
+        .map_err(|_| PoolRuntimeError::InvalidVolume("pack directory path must be UTF-8"))?;
+    if bytes.len() > 4096 || bytes.contains(&0) || !path.is_absolute()
+        || path.components().any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return Err(PoolRuntimeError::InvalidVolume("pack directory path must be absolute and exact"));
+    }
+    Ok(path)
+}
+
 fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
-    let wire = pool_root_wire::Root::decode(bytes).map_err(PoolRuntimeError::CorruptRoot)?;
+    let wire = pool_root_wire::Root::decode_layout(bytes, true).map_err(PoolRuntimeError::CorruptRoot)?;
+    let pack_directory = wire.pack_directory.map(volume_pack_path).transpose()?;
     let catalog = DatasetCatalog::decode(wire.catalog)?;
     let pool_properties = PropertySet::from_key_value_blob(wire.properties);
     let mut dataset_roots = BTreeMap::new();
@@ -7013,6 +7065,7 @@ fn decode_pool_root(bytes: &[u8]) -> Result<CanonicalPoolRoot> {
         filesystem_reclaim_indexes,
         file_reservations,
         volume_reclaim_cursors,
+        pack_directory,
         replicated_volume,
         member_next_records,
     };
@@ -7346,6 +7399,7 @@ mod tests {
             count: 1,
             offset,
             object_blocks: 3,
+            pack_page: None,
             reference,
         };
         let spans = [
@@ -8794,6 +8848,7 @@ mod tests {
             file_reservations: FileReservations::default(),
             filesystem_reclaim_indexes: BTreeMap::new(),
             volume_reclaim_cursors: Vec::new(),
+            pack_directory: None,
             replicated_volume: None,
             member_next_records: BTreeMap::new(),
         };

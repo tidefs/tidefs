@@ -12,6 +12,11 @@ const MAP_HEADER: usize = 13;
 const MAP_ENTRY: usize = 65;
 pub(super) const LEAF_HEADER: usize = 10;
 pub(super) const LEAF_ENTRY: usize = 72;
+// For a packed allocation the low nine bits still carry its length. The
+// remaining address bits give the first data page in the immutable pack.
+const LOCAL_PACK: u16 = 1 << 15;
+const LENGTH_MASK: u16 = (1 << 9) - 1;
+pub(crate) const MAX_PACK_BLOCKS: u16 = 64;
 
 pub(crate) const fn map_len(entries: u64) -> u64 {
     (MAP_HEADER + CHECKSUM) as u64 + MAP_ENTRY as u64 * entries
@@ -64,7 +69,7 @@ pub(crate) fn encode_leaf(
         row[..2].copy_from_slice(&span.start.to_le_bytes());
         row[2..4].copy_from_slice(&span.count.to_le_bytes());
         row[4..6].copy_from_slice(&span.offset.to_le_bytes());
-        row[6..8].copy_from_slice(&span.object_blocks.to_le_bytes());
+        row[6..8].copy_from_slice(&span.source_word()?.to_le_bytes());
         span.reference.write(&mut row[8..]);
     }
     footer.copy_from_slice(blake3::hash(body).as_bytes());
@@ -150,6 +155,9 @@ pub(crate) struct Span {
     pub(crate) count: u16,
     pub(crate) offset: u16,
     pub(crate) object_blocks: u16,
+    /// With a pack page, `reference.key` names the pack and its digest
+    /// authenticates this allocation, not the whole pack.
+    pub(crate) pack_page: Option<u16>,
     pub(crate) reference: Reference,
 }
 impl Span {
@@ -173,12 +181,27 @@ impl Span {
         }
     }
 
+    fn source_word(self) -> Option<u16> {
+        match self.pack_page {
+            None => (self.object_blocks < LOCAL_PACK).then_some(self.object_blocks),
+            Some(page) if self.object_blocks != 0
+                && page.checked_add(self.object_blocks)? <= MAX_PACK_BLOCKS =>
+            {
+                Some(LOCAL_PACK | (page << 9) | self.object_blocks)
+            }
+            Some(_) => None,
+        }
+    }
+
     fn decode(row: &[u8]) -> Self {
+        let word = u16_at(row, 6);
+        let packed = word & LOCAL_PACK != 0;
         Self {
             start: u16_at(row, 0),
             count: u16_at(row, 2),
             offset: u16_at(row, 4),
-            object_blocks: u16_at(row, 6),
+            object_blocks: if packed { word & LENGTH_MASK } else { word },
+            pack_page: packed.then_some((word & !LOCAL_PACK) >> 9),
             reference: Reference::decode(&row[8..]),
         }
     }
@@ -186,7 +209,13 @@ impl Span {
 
 pub(crate) struct Leaf<'a>(&'a [u8]);
 impl<'a> Leaf<'a> {
+    #[allow(dead_code)] // Used by native admission without pack custody.
     pub(crate) fn decode(bytes: &'a [u8]) -> Result<Self, &'static str> {
+        Self::decode_layout(bytes, false)
+    }
+
+    #[allow(dead_code)] // Used by the userspace Pool with pack custody.
+    pub(crate) fn decode_layout(bytes: &'a [u8], packs: bool) -> Result<Self, &'static str> {
         if bytes.len() < LEAF_HEADER + CHECKSUM || &bytes[..8] != LEAF_MAGIC {
             return Err("bad sparse volume leaf header");
         }
@@ -201,13 +230,11 @@ impl<'a> Leaf<'a> {
         let leaf = Self(&bytes[LEAF_HEADER..end]);
         let mut after = 0;
         for row in leaf.0.chunks_exact(LEAF_ENTRY) {
-            let start = u16_at(row, 0);
-            let count = u16_at(row, 2);
-            let offset = u16_at(row, 4);
-            let object_blocks = u16_at(row, 6);
+            let Span { start, count, offset, object_blocks, pack_page, .. } = Span::decode(row);
             if start < after
                 || count == 0
                 || object_blocks > LEAF_BLOCKS
+                || pack_page.is_some_and(|page| !packs || page + object_blocks > MAX_PACK_BLOCKS)
                 || start.checked_add(count).is_none_or(|end| end > LEAF_BLOCKS)
                 || offset
                     .checked_add(count)
@@ -222,5 +249,45 @@ impl<'a> Leaf<'a> {
 
     pub(crate) fn spans(&self) -> impl ExactSizeIterator<Item = Span> + '_ {
         self.0.chunks_exact(LEAF_ENTRY).map(Span::decode)
+    }
+}
+
+#[cfg(test)]
+mod pack_tests {
+    use super::*;
+
+    #[test]
+    fn pack_source_is_bounded_and_never_admitted_as_a_raw_reference() {
+        let packed = Span {
+            start: 5,
+            count: 2,
+            offset: 1,
+            object_blocks: 3,
+            pack_page: Some(61),
+            reference: Reference { key: [17; 32], digest: [88; 32] },
+        };
+        let mut bytes = vec![0; leaf_len(1) as usize];
+        encode_leaf(&mut bytes, [packed].into_iter()).unwrap();
+        assert!(Leaf::decode(&bytes).is_err());
+        let selected = Leaf::decode_layout(&bytes, true).unwrap().spans().next().unwrap();
+        assert_eq!(selected.pack_page, Some(61));
+        assert_eq!(selected.object_blocks, 3);
+        assert_eq!(selected.reference.key, [17; 32]);
+        assert_eq!(selected.reference.digest, [88; 32]);
+        let slice = selected.slice(6, 7);
+        assert_eq!((slice.pack_page, slice.object_blocks, slice.offset), (Some(61), 3, 2));
+
+        bytes[LEAF_HEADER + 6..LEAF_HEADER + 8]
+            .copy_from_slice(&(LOCAL_PACK | (62 << 9) | 3).to_le_bytes());
+        let n = bytes.len() - CHECKSUM;
+        let digest = blake3::hash(&bytes[..n]);
+        bytes[n..].copy_from_slice(digest.as_bytes());
+        assert!(Leaf::decode_layout(&bytes, true).is_err());
+        assert!(encode_leaf(&mut bytes, [Span { pack_page: Some(62), ..packed }].into_iter()).is_none());
+
+        let raw = Span { object_blocks: LEAF_BLOCKS, pack_page: None, ..packed };
+        encode_leaf(&mut bytes, [raw].into_iter()).unwrap();
+        assert_eq!(u16_at(&bytes[LEAF_HEADER..], 6), LEAF_BLOCKS);
+        assert!(Leaf::decode(&bytes).unwrap().spans().all(|span| span.pack_page.is_none()));
     }
 }

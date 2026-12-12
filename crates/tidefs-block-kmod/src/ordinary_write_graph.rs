@@ -61,6 +61,7 @@ fn edit_leaf(
         count: 1,
         offset: 0,
         object_blocks: 1,
+        pack_page: None,
         reference: edit,
     };
     let mut placed = false;

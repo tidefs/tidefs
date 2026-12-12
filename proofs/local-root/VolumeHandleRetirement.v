@@ -253,3 +253,138 @@ End BoundedReleasePublication.
 Print Assumptions release_chunks_preserve_candidates.
 Print Assumptions release_chunks_fit_scan.
 Print Assumptions split_release_selects_all_or_none.
+
+From Stdlib Require Import Strings.String.
+
+(* Named raw omission is a two-part check. The semantic owner walks the
+   selected graph (including snapshot targets), the live pins and durable
+   cursor plans. The exclusive raw owner checks the published ancestry and
+   reopens the configured pack path when consuming nonempty nominations.
+   Completeness of these observations and custody until selection are
+   premises, not consequences of the decision below. *)
+Definition named_raw_candidate historical protected := historical && negb protected.
+Inductive path_requirement := HasNominations | HasConfiguredPacks.
+Definition path_requirements := [HasNominations; HasConfiguredPacks].
+Definition named_raw_needs_path nominated configured :=
+  forallb (fun req => match req with
+              | HasNominations => nominated
+              | HasConfiguredPacks => configured
+              end) path_requirements.
+Definition named_raw_admit nominated configured path_ok :=
+  negb (named_raw_needs_path nominated configured) || path_ok.
+
+Theorem named_omission_requires_membership_and_custody historical selected held cursor configured path_ok :
+  named_raw_candidate historical (selected || held || cursor) = true ->
+  named_raw_admit true configured path_ok = true ->
+  historical = true /\ selected = false /\ held = false /\ cursor = false /\
+  (configured = true -> path_ok = true).
+Proof. destruct historical, selected, held, cursor, configured, path_ok; cbn; intuition discriminate. Qed.
+
+Theorem replaced_path_blocks_named_omission : named_raw_admit true true false = false.
+Proof. reflexivity. Qed.
+
+Theorem no_pack_does_not_require_a_path nominated observed :
+  named_raw_admit nominated false observed = true.
+Proof. destruct nominated; reflexivity. Qed.
+
+(* The iterator already restricts candidates to historical.keys; the first
+   Rust rule is the remaining filter. The other rule controls a fallible
+   path observation, not an already-computed boolean or an I/O retry. *)
+Definition keep_named_candidate protected := named_raw_candidate true protected.
+Theorem named_filter_exact protected : keep_named_candidate protected = negb protected.
+Proof. reflexivity. Qed.
+Redirect "named-raw-candidate" Eval vm_compute in "!protected.keys.contains(key)"%string.
+Definition path_requirement_name req := match req with
+  | HasNominations => "!named.is_empty()"%string
+  | HasConfiguredPacks => "self.named_packs.is_some()"%string
+  end.
+Redirect "named-raw-needs-path" Eval vm_compute in
+  (String.concat " && " (map path_requirement_name path_requirements)).
+
+Print Assumptions named_omission_requires_membership_and_custody.
+Print Assumptions replaced_path_blocks_named_omission.
+Print Assumptions no_pack_does_not_require_a_path.
+Print Assumptions named_filter_exact.
+
+(* The complete planner marks the plan that can consume named ancestry.
+   The separately verified file fallback cannot consume it. Neither an
+   empty named batch nor a file-only fallback requires pack payload reads. *)
+Definition named_raw_needs_ranges (named_batch nominated : bool) := named_batch && nominated.
+Definition named_raw_ranges_admit named_batch nominated all_ranges_ok :=
+  negb (named_raw_needs_ranges named_batch nominated) || all_ranges_ok.
+
+Theorem named_omission_requires_all_pack_ranges ranges_ok :
+  named_raw_ranges_admit true true ranges_ok = true -> ranges_ok = true.
+Proof. exact (fun H => H). Qed.
+
+Theorem no_named_omission_reads_no_pack_ranges named_batch :
+  named_raw_needs_ranges named_batch false = false.
+Proof. destruct named_batch; reflexivity. Qed.
+
+Theorem file_only_fallback_reads_no_pack_ranges nominated :
+  named_raw_needs_ranges false nominated = false.
+Proof. reflexivity. Qed.
+
+Redirect "named-raw-needs-ranges" Eval vm_compute in "named_batch && !named.is_empty()"%string.
+Print Assumptions named_omission_requires_all_pack_ranges.
+Print Assumptions no_named_omission_reads_no_pack_ranges.
+Print Assumptions file_only_fallback_reads_no_pack_ranges.
+
+(* An open, verified inode is reusable only for the same key. Custody and
+   fs-verity of that descriptor are I/O premises; every range is still
+   checked against its own digest. *)
+Definition pack_reopen (open : option nat) key :=
+  match open with None => true | Some previous => negb (Nat.eqb previous key) end.
+
+Theorem pack_reuse_only_same_key open key :
+  pack_reopen open key = false -> open = Some key.
+Proof.
+  destruct open as [previous|]; cbn; try discriminate.
+  now rewrite Bool.negb_false_iff, Nat.eqb_eq; intros ->.
+Qed.
+
+Theorem pack_same_key_stays_open key : pack_reopen (Some key) key = false.
+Proof. cbn. now rewrite Nat.eqb_refl. Qed.
+
+Redirect "named-pack-reopen" Eval vm_compute in
+  "file.as_ref().is_none_or(|(open, _)| *open != key)"%string.
+Print Assumptions pack_reuse_only_same_key.
+Print Assumptions pack_same_key_stays_open.
+
+(* An fd held from successful readback prevents inode-number reuse. Match
+   both fields on a fresh no-follow open beneath the verified directory. *)
+Definition pack_same_inode (held_dev held_ino named_dev named_ino : nat) :=
+  Nat.eqb held_dev named_dev && Nat.eqb held_ino named_ino.
+
+Theorem pack_publish_requires_exact_inode held_dev held_ino named_dev named_ino :
+  pack_same_inode held_dev held_ino named_dev named_ino = true ->
+  held_dev = named_dev /\ held_ino = named_ino.
+Proof. unfold pack_same_inode. now rewrite Bool.andb_true_iff, !Nat.eqb_eq. Qed.
+
+Redirect "named-pack-same-inode" Eval vm_compute in
+  "held.dev() == named.dev() && held.ino() == named.ino()"%string.
+Print Assumptions pack_publish_requires_exact_inode.
+
+(* The selected hard-link name and the preparation name are separate directory
+   entries. Once the selected entry names the prepared inode, rebinding or
+   removing the preparation entry cannot change that selected binding. *)
+Definition pack_selected_binding (selected prepared : nat) := Nat.eqb selected prepared.
+Definition change_preparation_name (selected _replacement : nat) := selected.
+
+Theorem selected_binding_ignores_preparation_name selected prepared replacement :
+  pack_selected_binding selected prepared = true ->
+  change_preparation_name selected replacement = prepared.
+Proof. unfold pack_selected_binding, change_preparation_name. now rewrite Nat.eqb_eq. Qed.
+
+Print Assumptions selected_binding_ignores_preparation_name.
+
+(* An admission probe has no authority. A successful result permits the
+   owner to attempt publication; refusal cannot call the publisher. *)
+Definition pack_directory_admission (probe_ok : bool) := probe_ok.
+
+Theorem pack_directory_admission_requires_probe probe_ok :
+  pack_directory_admission probe_ok = true -> probe_ok = true.
+Proof. exact (fun h => h). Qed.
+
+Redirect "named-pack-admission" Eval vm_compute in "probe?"%string.
+Print Assumptions pack_directory_admission_requires_probe.

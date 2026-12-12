@@ -30,6 +30,8 @@ pub(crate) struct Root<'a> {
     pub(crate) replica: Option<&'a [u8]>,
     pub(crate) member_frontiers: &'a [u8],
     pub(crate) reclaim_indexes: &'a [u8],
+    #[allow(dead_code)] // Only userspace currently admits an external pack directory.
+    pub(crate) pack_directory: Option<&'a [u8]>,
 }
 
 fn take<'a>(rest: &mut &'a [u8], n: usize) -> Result<&'a [u8], &'static str> {
@@ -50,7 +52,13 @@ fn take_rows<'a>(rest: &mut &'a [u8], n: usize, width: usize) -> Result<&'a [u8]
 }
 
 impl<'a> Root<'a> {
+    #[allow(dead_code)] // Used by native admission without pack custody.
     pub(crate) fn decode(bytes: &'a [u8]) -> Result<Self, &'static str> {
+        Self::decode_layout(bytes, false)
+    }
+
+    #[allow(dead_code)] // The native consumer does not admit pack-backed pools.
+    pub(crate) fn decode_layout(bytes: &'a [u8], packs: bool) -> Result<Self, &'static str> {
         const HEADER: usize = 8 + 2 + 8 + 4 * 5 + 1;
         if bytes.len() < HEADER + 32 || &bytes[..8] != POOL_ROOT_MAGIC {
             return Err("bad Pool-root header");
@@ -70,11 +78,10 @@ impl<'a> Root<'a> {
         let root_count = u32::from_le_bytes(read(&mut rest)?) as usize;
         let cursors = u32::from_le_bytes(read(&mut rest)?) as usize;
         let members = u32::from_le_bytes(read(&mut rest)?) as usize;
-        let has_replica = match read::<1>(&mut rest)? {
-            [0] => false,
-            [1] => true,
-            _ => return Err("invalid replicated volume presence"),
-        };
+        let [flags] = read::<1>(&mut rest)?;
+        if flags > 2 || (flags == 2 && !packs) {
+            return Err("unsupported Pool-root authority");
+        }
         let indexes = if version == POOL_ROOT_VERSION_RECLAIM {
             u32::from_le_bytes(read(&mut rest)?) as usize
         } else {
@@ -87,13 +94,21 @@ impl<'a> Root<'a> {
             properties: take(&mut rest, props_len)?,
             dataset_roots: take_rows(&mut rest, root_count, ROW_BYTES)?,
             reclaim_cursors: take_rows(&mut rest, cursors, 80)?,
-            replica: if has_replica {
+            replica: if flags == 1 {
                 Some(take(&mut rest, BINDING_BYTES)?)
             } else {
                 None
             },
             member_frontiers: take_rows(&mut rest, members, 24)?,
             reclaim_indexes: take_rows(&mut rest, indexes, 48)?,
+            pack_directory: if flags == 2 {
+                if rest.is_empty() || rest.len() > 4096 {
+                    return Err("invalid Pool pack directory length");
+                }
+                Some(core::mem::take(&mut rest))
+            } else {
+                None
+            },
         };
         if !rest.is_empty() {
             return Err("Pool-root length fields disagree");

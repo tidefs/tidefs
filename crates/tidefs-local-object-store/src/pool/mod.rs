@@ -16,6 +16,10 @@
 
 pub mod commit_group;
 pub mod transform_pipeline;
+#[cfg(target_os = "linux")]
+mod sealed_pack;
+#[cfg(target_os = "linux")]
+pub use sealed_pack::PreparedNamedPack;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -2596,6 +2600,8 @@ impl PreparedMemberReads {
 #[derive(Debug)]
 pub struct Pool {
     config: PoolConfig,
+    #[cfg(target_os = "linux")]
+    named_packs: Option<sealed_pack::Directory>,
     worker_budget: crate::worker_budget::WorkerBudget,
     #[cfg(any(feature = "distributed-repair", test))]
     parity_workers: parity_workers::ParityWorkers,
@@ -4339,21 +4345,24 @@ pub struct RawNamedRetirement<'pool> {
 impl RawNamedRetirement<'_> {
     /// A complete semantic scan may nominate immutable keys. File queue
     /// acknowledgements are returned independently of named retirement.
-    pub fn select(
+    pub fn select<E: From<StoreError>>(
         self,
         named: &BTreeSet<ObjectKey>,
         latest: Option<ObjectKey>,
         files: &[ObjectKey],
         permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
-    ) -> Result<(u64, Vec<ObjectKey>)> {
+        verify_pack_ranges: impl FnOnce(&Pool) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(u64, Vec<ObjectKey>), E> {
         if self.pool.has_single_raw_checkpoint_inventory() {
-            self.pool.select_raw_checkpoint_retirement(Some(self.canonical), named, latest, files, permits_file_payload)
+            self.pool.select_raw_checkpoint_retirement(
+                Some(self.canonical), named, latest, files, permits_file_payload, verify_pack_ranges,
+            )
         } else {
             // The mirror does not remove older births of the mutable legacy
             // file queue. It may retire independently verified immutable keys.
             self.pool.select_raw_mirror_named_retirement(
                 self.canonical, self.older_replacements, named, files, permits_file_payload,
-            )
+            ).map_err(Into::into)
         }
     }
 }
@@ -4508,6 +4517,8 @@ impl Pool {
             config,
             properties,
             read_only: false,
+            #[cfg(target_os = "linux")]
+            named_packs: None,
             standalone_volume_probe: false,
             missing_member_rebuild_only: false,
             missing_member_rebuild_active: false,
@@ -5363,6 +5374,8 @@ impl Pool {
             config,
             properties,
             read_only: mode.has_read_only_namespace(),
+            #[cfg(target_os = "linux")]
+            named_packs: None,
             standalone_volume_probe: mode == PoolOpenMode::StandaloneVolumeProbe,
             missing_member_rebuild_only: mode == PoolOpenMode::MissingMemberRebuild,
             missing_member_rebuild_active: false,
@@ -17360,7 +17373,7 @@ impl Pool {
             let canonical = self.plan_raw_pool_checkpoint_projection(Self::canonical_root_key())?;
             if canonical.is_some() {
                 return self.select_raw_checkpoint_retirement(
-                    canonical, &BTreeSet::new(), latest, unreachable_immutable, permits_payload,
+                    canonical, &BTreeSet::new(), latest, unreachable_immutable, permits_payload, |_| Ok(()),
                 );
             }
         }
@@ -17811,17 +17824,18 @@ impl Pool {
         })?.is_none() {
             return Ok((0, Vec::new()));
         }
-        self.select_raw_checkpoint_retirement(None, &BTreeSet::new(), latest, files, permits_file_payload)
+        self.select_raw_checkpoint_retirement(None, &BTreeSet::new(), latest, files, permits_file_payload, |_| Ok(()))
     }
 
-    fn select_raw_checkpoint_retirement(
+    fn select_raw_checkpoint_retirement<E: From<StoreError>>(
         &mut self,
         canonical: Option<crate::store::RawPoolCheckpointProjection>,
         named: &BTreeSet<ObjectKey>,
         latest: Option<ObjectKey>,
         files: &[ObjectKey],
         permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
-    ) -> Result<(u64, Vec<ObjectKey>)> {
+        verify_pack_ranges: impl FnOnce(&Pool) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(u64, Vec<ObjectKey>), E> {
         let retirement = if files.is_empty() {
             None
         } else {
@@ -17848,7 +17862,38 @@ impl Pool {
             return Ok((0, Vec::new()));
         };
         match self.plan_raw_checkpoint_retirement(canonical, named, latest, files, permits_file_payload) {
-            Ok(Some(plan)) => self.install_raw_retirement(plan, files, attempt),
+            Ok(Some((plan, named_batch))) => {
+                if include!("named_raw_needs_ranges.inc") {
+                    let verify = || -> std::result::Result<(), E> {
+                        verify_pack_ranges(self)?;
+                        #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+                        if let Ok(key) = std::fs::read_to_string("/pack-retire-arm") {
+                            if plan.omitted_keys().iter().any(|omitted| omitted.to_string() == key) {
+                                std::fs::remove_file("/pack-retire-arm").unwrap();
+                                std::fs::File::create_new("/pack-retire-observed").unwrap();
+                                let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                                while !std::path::Path::new("/pack-retire-resume").exists() {
+                                    assert!(std::time::Instant::now() < until);
+                                    std::thread::sleep(std::time::Duration::from_millis(5));
+                                }
+                                std::fs::remove_file("/pack-retire-resume").unwrap();
+                            }
+                        }
+                        // A read through the anchored directory fd alone
+                        // does not establish that a fresh import can reach it.
+                        #[cfg(target_os = "linux")]
+                        if include!("named_raw_needs_path.inc") {
+                            self.verify_named_pack_directory()?;
+                        }
+                        Ok(())
+                    };
+                    if let Err(error) = verify() {
+                        self.devices[0].store_mut().refund_raw_checkpoint_attempt(attempt);
+                        return Err(error);
+                    }
+                }
+                self.install_raw_retirement(plan, files, attempt).map_err(Into::into)
+            }
             Ok(None) => Ok((0, Vec::new())),
             Err(error) => {
                 // No installation has started. An incomplete read gives no
@@ -17856,11 +17901,13 @@ impl Pool {
                 if matches!(&error, StoreError::Io { operation, .. } if operation.starts_with("read")) {
                     self.devices[0].store_mut().refund_raw_checkpoint_attempt(attempt);
                 }
-                Err(error)
+                Err(error.into())
             }
         }
     }
 
+    // The boolean records whether this plan may consume named ancestry.
+    // The file-only fallback has no named retirement authority.
     fn plan_raw_checkpoint_retirement(
         &self,
         canonical: Option<crate::store::RawPoolCheckpointProjection>,
@@ -17868,7 +17915,7 @@ impl Pool {
         latest: Option<ObjectKey>,
         files: &[ObjectKey],
         mut permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
-    ) -> Result<Option<crate::store::RawCheckpointPlan>> {
+    ) -> Result<Option<(crate::store::RawCheckpointPlan, bool)>> {
         let root = Self::canonical_root_key();
         let candidates: Vec<_> = named.iter().copied().chain(files.iter().copied())
             .filter(|&key| key != root && Some(key) != latest
@@ -17913,7 +17960,7 @@ impl Pool {
             if verified.len() == plan.omitted_keys().len()
                 && named.iter().all(|key| plan.omitted_keys().binary_search(key).is_ok())
             {
-                return Ok(Some(plan));
+                return Ok(Some((plan, true)));
             }
         } else if named.is_empty() {
             return Ok(None);
@@ -17924,7 +17971,9 @@ impl Pool {
             authorities.truncate(auxiliary_len);
             verified.retain(|(key, _)| !named.contains(key));
         }
-        self.devices[0].store().plan_raw_checkpoint(&[], true, &authorities, &verified, verified_ceiling, retire_store_usage)
+        self.devices[0].store()
+            .plan_raw_checkpoint(&[], true, &authorities, &verified, verified_ceiling, retire_store_usage)
+            .map(|plan| plan.map(|plan| (plan, false)))
     }
 
     fn install_raw_retirement(
@@ -21302,10 +21351,10 @@ mod tests {
             assert!(saw_old);
             if matches!(history, History::RetiredNamedAndFile | History::RetiredFileOnly) {
                 let named = if matches!(history, History::RetiredNamedAndFile) { BTreeSet::from([obsolete]) } else { BTreeSet::new() };
-                let (progress, ack) = selection.select(&named, None, &[obsolete], |_, _| panic!("retired bytes must not count as a file payload")).unwrap();
+                let (progress, ack) = selection.select(&named, None, &[obsolete], |_, _| panic!("retired bytes must not count as a file payload"), |_| Ok::<(), StoreError>(())).unwrap();
                 if !named.is_empty() { assert_eq!(progress, 0); }
                 assert!(ack.is_empty());
-            } else { selection.select(&BTreeSet::from([obsolete]), None, &[], |_, _| true).unwrap(); }
+            } else { selection.select(&BTreeSet::from([obsolete]), None, &[], |_, _| true, |_| Ok::<(), StoreError>(())).unwrap(); }
             drop(pool);
             let mut pool = Pool::open(config, properties, &options).unwrap();
             if matches!(history, History::RetiredFileOnly) {
@@ -21315,7 +21364,7 @@ mod tests {
                 let before = store.version_locations(copy)[0];
                 let wire = store.get_at_location(before).unwrap();
                 let selection = pool.begin_raw_named_retirement::<StoreError>(16, digest32(b"current root"), |_, _| Ok(())).unwrap().unwrap();
-                let (_, ack) = selection.select(&BTreeSet::new(), None, &[obsolete], |_, _| panic!("no indexed file payload")).unwrap();
+                let (_, ack) = selection.select(&BTreeSet::new(), None, &[obsolete], |_, _| panic!("no indexed file payload"), |_| Ok::<(), StoreError>(())).unwrap();
                 assert!(ack.is_empty());
                 // Inventory compaction may move the frame. The birth and
                 // receipt bytes, not its old physical offset, must survive.
@@ -26258,7 +26307,7 @@ mod tests {
         let lease = source.pin_shared().unwrap();
         let (bytes, acknowledged) = pool.begin_raw_named_retirement::<StoreError>(16,
             digest32(b"root"), |_, _| Ok(())).unwrap().unwrap()
-            .select(&BTreeSet::new(), None, &candidates, |_, data| data != b"needs separate handoff")
+            .select(&BTreeSet::new(), None, &candidates, |_, data| data != b"needs separate handoff", |_| Ok::<(), StoreError>(()))
             .unwrap();
         assert!(bytes > 0);
         assert!(acknowledged.is_empty());
@@ -26271,7 +26320,7 @@ mod tests {
         let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
         let (bytes, acknowledged) = pool.begin_raw_named_retirement::<StoreError>(16,
             digest32(b"root"), |_, _| Ok(())).unwrap().unwrap()
-            .select(&BTreeSet::new(), None, &candidates, |_, data| data != b"needs separate handoff")
+            .select(&BTreeSet::new(), None, &candidates, |_, data| data != b"needs separate handoff", |_| Ok::<(), StoreError>(()))
             .unwrap();
         assert!(bytes > 0);
         assert_eq!(acknowledged.into_iter().collect::<BTreeSet<_>>(), retired.iter().copied().collect());
@@ -35630,7 +35679,7 @@ mod tests {
             assert_eq!(bytes, b"historical witness");
             Ok(())
         }).unwrap().unwrap();
-        let (bytes, retired_files) = selection.select(&BTreeSet::from([named]), None, &[file], |_, _| true).unwrap();
+        let (bytes, retired_files) = selection.select(&BTreeSet::from([named]), None, &[file], |_, _| true, |_| Ok::<(), StoreError>(())).unwrap();
         assert!(bytes > 0);
         assert_eq!(retired_files, vec![file]);
         drop(pool);
@@ -35651,7 +35700,7 @@ mod tests {
             Ok(())
         }).unwrap().unwrap();
         assert!(saw_witness);
-        let (bytes, retired_files) = selection.select(&BTreeSet::from([named]), None, &[], |_, _| true).unwrap();
+        let (bytes, retired_files) = selection.select(&BTreeSet::from([named]), None, &[], |_, _| true, |_| Ok::<(), StoreError>(())).unwrap();
         assert!(bytes > 0);
         assert!(retired_files.is_empty());
         let store = pool.devices[0].store();

@@ -753,15 +753,23 @@ returns `ENOSPC`; the uncut release arm refills on the original ublk and FUSE
 descriptors. This validates raw space recovery under a whole-guest cut, not
 physical power loss, authoritative external packs, or write latency.
 
-**Taken — session 926a, selected local packs on ordinary named ublk.**
-Qualify one bounded move of ordinary named-volume payloads to a configured
-sealed local pack under the existing Pool owner. The selected Pool must
-reopen without the old payload birth; an auxiliary copy or standalone
-canonical bank is not a substitute. Retire only a birth that no selectable
-root or held read still needs. Test a new allocation on the original ublk
-attachment at fixed capacity and exact live and snapshot recovery in a
-separate boot. First carrier: ordinary raw singleton, not mirrored placement,
-S3, native, filesystem payloads, or a change to the foreground sync contract.
+**Verified in Linux QA — selected local pack custody on ordinary named ublk.**
+The Pool publishes a bounded move only after binding the sealed inode in its
+private backing directory. The old payload stays on the raw member while a
+selectable root or held reader needs it. On a fixed-capacity singleton, the
+unmoved control hit `ENOSPC` at write 205. The move reused an overlapping
+physical range and accepted write 205 through the original descriptor. A
+separate boot verified exact live and snapshot bytes. The [named ublk
+carrier](../validation/pack-power/README.md#exercise-a-pool-selected-local-pack-on-ordinary-named-ublk)
+also replaced the staging name during retirement without changing selected
+bytes or falling back to the retired raw copy.
+
+**Taken — session 926a, installed operator path for named local packs.**
+The verified carrier drives the Pool through the daemon fixture, not an
+installed configuration or job command. Pack coalescing, backing space
+reclamation, mounted filesystem payloads, native, mirror, S3, and cluster
+jobs remain open. No change to the foreground sync contract, and no claim
+of OpenZFS throughput or p95 parity.
 
 **Retire an unmarked authoritative bank pack without moving data.**
 On a standalone canonical ublk writer with a pack bank, use `tidefsctl
