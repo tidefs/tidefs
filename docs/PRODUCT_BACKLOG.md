@@ -14926,6 +14926,19 @@ and native rename on their current paths. Pool log admission, durability,
 root selection and reclaim stay with their existing owners. Do not enable a
 shortcut without exact recovery after cuts and a matched mounted timing win.
 
+[`MountedReplacement.v`](../proofs/local-namespace/MountedReplacement.v)
+checks the same-directory replacement and recovery rules before changing
+mounted code. A prepared tail leaves the old names; replay of an exact
+uncovered record removes the source name and installs its inode at the
+other name, without changing unrelated bindings. A covered record is not
+replayed. Losing the last link can leave an orphan while a handle is
+open; a surviving link retains the inode across restart. The model assumes
+that the Pool validates the dependency cut, log head and selected coverage.
+It does not establish how to retain payloads and reservations across that
+cut or how to fence a live owner after an uncertain head write. Keep the
+current mounted barrier until the real Pool and FUSE tests cover those
+cases. The model changes no mounted behavior.
+
 **Taken — session four, local mounted rename verification:** recheck the
 copy-chain row on the installed integrated master build and verify the
 reclaim fix once it lands. Session three owns reclaim ordering and root
