@@ -2653,6 +2653,16 @@ impl PreparationCredits {
         (ticket, permit)
     }
 
+    #[cfg(target_os = "linux")]
+    fn try_reserve(self: &Arc<Self>) -> Option<PreparationPermit> {
+        let mut state = self.state.try_lock().ok()?;
+        if state.serving != state.next || state.held == self.limit {
+            return None;
+        }
+        state.next = state.next.wrapping_add(1);
+        Some(self.admit(&mut state))
+    }
+
     fn wait(self: &Arc<Self>, ticket: u64) -> PreparationPermit {
         let state = self.state.lock().unwrap();
         let mut state = self.ready.wait_while(state, |state| {
@@ -2709,6 +2719,37 @@ impl CapturedFileFlush {
     fn encode(mut self) -> EncodedFileFlush {
         let prepared = self.image.encode();
         EncodedFileFlush { capture: self, prepared }
+    }
+}
+
+/// One outstanding host manifest fetch, holding its exact raw generation.
+#[cfg(target_os = "linux")]
+pub struct PendingFsyncManifest {
+    frames: tidefs_local_object_store::host_manifest_read::PendingManifestFrames,
+    read: InitialPatchManifestRead,
+    permit: PreparationPermit,
+}
+
+/// The verified manifest is speculative until the live owner selects the dirty extents.
+#[cfg(target_os = "linux")]
+pub struct FsyncManifest {
+    initial: (RetainedPatchManifest, PlacementReceipt),
+    permit: PreparationPermit,
+}
+
+#[cfg(target_os = "linux")]
+impl PendingFsyncManifest {
+    pub fn readiness(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.frames.readiness()
+    }
+
+    pub fn take_ready(mut self) -> std::result::Result<std::result::Result<FsyncManifest, Self>, tidefs_types_vfs_core::Errno> {
+        use tidefs_types_vfs_core::Errno;
+        let Some(frames) = self.frames.poll().map_err(|_| Errno::EIO)? else {
+            return Ok(Err(self));
+        };
+        let initial = self.read.verify_hosted(&frames).map_err(|_| Errno::EIO)?;
+        Ok(Ok(FsyncManifest { initial, permit: self.permit }))
     }
 }
 
@@ -3178,6 +3219,13 @@ impl SharedPoolDatasetOwner {
         } else {
             None
         };
+        self.capture_file_flush_after_manifest(owner, inode, initial, permit)
+    }
+
+    fn capture_file_flush_after_manifest(
+        &self, mut owner: MutexGuard<'_, PoolDatasetOwner>, inode: InodeId,
+        initial: Option<(RetainedPatchManifest, PlacementReceipt)>, permit: PreparationPermit,
+    ) -> Result<FileFlush> {
         let image = match owner.pin_detached_file(inode, initial) {
             Ok(Some(image)) => image,
             Ok(None) => {
@@ -3192,6 +3240,44 @@ impl SharedPoolDatasetOwner {
         let mount = owner.dataset_mount_id();
         drop(owner);
         Ok(FileFlush::Captured(CapturedFileFlush { inode, dataset: self.dataset, mount, image, permit }))
+    }
+
+    /// Submit only the bounded initial predecessor read of a qualified file flush.
+    #[cfg(target_os = "linux")]
+    pub fn post_fsync_manifest(
+        &self, inode: InodeId, directory: &std::path::Path, fence: &std::fs::File,
+    ) -> std::result::Result<Option<PendingFsyncManifest>, tidefs_types_vfs_core::Errno> {
+        use tidefs_types_vfs_core::Errno;
+        let owner = self.try_borrow_checked()?;
+        let Some(read) = owner.prepare_initial_detached_manifest(inode).map_err(|_| Errno::EIO)? else {
+            return Ok(None);
+        };
+        let Some(permit) = self.file_preparation[usize::from(self.attached)].try_reserve() else {
+            return Err(Errno::EAGAIN);
+        };
+        drop(owner);
+        let frames = read.post_hosted(directory, fence).map_err(|error| match error {
+            FileSystemError::Store(tidefs_local_object_store::StoreError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::WouldBlock => Errno::EAGAIN,
+            _ => Errno::EIO,
+        })?;
+        Ok(Some(PendingFsyncManifest { frames, read, permit }))
+    }
+
+    /// Use the verified predecessor in the same live flush path as the local read.
+    #[cfg(target_os = "linux")]
+    pub fn flush_with_fsync_manifest(&self, inode: InodeId, manifest: FsyncManifest) -> Result<()> {
+        let lane = &self.file_preparation[usize::from(self.attached)];
+        if !Arc::ptr_eq(&manifest.permit.0, lane) {
+            return Err(FileSystemError::Unsupported {
+                operation: "flush with hosted manifest", reason: "manifest belongs to another preparation lane",
+            });
+        }
+        let capture = self.capture_file_flush_after_manifest(self.lock_selected(), inode, Some(manifest.initial), manifest.permit)?;
+        match capture {
+            FileFlush::Materialized(_) => Ok(()),
+            FileFlush::Captured(capture) => self.materialize_file_flush(capture.encode()).map(|_| ()),
+        }
     }
 
     fn materialize_file_flush(&self, flush: EncodedFileFlush) -> Result<bool> {

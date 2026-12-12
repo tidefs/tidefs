@@ -818,6 +818,19 @@ pub(crate) struct InitialPatchManifestRead {
 }
 
 impl InitialPatchManifestRead {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn post_hosted(&self, directory: &Path, fence: &std::fs::File)
+        -> Result<tidefs_local_object_store::host_manifest_read::PendingManifestFrames>
+    {
+        Ok(self.read.post_hosted(directory, fence)?)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn verify_hosted(self, frames: &[u8]) -> Result<(RetainedPatchManifest, PlacementReceipt)> {
+        let (bytes, receipt) = self.read.verify_hosted(frames)?;
+        Ok((self.manifest.verify_layout(bytes)?, receipt))
+    }
+
     pub(crate) fn read(self) -> Result<Option<(RetainedPatchManifest, PlacementReceipt)>> {
         let Some((bytes, receipt)) = self.read.read()? else {
             return Ok(None);
