@@ -444,6 +444,11 @@ may reach packing before the member sync is released. The baseline lets
 both reach packing. Both runs must publish three generations per member
 and reopen all five volumes exactly.
 
+Add `--credit-miss-pack guarded` to keep the first permit occupied across
+member-sync release. While the second serial FLUSH is held in packing, a
+clean FLUSH must wait for the owner. Use `--credit-miss-pack detached` on
+the baseline that limits only packing before the first owner acquisition.
+
 ### Hold encoding for two first FLUSHes
 
 Build both revisions with the `flush-semantic` instrumentation in disposable
