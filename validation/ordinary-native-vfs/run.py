@@ -20,8 +20,9 @@ for source, dest in [(cli, 'bin/tidefsctl'), (bb, 'bin/busybox'), (vfs, 'vfs.ko'
     shutil.copyfile(source, tree / dest)
     (tree / dest).chmod(0o755)
 (tree / 'bin/sh').symlink_to('busybox')
-sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
-        init.with_name('check-root.c'), '-o', tree / 'bin/check-root'], check=True)
+for helper in ('check-root', 'check-sparse'):
+    sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
+            init.with_name(f'{helper}.c'), '-o', tree / 'bin' / helper], check=True)
 for library in runtime(cli):
     target = tree / library.relative_to('/')
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -41,7 +42,7 @@ def boot(disk, shape, phase, evidence_name=None):
                        f'tidefs_phase={phase} tidefs_shape={shape}',
             '-drive', f'if=none,id=member,format=raw,file={disk},cache=none',
             '-device', 'virtio-blk-pci,drive=member,serial=tfs-m3-named-qa']
-    prefix = 'indexed-' if shape == 'indexed' else ''
+    prefix = '' if shape == 'inline' else f'{shape}-'
     console = evidence / f'{prefix}{evidence_name or phase}.console'
     with console.open('xb') as f:
         sp.run(args, stdin=sp.DEVNULL, stdout=f, stderr=sp.STDOUT, timeout=100, check=True)
@@ -62,7 +63,7 @@ def fixture_targets(image, shape):
     # The fixture has a unique inode count for each shape. Use its last
     # signed root and selected manifest to target actual dependency bytes.
     # This is intentionally not an alternate admission reader.
-    num_inodes = 3 if shape == 'inline' else 163
+    num_inodes = {'inline': 3, 'indexed': 163, 'sparse': 4}[shape]
     candidates = []
     at = image.find(b'VLOSREC1')
     while at >= 0:
@@ -91,6 +92,20 @@ def fixture_targets(image, shape):
         assert len(directory_pages) >= 3
         yield 'directory-branch', next(body for body in directory_pages if image[body + 24] > 1)
         yield 'directory-leaf', next(body for body in directory_pages if image[body + 24] == 1)
+    elif shape == 'sparse':
+        # Two separated nonzero writes must leave absent grains, rather than
+        # allocating and storing a dense all-zero middle. Select the last
+        # actual chunk from the signed manifest for the negative boot.
+        layouts = [current_dep(b'VFSCMAN2', u64(image, row + 36), image[row + 4:row + 36])[1]
+                   for row in rows if image[row:row + 2] == b'\x04\x00']
+        sparse = next(body for body in layouts if u64(image, body + 28) == 3 * 131072 + 21)
+        assert u64(image, sparse + 44) == 2
+        assert [u64(image, sparse + 52 + i * 40) for i in range(2)] == [0, 3]
+        checksum = u64(image, sparse + 52 + 40 + 24)
+        row = next(i for i in rows if image[i:i + 2] == b'\x05\x00' and u64(image, i + 36) == checksum)
+        _, payload = current_dep(b'VFSCHNK1', checksum, image[row + 4:row + 36])
+        assert u64(image, payload + 28) == 3
+        yield 'last-data-chunk', payload
     else:
         yield 'superblock', superblock
         yield 'manifest', manifest
@@ -101,7 +116,7 @@ def fixture_targets(image, shape):
             yield tag, payload
 
 
-for shape in ('inline', 'indexed'):
+for shape in ('inline', 'indexed', 'sparse'):
     disk = work / f'{shape}.raw'
     with disk.open('xb') as f:
         f.truncate(96 << 20)

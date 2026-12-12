@@ -32,7 +32,7 @@ export_pool() {
     wait "$pid"
 }
 shape=$($bb sed -n 's/.* tidefs_shape=\([a-z]*\).*/\1/p' /proc/cmdline)
-[ "$shape" = inline ] || [ "$shape" = indexed ]
+case "$shape" in inline|indexed|sparse) ;; *) exit 2 ;; esac
 expected_entries() {
     if [ "$shape" = indexed ]; then
         i=0
@@ -42,6 +42,7 @@ expected_entries() {
         done
     fi
     printf '%s\n' ordinary
+    if [ "$shape" = sparse ]; then printf '%s\n' sparse; fi
 }
 check_entries() {
     [ "$($bb ls -A "$1/subdir")" = "$(expected_entries)" ]
@@ -63,6 +64,10 @@ seed)
     $bb mkdir -m 701 /child/subdir
     printf '%s\n' 'ordinary named filesystem' >/child/subdir/ordinary
     $bb chmod 640 /child/subdir/ordinary
+    if [ "$shape" = sparse ]; then
+        /bin/check-sparse seed /child/subdir/sparse /child/sparse-alias
+        /bin/check-sparse check /child/subdir/sparse /child/sparse-alias
+    fi
     if [ "$shape" = indexed ]; then
         expected_entries | while IFS= read -r entry; do
             [ "$entry" = ordinary ] || : >"/child/subdir/$entry"
@@ -77,7 +82,13 @@ native)
     $bb insmod /vfs.ko
     /bin/check-root "$f"
     $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
-    [ "$($bb ls -A /native)" = subdir ]
+    if [ "$shape" = sparse ]; then
+        [ "$($bb ls -A /native)" = "$(printf '%s\n' sparse-alias subdir)" ]
+        /bin/check-sparse check /native/subdir/sparse /native/sparse-alias
+        echo M3:ordinary-native-sparse-alias-verified
+    else
+        [ "$($bb ls -A /native)" = subdir ]
+    fi
     check_entries /native
     [ "$($bb cat /native/subdir/ordinary)" = 'ordinary named filesystem' ]
     [ "$($bb stat -c '%a:%s:%u:%g:%h' /native/subdir/ordinary)" = '640:26:0:0:1' ]
@@ -100,6 +111,9 @@ corrupt)
     echo M3:ordinary-named-corrupt-verified;;
 reopen)
     import
+    if [ "$shape" = sparse ]; then
+        /bin/check-sparse check /child/subdir/sparse /child/sparse-alias
+    fi
     check_entries /child
     [ "$($bb cat /child/subdir/ordinary)" = 'ordinary named filesystem' ]
     [ "$($bb stat -c '%a:%s' /child/subdir/ordinary)" = '640:26' ]
