@@ -2795,6 +2795,11 @@ with any single publisher stage. Session six retains publisher changes;
 qualify any reduction in the ordered publication stages with the
 unchanged sustained fixture and the mirrored failure cuts.
 
+**Taken — session 926a, outer block queue timing for serial mirrored ublk.**
+Measure guest exported-device FLUSH boundaries and observed member
+queue-to-issue time against OpenZFS using the existing disposable mirror
+fixture. This is diagnostic only; session six retains publisher changes.
+
 <a id="combined-offline-local-recovery-on-0e301018"></a>
 ### Combined offline local recovery and refill on `0e301018`
 
