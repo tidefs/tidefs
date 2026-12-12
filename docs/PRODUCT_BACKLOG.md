@@ -17802,6 +17802,11 @@ improved read service p95 in none of the pairs and combined wait in only
 one. Guest CPU steal remained 20–24%. Do not extend admission
 from these results. No runtime policy changed.
 
+**Taken — Pool cache delivery:** include the mounted inode ARC's resident
+slot and index allocations in the existing dataset and Pool RAM allowances.
+Fund growth before altering a retained lane; measure exact Linux FUSE reads,
+noisy-neighbor isolation and release. No change to authority or admission caps.
+
 **Mounted inode ARC history spends the existing RAM allowance.** Linux
 FUSE charges the buffers that remember evicted inode IDs to the same
 per-dataset and Pool limits as resident inode state. If there is no room
