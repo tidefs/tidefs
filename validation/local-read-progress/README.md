@@ -151,6 +151,12 @@ chunk. Use `--expect-wait` on the baseline and `--require-overlap` on the
 candidate. Reopen checks the retained bytes and exact EOF, including zero
 regrowth after shrink and a zero extension after growth.
 
+`shrink-aligned-warm-seal` holds the second manifest read during clean
+shrink to a nonzero chunk boundary; no chunk needs rewriting. Use
+`--expect-wait` on the baseline and `--require-overlap` on the candidate.
+`shrink-aligned-cold-seal --expect-wait` leaves the larger file cold. Both
+check exact EOF and bytes after reopen and zeros after regrowth.
+
 Use `--overwrite-admission append-admission` to hold a 32 KiB `O_APPEND`
 write at an aligned EOF. Add `--primary-reader --sibling-writer` to hold
 the primary append and check the attached writer's progress. The handle
