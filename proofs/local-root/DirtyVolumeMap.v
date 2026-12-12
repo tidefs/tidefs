@@ -660,3 +660,22 @@ Theorem standalone_packed_pair_refuses_unreadable_map
   finish_left left = None \/ finish_right right = None ->
   finish_packed_pair finish_left finish_right credit left right = None.
 Proof. unfold finish_packed_pair. intros [-> | ->]; [reflexivity | now destruct (finish_left left)]. Qed.
+
+(* Each observed birth is rechecked independently. An unreadable or stale
+   capture supplies nothing in place of its live guarded predecessor. *)
+Definition usable_pair_map {Node : Type} (current : bool)
+    (observed guarded : option Node) :=
+  if current then match observed with Some n => Some n | None => guarded end else guarded.
+
+Theorem standalone_pair_maps_match_guarded
+    {Node : Type} left_current right_current
+    (left_read right_read guarded_left guarded_right : option Node) :
+  (forall n, left_current = true -> left_read = Some n -> guarded_left = Some n) ->
+  (forall n, right_current = true -> right_read = Some n -> guarded_right = Some n) ->
+  (usable_pair_map left_current left_read guarded_left,
+   usable_pair_map right_current right_read guarded_right) = (guarded_left, guarded_right).
+Proof.
+  intros Left Right. unfold usable_pair_map.
+  destruct left_current, right_current, left_read, right_read;
+    rewrite ?(Left _ eq_refl eq_refl), ?(Right _ eq_refl eq_refl); reflexivity.
+Qed.
