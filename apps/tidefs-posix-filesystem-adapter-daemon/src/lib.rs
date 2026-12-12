@@ -2703,7 +2703,7 @@ fn run_existing_mount(
     crate::observability::emit_all_summaries();
     let carrier_drain_result = live_owner
         .as_ref()
-        .map_or(Ok(()), live_owner::LiveOwnerHandle::drain_carriers);
+        .map_or(Ok(()), |owner| owner.drain_carriers(managed_root));
     #[cfg(feature = "cluster")]
     let cluster_vfs_rpc_owner_result = cluster_vfs_rpc_owner.as_mut().map_or(Ok(()), |owner| {
         owner

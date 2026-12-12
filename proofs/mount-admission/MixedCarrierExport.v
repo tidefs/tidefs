@@ -288,3 +288,50 @@ Proof. auto. Qed.
 
 Print Assumptions only_detached_and_finished_can_join.
 Print Assumptions wait_timeout_retains_until_finished.
+
+(* Managed local teardown starts after owner admission is closed. Asking
+   the block worker to stop does not return custody or authorize a clean
+   label. An outstanding FUSE reference can delay its join independently.
+   The kernel's safe-stop result is an input, not a result of this model. *)
+Inductive BlockStop := Serving | StopRequested | RunningFinalClose | BlockClosed.
+
+Definition begin_managed_shutdown stop :=
+  match stop with Serving => StopRequested | _ => stop end.
+
+Definition kernel_safe_stop stop (no_openers : bool) :=
+  match stop with
+  | StopRequested => if no_openers then RunningFinalClose else StopRequested
+  | _ => stop
+  end.
+
+Definition block_close_done stop (ok : bool) :=
+  match stop with
+  | RunningFinalClose => if ok then BlockClosed else RunningFinalClose
+  | _ => stop
+  end.
+
+Definition mixed_shutdown_export stop fuse_join_ok filesystem_closed :=
+  may_export_labels
+    (fuse_join_ok && match stop with BlockClosed => true | _ => false end)
+    filesystem_closed.
+
+Theorem block_can_close_while_fuse_is_pending :
+  let stop := begin_managed_shutdown Serving in
+  let closed := block_close_done (kernel_safe_stop stop true) true in
+  stop = StopRequested /\ closed = BlockClosed /\
+  forall fs, mixed_shutdown_export closed false fs = false.
+Proof. repeat split. Qed.
+
+Theorem busy_block_cannot_start_final_close fs :
+  let busy := kernel_safe_stop (begin_managed_shutdown Serving) false in
+  busy = StopRequested /\ mixed_shutdown_export (block_close_done busy true) true fs = false.
+Proof. cbn. split; reflexivity. Qed.
+
+Theorem mixed_shutdown_labels_require_both_carriers_and_filesystem stop fuse fs :
+  mixed_shutdown_export stop fuse fs = true ->
+  stop = BlockClosed /\ fuse = true /\ fs = true.
+Proof. destruct stop, fuse, fs; cbn; intuition discriminate. Qed.
+
+Print Assumptions block_can_close_while_fuse_is_pending.
+Print Assumptions busy_block_cannot_start_final_close.
+Print Assumptions mixed_shutdown_labels_require_both_carriers_and_filesystem.

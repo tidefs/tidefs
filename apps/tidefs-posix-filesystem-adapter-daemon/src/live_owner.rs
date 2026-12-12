@@ -121,7 +121,16 @@ impl LiveOwnerHandle {
     }
 
     /// Drain the carriers once the mounted owner is shutting down.
-    pub fn drain_carriers(&self) -> Result<(), String> {
+    pub fn drain_carriers(&self, managed_local: bool) -> Result<(), String> {
+        #[cfg(not(feature = "block-volume"))]
+        let _ = managed_local;
+        #[cfg(feature = "block-volume")]
+        if managed_local {
+            // A detached FUSE carrier may still have references in another
+            // namespace. Let each local disk begin its own safe-stop while
+            // FUSE drains; the Pool stays owned until both have finished.
+            stop_active_block_exports(&self.block_export);
+        }
         #[cfg(target_os = "linux")]
         let secondary_result = self.export_completion.state.secondary.as_ref().map_or(
             Ok(()),
@@ -140,7 +149,9 @@ impl LiveOwnerHandle {
         // custody before the primary closes it, even if a FUSE unmount failed.
         #[cfg(feature = "block-volume")]
         let block_result = {
-            stop_active_block_exports(&self.block_export);
+            if !managed_local {
+                stop_active_block_exports(&self.block_export);
+            }
             wait_for_block_export_stop(&self.block_export)
         };
         #[cfg(not(feature = "block-volume"))]
