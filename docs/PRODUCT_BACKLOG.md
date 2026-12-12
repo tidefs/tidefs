@@ -13103,9 +13103,13 @@ adding optional rebake work. The test did not simulate power loss.
 Trace and sample archive SHA-256:
 `70a3eb88120622d668fbdbbb88387d43970bd6ddc29502251f4df71acd716773`.
 
-**Taken — snajpagent, check queued root FUSE demand before maintenance.**
-Specify and verify the admission boundary on the existing local scheduler,
-including root remount and inconclusive samples. Leave rebake disabled.
+**A queued FUSE request is visible before dispatch.** On the
+[Linux mount probe](../validation/performance/hosted-singleton/FUSE-MAINTENANCE-READINESS.md),
+the live channel was readable while the owner was stopped, and a fresh
+read completed exactly after resume. After export the old handle reported
+an error even when the replacement reused its numeric connection ID.
+The maintenance design checks the current carrier only and treats this as
+a veto, not as service credit. No runtime change or rebake admission.
 
 **Mounted maintenance observes active FUSE dispatch.** The session now
 sets the existing demand flag around a request callback. On Linux, a real

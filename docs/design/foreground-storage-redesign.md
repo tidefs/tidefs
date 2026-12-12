@@ -2946,6 +2946,8 @@ and the scheduler samples it before each service tick. This is a reason to
 defer, not proof of idle hardware or an empty kernel queue. A tick already
 admitted can finish. Recheck owner quiescence and reserve worker and I/O
 credit separately; never spend mandatory repair credit on optional rebake.
+The proposed [queued-request check](deferred-service-budget.md#defer-idle-work-when-a-mounted-request-is-readable)
+can add a reason to defer without counting a quiet sample as idle service.
 
 Do not treat the mounted sync gap as spare time for optional work. In the
 paced singleton comparison, suppressing scheduled idle reclaim left

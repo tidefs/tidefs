@@ -1,5 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Bool.
+From Stdlib Require Import Arith.PeanoNat.
 
 (* One serial FUSE receiver publishes demand around the callback. A
    scheduler sample controls only admission of the next service tick; a
@@ -19,3 +20,38 @@ Proof. reflexivity. Qed.
 
 Print Assumptions callback_demand_defers_next_tick.
 Print Assumptions callback_return_restores_idle_admission.
+
+(* One sample at an optional tick's admission cut. The carrier incarnation
+   comes from the owner, not a Linux connection number. Coverage includes
+   every carrier sharing the owner in the trial. A quiet sample bounds
+   neither arrival after the sample nor work already removed from the queue. *)
+Inductive channel_sample := Quiet | Readable | Unavailable.
+
+Definition admits_probed_tick d ready roster_complete current observed sample :=
+  admits_tick d ready && roster_complete && (current =? observed) &&
+  match sample with Quiet => true | _ => false end.
+
+Theorem queued_request_defers_next_tick d ready complete current observed :
+  admits_probed_tick d ready complete current observed Readable = false.
+Proof. unfold admits_probed_tick. now rewrite andb_false_r. Qed.
+
+Theorem unavailable_probe_does_not_authorize_tick d ready complete current observed :
+  admits_probed_tick d ready complete current observed Unavailable = false.
+Proof. unfold admits_probed_tick. now rewrite andb_false_r. Qed.
+
+Theorem admitted_tick_uses_current_complete_quiet_sample d ready complete current observed sample :
+  admits_probed_tick d ready complete current observed sample = true ->
+  d = Receiving /\ ready = true /\ complete = true /\ current = observed /\ sample = Quiet.
+Proof.
+  unfold admits_probed_tick; rewrite !andb_true_iff, Nat.eqb_eq.
+  destruct d, sample; simpl; tauto || intuition discriminate.
+Qed.
+
+Theorem current_quiet_sample_preserves_existing_readiness ready current :
+  admits_probed_tick Receiving ready true current current Quiet = ready.
+Proof. unfold admits_probed_tick; now rewrite Nat.eqb_refl, !andb_true_r. Qed.
+
+Print Assumptions queued_request_defers_next_tick.
+Print Assumptions unavailable_probe_does_not_authorize_tick.
+Print Assumptions admitted_tick_uses_current_complete_quiet_sample.
+Print Assumptions current_quiet_sample_preserves_existing_readiness.

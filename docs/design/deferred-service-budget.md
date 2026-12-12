@@ -67,6 +67,50 @@ worst-case bound. If a credible bound cannot be established, require proven
 queue isolation or keep that step off the contested route. Independently
 serviceable queues can still have a common CPU, memory or link limit.
 
+## Defer idle work when a mounted request is readable
+
+The current FUSE receiver sets a demand flag around dispatch. On Linux
+it can miss a request that the kernel has queued but the receiver has
+not read. The [mounted probe](../../validation/performance/hosted-singleton/FUSE-MAINTENANCE-READINESS.md)
+observed a readable channel before dispatch, then saw an error on the
+old handle after export even when the new mount reused its connection
+number. A new mount must not inherit the old sample.
+
+For a first implementation, check only the ordinary local Linux mount
+with one live root FUSE session and no other carrier sharing its Pool
+owner. Use a zero-timeout `POLLIN` check on the current session's own
+channel at the existing pre-tick admission point, after work planning.
+Keep the active-dispatch flag. Bind the probe to the carrier instance
+in the existing mount inventory, and discard the sample on root detach,
+replacement or a roster change. Use a short-lived borrow rather than
+retaining a device handle across unmount. Keep the existing scheduler
+unchanged outside the trial's single-carrier scope. In the trial, defer
+the optional tick if the roster cannot be checked, or if the current
+channel is readable, reports an error or hangup, or cannot be polled.
+Only a quiet sample preserves eligibility. Do not retry a probe inside
+the tick or use its result to bypass a resource or quiescence check.
+
+A request can arrive after the check or be between dequeue and the
+dispatch flag. Neither sample observes all asynchronous work or sets
+a bound on an admitted barrier. Keep the existing pressure path,
+mandatory repair, acknowledgments and export drain independent of
+optional idle admission. Count retirement or checkpoint work still
+owed when optional ticks are deferred. Do not create a new worker or
+scan `/proc` on the product path.
+
+[MountedMaintenanceDemand.v](../../proofs/local-root/MountedMaintenanceDemand.v)
+checks that only a quiet, current sample with complete carrier coverage
+and no sampled active dispatch can preserve eligibility. It does not
+model kernel queue internals, admission races or a service bound.
+
+**Is this good enough?** One probe per eligible maintenance admission
+adds no syscall to the ordinary request path. It can still suppress useful
+retirement under steady demand, so compare foreground wait and verified
+drain against the existing scheduler before enabling it. For checkpoint
+bursts, do not poll a growing set of carriers at every tick or infer
+queue isolation; use bounded per-bottleneck admission instead. A smaller
+dispatch window alone is not an equal-guarantee performance result.
+
 ## Issue one step and keep existing authority
 
 1. Prepare immutable input off-owner where the current path permits it.
