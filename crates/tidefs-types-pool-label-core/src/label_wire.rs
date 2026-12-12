@@ -309,6 +309,10 @@ pub mod features {
     /// Incompat bit 10.
     pub const DEVICE_ADMIN_OFFLINE_INCOMPAT: u64 = 1 << 10;
 
+    /// Experimental raw Store geometry excludes a fixed intent-log arena.
+    /// A legacy importer must not open either copy of an activated member.
+    pub const RESERVED_INTENT_ARENA_INCOMPAT: u64 = 1 << 11;
+
     /// Cluster-aware topology metadata is present in the label.
     /// Stored in `features_compat` — standalone importers can safely open
     /// the pool but will not participate in cluster operations.

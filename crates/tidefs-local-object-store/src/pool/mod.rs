@@ -4983,6 +4983,7 @@ impl Pool {
             // When a new version adds pool-level feature bits, this mask must be
             // extended.
             const POOL_SUPPORTED_FEATURES_INCOMPAT: u64 = features::POOL_LABEL_V1
+                | features::RESERVED_INTENT_ARENA_INCOMPAT
                 | features::ENCRYPTION_INCOMPAT
                 | features::DEVICE_ADMIN_OFFLINE_INCOMPAT;
             const POOL_SUPPORTED_FEATURES_RO_COMPAT: u64 = 0;

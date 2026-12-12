@@ -836,6 +836,7 @@ fn pool_import_owned_inner(
     }
     let mut admission =
         PoolImport::new(config, lock_dir, encryption_key, None).with_label_offsets(label_offsets);
+    admission.allow_reserved_intent = filesystem_mount;
     let persistent_carrier = !matches!(&claim, ImportClaim::Ordinary);
     let (stats, import_record) =
         admission.admit_owned(read_only, claim, defer_label_activation)?;
@@ -1864,7 +1865,8 @@ fn encode_label_update_preserving_device_layout(
 const SUPPORTED_INCOMPAT_FEATURES: u64 = tidefs_types_pool_label_core::features::POOL_LABEL_V1
     | tidefs_types_pool_label_core::features::ENCRYPTION_INCOMPAT
     | tidefs_types_pool_label_core::features::CLUSTER_POOL_INCOMPAT
-    | tidefs_types_pool_label_core::features::DEVICE_ADMIN_OFFLINE_INCOMPAT;
+    | tidefs_types_pool_label_core::features::DEVICE_ADMIN_OFFLINE_INCOMPAT
+    | tidefs_types_pool_label_core::features::RESERVED_INTENT_ARENA_INCOMPAT;
 const SUPPORTED_RO_COMPAT_FEATURES: u64 = 0;
 const SUPPORTED_COMPAT_FEATURES: u64 = tidefs_types_pool_label_core::features::DEVICE_CLASS_AWARE
     | tidefs_types_pool_label_core::features::SPARE_POLICY_SUPPORTED
@@ -2566,6 +2568,7 @@ pub struct PoolImport {
     /// Recovery commit_group (max across all device labels).
     recovery_commit_group: u64,
     /// The authenticated committed root recovered during import, if any.
+    allow_reserved_intent: bool,
     recovered_root: Option<CommittedRoot>,
 }
 
@@ -2592,6 +2595,7 @@ impl PoolImport {
             encryption_key,
             min_epoch,
             recovery_commit_group: 0,
+            allow_reserved_intent: false,
             recovered_root: None,
         }
     }
@@ -2792,6 +2796,14 @@ impl PoolImport {
         verify_label_agreement(&report)?;
         if check_roster {
             verify_opened_roster(&self.pool_config, &report)?;
+        }
+        for (device, member) in self.devices.iter_mut().zip(&report.members) {
+            tidefs_local_object_store::LocalObjectStore::validate_open_reserved_intent_geometry(
+                &mut device.file,
+                &device.device_path,
+                member.features_incompat & tidefs_types_pool_label_core::features::RESERVED_INTENT_ARENA_INCOMPAT != 0,
+                self.allow_reserved_intent,
+            ).map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
         }
         let first = &report.members[0];
 

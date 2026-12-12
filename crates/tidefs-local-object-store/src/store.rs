@@ -2160,6 +2160,89 @@ impl LocalObjectStore {
         }).map_err(|reason| StoreError::InvalidOptions { reason })
     }
 
+    /// Check the format gate on the opened member before an importer changes
+    /// labels or touches recovery state. Legacy non-Store media is unaffected.
+    #[doc(hidden)]
+    pub fn validate_open_reserved_intent_geometry(
+        file: &mut File,
+        path: &Path,
+        selected_label_requires_arena: bool,
+        allow_reserved: bool,
+    ) -> Result<()> {
+        let capacity = file.seek(SeekFrom::End(0))
+            .map_err(|error| io_error("size member for intent geometry", path, error))?;
+        let label_claim = Self::either_label_claims_intent_geometry(file, path, capacity)?;
+        let mut prefix = [0; 12];
+        let header_claim = capacity >= BLOCK_DEVICE_DATA_REGION_OFFSET + prefix.len() as u64 && {
+            file.read_exact_at(&mut prefix, BLOCK_DEVICE_DATA_REGION_OFFSET)
+                .map_err(|error| io_error("read member format for intent geometry", path, error))?;
+            raw_member_wire::claims_intent_geometry(&prefix)
+        };
+        if !label_claim && !header_claim && !selected_label_requires_arena { return Ok(()); }
+        if !allow_reserved {
+            return Err(StoreError::InvalidOptions {
+                reason: "reserved intent arena requires the experimental mounted filesystem carrier",
+            });
+        }
+        if !selected_label_requires_arena || !header_claim {
+            return Err(StoreError::InvalidOptions { reason: "reserved intent arena label and Store header disagree" });
+        }
+        let BlockFormatHeaderState::Current(header) = Self::read_block_format_header(file, BLOCK_DEVICE_DATA_REGION_OFFSET)?
+            else { return Err(StoreError::InvalidOptions { reason: "reserved intent arena lacks a Store header" }); };
+        Self::checked_intent_geometry(file, path, capacity, header)?;
+        Ok(())
+    }
+
+    fn either_label_claims_intent_geometry(file: &File, path: &Path, capacity: u64) -> Result<bool> {
+        use tidefs_types_pool_label_core::{POOL_LABEL_MAGIC, features::RESERVED_INTENT_ARENA_INCOMPAT};
+        let Some(backup) = capacity.checked_sub(POOL_LABEL_SIZE as u64) else { return Ok(false); };
+        for offset in [0, backup] {
+            let mut prefix = [0; 363];
+            file.read_exact_at(&mut prefix, offset)
+                .map_err(|error| io_error("read label format for intent geometry", path, error))?;
+            // Detect a torn feature label as a claim, never as authority.
+            if prefix[..4] == POOL_LABEL_MAGIC
+                && u64::from_le_bytes(prefix[355..].try_into().unwrap()) & RESERVED_INTENT_ARENA_INCOMPAT != 0
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn checked_intent_geometry(file: &File, path: &Path, capacity: u64, header: BlockFormatHeader) -> Result<u64> {
+        use tidefs_types_pool_label_core::{DeviceClass, PoolRedundancyPolicy, decode_device_layout_v1_bytes,
+            decode_label, features};
+        let disagree = || StoreError::InvalidOptions { reason: "reserved intent arena requires two matching feature labels" };
+        let arena = header.intent_arena.ok_or_else(disagree)?;
+        let backup = capacity.checked_sub(POOL_LABEL_SIZE as u64).ok_or_else(disagree)?;
+        let mut raw = vec![0; POOL_LABEL_SIZE];
+        let mut previous = None;
+        for offset in [0, backup] {
+            file.read_exact_at(&mut raw, offset)
+                .map_err(|error| io_error("read reserved intent feature label", path, error))?;
+            let label = decode_label(&raw).map_err(|_| disagree())?;
+            let layout = decode_device_layout_v1_bytes(&raw).map_err(|_| disagree())?;
+            if label.features_incompat != features::POOL_LABEL_V1 | features::RESERVED_INTENT_ARENA_INCOMPAT
+                || label.features_ro_compat != 0 || !label.pool_state.is_importable()
+                || label.device_index != 0 || label.device_count != 1 || label.device_capacity_bytes != capacity
+                || !matches!(label.device_class, DeviceClass::Hdd | DeviceClass::Ssd | DeviceClass::Nvme)
+                || label.redundancy_policy != (PoolRedundancyPolicy::Replicated { copies: 1 })
+                || label.pool_guid != header.identity.pool_guid || label.device_guid != header.identity.device_guid
+            {
+                return Err(disagree());
+            }
+            // Mounted activation may change state/txg on one copy; those
+            // fields do not authorize allocator geometry or an incarnation.
+            let binding = (label.pool_name, label.pool_name_len, label.topology_generation,
+                label.device_class, label.system_area_pointer, label.system_area_size, layout);
+            if previous.as_ref().is_some_and(|earlier| earlier != &binding) { return Err(disagree()); }
+            previous = Some(binding);
+        }
+        arena.ordinary_end(backup, Self::minimum_block_device_capacity() - POOL_LABEL_SIZE as u64)
+            .map_err(|reason| StoreError::InvalidOptions { reason })
+    }
+
     /// Read the immutable Pool/member IDs and optional zeroing witness from
     /// an already retained media handle. This does not open or replay a Store.
     pub fn read_open_destroy_evidence(
@@ -3132,15 +3215,17 @@ impl LocalObjectStore {
         }
 
         let before_backup_label = capacity - POOL_LABEL_SIZE as u64;
-        let device_end = if let Some(arena) = header.intent_arena {
+        let device_end = if header.intent_arena.is_some() {
             if expected_identity.is_none() {
                 return Err(StoreError::InvalidOptions {
                     reason: "reserved intent arena requires an exact Pool member identity",
                 });
             }
-            arena.ordinary_end(before_backup_label, min_capacity - POOL_LABEL_SIZE as u64)
-                .map_err(|reason| StoreError::InvalidOptions { reason })?
+            Self::checked_intent_geometry(&file, &device_path, capacity, header)?
         } else {
+            if Self::either_label_claims_intent_geometry(&file, &device_path, capacity)? {
+                return Err(StoreError::InvalidOptions { reason: "reserved intent arena label and Store header disagree" });
+            }
             before_backup_label
         };
         let (active, sealed, checkpoint) =

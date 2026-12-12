@@ -52,6 +52,11 @@ fn intent_format_digest(header: &[u8]) -> blake3::Hash {
     hash.finalize()
 }
 
+pub(crate) fn claims_intent_geometry(prefix: &[u8; 12]) -> bool {
+    prefix[..8] == BLOCK_DATA_MAGIC
+        && u32::from_le_bytes(prefix[8..].try_into().unwrap()) == INTENT_HEADER_VERSION
+}
+
 /// The kernel-native admission continues to use `decode` and refuses this
 /// experimental geometry. Only the userspace Store consumes the new header.
 pub(crate) fn decode_geometry(encoded: &[u8; INTENT_HEADER_LEN])
