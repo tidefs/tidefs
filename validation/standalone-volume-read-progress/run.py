@@ -1015,13 +1015,13 @@ if __name__ == "__main__":
                             help='gate pair preparation on an instrumented build')
         parser.add_argument('--hold-pair-map', action='store_true',
                             help='hold the exact primary map during a populated singleton FLUSH pair')
-        parser.add_argument('--pair-map-level', type=int, choices=(1, 2, 3), default=0,
-                            help='seed the pair with two to four map levels; a map hold targets the bottom node')
+        parser.add_argument('--pair-map-level', type=int, choices=(1, 2, 3, 4), default=0,
+                            help='seed the pair with two to five map levels; a map hold targets the bottom node')
         parser.add_argument('--pair-map-split', choices=PAIR_BOUNDARIES,
-                            help='stage a second primary edit within or beyond the four-level walk budget')
+                            help='stage a second primary edit on a distinct bottom path')
         args = parser.parse_args()
-        if args.pair_map_split and (args.pair_map_level != 3 or args.first_flush_pair or args.pair_mirror):
-            parser.error('--pair-map-split needs a populated singleton pair with --pair-map-level 3')
+        if args.pair_map_split and (args.pair_map_level not in (3, 4) or args.first_flush_pair or args.pair_mirror):
+            parser.error('--pair-map-split needs a populated singleton pair with --pair-map-level 3 or 4')
         if args.pair_map_level and not args.flush_pair:
             parser.error('--pair-map-level needs --flush-pair')
         if args.hold_pair_map and (args.flush_pair != 'success' or args.first_flush_pair
