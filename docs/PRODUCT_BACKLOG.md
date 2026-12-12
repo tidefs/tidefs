@@ -33419,6 +33419,11 @@ witness gates passed on the same install. NAR:
 `87167d03ede1f844f2c636955781bbbf3450b01f3de3c4ba4980dddf8b073f31`.
 This covers guest cuts, not host power loss or damaged/missing markers.
 
+**Taken — session six, integrate the bounded first dirty standalone mirror FLUSH.**
+Recheck both member barriers and successful reopen on the integrated recovery
+path. This is separate from the singleton paired-FLUSH preparation and the
+sustained mirrored overwrite gate.
+
 The separate, unmerged bounded first-FLUSH trial
 (`session6/mirror-cold-ceiling-trial`, `tidefs/tidefs@138b0ca73`) reopened
 both named volumes exactly after a healthy flush, with ten member sync
