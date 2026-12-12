@@ -4644,6 +4644,10 @@ the child encoder during both `fsync` and `fdatasync`. The root synced before
 the child was released, neither child sync replied early, and both files
 matched after reopen. No engine change was needed.
 
+**Taken — detached second manifest read for warm aligned FUSE growth (snajpagent):**
+keep the independently verified second observation and recheck its exact
+birth at the writer; keep the guarded read on refusal or mismatch.
+
 **Clean FUSE growth within a short committed tail:** an unrelated writer
 synced during the held tail read on both mounts with bounded cold
 verification, and with a warm allocation cache. The `4374fd0da` baselines
