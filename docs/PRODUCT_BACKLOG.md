@@ -19122,6 +19122,11 @@ uncapped control. Both readers drained and returned before their sources
 returned. Replacement still requires a drained maintenance hold. The cap
 remains experimental; these runs did not measure comparative performance.
 
+**Taken — Pool cache delivery:** check whether a late Linux ublk refusal
+returns the sole ordered peer RAM allowance in the experimental cap. Keep
+another node's fresh reader uncached if return is unconfirmed; do not
+promote the cap or change peer transport.
+
 **Measured, not shipped — reserve host RAM before charging cluster RAM.**
 With one 128 KiB cluster slot on Linux ublk with software RDMA, the
 control charged a reader whose host slot was full. A reader on a
