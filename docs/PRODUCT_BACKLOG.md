@@ -8138,6 +8138,11 @@ and returned replacement bytes, and the other child still overlapped. There
 is at most one view per dataset. Reclaim and other unscoped mutations
 still withdraw both views.
 
+**Taken — Pool cache delivery:** charge detached open-file read views to
+the mounted inode budget, retain only their authenticated file identity,
+and verify exact FUSE fallback when the host RAM policy denies retention.
+Keep the existing read pin and withdrawal rules.
+
 **Bounded second cold FUSE file view per dataset:** up to two distinct
 inodes on one attached dataset and three per Pool can retain open read views.
 In the [Linux FUSE regression](../validation/local-read-progress/README.md),
