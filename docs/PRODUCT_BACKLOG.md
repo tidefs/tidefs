@@ -2945,6 +2945,11 @@ inventory rows, and neither image changes. Restoring the roster restores the
 same inventory. Base-label checksum fallback still passes. The checks use
 synthetic label damage on development files, not physical-media fault recovery.
 
+**Taken — snajpagent ba0690, agreement of fallback Pool topology rosters.**
+When no complete label family is selected, refuse to assemble offline health
+from copies whose ordered rosters disagree. Preserve the existing complete
+predecessor selection and consistent degraded and rosterless controls.
+
 **Ordinary Pool scan locates invalid label extensions.** The previous
 Linux CLI gave a lifecycle checksum error without the member or copy
 location. Text and JSON now name the member, label offset, and reason for
