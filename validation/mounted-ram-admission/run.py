@@ -510,7 +510,9 @@ def trim_pressure(cli, scratch, control):
 
 def hot_scan(pool, paths, contents, bound, mode):
     protect = not mode.endswith('-before')
-    check_stats = mode in ('hot-scan-stats', 'byte-scan', 'byte-scan-before')
+    mixed = mode.startswith('mixed-scan')
+    interleaved = 'interleaved' in mode
+    check_stats = mixed or mode in ('hot-scan-stats', 'byte-scan', 'byte-scan-before')
     # Keep both sets open. Send each read through the owner, not the
     # kernel page cache. Include the cost of dropping clean pages.
     size = len(contents(0))
@@ -523,7 +525,7 @@ def hot_scan(pool, paths, contents, bound, mode):
                 return
             cache = pool.status()['mounted_read_cache']
             [row] = cache['datasets']
-            if mode.startswith('byte-scan'):
+            if mixed or mode.startswith('byte-scan'):
                 assert cache['retained_bytes'] == charged, cache
                 assert row['mount_residency'] == cache['residency'], row
             for counters in (cache['activity'], row['mount_activity']):
@@ -535,10 +537,11 @@ def hot_scan(pool, paths, contents, bound, mode):
                     assert f'{key}={count}' in line.split(), line
             print('Pool and dataset scan bypasses:', count, flush=True)
 
-        def read_set(label, start, hits, refused, evicted):
+        def read_set(label, indices, hits, refused, evicted):
+            count = len(indices)
             before = pool.activity()
             begin = time.perf_counter_ns()
-            for i in range(start, start + bound):
+            for i in indices:
                 fd = handles[i].fileno()
                 os.posix_fadvise(fd, 0, size, os.POSIX_FADV_DONTNEED)
                 assert os.pread(fd, size, 0) == expected[i], i
@@ -546,29 +549,41 @@ def hot_scan(pool, paths, contents, bound, mode):
             after = pool.activity()
             delta = {key: value - before[key] for key, value in after.items() if value != before[key]}
             print(json.dumps(dict(phase=label, elapsed_ns=elapsed, activity=delta)), flush=True)
-            want = dict(hits=hits, misses=bound - hits, fills=bound - hits - refused,
+            want = dict(hits=hits, misses=count - hits, fills=count - hits - refused,
                         refused_fills=refused, evictions=evicted, evicted_bytes=evicted * size)
             assert all(delta.get(key, 0) == value for key, value in want.items()), (delta, want)
             return pool.payload_residency(files=bound, file_bytes=bound * size)
 
-        read_set('fill', 0, 0, 0, 0)
-        read_set('first reuse', 0, bound, 0, 0)
-        hot = read_set('second reuse', 0, bound, 0, 0)
-        assert hot['two_chance_bytes'] == bound * size, hot
+        original = range(bound)
+        incoming = range(bound, 2 * bound)
+        read_set('fill', original, 0, 0, 0)
+        cold = bound // 8 if mixed else 0
+        reused = bound - cold
+        frequent = [i for i in original if i % 8 != 7] if interleaved else range(reused)
+        read_set('first reuse', frequent, reused, 0, 0)
+        hot = read_set('second reuse', frequent, reused, 0, 0)
+        assert hot['two_chance_bytes'] == reused * size, hot
+        assert hot['zero_chance_bytes'] == cold * size, hot
+        charged = hot['table_bytes'] + bound * size
         if mode.startswith('byte-scan'):
-            charged = hot['table_bytes'] + bound * size
             assert charged <= PAYLOAD_LIMIT // 2 < charged + size, (charged, size)
             print('Byte pressure: files, bytes with tables:', bound, charged, flush=True)
         check_skips(0)
-        keep = bound if protect else 0
-        scanned = read_set('scan', bound, 0, keep, bound - keep)
-        check_skips(keep)
-        assert scanned['two_chance_bytes'] == keep * size, scanned
+        skipped = reused - cold if protect else 0
+        scanned = read_set('scan', incoming, 0, skipped, bound - skipped)
+        check_skips(skipped)
+        assert scanned['two_chance_bytes'] == (0 if mixed else skipped * size), scanned
         assert scanned['table_bytes'] == hot['table_bytes'], (hot, scanned)
-        read_set('original set', 0, keep, 0, bound - keep)
-        read_set('new set', bound, 0, 0, bound)
-        read_set('new reuse', bound, bound, 0, 0)
-        check_skips(keep)
+        hits = reused if protect else 0
+        read_set('original set', frequent, hits, 0, reused - hits)
+        read_set('new set', incoming, 0, 0, bound)
+        # The clock passes some reused originals after starting the new
+        # set in interleaved order. Check the refill cost, not just hits.
+        extra = cold - 1 if protect and interleaved else 0
+        read_set('new reuse', incoming, bound - extra, 0, extra)
+        if mixed:
+            read_set('new steady', incoming, bound, 0, 0)
+        check_skips(skipped)
     pool.export()
     pool.mount('reopen')
     if check_stats:
@@ -586,7 +601,7 @@ def replacement(cli, scratch, expected):
     short, regular, bound = 4096, 8192, 256
     scan = expected in ('frequent', 'one-bit', 'chances')
     byte_scan = expected in ('byte-scan', 'byte-scan-before')
-    cold_scan = byte_scan or expected in ('hot-scan-before', 'hot-scan', 'hot-scan-stats')
+    cold_scan = byte_scan or expected.startswith(('hot-scan', 'mixed-scan'))
     if byte_scan:
         regular = 128 << 10
         bound = PAYLOAD_LIMIT // 2 // regular - 1
@@ -2346,7 +2361,9 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--replacement', choices=['protect', 'insertion-order', 'frequent', 'one-bit', 'chances',
                                                 'trim', 'trim-before', 'hot-scan-before', 'hot-scan',
-                                                'hot-scan-stats', 'byte-scan', 'byte-scan-before'],
+                                                'hot-scan-stats', 'byte-scan', 'byte-scan-before',
+                                                'mixed-scan', 'mixed-scan-before',
+                                                'mixed-scan-interleaved', 'mixed-scan-interleaved-before'],
                         help='test for the selected eviction victim on a live mount')
     mode.add_argument('--attributes', action='store_true',
                       help='verify that expiring attribute replies releases their inode weight')

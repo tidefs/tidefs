@@ -535,6 +535,27 @@ Keep the existing size and generation checks before caching. Finalized
 ranges still use the block volume, with zeros for unwritten extents and
 internal holes. Check flushed data at the mapped physical offset.
 
+### Protect hot runs in a full mixed queue
+
+At `tidefs/tidefs@da438dc2a`, even one cold entry prevented scan
+protection. After the clock passed 224 two-chance entries, 32 cold
+slots could turn over twice and exhaust both chances before the end
+of a 256-file scan.
+
+At the entry limit, count the two-chance run at the head and the
+following run with zero chances. A one-chance entry between the runs
+disables mixed protection. Stop counting when the two runs tie. Skip at most the difference, down to zero. A
+run of 224 hot entries followed by 32 cold entries thus leaves 64
+ordinary admissions in a 256-file scan. The same rule allows two
+admissions for each group of seven hot entries and one cold entry.
+
+Set the allowance on the first skip. Hits can't extend it. A repeat
+of the last candidate can still compete, and membership changes end
+the allowance. A cold head gets no protection. When only bytes are
+scarce, keep the all-hot rule: a large incoming file can need several
+victims. Check both queue orders, a cold majority and a full switch
+to the new set. Do not change the victim order or the credit check.
+
 ### Keep a hot set at the byte limit
 
 At `tidefs/tidefs@059740f07` a managed mount with 127 hot files of

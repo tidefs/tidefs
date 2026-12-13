@@ -228,7 +228,8 @@ const MAX_CHANCES: u8 = 2;
 // cannot qualify an incoming file to take a sibling mount's credit.
 #[derive(Debug, Default)]
 struct HotScan {
-    skipped: usize,
+    // None before a scan, Some(0) after the last allowed bypass.
+    remaining: Option<usize>,
     last: Option<(u64, u64, usize)>, // inode, generation, length
 }
 
@@ -1647,24 +1648,37 @@ impl ReadCache {
         Some(true)
     }
 
-    // A cold fill would spend both chances on the entire queue. Allow
-    // one scan to pass through without replacing the hot working set.
+    // Two turns through the cold slots can spend both chances on a
+    // longer hot run. Skip the excess, leaving room for both turns.
+    fn scan_allowance(&self) -> usize {
+        let hot = self.order.iter().take_while(|id| self.data[*id].chances == MAX_CHANCES).count();
+        if hot == self.order.len() {
+            return hot;
+        }
+        // A byte-limited fill may need several victims, not just a slot.
+        if hot == 0 || self.order.len() < self.bound {
+            return 0;
+        }
+        let cold = self.order.iter().skip(hot).take(hot)
+            .take_while(|id| self.data[*id].chances == 0).count();
+        if cold == 0 { 0 } else { hot - cold }
+    }
+
     fn bypass_cold_file(&mut self, ino: u64, generation: u64, len: usize) -> bool {
         if self.budget.is_none() || self.data.contains_key(&ino) {
             return false;
         }
         let candidate = (ino, generation, len);
-        let scan = &mut self.hot_scan;
-        if scan.skipped >= self.data.len() || scan.last == Some(candidate) {
+        if self.hot_scan.last == Some(candidate) {
             return false;
         }
-        // Hits can only increase chances. A membership change ends the
-        // scan, so only the first bypass needs to inspect the set.
-        if scan.skipped == 0 && !self.data.values().all(|entry| entry.chances == MAX_CHANCES) {
+        // Fix the allowance at the first bypass. Hits cannot extend it.
+        let remaining = self.hot_scan.remaining.unwrap_or_else(|| self.scan_allowance());
+        if remaining == 0 {
             return false;
         }
-        scan.skipped += 1;
-        scan.last = Some(candidate);
+        self.hot_scan.remaining = Some(remaining - 1);
+        self.hot_scan.last = Some(candidate);
         true
     }
 
@@ -3750,7 +3764,7 @@ mod tests {
         cache.insert(9, b"new", 7);
         assert_eq!(cache.order, [2, 3, 4, 9]);
         assert_eq!(cache.stats.evictions, 1);
-        assert_eq!(cache.hot_scan.skipped, 0);
+        assert_eq!(cache.hot_scan.remaining, None);
         assert_eq!(governor.total_used(), (tables + 12) as u64);
     }
 
@@ -3765,10 +3779,78 @@ mod tests {
         assert_eq!((cache.stats.refused_fills, cache.stats.scan_bypasses), (2, 1));
         cache.insert(7, b"x", 7);
         assert_eq!(cache.order, [1, 2, 3, 4, 7]);
-        assert_eq!(cache.hot_scan.skipped, 0);
+        assert_eq!(cache.hot_scan.remaining, None);
         cache.insert(8, b"y", 7);
         assert_eq!(cache.stats.scan_bypasses, 1);
         assert!(cache.get(8).is_some());
+    }
+
+    #[test]
+    fn hot_runs_survive_a_scan_while_cold_slots_turn_over_twice() {
+        for interleaved in [false, true] {
+            let governor = Governor::mounted_read_cache();
+            let mut cache = ReadCache::new(32);
+            assert!(cache.set_budget(governor.clone(), [1; 16].into()));
+            let hot = |ino: u64| if interleaved { ino % 8 != 7 } else { ino < 28 };
+            for ino in 0..32 {
+                cache.insert(ino, b"old", 7);
+                if hot(ino) {
+                    cache.get(ino).unwrap();
+                    cache.get(ino).unwrap();
+                }
+            }
+            let charge = governor.total_used();
+            for ino in 32..64 {
+                cache.insert(ino, b"new", 7);
+            }
+            assert_eq!(cache.stats.scan_bypasses, 24);
+            assert_eq!(cache.stats.evictions, 8);
+            assert_eq!(governor.total_used(), charge);
+            for ino in 0..32 {
+                assert_eq!(cache.data.contains_key(&ino), hot(ino));
+                if hot(ino) {
+                    cache.get(ino).unwrap();
+                }
+            }
+            for ino in 32..64 {
+                cache.insert(ino, b"new", 7);
+            }
+            // All new requests get admitted. In the interleaved order the
+            // clock passes three reused originals after starting the new
+            // set. They outlast the first three new fills by one turn.
+            let left = cache.order.iter().filter(|&&ino| ino < 32).count();
+            assert_eq!(left, if interleaved { 3 } else { 0 });
+            let mut refills = 0;
+            for ino in 32..64 {
+                if cache.get(ino).is_none() {
+                    cache.insert(ino, b"new", 7);
+                    refills += 1;
+                }
+            }
+            assert_eq!(refills, left);
+            assert_eq!(cache.stats.scan_bypasses, 24);
+            assert!((32..64).all(|ino| cache.data.contains_key(&ino)));
+            assert_eq!(governor.total_used(), charge);
+        }
+    }
+
+    #[test]
+    fn mixed_scan_needs_a_longer_hot_head_and_cannot_renew_on_hits() {
+        let (mut cache, _) = hot_mounted_set();
+        for (chances, expected) in [([0, 2, 2, 2], 0), ([2, 0, 0, 0], 0),
+                                    ([2, 2, 0, 0], 0), ([2, 2, 2, 1], 0), ([2, 2, 2, 0], 2)] {
+            for (ino, count) in (1..=4).zip(chances) {
+                cache.data.get_mut(&ino).unwrap().chances = count;
+            }
+            assert_eq!(cache.scan_allowance(), expected);
+        }
+        cache.insert(5, b"new", 7);
+        cache.get(4).unwrap();
+        cache.get(4).unwrap();
+        cache.insert(6, b"new", 7);
+        cache.insert(7, b"new", 7);
+        assert_eq!(cache.stats.scan_bypasses, 2);
+        assert!(cache.data.contains_key(&7));
     }
 
     #[test]
@@ -3818,7 +3900,7 @@ mod tests {
         assert_eq!(cache.stats.refused_fills, 3);
         cache.insert(5, b"ab", 8);
         assert_eq!(cache.order, [2, 3, 4, 5]);
-        assert_eq!(cache.hot_scan.skipped, 0);
+        assert_eq!(cache.hot_scan.remaining, None);
         let (mut cache, _) = hot_mounted_set();
         cache.insert(5, b"new", 7);
         cache.invalidate(5);
@@ -3830,7 +3912,7 @@ mod tests {
         let (mut cache, _) = hot_mounted_set();
         cache.insert(5, b"new", 7);
         cache.clear();
-        assert_eq!(cache.hot_scan.skipped, 0);
+        assert_eq!(cache.hot_scan.remaining, None);
         assert_eq!(cache.hot_scan.last, None);
     }
 

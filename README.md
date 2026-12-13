@@ -534,6 +534,14 @@ normal replacement resumes. These reads count as misses and
 generation and length can compete for space. A skipped fill cannot
 take credit from another mount.
 
+At the entry limit, the owner also checks for a run of two-chance
+entries at the front of the queue followed by entries with no chances.
+If the first run is longer, the owner can skip the difference in fills.
+For example, 224 hot entries followed by 32 cold ones allow 192 skips.
+The remaining 64 fills in a 256-file scan can replace the cold entries
+twice. With free entry slots, the owner still requires two chances on
+all entries before skipping a fill at the byte limit.
+
 To see how many fills the owner skipped to protect the hot set, check
 `mounted_read_cache.activity.scan_bypasses`. For an active dataset,
 check `datasets[].mount_activity.scan_bypasses`. These counts are part

@@ -1602,6 +1602,35 @@ original files hit or when the new set took their place. Reimport reset
 both totals. In the separate `--pool-payload` check, a third dataset
 reached the Pool limit. The owner refused one fill with zero bypasses.
 
+### Scan a mixed cache
+
+The owner served all 224 reused files from cache after a scan of 256
+new files, up from zero. It skipped 192 fills and admitted 64 during
+the scan. When the workload switched to the new set, the owner admitted
+all 256 files. In the interleaved layout, the eviction queue kept some
+originals longer than the first new fills. The next pass hit 225 of 256
+files instead of 256. The final pass hit all 256 in both layouts.
+
+Use the [full hot set procedure](#scan-a-full-hot-set) with 256 files
+of 8 KiB per set. For `run.py --replacement mixed-scan`, reuse the first
+224 files twice before the scan. For `--replacement mixed-scan-interleaved`,
+reuse seven of each eight files twice. Read those same 224 files after
+the scan, then make three passes over the new set. Append `-before` to
+each mode on `tidefs/tidefs@da438dc2a` and reverse build order in run 2.
+The grouped control had one long scan and one long final pass. Compare
+individual passes and hit counts as well as total time.
+
+| Order | Build | Run | Fill ms | First reuse ms | Second reuse ms | Scan ms | Original set ms | New set ms | New reuse ms | Final pass ms | Total ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Grouped | Before | 1 | 70.361 | 27.256 | 24.865 | 64.022 | 51.856 | 57.124 | 29.805 | 165.433 | 490.723 |
+| Grouped | After | 1 | 61.501 | 25.790 | 26.445 | 62.223 | 28.926 | 61.212 | 30.101 | 36.485 | 332.683 |
+| Grouped | Before | 2 | 80.149 | 35.325 | 35.381 | 195.098 | 51.177 | 56.157 | 27.600 | 27.692 | 508.579 |
+| Grouped | After | 2 | 68.346 | 30.951 | 30.293 | 77.820 | 26.093 | 63.015 | 31.094 | 36.610 | 364.223 |
+| Interleaved | Before | 1 | 58.803 | 30.022 | 30.622 | 57.266 | 67.493 | 58.358 | 28.471 | 27.721 | 358.754 |
+| Interleaved | After | 1 | 58.402 | 23.133 | 21.771 | 53.014 | 23.695 | 52.033 | 30.570 | 24.343 | 286.961 |
+| Interleaved | Before | 2 | 59.731 | 28.519 | 28.294 | 55.695 | 51.213 | 61.195 | 33.646 | 30.039 | 348.333 |
+| Interleaved | After | 2 | 53.792 | 20.713 | 29.137 | 56.379 | 23.536 | 56.921 | 30.144 | 24.246 | 294.868 |
+
 ### Scan at the byte limit
 
 A scan of 127 new files evicted all 127 hot files at

@@ -184,3 +184,26 @@ Qed.
 Print Assumptions spare_room_admits_normally.
 Print Assumptions byte_pressure_uses_resident_count.
 Print Assumptions scan_ends_at_resident_count.
+
+(* At the entry limit, charge the leading two-chance run only for its
+   excess over the next run. Stopping at a tie gives the same result. *)
+Definition mixed_allowance hot following := hot - following.
+Theorem mixed_stops_at_tie hot following :
+  mixed_allowance hot (Nat.min hot following) = mixed_allowance hot following.
+Proof. unfold mixed_allowance. lia. Qed.
+Theorem mixed_reserves_turnover hot following :
+  mixed_allowance hot following + 2 * Nat.min hot following <= hot + following.
+Proof. unfold mixed_allowance. lia. Qed.
+Theorem mixed_cold_head_admits following : mixed_allowance 0 following = 0.
+Proof. reflexivity. Qed.
+Theorem mixed_same_as_full hot : mixed_allowance hot 0 = hot.
+Proof. unfold mixed_allowance. lia. Qed.
+Theorem mixed_skips_are_bounded hot following remaining skipped :
+  remaining + skipped = mixed_allowance hot following -> 0 < remaining ->
+  (remaining - 1) + S skipped = mixed_allowance hot following /\ S skipped <= hot.
+Proof. unfold mixed_allowance. lia. Qed.
+Print Assumptions mixed_stops_at_tie.
+Print Assumptions mixed_reserves_turnover.
+Print Assumptions mixed_cold_head_admits.
+Print Assumptions mixed_same_as_full.
+Print Assumptions mixed_skips_are_bounded.
