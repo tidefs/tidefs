@@ -1,6 +1,6 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
 From Stdlib Require Import Bool.
-From Stdlib Require Import List.
+From Stdlib Require Import List PeanoNat.
 
 (* Rows are collected only while the matching exported roster is retained
    under the import claim. The callback has read authority, not activation. *)
@@ -102,3 +102,15 @@ Theorem refused_snapshot_export_keeps_directory mounting authenticated retained 
 Proof. destruct mounting, authenticated, retained; simpl; intuition discriminate. Qed.
 
 Print Assumptions refused_snapshot_export_keeps_directory.
+
+(* The live owner receives the operation but not the explicit member paths.
+   Discovery contributes at most one selected leaf for each supplied path. *)
+Definition route_explicit_snapshot reachable (supplied selected : nat) :=
+  reachable && Nat.eqb supplied selected.
+
+Theorem no_snapshot_route_with_an_unused_path reachable supplied selected :
+  selected < supplied -> route_explicit_snapshot reachable supplied selected = false.
+Proof.
+  destruct reachable; simpl; try reflexivity.
+  intro H. apply Nat.eqb_neq. intros ->. now apply Nat.lt_irrefl in H.
+Qed.

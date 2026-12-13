@@ -953,6 +953,10 @@ fn read_snapshot_pool_config(
     if pool_name != "<unnamed>" && config.pool_name != pool_name {
         return Err(format!("devices belong to pool '{}', not '{pool_name}'", config.pool_name));
     }
+    // The live owner receives the operation, not the supplied member paths.
+    if config.device_tree.leaf_count() != devices.len() {
+        return Err("every supplied device must be a selected Pool member".into());
+    }
     Ok(config)
 }
 
