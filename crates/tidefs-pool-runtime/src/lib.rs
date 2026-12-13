@@ -13392,6 +13392,70 @@ mod tests {
     }
 
     #[test]
+    fn catalog_root_join_refuses_each_inexact_binding() {
+        let file = DatasetId::from_bytes([1; 16]);
+        let vol = DatasetId::from_bytes([2; 16]);
+        let orphan = DatasetId::from_bytes([3; 16]);
+        let mut catalog = DatasetCatalog::new();
+        for (path, id, kind) in [
+            ("z-file", file, DatasetType::Filesystem),
+            ("a-volume", vol, DatasetType::Volume),
+        ] {
+            catalog.create(path, id, kind, 1, Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local)
+                .unwrap();
+        }
+        let file_root = make_dataset_root_ref(file, DatasetRootKind::Filesystem, 1, b"file");
+        let vol_root = make_dataset_root_ref(vol, DatasetRootKind::Volume, 1, b"volume");
+        let mut roots = BTreeMap::from([(file, file_root), (vol, vol_root)]);
+        assert!(validate_catalog_root_types(&catalog, &roots).is_ok());
+
+        roots.remove(&vol);
+        assert!(matches!(validate_catalog_root_types(&catalog, &roots),
+            Err(PoolRuntimeError::CorruptRoot("catalog entry has no typed semantic root"))));
+        roots.insert(orphan, DatasetRootRef { dataset_id: orphan, ..vol_root });
+        assert!(matches!(validate_catalog_root_types(&catalog, &roots),
+            Err(PoolRuntimeError::CorruptRoot("typed root has no catalog entry"))));
+        roots.remove(&orphan);
+        roots.insert(vol, file_root);
+        assert!(matches!(validate_catalog_root_types(&catalog, &roots),
+            Err(PoolRuntimeError::CorruptRoot("dataset-root table key differs from record identity"))));
+        roots.insert(vol, DatasetRootRef { kind: DatasetRootKind::Snapshot, ..vol_root });
+        assert!(matches!(validate_catalog_root_types(&catalog, &roots),
+            Err(PoolRuntimeError::WrongRootType { dataset_id, expected: DatasetRootKind::Snapshot, actual: DatasetRootKind::Volume })
+                if dataset_id == vol));
+        roots.insert(vol, vol_root);
+        catalog.create("other-name", file, DatasetType::Filesystem, 1, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+        assert!(matches!(validate_catalog_root_types(&catalog, &roots),
+            Err(PoolRuntimeError::CorruptRoot("duplicate dataset identity in catalog"))));
+    }
+
+    #[test]
+    fn duplicate_catalog_id_cannot_be_published_or_imported() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = DatasetId::from_bytes([7; 16]);
+        owner.create_dataset_with_root("original", id, DatasetType::Filesystem,
+            Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local, 1, b"original").unwrap();
+        let generation = owner.generation();
+        let mut bad = owner.root.clone();
+        Arc::make_mut(&mut bad.catalog).create("alias", id, DatasetType::Filesystem, 1,
+            Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+        assert!(matches!(decode_pool_root(&encode_pool_root(&bad)),
+            Err(PoolRuntimeError::CorruptRoot("duplicate dataset identity in catalog"))));
+        *owner.dataset_catalog_mut().unwrap() = bad.catalog.as_ref().clone();
+        assert!(matches!(owner.publish_metadata(),
+            Err(PoolRuntimeError::CorruptRoot("duplicate dataset identity in catalog"))));
+        assert_eq!(owner.generation(), generation);
+        assert!(!owner.publication_requires_reopen());
+        let owner = reopen(owner);
+        assert_eq!(owner.generation(), generation);
+        assert_eq!(owner.dataset_catalog().lookup("original").unwrap(), id);
+        assert_eq!(owner.load_dataset_root(id, DatasetRootKind::Filesystem).unwrap(), b"original");
+        assert!(owner.dataset_catalog().lookup("alias").is_err());
+    }
+
+    #[test]
     fn invalid_metadata_candidate_does_not_change_live_root() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
