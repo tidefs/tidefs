@@ -156,6 +156,12 @@ until collection. A plain or rejected-compression result should name that
 same input instead of sending a second plaintext copy. The owner checks
 the live request and binds the final identity before checksumming or
 sealing the full frame. Do not treat a codec result as a placement receipt.
+A [private close-path trial](../../validation/host-chunk-codec/README.md)
+routed chunks from separate Pool processes to one service and checked
+exact bytes after worker loss and wrong replies. Its per-chunk socket
+handoff and owner-side decode cost more than local encoding. Trial a
+bounded request handoff at ingress, not another per-chunk round trip at
+close. A primitive worker is not the foreground write producer.
 
 The first held test must show both ordinary request ingress and terminal
 work in the shared lane before releasing the first barrier. An aborted

@@ -13752,11 +13752,12 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
-**Taken — snajpagent, price a shared host chunk codec handoff.**
-Try the split encoder on ordinary compressed FUSE writes from two Pool
-processes using one bounded private service. Check worker width, failure
-fallback and exact reopen. Measure the transport and validation cost;
-this trial does not park a live checkpoint or change default dispatch.
+**The shared per-chunk codec handoff did not earn its cost.**
+Two mounted Pool owners reached one worker service. They recovered exact
+files after worker loss and rejected valid compressed replies for different
+bytes. The [matched trial](../validation/host-chunk-codec/README.md) lost
+6.1% throughput with two workers against the same binary without handoff.
+Keep the prototype off `master`. It did not test a held checkpoint.
 
 **Prepare chunk payloads before binding their filesystem identity.**
 The encoder can choose stored bytes without an inode, version, or chunk
