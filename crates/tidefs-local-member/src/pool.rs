@@ -2351,7 +2351,7 @@ impl AttachedVolume {
                         {
                             v.chunks.get(&(q + 1)).and_then(|next| {
                                 let other = copy.matching_frame(q + 1, &next.frame)?;
-                                (row.adjacent_at(other, 1)
+                                ((row.adjacent_at(other, 1) || row.pack() != other.pack())
                                     && copy.with_frame(pack_reader, q + 1, other, &v.chunks, end, |_| ()).is_err()
                                     && reader.with_frame(next, |_| ()).is_err()).then_some(other)
                             })

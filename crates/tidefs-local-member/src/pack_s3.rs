@@ -15,7 +15,7 @@ use std::{
     process::{Child, Command, ExitStatus, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 // SigV4 must sign the actual payload even on curl versions that do not
@@ -55,8 +55,8 @@ fn running(check: Option<TransferCheck<'_>>) -> Result<(), Error> {
     check.map_or(Ok(()), |check| check())
 }
 
-// Only the copy worker needs a cancellable pipe. Foreground range GETs
-// keep their existing blocking pipe and shorter curl timeout.
+// Single-range foreground reads retain their blocking pipe and curl timeout.
+// A split read shares an absolute deadline through the child reaping path.
 fn pipe_io<F: AsFd, T>(
     pipe: &F,
     events: PollFlags,
@@ -161,15 +161,36 @@ impl S3Mirror {
         }
         Ok(())
     }
-    /// Permit one signed range GET when both local routes fail.
+    /// Permit bounded signed range reads when both local routes fail.
     pub fn with_read_fallback(mut self) -> Self {
         self.read_fallback = true;
         self
     }
     pub(crate) fn fetch_frames(&self, first: &PackedFrame, second: Option<&PackedFrame>) -> Result<Vec<u8>, Error> {
-        if second.is_some_and(|row| !first.adjacent_at(row, 1)) {
+        let Some(next) = second else { return self.fetch_range(first, None, None) };
+        if first.adjacent_at(next, 1) {
+            return self.fetch_range(first, Some(next), None);
+        }
+        if first.pack() == next.pack() {
             return Err(Error::InvalidPack);
         }
+        // Both replies belong to one foreground attempt. Keep the existing
+        // owner permit and deadline until the second child has exited.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let check = || {
+            if Instant::now() < deadline {
+                Ok(())
+            } else {
+                Err(io::Error::from(io::ErrorKind::TimedOut).into())
+            }
+        };
+        let mut reply = self.fetch_range(first, None, Some(&check))?;
+        reply.extend(self.fetch_range(next, None, Some(&check))?);
+        check()?;
+        Ok(reply)
+    }
+
+    fn fetch_range(&self, first: &PackedFrame, second: Option<&PackedFrame>, check: Option<TransferCheck<'_>>) -> Result<Vec<u8>, Error> {
         let expected_len = FRAME_BYTES * (1 + usize::from(second.is_some()));
         let start = (u64::from(first.slot()) + 1) * FRAME_BYTES as u64;
         let mut get = self.command(first.pack())?;
@@ -183,7 +204,7 @@ impl S3Mirror {
             "--max-filesize",
             &expected_len.to_string(),
         ]);
-        let (exit, code, got) = Self::response(get, expected_len, None, None)?;
+        let (exit, code, got) = Self::response(get, expected_len, None, check)?;
         let ok = exit.success();
         if !include!("remote_read_get.in") {
             return Err(Error::InvalidPack);
