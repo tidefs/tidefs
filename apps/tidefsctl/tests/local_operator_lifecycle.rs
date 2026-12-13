@@ -7683,6 +7683,13 @@ fn mounted_snapshot_extract_refuses_existing_destinations() {
     assert_eq!(success(extract().output().unwrap()), saved);
     assert_eq!(digest(&pool.member), before);
     pool.export();
+
+    // With no live owner, an occupied destination must still be diagnosed first.
+    refuse(&occupied);
+    refuse(&dangling);
+    assert_eq!(fs::read(&occupied).unwrap(), b"keep these bytes");
+    assert_eq!(fs::read_link(&dangling).unwrap(), absent);
+    assert!(!absent.exists());
 }
 
 #[test]
