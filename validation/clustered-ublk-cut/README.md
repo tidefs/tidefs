@@ -646,6 +646,56 @@ This nested software RDMA test does not qualify performance against Ceph.
 The CLOCK implementation and its [focused checks](../../proofs/cluster-delegation/)
 are at `tidefs/tidefs@df91933ee`; the runtime remains experimental.
 
+### Compare capped peer RAM with kernel RBD
+
+Use the two runners at `tidefs/tidefs@87bcf2d3d`
+(`experiment/ordered-ram-kernel-rbd-runtime`). On the same host, start fresh
+guests and disks for each run in this order: RBD/TideFS, TideFS/RBD,
+RBD/TideFS. Both arms use Linux `7.0.0-44-generic`, four guests during
+measurement with two vCPUs and 1,152 MiB each, 2 GiB raw backing images,
+and the same direct 4 KiB QD1 consumer. Ceph `19.2.3-0ubuntu0.24.04.3`
+uses kernel RBD, three clean replicas, CephX, and secure Messenger v2.
+The TideFS arm uses software RXE and one ordered 128 KiB allowance;
+the fixture limits the reader to two frames to force alternating misses.
+
+```sh
+python3 validation/ceph-rbd-reference/nested.py \
+  "$kernel" /usr/bin/busybox validation/clustered-ublk-cut/consumer.c \
+  "$new_rbd_scratch" --release 7.0.0-44-generic --modules-root "$modules_root"
+python3 validation/clustered-ublk-cut/run.py \
+  "$cli" "$kernel" /usr/bin/busybox "$ublk_module" "$new_tidefs_scratch" \
+  --member-mib 2048 --rxe-root "$rxe_root" --blocks 3 --warm-minority-read \
+  --reader-host-ram free --reader-cache-frames 2 --peer-cache-slots 1 --read-timing
+```
+
+Each run measured three batches of 32 exact reads per pattern, with
+one conditioning read per sample. The table gives the median batch p95
+and reads/s including conditioning for each fresh run. The matching
+alternating pattern does not force a Ceph OSD cache miss.
+
+| Carrier and run | Repeated p95 (ms) / reads/s | Alternating p95 (ms) / reads/s | Log SHA-256 |
+| --- | ---: | ---: | --- |
+| RBD 1 | 1.706 / 350.300 | 2.115 / 297.421 | `4dde71ec9caa05ad6e27b121efb569a8cec2eda3f5839a1c5974c0ceb2715670` |
+| TideFS 1 | 9.279 / 66.534 | 198.408 / 3.161 | `307e7e13f97323724df0b204471c4832826d1ab0c36a9611223513b8914634e1` |
+| TideFS 2 | 10.145 / 67.460 | 190.497 / 3.262 | `b5daaad73ff2fd13beffeb07294ca9dba5667d21b66af16e01e7c8a4993852ab` |
+| RBD 2 | 2.120 / 284.529 | 2.034 / 291.203 | `534a6cb30dc40b4cc5f4205ab9ea032e60c8fea98dc0e1c3707d9ac2345218bd` |
+| RBD 3 | 2.091 / 279.766 | 2.136 / 284.595 | `0e8a6937ca65d3f16c2951a6fc230c69df3e055abdd471ed584ed216fb5deeaf` |
+| TideFS 3 | 9.575 / 66.816 | 196.786 / 3.084 | `46d979e436aaf1db198f7970c35e876a38aea602b21894a80334d00267fe7fae` |
+
+Across run medians, TideFS repeated-read p95 was 4.58× the RBD p95
+at 23.5% of its read rate. Alternating-read p95 was 93.0× the RBD p95
+at 1.09% of its read rate. RBD repeated-read p95 spread was 19.8% of
+its median, above the 5% noise allowance. Reader CPU steal was 0–4.55%
+on RBD and 0.91–3.03% on TideFS. RBD reported no switch drops. TideFS
+saw voter replies in every batch, with 0/0 RXE datagrams on repeated
+reads and 2,048/128 on alternating reads. All three TideFS runs refused
+the final warm read in minority without peer payload.
+
+This compares the delivered read paths under the same workload, not
+equivalent durability, fencing, or physical networking. It does not
+qualify the cap. The TideFS CLI from `tidefs/tidefs@3c2ee569d` had SHA-256
+`9fa7175ab9df192291d604f3a301e4e8bf8c3f64fb42a1f338d156492167c5a2`.
+
 ### Repeat the experimental cluster RAM timing
 
 Use the runtime from `tidefs/tidefs@3c2ee569d` and runner from

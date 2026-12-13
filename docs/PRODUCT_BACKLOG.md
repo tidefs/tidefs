@@ -21911,10 +21911,13 @@ holder read the original data and wrote a new block. Missing, damaged,
 and wrong-grant checkpoints were refused. This does not reclaim a grant
 without a drain checkpoint or enable a cluster-wide RAM limit.
 
-**Taken — Pool cache delivery:** compare the current ordered peer RAM
-prototype with kernel RBD on the same nested Linux kernel and exact direct
-read workload. Run fresh attachments in balanced order and keep the cap
-experimental unless the comparison meets the performance gate.
+**Not qualified — ordered peer RAM against kernel RBD.** Three fresh
+Linux ublk runs with one cluster RAM slot preserved exact reads, avoided
+peer payload on warm hits, and refused reads in minority. Against Ceph
+kernel RBD, median p95 was 9.575 vs 2.091 ms for repeated reads and
+196.786 vs 2.115 ms for alternating reads. The [matched read comparison](../validation/clustered-ublk-cut/README.md#compare-capped-peer-ram-with-kernel-rbd)
+does not match durability or physical networking, and reference variation
+exceeded 5%. The cap remains experimental. No runtime changed.
 
 The ordered peer RAM prototype kept its one dataset allowance charged
 when a Linux ublk reader drained but its return could not reach a voter.
