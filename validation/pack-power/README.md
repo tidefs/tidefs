@@ -480,6 +480,38 @@ performance, native packs, or S3.
 | Six integrated cases | `91f0331d9f502f19e85f4bb23bb0efd3695b311fd37ffcb6d14439a83bd9a1b8` |
 | Rocq check and generated rule comparison | `b05925b5bace827831ebda6bc18a174ca042d425e1fc21c9302c6c8376cdc362` |
 
+## Retire a pack beside many raw volume allocations
+
+Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL raw-key-budget`.
+The test syncs 1,056 distinct 4 KiB raw allocations, with a hole between
+each pair. These allocations cannot name an external pack. On
+`tidefs/tidefs@66d5494ec`, a 64 KiB move failed with backing `ENOSPC`;
+retirement of an unused pack then failed with `named pack retirement
+exceeds the graph scan budget`.
+
+On `tidefs/tidefs@d599ac96b`, the retirement scan no longer charges raw
+volume payload keys. Retirement increased free 4 KiB backing blocks
+from 663 to 681. The previously refused move succeeded, leaving 663.
+The original ublk descriptor at disk sequence 12 read back all 1,056
+raw blocks and holes after reuse. The snapshot's pack still refused
+retirement. A separate boot matched the entire 64 MiB live volume and
+64 MiB snapshot and refused the stale attachment instance. Ordinary
+retirement, both directory-barrier cuts, and the over-budget selected
+root refusal also passed on Linux `7.0.0-44-generic` in KVM.
+
+The [checked projection](../../proofs/local-root/VolumeHandleRetirement.v)
+keeps every tagged pack range. The same owner still reads and verifies
+retained roots and map metadata and charges pack ranges. Raw-object
+reclaim still charges raw keys. This change does not raise a limit or
+change the on-disk format.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock write console | `9c830c04b67b0255f0a357f6bb6eca0d55ef8e2cd1f36d6a60d96cb7b42baa01` |
+| Tested release CLI | `7758bfb5c2e54b03d67f813e46a57d41bfd5c865638f1bd621aef9f6f85554a9` |
+| Five integrated cases | `131583c90e7a1e6fbea25930193a393ad89b506f4dd5febd3601ac3c39c1d066` |
+| Rocq check and generated rule comparison | `389f5e500612e61821329d2a75b26439ba724bac3c9d99620f2f4546437fb870` |
+
 ## Exercise a Pool-selected local pack on ordinary named ublk
 
 The ignored `storage_backend::pack_ublk_test::selected_local_pack_funds_a_new_write_on_original_named_ublk_fd`
