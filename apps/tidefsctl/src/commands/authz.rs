@@ -366,9 +366,9 @@ pub(crate) fn remote_privileged_admission<'a>(
     command: &'static str,
     remote_authorization: Option<&'a RemotePrivilegedAuthorizationEvidence>,
 ) -> Result<RemotePrivilegedAdmission<'a>, RemoteAdmissionRefusal> {
-    // Named packs are reachable only through the local attachment. A registry
-    // entry for the CLI guard does not register a remote operation.
-    if command == "block local-packs"
+    // These commands act on local pack custody. A CLI admission entry does
+    // not register a remote operation for either one.
+    if matches!(command, "block local-packs" | "pool cache-pack-pages")
         || !matches!(
             command_admission(command),
             Some(CommandAdmission::LocalOnly | CommandAdmission::LocalOnlyWhenMutating)
@@ -750,6 +750,17 @@ mod tests {
             surface.map(|surface| surface.routing),
             enabled.then_some(RoutingSemantics::LiveOwner)
         );
+        let evidence = allowed_remote_evidence(command);
+        assert!(matches!(
+            remote_privileged_admission(command, Some(&evidence)),
+            Err(RemoteAdmissionRefusal::CommandNotPrivileged { command: refused }) if refused == command
+        ));
+    }
+
+    #[test]
+    fn node_pack_policy_refuses_remote_authorization() {
+        let command = "pool cache-pack-pages";
+        assert_eq!(command_admission(command), Some(CommandAdmission::LocalOnly));
         let evidence = allowed_remote_evidence(command);
         assert!(matches!(
             remote_privileged_admission(command, Some(&evidence)),
