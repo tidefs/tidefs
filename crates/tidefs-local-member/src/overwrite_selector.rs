@@ -136,3 +136,83 @@ impl Publisher<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tidefs_canonical_frame::overwrite_arena::ArenaRef;
+
+    const ID: Identity = Identity { pool: [1; 16], member: [2; 16] };
+    const KEY: [u8; 32] = [3; 32];
+
+    fn write_copy(member: &File, slot: usize, choice: Choice) -> VerifiedChoice {
+        let mut frame = [0; FRAME_BYTES];
+        let token = choice.encode(&KEY, ID, &mut frame).unwrap();
+        member.write_all_at(&frame, SELECTOR_OFFSETS[slot]).unwrap();
+        token
+    }
+
+    fn fresh() -> (File, VerifiedChoice, Choice) {
+        let member = tempfile::tempfile().unwrap();
+        member.set_len(SELECTOR_OFFSETS[WITNESS] + FRAME_BYTES as u64).unwrap();
+        let first = Choice {
+            generation: 1,
+            root: ArenaRef { slot: 1, epoch: 1, sequence: 0, digest: [4; 32] },
+            predecessor: [0; 32],
+        };
+        let old = write_copy(&member, 0, first);
+        write_copy(&member, 1, first);
+        write_copy(&member, WITNESS, first);
+        member.sync_data().unwrap();
+        let next = Choice {
+            generation: 2,
+            root: ArenaRef { slot: 2, epoch: 2, sequence: 0, digest: [5; 32] },
+            predecessor: old.tag(),
+        };
+        (member, old, next)
+    }
+
+    #[test]
+    fn witness_prepares_but_does_not_override_normals() {
+        let (member, old, next) = fresh();
+        write_copy(&member, WITNESS, next);
+        member.sync_data().unwrap();
+        let selector = Selector::new(&member, &KEY, ID);
+        let selected = selector.recover(|choice| {
+            assert_eq!(choice, old.choice());
+            Ok(())
+        }).unwrap();
+        assert_eq!(selected.repair_mask, 1 << WITNESS);
+        let mut owner = selector.repair(|_| Ok(())).unwrap();
+        owner.publish(next, |choice| { assert_eq!(choice, next); Ok(()) }).unwrap();
+        let selected = Selector::new(&member, &KEY, ID).recover(|_| Ok(())).unwrap();
+        assert_eq!(selected.repair_mask, 0);
+        assert_eq!(selected.winner.choice(), next);
+    }
+
+    #[test]
+    fn selected_bad_root_does_not_try_the_other_copy() {
+        let (member, _, next) = fresh();
+        write_copy(&member, WITNESS, next);
+        write_copy(&member, 0, next);
+        member.sync_data().unwrap();
+        let selector = Selector::new(&member, &KEY, ID);
+        let result = selector.recover(|choice| {
+            assert_eq!(choice, next);
+            Err(Error::UnverifiedClosure)
+        });
+        assert!(matches!(result, Err(Error::UnverifiedClosure)));
+        assert_eq!(selector.read_copies().unwrap().map(|copy| copy.unwrap().choice().generation), [2, 1, 2]);
+    }
+
+    #[test]
+    fn failure_after_preparing_the_witness_fences_live_publication() {
+        let (member, old, next) = fresh();
+        let mut owner = Selector::new(&member, &KEY, ID).repair(|_| Ok(())).unwrap();
+        assert!(matches!(owner.publish(next, |_| Err(Error::UnverifiedClosure)), Err(Error::UnverifiedClosure)));
+        assert!(matches!(owner.publish(next, |_| Ok(())), Err(Error::Fenced)));
+        let reopened = Selector::new(&member, &KEY, ID).recover(|_| Ok(())).unwrap();
+        assert_eq!(reopened.winner, old);
+        assert_eq!(reopened.repair_mask, 1 << WITNESS);
+    }
+}

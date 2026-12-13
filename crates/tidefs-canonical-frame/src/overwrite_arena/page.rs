@@ -243,3 +243,48 @@ impl<'a> VerifiedPage<'a> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn physical_root() -> ExpectedPage {
+        ExpectedPage {
+            reference: ArenaRef { slot: 17, epoch: 2, sequence: 3, digest: [0; 32] },
+            dataset: DatasetId([4; 16]),
+            tree: Tree::PhysicalGrain,
+            level: 0,
+            lower: [0; 32],
+            upper: None,
+            is_root: true,
+        }
+    }
+
+    #[test]
+    fn parent_birth_and_bounds_authorize_exact_leaf_bytes() {
+        let mut expected = physical_root();
+        let mut rows = [0; 96];
+        rows[..8].copy_from_slice(&255u64.to_le_bytes());
+        rows[48..56].copy_from_slice(&256u64.to_le_bytes());
+        let mut frame = [0; FRAME_BYTES];
+        expected.reference = expected.encode(&rows, &mut frame).unwrap();
+        let page = expected.verify(&frame).unwrap();
+        assert!(page.leaves().eq(rows.chunks_exact(48)));
+        assert_eq!(page.children().count(), 0);
+        let mut stale = expected;
+        stale.reference.sequence -= 1;
+        assert!(matches!(stale.verify(&frame), Err(PageError::Header)));
+        frame[150] ^= 1;
+        assert!(matches!(expected.verify(&frame), Err(PageError::Authentication(_))));
+    }
+
+    #[test]
+    fn duplicate_or_out_of_range_keys_cannot_be_encoded() {
+        let mut expected = physical_root();
+        let rows = [0; 96];
+        let mut frame = [0; FRAME_BYTES];
+        assert_eq!(expected.encode(&rows, &mut frame), Err(PageError::SlotOrder));
+        expected.lower[7] = 1;
+        assert_eq!(expected.encode(&rows[..48], &mut frame), Err(PageError::SlotOrder));
+    }
+}
