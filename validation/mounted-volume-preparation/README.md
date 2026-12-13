@@ -861,16 +861,21 @@ and adjacent blocks after reopen.
 With the same gate, use `plan-discard-wide-serial` and
 `plan-zeroout-wide-serial` on the baseline, and their `-overlap`
 counterparts on the candidate. Each issues one 256 KiB cross-leaf request.
-`plan-discard-oversized` holds the Pool lock during a 260 KiB request;
-`plan-discard-wide-plain` checks the cleared range and adjacent blocks
-without instrumentation.
+`plan-discard-oversized` was the guarded 260 KiB control at the former
+256 KiB preparation limit. `plan-discard-wide-plain` checks the cleared
+range and adjacent blocks without instrumentation.
 
 For two fresh leaves with committed spans, use `plan-zero` with
 `plan-discard-committed-serial` and `plan-zeroout-committed-serial` on the
 baseline and the corresponding `-overlap` cases on the candidate. Each
 checks one 256 KiB callback, with committed data and holes in its range.
 The corresponding `-plain` cases verify the cleared range and retained
-neighbors after reopen.
+neighbors after reopen. For a 1 MiB request, use `plan-discard-full-serial`
+and `plan-zeroout-full-serial` on the baseline, and their `-overlap`
+counterparts on the candidate. Each must reach one callback covering
+both committed leaves, and the block operation must not reply during
+the hold. Check the FUSE file, cleared range, and neighboring bytes
+after reopen.
 
 Use a disposable Linux 7.0 or newer guest with FUSE, `ublk_drv`, and no
 other ublk devices. Build `tidefsctl` with `--features block-volume`.

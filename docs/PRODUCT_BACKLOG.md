@@ -43805,11 +43805,12 @@ manifest read; the matched baseline waited. The plan applies only to
 bounded whole-chunk replacements with unchanged EOF. The final barrier
 and publication path are unchanged.
 
-**Taken — bound large discard and zeroout preparation for local named ublk (snajpagent).**
-Use the existing two-leaf preparation for requests up to 1 MiB on the
-mounted Pool owner. Hold the leaf scan on Linux and verify an unrelated
-FUSE sync, one exact block callback, and exact reopen. Keep clustered
-requests and the final admission and FLUSH rules unchanged.
+**Mounted local ublk prepares discard and zeroout up to 1 MiB outside the Pool owner.**
+The existing two-leaf path handles one request at the Linux queue limit.
+FUSE synced while a real `BLKDISCARD` or `BLKZEROOUT` leaf scan was held;
+both matched baselines waited. The fixture checked the single callback,
+neighboring bytes, and exact reopen. Cluster admission and FLUSH ordering
+are unchanged.
 
 **A buffered mirrored FUSE overwrite can verify the committed manifest off-lock.**
 For a 4–128 KiB positioned write overlapping the only dirty extent in
