@@ -1602,6 +1602,20 @@ original files hit or when the new set took their place. Reimport reset
 both totals. In the separate `--pool-payload` check, a third dataset
 reached the Pool limit. The owner refused one fill with zero bypasses.
 
+### Close an unlinked file
+
+Run `--replacement last-close-before` with the release CLI at
+`tidefs/tidefs@2605ae933` and `--replacement last-close` with the fix.
+Open a 64 KiB file twice on a writable `noatime` mount. Read through one
+handle, unlink the file and close that handle. Check that the name is
+gone and the remaining reader has zero links. Drop clean kernel pages
+and check the bytes and one 64 KiB owner hit through that reader.
+
+After the final close, allow up to three seconds for FUSE to deliver
+`RELEASE`. The old owner reported zero invalidations and retained 65,724
+bytes. With the fix, `pool status` reported one invalidation and zero
+retained bytes. Both runs checked that the file stayed absent on reimport.
+
 ### Reread after overwrites
 
 After 1,024 overwrites, the owner spent less time per cache probe in

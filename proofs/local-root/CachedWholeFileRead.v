@@ -1543,3 +1543,35 @@ Proof.
     + exact (IH g Hrest).
 Qed.
 Print Assumptions newest_overlap_matches_scan.
+
+(* One mounted inode. Track (registered handles, pending last-link
+   removal). The second component of each result requests a read fence.
+   Only a release which removed a registered handle can take a reference.
+   The later engine result does not undo that removal. *)
+Definition remove_last_link (n : nat) : (nat * bool) * bool :=
+  match n with 0 => ((0,false),true) | S k => ((S k,true),false) end.
+Definition release_ref (registered : bool) (row : nat * bool) :=
+  match registered, row with
+  | true, (1, pending) => ((0,false),pending)
+  | true, (S (S k), pending) => ((S k,pending),false)
+  | _, _ => (row,false)
+  end.
+Theorem last_link_immediate_or_deferred n :
+  snd (remove_last_link n) = true <-> n = 0.
+Proof. destruct n; simpl; intuition discriminate. Qed.
+Theorem release_fences_exactly_last_orphan registered n pending :
+  snd (release_ref registered (n,pending)) = true <->
+    registered = true /\ n = 1 /\ pending = true.
+Proof. destruct registered, n as [|[|n]], pending; simpl; intuition discriminate. Qed.
+Theorem other_handle_keeps_pending n :
+  release_ref true (fst (remove_last_link (S (S n)))) = ((S n,true),false).
+Proof. reflexivity. Qed.
+Theorem stale_release_keeps_refs row : release_ref false row = (row,false).
+Proof. reflexivity. Qed.
+Theorem restored_link_keeps_generation n : snd (release_ref true (n,false)) = false.
+Proof. now destruct n as [|[|n]]. Qed.
+Print Assumptions last_link_immediate_or_deferred.
+Print Assumptions release_fences_exactly_last_orphan.
+Print Assumptions other_handle_keeps_pending.
+Print Assumptions stale_release_keeps_refs.
+Print Assumptions restored_link_keeps_generation.

@@ -1598,11 +1598,18 @@ impl PollRegistrationTable {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct OpenInodeRefs {
+    count: u64,
+    // The last link went away while a handle could still read the inode.
+    unlinked: bool,
+}
+
 #[derive(Debug)]
 struct AdapterFileHandleTable {
     next_fh: u64,
     handles: BTreeMap<u64, AdapterFileHandle>,
-    open_ref_counts: BTreeMap<u64, u64>,
+    open_ref_counts: BTreeMap<u64, OpenInodeRefs>,
 }
 
 impl Default for AdapterFileHandleTable {
@@ -1625,33 +1632,36 @@ impl AdapterFileHandleTable {
         adapter_fh
     }
 
-    /// Increment the open-reference count for `inode` and return the new count.
-    fn inc_open_ref(&mut self, inode: u64) -> u64 {
-        let count = self.open_ref_counts.entry(inode).or_insert(0);
-        *count = count.saturating_add(1);
-        *count
+    fn inc_open_ref(&mut self, inode: u64) -> &mut OpenInodeRefs {
+        let refs = self.open_ref_counts.entry(inode).or_default();
+        refs.count = refs.count.saturating_add(1);
+        refs
     }
 
-    /// Decrement the open-reference count for `inode` and return the new count.
-    /// Returns `None` if the count was already zero (caller bug).
-    fn dec_open_ref(&mut self, inode: u64) -> Option<u64> {
-        let count = self.open_ref_counts.get_mut(&inode)?;
-        if *count == 0 {
-            return None;
-        }
-        *count -= 1;
-        let new_count = *count;
-        if new_count == 0 {
+    // Mark an open inode for invalidation on last close. Without an open
+    // reference, the namespace operation must invalidate it now.
+    fn defer_unlink(&mut self, inode: u64) -> bool {
+        let Some(refs) = self.open_ref_counts.get_mut(&inode) else {
+            return false;
+        };
+        refs.unlinked = true;
+        true
+    }
+
+    fn dec_open_ref(&mut self, inode: u64) -> Option<OpenInodeRefs> {
+        let refs = self.open_ref_counts.get_mut(&inode)?;
+        refs.count = refs.count.checked_sub(1)?;
+        let remaining = *refs;
+        if remaining.count == 0 {
             self.open_ref_counts.remove(&inode);
         }
-        Some(new_count)
+        Some(remaining)
     }
 
-    /// Return the current open-reference count for `inode`.
-    #[allow(dead_code)] // used in tests
     fn open_ref_count(&self, inode: u64) -> u64 {
-        self.open_ref_counts.get(&inode).copied().unwrap_or(0)
+        self.open_ref_counts.get(&inode).map_or(0, |refs| refs.count)
     }
+
     fn check_open_allowed(&self, inode: u64, open_flags: u32) -> Result<(), Errno> {
         if open_flags_require_exclusive_creation(open_flags) && self.has_open_inode(inode) {
             return Err(Errno::EBUSY);
@@ -4776,29 +4786,28 @@ impl FuseVfsAdapter {
                 new_name: newname,
                 flags,
             });
+        let overwritten_inode = overwritten_target_attr
+            .as_ref()
+            .map(|overwritten| overwritten.inode_id.get());
+        // Record link changes while the engine still orders namespace operations.
+        let unreachable = result.is_ok()
+            && (parent != newparent || name != newname)
+            && overwritten_target_attr.as_ref().is_some_and(|attr| {
+                attr.posix.nlink <= 1
+                    && !self.file_handles.lock().unwrap().defer_unlink(attr.inode_id.get())
+            });
         drop(e);
 
         self.record_dentry_rename(parent, name, newparent, newname);
 
         self.invalidate_inode_metadata_after_engine_write(parent);
         self.invalidate_inode_metadata_after_engine_write(newparent);
-        let overwritten_inode = overwritten_target_attr
-            .as_ref()
-            .map(|overwritten| overwritten.inode_id.get());
         if result.is_ok() {
-            if let Some(overwritten) = overwritten_target_attr {
-                let overwritten_ino = overwritten.inode_id.get();
-                if overwritten.posix.nlink <= 1
-                    && self
-                        .file_handles
-                        .lock()
-                        .unwrap()
-                        .open_ref_count(overwritten_ino)
-                        == 0
-                {
-                    self.invalidate_caches_after_inode_data_unreachable(overwritten_ino);
+            if let Some(ino) = overwritten_inode {
+                if unreachable {
+                    self.invalidate_caches_after_inode_data_unreachable(ino);
                 } else {
-                    self.invalidate_inode_metadata_after_engine_write(overwritten_ino);
+                    self.invalidate_inode_metadata_after_engine_write(ino);
                 }
             }
         }
@@ -4849,6 +4858,10 @@ impl FuseVfsAdapter {
         .into_iter()
         .next()
         .unwrap()?;
+        // A successful link gives an unnamed open file a name again.
+        if let Some(refs) = self.file_handles.lock().unwrap().open_ref_counts.get_mut(&ino) {
+            refs.unlinked = false;
+        }
         self.invalidate_inode_metadata_after_engine_write(attr.inode_id.get());
         self.record_dentry_child_mutation(newparent, newname);
         self.dentry_invalidations
@@ -5005,6 +5018,8 @@ impl FuseVfsAdapter {
         .unwrap();
 
         result?;
+        let unreachable = child_attr.posix.nlink <= 1
+            && !self.file_handles.lock().unwrap().defer_unlink(child_inode_for_delete.get());
         drop(e);
 
         // Capacity tracking for freed space is handled by the engine's
@@ -5015,11 +5030,7 @@ impl FuseVfsAdapter {
         }
         self.record_dentry_child_mutation(parent, name);
 
-        let refcount = {
-            let fht = self.file_handles.lock().unwrap();
-            fht.open_ref_count(child_inode_for_delete.get())
-        };
-        if refcount == 0 && child_attr.posix.nlink <= 1 {
+        if unreachable {
             self.invalidate_caches_after_inode_data_unreachable(child_inode_for_delete.get());
         }
 
@@ -6701,12 +6712,16 @@ impl FuseVfsAdapter {
         self.try_inval_inode_range(ino, offset, length);
     }
 
-    fn invalidate_caches_after_inode_data_unreachable(&self, ino: u64) {
+    fn fence_unreachable_read_cache(&self, ino: u64) {
         self.data_cache_invalidations
             .lock()
             .unwrap()
             .invalidate_inode(ino);
         self.invalidate_read_cache_entry(ino);
+    }
+
+    fn invalidate_caches_after_inode_data_unreachable(&self, ino: u64) {
+        self.fence_unreachable_read_cache(ino);
         let writeback_cache_aliases_write_page_cache = self
             .writeback_page_cache
             .as_ref()
@@ -8511,22 +8526,23 @@ impl FuseVfsAdapter {
             .unwrap()
             .remove_for_file_handle(ino, fh);
 
-        // Retained daemon entries still have to pass each read's generation check.
-        if !keep_cache {
+        // An unknown writeback handle may trigger reconciliation, but it
+        // must not consume a registered reference or a pending unlink.
+        let removed_registered_handle = efh.is_some();
+        let (is_last_close, last_unlinked) = {
+            let mut fht = self.file_handles.lock().unwrap();
+            if removed_registered_handle {
+                match fht.dec_open_ref(ino) {
+                    Some(OpenInodeRefs { count: 0, unlinked }) => (true, unlinked),
+                    _ => (false, false),
+                }
+            } else {
+                (fht.open_ref_count(ino) == 0, false)
+            }
+        };
+        if !keep_cache && !last_unlinked {
             self.invalidate_read_cache_entry(ino);
         }
-
-        // Decrement the open-reference count and detect last-close.
-        // When the last handle for this inode is closed and the inode
-        // has dirty pages, trigger writeback even if the kernel did
-        // not request flush-on-close (e.g. non-flushing release).
-        let removed_registered_handle = efh.is_some();
-        let is_last_close = if removed_registered_handle {
-            let mut fht = self.file_handles.lock().unwrap();
-            matches!(fht.dec_open_ref(ino), Some(0))
-        } else {
-            self.file_handles.lock().unwrap().open_ref_count(ino) == 0
-        };
         if is_last_close {
             self.mmap_coherency.deregister(ino);
         }
@@ -8598,6 +8614,16 @@ impl FuseVfsAdapter {
         self.reconcile_writeback_inode_cache(ino);
         if !self.inode_has_dirty_owners(ino) {
             self.writeback_cache.lock().unwrap().invalidate(ino);
+        }
+
+        if last_unlinked {
+            if release_error.is_none() {
+                self.invalidate_caches_after_inode_data_unreachable(ino);
+            } else {
+                // The adapter retired the last handle. Reject stale read
+                // fills without discarding dirty state on a failed close.
+                self.fence_unreachable_read_cache(ino);
+            }
         }
 
         // Release POSIX locks owned by this lock_owner on close.
@@ -9226,7 +9252,8 @@ impl FuseVfsAdapter {
         self.file_handles
             .lock()
             .unwrap()
-            .inc_open_ref(attr.inode_id.get());
+            .inc_open_ref(attr.inode_id.get())
+            .unlinked = true;
         self.remember_writeback_inode(attr.inode_id.get());
         Ok(VfsCreateDispatch {
             attr,
@@ -15249,6 +15276,53 @@ mod tests {
                 .dispatch_release(inode.get(), adapter_fh, 0, None, false),
             Err(Errno::EBADF)
         );
+    }
+
+    #[test]
+    fn last_unlinked_reader_fences_only_the_removed_target() {
+        let mut fixture = adapter_fixture();
+        let adapter = &mut fixture.adapter;
+        let ctx = root_ctx();
+        let root = adapter.engine.lock().unwrap().get_root_inode(&ctx).unwrap().get();
+        let create = adapter.dispatch_create_entry(
+            &ctx, root, b"target", 0o644, libc::O_RDWR as u32,
+        ).unwrap();
+        let ino = create.attr.inode_id.get();
+        let second = adapter.dispatch_open_entry(&ctx, ino, libc::O_RDONLY as u32).unwrap();
+        let source = adapter.dispatch_create_entry(
+            &ctx, root, b"source", 0o644, libc::O_RDWR as u32,
+        ).unwrap();
+        let src = source.attr.inode_id.get();
+        let target_view = adapter.data_cache_generation_snapshot(ino, 0, u64::MAX);
+        let source_view = adapter.data_cache_generation_snapshot(src, 0, u64::MAX);
+        adapter.dispatch_rename_entry(&ctx, root, b"source", root, b"target", 0).unwrap();
+        adapter.dispatch_release(ino, create.adapter_fh, 0, None, false).unwrap();
+        assert!(adapter.data_cache_snapshot_still_current(ino, 0, u64::MAX, target_view));
+        // A duplicate release cannot consume the other reader's reference.
+        assert_eq!(adapter.dispatch_release(ino, create.adapter_fh, 0, None, false), Err(Errno::EBADF));
+        assert!(adapter.data_cache_snapshot_still_current(ino, 0, u64::MAX, target_view));
+        adapter.dispatch_release(ino, second.adapter_fh, 0, None, false).unwrap();
+        assert!(!adapter.data_cache_snapshot_still_current(ino, 0, u64::MAX, target_view));
+        adapter.dispatch_release(src, source.adapter_fh, 0, None, false).unwrap();
+        assert!(adapter.data_cache_snapshot_still_current(src, 0, u64::MAX, source_view));
+    }
+
+    #[test]
+    fn close_after_linking_unnamed_file_keeps_its_generation() {
+        let mut fixture = adapter_fixture();
+        let adapter = &mut fixture.adapter;
+        let ctx = root_ctx();
+        let root = adapter.engine.lock().unwrap().get_root_inode(&ctx).unwrap().get();
+        let file = adapter.dispatch_open_entry(&ctx, root, LINUX_O_TMPFILE | libc::O_RDWR as u32).unwrap();
+        let ino = adapter.file_handles.lock().unwrap().handles[&file.adapter_fh].inode;
+        let view = adapter.data_cache_generation_snapshot(ino, 0, u64::MAX);
+        adapter.dispatch_link_entry(&ctx, ino, root, b"keep").unwrap();
+        adapter.dispatch_link_entry(&ctx, ino, root, b"alias").unwrap();
+        adapter.dispatch_unlink_entry(&ctx, root, b"alias").unwrap();
+        adapter.dispatch_release(ino, file.adapter_fh, 0, None, false).unwrap();
+        assert!(adapter.data_cache_snapshot_still_current(ino, 0, u64::MAX, view));
+        adapter.dispatch_unlink_entry(&ctx, root, b"keep").unwrap();
+        assert!(!adapter.data_cache_snapshot_still_current(ino, 0, u64::MAX, view));
     }
 
     #[test]
@@ -31192,11 +31266,13 @@ mod tests {
             .expect("write to tmpfile");
         assert_eq!(written as usize, payload.len());
 
+        let view = fixture.adapter.data_cache_generation_snapshot(ino, 0, u64::MAX);
         fixture
             .adapter
             .dispatch_release(ino, dispatch.adapter_fh, 0, None, false)
             .expect("release tmpfile handle");
 
+        assert!(!fixture.adapter.data_cache_snapshot_still_current(ino, 0, u64::MAX, view));
         // After release without link, the inode and data must be gone.
         let err = fixture
             .adapter

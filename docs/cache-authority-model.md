@@ -925,6 +925,23 @@ three-range paths for wider spacing. Compare cold loops after two passes,
 check the first pass retains nothing and verify a single scan across
 several regions. No bitmap work on payload hits.
 
+At `tidefs/tidefs@2605ae933`, an unlink with live handles skipped
+invalidation, but release had no record of the missing link. The last
+close could leave cached bytes charged to the Pool and accept a stale
+fill. Track the missing link alongside the open count. Use the same
+rule when rename replaces a target. A temporary file starts without a
+name. Adding a link cancels the pending invalidation.
+
+If no handle remains, invalidate on last-link removal as before. Otherwise
+preserve the generation through all but the last registered close. A
+stale handle cannot use up a reference. After the last close, advance
+the inode generation and drop the read copy even if release reports an
+error. Preserve the error and do not discard dirty pages on error.
+This adds no lookup to reads or extra map to ordinary opens. `CachedWholeFileRead`
+models one inode, assuming serialized handle and link updates and an
+available next generation. Check the generation in the adapter and the
+retained bytes through `pool status` on a writable mount.
+
 At `tidefs/tidefs@8a4540203` each generation check tested up to 1,024
 writes to the inode, including on cache hits. The owner appends range
 invalidations under the generation lock. Generations increase or stay

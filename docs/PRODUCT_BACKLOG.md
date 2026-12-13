@@ -22576,10 +22576,10 @@ fell back to replacement 1,530 times and refused no fills.
 After 1,024 overwrites, [owner probe time](../validation/mounted-ram-admission/README.md#reread-after-overwrites)
 fell in both build orders. Application time rose in both.
 
-**Taken — session 1550, fence cached data on the last close after unlink.**
-`unlink_while_open_fences_data_only_on_last_close` still accepts the old
-generation after the last handle closes. This also fails on the full
-scan at `tidefs/tidefs@8a4540203`. Keep the open handle usable until then.
+**The owner drops an unlinked file from cache on the last close.**
+In the [two-reader check](../validation/mounted-ram-admission/README.md#close-an-unlinked-file),
+the second reader hit the cache after unlink. Closing it released all
+65,724 bytes, including the tables. The old owner kept the full charge.
 
 **A managed mount can retain up to 512 returning files.**
 In the [512-file rotation](../validation/mounted-ram-admission/README.md#reread-512-small-files),

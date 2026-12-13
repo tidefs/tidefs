@@ -508,6 +508,46 @@ def trim_pressure(cli, scratch, control):
         pool.export()
 
 
+def last_close(cli, scratch, control):
+    pool = Pool(cli, Path(tempfile.mkdtemp(prefix='read-close-', dir=scratch)) / 'pool', b'x')
+    print('fixture:', pool.row, flush=True)
+    with ExitStack() as stack:
+        stack.callback(pool.close)
+        configure('one')
+        pool.seed()
+        pool.mount('readers', '--options', 'noatime')
+        size = len(pool.payload)
+        with pool.file.open('rb', buffering=0) as last:
+            with pool.file.open('rb', buffering=0) as first:
+                assert first.read() == pool.payload
+                pool.payload_residency(files=1, file_bytes=size)
+                pool.file.unlink()
+                assert not pool.file.exists()
+                assert os.fstat(last.fileno()).st_nlink == 0
+            before = pool.activity(invalidations=0)
+            os.posix_fadvise(last.fileno(), 0, size, os.POSIX_FADV_DONTNEED)
+            assert os.pread(last.fileno(), size, 0) == pool.payload
+            pool.activity(hits=before['hits'] + 1, hit_bytes=before['hit_bytes'] + size,
+                          invalidations=0)
+            pool.payload_residency(files=1, file_bytes=size)
+        # RELEASE can arrive after close(2). Wait for the owner's invalidation.
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and pool.activity()['invalidations'] == 0:
+            time.sleep(0.05)
+        after = pool.activity(invalidations=0 if control else 1)
+        pool.payload_residency(files=int(control), file_bytes=size if control else 0)
+        cache = pool.status()['mounted_read_cache']
+        print('Final close: invalidations, retained bytes:', after['invalidations'],
+              cache['retained_bytes'], flush=True)
+        if not control:
+            assert cache['retained_bytes'] == 0, cache
+        pool.export()
+        pool.mount('reopen')
+        assert not pool.file.exists()
+        pool.payload_residency()
+        pool.export()
+
+
 def read_after_writes(cli, scratch):
     pool = Pool(cli, Path(tempfile.mkdtemp(prefix='read-fences-', dir=scratch)) / 'pool', b'x')
     print('fixture:', pool.row, flush=True)
@@ -2340,6 +2380,9 @@ def main(cli, scratch, replacement_expected, attributes=False, names=False, sibl
     if attributes:
         attribute_budget(cli, scratch)
         return
+    if replacement_expected in ('last-close', 'last-close-before'):
+        last_close(cli, scratch, replacement_expected == 'last-close-before')
+        return
     if replacement_expected == 'read-fences':
         read_after_writes(cli, scratch)
         return
@@ -2512,7 +2555,8 @@ if __name__ == '__main__':
                                                 'mixed-scan-interleaved', 'mixed-scan-interleaved-before',
                                                 'mixed-scan-interleaved-old-turn',
                                                 'returning', 'returning-before',
-                                                'slot-stats', 'slot-fallback', 'read-fences'],
+                                                'slot-stats', 'slot-fallback', 'read-fences',
+                                                'last-close', 'last-close-before'],
                         help='test for the selected eviction victim on a live mount')
     mode.add_argument('--attributes', action='store_true',
                       help='verify that expiring attribute replies releases their inode weight')
