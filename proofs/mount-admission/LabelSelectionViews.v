@@ -22,3 +22,36 @@ Section Views.
   Theorem omitted_member_gets_neither_projection : views None = (None, None).
   Proof. reflexivity. Qed.
 End Views.
+
+(* A member is unlabeled only after every applicable copy was inspected.
+   A location beyond the measured member length is not an applicable read. *)
+Section ReadEvidence.
+  Context {copy : Type}.
+
+  Inductive observation :=
+  | ReadFailed
+  | Inspected (value : option copy).
+
+  Fixpoint inspected_copies (reads : list observation) : option (list copy) :=
+    match reads with
+    | nil => Some nil
+    | ReadFailed :: _ => None
+    | Inspected value :: rest =>
+        option_map (fun copies => match value with
+                                   | Some c => c :: copies
+                                   | None => copies
+                                   end) (inspected_copies rest)
+    end.
+
+  Theorem failed_read_never_yields_an_inventory reads :
+    In ReadFailed reads -> inspected_copies reads = None.
+  Proof.
+    induction reads as [|[|value] rest IH]; simpl; [tauto | auto |].
+    destruct 1 as [H | H]; [discriminate H | now rewrite (IH H)].
+  Qed.
+
+  Theorem blank_primary_preserves_readable_backup c :
+    inspected_copies (Inspected None :: Inspected (Some c) :: nil) =
+    Some (c :: nil).
+  Proof. reflexivity. Qed.
+End ReadEvidence.

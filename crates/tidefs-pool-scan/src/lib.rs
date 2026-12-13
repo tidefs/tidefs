@@ -968,13 +968,18 @@ impl PoolLabelReader {
         })?;
 
         let mut copies = Vec::with_capacity(2);
-        if let Some(label) = Self::try_read_at(file, 0)? {
+        // A short file cannot hold even a base label. Once a label read is
+        // in bounds, failure to read it is not evidence that it is absent.
+        if size < POOL_LABEL_V1_EXT_WIRE_SIZE as u64 {
+            return Ok(copies);
+        }
+        if let Some(label) = Self::try_read_at(file, device_path, 0)? {
             copies.push(label);
         }
 
         let label_area = tidefs_types_pool_label_core::POOL_LABEL_SIZE as u64;
         if size >= label_area && size - label_area != 0 {
-            if let Some(label) = Self::try_read_at(file, size - label_area)? {
+            if let Some(label) = Self::try_read_at(file, device_path, size - label_area)? {
                 copies.push(label);
             }
         }
@@ -985,22 +990,23 @@ impl PoolLabelReader {
     /// Try to read a label from a specific byte offset on an already-open file.
     fn try_read_at(
         file: &mut std::fs::File,
+        device_path: &Path,
         offset: u64,
     ) -> Result<Option<ScannedLabelCopy>, ScanError> {
+        let label_io = |operation, error| ScanError::Io {
+            path: device_path.to_path_buf(),
+            msg: format!("{operation} at label offset {offset}: {error}"),
+        };
         file.seek(SeekFrom::Start(offset))
-            .map_err(|e| ScanError::Io {
-                path: PathBuf::from("<file>"),
-                msg: format!("seek: {e}"),
-            })?;
+            .map_err(|e| label_io("seek", e))?;
 
         // Read base label bytes (up to POOL_LABEL_V1_EXT_WIRE_SIZE).
         // If the DEVICE_LAYOUT_V1 compat bit is set, read the
         // additional sidecar bytes so decode_label receives a
         // complete buffer.
         let mut prefix = [0u8; POOL_LABEL_V1_EXT_WIRE_SIZE];
-        if file.read_exact(&mut prefix).is_err() {
-            return Ok(None);
-        }
+        file.read_exact(&mut prefix)
+            .map_err(|e| label_io("read label prefix", e))?;
 
         // Quick magic check before full decode.
         let magic: [u8; 4] = prefix[0..4].try_into().unwrap();
@@ -1020,12 +1026,9 @@ impl PoolLabelReader {
         };
         let mut full = prefix.to_vec();
         full.resize(wire_size, 0);
-        if wire_size > POOL_LABEL_V1_EXT_WIRE_SIZE
-            && file
-                .read_exact(&mut full[POOL_LABEL_V1_EXT_WIRE_SIZE..])
-                .is_err()
-        {
-            return Ok(None);
+        if wire_size > POOL_LABEL_V1_EXT_WIRE_SIZE {
+            file.read_exact(&mut full[POOL_LABEL_V1_EXT_WIRE_SIZE..])
+                .map_err(|e| label_io("read label extension", e))?;
         }
         match decode_label(&full) {
             Ok(label) => {
@@ -1067,10 +1070,7 @@ impl PoolLabelReader {
                     let extension_len = POOL_LABEL_SIZE.saturating_sub(full.len());
                     file.take(extension_len as u64)
                         .read_to_end(&mut extension)
-                        .map_err(|e| ScanError::Io {
-                            path: PathBuf::from("<file>"),
-                            msg: format!("read completed evacuation extension: {e}"),
-                        })?;
+                        .map_err(|e| label_io("read completed evacuation extension", e))?;
                 }
                 let completed_evacuations =
                     decode_completed_evacuations_label_extension(&extension).map_err(|msg| {
