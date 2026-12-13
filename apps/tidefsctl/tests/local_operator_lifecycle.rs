@@ -8438,6 +8438,94 @@ fn offline_snapshot_extract_reads_saved_bytes_without_mounting() {
 }
 
 #[test]
+fn offline_snapshot_extract_stages_large_files_below_the_payload_memory_limit() {
+    use std::io::{Read, Seek};
+    use std::os::unix::process::CommandExt;
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
+
+    const SIZE: u64 = (256 << 20) + 71;
+    const MARKERS: [(u64, &[u8]); 3] = [
+        (0, b"retained head"),
+        ((1 << 20) - 4, b"across the copy window"),
+        (SIZE - 8, b"snapshot"),
+    ];
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "extract-bounded");
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
+    let members = std::slice::from_ref(&pool.member);
+    {
+        let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            work.path().join("fixture-root"), members, &pool.name, PoolRedundancyPolicy::default(),
+            StoreOptions::default(), RootAuthenticationKey::from_bytes32([0x42; 32]),
+            RecoveryPolicy::default(),
+        ).unwrap();
+        fs.create_file("/large", 0o644).unwrap();
+        for (offset, marker) in MARKERS {
+            fs.write_file("/large", offset, marker).unwrap();
+            fs.sync_all().unwrap();
+        }
+        assert_eq!(fs.stat("/large").unwrap().size, SIZE);
+        fs.create_snapshot("saved").unwrap();
+        fs.write_file("/large", 0, b"different live bytes").unwrap();
+        fs.sync_all().unwrap();
+        fs.close_mounted().unwrap();
+    }
+    let output_dir = work.path().join("output");
+    fs::create_dir(&output_dir).unwrap();
+    let destination = output_dir.join("recovered");
+    let claim = Path::new("/run/tidefs/import")
+        .join(created["pool_guid"].as_str().unwrap().replace('-', ""));
+    let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
+    let before = digest();
+    let run = |fail_write| {
+        let mut command = ctl();
+        command.args(["snapshot", "extract", &format!("{}@saved", pool.name), "/large", "--devices"])
+            .args(members).arg("--output").arg(&destination);
+        // SAFETY: the child changes only its own resource limits and signal
+        // disposition with libc before exec; no locks or heap work on success.
+        unsafe {
+            command.pre_exec(move || {
+                let resource = if fail_write { libc::RLIMIT_FSIZE } else { libc::RLIMIT_AS };
+                let limit = if fail_write { (2 << 20) + 17 } else { 192 << 20 };
+                let limit = libc::rlimit { rlim_cur: limit, rlim_max: limit };
+                if (fail_write && libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR)
+                    || libc::setrlimit(resource, &limit) != 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        command.output().unwrap()
+    };
+    assert!(success(run(false)).is_empty());
+    let mut recovered = File::open(&destination).unwrap();
+    assert_eq!(recovered.metadata().unwrap().len(), SIZE);
+    for (offset, marker) in MARKERS {
+        recovered.seek(std::io::SeekFrom::Start(offset)).unwrap();
+        let mut got = vec![0; marker.len()];
+        recovered.read_exact(&mut got).unwrap();
+        assert_eq!(got, marker, "marker at {offset}");
+    }
+    recovered.seek(std::io::SeekFrom::Start(128 << 20)).unwrap();
+    let mut hole = [1; 4096];
+    recovered.read_exact(&mut hole).unwrap();
+    assert_eq!(hole, [0; 4096]);
+    assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 1);
+    fs::remove_file(&destination).unwrap();
+    let limited = run(true);
+    assert_eq!(limited.status.code(), Some(1), "{limited:?}");
+    let error = String::from_utf8_lossy(&limited.stderr);
+    assert!(error.contains("stage snapshot output") && error.contains("File too large"), "{limited:?}");
+    assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 0);
+    assert!(!claim.exists());
+    assert!(!claim.exists() && !pool.mount.exists());
+    assert_eq!(digest(), before);
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, fusectl, findmnt, timeout, mount permissions, and writable TideFS runtime directories"]
 fn mounted_snapshot_extract_can_publish_inside_its_own_mount() {
     let work = tempfile::tempdir().unwrap();

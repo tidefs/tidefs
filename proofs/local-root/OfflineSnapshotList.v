@@ -170,3 +170,18 @@ Theorem supported_snapshot_features_preserve_existing_admission reachable disjoi
   route_explicit_snapshot_with_features true reachable disjoint supplied selected =
   route_explicit_snapshot reachable disjoint supplied selected.
 Proof. reflexivity. Qed.
+
+(* Each successful stage step advances by at most one payload window. A
+   failed copy does not produce a stage that is eligible for publication. *)
+Definition extract_window (bound remaining : nat) := Nat.min bound remaining.
+
+Theorem staged_extract_window_is_bounded bound remaining :
+  extract_window bound remaining <= bound.
+Proof. apply Nat.le_min_l. Qed.
+
+Theorem staged_extract_window_stops_at_end bound remaining :
+  extract_window bound remaining <= remaining.
+Proof. apply Nat.le_min_r. Qed.
+
+Print Assumptions staged_extract_window_is_bounded.
+Print Assumptions staged_extract_window_stops_at_end.

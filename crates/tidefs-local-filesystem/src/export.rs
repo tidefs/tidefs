@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Read-only snapshot export sessions.
 
+use std::io::{self, Write};
 use std::mem;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use tidefs_inode_attributes::timestamp::TimestampPolicy;
 use tidefs_dataset_lifecycle::DatasetId;
-use tidefs_local_object_store::pool::{Pool, PoolRedundancyPolicy};
+use tidefs_inode_attributes::timestamp::TimestampPolicy;
+use tidefs_local_object_store::{pool::{Pool, PoolRedundancyPolicy}, StoreError};
 use tidefs_recovery_loop::RecoveryPolicy;
-use tidefs_types_vfs_core::InodeId;
+use tidefs_types_vfs_core::{InodeId, NodeKind};
 
 use crate::error::FileSystemError;
 use crate::helpers::parse_absolute_path;
@@ -41,34 +42,50 @@ pub fn check_new_snapshot_output(path: &Path) -> std::io::Result<()> {
 /// Publish a complete snapshot output without replacing an existing path.
 /// An existing path could name the source member.
 pub fn write_new_snapshot_output(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    check_new_snapshot_output(path)?;
+    let mut output = StagedSnapshotOutput::new(path)?;
+    output.file.write_all(bytes)?;
+    output.publish()
+}
 
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    // Keep staging on the target filesystem, with private directory access
-    // but the same umask-filtered file mode as ordinary output creation.
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(".tidefs-output-");
-    #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt as _;
-    #[cfg(unix)]
-    builder.permissions(std::fs::Permissions::from_mode(0o700));
-    let staging = builder.tempdir_in(parent)?;
-    #[cfg(unix)]
-    builder.permissions(std::fs::Permissions::from_mode(0o666));
-    let mut output = builder.tempfile_in(staging.path())?;
-    output.write_all(bytes)?;
-    output.as_file().sync_all()?;
-    output.persist_noclobber(path).map(|_| ()).map_err(|error| {
-        if error.error.kind() == std::io::ErrorKind::AlreadyExists {
-            occupied_snapshot_output()
-        } else {
-            error.error
-        }
-    })
+/// A private, complete snapshot output awaiting publication. Dropping it
+/// without publishing removes the temporary file and directory.
+pub struct StagedSnapshotOutput {
+    file: tempfile::NamedTempFile,
+    destination: PathBuf,
+    _directory: tempfile::TempDir,
+}
+
+impl StagedSnapshotOutput {
+    fn new(path: &Path) -> io::Result<Self> {
+        check_new_snapshot_output(path)?;
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        // Stage on the destination filesystem, with private directory access
+        // but the same umask-filtered file mode as ordinary output creation.
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(".tidefs-output-");
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt as _;
+        #[cfg(unix)]
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+        let directory = builder.tempdir_in(parent)?;
+        #[cfg(unix)]
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+        let file = builder.tempfile_in(directory.path())?;
+        Ok(Self { file, destination: path.to_owned(), _directory: directory })
+    }
+
+    /// Synchronize and publish without replacing an existing path.
+    pub fn publish(self) -> io::Result<()> {
+        self.file.as_file().sync_all()?;
+        self.file.persist_noclobber(&self.destination).map(|_| ()).map_err(|error| {
+            if error.error.kind() == io::ErrorKind::AlreadyExists {
+                occupied_snapshot_output()
+            } else {
+                error.error
+            }
+        })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -195,6 +212,50 @@ impl LocalFileSystem {
 
         self.uncommitted_mutation_count = live_uncommitted_mutation_count;
         read_result
+    }
+
+    /// Stage a retained file in bounded payload windows on the output filesystem.
+    /// The caller must retain the offline Pool claim until this returns and
+    /// release it before publishing the returned stage.
+    pub fn stage_snapshot_file(
+        mut self, snapshot: &str, file_path: &str, destination: &Path,
+    ) -> Result<StagedSnapshotOutput> {
+        if !self.store.pool().is_read_only() {
+            return Err(FileSystemError::CorruptState {
+                reason: "staging an offline snapshot file requires a read-only Pool",
+            });
+        }
+        let path = Self::normalize_snapshot_extract_path(file_path)?;
+        let (_, state) = self.load_snapshot_export_state(snapshot)?;
+        // Take ownership of this detached filesystem rather than temporarily
+        // installing a snapshot in a mounted live owner.
+        self.state = state;
+        self.clear_snapshot_extract_caches();
+        let inode = self.lookup(&path)?;
+        let record = self.inode(inode)?;
+        match record.kind() {
+            NodeKind::File => (),
+            NodeKind::Dir => return Err(FileSystemError::IsDirectory { path }),
+            kind => return Err(FileSystemError::NotFile { path, kind }),
+        }
+        if self.state.corrupted_inodes.contains(&inode) {
+            return Err(FileSystemError::CorruptContent { inode_id: inode });
+        }
+        let reader = self.mounted_content_reader();
+        let layout = reader.read_layout(inode, &record)?;
+        let output_error = |source| StoreError::Io {
+            operation: "stage snapshot output", path: destination.to_owned(), source,
+        };
+        let mut output = StagedSnapshotOutput::new(destination).map_err(output_error)?;
+        const COPY_WINDOW: u64 = 1024 * 1024;
+        let mut offset = 0;
+        while offset < record.size {
+            let len = (record.size - offset).min(COPY_WINDOW) as usize;
+            let bytes = reader.read_range(&layout, offset, len)?;
+            output.file.write_all(&bytes).map_err(output_error)?;
+            offset += len as u64;
+        }
+        Ok(output)
     }
 
     /// Authenticate one retained filesystem transaction without switching the
