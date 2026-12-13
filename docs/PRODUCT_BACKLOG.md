@@ -871,15 +871,13 @@ qualification programs. Extend the linked fixtures where a case is missing.
     guest reads within 8 KiB. Test for fewer small reads at 1 GiB and less
     repeated work at 2 GiB, where both boots still read 1,355 MiB. Keep
     the original deadline and both attachment checks for acceptance.
-    **Store:** [compare physical and key order](design/adaptive-storage.md#read-nearby-receipts-together-without-skipping-a-slot)
-    within the same bounded wave. Corrupt only the second member's slot
-    without changing the saved maximum. Separately fail a read in a gap,
-    then a required frame. Compare the first error, bytes, memory and
-    time to verified access with the exact reader. Keep grouping off if
-    it only cuts call count or moves the delay to the next phase.
-    **Taken — session six:** measure receipt locality by wave on the
-    re-exported two-writer mirror. Layout diagnostic only, not a change
-    to the Store reader or a throughput comparison.
+    **Store:** keep exact reads on the [measured mirror](../validation/sustained-mirror-zvol/README.md#receipt-locality-on-the-exported-mirror).
+    Focus on memory and repeated passes. Test a corrupt slot on the
+    second member with the saved maximum unchanged. Only compare
+    [grouped reads](design/adaptive-storage.md#read-nearby-receipts-together-without-skipping-a-slot)
+    on a layout with enough nearby keys to justify the extra transfer.
+    Fail a gap and a required frame separately. Compare the first error,
+    bytes, memory and time to verified access with the exact reader.
 - **Clustered:** extend [mounted recovery](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
   and [block recovery](../validation/clustered-ublk-cut/README.md) with the
   same data, policy, transition and fault oracle, plus minority refusal,

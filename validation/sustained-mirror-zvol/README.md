@@ -233,6 +233,46 @@ Console SHA-256 in boot order:
 `ea6788fa5d4f3dad64628859b378b63e4aac99581f5a84549cb0122f2f9d0713`,
 `ebe112f2b7646e2dc8fd9436114043831884f8399022a77bbf6ac8e2715ad20d`.
 
+#### Receipt locality on the exported mirror
+
+**Keep exact reads for this layout.** In waves of 256 keys, even an
+optimistic 16 KiB grouping saves only 1,178 of 73,822 calls per member
+(1.6%). The least extra transfer at that call count is 8,659,676 bytes
+(20.6%). These are calculated contiguous reads, not guest I/O or timings.
+
+The input was the re-exported `1fcd0f3c5` pair used above. A read-only
+walk followed 26 sealed spans and the active tail on each member. There
+was no checkpoint. Of 76,891 ordinary receipt puts, 3,070 were retired.
+All three canonical selectors agreed on sequence 206,295. Count just
+that frame among 15,244 prepared versions. An independent count by
+receipt header and key gave the same ordered offsets and lengths. Both
+members had 73,822 current frames of 569 bytes each, consistent with the
+owner's candidate counts. This layout check relies on the earlier import
+for integrity. Searching for headers cannot select a valid inventory.
+
+| Keys per wave | Max span | Frame pages summed over waves | Planned reads | Requested bytes |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | Exact | 84,029 | 73,822 | 42,004,718 |
+| 256 | 4 KiB | 83,842 | 73,558 | 42,359,209 |
+| 256 | 16 KiB | 83,842 | 72,644 | 50,664,394 |
+| 1,024 | 16 KiB | 83,316 | 69,181 | 75,893,902 |
+| 4,096 | 16 KiB | 81,123 | 58,048 | 145,483,633 |
+
+To reproduce the bound, take consecutive waves in receipt-key order.
+Count each 4 KiB page touched by a frame once per wave, excluding gaps.
+There were only 45,062 distinct pages across the whole member. Most
+frames that share a page land in different waves.
+
+Within each wave sort frames by offset. For each prefix, try every last
+group of consecutive whole frames that fits the span cap. Add one call
+and the group's full byte span to the best cost for the previous prefix,
+starting at `(0, 0)`. Minimize calls first, then bytes. This calculation
+allows arbitrary gaps and ignores span boundaries, alignment, retries and
+the cost of sorting. It does not authorize those reads. Layout SHA-256
+per member, in key order over little-endian `u64` pairs of partition-relative
+offset and frame length:
+`17fbfdb7981b5b00577e79fa91ed899340997783cd83656de1eb325e4c530454`.
+
 ## Same-kernel recovery smoke on Linux 7.3.8
 
 Both arms booted the same x86-64 Linux 7.3.8 image with built-in ublk.

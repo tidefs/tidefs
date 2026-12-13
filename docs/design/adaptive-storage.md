@@ -606,6 +606,13 @@ neighbors over too many waves, reject grouping rather than allocating a
 member-sized buffer. Measure [guest refaults and reads](../../validation/sustained-mirror-zvol/README.md#file-cache-pressure-during-mirror-import)
 at both RAM sizes, not just positioned calls.
 
+**Keep grouping off for the [measured two-writer layout](../../validation/sustained-mirror-zvol/README.md#receipt-locality-on-the-exported-mirror).**
+At 256 keys, grouping can remove at most 1.6% of calls with a 16 KiB
+span cap. Even a 4,096-key wave still counts 81,123 frame pages across
+waves for 45,062 distinct pages. Test the compact reduction and fewer
+passes first. Reconsider grouping for layouts that put nearby keys on
+nearby pages, not merely for larger pools.
+
 [ColdReceiptCoverage.v](../../proofs/local-root/ColdReceiptCoverage.v)
 checks the lower bound for adaptive readers under independent slot failure.
 It also proves that gathering exact stable outcomes in any order, with an
