@@ -172,11 +172,13 @@ def test(kind, alias):
         return digest(separate), digest(shared)
 
     def refusal_baseline():
-        # Startup or setup can leave background writes in flight. Compare
-        # complete scans before the request, never retry a changed postimage.
+        # Two back-to-back scans can fit between owner maintenance ticks.
+        # Space the complete baseline scans by more than the mounted reclaim
+        # interval, without delaying the command after the accepted scan.
         deadline = time.monotonic() + 10
         previous = member_digests()
         while owner.poll() is None and time.monotonic() < deadline:
+            time.sleep(.6)
             current = member_digests()
             if current == previous and owner.poll() is None:
                 return current

@@ -22548,12 +22548,6 @@ evidence manifest SHA-256
 Guest staging directory `loop-sibling.neVJLh` retains the log and member
 hashes. The guest ref `integration/evidence-loop-sibling` pins the archive.
 
-**Taken — session b851, real-loop lifecycle under the packaged kernel.**
-Run the live refusal and cold recovery rows on the signed package's Linux
-7.3.8, not the QA host's stock kernel. Check whether a baseline spanning an
-owner maintenance interval distinguishes startup writes from the first
-postimage without suppressing maintenance or retrying any command.
-
 **Signed package repeat: disjoint replacement and rebuild pass; the whole
 live-image check remains timing-sensitive.** The offline, signature-verified
 `tidefs/tidefs@67e854024` package ran the six rows independently on the QA
@@ -22588,6 +22582,25 @@ Guest b851 retained console logs and kernel traces, not disposable images:
 | `m3-exact-loop-lifecycle.hJd8Gb` (unchanged full run) | `be70743beb05ed077f725f287e7145cf42aec97b9893edad965cf537a791c7a7` |
 | `m3-exact-loop-lifecycle.vvCbpV` (separate unchanged rows) | `bf1bca66d3d69731a06856f5f3056b3c919647e61c9a1f291ec1e9b903b0697f` |
 | `m3-loop-refusal-trace.i6uwjR` (fresh traced rows) | `a34854c198d93ee6df961b3e25612590f55de4a9dbf8df704a3186401c8aa914` |
+
+**All six lifecycle rows passed under the packaged Linux 7.3.8 kernel.**
+After installing the unchanged signed `tidefs/tidefs@67e854024` package
+into an empty offline Nix store, the QA guest booted the installed kernel
+and ran the installed CLI on real Linux loops inside KVM. All six
+unchanged rows passed individually. Two further complete runs passed with
+600 ms between baseline scans, longer than the mounted reclaim interval.
+The fixture leaves maintenance enabled, issues each command once and
+checks its first postimage. The runs checked whole-image equality on
+refusal, exact cold FUSE and ublk bytes after disjoint replacement, and
+retention of the interrupted rebuild's identity after disjoint remapping.
+
+Coq 8.20.1 rechecked `LoopCreateRanges.v` and `OperatorLifecycle.v`; the
+admission theorems are closed under the global context. They do not prove
+that the owner is idle. No product binary changed; virtual loop media do
+not establish persistence through physical power loss. Guest b851
+`m3-packaged-loop-kernel.R0oE59` retains the console and verified input
+hashes (manifest SHA-256
+`0a264edd737ecb450936eaf4705a4ead1a3cd1dd246dd509e4441f33597c34ad`).
 
 **Supervised device replacement with the sole writable root.** The offline
 package archived at `tidefs/tidefs@845eebbd3` passed all six real-loop
