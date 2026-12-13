@@ -1040,6 +1040,10 @@ fn pool_import_no_mount_keeps_a_live_owner_until_export() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "headless");
     assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let short = work.path().join("short-member.img");
+    let full_size = fs::copy(&pool.member, &short).unwrap();
+    let short_size = full_size / 2;
+    File::options().write(true).open(&short).unwrap().set_len(short_size).unwrap();
     let imported = json(ctl()
         .args(["pool", "import", &pool.name, "--no-mount", "--devices"])
         .arg(&pool.member));
@@ -1047,6 +1051,15 @@ fn pool_import_no_mount_keeps_a_live_owner_until_export() {
     assert_eq!(imported["owner_kind"], "fuse");
     assert!(imported["mountpoint"].is_null());
     assert!(!pool.mount.exists());
+    let refused = ctl().args(["pool", "import", &pool.name, "--no-mount", "--json", "--devices"])
+        .arg(&short).output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stderr.is_empty(), "{refused:?}");
+    let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
+    let error = report["error"].as_str().unwrap();
+    assert!(error.contains(&format!("member has {short_size} bytes, label declares {full_size}")), "{report}");
     let pid = imported["pid"].as_u64().unwrap();
     for fd in fs::read_dir(format!("/proc/{pid}/fd")).unwrap() {
         match fs::read_link(fd.unwrap().path()) {
@@ -4703,6 +4716,15 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     first_member.write_all_at(&first, 0).unwrap();
     first_member.write_all_at(&original_tail, first_tail).unwrap();
     first_member.sync_all().unwrap();
+    write_second_label(decode_label(&second).unwrap());
+    // Keep the valid primary but remove part of the second copied member.
+    // The genuine live member stays whole and is not changed by the probe.
+    let full_size = file.metadata().unwrap().len();
+    let shortened = full_size / 2;
+    file.set_len(shortened).unwrap();
+    file.sync_all().unwrap();
+    refuse(&format!("member has {shortened} bytes, label declares {full_size}"));
+    file.set_len(full_size).unwrap();
     write_second_label(decode_label(&second).unwrap());
     let repeated = json(&mut import(members));
     assert_eq!(repeated["already_owned"], true);
