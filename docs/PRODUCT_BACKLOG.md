@@ -21053,10 +21053,17 @@ Warm reads sent no RoCE payload, and losing the majority still refused
 reads. The sink-only trace stays on `experiment/peer-miss-sink-phases`
 at `tidefs/tidefs@6b511d161`. No runtime or cache-budget change landed.
 
-**Taken — Pool cache delivery:** retest the experimental per-dataset peer
-RAM cap against the current Linux ublk carrier. Keep the existing fresh
-read checks and exact committed grant return. Do not change source or
-voter transport. Keep the cap experimental unless competitive gates pass.
+**Experimental — the rebased peer RAM cap passed sustained Linux ublk reads.**
+On the same nested Linux/RXE carrier and binary, zero and one cluster slot
+each completed 192 measured direct 4 KiB reads plus conditioning reads.
+With one slot, repeated reads sent no peer payload and had a median batch
+p95 of 8.3 ms, versus 183.9 ms with zero slots. Alternating reads kept
+fetching in both cases (184.0 and 185.5 ms, respectively). Every batch saw
+voter responses, and both attachments refused reads in minority without
+peer payload. The [runner and measurements](../validation/clustered-ublk-cut/README.md#repeat-the-experimental-cluster-ram-timing)
+are at `tidefs/tidefs@ece2362c6`. This is a same-carrier diagnostic, not a
+matched Ceph result or evidence about transport availability. The cap remains
+experimental; no runtime change landed.
 
 **Not qualified — current managed ublk cache against kernel RBD.** Three
 alternating pairs completed on the same nested Linux host with the same

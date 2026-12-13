@@ -606,6 +606,44 @@ the only host slot exclusively. The reader must report bypass and fetch
 all three probes over RXE. Both still require fresh voter contact and
 refuse in minority. See [host policy](../mounted-ram-admission/README.md).
 
+### Repeat the experimental cluster RAM timing
+
+Use the runtime from `tidefs/tidefs@3c2ee569d` and runner from
+`tidefs/tidefs@ece2362c6` (`experiment/peer-ram-current-carrier`). With
+separate output directories, run `run.py` twice with these options:
+
+```text
+--rxe-root <rxe-root> --blocks 3 --member-mib 192 --warm-minority-read
+--reader-host-ram free --reader-cache-frames 2 --read-timing --peer-cache-slots <1|0>
+```
+
+The host slot is free in both runs. The cluster setting allows one 128 KiB
+charge or disables retention. The consumer verifies one conditioning read
+and one measured 4 KiB direct read per sample. For repeated reads it
+conditions on the same block; for alternating reads it conditions on the
+other block. The `CUT-TIMING` lines report p50, p95, reader CPU steal, reads/s
+excluding conditioning, and reads/s including conditioning. The runner
+requires voter responses in each batch and rejects the final read in minority
+without sending peer payload.
+
+| Cluster slots | Pattern | Batch p95 in run order (ms) | Including conditioning (measured reads/s) | RXE datagrams per batch, forward/reverse |
+| ---: | --- | --- | --- | --- |
+| 1 | Repeated | 9.067, 8.315, 7.935 | 70.052, 73.815, 78.916 | 0/0 |
+| 1 | Alternating | 185.570, 183.959, 182.310 | 3.426, 3.524, 3.526 | 2,048/128 |
+| 0 | Repeated | 182.461, 183.874, 191.990 | 3.489, 3.460, 3.376 | 2,048/128 |
+| 0 | Alternating | 186.991, 182.366, 185.504 | 3.398, 3.371, 3.447 | 2,048/128 |
+
+These are paired batches within two attachments, not independent cluster
+trials. Reader CPU steal ranged from 0.7% to 2.4%. This nested Linux
+`7.0.0-44-generic` run used software RXE and did not compare against Ceph.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI, `tidefs/tidefs@3c2ee569d` | `9fa7175ab9df192291d604f3a301e4e8bf8c3f64fb42a1f338d156492167c5a2` |
+| One-slot timing log | `3bb927eea54bc6533a2f176c07802ffe168bade4b803d0885e74a7d52f60caa1` |
+| Zero-slot timing log | `c7110329bb64b81c73e3d7781186b3d4b79727dbd73914933ae0149c5e26aebd` |
+| Delegation Rocq audit | `d2bb181ebbbaefc05353899d8bd6fbfd2565015f4332d257b227cbb12853ddba` |
+
 Use `--reader-host-ram bind-slot` with the same options to bind a different
 file over the only slot in the reader guest. The reader must bypass
 retention, read exact bytes through direct ublk and RXE, and refuse in
