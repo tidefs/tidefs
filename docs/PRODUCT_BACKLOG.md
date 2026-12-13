@@ -15469,6 +15469,10 @@ added reclaim entries. Enlarging an unchanged guard file from zero to
 move toward a bounded retirement delta rather than a larger read pool.
 See the [stack counts and acceptance boundary](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#attribute-the-small-reads).
 
+**Taken — snajpagent, reconcile bounded debt with the file-sync damage check.**
+Set the limit on eliminating fresh reads under the current contract and
+define what a replacement recovery design must prove. No writer change.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
