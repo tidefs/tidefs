@@ -130,6 +130,9 @@ pub(crate) struct ReadCacheResidency {
     whole_file_bytes: u64,
     windows: u64,
     window_bytes: u64,
+    one_window_entries: u64,
+    two_window_entries: u64,
+    three_window_entries: u64,
     zero_chance_bytes: u64,
     one_chance_bytes: u64,
     two_chance_bytes: u64,
@@ -147,6 +150,11 @@ impl fmt::Display for ReadCacheResidency {
             f,
             " zero_chance_bytes={} one_chance_bytes={} two_chance_bytes={}",
             self.zero_chance_bytes, self.one_chance_bytes, self.two_chance_bytes
+        )?;
+        write!(
+            f,
+            " one_window_entries={} two_window_entries={} three_window_entries={}",
+            self.one_window_entries, self.two_window_entries, self.three_window_entries
         )
     }
 }
@@ -165,6 +173,9 @@ impl ReadCacheSample {
         now.whole_file_bytes += mount.residency.whole_file_bytes;
         now.windows += mount.residency.windows;
         now.window_bytes += mount.residency.window_bytes;
+        now.one_window_entries += mount.residency.one_window_entries;
+        now.two_window_entries += mount.residency.two_window_entries;
+        now.three_window_entries += mount.residency.three_window_entries;
         now.table_bytes += mount.residency.table_bytes;
         now.zero_chance_bytes += mount.residency.zero_chance_bytes;
         now.one_chance_bytes += mount.residency.one_chance_bytes;
@@ -469,25 +480,30 @@ impl ReadCache {
         };
         for entry in self.data.values() {
             let bytes = entry.bytes.len() as u64;
-            if entry.layout == CopyLayout::Complete {
-                residency.whole_files += 1;
-                residency.whole_file_bytes += bytes;
-            } else {
-                residency.windows += match entry.layout {
-                    CopyLayout::Triple => 3,
-                    CopyLayout::PairPreferLower | CopyLayout::PairPreferHigher => 2,
-                    _ => 1,
-                };
+            match entry.layout {
+                CopyLayout::Complete => {
+                    residency.whole_files += 1;
+                    residency.whole_file_bytes += bytes;
+                }
+                CopyLayout::Window => residency.one_window_entries += 1,
+                CopyLayout::PairPreferLower | CopyLayout::PairPreferHigher => {
+                    residency.two_window_entries += 1;
+                }
+                CopyLayout::Triple => residency.three_window_entries += 1,
+            }
+            // All ranges of an entry share its eviction decision and charge.
+            if entry.layout != CopyLayout::Complete {
                 residency.window_bytes += bytes;
             }
-            // Paired ranges share an eviction decision. Count both halves
-            // here, not the table space needed to find them.
             match entry.chances {
                 0 => residency.zero_chance_bytes += bytes,
                 1 => residency.one_chance_bytes += bytes,
                 _ => residency.two_chance_bytes += bytes,
             }
         }
+        residency.windows = residency.one_window_entries
+            + 2 * residency.two_window_entries
+            + 3 * residency.three_window_entries;
         ReadCacheSample { activity: self.stats, residency }
     }
 
@@ -1682,6 +1698,32 @@ mod tests {
         cache.insert(5, b"tail", 4);
         assert_eq!(cache.get_range(2, 0, 4, 4), None);
         assert_eq!(cache.used_bytes(), 8);
+    }
+
+    #[test]
+    fn window_entry_counts_include_live_mounts_without_counting_whole_files() {
+        let mut a = ReadCache::new(4);
+        a.insert(1, b"complete", 1);
+        a.fill(2, Some(0), b"head", 2);
+        a.fill(3, Some(0), b"head", 3);
+        a.fill(3, Some(7), b"body", 3);
+        let mut b = interior_cycle([7, 9, 11], 12288);
+        let mut total = a.sample();
+        total.include(b.sample());
+        let now = total.residency;
+        assert_eq!(now.whole_files, 1);
+        assert_eq!(now.one_window_entries, 1);
+        assert_eq!(now.two_window_entries, 1);
+        assert_eq!(now.three_window_entries, 1);
+        assert_eq!(now.windows, 6);
+        assert_eq!(now.window_bytes, 12288 + 12);
+        b.invalidate(1);
+        let mut remaining = a.sample();
+        remaining.include(b.sample());
+        assert_eq!(remaining.residency.three_window_entries, 0);
+        assert_eq!(remaining.residency.windows, 3);
+        assert_eq!(remaining.residency.window_bytes, 12);
+        assert_eq!(remaining.activity.window_fills, total.activity.window_fills);
     }
 
     #[test]

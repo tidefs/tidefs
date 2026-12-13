@@ -213,7 +213,8 @@ def bind_entry(source, target):
         sp.run(['umount', '--no-canonicalize', target], check=True, timeout=10)
 
 
-def interleaved_windows(cli, scratch, control):
+def interleaved_windows(cli, scratch, mode):
+    control = mode == 'interleave-control'
     pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-interleave-', dir=scratch)) / 'pool', b'i')
     print('fixture:', pool.row, flush=True)
     page = 4096
@@ -270,6 +271,29 @@ def interleaved_windows(cli, scratch, control):
             if not control:
                 pool.activity(hits=259, misses=73, fills=4)
                 pool.payload_residency(windows=3, window_bytes=3 * page)
+            if mode == 'interleave-layouts':
+                def check_counts(one, two, three):
+                    count = one + 2 * two + 3 * three
+                    now = pool.payload_residency(windows=count, window_bytes=count * page)
+                    actual = (now['one_window_entries'], now['two_window_entries'], now['three_window_entries'])
+                    assert actual == (one, two, three), now
+                    print('window entries:', actual, 'windows:', count, flush=True)
+
+                check_counts(3, 0, 0)
+                for _ in range(2):
+                    probe(1, 25 * page)
+                check_counts(2, 1, 0)
+                # The invalidated file has no retained windows. Pack a fresh
+                # three-region cycle next to the pair and two singletons.
+                for _ in range(2):
+                    for pos in (25, 27, 29):
+                        probe(0, pos * page)
+                check_counts(2, 1, 1)
+                with paths[0].open('r+b', buffering=0) as writer:
+                    assert os.pwrite(writer.fileno(), b'X', 27 * page) == 1
+                    os.fsync(writer.fileno())
+                payload[0] = payload[0][:27 * page] + b'X' + payload[0][27 * page + 1:]
+                check_counts(2, 1, 0)
         pool.export()
         pool.mount('cold', '--read-only')
         for path, data in zip(paths, payload):
@@ -1794,7 +1818,7 @@ def main(cli, scratch, replacement_expected, attributes=False, names=False, sibl
         return
     if window:
         if window.startswith('interleave'):
-            interleaved_windows(cli, scratch, window == 'interleave-control')
+            interleaved_windows(cli, scratch, window)
         else:
             read_window(cli, scratch, window)
         return
@@ -2015,7 +2039,8 @@ if __name__ == '__main__':
     mode.add_argument('--sibling-inodes-control', dest='sibling_inodes', action='store_const', const='control',
                       help='expect repeated misses on the build before local inode replacement')
     mode.add_argument('--read-window', choices=('reuse', 'control', 'header', 'header-control',
-                                                 'interleave', 'interleave-control', 'pair', 'pair-control',
+                                                 'interleave', 'interleave-control', 'interleave-layouts',
+                                                 'pair', 'pair-control',
                                                  'interior', 'interior-control',
                                                  'turnover', 'turnover-control',
                                                  'adjacent', 'adjacent-control'),

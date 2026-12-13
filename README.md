@@ -304,11 +304,16 @@ To see what the Pool holds now, check `mounted_read_cache.residency`.
 counts the retained index and eviction queue. Unmounting a child drops
 its entries from these totals but preserves its activity counters.
 
+To see how many cache entries share those windows, read
+`one_window_entries`, `two_window_entries` and `three_window_entries`.
+For example, `windows=7` with entry counts `2`, `1` and `1` means four
+entries hold seven ranges. Each entry leaves the cache as a unit.
+
 On a local buffered `noatime` mount with writeback caching off, the daemon
 can retain a window instead of a whole file. A read-only handle must
 repeat a miss at the same offset, length and generation. For up to four
 files per mount, the daemon remembers misses on the header and up to
-two interior ranges of the same length. A fifth file can displace the
+three interior ranges of the same length. A fifth file can displace the
 oldest hint without evicting any payload.
 
 Two disjoint ranges of equal length can share one entry. For two
@@ -320,9 +325,12 @@ windows in `pool status`. A read can span both windows if they touch
 in the file and together cover the request. Reading across a gap still
 misses.
 
-When a third range fits the same layout and generation, the daemon can
-replace one half in place. It keeps the half that served the last
-nonempty hit. The pair needs no extra credit for this replacement.
+If a reader cycles through three disjoint interior ranges, the daemon
+can retain all three in one entry. They must have the same length and
+generation. Consecutive starts in file order must be at most 255 pages
+apart. The third range needs fresh credit. Otherwise the daemon can
+replace one half of a compatible pair in place. It keeps the half that
+served the last nonempty hit. This replacement needs no extra credit.
 
 The start must be 4 KiB aligned and below 16 TiB. A cached header
 starts at zero but cannot establish the file size. Requests outside

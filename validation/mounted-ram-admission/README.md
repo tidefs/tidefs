@@ -175,6 +175,13 @@ The control must miss all 256 timed reads. The new build must hit all
 256, then discard only the modified file's window after a write. Both
 must return all four files' exact bytes after read-only reimport.
 
+Use `--read-window interleave-layouts` to compare the live entry counts
+in text and JSON. Start with one window on each of three files. Add a
+second window to one file and three windows to a fourth file. Status
+must show two single-window entries, one pair and one triple, with
+seven windows in total. Overwriting one byte in the middle of the triple
+must release all three of its windows and leave the other four intact.
+
 Use `--replacement one-bit` on the single-chance build and
 `--replacement frequent` with two chances. Fill all 256 entries and
 force a hit on each, with one extra hit on the oldest, shortest file.

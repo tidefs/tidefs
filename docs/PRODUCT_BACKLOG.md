@@ -19905,10 +19905,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, show how read windows share cache entries.**
-Expose per-Pool counts of entries holding one, two or three windows in
-live text and JSON status. Check mixed workloads and invalidation without
-adding work to reads.
+**Pool status shows how many read windows share an entry.** Under
+`mounted_read_cache.residency`, `one_window_entries`, `two_window_entries`
+and `three_window_entries` count live eviction units. In the mounted
+`interleave-layouts` check, text and JSON agreed on seven windows in
+four entries. A write released the three windows of the changed file.
 
 **The mounted owner recognizes three-region cycles.** Three interior
 4 KiB reads shared one slot and 12 KiB of Pool credit. After six warmup

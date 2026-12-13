@@ -419,6 +419,13 @@ pair turnover path. Only join consecutive byte ranges for a hit. Count
 three windows, charge all their bytes and invalidate them together.
 Compare the cost of packing the ranges once with repeated engine reads.
 
+At `tidefs/tidefs@529540da9`, three live windows could mean one, two or
+three eviction candidates. Count entries with one, two or three windows
+in the existing status walk. Their weighted sum gives the window count.
+Each entry contributes its payload length once, regardless of how many
+windows it holds. Only attached mounts contribute to these counts. No
+new work on reads, fills, eviction or invalidation.
+
 At `tidefs/tidefs@740f3fe61` a refused window could miss for as long
 as a sibling held cold payloads. At `tidefs/tidefs@5cfbe8435`, alternating
 refusals for two files erased each other's demand. Keep four inline

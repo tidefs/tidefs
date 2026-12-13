@@ -694,3 +694,31 @@ Print Assumptions third_hint_exact.
 Print Assumptions triple_gaps_round_trip.
 Print Assumptions packed_windows_keep_exact_bytes.
 Print Assumptions third_window_fits_only_with_credit.
+
+(* One resident inode occupies one eviction slot. Whole files contribute
+   no partial windows. Count layouts before combining the live mounts. *)
+Inductive payload_layout := WholeCopy | SingleRange | TwoRanges | ThreeRanges.
+Definition layout_width (l : payload_layout) :=
+  match l with WholeCopy => 0 | SingleRange => 1 | TwoRanges => 2 | ThreeRanges => 3 end.
+Definition layout_entries n (live : list payload_layout) :=
+  length (filter (fun l => layout_width l =? n) live).
+Theorem resident_entries_partition live :
+  length live = layout_entries 0 live + layout_entries 1 live +
+                layout_entries 2 live + layout_entries 3 live.
+Proof.
+  unfold layout_entries. induction live as [|l rest IH]; [reflexivity|].
+  destruct l; simpl; lia.
+Qed.
+Theorem window_entries_recover_total live :
+  resident_sample (map layout_width live) = layout_entries 1 live +
+      2 * layout_entries 2 live + 3 * layout_entries 3 live.
+Proof.
+  unfold layout_entries, resident_sample. induction live as [|l rest IH]; [reflexivity|].
+  destruct l; simpl; lia.
+Qed.
+Theorem include_live_window_entries n left right :
+  layout_entries n (left ++ right) = layout_entries n left + layout_entries n right.
+Proof. unfold layout_entries. now rewrite filter_app, length_app. Qed.
+Print Assumptions resident_entries_partition.
+Print Assumptions window_entries_recover_total.
+Print Assumptions include_live_window_entries.
