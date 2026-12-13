@@ -37504,9 +37504,12 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn exact_raw_witness_barrier_keeps_normal_selectors_at_predecessor() {
-        use crate::store::{RAW_RECEIPT_SELECTOR_LEN as LEN, RAW_RECEIPT_SELECTOR_OFFSETS as SLOTS, WITNESS_SYNC};
+        use crate::store::{
+            RAW_RECEIPT_SELECTOR_LEN as LEN, RAW_RECEIPT_SELECTOR_OFFSETS as SLOTS, WITNESS_SYNC,
+        };
         use std::os::unix::fs::FileExt;
 
         fn choices(file: &fs::File) -> [[u8; LEN]; 3] {
@@ -37516,50 +37519,78 @@ mod tests {
                 bytes
             })
         }
-        for fail in [false, true] {
-            let dir = tempfile::tempdir().unwrap();
-            let config = single_regular_file_pool_config(dir.path());
-            let properties = PoolProperties::default();
-            let options = StoreOptions::default();
-            let root = Pool::canonical_root_key();
-            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
-            pool.put(IoClass::Data, root, b"predecessor").unwrap();
-            pool.sync_all().unwrap();
-            let prior = pool.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
-            let file = fs::File::open(&config.devices[0].path).unwrap();
-            let before = choices(&file);
-            assert_eq!(before, [before[0]; 3]);
-            WITNESS_SYNC.with(|hook| {
-                *hook.borrow_mut() = Some(Box::new(move |member| {
-                    let staged = choices(member);
-                    assert_eq!(staged[..2], before[..2]);
-                    assert_ne!(staged[2], before[2]);
-                    if fail {
-                        Err(std::io::Error::from_raw_os_error(rustix::io::Errno::IO.raw_os_error()))
-                    } else {
-                        member.sync_data()
+        #[derive(Clone, Copy, Debug)]
+        enum Cut { Success, SyncError, WitnessDamage }
+
+        let eio = rustix::io::Errno::IO.raw_os_error();
+        for shared in [false, true] {
+            for cut in [Cut::Success, Cut::SyncError, Cut::WitnessDamage] {
+                let dir = tempfile::tempdir().unwrap();
+                let config = single_regular_file_pool_config(dir.path());
+                let properties = PoolProperties::default();
+                let options = StoreOptions::default();
+                let root = Pool::canonical_root_key();
+                let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+                pool.put(IoClass::Data, root, b"predecessor").unwrap();
+                pool.sync_all().unwrap();
+                let prior = pool.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
+                let file = fs::File::open(&config.devices[0].path).unwrap();
+                let before = choices(&file);
+                assert_eq!(before, [before[0]; 3]);
+                WITNESS_SYNC.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move |member| {
+                        let staged = choices(member);
+                        assert_eq!(staged[..2], before[..2]);
+                        assert_ne!(staged[2], before[2]);
+                        if matches!(cut, Cut::SyncError) {
+                            return Err(std::io::Error::from_raw_os_error(eio));
+                        }
+                        rustix::fs::fdatasync(member)?;
+                        if matches!(cut, Cut::WitnessDamage) {
+                            // Same descriptor; only the disjoint witness changes.
+                            member.write_all_at(&[staged[2][0] ^ 1], SLOTS[2])?;
+                        }
+                        Ok(())
+                    }));
+                });
+                let mut started = false;
+                let result = if shared {
+                    let leaf = ObjectKey::from_name(b"witness-test dependency");
+                    pool.try_put_canonical_root_with_shared_dependencies(
+                        &[(leaf, b"immutable")], 9, 0, false, &mut started, &mut || {},
+                        |_| b"successor".to_vec(),
+                    )
+                } else {
+                    pool.replace_canonical_root_if_current(&prior.1, 9, 0, &mut started,
+                        |_| b"successor".to_vec())
+                        .map(|r| r == CanonicalRootReplacement::Selected { pool_barrier_complete: true })
+                };
+                assert!(started, "shared={shared} cut={cut:?}");
+                WITNESS_SYNC.with(|hook| assert!(hook.borrow().is_none(), "missed the member barrier"));
+                let after = choices(&file);
+                match cut {
+                    Cut::Success => {
+                        assert!(result.unwrap());
+                        assert_eq!(after, [after[2]; 3]);
                     }
-                }));
-            });
-            let mut started = false;
-            let result = pool.replace_canonical_root_if_current(&prior.1, 9, 0, &mut started,
-                |_| b"successor".to_vec());
-            assert!(started);
-            WITNESS_SYNC.with(|hook| assert!(hook.borrow().is_none(), "missed the member barrier"));
-            let after = choices(&file);
-            if fail {
-                assert!(matches!(result, Err(StoreError::Io { source, .. }) if source.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error())));
-                assert!(pool.mutation_requires_reopen());
-                assert_eq!(after[..2], before[..2]);
-            } else {
-                assert_eq!(result.unwrap(), CanonicalRootReplacement::Selected { pool_barrier_complete: true });
-                assert_eq!(after, [after[2]; 3]);
+                    Cut::SyncError => {
+                        assert!(matches!(result, Err(StoreError::Io { source, .. }) if source.raw_os_error() == Some(eio)), "shared={shared} cut={cut:?}");
+                    }
+                    Cut::WitnessDamage => {
+                        assert_invalid_options_reason_contains(result, "raw receipt selector failed verification after sync");
+                    }
+                }
+                if !matches!(cut, Cut::Success) {
+                    assert!(pool.mutation_requires_reopen());
+                    assert_eq!(after[..2], before[..2]);
+                }
+                drop(pool);
+                let reopened = Pool::open_read_only_existing(config, properties, &options).unwrap();
+                let selected = reopened.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
+                if matches!(cut, Cut::Success) { assert_eq!(selected.0, b"successor"); }
+                else { assert_eq!(selected, prior); }
+                eprintln!("shared={shared} cut={cut:?} exact_reopen=true");
             }
-            drop(pool);
-            let reopened = Pool::open_read_only_existing(config, properties, &options).unwrap();
-            let selected = reopened.get_with_current_receipt(IoClass::Data, root).unwrap().unwrap();
-            if fail { assert_eq!(selected, prior); }
-            else { assert_eq!(selected.0, b"successor"); }
         }
     }
 
