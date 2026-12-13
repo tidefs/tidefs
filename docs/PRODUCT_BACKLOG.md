@@ -29635,6 +29635,18 @@ validation on a singleton loop, not a sector power cut or evidence of
 release readiness. Evidence:
 `576ea2fccab8c63ad39a4afb6505ce58681b5649656e26235accd632aad1214c`.
 
+A matched control now covers both coherency profiles. The same binary,
+live owner, FUSE mount, ublk descriptor, and 4 KiB input first returned
+`ENOSPC` with the fallback disabled. The entire member digest and all
+selectors were unchanged. Changing only the in-process test flag made
+the retry succeed; all three selector records then matched. Strict had
+8,192 bytes of aggregate credit and Writeback had 4,096, both below the
+9,190-byte reservation. Each exact selection staged 36,864 bytes and
+left the same free space it started with above the unchanged recovery
+floor. Without a caller flush, immediate owner loss still recovered
+every synced file and the exact 8 MiB volume on new attachments.
+Evidence: `dd0a40d68d11104a083aaec5c3c24c51c562edcaadecc2e5da3ddc02e44d92bb`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
