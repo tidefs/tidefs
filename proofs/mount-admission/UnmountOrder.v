@@ -75,3 +75,18 @@ Proof.
     now rewrite Hp, Hc. }
   unfold export_mounts. now rewrite H.
 Qed.
+
+Inductive registered_path := Absent | Original | Replaced.
+
+Definition path_admitted path :=
+  match path with Replaced => false | _ => true end.
+
+Lemma replacement_refuses_preflight paths :
+  In Replaced paths -> forallb path_admitted paths = false.
+Proof.
+  intros Hin. destruct (forallb path_admitted paths) eqn:H; auto.
+  apply forallb_forall with (x := Replaced) in H; auto.
+Qed.
+
+Lemma already_detached_path_allows_retry : path_admitted Absent = true.
+Proof. reflexivity. Qed.

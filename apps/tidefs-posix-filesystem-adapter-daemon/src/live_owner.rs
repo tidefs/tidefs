@@ -532,10 +532,12 @@ impl FuseExportUnmount {
         identity.ok_or_else(|| format!("{} is not a single visible FUSE mount", path.display()))
     }
 
-    /// Return whether the captured mount is still present, refusing any aliases.
+    /// Return whether the captured mount is still present. Refuse aliases and
+    /// other mounts at the captured path without detaching anything.
     fn check_visible_mount(&self, table: &[u8]) -> Result<bool, String> {
         let escaped = Self::mountinfo_path(&self.path);
         let mut present = false;
+        let mut replaced = false;
         for row in mountinfo_rows(table) {
             // Bind mounts of the whole filesystem or a subtree have the
             // same superblock device, not necessarily the same mount ID.
@@ -547,25 +549,29 @@ impl FuseExportUnmount {
                     ));
                 }
                 present = true;
+            } else if row.path == escaped {
+                replaced = true;
             }
+        }
+        if replaced {
+            return Err(format!(
+                "FUSE mount at {} was replaced; unmount the replacement before retrying",
+                self.path.display()
+            ));
         }
         Ok(present)
     }
 
     fn unmount(&self, allow_absent: bool) -> Result<(), String> {
         let table = fs::read("/proc/self/mountinfo").map_err(|e| format!("read mountinfo: {e}"))?;
-        self.check_visible_mount(&table)?;
-        if allow_absent {
-            let escaped = Self::mountinfo_path(&self.path);
-            if !mountinfo_rows(&table).any(|row| row.path == escaped) {
-                // A former request or an external unmount may have detached
-                // this path without ending the FUSE session.
+        if !self.check_visible_mount(&table)? {
+            // A former request or an external unmount may have detached
+            // this path without ending the FUSE session.
+            if allow_absent {
                 return Ok(());
             }
-        }
-        if Self::mount_from_table(&self.path, &table)? != self.identity {
             return Err(format!(
-                "FUSE mount at {} was replaced; refusing export",
+                "{} is not a single visible FUSE mount",
                 self.path.display()
             ));
         }
