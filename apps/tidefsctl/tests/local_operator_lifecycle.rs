@@ -706,6 +706,54 @@ fn offline_snapshot_list_reads_exported_members_without_activation() {
 }
 
 #[test]
+fn offline_filesystem_upgrade_holds_the_exact_claim_and_requires_an_existing_root() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "filesys-upgrade-claim");
+    File::options().write(true).open(&pool.member).unwrap().set_len(64 << 20).unwrap();
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let digest = || {
+        blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize()
+    };
+    let upgrade = |name, key: &str| {
+        ctl().args(["filesystem", "upgrade", &format!("{}/{name}", pool.name), "--devices"])
+            .arg(&pool.member).env(KEY, key).output().unwrap()
+    };
+    let key = "42".repeat(32);
+    let refused = |output: Output, reason: &str| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
+    };
+    let before = digest();
+    refused(upgrade("missing", &key), "existing canonical filesystem root");
+    assert_eq!(digest(), before);
+    success(ctl().args(["pool", "set", &pool.name, "perf.write-workers=2", "--devices"])
+        .arg(&pool.member).output().unwrap());
+    success(ctl().args(["filesystem", "create", &format!("{}/named", pool.name), "--devices"])
+        .arg(&pool.member).output().unwrap());
+    let before = digest();
+    refused(upgrade("named", &key), "mounted owner");
+    refused(upgrade("root", &"43".repeat(32)), "authentication");
+    let members = std::slice::from_ref(&pool.member);
+    let entries = tidefs_pool_scan::scan_labels(members).unwrap();
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
+    tidefs_pool_import::with_exported_pool_inspection(
+        members, Path::new("/run/tidefs/import"), config.pool_uuid,
+        |_| {
+            let output = upgrade("root", &key);
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+        },
+    ).unwrap();
+    assert_eq!(digest(), before);
+    let updated = success(upgrade("root", &key));
+    assert!(String::from_utf8_lossy(&updated).contains("upgrade complete"));
+    assert_eq!(json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member))["state"], "EXPORTED");
+    let reopened = success(upgrade("root", &key));
+    assert!(String::from_utf8_lossy(&reopened).contains("are already enabled"));
+}
+
+#[test]
 fn offline_pool_set_honors_the_import_claim_before_any_publication() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "property-set-claim");
