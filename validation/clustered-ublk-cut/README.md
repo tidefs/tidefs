@@ -1009,6 +1009,24 @@ attached and uncached. A successor reserves the restored slot and reads
 from RAM after its cold fetch. The final writer still needs committed
 returns from the surviving readers and sources.
 
+### Check separate dataset allowances on one reader host
+
+On the experimental ordered peer RAM branch, run with `--rxe-root`,
+`--blocks 24`, and `--distinct-dataset-peer-ram two-cells`. Three voter
+guests host two independent voter groups on separate Pool members. Two
+readers in one Linux guest share the same host RAM policy. Each dataset
+has a cluster limit of one 128 KiB allowance and a different data pattern.
+
+The fixture checks that the first reader returns exact data without RXE
+payload while the second scans 24 cold blocks. With two free host cells,
+both readers reserve an allowance and the second reader's repeat is warm.
+Run with `--distinct-dataset-peer-ram one-cell` to leave only one free host
+cell. The second reader then fetches its repeat over RXE without taking a
+cluster charge. In both runs, returning the second reader leaves the first
+reader's exact grant unchanged, and both readers and sources return their
+grants. This tests matching cache routes and charges across separate Pools,
+not latency isolation, a common Pool owner, or a failed reader drain.
+
 ### Check the host peer RAM slot ceiling
 
 Run the RXE fixture with `--blocks 2 --warm-minority-read

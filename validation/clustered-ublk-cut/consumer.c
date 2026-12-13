@@ -37,6 +37,7 @@ static void transfer(int fd, void *buf, size_t size, int output, uint64_t block)
     }
 }
 static int fault_read, require_eio, long_fragments;
+static uint64_t pattern_salt;
 static unsigned request(const char *path, unsigned op, uint64_t block) {
     struct sockaddr_un addr = {.sun_family = AF_UNIX};
     if (strlen(path) >= sizeof(addr.sun_path)) fail("socket path too long", block);
@@ -78,7 +79,7 @@ static unsigned request(const char *path, unsigned op, uint64_t block) {
     return code;
 }
 static void pattern(uint64_t block) {
-    uint64_t s = block ^ UINT64_C(0xefba9eb2872acd30);
+    uint64_t s = block ^ UINT64_C(0xefba9eb2872acd30) ^ pattern_salt;
     for (unsigned i = 0; i < BLOCK; ++i) {
         s ^= s << 13; s ^= s >> 7; s ^= s << 17;
         expected[i] = (unsigned char)s;
@@ -481,6 +482,7 @@ static int check_last_peer_cell(const char *path, short expected) {
 
 int main(int argc, char **argv) {
     long_fragments = getenv("TIDEFS_FIXTURE_LONG_FRAGMENTS") != NULL;
+    if (getenv("TIDEFS_FIXTURE_PATTERN_B")) pattern_salt = UINT64_C(0xa6ecb803946bce57);
     if (argc == 3 && !strcmp(argv[1], "write-zeroout"))
         return zeroout(argv[2], 0);
     if (argc == 3 && !strcmp(argv[1], "read-zeroout"))
@@ -492,6 +494,10 @@ int main(int argc, char **argv) {
         return flock(4, LOCK_EX | LOCK_NB) ? 1 : 0;
     if (argc == 2 && !strcmp(argv[1], "check-cache-slot-held"))
         return flock(4, LOCK_EX | LOCK_NB) < 0 && errno == EWOULDBLOCK ? 0 : 1;
+    if (argc == 2 && !strcmp(argv[1], "hold-one-cell-free"))
+        return hold_peer_cells(PEER_CELLS - 1);
+    if (argc == 2 && !strcmp(argv[1], "hold-two-cells-free"))
+        return hold_peer_cells(PEER_CELLS - 2);
     if (argc == 2 && !strcmp(argv[1], "hold-all-peer-cells"))
         return hold_peer_cells(PEER_CELLS);
     if (argc == 2 && !strcmp(argv[1], "hold-peer-prefix"))
