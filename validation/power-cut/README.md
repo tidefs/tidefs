@@ -1168,6 +1168,28 @@ Run log SHA-256: healthy
 `0c5dcd9573d02738c488b41e17d4bf0dc895b8f3b94e55cde3c13eb4d3e25f74`,
 rebuilt `af0f7a41d61818e1facb8f6ec1b9a2c8586cee5fa2255fdbd67b4b8ea111daa9`.
 
+#### Repeat after retired receipts can extend the current window
+
+Both arms passed again on the [disconnected install](../offline-transfer/README.md#linux-738-receiver)
+of `tidefs/tidefs@cffc044a1c81e21c5971b67d121ff2b093fe1c3a` with its packaged
+Linux 7.3.8. This revision includes `d70d2a4e1`, which allows a mirrored
+append window to grow once both members have retired the current receipts.
+The healthy arm finished December 12, 2026 at 23:54:56 UTC; the rebuilt arm
+finished December 13 at 00:00:22 UTC. Each started with fresh 96 MiB members.
+
+Each arm recovered the same two synced 4 MiB prefixes and all 63 synced
+1 MiB volume blocks after the first cut. The rebuilt arm imported the
+survivor read-only and verified all 1,996 replacement receipts before
+reopening the rebuilt pair writable. The original peer stayed detached.
+Both arms then spent and synced both remaining 4 MiB reservations. After
+the second cut, both full 8 MiB files, the volume prefix, and the untouched
+block at the refusal boundary matched. Both reservations were zero and
+the Pools exported cleanly. The two per-arm logs have the same hashes as
+the preceding run; combined log SHA-256:
+`6c182f361883a792aa6e5271da6a6d5a8d87c5f1926f99575b58c5813c930a84`.
+This verifies VM crash recovery with the combined install, not physical
+power loss or sustained performance.
+
 ### Refused filesystem destroy with a held sibling write
 
 Run `--mixed-hold-pressure destroy` on one raw member, then add
