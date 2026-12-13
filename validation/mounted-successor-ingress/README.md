@@ -307,3 +307,27 @@ not implement the daemon's close or interrupt handling. The test checks
 write admission during publication, not write acknowledgement during it.
 It does not measure throughput or prove production routing, cancellation,
 crash recovery, or shared worker capacity across Pool processes.
+
+## Interrupt only the admitted write
+
+After admission, the test signalled the thread blocked in `pwrite`.
+The FUSE receiver observed `INTERRUPT` for that write's request ID before
+the test released the held member sync. The earlier `fsync` succeeded.
+The interrupted write returned `EINTR`. The filesystem released its two
+reservations without installing its bytes in the file buffer.
+
+Read-only reopen recovered the earlier file's new bytes and the later
+file's old bytes. Three runs reproduced the outcome. Three uninterrupted
+success controls and three injected `EIO` controls passed on the same
+build and fresh disposable members.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `e622cbb470b1658ffdaaad6cf7ca3f59ecb2ead2` |
+| Linux test executable | `141b638400731ad3312238783380f0fbf0024bf41cb9efba93e31515470f911e` |
+| Client signal helper | `c112fd54af9c7a2fdedd8ddf8b2e17df6ff5d7c87ca6b90a001adcfd699a7171` |
+| Nine mounted runs | `8d6216e39bcff858b26a1bbe4cea8c79165ef7e43f99b18e91794e5e2d45cb6b` |
+
+Only the private FUSE session enables this write interrupt registration.
+The test does not cover interrupts after buffer installation, daemon close
+handling, or loss of the owner process.

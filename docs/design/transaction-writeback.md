@@ -201,6 +201,13 @@ accepted the same claims. An injected prepare error returned `EIO` to
 both calls. The fixture uses a private receiver and one preselected
 file slot. It does not qualify daemon routing or host-wide worker sharing.
 
+A [kernel cancellation test](../../validation/mounted-successor-ingress/README.md#interrupt-only-the-admitted-write)
+interrupted the admitted write before the member sync proceeded. The write
+returned `EINTR` without entering the file buffer. The earlier `fsync`
+succeeded, and reopen recovered the new earlier file and the old later file.
+The private receiver tracks this interrupt by request ID; ordinary daemon
+routing still needs its own test.
+
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
 selection, and the first `fsync` returned while the worker was still held.
