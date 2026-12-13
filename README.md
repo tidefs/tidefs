@@ -772,7 +772,8 @@ mount the filesystem.
 On Linux, mount a retained filesystem snapshot from an exported Pool with
 `tidefsctl snapshot export tank/projects/app@backup /mnt/backup --devices MEMBER...`.
 Use `tank@backup` for a snapshot of the root filesystem. Supply the complete
-member roster and the Pool's root authentication key.
+member roster and the Pool's root authentication key. Choose an empty,
+unmounted directory or a path that does not yet exist.
 Use `umount /mnt/backup` to end the read-only session and release the import
 claim. The Pool cannot be imported by another process during the session.
 
