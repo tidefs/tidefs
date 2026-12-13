@@ -480,3 +480,43 @@ of one commit or test crash recovery.
 | `b6cfe852b429ca56bb35e141c719dafaacd27598fdbf99e13751600dd9af15c8` | Strict split |
 | `d9b40cef74b7390afc7805bfbda6950202b368e037e654ad2c80049c9aff46e2` | Writeback split |
 | `2357114f057006f1cba3d70d026579a4e9d2d287f2b8bf3f5d21900f64ce1c9a` | Strict unsplit |
+
+### Repeat after funded named-volume refill
+
+Built `89b8c5377` on Linux 7.0.0-44 on the same guest as OpenZFS 2.4.1.
+Repeat `writes.py … strict --split` and `writes.py … writeback --split`
+using fresh 256 MiB ext4-backed loop members. Each trial used one direct
+4 KiB overwrite of the same block followed by `fsync`, 192 times. Alternate
+the two systems across four pairs per profile. Locate the exported reference
+pool by its exact scratch loop member. Every arm verified all 8 MiB,
+including the last block and unwritten holes, after export and reattach.
+
+| Profile and carrier | IOPS across four runs (median) | p95 ms across four runs (median) |
+| --- | --- | --- |
+| Strict ublk | 594, 654, 651, 663 (**652**) | 2.054, 1.761, 1.799, 1.725 (**1.780**) |
+| Strict zvol | 1,417, 1,482, 1,475, 1,602 (**1,478**) | 0.885, 0.812, 0.834, 0.673 (**0.823**) |
+| Writeback ublk | 663, 669, 656, 675 (**666**) | 1.689, 1.636, 1.657, 1.635 (**1.647**) |
+| Writeback zvol | 1,604, 1,578, 1,693, 1,575 (**1,591**) | 0.722, 0.678, 0.636, 0.681 (**0.679**) |
+
+Across the eight pairs, 95.4–96.1% of the excess mean time fell after
+`pwrite` and before `fsync` returned. Each TideFS batch completed 384
+member flushes and wrote 4,820,992 bytes, versus 192 and 1,572,864 for
+OpenZFS. These are loop counters, not physical drive traffic. Run-to-run
+noise exceeded 5% in some arms. These measurements establish a large miss,
+not a small difference or a power-loss qualification.
+
+A separate traced trial removed a stop-header read immediately before
+the first barrier. In all 13 sampled publications, the later exact
+stop read and both barriers remained. When the test corrupted the returned
+post-barrier stop bytes, `fsync` returned `EIO` before either normal selector
+advanced in both profiles. After killing the owner, fresh read-only import
+returned the exact predecessor and FUSE guard without changing the member.
+The private trial reached 617 IOPS / 1.862 ms in Strict and 671 / 1.675 ms
+in Writeback against 1,444 / 0.797 ms and 1,584 / 0.721 ms. Do not select
+that patch for speed. It changed neither loop writes nor durability work.
+
+| SHA-256 | Artifact |
+| --- | --- |
+| `ba5ec1d695b394ffe025b36be2a97c33c6a5ff6562f69cfb5c7e5fe826ffdf49` | Installed control CLI |
+| `9ed42714df8f8d38a391c8df581561fad6672a713eb07ce5dd883858bef793d4` | Private stop-read trial CLI |
+| `1cfc933ab4add041502d42de97d20165e6a54709041994409c11d42cd0ed9429` | Scripts, per-run samples, traces, and fault logs |

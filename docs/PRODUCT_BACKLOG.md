@@ -36136,6 +36136,15 @@ recovery, not just reduce a loop counter. This does not claim FUSE-only
 small overwrite, the new-format mounted arena, mirror performance, or
 near-full named admission.
 
+The [installed singleton repeat](../validation/standalone-zvol-read/README.md#repeat-after-funded-named-volume-refill)
+confirmed the gap in both profiles after the named-volume refill fix. About
+95–96% of the extra time was in `fsync`; the member still did two barriers
+and about three times the bytes. A private trial removed one redundant stop
+read per publication, but did not improve throughput and p95 repeatably.
+Keep it off `master`. The next candidate needs to change the serial work
+and bytes required for one durable reply, not weaken the stop check or
+ask for another waiting writer.
+
 **Measured — shared-owner named overwrite misses equal-durability OpenZFS.**
 With free space on fresh 256 MiB loop members on the same Linux guest,
 ordinary FUSE-owned ublk completed 192 sequential 4 KiB direct overwrites
