@@ -5,6 +5,19 @@
    represented in receipt authority; "synced" is the existing Pool barrier,
    including a check of that authority. No claim about media or label I/O. *)
 Inductive close_path := FullCommit | SyncOnly | SyncRetainingReclaim.
+
+(* Label authorization is independent of the raw-format fence. A guarded
+   identity never permits the legacy label mutation, even when discovery
+   labels or an export override would otherwise authorize it. *)
+Definition may_mutate_legacy_labels label_authority raw_allows :=
+  (label_authority && raw_allows)%bool.
+
+Theorem guarded_raw_identity_overrides_label_authority label_authority :
+  may_mutate_legacy_labels label_authority false = false.
+Proof. destruct label_authority; reflexivity. Qed.
+
+Print Assumptions guarded_raw_identity_overrides_label_authority.
+
 Definition select_close (underwidth quiet : bool) : close_path :=
   if quiet then if underwidth then SyncRetainingReclaim else SyncOnly
   else FullCommit.

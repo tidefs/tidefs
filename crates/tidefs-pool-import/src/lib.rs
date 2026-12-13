@@ -1435,6 +1435,12 @@ fn read_admitted_admin_labels(
         .into_iter()
         .zip(leaves)
         .map(|(mut handle, leaf)| {
+            let offsets = handle.redundant_label_copy_offsets()?;
+            tidefs_local_object_store::LocalObjectStore::reject_guarded_label_admin(
+                &handle.file, &handle.device_path, offsets.backup,
+            ).map_err(|error| ImportError::Assembly {
+                msg: format!("{}: {error}", handle.device_path.display()),
+            })?;
             let bytes = handle.read_label_bytes()?;
             let label = tidefs_types_pool_label_core::decode_label(&bytes).map_err(|error| {
                 ImportError::Io {
@@ -6720,6 +6726,113 @@ mod tests {
     }
 
     // -- pool_destroy tests --
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn offline_label_admin_refuses_guarded_raw_members_without_writes() {
+        use std::os::unix::fs::{FileExt, FileTypeExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let capacity = 64 << 20;
+        let path = if let Some(path) = std::env::var_os("TIDEFS_TEST_GUARDED_ADMIN_MEMBER") {
+            let path = PathBuf::from(path);
+            assert!(fs::metadata(&path).unwrap().file_type().is_block_device());
+            path
+        } else {
+            let path = dir.path().join("guarded-admin.img");
+            File::create(&path).unwrap().set_len(capacity).unwrap();
+            path
+        };
+        let mut disk = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        assert_eq!(disk.seek(SeekFrom::End(0)).unwrap(), capacity);
+        let pool = [0xaa; 16];
+        let member = [1; 16];
+        let name = "guarded-admin";
+        let backup = capacity - POOL_LABEL_SIZE as u64;
+        let guard_at = backup - 4096;
+        // Encode the documented wire fixture independently. This is not a
+        // guarded provisioner, and the supported labels deliberately omit
+        // any incompatible feature that could mask the raw-header check.
+        let mut header = [0; 80];
+        header[..8].copy_from_slice(b"TFSBLK3\0");
+        header[8..12].copy_from_slice(&3u32.to_le_bytes());
+        header[12..16].copy_from_slice(&80u32.to_le_bytes());
+        header[16..32].copy_from_slice(&pool);
+        header[32..48].copy_from_slice(&member);
+        let digest = blake3::derive_key("TideFS guarded raw member header v3", &header[..48]);
+        header[48..].copy_from_slice(&digest);
+        disk.write_all_at(&header, 270_336).unwrap();
+        let mut guard = [0; 4096];
+        guard[..8].copy_from_slice(b"TFSRBG1\0");
+        guard[8..12].copy_from_slice(&1u32.to_le_bytes());
+        guard[16..24].copy_from_slice(&1u64.to_le_bytes());
+        let mut digest = blake3::Hasher::new_derive_key("TideFS rebake guard sector v1");
+        digest.update(&header);
+        digest.update(&guard_at.to_le_bytes());
+        digest.update(&guard[..4064]);
+        guard[4064..].copy_from_slice(digest.finalize().as_bytes());
+        disk.write_all_at(&guard, guard_at).unwrap();
+
+        let labels = |state| {
+            let mut label = PoolLabelV1::new(pool, member, name);
+            label.pool_state = state;
+            label.device_capacity_bytes = capacity;
+            let mut bytes = [0; POOL_LABEL_V1_EXT_WIRE_SIZE];
+            encode_label(&seal_label(label).unwrap(), &mut bytes).unwrap();
+            for offset in [0, backup] {
+                disk.write_all_at(&bytes, offset).unwrap();
+            }
+            disk.sync_all().unwrap();
+        };
+        let image = || {
+            let mut hash = blake3::Hasher::new();
+            let mut block = [0; 64 << 10];
+            for offset in (0..capacity).step_by(block.len()) {
+                disk.read_exact_at(&mut block, offset).unwrap();
+                hash.update(&block);
+            }
+            hash.finalize()
+        };
+        let paths = std::slice::from_ref(&path);
+        let locks = dir.path().join("locks");
+        let expect_refusal = |result: Result<(), ImportError>, reason: &str, before| {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains(reason), "expected {reason:?}: {error}");
+            assert_eq!(image(), before);
+        };
+        labels(PoolState::Active);
+        let before = image();
+        for force in [false, true] {
+            expect_refusal(pool_export(paths, &locks, pool, name, force),
+                "guarded raw member does not permit legacy label administration", before);
+        }
+        labels(PoolState::Exported);
+        let before = image();
+        expect_refusal(pool_destroy(paths, &locks, pool, name, false),
+            "guarded raw member does not permit legacy label administration", before);
+        expect_refusal(pool_destroy(paths, &locks, pool, name, true),
+            "guarded raw member has a clear guard", before);
+
+        // A resume must refuse from the raw identity even with no labels.
+        let blank_label = [0; POOL_LABEL_V1_EXT_WIRE_SIZE];
+        for offset in [0, backup] {
+            disk.write_all_at(&blank_label, offset).unwrap();
+        }
+        disk.sync_all().unwrap();
+        let before = image();
+        expect_refusal(pool_destroy(paths, &locks, pool, name, true),
+            "guarded raw member has a clear guard", before);
+
+        // Leave the guarded magic but damage the header checksum. Label
+        // administration does not derive permission from a damaged fence.
+        disk.write_all_at(&[header[48] ^ 1], 270_336 + 48).unwrap();
+        labels(PoolState::Exported);
+        let before = image();
+        expect_refusal(pool_destroy(paths, &locks, pool, name, false),
+            "guarded raw member does not permit legacy label administration", before);
+        expect_refusal(pool_destroy(paths, &locks, pool, name, true),
+            "guarded raw member header checksum mismatch", before);
+    }
 
     #[test]
     fn pool_destroy_transitions_to_destroyed() {

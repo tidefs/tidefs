@@ -24945,9 +24945,10 @@ It accepted reported geometry for a loop mapping at a 4 KiB offset and
 refused one at 512 bytes, though both nodes reported zero alignment offset.
 This does not qualify either backing or authorize a guard write.
 
-**Taken — snajpagent, fence guarded raw members in offline label administration.**
-Exercise retained-member export, destroy, and zeroing refusal when supported
-labels contradict the guarded raw identity. Keep legacy label-only controls.
+**Offline label administration refuses guarded raw members.**
+On a Linux loop member with legacy-compatible discovery labels, ordinary
+and forced export, destroy, and zeroing refused without changing member
+bytes. Ordinary legacy export and destroy controls still passed.
 
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only

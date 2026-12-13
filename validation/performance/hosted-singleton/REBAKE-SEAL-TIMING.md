@@ -538,6 +538,21 @@ physical write isolation or durability.
 Four focused checks passed at `tidefs/tidefs@a8c95cfd2`. Log SHA-256:
 `75515c54f159d468a9181b1285d5eb4fac0cd8a819ec9d497b790a2d156e692f`.
 
+## Refuse guarded members in offline label administration
+
+On a regular file and a 64 MiB Linux loop device, ordinary and forced
+offline export, destroy, and zeroing refused guarded fixtures without
+changing any member bytes. The labels deliberately used legacy-compatible
+features. Zeroing also refused with both labels blank, and destroy refused
+when the raw magic remained but its checksum was damaged. Legacy forced
+export and redundant-label destroy controls passed.
+
+Seven focused checks passed on the rebased change at
+`tidefs/tidefs@4fb6797f2`. The Rocq model checks that raw-format refusal
+overrides valid label authority. This is not a test of older shipped binaries or
+physical power cuts. Log SHA-256:
+`8e012341261a080f81e8fc4e417a78a01a4b90fb4c11f6fe706f4e63f293bc9f`.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.

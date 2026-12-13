@@ -679,10 +679,13 @@ including `LocalObjectStore::open_block_device_writable_unbound`. The native
 admission path checks label compatibility and the raw header. Those are
 source observations, not old-binary evidence. Raw-header rejection is also
 needed in legacy creation: its preflight runs before `--zero`. Conversely,
-offline label-only administration can bypass Store open. Verify ordinary
-and forced export, destroy and zeroing resume against the protected format;
-do not infer their behavior from a refused data open. Support for reading
-the format must not implicitly authorize these administrative mutations.
+offline label-only administration can bypass Store open. Current userspace
+export and destroy now check the raw magic on each retained member before
+any label update. A recognizable guarded magic fences even a corrupt header
+or a legacy-compatible discovery label. Zeroing resume already requires a
+legacy Store identity before it can read a zeroing witness. These checks do
+not establish what an already shipped binary does or authorize guarded
+administrative mutations.
 
 Start validation with disposable guarded images built by the fixture,
 without an inventory writer: decode and check ranges, then test refusal by

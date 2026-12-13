@@ -2237,6 +2237,29 @@ impl LocalObjectStore {
         Self::decode_block_format_header(&encoded).map(|header| (header, None))
     }
 
+    /// Fence legacy label-only mutation of a guarded raw member. Inspect
+    /// only the format magic on the retained handle: even a damaged guarded
+    /// header or guard does not authorize label administration.
+    pub fn reject_guarded_label_admin(
+        file: &File,
+        device_path: &Path,
+        backup_label_offset: Option<u64>,
+    ) -> Result<()> {
+        // Small legacy label fixtures may have no independent raw header.
+        if backup_label_offset.is_none_or(|end| end < BLOCK_DEVICE_DATA_REGION_OFFSET + 8) {
+            return Ok(());
+        }
+        let mut magic = [0; 8];
+        file.read_exact_at(&mut magic, BLOCK_DEVICE_DATA_REGION_OFFSET)
+            .map_err(|source| io_error("read raw format for label administration", device_path, source))?;
+        if guarded_member_header::recognizes_magic(&magic) {
+            return Err(StoreError::InvalidOptions {
+                reason: "guarded raw member does not permit legacy label administration",
+            });
+        }
+        Ok(())
+    }
+
     /// Read the immutable Pool/member IDs and optional zeroing witness from
     /// an already retained media handle. This does not open or replay a Store.
     pub fn read_open_destroy_evidence(

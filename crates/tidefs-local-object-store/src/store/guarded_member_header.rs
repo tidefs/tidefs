@@ -13,7 +13,11 @@ pub(super) const GUARD_BYTES: u64 = 4096;
 const MIN_LOG_END: u64 = raw_receipt_wire::DATA_START + MIN_SEGMENT_SIZE_BYTES + RECORD_HEADER_LEN_U64;
 
 pub(super) fn recognizes(header: &[u8; HEADER_BYTES]) -> bool {
-    header[..8] == MAGIC
+    recognizes_magic(header[..8].try_into().unwrap())
+}
+
+pub(super) fn recognizes_magic(magic: &[u8; 8]) -> bool {
+    *magic == MAGIC
 }
 
 fn digest(header: &[u8]) -> [u8; 32] {
