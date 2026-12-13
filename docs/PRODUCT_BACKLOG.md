@@ -1618,6 +1618,12 @@ qualification programs. Extend the linked fixtures where a case is missing.
     selected state. Keep the original readiness checks after export and
     rollback. A retry from `ACTIVE` is not a substitute for opening
     `EXPORTED` media.
+    The [signed `887aa49cd` repeat](../validation/sustained-mirror-zvol/README.md#mixed-cold-readiness-on-signed-887aa49cd)
+    again timed out before the first FUSE mount. A fresh export and four
+    boots of its preserved `EXPORTED` images verified exact data and
+    rollback. The 2 GiB boots reached the first verified read sooner than
+    the 1 GiB boots on that export. This does not explain the failed import
+    or clear readiness and mixed throughput. Keep the original deadline.
     [Interrupted import diagnostics](../validation/sustained-mirror-zvol/README.md#where-the-interrupted-import-spent-its-time)
     found 1,759 MiB of guest reads before the first block attachment and
     no further device reads through both attachments.

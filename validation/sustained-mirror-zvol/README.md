@@ -1494,3 +1494,48 @@ uses the same signed revision and does not qualify performance.
 | Comparator runtime dependency manifest | `22213cb9907efd2a00286e82a7634df4b7785a7a559aa1978a6280ba947e9d0f` |
 | Six matched runs | `49c07416c33e0305c188d929f17cdf9d584e412be0fb23abbdb54cf4edd61e28` |
 | Write and cold recovery console manifest | `e1bdd991bc49efa62e18fc0dd2726e463e4d013407c73c206a65e667c40c9413` |
+
+## Mixed cold readiness on signed 887aa49cd
+
+On the [signed `887aa49cd` install](../offline-transfer/README.md#local-recovery-and-administration-on-signed-887aa49cd),
+the first attempted mixed comparison stopped at TideFS cold readiness.
+The OpenZFS arm verified both mounts and rollback. TideFS acknowledged
+12,289 volume and 1,536 file writes and exported, but its cold guest
+reached the original 500-poll limit before the first FUSE mount. The
+console reported member read errors during shutdown after the timeout.
+This sequence does not establish that a device error caused the timeout.
+Direct reads of both backing files succeeded afterward. A copied retry
+saw `ACTIVE`, not `EXPORTED`, so it could not repeat the clean-import test.
+
+A fresh TideFS run completed the same writes and exported. Before starting
+its cold guest, the runner saved byte-identical copies of both members.
+On the unchanged 1 GiB guest, the first verified read took 22.958 s. The
+file, volume, clone, saved file and rollback all matched. Throughput was
+46.890 acknowledged writes/s through export, with p95 of 135.649 ms for
+volume and 180.755 ms for file writes. The 11,570 volume replies after the
+last file sync took 84.894 s, of which 66.840 s was spent in sync calls.
+
+Four more boots each started from fresh copies of the saved `EXPORTED`
+images, with the original 500-poll limit for both mounts:
+
+| Boot order | Guest RAM | Import to first verified read | Rollback |
+| ---: | ---: | ---: | --- |
+| 1 | 1 GiB | 14.986 s | Pass |
+| 2 | 2 GiB | 9.139 s | Pass |
+| 3 | 2 GiB | 10.080 s | Pass |
+| 4 | 1 GiB | 16.434 s | Pass |
+
+Both arms used stock Linux `7.0.0-44-generic`, KVM, two vCPUs, and
+`cache=none` for the member files. The same-image runs show faster cold
+access with 2 GiB on this export, not that memory caused the first
+failure. The successful repeats do not erase the timeout, establish
+stable cold readiness or complete the three-pair performance gate.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| First comparison log | `c0284f061e478e99ecb5b9b10f385427ddf6713124978741ecbf9f5b78af967d` |
+| First failed import console | `8ffb89e4f5fc95e3bb3e8e4b6c0fec63251e130874ad9038588a019a4be622ed` |
+| Fresh full-workload export and recovery log | `217ccc28dc05b4a0297d9e19b88e963ec0e3b982689bff14b630208e100333e1` |
+| Preserved exported member A | `36263f7fca64aeb8d4381d905950e6f8f92df23dd274ca127d1f947c22c3cbf9` |
+| Preserved exported member B | `6be4914f6f0ca8d035937553481e96e0fdf3aad2e3487a88de8390e63740b654` |
+| Four same-image cold boots | `8b754f4f6ce7eb5f93894d28c0d7b6ebdc3e35ec69434a852a6e84f762e34c66` |
