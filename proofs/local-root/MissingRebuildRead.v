@@ -89,6 +89,30 @@ Theorem retaining_source_selects_only_a_verified_durable_pair : forall a b c,
 Proof. intros [] [] []; simpl; intuition discriminate. Qed.
 Print Assumptions retaining_source_selects_only_a_verified_durable_pair.
 
+(* A root shadowed by a newer unselected append may be copied only from
+   the exact predecessor of the selected receipt, not from the new append.
+   Authentication of the selected receipt and payload is an input. *)
+Definition hidden_source old_receipt latest_root physical_root exact : bool :=
+  (old_receipt <? latest_root) && (S physical_root =? old_receipt) && exact.
+
+Theorem hidden_source_rejects_the_unselected_birth : forall receipt latest from exact,
+  hidden_source receipt latest from exact = true -> from < receipt < latest /\ exact = true.
+Proof.
+  intros receipt latest from exact H. unfold hidden_source in H.
+  repeat rewrite andb_true_iff in H. destruct H as [[Hlt Hborn] Hexact].
+  apply Nat.ltb_lt in Hlt. apply Nat.eqb_eq in Hborn.
+  split; [lia | exact Hexact].
+Qed.
+
+Theorem restored_source_must_be_synced_before_receipts : forall a b c d,
+  select_copy (prepare_copy SourceOnly (a && b) c) d = PairSelected <->
+    a = true /\ b = true /\ c = true /\ d = true.
+Proof. intros [] [] [] []; simpl; intuition discriminate. Qed.
+
+Print Assumptions hidden_source_rejects_the_unselected_birth.
+Print Assumptions restored_source_must_be_synced_before_receipts.
+
+
 (* Completion is historical status, not an active handoff. A writer may use
    the normal full-pair checkpoint only on the committed successor roster. *)
 Definition completed_roster (complete stable successor fenced : bool) :=

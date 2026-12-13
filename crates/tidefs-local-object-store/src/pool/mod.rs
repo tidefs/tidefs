@@ -15549,14 +15549,16 @@ impl Pool {
         Ok(survivor_durable_index)
     }
 
-    // The verified predecessor is still the survivor's physical allocation.
-    // Do not enqueue it for retirement or append its bytes to the full member.
+    // Keep the verified survivor allocation unless a newer unselected root
+    // hides it. In that case restore the exact selected bytes on the survivor
+    // before installing the successor receipt on either member.
     fn copy_missing_replica(
         &mut self,
         predecessor: &PlacementReceipt,
         payload: &[u8],
         replacement: usize,
         authority: &[usize],
+        restore_source: Option<usize>,
     ) -> Result<PlacementReceipt> {
         let key = predecessor.object_key;
         self.ensure_receipt_replay_authority(predecessor)?;
@@ -15580,6 +15582,15 @@ impl Pool {
             return Err(StoreError::InvalidOptions {
                 reason: "missing-member rebuild candidate does not match the survivor",
             });
+        }
+        if let Some(source) = restore_source {
+            self.devices[source].put_prepublication(key, payload)?;
+            self.devices[source].sync_strict_pool_authority()?;
+            if self.devices[source].get(key)?.as_deref() != Some(payload) {
+                return Err(StoreError::InvalidOptions {
+                    reason: "missing-member rebuild did not restore the selected root on the survivor",
+                });
+            }
         }
         self.write_placement_receipt(authority, &receipt)?;
         Ok(receipt)
@@ -15826,12 +15837,25 @@ impl Pool {
                     continue;
                 }
             };
-            let payload = match self.devices[survivor_runtime_index].get(key) {
-                Ok(Some(payload))
-                    if payload.len() == expected_len
-                        && digest32(&payload) == predecessor.payload_digest =>
+            let source = &self.devices[survivor_runtime_index];
+            let matches_predecessor = |bytes: &[u8]| {
+                bytes.len() == expected_len && digest32(bytes) == predecessor.payload_digest
+            };
+            let (payload, restore_source) = match source.get(key) {
+                Ok(Some(payload)) if matches_predecessor(&payload) => (payload, None),
+                Ok(Some(_)) | Err(StoreError::ChecksumMismatch { .. })
+                    if key == Self::canonical_root_key() && source.has_single_raw_receipt_slot() =>
                 {
-                    payload
+                    // The receipt walk authenticated the survivor's selected
+                    // chain; it excluded this prepare. The raw read can use
+                    // only the exact root birth before the indexed receipt.
+                    let payload = source.store().read_live_clean_root()?;
+                    if !matches_predecessor(&payload) {
+                        return Err(StoreError::InvalidOptions {
+                            reason: "missing-member rebuild could not verify the selected survivor root",
+                        });
+                    }
+                    (payload, Some(survivor_runtime_index))
                 }
                 _ => {
                     subjects_failed = subjects_failed.saturating_add(1);
@@ -15839,9 +15863,12 @@ impl Pool {
                 }
             };
             let replacement_receipt = match self.copy_missing_replica(
-                &predecessor, &payload, evidence.device_index, &authority_indices,
+                &predecessor, &payload, evidence.device_index, &authority_indices, restore_source,
             ) {
                 Ok(receipt) => receipt,
+                // A failed attempt may have started restoring the source.
+                // Stop this recovery turn instead of consuming more writes.
+                Err(error) if restore_source.is_some() => return Err(error),
                 Err(_) => {
                     subjects_failed = subjects_failed.saturating_add(1);
                     continue;
@@ -15851,6 +15878,8 @@ impl Pool {
                 && replacement_receipt.payload_len == predecessor.payload_len
                 && replacement_receipt.payload_digest == predecessor.payload_digest
                 && exact_successor(&replacement_receipt)
+                && (key != Self::canonical_root_key()
+                    || self.verify_strict_receipt_target_copies(&replacement_receipt).is_ok())
                 && matches!(
                     self.get_with_receipt(&replacement_receipt),
                     Ok(Some(bytes)) if bytes == payload
