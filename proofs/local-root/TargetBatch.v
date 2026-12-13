@@ -499,6 +499,113 @@ Print Assumptions necessary.
 Print Assumptions construct.
 End Uniform.
 
+Module Grouped.
+Import Uniform.
+
+(* Stable class identity plus serial within that class names a unit.
+   Different classes debit one shared balance for each physical disk. *)
+Record class := Class { tag : nat; units : nat; shape : tree; copies : nat }.
+Definition work g := jobs (units g) (shape g) (copies g).
+Definition load g (p : request -> list nat) d := total (work g) (fun r => uses (p r) d).
+Definition valid g (p : request -> list nat) :=
+  forall r, In r (work g) -> legal 1 (policy r) (p r) /\ length (p r) = width r.
+
+(* A class is charged exactly its width times its size. Check its tree
+   against these counts alone, not against all unspent Pool slots. *)
+Definition counts g q :=
+  (forall d, ~ In d (members (shape g)) -> q d = 0) /\
+  total (members (shape g)) q = copies g * units g /\
+  copies g * units g <= supply (units g) q (shape g).
+
+Lemma sum_uses ds chosen : NoDup ds -> incl chosen ds ->
+  total ds (uses chosen) = length chosen.
+Proof.
+  intro U. induction chosen as [|d rest IH]; intro I.
+  - clear I U. induction ds; simpl; auto.
+  - apply incl_cons_inv in I as [D R].
+    change (total ds (uses ([d] ++ rest)) = S (length rest)).
+    rewrite combined, (IH R).
+    assert (E : total ds (uses [d]) = uses ds d).
+    { clear U D R IH. unfold uses, total. induction ds as [|x xs H]; [reflexivity|].
+      cbn [fold_right count_occ] in *. destruct (Nat.eq_dec d x), (Nat.eq_dec x d);
+        try congruence; lia. }
+    rewrite E. unfold uses. rewrite (proj1 (NoDup_count_occ' Nat.eq_dec ds) U d D). lia.
+Qed.
+
+Lemma collapse g p : NoDup (members (shape g)) -> valid g p -> counts g (load g p).
+Proof.
+  intros U V. split.
+  - intros d D. unfold load. apply Nat.le_antisymm; [|lia].
+    assert (Z : forall r, In r (work g) -> uses (p r) d = 0).
+    { intros r I. apply count_occ_not_In. intro P. apply D.
+      pose proof (from_roster _ _ _ (proj1 (V r I)) d P) as H.
+      apply in_map_iff in I as [i [E _]]. now subst r. }
+    clear V. induction (work g) as [|r rest IH]; [reflexivity|].
+    specialize (IH (fun x I => Z x (or_intror I))). unfold total in *. cbn [fold_right].
+    rewrite (Z r (or_introl eq_refl)). exact IH.
+  - split.
+    + unfold load. rewrite <- (transpose (work g) (members (shape g)) (fun r => uses (p r))).
+      assert (E : forall r, In r (work g) -> total (members (shape g)) (uses (p r)) = copies g).
+      { intros r I. destruct (V r I) as [L W]. apply in_map_iff in I as [i [<- _]].
+        rewrite sum_uses, W; [reflexivity|exact U|exact (from_roster _ _ _ L)]. }
+      assert (T : total (work g) (fun r => total (members (shape g)) (uses (p r))) =
+                  copies g * length (work g)).
+      { clear V. induction (work g) as [|r rest IH]; [simpl; lia|].
+        specialize (IH (fun x I => E x (or_intror I))).
+        unfold total in *. cbn [fold_right length]. rewrite (E r (or_introl eq_refl)). nia. }
+      rewrite T. unfold work, jobs. now rewrite length_map, length_seq.
+    + apply (necessary _ _ _ _ p). split; [exact V|intro; reflexivity].
+Qed.
+
+(* No spare count can move to another disk when the two totals agree. *)
+Lemma tight_sum (ds : list nat) f g d : (forall x, f x <= g x) -> total ds f = total ds g ->
+  In d ds -> f d = g d.
+Proof.
+  intros B E D. apply in_split in D as [a [b ->]].
+  rewrite !cut_cost in E. pose proof (monotone a f g (fun x _ => B x)).
+  pose proof (monotone b f g (fun x _ => B x)). specialize (B d).
+  unfold total in *. cbn [fold_right] in E. lia.
+Qed.
+
+Definition expand g q := plan (units g) q (fun _ _ => 0) (shape g) (copies g).
+Theorem realize g q : units g <> 0 -> NoDup (members (shape g)) -> counts g q ->
+  valid g (expand g q) /\ forall d, load g (expand g q) d = q d.
+Proof.
+  intros N U [Z [T C]].
+  destruct (construct _ _ N (fun _ _ => 0) _ _ U C) as [V B].
+  split; [exact V|]. intro d. destruct (in_dec Nat.eq_dec d (members (shape g))) as [I|I].
+  - destruct (collapse g (expand g q) U V) as [_ [A _]].
+    apply (tight_sum (members (shape g))); [exact B|now rewrite T|exact I].
+  - rewrite (Z d I). exact (proj1 (collapse g _ U V) d I).
+Qed.
+
+Section Pool.
+Variable groups : list class.
+Variable free : nat -> nat.
+Hypothesis roster : forall g, In g groups -> units g <> 0 /\ NoDup (members (shape g)).
+Definition funded (q : class -> nat -> nat) :=
+  forall d, total groups (fun g => q g d) <= free d.
+
+Theorem exact :
+  (exists p, (forall g, In g groups -> valid g (p g)) /\ funded (fun g => load g (p g))) <->
+  (exists q, (forall g, In g groups -> counts g (q g)) /\ funded q).
+Proof.
+  split.
+  - intros [p [V F]]. exists (fun g => load g (p g)). split; [|exact F].
+    intros g I. exact (collapse _ _ (proj2 (roster g I)) (V g I)).
+  - intros [q [C F]]. exists (fun g => expand g (q g)).
+    assert (R : forall g, In g groups -> valid g (expand g (q g)) /\
+      forall d, load g (expand g (q g)) d = q g d).
+    { intros g I. destruct (roster g I) as [N U]. exact (realize _ _ N U (C g I)). }
+    split; [intros g I; exact (proj1 (R g I))|].
+    intro d. eapply Nat.le_trans; [|exact (F d)]. apply monotone.
+    intros g I. rewrite (proj2 (R g I) d). reflexivity.
+Qed.
+End Pool.
+Print Assumptions realize.
+Print Assumptions exact.
+End Grouped.
+
 Module CapacityProfile.
 Import Uniform.
 

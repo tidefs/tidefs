@@ -1244,9 +1244,13 @@ evidence that it used combined file preparation.
      On `4, 3, 1`, verify the full assignment and both carriers after
      reopen. Restrict one dataset's eligibility and require the full
      planner. Compare cut checks, plan cost and retries under contention.
-     **Taken — session six:** check grouping identical requests for the
-     joint planner. Specify how to expand disk counts into individual
-     assignments without sharing or duplicating grants. No runtime edits.
+     [Build the joint search by placement class](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#build-one-tree-per-placement-class).
+     With two slots on each of three disks, race two cross-site volume
+     mirrors against two file singles. Restrict the file to the one-disk
+     site, then lift that restriction. Check the short cut and the exact
+     per-class disk debits. Cancel one unit after delegation and reopen.
+     Verify the surviving assignments and receipts. Compare peak RAM and
+     time through sync as the number of classes approaches the unit count.
      [Price the batch before counting slots](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#price-the-batch-before-counting-slots).
      Leave a member one byte short of the marker it needs, with no
      payload or receipt due there. Exercise both carriers. The last

@@ -1052,6 +1052,60 @@ Its unfilled width matched the largest shortage over all eight disk sets
 and the shortage on the reachable set. These are model cases, not observed
 write failures or a performance comparison.
 
+#### Build one tree per placement class
+
+Site A has one disk and B has two. Each disk has two free slots. Two
+volume blocks each need one copy at each site. Two single-copy file
+blocks also fit if they can use B. Restrict the file to A and both
+datasets still fit separately, but together they need four slots at A.
+Combining their eligible disks would hide the shortage.
+
+On a retry, the shared Pool planner can shrink the [joint search](#place-several-datasets-against-the-same-free-slots)
+without changing which batches fit. At `675351e27`, the [batch writer](../crates/tidefs-local-object-store/src/pool/mod.rs)
+still plans and debits one object at a time. Group only **unissued** units
+with identical width, eligible physical disks, nested limits and part
+requirements. Different classes may have different trees. All must use
+the same funded slot currency on each shared disk. Retain the mapping
+from class and ordinal to the original object, dataset and policy revision.
+Never widen eligibility, combine grant owners or change an issued target.
+
+1. For a class of `n` units of width `w`, give its tree `n × w` parts to
+   place. Multiply every per-unit cap by `n`, including the root cap.
+   Each eligible leaf can take at most `n` parts. Connect all trees to
+   **one** balance per physical disk. Check products and sums for overflow.
+2. Run the same search, moving up to the smallest residual capacity on
+   each path. On failure, multiply each class's forced count per unit by
+   `n` when rechecking the cut. On success, read the integer count `q[d]`
+   assigned to each disk for each class. Check the combined debit against
+   the ledger. Give the classes disjoint ranges of the actual slots.
+3. Check each class against **its own** `q`, never the original balances.
+   Require zero outside its roster, exactly `n × w` slots in total and
+   enough [tree supply](#plan-equal-units-across-nodes-and-sites) for all
+   `n` units. Expand with one continuous cycle per class. Since the cycle
+   uses all `n × w` slots and cannot exceed any disk's count, it uses
+   exactly `q[d]` on each disk. Verify the resulting targets before issue.
+   Keep the ordinal mapping through cancellation and recovery. Do not
+   restart the cycle on a disk or renumber the remaining units.
+
+For `G` classes of at most `D` tree entries each, the search graph takes
+`O(G × D)` space instead of one tree per unit. Count construction and
+validation still visit the input units. Expanding the intervals costs
+`O(G × D + p)` for `p` parts, including the output. Use the direct walk
+when it succeeds and the equal-unit split for a single class. If nearly
+every object needs a separate tree, bound the search as above. Running
+out of planning memory does not certify a disk shortage.
+
+[`Grouped.exact` and `Grouped.realize`](../proofs/local-root/TargetBatch.v)
+prove that feasible class counts and feasible individual assignments
+imply each other, and that expansion preserves each disk's count. They
+assume correct grouping and balances, not a particular search algorithm.
+On the three disks above, vary each balance from zero to three. For each
+of two classes independently vary size and width from one to three, all
+eight eligibility masks and B's cap from one to two. The grouped search
+matched enumeration in all 1,327,104 cases. All 69,856 successes expanded
+to legal plans. Testing classes separately admitted 29,747 impossible
+batches. Giving both classes the union of their masks admitted 76,142.
+
 ### How much space can each dataset use?
 
 At `7513560c8`, [`raw_data_append_credit`](../crates/tidefs-local-object-store/src/pool/mod.rs)
