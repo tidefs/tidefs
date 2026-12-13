@@ -2094,6 +2094,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — session four, exact standalone FLUSH through shared ancestors.**
+Repeat the held-map progress, over-budget wait, and same-descriptor repair
+checks using the disconnected installed CLI and packaged Linux ublk from
+`tidefs/tidefs@5466ee2c`. This is integration validation of the landed map walk,
+not the timed xfstests or full-sized write and discard changes.
+
 The table tracks evidence and remaining work for the four README modes. A
 result applies to the installed revision and carrier named in its evidence,
 not to a newer build or another carrier. No row qualifies a release yet.
