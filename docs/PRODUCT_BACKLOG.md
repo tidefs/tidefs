@@ -641,6 +641,13 @@ blocks, synced and verified a third, and returned its grant. See the
 [operator procedure](CLUSTERED_BLOCK_OPERATIONS.md#recover-a-saved-holder-return-after-certificate-expiry).
 This does not rotate live credentials or qualify physical RDMA.
 
+**Taken — session nine, reopen a voter with an expired optional source route:**
+Keep a healthy original voter available when its optional colocated RDMA
+source or its configured reader sink has an expired leaf. Refuse the
+source route without acquiring or returning a grant. Preserve strict
+preflight and fresh enrollment, and check original-journal restart and
+exact successor ublk I/O. No source scheduler or wire change.
+
 ### Shared storage implementation
 
 Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
