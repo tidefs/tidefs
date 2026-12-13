@@ -43,7 +43,7 @@ def syncfs(fd):
         raise OSError(err, os.strerror(err))
 
 
-def sync_writes(fd, first, count, *, measure=False):
+def sync_writes(fd, first, count, *, measure=False, traces=()):
     # Keep member and journal checks outside the timed interval. Measure
     # the same final writes regardless of when the voter stopped.
     samples = []
@@ -56,8 +56,11 @@ def sync_writes(fd, first, count, *, measure=False):
         require(written == len(patch), 'short measured write')
         os.fsync(fd)
         samples.append((t1 - t0, time.monotonic_ns() - t0))
-    elapsed = time.monotonic_ns() - start
-    if measure:
+    end = time.monotonic_ns()
+    if traces:
+        member_reads('overwrite+fsync pairs', count, traces, start, end)
+    elif measure:
+        elapsed = end - start
         rank = (95 * count + 99) // 100 - 1
         writes, pairs = map(sorted, zip(*samples))
         print(f'overwrite+fsync: {count * 1e9 / elapsed:.3f} pairs/s; '
@@ -84,6 +87,10 @@ def measure_observation(label, observe, expected, traces):
               f'p50 {samples[count // 2 - 1] / 1e6:.3f} ms; '
               f'p95 {samples[(95 * count - 1) // 100] / 1e6:.3f} ms', flush=True)
         return
+    member_reads(label, count, traces, start, end)
+
+
+def member_reads(label, count, traces, start, end):
     # PREAD records from hosted-singleton/trace.c, in CLOCK_MONOTONIC time.
     calls = 0
     total = 0
@@ -148,10 +155,12 @@ def main():
     p.add_argument('--shared-directories', action='store_true', help='hold equal directory captures at the handle limit')
     p.add_argument('--measure-overwrite', type=int, choices=(24, 96),
                    help='measure durable overwrites of one range, then verify cold handback')
+    p.add_argument('--trace-overwrite', action='store_true',
+                   help='count member reads instead of timing --measure-overwrite')
     p.add_argument('--measure-read', choices=('time', 'trace'),
                    help='time reads, lookups, listings and sync or count their member reads before --overwrite')
     p.add_argument('--read-siblings', type=int, choices=range(14), default=0,
-                   help='seed up to 13 unrelated files for --measure-read')
+                   help='seed up to 13 unrelated files for --measure-read or --measure-overwrite')
     p.add_argument('--exhaust-overwrite', action='store_true', help='fill the append carrier through Linux pwrite')
     p.add_argument('--exhaust-reply-cut', action='store_true', help='also lose the first capacity refusal reply')
     p.add_argument('--small-follower', action='store_true',
@@ -242,8 +251,10 @@ def main():
     if args.measure_read and (not args.overwrite or cut_leader or args.reply_cut or args.observe_stream
                               or args.mount_refused or waiter):
         p.error('--measure-read requires a plain mounted overwrite')
-    if args.read_siblings and not args.measure_read:
-        p.error('--read-siblings requires --measure-read')
+    if args.trace_overwrite and not args.measure_overwrite:
+        p.error('--trace-overwrite requires --measure-overwrite')
+    if args.read_siblings and not (args.measure_read or args.measure_overwrite):
+        p.error('--read-siblings requires --measure-read or --measure-overwrite')
     if args.stop_holder and args.return_cut not in RETURN_REPLIES:
         p.error('--stop-holder requires --return-cut recall or release')
     if args.lose_slot_one and not cut_leader:
@@ -370,7 +381,7 @@ def main():
 
     running = {}
     traces = {}
-    if args.measure_read == 'trace':
+    if args.measure_read == 'trace' or args.trace_overwrite:
         trace = args.work / 'trace.so'
         source = Path(__file__).resolve().parents[1] / 'performance/hosted-singleton/trace.c'
         sp.run(['cc', '-O2', '-shared', '-fPIC', source, '-o', trace, '-ldl'], check=True)
@@ -1670,7 +1681,8 @@ def main():
                 before = os.fstat(opened.fileno())
                 require(opened.read() == DATA, 'wrong benchmark seed')
                 sync_writes(opened.fileno(), 0, 8)
-                expected = sync_writes(opened.fileno(), 8, args.measure_overwrite, measure=True)
+                expected = sync_writes(opened.fileno(), 8, args.measure_overwrite,
+                                       measure=True, traces=traces.values())
                 require(os.pread(opened.fileno(), len(expected) + 1, 0) == expected,
                         'incorrect payload or guard after measured writes')
                 require(os.fstat(opened.fileno()).st_ino == before.st_ino, 'write changed inode')
@@ -1686,6 +1698,8 @@ def main():
             replacement, owner, log = start_mount(2)
             mounted.append((replacement, owner, log))
             require((replacement / 'source').read_bytes() == expected, 'cold mounted guard or data changed')
+            for name, contents in siblings.items():
+                require((replacement / name).read_bytes() == contents, f'cold sibling {name} changed')
             sp.run(['umount', replacement], timeout=10, check=True)
             require(owner.wait(timeout=15) == 0, f'replacement did not return: {log.read_text()}')
             print('distinct holder verified cold bytes after all voters reopened', flush=True)

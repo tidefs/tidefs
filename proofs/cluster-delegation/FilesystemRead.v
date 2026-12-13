@@ -99,6 +99,40 @@ Proof.
 Qed.
 End RetainedData.
 
+(* The ordered table has one row for the target. A row includes the
+   inode number, length and bytes. Fork the digest state at that row.
+   None in the suffix denotes a failed verification, not an omitted row. *)
+Section EditDigest.
+Context {Digest Row : Type}.
+Variable add : Digest -> Row -> Digest.
+Fixpoint hash_suffix (current proposed : Digest) (rows : list (option Row)) :=
+  match rows with
+  | nil => Some (current, proposed)
+  | None :: _ => None
+  | Some row :: rest => hash_suffix (add current row) (add proposed row) rest
+  end.
+
+Lemma same_suffix_both_digests rows current proposed :
+  hash_suffix current proposed (map (@Some Row) rows) =
+  Some (fold_left add rows current, fold_left add rows proposed).
+Proof. revert current proposed. induction rows; simpl; auto. Qed.
+
+Theorem edit_digest_matches_separate_walks seed prefix old edited suffix :
+  let checkpoint := fold_left add prefix seed in
+  hash_suffix (add checkpoint old) (add checkpoint edited) (map (@Some Row) suffix) =
+  Some (fold_left add (prefix ++ old :: suffix) seed,
+        fold_left add (prefix ++ edited :: suffix) seed).
+Proof.
+  cbn zeta. rewrite same_suffix_both_digests, !fold_left_app. reflexivity.
+Qed.
+
+Theorem failed_suffix_discards_both current proposed prefix suffix :
+  hash_suffix current proposed (prefix ++ None :: suffix) = None.
+Proof.
+  revert current proposed. induction prefix as [|[row|] rest IH]; simpl; auto.
+Qed.
+End EditDigest.
+
 (* Share storage only after a fresh, successful observation. *)
 Section DirectoryCapture.
 Context {Rows : Type} (eq_rows : forall a b : Rows, {a = b} + {a <> b}).

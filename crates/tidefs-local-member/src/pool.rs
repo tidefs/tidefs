@@ -510,11 +510,11 @@ struct Walk<'a> {
     defer_data: bool,
 }
 
-// Only a voter observation can consume the mark as a verification checklist.
+// Only a voter check can consume the mark as a verification checklist.
 // An allocator always receives the full set of retained placements.
 enum WalkGoal<'a> {
     Mark(CatalogUse, &'a mut Retained),
-    Observe(&'a Enrollment, Option<filesystem_binding::FileRead<'a>>),
+    Voter(&'a Enrollment, filesystem_binding::VoterCheck<'a>),
 }
 
 // Only an exact full-placement hit can skip the verification of local data.
@@ -699,7 +699,7 @@ impl MemberReader {
                 *usage,
                 self.layout.format == crate::MemberFormat::Replayable && !self.replay_frames,
             ),
-            WalkGoal::Observe(_, _) => (CatalogUse::VerifyFilesystemBinding, true),
+            WalkGoal::Voter(_, _) => (CatalogUse::VerifyFilesystemBinding, true),
         };
         let mut retired = Retirements::new();
         let mut frontier = LABEL_AREA_BYTES;
@@ -780,9 +780,7 @@ impl MemberReader {
                 }
                 *output = retained;
             }
-            WalkGoal::Observe(selected, file) => {
-                selected.verify_observation(&view, retained, file)?
-            }
+            WalkGoal::Voter(selected, check) => selected.verify_voter(&view, retained, check)?,
         }
         Ok((view, retired))
     }

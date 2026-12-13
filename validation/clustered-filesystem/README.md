@@ -286,11 +286,34 @@ open preserved the original length and bytes. The next write received
 missing the entire workload. The [signed disconnected install](../offline-transfer/README.md#recover-a-lost-truncating-open-without-a-retained-descriptor)
 passed the committed case and both refusal cases on one exact CLI.
 
+### Cost of durable overwrites
+
 Use `--mounted --measure-overwrite 96` for a diagnostic comparison of
 serial six-byte overwrites followed by `fsync`. It excludes eight warmup
 pairs, reports pairs per second and p95, and verifies guarded bytes and
 inode identity before restarting all voters. A different holder must see
-the exact result after recovery. This is not a matched OpenZFS gate.
+the exact result and all sibling contents after recovery.
+
+Use `--mounted --measure-overwrite 24 --trace-overwrite` to count member
+reads instead of timing the calls. Add `--read-siblings 13` to fill the
+directory. The [member tracer](../performance/hosted-singleton/trace.c)
+needs a C compiler and counts `pread64` calls across all three voters
+during the measured pairs, not physical disk reads or later catch-up.
+
+The voter [computes both digests in one scan](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#plan-a-byte-edit-from-the-verified-files)
+at admission and repeats the scan at apply. These are totals for 24 pairs:
+
+| Siblings | `tidefs/tidefs@4854cc634` | Shared digest prefix |
+| ---: | ---: | ---: |
+| 0 | 6,774 calls, 30,105,600 bytes | 6,006 calls, 26,959,872 bytes |
+| 13 | 14,886 calls, 63,332,352 bytes | 11,622 calls, 49,963,008 bytes |
+
+Three pairs of untraced debug runs used 13 siblings and 96 measured
+overwrites each. The middle pair ran the changed build first. Throughput
+rose in each pair, from 8.9–17.2 to 15.5–19.4 pairs/s. The p95 for a
+write and sync rose from 93.6 to 137.8 ms in the middle pair and fell in
+the other two. All voters ran on one Linux VM. These results don't
+establish lower tail latency or performance against CephFS.
 
 ## Clustered virtiofs
 

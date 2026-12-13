@@ -247,6 +247,35 @@ separate runs. Each extra inode must cost one member read per barrier,
 not two. Several observations can still precede one listing. This does
 not address round-trip cost or the linear cost of checking all files.
 
+### Plan a byte edit from the verified files
+
+At `tidefs/tidefs@4854cc634`, 24 mounted overwrites with `fsync`
+issued 6,774 member reads across the three voters for one file and
+14,886 with 13 siblings. Admission and committed apply each verified
+all retained payloads, then read the selected files again for the
+current digest and again for the proposed digest.
+
+Keep admission and apply independent. Within each, use the retained
+walk's selected names and inode table. Hash the current files in inode
+order. At the target, copy the digest state before adding that inode.
+Feed the old row to the original and the edited row to the copy. Feed
+every later verified row to both. This uses one extra digest state and
+at most one frame of replacement bytes, not a second copy of the
+namespace. An early target still costs two hashes of most payloads.
+
+Require the current digest to match the enrolled cursor and verify all
+other retained placements before returning a plan or an edit error.
+Never pass a plan across quorum commitment. Apply must repeat the check
+and match the committed successor before publication. This does not
+change reservations, the six-frame charge, publication, readback or
+recovery. Reusing the earlier plan would miss intervening damage.
+
+Reject the change if the candidate differs from a separate digest, if
+corruption in either retained version allows an edit, or if the same
+mounted workload does not reduce reads at both directory sizes. Check
+cold handback, refusal and resize. Compare timings without tracing:
+quorum, media flushes and the remaining full walks can dominate.
+
 ### Truncate to the current length
 
 At `tidefs/tidefs@ba4604aab`, the clustered FUSE adapter checked the

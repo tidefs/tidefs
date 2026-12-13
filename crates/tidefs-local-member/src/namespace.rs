@@ -527,36 +527,38 @@ impl PoolView<'_> {
     }
 
     pub(super) fn plan_file_edit(
-        &self, id: DatasetId, inode: NonZeroU64, edit: FileEdit<'_>,
+        &self,
+        id: DatasetId,
+        expected: [u8; 32],
+        inode: NonZeroU64,
+        edit: FileEdit<'_>,
+        retained: Retained,
     ) -> Result<([u8; 32], Vec<u8>), Error> {
         let fs = fs(&self.catalog, id)?;
-        let (names, table) = fs.directory(self.reader, id)?;
-        let inodes = read_inodes(self.reader, id, table, &names)?;
-        let placement = inodes.get(&inode).ok_or(Error::DetachedWrite)?;
-        let mut bytes = self.reader.read_frame(placement)?;
-        let bounded = |size| {
-            usize::try_from(size).ok().filter(|n| *n <= MAX_PAYLOAD).ok_or(Error::ProfileLimit)
-        };
-        match edit {
-            FileEdit::Write { offset, bytes: data } => {
-                let start = bounded(offset)?;
-                let end = start.checked_add(data.len()).filter(|n| *n <= MAX_PAYLOAD)
-                    .ok_or(Error::ProfileLimit)?;
-                if data.is_empty() { return Err(Error::ProfileLimit); }
-                if end > bytes.len() { bytes.resize(end, 0); }
-                bytes[start..end].copy_from_slice(data);
-            }
-            FileEdit::Resize { size } => bytes.resize(bounded(size)?, 0),
-        }
-        let root = hash_files(
+        // Both digests share the prefix before the target. Feed the verified
+        // suffix to both, even if the edit leaves the target unchanged.
+        let mut plan = Err(Error::DetachedWrite);
+        let current = hash_files(
             self.reader,
             id,
-            &names,
-            &inodes,
-            Some((inode, &bytes)),
-            |_, _| {},
+            &fs.names,
+            &fs.inodes,
+            |prefix, n, bytes| {
+                if n == inode {
+                    plan = edited_bytes(bytes, edit).map(|replacement| {
+                        let mut next = prefix.clone();
+                        hash_inode(&mut next, n, &replacement);
+                        (next, replacement)
+                    });
+                } else if let Ok((next, _)) = &mut plan {
+                    hash_inode(next, n, bytes);
+                }
+            },
         )?;
-        Ok((root, bytes))
+        // A bad frame or cursor takes precedence over an invalid edit.
+        fs.finish_check(self.reader, retained, current, expected)?;
+        let (next, bytes) = plan?;
+        Ok((*next.finalize().as_bytes(), bytes))
     }
 
     pub(super) fn into_voter_entries(mut self, id: DatasetId) -> Result<DirectoryEntries, Error> {
@@ -571,7 +573,7 @@ impl PoolView<'_> {
         id: DatasetId,
         expected: [u8; 32],
         query: Option<filesystem_binding::FileQuery<'_>>,
-        mut retained: Retained,
+        retained: Retained,
     ) -> Result<Option<(NamedFile, Vec<u8>)>, Error> {
         use filesystem_binding::FileQuery;
         let fs = fs(&self.catalog, id)?;
@@ -590,7 +592,7 @@ impl PoolView<'_> {
             }) => (Some(inode), offset, size),
         };
         let mut reply = None;
-        let root = hash_files(self.reader, id, &fs.names, &fs.inodes, None, |inode, bytes| {
+        let root = hash_files(self.reader, id, &fs.names, &fs.inodes, |_, inode, bytes| {
             if Some(inode) == wanted {
                 let file = NamedFile {
                     inode,
@@ -602,22 +604,7 @@ impl PoolView<'_> {
                 reply = Some((file, bytes[start..start + count].to_vec()));
             }
         })?;
-        // Neither the captured bytes nor a miss can escape a failed scan.
-        if root != expected {
-            return Err(Error::FilesystemBindingMismatch);
-        }
-        // The hash verified exactly these placements. A preceding root
-        // can still name a different data frame for the same inode.
-        for p in fs.inodes.values() {
-            if retained.places.remove(&p.offset) != Some(*p) {
-                return Err(Error::InvalidAllocation);
-            }
-        }
-        for p in retained.places.values() {
-            if p.frame.key.kind == Kind::Data {
-                self.reader.verify_frame(p)?;
-            }
-        }
+        fs.finish_check(self.reader, retained, root, expected)?;
         Ok(reply)
     }
 
@@ -627,13 +614,73 @@ impl PoolView<'_> {
     }
 }
 
+impl Filesystem {
+    fn finish_check(
+        &self,
+        reader: &MemberReader,
+        mut retained: Retained,
+        root: [u8; 32],
+        expected: [u8; 32],
+    ) -> Result<(), Error> {
+        if root != expected {
+            return Err(Error::FilesystemBindingMismatch);
+        }
+        // The hash verified exactly these placements. A preceding root
+        // can still name a different data frame for the same inode.
+        for p in self.inodes.values() {
+            if retained.places.remove(&p.offset) != Some(*p) {
+                return Err(Error::InvalidAllocation);
+            }
+        }
+        for p in retained.places.values() {
+            if p.frame.key.kind == Kind::Data {
+                reader.verify_frame(p)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn edited_bytes(old: &[u8], edit: FileEdit<'_>) -> Result<Vec<u8>, Error> {
+    let bounded = |size| {
+        usize::try_from(size)
+            .ok()
+            .filter(|n| *n <= MAX_PAYLOAD)
+            .ok_or(Error::ProfileLimit)
+    };
+    let (size, patch) = match edit {
+        FileEdit::Write { offset, bytes } => {
+            let start = bounded(offset)?;
+            let end = start
+                .checked_add(bytes.len())
+                .filter(|n| *n <= MAX_PAYLOAD && !bytes.is_empty())
+                .ok_or(Error::ProfileLimit)?;
+            (old.len().max(end), Some((start..end, bytes)))
+        }
+        FileEdit::Resize { size } => (bounded(size)?, None),
+    };
+    let mut result = Vec::with_capacity(size);
+    result.extend_from_slice(&old[..size.min(old.len())]);
+    result.resize(size, 0);
+    if let Some((range, bytes)) = patch {
+        result[range].copy_from_slice(bytes);
+    }
+    Ok(result)
+}
+
+fn hash_inode(h: &mut blake3::Hasher, inode: NonZeroU64, bytes: &[u8]) {
+    h.update(&inode.get().to_le_bytes());
+    h.update(&(bytes.len() as u64).to_le_bytes());
+    h.update(bytes);
+}
+
 fn logical_root(
     reader: &MemberReader,
     id: DatasetId,
     names: &Names,
     inodes: &Inodes,
 ) -> Result<[u8; 32], Error> {
-    hash_files(reader, id, names, inodes, None, |_, _| {})
+    hash_files(reader, id, names, inodes, |_, _, _| {})
 }
 
 fn hash_files(
@@ -641,8 +688,7 @@ fn hash_files(
     id: DatasetId,
     names: &Names,
     inodes: &Inodes,
-    replacement: Option<(NonZeroU64, &[u8])>,
-    mut observe: impl FnMut(NonZeroU64, &[u8]),
+    mut observe: impl FnMut(&blake3::Hasher, NonZeroU64, &[u8]),
 ) -> Result<[u8; 32], Error> {
     if inodes.contains_key(&NonZeroU64::MIN) {
         return Err(Error::InvalidNamespace);
@@ -660,16 +706,10 @@ fn hash_files(
     }
     h.update(&(inodes.len() as u64).to_le_bytes());
     for (inode, placement) in inodes {
-        h.update(&inode.get().to_le_bytes());
-        let mut consume = |bytes: &[u8]| {
-            h.update(&(bytes.len() as u64).to_le_bytes());
-            h.update(bytes);
-            observe(*inode, bytes);
-        };
-        match replacement {
-            Some((n, bytes)) if n == *inode => consume(bytes),
-            _ => reader.with_frame(placement, consume)?,
-        }
+        reader.with_frame(placement, |bytes| {
+            observe(&h, *inode, bytes);
+            hash_inode(&mut h, *inode, bytes);
+        })?;
     }
     Ok(*h.finalize().as_bytes())
 }

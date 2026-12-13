@@ -352,24 +352,38 @@ pub(super) struct FileRead<'a> {
     reply: &'a mut Option<(NamedFile, Vec<u8>)>,
 }
 
+pub(super) enum VoterCheck<'a> {
+    Observe(Option<FileRead<'a>>),
+    Plan {
+        inode: NonZeroU64,
+        edit: FileEdit<'a>,
+        reply: &'a mut Option<([u8; 32], Vec<u8>)>,
+    },
+}
+
 impl Enrollment {
-    pub(super) fn verify_observation(
+    pub(super) fn verify_voter(
         &self,
         view: &PoolView<'_>,
         retained: Retained,
-        file: Option<FileRead<'_>>,
+        check: VoterCheck<'_>,
     ) -> Result<(), Error> {
         if view.filesystem_binding.as_ref() != Some(self) {
             return Err(Error::FilesystemBindingMismatch);
         }
-        let reply = view.verify_voter_data(
-            self.binding.dataset,
-            self.cursor.root(),
-            file.as_ref().map(|f| f.query),
-            retained,
-        )?;
-        if let Some(file) = file {
-            *file.reply = reply;
+        let id = self.binding.dataset;
+        let expected = self.cursor.root();
+        match check {
+            VoterCheck::Observe(file) => {
+                let query = file.as_ref().map(|f| f.query);
+                let reply = view.verify_voter_data(id, expected, query, retained)?;
+                if let Some(file) = file {
+                    *file.reply = reply;
+                }
+            }
+            VoterCheck::Plan { inode, edit, reply } => {
+                *reply = Some(view.plan_file_edit(id, expected, inode, edit, retained)?);
+            }
         }
         Ok(())
     }
@@ -653,15 +667,27 @@ impl FilesystemVoterMember {
 
     pub const FILE_EDIT_FRAMES: u64 = LocalPool::BOUND_BYTE_EDIT_FRAMES as u64;
 
+    fn verified_edit(
+        &self,
+        inode: NonZeroU64,
+        edit: FileEdit<'_>,
+    ) -> Result<([u8; 32], Vec<u8>), Error> {
+        let mut reply = None;
+        self.verify(VoterCheck::Plan {
+            inode,
+            edit,
+            reply: &mut reply,
+        })?;
+        reply.ok_or(Error::FilesystemBindingMismatch)
+    }
+
     pub fn plan_committed_file_edit(
         &self,
-        inode: std::num::NonZeroU64,
+        inode: NonZeroU64,
         edit: FileEdit<'_>,
     ) -> Result<([u8; 32], u64), Error> {
-        self.selected
-            .checked_view(self.reader()?)?
-            .plan_file_edit(self.selected.binding.dataset, inode, edit)
-            .map(|(root, _)| (root, Self::FILE_EDIT_FRAMES))
+        let (root, _) = self.verified_edit(inode, edit)?;
+        Ok((root, Self::FILE_EDIT_FRAMES))
     }
 
     pub fn apply_committed_file_edit(
@@ -671,11 +697,7 @@ impl FilesystemVoterMember {
         edit: FileEdit<'_>,
     ) -> Result<RootStamp, Error> {
         let next = self.selected.advance(stamp)?;
-        let (after, contents) = self.selected.checked_view(self.reader()?)?.plan_file_edit(
-            self.selected.binding.dataset,
-            inode,
-            edit,
-        )?;
+        let (after, contents) = self.verified_edit(inode, edit)?;
         if after != stamp.after {
             return Err(Error::FilesystemBindingMismatch);
         }
@@ -776,23 +798,23 @@ impl FilesystemVoterMember {
         }
     }
 
-    // A barrier and a directory open need the same fresh verification
-    // as a file read, but neither needs to capture a file range.
-    fn observe(&self, file: Option<FileRead<'_>>) -> Result<PoolView<'_>, Error> {
+    // Admission and committed apply each start with a fresh retained walk.
+    // Neither can reuse an earlier observation or its allocator mark.
+    fn verify(&self, check: VoterCheck<'_>) -> Result<PoolView<'_>, Error> {
         let reader = self.reader()?;
         let (view, _) = reader.walk_for(
             &reader.retained_roots(0)?,
-            WalkGoal::Observe(&self.selected, file),
+            WalkGoal::Voter(&self.selected, check),
         )?;
         Ok(view)
     }
 
     pub fn verify_selected(&self) -> Result<(), Error> {
-        self.observe(None).map(|_| ())
+        self.verify(VoterCheck::Observe(None)).map(|_| ())
     }
 
     pub fn entries(&self) -> Result<DirectoryEntries, Error> {
-        self.observe(None)?
+        self.verify(VoterCheck::Observe(None))?
             .into_voter_entries(self.selected.binding.dataset)
     }
 
@@ -817,10 +839,10 @@ impl FilesystemVoterMember {
 
     fn observe_file(&self, query: FileQuery<'_>) -> Result<Option<(NamedFile, Vec<u8>)>, Error> {
         let mut reply = None;
-        self.observe(Some(FileRead {
+        self.verify(VoterCheck::Observe(Some(FileRead {
             query,
             reply: &mut reply,
-        }))?;
+        })))?;
         Ok(reply)
     }
 

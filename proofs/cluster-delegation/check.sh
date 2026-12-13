@@ -21,6 +21,7 @@ set -- "$@" overwrite_requires_fresh_inode
 set -- "$@" verified_range_matches_lookup failed_frame_discards_range
 set -- "$@" verified_name_matches_probe damaged_frame_blocks_name name_reply_requires_verified_view
 set -- "$@" split_verification_exact no_second_selected_read
+set -- "$@" edit_digest_matches_separate_walks failed_suffix_discards_both
 set -- "$@" resize_skip_exact changed_length_needs_resize
 set -- "$@" filesystem_repeat_gap
 set -- "$@" sync_recheck_bounded sync_recheck_needs_pair sync_recheck_never_resolves_edit

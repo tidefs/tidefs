@@ -39,7 +39,7 @@ fn verified(path: &Path) -> [u8; 32] {
 }
 
 #[test]
-fn voter_observations_require_all_retained_data() {
+fn voter_observations_and_edits_require_all_retained_data() {
     use std::num::NonZeroU64;
     use tidefs_canonical_frame::FrameError;
     use tidefs_local_member::FileEdit;
@@ -84,7 +84,17 @@ fn voter_observations_require_all_retained_data() {
     let at = matches.position(|w| w == b"displaced file").unwrap();
     assert!(!matches.any(|w| w == b"displaced file"));
     let disk = fs::OpenOptions::new().write(true).open(&path).unwrap();
-    let check_damage = |voter: &FilesystemVoterMember| {
+    let check_damage = |voter: &mut FilesystemVoterMember| {
+        let edit = FileEdit::Resize { size: 5 };
+        let (after, _) = voter.plan_committed_file_edit(file.inode, edit).unwrap();
+        let cursor = voter.cursor();
+        let stamp = FilesystemRenameStamp {
+            index: 2,
+            term: 1,
+            entry: [9; 32],
+            before: cursor.root(),
+            after,
+        };
         disk.write_all_at(b"!", at as u64).unwrap();
         disk.sync_all().unwrap();
         assert!(matches!(
@@ -95,6 +105,18 @@ fn voter_observations_require_all_retained_data() {
             voter.entries(),
             Err(Error::Frame(FrameError::DigestMismatch))
         ));
+        // A successful plan before damage cannot authorize applying it.
+        assert!(matches!(
+            voter.apply_committed_file_edit(stamp, file.inode, edit),
+            Err(Error::Frame(FrameError::DigestMismatch))
+        ));
+        assert_eq!(voter.cursor(), cursor);
+        for inode in [file.inode, missing] {
+            assert!(matches!(
+                voter.plan_committed_file_edit(inode, edit),
+                Err(Error::Frame(FrameError::DigestMismatch))
+            ));
+        }
         for name in [b"source".as_slice(), b"target", b"missing"] {
             assert!(matches!(
                 voter.lookup(name),
@@ -120,7 +142,7 @@ fn voter_observations_require_all_retained_data() {
         assert_eq!(voter.lookup(b"source").unwrap(), Some(file));
         assert_eq!(voter.lookup(b"missing").unwrap(), None);
     };
-    check_damage(&voter);
+    check_damage(&mut voter);
 
     // Commit another version of this inode, then damage the old frame
     // again. Only the predecessor needs it now, but it must still veto.
@@ -144,11 +166,71 @@ fn voter_observations_require_all_retained_data() {
         voter.read_inode(sibling.inode, 0, 1).unwrap().unwrap().1,
         b"X"
     );
-    check_damage(&voter);
+    check_damage(&mut voter);
     assert_eq!(
         voter.read_inode(sibling.inode, 0, 1).unwrap().unwrap().1,
         b"X"
     );
+}
+
+#[test]
+fn edit_plans_match_independently_recovered_roots() {
+    use tidefs_local_member::FileEdit;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("voter");
+    drop(created(&path));
+    let seed = verified(&path);
+    let binding = FilesystemBinding {
+        dataset: FS,
+        slot: 1,
+        seed,
+        journal: JOURNAL,
+    };
+    LocalPool::bind_filesystem(&path, ID, FS, 1, seed, || Ok(((), JOURNAL))).unwrap();
+    let voter = FilesystemVoterMember::open(&path, ID, binding, |_| {
+        Ok(FilesystemApplyCursor::from_seed(seed))
+    })
+    .unwrap();
+    let inode = voter.lookup(b"source").unwrap().unwrap().inode;
+    let before = fs::read(&path).unwrap();
+    for (i, (edit, expected)) in [
+        (FileEdit::Resize { size: 0 }, &b""[..]),
+        (FileEdit::Resize { size: 4 }, b"kept"),
+        (FileEdit::Resize { size: 9 }, b"kept file"),
+        (FileEdit::Resize { size: 11 }, b"kept file\0\0"),
+        (
+            FileEdit::Write {
+                offset: 11,
+                bytes: b"!",
+            },
+            b"kept file\0\0!",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let other = temp.path().join(i.to_string());
+        created(&other)
+            .set_file_contents(FS, b"source", expected)
+            .unwrap();
+        let (after, cost) = voter.plan_committed_file_edit(inode, edit).unwrap();
+        assert_eq!(after, verified(&other));
+        assert_eq!(cost, FilesystemVoterMember::FILE_EDIT_FRAMES);
+    }
+    for edit in [
+        FileEdit::Resize { size: u64::MAX },
+        FileEdit::Write {
+            offset: 0,
+            bytes: b"",
+        },
+    ] {
+        assert!(matches!(
+            voter.plan_committed_file_edit(inode, edit),
+            Err(Error::ProfileLimit)
+        ));
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
 }
 
 #[test]
