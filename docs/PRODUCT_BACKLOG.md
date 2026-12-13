@@ -2457,10 +2457,16 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent bb61, local Pool label read errors.** Do not report a
-failed label read as unlabeled media. Verify that `pool scan --devices`
-distinguishes a read failure from a successfully read blank member without
-changing either image. Preserve redundant selection for readable copies.
+**Local Pool discovery distinguishes unreadable labels from blank media.**
+On Linux `6.8.0-147-generic`, the previous `pool scan --devices` printed
+`no label` and exited successfully after an injected read error. The fixed
+CLI returned an I/O error with the exact member path and label offset, and
+printed no partial inventory in text or JSON. The [carrier check](../validation/pool-label-read/README.md)
+covered a blank member, the labeled primary prefix and extension, and the
+backup prefix. Both images stayed unchanged during each scan. A readable
+backup still supplied the exact member identity when the primary was blank.
+This checks regular-file members with injected read errors, not a physical
+device, an unreadable label recovery path, or a full integrity scan.
 
 **Taken — snajpagent 841f, exact Pool identity during offline export.**
 Carry the UUID chosen by `tidefsctl pool export --devices` into the offline
