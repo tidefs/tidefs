@@ -310,22 +310,23 @@ fn checksum_header(src: &[u8; RECORD_HEADER_LEN]) -> u64 {
 pub(crate) fn checksum64(bytes: &[u8]) -> u64 {
     read_u64(&blake3::derive_key("TideFS payload checksum", bytes)[..8])
 }
-fn checksum64_with_seed_and_len(bytes: &[u8], seed: u64) -> u64 {
-    let mut framed = [0_u8; 8];
-    framed.copy_from_slice(&(bytes.len() as u64).to_le_bytes());
+const fn checksum64_with_seed_and_len(bytes: &[u8], seed: u64) -> u64 {
+    let framed = (bytes.len() as u64).to_le_bytes();
     let hash = checksum64_with_seed(&framed, seed);
     checksum64_continue(bytes, hash)
 }
 
-pub(crate) fn checksum64_with_seed(bytes: &[u8], seed: u64) -> u64 {
+pub(crate) const fn checksum64_with_seed(bytes: &[u8], seed: u64) -> u64 {
     checksum64_continue(bytes, FNV_OFFSET_BASIS ^ seed)
 }
 
-fn checksum64_continue(bytes: &[u8], mut state: u64) -> u64 {
-    for byte in bytes {
-        state ^= u64::from(*byte);
+const fn checksum64_continue(bytes: &[u8], mut state: u64) -> u64 {
+    let mut i = 0;
+    while i < bytes.len() {
+        state ^= bytes[i] as u64;
         state = state.wrapping_mul(FNV_PRIME);
         state ^= state.rotate_left(23);
+        i += 1;
     }
     state
 }
@@ -364,12 +365,18 @@ fn commit_marker(
         ^ checksum64_with_seed(&key, KEY_DERIVE_SEED).rotate_left(7)
 }
 
-pub(crate) fn name_key(name: &[u8]) -> [u8; 32] {
+pub(crate) const fn name_key(name: &[u8]) -> [u8; 32] {
     let mut out = [0_u8; 32];
-    for lane in 0..4 {
+    let mut lane = 0;
+    while lane < 4 {
         let seed = KEY_DERIVE_SEED ^ (lane as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        let digest = checksum64_with_seed_and_len(name, seed);
-        out[lane * 8..(lane + 1) * 8].copy_from_slice(&digest.to_le_bytes());
+        let digest = checksum64_with_seed_and_len(name, seed).to_le_bytes();
+        let mut i = 0;
+        while i < digest.len() {
+            out[lane * 8 + i] = digest[i];
+            i += 1;
+        }
+        lane += 1;
     }
     out
 }

@@ -5,8 +5,9 @@ use super::{blake3, record_wire};
 pub(crate) const PLACEMENT_RECEIPT_CONTEXT: &str = "TideFS pool placement receipt object key v1";
 pub(crate) const POOL_PLACEMENT_RECEIPT_KEY_PREFIX: [u8; 8] = *b"TFSPRCPT";
 
-pub(crate) fn canonical_root_key() -> [u8; 32] {
-    record_wire::name_key(b"tidefs:canonical-pool-root:v1")
+pub(crate) const fn canonical_root_key() -> [u8; 32] {
+    const KEY: [u8; 32] = record_wire::name_key(b"tidefs:canonical-pool-root:v1");
+    KEY
 }
 
 pub(crate) fn placement_receipt_key(key: [u8; 32]) -> [u8; 32] {
