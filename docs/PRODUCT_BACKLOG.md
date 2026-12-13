@@ -2838,10 +2838,12 @@ a competing claim and wrong-key refusal, with member images unchanged.
 Separate exported reopens reported the exact bookmark and source after
 creation, and no bookmark after deletion. Live routing is unchanged.
 
-**Taken — snajpagent deeb, offline strategy with no edits.** Remove the
-last writable fallback for `filesystem set-strategy` without a requested
-edit. Preserve quiet success for an initialized root, and verify that a
-fresh member is never initialized by this invocation.
+**Offline strategy without edits never opens a writer.** A bare
+`filesystem set-strategy` previously initialized a fresh member and returned
+success. It now shares authenticated read-only inspection with `--list`.
+Linux checks verified unchanged member bytes for fresh, initialized, and
+claimed Pools. Empty and whitespace-only edits stay quiet on an initialized
+root; a missing root or competing import claim refuses.
 
 **Offline strategy mutations validate the whole edit before writer activation.**
 Previously an invalid class could initialize a fresh filesystem before the
