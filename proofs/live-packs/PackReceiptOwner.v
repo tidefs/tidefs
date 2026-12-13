@@ -98,3 +98,30 @@ Proof. reflexivity. Qed.
 
 Print Assumptions busy_with_required_hard_ceiling_refuses.
 Print Assumptions optional_local_follow_may_bypass_busy.
+
+(* An installed receipt can outlive the quota observation that admitted it.
+   Starting a mirror attempt rechecks the directory and exact pinned charge.
+   This is not a lock against later quota edits or remote allocation. *)
+Definition mirror_start running verified admitted observed hard_limit ceiling expected actual :=
+  running && verified && (admitted =? observed) && within_ceiling hard_limit ceiling &&
+  matches_charge expected actual.
+
+Theorem mirror_refuses_raised_limit running verified admitted observed hard_limit ceiling expected actual :
+  ceiling < hard_limit ->
+  mirror_start running verified admitted observed hard_limit ceiling expected actual = false.
+Proof.
+  intro H. unfold mirror_start, within_ceiling.
+  rewrite (proj2 (Nat.leb_gt _ _) H). now rewrite !andb_false_r.
+Qed.
+
+Theorem mirror_requires_pinned_charge running verified admitted observed hard_limit ceiling expected actual :
+  mirror_start running verified admitted observed hard_limit ceiling expected actual = true ->
+  expected = actual.
+Proof.
+  unfold mirror_start, matches_charge. intros H.
+  apply andb_true_iff in H as [_ H]. apply andb_true_iff in H as [P G].
+  apply Nat.eqb_eq in P. apply Nat.eqb_eq in G. destruct expected, actual; simpl in *; congruence.
+Qed.
+
+Print Assumptions mirror_refuses_raised_limit.
+Print Assumptions mirror_requires_pinned_charge.

@@ -658,6 +658,11 @@ impl PackDirectory {
                 &expected[(i + 1) * FRAME_BYTES..(i + 2) * FRAME_BYTES],
             )?;
         }
+        // A cursor or retry can outlive the local quota contract that admitted
+        // this receipt. Recheck the exact charge before starting any request.
+        check()?;
+        #[cfg(target_os = "linux")]
+        self.check_receipt_quota(places)?;
         remote.mirror(first.id, &expected, check)?;
         Ok(len as u64)
     }
