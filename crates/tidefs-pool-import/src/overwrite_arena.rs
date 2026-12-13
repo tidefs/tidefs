@@ -8,9 +8,9 @@ use super::{
     DeviceHandle, ImportClaim, ImportError, ImportedPool, OwnedLabels, PoolImportOwner,
     PoolImportStats,
 };
-use std::{fs::File, io::{Seek, SeekFrom}, os::unix::fs::FileExt, path::Path};
+use std::{collections::{BTreeMap, BTreeSet}, fs::File, io::{Seek, SeekFrom}, os::unix::fs::FileExt, path::Path};
 use tidefs_canonical_frame::{
-    overwrite_arena::{root::Root, Geometry, Identity, Selection}, FRAME_BYTES,
+    overwrite_arena::{root::Root, view::InodeKey, ArenaRef, Geometry, Identity, Selection}, FRAME_BYTES,
 };
 use tidefs_local_member::overwrite_selector::{self, Selector};
 use tidefs_pool_scan::{scan_open_labels_with_offsets, PoolAssembler, PoolConfig};
@@ -23,6 +23,63 @@ type Result<T> = std::result::Result<T, ImportError>;
 
 fn refusal(msg: impl Into<String>) -> ImportError {
     ImportError::Assembly { msg: msg.into() }
+}
+
+pub type Birth = (u64, u64);
+pub type MappingKey = (InodeKey, u64);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Allocation {
+    pub birth: Birth,
+    pub introduced: u64,
+    pub death: u64,
+}
+
+impl Allocation {
+    pub(crate) fn covers(self, generation: u64) -> bool {
+        self.introduced <= generation && (self.death == 0 || generation < self.death)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Locator {
+    pub grain: u64,
+    pub birth: Birth,
+    pub digest: [u8; 32],
+}
+
+pub struct Inode {
+    pub name: Vec<u8>,
+    pub mode: u32,
+    pub size: u64,
+    pub uid: u32,
+    pub gid: u32,
+    pub data_version: u64,
+    pub metadata_version: u64,
+    pub times_ns: [i64; 4],
+    pub subtree_revision: u64,
+}
+
+pub struct ViewState {
+    pub inodes: BTreeMap<InodeKey, Inode>,
+    pub mappings: BTreeMap<MappingKey, Locator>,
+}
+
+pub struct RetainedState {
+    pub id: u64,
+    pub generation: u64,
+    pub files: ViewState,
+}
+
+/// The verified maps and exact arena pages, retained from the cold walk.
+/// Free grains are the complement of `ranges` within the member geometry.
+pub struct RecoveredState {
+    pub root: Root,
+    pub pages: Vec<ArenaRef>,
+    pub ranges: BTreeMap<u64, Allocation>,
+    pub retired: BTreeSet<u64>,
+    pub live: ViewState,
+    pub retained: Option<RetainedState>,
 }
 
 /// The runtime takes ownership of this claim. Retain the same import record
@@ -75,9 +132,9 @@ impl AdmittedMember {
     /// repaired or made writable by this observation.
     pub fn inspect_metadata(&self, key: &[u8; 32]) -> Result<VerifiedMetadata> {
         let (selection, root) = self.inspect_selected_root(key)?;
-        let census = super::overwrite_arena_graph::verify(self, selection.winner.choice(), root)
+        let census = super::overwrite_arena_graph::verify(self.member(), self.geometry, selection.winner.choice(), root)
             .map_err(|error| refusal(format!("verify selected overwrite arena metadata: {error}")))?;
-        Ok(VerifiedMetadata { selection, root, occupied_pages: census.pages, retired_grains: census.retired })
+        Ok(VerifiedMetadata { selection, state: census })
     }
 
     /// Verify the graph and converge the selector copies before spending
@@ -105,7 +162,7 @@ impl AdmittedMember {
         let mut failure = None;
         let mut publisher = Selector::new(self.member(), key, self.identity).repair(|choice| {
             let root = self.read_root(choice)?;
-            let census = super::overwrite_arena_graph::verify(self, choice, root).map_err(|error| {
+            let census = super::overwrite_arena_graph::verify(self.member(), self.geometry, choice, root).map_err(|error| {
                 failure = Some(error.to_string());
                 overwrite_selector::Error::UnverifiedClosure
             })?;
@@ -129,13 +186,13 @@ impl AdmittedMember {
             if self.read_root(candidate)? != root { return Err(overwrite_selector::Error::UnverifiedClosure); }
             // Reverify descendants after the prepare barrier, before either
             // normal copy can select the handoff. No new graph is introduced.
-            census = super::overwrite_arena_graph::verify(self, candidate, root)
+            census = super::overwrite_arena_graph::verify(self.member(), self.geometry, candidate, root)
                 .map_err(|_| overwrite_selector::Error::UnverifiedClosure)?;
             Ok(())
         }).map_err(|error| refusal(format!("select arena handoff: {error:?}")))?;
         drop(takeover);
         // Both normal copies and the witness now exclude the former root.
-        Ok(WritableEpoch { _publisher: publisher, choice, occupied_pages: census.pages, retired_grains: census.retired })
+        Ok(WritableEpoch { _publisher: publisher, choice, state: census })
     }
 
     pub fn export(self) -> Result<()> { self.owner.export() }
@@ -146,16 +203,13 @@ impl AdmittedMember {
 pub struct WritableEpoch<'a> {
     _publisher: overwrite_selector::Publisher<'a>,
     pub choice: tidefs_canonical_frame::overwrite_arena::Choice,
-    pub occupied_pages: Vec<tidefs_canonical_frame::overwrite_arena::ArenaRef>,
-    pub retired_grains: usize,
+    pub state: RecoveredState,
 }
 
 /// Observation of the exact selected metadata, not permission to allocate.
 pub struct VerifiedMetadata {
     pub selection: Selection,
-    pub root: Root,
-    pub occupied_pages: Vec<tidefs_canonical_frame::overwrite_arena::ArenaRef>,
-    pub retired_grains: usize,
+    pub state: RecoveredState,
 }
 
 /// Take the existing Pool import exclusion, then read the exact opened

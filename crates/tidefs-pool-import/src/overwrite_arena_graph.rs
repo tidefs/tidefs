@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Verify the selected metadata closure before recovering arena space.
 
-use super::overwrite_arena::AdmittedMember;
+use super::overwrite_arena::{Allocation, Birth, Inode, Locator, MappingKey, RecoveredState, RetainedState, ViewState};
 use std::{collections::{BTreeMap, BTreeSet}, fs::File, os::unix::fs::FileExt};
 use tidefs_canonical_frame::{
     overwrite_arena::{
@@ -13,8 +13,6 @@ use tidefs_canonical_frame::{
 };
 
 const RETIREMENT_LIMIT: usize = 128;
-type Birth = (u64, u64);
-type MappingKey = (InodeKey, u64);
 
 #[derive(Debug)]
 pub(super) enum Error {
@@ -35,31 +33,6 @@ type Result<T> = std::result::Result<T, Error>;
 
 fn u64_at(row: &[u8], offset: usize) -> u64 {
     u64::from_le_bytes(row[offset..offset+8].try_into().unwrap())
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Allocation {
-    birth: Birth,
-    introduced: u64,
-    death: u64,
-}
-
-impl Allocation {
-    fn covers(self, generation: u64) -> bool {
-        self.introduced <= generation && (self.death == 0 || generation < self.death)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Locator {
-    grain: u64,
-    birth: Birth,
-    digest: [u8; 32],
-}
-
-pub(super) struct Census {
-    pub pages: Vec<ArenaRef>,
-    pub retired: usize,
 }
 
 struct ObservedPage {
@@ -117,12 +90,12 @@ impl Walk<'_> {
     fn files(
         &mut self, namespace: ArenaRef, inode: TreeRoot, logical: TreeRoot, parent: ArenaRef,
         geometry: Geometry,
-    ) -> Result<BTreeMap<MappingKey, Locator>> {
+    ) -> Result<ViewState> {
         let dataset = self.dataset;
         let frame = self.fetch(namespace, parent)?;
-        let mut names = BTreeSet::new();
+        let mut names = BTreeMap::new();
         for entry in verify_namespace(dataset, namespace, frame).map_err(|_| Error::Corrupt("invalid arena namespace"))? {
-            if !names.insert(entry.inode) { return Err(Error::Corrupt("namespace aliases an inode")); }
+            if names.insert(entry.inode, entry.name.to_vec()).is_some() { return Err(Error::Corrupt("namespace aliases an inode")); }
         }
         let mut inodes = BTreeMap::new();
         self.tree(inode, Tree::Inode, parent, |_, row| {
@@ -130,11 +103,18 @@ impl Walk<'_> {
             let mode = u32::from_le_bytes(row[16..20].try_into().unwrap());
             let nlink = u32::from_le_bytes(row[28..32].try_into().unwrap());
             let bytes = u64_at(row, 32);
-            if !names.remove(&key) || mode & !0o7777 != 0o100000 || nlink != 1
+            let Some(name) = names.remove(&key) else { return Err(Error::Corrupt("invalid initialized arena inode")); };
+            if mode & !0o7777 != 0o100000 || nlink != 1
                 || bytes == 0 || bytes % GRAIN_BYTES != 0 || bytes / GRAIN_BYTES > geometry.grains()
                 || row[96..104] != [0; 8]
             { return Err(Error::Corrupt("invalid initialized arena inode")); }
-            inodes.insert(key, (0, bytes / GRAIN_BYTES));
+            inodes.insert(key, (0, Inode { name, mode, size: bytes,
+                uid: u32::from_le_bytes(row[20..24].try_into().unwrap()),
+                gid: u32::from_le_bytes(row[24..28].try_into().unwrap()),
+                data_version: u64_at(row, 40), metadata_version: u64_at(row, 48),
+                times_ns: [56, 64, 72, 80].map(|offset| u64_at(row, offset) as i64),
+                subtree_revision: u64_at(row, 88),
+            }));
             Ok(())
         })?;
         if !names.is_empty() { return Err(Error::Corrupt("namespace inode missing")); }
@@ -145,10 +125,10 @@ impl Walk<'_> {
             let physical = u64_at(row, 24);
             let birth = (u64_at(row, 32), u64_at(row, 40));
             let len = u32::from_le_bytes(row[48..52].try_into().unwrap());
-            let Some((next, total)) = inodes.get_mut(&key) else {
+            let Some((next, inode)) = inodes.get_mut(&key) else {
                 return Err(Error::Corrupt("logical grain has no matching inode"));
             };
-            if logical != *next || logical >= *total || physical >= geometry.grains()
+            if logical != *next || logical >= inode.size / GRAIN_BYTES || physical >= geometry.grains()
                 || birth >= (page.epoch, page.sequence)
                 || u64::from(len) != GRAIN_BYTES || row[52..56] != [0; 4]
             { return Err(Error::Corrupt("invalid initialized logical grain")); }
@@ -157,16 +137,16 @@ impl Walk<'_> {
                 birth, digest: row[56..88].try_into().unwrap() });
             Ok(())
         })?;
-        if inodes.values().any(|(next, total)| next != total) { return Err(Error::Corrupt("initialized file is sparse")); }
-        Ok(mappings)
+        if inodes.values().any(|(next, inode)| *next != inode.size / GRAIN_BYTES) { return Err(Error::Corrupt("initialized file is sparse")); }
+        Ok(ViewState { inodes: inodes.into_iter().map(|(key, (_, inode))| (key, inode)).collect(), mappings })
     }
 }
 
 fn check_mappings(
-    generation: u64, mappings: BTreeMap<MappingKey, Locator>, ranges: &BTreeMap<u64, Allocation>,
+    generation: u64, mappings: &BTreeMap<MappingKey, Locator>, ranges: &BTreeMap<u64, Allocation>,
     owners: &mut BTreeMap<(u64, Birth), (MappingKey, [u8; 32])>,
 ) -> Result<()> {
-    for (key, locator) in mappings {
+    for (&key, locator) in mappings {
         if !ranges.get(&locator.grain).is_some_and(|r| r.birth == locator.birth && r.covers(generation)) {
             return Err(Error::Corrupt("mapping is not covered by the exact physical birth"));
         }
@@ -178,9 +158,8 @@ fn check_mappings(
     Ok(())
 }
 
-pub(super) fn verify(member: &AdmittedMember, choice: Choice, root: Root) -> Result<Census> {
-    let geometry = member.geometry();
-    let mut walk = Walk { member: member.member(), root_slot: choice.root.slot, frames: BTreeMap::new(),
+pub(super) fn verify(member: &File, geometry: Geometry, choice: Choice, root: Root) -> Result<RecoveredState> {
+    let mut walk = Walk { member, root_slot: choice.root.slot, frames: BTreeMap::new(),
         births: BTreeSet::from([(choice.root.epoch, choice.root.sequence)]), dataset: root.dataset };
     let mut ranges = BTreeMap::new();
     let mut data_births = BTreeSet::new();
@@ -218,7 +197,7 @@ pub(super) fn verify(member: &AdmittedMember, choice: Choice, root: Root) -> Res
     })?;
     let mut owners = BTreeMap::new();
     let live = walk.files(root.namespace, root.inode, root.logical, choice.root, geometry)?;
-    check_mappings(choice.generation, live, &ranges, &mut owners)?;
+    check_mappings(choice.generation, &live.mappings, &ranges, &mut owners)?;
     if ranges.iter().any(|(&grain, r)| if r.death == 0 {
         !owners.contains_key(&(grain, r.birth))
     } else { !retired.contains(&grain) }) {
@@ -233,7 +212,7 @@ pub(super) fn verify(member: &AdmittedMember, choice: Choice, root: Root) -> Res
         }));
         Ok(())
     })?;
-    if let Some((parent, id, generation, reference)) = observed {
+    let retained = if let Some((parent, id, generation, reference)) = observed {
         if id == 0 || generation == 0 || generation >= choice.generation {
             return Err(Error::Corrupt("retained view generation is not a predecessor"));
         }
@@ -241,16 +220,17 @@ pub(super) fn verify(member: &AdmittedMember, choice: Choice, root: Root) -> Res
         let view = RetainedView::verify(dataset, reference, id, generation, walk.fetch(reference, parent)?)
             .map_err(|_| Error::Corrupt("retained view descriptor failed verification"))?;
         if view.namespace != root.namespace { return Err(Error::Corrupt("retained namespace differs from immutable namespace")); }
-        let mappings = walk.files(view.namespace, view.inode, view.logical, reference, geometry)?;
-        let retained: BTreeSet<_> = mappings.values().map(|locator| locator.grain).collect();
+        let files = walk.files(view.namespace, view.inode, view.logical, reference, geometry)?;
+        let retained: BTreeSet<_> = files.mappings.values().map(|locator| locator.grain).collect();
         if ranges.iter().any(|(grain, r)| r.covers(generation) && !retained.contains(grain)) {
             return Err(Error::Corrupt("retained mapping omits a protected physical birth"));
         }
-        check_mappings(generation, mappings, &ranges, &mut owners)?;
-    }
+        check_mappings(generation, &files.mappings, &ranges, &mut owners)?;
+        Some(RetainedState { id, generation, files })
+    } else { None };
     if walk.births.iter().any(|birth| data_births.contains(birth)) {
         return Err(Error::Corrupt("metadata and data share an allocation birth"));
     }
     let pages = std::iter::once(choice.root).chain(walk.frames.into_values().map(|p| p.reference)).collect();
-    Ok(Census { pages, retired: retired.len() })
+    Ok(RecoveredState { root, pages, ranges, retired, live, retained })
 }
