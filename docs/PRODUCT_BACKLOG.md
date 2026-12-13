@@ -3664,9 +3664,11 @@ returning a verifier report. The same routing guard covers `device remove`;
 neither owner receives a removal request when the name is ambiguous. Explicit
 integrity inputs and the missing-offline-input diagnostic are unchanged.
 
-**Taken — snajpagent bb61, unique live owner for name-only Pool destroy.**
-Refuse ambiguous live Pool names without returning one owner's teardown
-guidance. Preserve the refusal for one live owner and the offline destroy path.
+**Name-only Pool destroy requires one reachable Pool UUID.**
+When two live Pools share a name, `pool destroy` reports both UUIDs without
+returning one owner's teardown guidance. A single live owner still refuses
+destruction, even with `--force` and `--zero-superblock`. Offline destruction
+still requires explicit devices and confirmation of the exact UUID.
 
 **Background Pool import honors `--no-mount` when reusing an owner.**
 On Linux, this request previously returned success while the root was
