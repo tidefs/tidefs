@@ -4,6 +4,7 @@
 import argparse
 import array
 import hashlib
+import json
 from contextlib import nullcontext
 import os
 import runpy
@@ -115,7 +116,7 @@ def attach(devs, target, pool, mount, mode, supplied_ram=None):
                                 path = text.strip().rsplit('log: ', 1)[1]
                                 text += Path(path).read_text()
                             print(f'{mode} second import refused: {text[-1200:]}')
-                            assert any(msg in text.lower() for msg in ('device labels report active state', 'another owner holds the pool')), refused
+                            assert 'another owner holds the pool' in text.lower(), refused
                             if mode == 'reset':
                                 reset_held(qmp, console, workerlog, guest, backend, gate)
                             elif mode == 'cut':
@@ -134,6 +135,14 @@ def attach(devs, target, pool, mount, mode, supplied_ram=None):
                             print(console.read_text(errors='replace')[-2500:])
                             print(workerlog.read_text(errors='replace')[-2500:])
     print(f'NAMED-VIRTIOFS-{mode}-PASS-SECOND-OWNER-REFUSED')
+
+
+def check_label(pool, devs, expected):
+    report = ctl('pool', 'scan', '--json', *devs)
+    label, = json.loads(report.stdout)['devices']
+    assert label['label_valid'] and label['pool_name'] == pool, label
+    assert label['pool_state'] == expected, label
+    print(f'NAMED-VIRTIOFS-MEMBER-LABEL-{expected}')
 
 
 def syncdir(path):
@@ -185,28 +194,27 @@ with tempfile.TemporaryDirectory(prefix='named-virtiofs-') as name:
 
     ctl('filesystem', 'set', pool+'/parent', 'access.readonly=-', *devs)
     attach(devs, target, pool, mount, 'cut')
-    refused = ctl('pool', 'import', pool, '--mountpoint', mount, *devs, expected=1)
-    assert 'device labels report ACTIVE state' in refused.stderr, refused
-    # Foreground mode takes the ordinary recovery path for ACTIVE labels.
-    with vm['child']([cli, 'pool', 'import', pool, '--foreground', '--mountpoint', mount, *devs],
-                     logs/'cut.host-recovery', env=env) as owner:
-        vm['until'](lambda: sp.run(['mountpoint', '-q', mount]).returncode == 0, owner)
+    # The dead backend left ACTIVE media, not a clean export. A new
+    # background owner must still acquire the exclusive recovery claim.
+    check_label(pool, devs, 'ACTIVE')
+    recovered = ctl('pool', 'import', pool, '--mountpoint', mount, *devs)
+    (logs/'cut.host-recovery').write_text(recovered.stdout + recovered.stderr)
+    try:
         ctl('filesystem', 'mount', target, child)
         assert original.read_bytes() == b'ordinary named filesystem\n'
         assert created.read_bytes() == b'guest bytes after directory sync\n'
         assert (folder/'cut').read_bytes() == b'named bytes acknowledged before VMM loss\n'
         assert (folder/'cut').stat().st_mode & 0o777 == 0o620
         ctl('filesystem', 'umount', target)
+    finally:
         ctl('pool', 'export', pool)
-        assert owner.wait(timeout=10) == 0
+    check_label(pool, devs, 'EXPORTED')
     print('NAMED-VIRTIOFS-VMM-CUT-COLD-HOST-FUSE-RECOVERED-EXACTLY')
 
     if opts.inflight_reset:
         def verify_reset_host(label, active, replacement):
             args = [cli, 'pool', 'import', pool, '--foreground', '--mountpoint', mount, *devs]
-            if active:
-                refused = ctl('pool', 'import', pool, '--mountpoint', mount, *devs, expected=1)
-                assert 'device labels report ACTIVE state' in refused.stderr, refused
+            check_label(pool, devs, 'ACTIVE' if active else 'EXPORTED')
             with vm['child'](args, logs / f'{label}.host-recovery', env=env) as owner:
                 vm['until'](lambda: sp.run(['mountpoint', '-q', mount]).returncode == 0, owner)
                 ctl('filesystem', 'mount', target, child)

@@ -9840,12 +9840,31 @@ Guest `m3-signed-native-flush.UEgTVO` (block) and
 `205acfd3214a2f8d769a77eaedabf1a1a7454233e78e4b3cf442b4fd582a291d` and
 `fd297a6c063a6606a00bb10b2c7fb5be1dc9fc5150224108be5b7da5e2828baa`.
 
-**Taken — session b851, current offline package and ordinary M4 guest handoffs.**
-Build the locked revision `tidefs/tidefs@921ccfd9df`, install its QA-signed closure
-into an empty offline store, and run the seven ordinary virtiofs and
-vhost-user-blk handoff, in-flight reset, selector and barrier cases using
-those installed binaries. This does not claim clustered guest mounts,
-other owners' FUSE coverage, or the native performance gate.
+**The installed `921ccfd9df` package passed the seven ordinary guest rows.**
+The locked `tidefs/tidefs@921ccfd9df` build installed into an empty
+network-isolated store, rejected the eight invalid-package controls, and
+passed the packaged M2 base and M3 native block height and pending-cut
+checks. The installed virtiofs worker and CLI passed the pinned reset and
+both named virtiofs rows. Guest vhost-user-blk passed the named handoff,
+in-flight reset, barrier failure, and selector failure rows.
+
+The first named virtiofs run expected background import to refuse an
+`ACTIVE` label after the backend had exited. Since `f0164b23c`, the
+launcher uses exclusive recovery admission instead of that shortcut.
+The updated fixture still demands refusal while the backend is live.
+After a VM cut or held reset it verifies `ACTIVE` on the exact member;
+a fresh FUSE owner checks the synced files. A clean successor detach
+leaves `EXPORTED`. Only the fixture changed between the two runs.
+
+Guest b851 package `m4-current-offline.zhN2ZF`: transfer SHA-256
+`7313b646f3bd82fe8c4f58305ceac067a023c1ec7e95d925f81496cac47ccd5b`,
+signed manifest SHA-256 `d1d055188f5ea4001c8f9b9e4100889a466308f7d860243851c70de783a4a827`,
+evidence SHA-256 `b1ba5f883c8fe4d941370a62508f09865a368b04f2f0cdf92afcd11a312beb26`.
+Guest runs `m4-current-guest.ex8dLf` (five unmodified rows) and
+`m4-current-guest-exclusive.uMDC11` (two retested rows) have evidence
+manifest SHA-256 `8c8853f2de73c60822b5e6a2853d545f57452bd76d2405e8aa1df275c364afdc`
+and `29bdd65751a7946f2f5c4fd6a409681624525fe0ffc28fcd29866aac4cfbb00e`.
+These are ordinary VM cases, not clustered fencing or physical power loss.
 
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
