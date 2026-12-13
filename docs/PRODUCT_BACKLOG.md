@@ -9018,6 +9018,13 @@ automatically created directory has not been synced on its parent, a fresh
 read-only import after owner loss can fail trying to recreate that directory.
 The recovery comparison above seeded and synced the mount directory first.
 
+**Taken — snajpagent, durable named FUSE mount directory:** make live
+`filesystem create` with automatic mounting preserve the parent namespace
+needed by a subsequent read-only import. Kill the owner immediately after
+successful create, without a separate parent sync; a fresh read-only import
+must mount the named dataset without modifying media. Preserve refusal for
+nonempty mountpoints and leave explicit `--no-mount` untouched.
+
 **Sparse growth from zero in mounted FUSE writeback:** preparation charges
 only touched chunks. On Linux root fsync finished during the held empty
 manifest receipt read for sparse regrowth across an 8 MiB range. The matched
