@@ -998,6 +998,12 @@ pub trait VfsEngine {
         self.flush(fh, ctx).map(|()| FlushEffect::ChangedOrUnknown)
     }
 
+    /// Trial close only: keep an already budgeted dirty image with its owner.
+    /// A clean refusal leaves the ordinary stable flush in force.
+    fn trial_retain_dirty_on_close(&self, _fh: &EngineFileHandle) -> Result<bool, Errno> {
+        Ok(false)
+    }
+
     /// Synchronize file data and metadata.
     ///
     /// If `datasync` is true, only data and metadata needed to retrieve the

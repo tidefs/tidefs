@@ -7898,6 +7898,18 @@ impl VfsEngine for VfsLocalFileSystem {
         Ok(if materialized { FlushEffect::ChangedOrUnknown } else { FlushEffect::Unchanged })
     }
 
+    fn trial_retain_dirty_on_close(&self, fh: &EngineFileHandle) -> std::result::Result<bool, Errno> {
+        let live = self.validate_file_handle(fh)?;
+        if self.read_only || self.sync_guarantee != SyncGuarantee::Local
+            || !open_flags_allow_write(live.open_flags)
+            || tidefs_posix_semantics::open_flags_require_sync(live.open_flags)
+            || live.open_flags & tidefs_posix_semantics::O_DIRECT != 0
+        {
+            return Ok(false);
+        }
+        self.fs.trial_retain_dirty_on_close(fh.inode_id).map_err(|error| map_errno(&error))
+    }
+
     fn fsync(
         &self,
         fh: &EngineFileHandle,

@@ -3342,6 +3342,7 @@ pub struct FuseVfsAdapter {
     /// When true, the kernel writeback cache is active. FUSE_WRITE_CACHE
     /// flagged writes are accepted and routed through the dirty-page tracker.
     writeback_cache_enabled: bool,
+    trial_retain_dirty_close: bool,
     /// Maximum age (in seconds) of dirty pages before background flush.
     /// Default 60s. Used by the background writeback flush service (#4657).
     writeback_cache_timeout: u64,
@@ -3462,6 +3463,7 @@ impl FuseVfsAdapter {
             guest_transport: false,
             read_only: false,
             writeback_cache_enabled: false,
+            trial_retain_dirty_close: std::env::var_os("TIDEFS_QA_RETAIN_DIRTY_CLOSE").is_some_and(|value| value == "1"),
             writeback_cache_timeout: 60,
             writeback_cache_stats: Mutex::new(WritebackCacheStats::new()),
             writeback_range_tracker: None,
@@ -7355,6 +7357,35 @@ impl FuseVfsAdapter {
         }
     }
 
+    fn close_flush_file_handle(
+        &self, engine: &dyn VfsEngine, fh: &EngineFileHandle, ctx: &RequestCtx,
+    ) -> Result<tidefs_vfs_engine::FlushEffect, Errno> {
+        if self.trial_retain_dirty_close && !self.writeback_cache_enabled
+            && self.block_volume.lock().unwrap().is_none()
+        {
+            match engine.trial_retain_dirty_on_close(fh) {
+                Ok(true) => return Ok(tidefs_vfs_engine::FlushEffect::Unchanged),
+                Ok(false) => (),
+                Err(Errno::ENOSPC) => return Err(Errno::ENOSPC),
+                Err(Errno::EINTR) => return Err(Errno::EINTR),
+                Err(_) => return Err(Errno::EIO),
+            }
+        }
+        crate::fuse_flush_fsync::flush_file_handle(engine, fh, ctx)
+    }
+
+    fn release_flush_file_handle(
+        &self, engine: &dyn VfsEngine, fh: &EngineFileHandle, ctx: &RequestCtx,
+    ) -> Result<(), Errno> {
+        if self.trial_retain_dirty_close && !self.writeback_cache_enabled
+            && self.block_volume.lock().unwrap().is_none()
+            && engine.trial_retain_dirty_on_close(fh)?
+        {
+            return Ok(());
+        }
+        engine.flush(fh, ctx)
+    }
+
     #[tracing::instrument(skip(self, ctx), fields(ino = %ino, fh = %fh, op = "flush"))]
     pub fn dispatch_flush(
         &mut self,
@@ -7379,7 +7410,7 @@ impl FuseVfsAdapter {
 
         let flush_result = {
             let engine = self.engine.lock().unwrap();
-            crate::fuse_flush_fsync::flush_file_handle(&**engine, &efh, ctx)
+            self.close_flush_file_handle(&**engine, &efh, ctx)
         };
         let release_result = if let Some(fallback) = fallback_to_release.take() {
             let engine = self.engine.lock().unwrap();
@@ -8364,16 +8395,8 @@ impl FuseVfsAdapter {
                 || (flags & libc::O_DIRECT as u32) != 0;
             if has_dirty_owners || direct_flush {
                 let e = self.engine.lock().unwrap();
-                match e.flush(
-                    &efh,
-                    &RequestCtx {
-                        uid: 0,
-                        gid: 0,
-                        pid: 0,
-                        umask: 0,
-                        groups: vec![0],
-                    },
-                ) {
+                let flush_ctx = RequestCtx { uid: 0, gid: 0, pid: 0, umask: 0, groups: vec![0] };
+                match self.release_flush_file_handle(&**e, &efh, &flush_ctx) {
                     Ok(()) => release_flush_succeeded = true,
                     Err(errno) => release_error = Some(errno),
                 }
@@ -8464,7 +8487,7 @@ impl FuseVfsAdapter {
                     None => None,
                 };
                 if let Some(flush_handle) = flush_handle.as_ref() {
-                    if let Err(errno) = e.flush(flush_handle, &flush_ctx) {
+                    if let Err(errno) = self.release_flush_file_handle(&**e, flush_handle, &flush_ctx) {
                         if release_error.is_none() {
                             release_error = Some(errno);
                         }

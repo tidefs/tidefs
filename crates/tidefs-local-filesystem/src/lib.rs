@@ -3416,6 +3416,31 @@ impl SharedPoolDatasetOwner {
             .inspect_err(|_| withdraw())
     }
 
+    fn trial_retain_dirty_on_close(&self, inode: InodeId) -> Result<bool> {
+        if self.attached || self.dataset != ROOT_DATASET_ID {
+            return Ok(false);
+        }
+        let owner = self.lock_selected();
+        owner.ensure_mutation_allowed("close with retained dirty file")?;
+        let fs = &owner.filesystem;
+        if fs.auto_commit || !owner.store.can_protect_ordinary_root()
+            || fs.commit_group.should_quiesce()
+            || !fs.buffered_space.contains_key(&inode)
+        {
+            return Ok(false);
+        }
+        let Some(base) = fs.buffered_write_base_records.get(&inode) else { return Ok(false); };
+        let Some(record) = fs.state.inodes.get(&inode) else { return Ok(false); };
+        let Some(buffer) = fs.write_buffers.get(&inode) else { return Ok(false); };
+        // Leave overwrites, sparse edits, unlinked handles and large files on
+        // the ordinary path. No new credit, write, receipt or view is created.
+        let mut segments = buffer.segments();
+        Ok(base.size == 0 && record.nlink == 1 && Self::plain_member_file(&owner, record)
+            && record.size <= u64::from(content_chunk_size())
+            && segments.next().is_some_and(|(offset, data)| offset == 0 && data.len() as u64 == record.size)
+            && segments.len() == 0)
+    }
+
     fn flush_open_handle(&self, inode: InodeId) -> Result<bool> {
         let mut owner = self.lock_selected();
         if owner.detached_file_image_size(inode).is_none() {
