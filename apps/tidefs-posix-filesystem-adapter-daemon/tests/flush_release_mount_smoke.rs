@@ -332,3 +332,133 @@ fn mounted_snapshot_allocation_follows_the_last_retaining_name() {
     assert_eq!(fs::read_link(&link).unwrap(), std::path::Path::new("payload"));
     assert_eq!(read_file(&link), [0x42; 32]);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "finite-limit capacity diagnostic; run on a disposable Linux FUSE guest"]
+fn timed_warm_retained_snapshot_capacity_refusal() {
+    use std::os::unix::fs::symlink;
+    use std::time::Instant;
+    use tidefs_cache_core::BudgetCategory::InodeState;
+    use tidefs_local_filesystem::{
+        LocalFileSystem, LocalFileSystemOpenConfig, LocalStorageAllocatorPolicy,
+        RootAuthenticationKey, content_chunk_size, vfs_engine_impl::VfsLocalFileSystem,
+    };
+
+    const FILES: u64 = 128;
+    const REQUESTS: usize = 1024;
+    let _guard = serial_test_guard();
+    let grain = u64::from(content_chunk_size());
+    let old = [0x31; 32];
+    let new = [0x42; 32];
+    let mut budget = None;
+    let mut mnt = MountedVfs::new_with_engine(FS_NAME, |store| {
+        let mut fs = LocalFileSystem::open_with_allocator_policy_and_root_authentication_key(
+            store,
+            LocalFileSystemOpenConfig {
+                options: Default::default(),
+                allocator_policy: LocalStorageAllocatorPolicy::new((FILES + 1) * grain, FILES + 2),
+                root_authentication_key: RootAuthenticationKey::demo_key(),
+                encryption: None,
+                compression: None,
+                log_device_device_path: None,
+                recovery_policy: Default::default(),
+                block_devices: None,
+            },
+        ).unwrap();
+        for index in 0..FILES {
+            let path = format!("/file-{index}");
+            fs.create_file(&path, 0o600).unwrap();
+            fs.replace_file(&path, &old).unwrap();
+        }
+        fs.create_snapshot("keep").unwrap();
+        fs.replace_file("/file-0", &new).unwrap();
+        fs.fsync_all().unwrap();
+        let engine = VfsLocalFileSystem::new(fs);
+        budget = Some(engine.shared_pool_owner().read_cache_budget());
+        engine
+    });
+    let absent = mnt.path("over-capacity");
+    let check = || assert_eq!(symlink("file-0", &absent).unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+    check();
+    let (governor, dataset) = budget.unwrap();
+    let warm_bytes = governor.partition_used(dataset, InodeState);
+    let mut samples = Vec::with_capacity(REQUESTS);
+    let start = Instant::now();
+    for _ in 0..REQUESTS {
+        let one = Instant::now();
+        check();
+        samples.push(one.elapsed().as_nanos());
+    }
+    let elapsed = start.elapsed();
+    assert_eq!(governor.partition_used(dataset, InodeState), warm_bytes);
+    assert_eq!(absent.symlink_metadata().unwrap_err().kind(), io::ErrorKind::NotFound);
+    mnt.remount();
+    assert_eq!(absent.symlink_metadata().unwrap_err().kind(), io::ErrorKind::NotFound);
+    for index in 0..FILES {
+        let payload = if index == 0 { new } else { old };
+        assert_eq!(read_file(&mnt.path(&format!("file-{index}"))), payload);
+    }
+    samples.sort_unstable();
+    eprintln!("retained_union requests={REQUESTS} keys={FILES} throughput={:.3} p95_ns={} retained_inode_bytes={warm_bytes}",
+        REQUESTS as f64 / elapsed.as_secs_f64(), samples[(REQUESTS * 95).div_ceil(100) - 1]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn snapshot_capacity_refusal_does_not_depend_on_retained_ram() {
+    use std::os::unix::fs::symlink;
+    use tidefs_cache_core::BudgetCategory::InodeState;
+    use tidefs_local_filesystem::{
+        LocalFileSystem, LocalFileSystemOpenConfig, LocalStorageAllocatorPolicy,
+        RootAuthenticationKey, content_chunk_size, vfs_engine_impl::VfsLocalFileSystem,
+    };
+
+    let _guard = serial_test_guard();
+    let grain = u64::from(content_chunk_size());
+    let mut budget = None;
+    let mut mnt = MountedVfs::new_with_engine(FS_NAME, |store| {
+        let mut fs = LocalFileSystem::open_with_allocator_policy_and_root_authentication_key(
+            store,
+            LocalFileSystemOpenConfig {
+                options: Default::default(),
+                allocator_policy: LocalStorageAllocatorPolicy::new(2 * grain, 128),
+                root_authentication_key: RootAuthenticationKey::demo_key(),
+                encryption: None,
+                compression: None,
+                log_device_device_path: None,
+                recovery_policy: Default::default(),
+                block_devices: None,
+            },
+        ).unwrap();
+        fs.create_file("/payload", 0o600).unwrap();
+        fs.replace_file("/payload", &[0x31; 32]).unwrap();
+        fs.create_snapshot("keep").unwrap();
+        fs.replace_file("/payload", &[0x42; 32]).unwrap();
+        let engine = VfsLocalFileSystem::new(fs);
+        let (governor, dataset) = engine.shared_pool_owner().read_cache_budget();
+        let grant = governor.partition_limit(dataset, InodeState);
+        assert!(grant > 0);
+        governor.admit_for_partition(dataset, InodeState, grant).unwrap();
+        budget = Some((governor, dataset, grant));
+        engine
+    });
+    let path = mnt.path("payload");
+    let (governor, dataset, grant) = budget.unwrap();
+    let absent = mnt.path("new-link");
+    // Creating a symlink plans its one-grain allocation before changing
+    // the namespace. The live file and its snapshot already use both grains.
+    let error = symlink("payload", &absent).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::ENOSPC));
+    assert_eq!(governor.partition_used(dataset, InodeState), grant);
+    assert_eq!(absent.symlink_metadata().unwrap_err().kind(), io::ErrorKind::NotFound);
+    let live = read_file(&path);
+    assert_eq!(live.len(), 32);
+    assert_eq!(live, [0x42; 32]);
+    governor.release_for_partition(dataset, InodeState, grant);
+    mnt.remount();
+    assert_eq!(absent.symlink_metadata().unwrap_err().kind(), io::ErrorKind::NotFound);
+    let reopened = read_file(&path);
+    assert_eq!(reopened.len(), 32);
+    assert_eq!(reopened, live);
+}
