@@ -378,7 +378,7 @@ pub(super) mod tests {
             &area, std::slice::from_ref(member), "tidefs", Default::default(),
             StoreOptions::default(), RootAuthenticationKey::demo_key(), policy,
         );
-        for name in ["before", "after", "damaged", "appended"] {
+        for name in ["before", "after", "damaged", "appended", "frozen"] {
             let member = area.join(name);
             let raw = std::fs::File::create(&member).unwrap();
             raw.set_len(64 << 20).unwrap();
@@ -413,7 +413,7 @@ pub(super) mod tests {
                 fs.recovery_policy = RecoveryPolicy::ReadOnly;
                 continue;
             }
-            if matches!(name, "after" | "appended") {
+            if matches!(name, "after" | "appended" | "frozen") {
                 assert!(!fs.store.select_verified_flat_reclaim_base(generation - 1, base).unwrap());
                 assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
                 assert_eq!(fs.store.pool().raw_canonical_selection(), Some(selection));
@@ -423,12 +423,18 @@ pub(super) mod tests {
                 assert_eq!(fs.store.filesystem_reclaim_index(id).unwrap().unwrap(), empty_debt_index(base));
             }
             let mut expected = old.clone();
-            if name == "appended" {
+            if matches!(name, "appended" | "frozen") {
                 use tidefs_pool_runtime::filesystem_reclaim_index::MAX_DEBT_ROWS;
                 let update = |k, delta| ReclaimQueueEntry::new(ReclaimObjectKey([k; 32]), delta, ReclaimQueueFamily::Extent);
                 let rows = (0..MAX_DEBT_ROWS).map(|i| update(1 + (i % 7) as u8, -(i as i64) - 101)).collect::<Vec<_>>();
                 let semantic = *fs.store.dataset_root(id).unwrap();
                 assert!(fs.create_file("/fenced", 0o600).is_err());
+                let frozen = |fs: &LocalFileSystem| {
+                    let (_, digest) = fs.store.filesystem_reclaim_index_reference(id).unwrap();
+                    (fs.store.generation(), digest)
+                };
+                let (gen, digest) = frozen(&fs);
+                assert!(!fs.store.freeze_verified_reclaim_debt(gen, digest).unwrap());
                 assert!(append_verified_debt(&mut fs, &rows[..MAX_DEBT_ROWS - 1]).unwrap());
                 let (_, prior) = fs.store.filesystem_reclaim_index_reference(id).unwrap();
                 let settled = fs.store.generation();
@@ -451,7 +457,59 @@ pub(super) mod tests {
                 protect_pages(&fs.store, keyspace, &mut keys).unwrap();
                 assert_eq!(keys.len(), 6);
                 assert!(keys.contains(&index_key) && keys.contains(&batch_key));
-                std::fs::write(area.join("batch-offset"), location.payload_offset.to_string()).unwrap();
+                if name == "appended" {
+                    std::fs::write(area.join("batch-offset"), location.payload_offset.to_string()).unwrap();
+                } else {
+                    let before = fs.store.pool().raw_primary_store().version_locations_of(batch_key);
+                    let (_, receipt) = fs.store.pool().get_with_current_receipt(DeviceIoClass::Data, batch_key).unwrap().unwrap();
+                    let (generation, predecessor) = frozen(&fs);
+                    let frontier = fs.store.pool().raw_member_next_records();
+                    let selection = fs.store.pool().raw_canonical_selection();
+                    // A stale request and an unreadable active payload must
+                    // refuse before another member record can be born.
+                    assert!(!fs.store.freeze_verified_reclaim_debt(generation - 1, predecessor).unwrap());
+                    let mut byte = [0];
+                    raw.read_exact_at(&mut byte, location.payload_offset).unwrap();
+                    raw.write_all_at(&[byte[0] ^ 1], location.payload_offset).unwrap();
+                    raw.sync_all().unwrap();
+                    assert!(fs.store.freeze_verified_reclaim_debt(generation, predecessor).is_err());
+                    assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
+                    assert_eq!(fs.store.pool().raw_canonical_selection(), selection);
+                    raw.write_all_at(&byte, location.payload_offset).unwrap();
+                    raw.sync_all().unwrap();
+                    assert!(fs.store.freeze_verified_reclaim_debt(generation, predecessor).unwrap());
+                    let index = fs.store.filesystem_reclaim_index(id).unwrap().unwrap();
+                    let refs = debt_index(&index).unwrap();
+                    assert_eq!(refs.frozen, Some((MAX_DEBT_ROWS, digest)));
+                    assert!(refs.active.is_none());
+                    assert_eq!(load_debt(&fs.store, keyspace, &index, |_| {}).unwrap().entries(), expected.entries());
+                    let newer = [update(1, -401), update(9, -402), update(1, -403)];
+                    assert!(append_verified_debt(&mut fs, &newer).unwrap());
+                    for row in newer { expected.insert(row); }
+                    let (generation, predecessor) = frozen(&fs);
+                    let frontier = fs.store.pool().raw_member_next_records();
+                    let selection = fs.store.pool().raw_canonical_selection();
+                    assert!(!fs.store.freeze_verified_reclaim_debt(generation, predecessor).unwrap());
+                    assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
+                    assert_eq!(fs.store.pool().raw_canonical_selection(), selection);
+                    let (index_key, _) = fs.store.filesystem_reclaim_index_reference(id).unwrap();
+                    let index = fs.store.filesystem_reclaim_index(id).unwrap().unwrap();
+                    let refs = debt_index(&index).unwrap();
+                    assert_eq!(refs.frozen, Some((MAX_DEBT_ROWS, digest)));
+                    let (count, active) = refs.active.unwrap();
+                    assert_eq!(count, 3);
+                    assert_eq!(fs.store.pool().raw_primary_store().version_locations_of(batch_key), before);
+                    let (_, current_receipt) = fs.store.pool().get_with_current_receipt(DeviceIoClass::Data, batch_key).unwrap().unwrap();
+                    assert_eq!(receipt, current_receipt);
+                    let active = debt_batch_key(id, active);
+                    let mut keys = std::collections::BTreeSet::new();
+                    protect_pages(&fs.store, keyspace, &mut keys).unwrap();
+                    assert_eq!(keys.len(), 7);
+                    assert!(keys.contains(&index_key) && keys.contains(&batch_key) && keys.contains(&active));
+                    assert_eq!(fs.store.dataset_root(id), Some(&semantic));
+                    std::fs::write(area.join("frozen-offset"), location.payload_offset.to_string()).unwrap();
+                    eprintln!("freeze retained the exact batch receipt and history; fresh active rows won on reopen; stale, damaged and occupied freeze attempts did not issue");
+                }
                 eprintln!("63 + 1 rows selected, 63 + 2 and stale attempts wrote no records; semantic root unchanged");
             }
             // Skip destructor writes on both sides of the format selection.
