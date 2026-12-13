@@ -1653,6 +1653,11 @@ status reported the same attachment and turn with both former pack keys.
 The original descriptor reused the space. The result is informational and
 clears on a new attachment; it does not authorize retirement.
 
+**Taken — session 926a, live retirement beside many retained pack ranges.**
+Check retirement of one exact key on the serving raw singleton ublk
+attachment with more than 1,024 unrelated selected pack ranges. Keep
+root and pin admission intact and prove real backing reuse and cold data.
+
 **Raw volume payload keys no longer exhaust the live pack retirement scan.**
 The raw singleton ublk owner retired an unused pack beside 1,056 unrelated
 raw allocations. The [live and cold test](../validation/pack-power/README.md#retire-a-pack-beside-many-raw-volume-allocations)
