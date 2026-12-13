@@ -8410,10 +8410,12 @@ recorded shard. An ordinary read still reconstructed the exact 64 KiB, but
 scrub failed without changing any member. The intact and restored controls
 passed. This checks exported retained volumes, not whole-Pool scrub or repair.
 
-**Taken — snajpagent, retained filesystem scrub on erasure-coded metadata.**
-Check the selected retained transaction’s exact metadata shards instead of
-accepting reconstruction as a clean scrub. Leave mirror admission, ordinary
-recovery and extraction, report shape, and repair unchanged.
+**Retained filesystem scrub detects damaged erasure-coded metadata.** On a
+local 2+1 Pool, the old offline scrub reported a clean snapshot after one
+retained superblock shard was damaged. The fixed offline and mounted scrubs
+refuse without modifying any member. Snapshot extraction still returns the
+exact retained bytes, property reads still work, and scrub passes again once
+the original shard is restored. This is detection, not repair.
 
 **Retained filesystem scrub refuses an incomplete two-member mirror.** On
 Linux FUSE, a read-only survivor previously passed scrub. The corrected
