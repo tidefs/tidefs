@@ -10047,12 +10047,27 @@ The FUSE voter VMs share one physical host; the virtiofs voters were
 separate processes. Neither suite qualifies physical fencing or native
 clustered access.
 
-**Taken — session b851, clustered block cut correspondence on `921ccfd9df`.**
-Use the exact installed package from the host and guest checks to repeat
-the established guest block lost-reply and minority rows, including ublk
-handback. Also repeat the host ublk writer-machine cut and saved return
-rows. This does not claim live voter promotion, peer RDMA replay or
-physical fencing.
+**The signed `921ccfd9df` package passes five clustered block recovery rows.**
+After the leader VM died with its committed write reply withheld, the ARM64
+vhost-user-blk guest recovered and flushed the write. The relay counted two
+data submissions and a receipt lookup. On cold restart, a host ublk holder
+read both guest blocks and the unchanged hole, wrote and synced a third,
+and returned its grant. A fresh guest checked all three blocks and the
+hole. In the separate minority row, a write returned `EIO` and the healed
+majority retained the faulted grant. That row did not resolve the grant.
+
+The host ublk matrix killed a writer with two flushed blocks and a live
+descriptor. Successors received a busy refusal before and after the voters
+restarted; neither exposed a device. In two separate saved-drain rows, the
+writer restarted and recovered the exact return (index 8 after the return
+request was withheld, index 6 after the committed return reply was lost).
+Both refused an invalid checkpoint and obtained exact successor readback
+and write/flush before the successor returned its grant.
+Guest b851 `m5-current-cluster-block.ecVcDe` evidence manifests:
+Guest block `ffa750edc922b35605dcffe6ecb89343b4140c7dc2b688c79369f462f210e32a`;
+host ublk `816d9629b0f92cc87da959492965607a7ee778f058a2c998dbb9ab13ac1b1fd0`.
+The VMs share one physical host. These checks do not qualify physical
+fencing, peer RDMA replay, live voter promotion, or native clustered access.
 
 **Taken — session b851, native carrier admission under clustered custody.**
 Trace where the Linux block and VFS paths would acquire and relinquish
