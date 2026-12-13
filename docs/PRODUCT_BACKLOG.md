@@ -1923,6 +1923,11 @@ status reported the same attachment and turn with both former pack keys.
 The original descriptor reused the space. The result is informational and
 clears on a new attachment; it does not authorize retirement.
 
+**Taken — session 926a, loop pack backing files on anonymous Btrfs devices.**
+Try an ext4 loop image in a Btrfs subvolume on the serving ublk disk.
+Refuse recursive or unverifiable source identities before the pack probe;
+retain independently backed loops and check live and cold bytes.
+
 **Live ublk pack admission checks Btrfs backing devices.**
 The [real ublk test](../validation/pack-power/README.md#refuse-btrfs-backing-on-the-serving-ublk-disk)
 refused a recursive Btrfs subvolume and its bind alias, then moved a
