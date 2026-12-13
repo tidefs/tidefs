@@ -2317,6 +2317,13 @@ struct MountedCommitAttempt {
     published: bool,
 }
 
+/// Detached from the closing group's inode map. The original issuer still
+/// counts this later write until it is installed in its own group or rejected.
+struct AdmittedBufferedWrite {
+    permit: admission::LocalAdmissionPermit,
+    claim: write_buffer_space::BufferedClaim,
+}
+
 struct PreparedMountedCommit {
     checkpoint: Option<PreparedMountedCheckpoint>,
     had_intent_log_entries: bool,
@@ -13557,7 +13564,7 @@ impl PoolDatasetOwner {
         let parts = parse_absolute_path(path)?;
         let inode_id = self.resolve_parts(&parts, path)?;
         let inode_ancestors = self.quota_ancestor_chain_for_parts(&parts);
-        self.write_file_by_inode_with_ancestors(inode_id, &inode_ancestors, path, offset, bytes, None)
+        self.write_file_by_inode_with_ancestors(inode_id, &inode_ancestors, path, offset, bytes, None, &mut None)
     }
 
     pub(crate) fn write_file_by_inode(
@@ -13584,6 +13591,7 @@ impl PoolDatasetOwner {
             offset,
             bytes,
             retained,
+            &mut None,
         )
     }
 
@@ -13642,6 +13650,7 @@ impl PoolDatasetOwner {
         offset: u64,
         bytes: &[u8],
         retained: Option<RetainedPatchManifest>,
+        admitted: &mut Option<AdmittedBufferedWrite>,
     ) -> Result<InodeRecord> {
         self.ensure_mutation_allowed("write mounted file by inode")?;
         let initial_record = self.inode(inode_id)?.clone();
@@ -13699,7 +13708,7 @@ impl PoolDatasetOwner {
                 self.write_buffer_uncovered_ranges(inode_id, offset, bytes_len);
             let physical_admit_bytes = Self::range_bytes(&dirty_charge_ranges)?;
             let dirty_ops = self.buffered_write_dirty_op_delta(inode_id, offset, end);
-            if self.commit_deferred_group_for_write_admission(
+            if admitted.is_none() && self.commit_deferred_group_for_write_admission(
                 inode_id,
                 physical_admit_bytes,
                 dirty_ops,
@@ -13758,7 +13767,7 @@ impl PoolDatasetOwner {
             )?;
             let write_space_delta =
                 self.data_write_space_delta(inode_id, &[(offset, bytes_len)])?;
-            if self.commit_deferred_group_for_write_admission(
+            if admitted.is_none() && self.commit_deferred_group_for_write_admission(
                 inode_id,
                 physical_admit_bytes,
                 dirty_ops,
@@ -13872,16 +13881,36 @@ impl PoolDatasetOwner {
             .buffered_space
             .get(&inode_id)
             .map(|c| (c.claim.reserved_bytes(), c.grain));
-        let admitted = self.reserve_buffered_write(
-            inode_id, offset, end, new_size, &committed_record, write_space_delta.reserved_delta.unsigned_abs(),
-            selected_layout,
-        );
-        // Acquire a write-admission permit before dirty bytes enter
-        // any tracked buffer.  The permit conserves dirty-byte and
-        // dirty-op budget until the commit group SYNC releases it.
-        if let Err(err) =
-            admitted.and_then(|_| self.try_admit_write(inode_id, physical_admit_bytes, dirty_ops))
-        {
+        let admit_result = if let Some(reservation) = admitted.as_ref() {
+            let charge = reservation.permit.charge();
+            // Revalidate the actual plan after the predecessor's final tail.
+            // A mismatch leaves the detached permit for the caller to release.
+            self.quote_buffered_write(
+                inode_id, offset, end, new_size, &committed_record,
+                write_space_delta.reserved_delta.unsigned_abs(), selected_layout,
+            ).and_then(|(cost, grain)| {
+                if previous_claim.is_some() || self.filesystem.pending_permits.contains_key(&inode_id)
+                    || reservation.permit.issuer_id() != self.filesystem.write_admission.issuer_id()
+                    || charge.dirty_bytes != physical_admit_bytes || charge.dirty_ops != dirty_ops
+                    || cost > reservation.claim.claim.reserved_bytes() || grain != reservation.claim.grain
+                    || may_flush_after_ingest || write_space_delta.reserved_delta != 0
+                {
+                    return Err(FileSystemError::DirtyAdmissionRejected {
+                        reason: "settled write no longer matches its retained admission".into(),
+                    });
+                }
+                let AdmittedBufferedWrite { permit, claim } = admitted.take().expect("checked admission");
+                self.filesystem.pending_permits.insert(inode_id, permit);
+                self.filesystem.buffered_space.insert(inode_id, claim);
+                Ok(())
+            })
+        } else {
+            self.reserve_buffered_write(
+                inode_id, offset, end, new_size, &committed_record,
+                write_space_delta.reserved_delta.unsigned_abs(), selected_layout,
+            ).and_then(|_| self.try_admit_write(inode_id, physical_admit_bytes, dirty_ops))
+        };
+        if let Err(err) = admit_result {
             self.restore_buffered_claim(inode_id, previous_claim);
             if mutation_was_active {
                 self.filesystem

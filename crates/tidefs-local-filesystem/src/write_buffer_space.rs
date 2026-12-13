@@ -165,6 +165,31 @@ impl PoolDatasetOwner {
         converted: u64,
         selected_layout: Option<&ContentLayout>,
     ) -> Result<()> {
+        let (next, chunk_size) = self.quote_buffered_write(id, offset, end, size, base, converted, selected_layout)?;
+        // The entire write was UNWRITTEN, so the first allocated extent at
+        // offset is this inode's unwritten extent, not DATA or a later run.
+        // Its suffix can fund staging a full chunk before another small write.
+        // A mixed write gets only its exact UNWRITTEN overlap, never DATA.
+        let credit = if converted != 0 && converted == end - offset {
+            self.filesystem.extent_allocator.seek_data(id.0, offset)
+                .filter(|&(start, _)| start == offset)
+                .map_or(converted, |(_, remaining)| converted.max(remaining))
+        } else {
+            converted
+        };
+        self.change_buffered_claim(id, next, chunk_size, credit)
+    }
+
+    pub(super) fn quote_buffered_write(
+        &self,
+        id: InodeId,
+        offset: u64,
+        end: u64,
+        size: u64,
+        base: &InodeRecord,
+        converted: u64,
+        selected_layout: Option<&ContentLayout>,
+    ) -> Result<(u64, u32)> {
         let held = self.filesystem.buffered_space.get(&id);
         let mut layout = selected_layout;
         let initial_layout;
@@ -245,18 +270,7 @@ impl PoolDatasetOwner {
         for chunk in offset / grain..=(end - 1) / grain {
             add(chunk)?;
         }
-        // The entire write was UNWRITTEN, so the first allocated extent at
-        // offset is this inode's unwritten extent, not DATA or a later run.
-        // Its suffix can fund staging a full chunk before another small write.
-        // A mixed write gets only its exact UNWRITTEN overlap, never DATA.
-        let credit = if converted != 0 && converted == end - offset {
-            self.filesystem.extent_allocator.seek_data(id.0, offset)
-                .filter(|&(start, _)| start == offset)
-                .map_or(converted, |(_, remaining)| converted.max(remaining))
-        } else {
-            converted
-        };
-        self.change_buffered_claim(id, next, chunk_size, credit)
+        Ok((next, chunk_size))
     }
 
     pub(super) fn restore_buffered_claim(&mut self, id: InodeId, previous: Option<(u64, u32)>) {
