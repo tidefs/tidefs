@@ -150,6 +150,19 @@ Theorem erasure_scrub_success_requires_all_evidence targets receipt digest :
   targets = true /\ receipt = true /\ digest = true.
 Proof. destruct targets, receipt, digest; cbn; intuition discriminate. Qed.
 
+(* The authenticated transaction supplies its envelope and metadata keys.
+   A reconstructible object counts only if its strict shard check succeeds. *)
+Definition retained_erasure_metadata_verified (strict : nat -> bool)
+    (envelope metadata : list nat) := forallb strict (envelope ++ metadata).
+
+Theorem retained_erasure_scrub_verifies_every_metadata_object strict envelope metadata key :
+  retained_erasure_metadata_verified strict envelope metadata = true ->
+  In key envelope \/ In key metadata -> strict key = true.
+Proof.
+  unfold retained_erasure_metadata_verified. rewrite forallb_forall.
+  intros verified present. apply verified, in_or_app, present.
+Qed.
+
 (* The selected filesystem snapshot table is the authority for retention.
    Bookmarks are omitted; each retained name supplies its authenticated root.
    Two names can retain the same root. Under the exclusive writer, deletion

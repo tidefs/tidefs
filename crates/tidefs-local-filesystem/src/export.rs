@@ -5,13 +5,18 @@ use std::mem;
 use std::path::Path;
 
 use tidefs_inode_attributes::timestamp::TimestampPolicy;
-use tidefs_local_object_store::pool::PoolRedundancyPolicy;
+use tidefs_dataset_lifecycle::DatasetId;
+use tidefs_local_object_store::pool::{Pool, PoolRedundancyPolicy};
 use tidefs_recovery_loop::RecoveryPolicy;
 use tidefs_types_vfs_core::InodeId;
 
 use crate::error::FileSystemError;
 use crate::helpers::parse_absolute_path;
-use crate::recovery::{load_state_from_transaction_pool_for_dataset, root_commit_from_summary};
+use crate::records::RootCommitRecord;
+use crate::recovery::{
+    load_state_from_transaction_pool_for_dataset, root_commit_from_summary,
+    scrub_pool_transaction_for_dataset,
+};
 use crate::types::{CommittedRootSummary, SnapshotSummary};
 use crate::vfs_engine_impl::VfsLocalFileSystem;
 use crate::{FileSystemState, LocalFileSystem, LocalFileSystemOpenConfig, Result, SharedPoolDatasetOwner};
@@ -193,8 +198,23 @@ impl LocalFileSystem {
     }
 
     /// Authenticate one retained filesystem transaction without switching the
-    /// mounted state or reading all file payloads.
+    /// mounted state.
     pub fn verify_retained_snapshot(&self, name: &str) -> Result<SnapshotSummary> {
+        self.verify_retained_snapshot_with(name, |pool, dataset, root, key| {
+            load_state_from_transaction_pool_for_dataset(pool, dataset, root, key).map(drop)
+        })
+    }
+
+    /// Verify the retained transaction without accepting reconstructed EC metadata.
+    pub fn scrub_retained_snapshot(&self, name: &str) -> Result<SnapshotSummary> {
+        self.verify_retained_snapshot_with(name, scrub_pool_transaction_for_dataset)
+    }
+
+    fn verify_retained_snapshot_with(
+        &self,
+        name: &str,
+        verify: impl FnOnce(&Pool, DatasetId, &RootCommitRecord, crate::RootAuthenticationKey) -> Result<()>,
+    ) -> Result<SnapshotSummary> {
         let key = crate::helpers::snapshot_name_bytes(name)?;
         let record =
             self.state
@@ -216,8 +236,8 @@ impl LocalFileSystem {
         self.ensure_snapshot_record_authority(record)?;
         let summary = record.summary();
         let root = root_commit_from_summary(&summary.source_root);
-        load_state_from_transaction_pool_for_dataset(
-            self.store.pool(),
+        verify(
+            pool,
             self.object_keyspace().dataset_id(),
             &root,
             self.root_authentication_key,

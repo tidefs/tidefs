@@ -3096,7 +3096,7 @@ impl VfsLocalFileSystem {
         let fs = self.fs.borrow();
         let result = match resolve_live_snapshot_source(&fs, target) {
             Ok(LiveSnapshotSource::MountedFilesystem { snapshot }) => fs
-                .verify_retained_snapshot(snapshot)
+                .scrub_retained_snapshot(snapshot)
                 .map_err(|error| error.to_string()),
             Ok(LiveSnapshotSource::Volume) => {
                 Err("volume snapshots are not supported by filesystem scrub".to_string())

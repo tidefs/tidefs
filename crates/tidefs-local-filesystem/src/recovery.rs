@@ -11,7 +11,7 @@ use tidefs_local_object_store::{
     checksum64,
     pool::{
         is_strict_read_authority_error, PendingReplicatedRepairRecoveryEvidence, PlacementReceipt,
-        Pool, RawProtectionIdentity, ReplicatedTargetReadOutcome,
+        Pool, PoolRedundancyPolicy, RawProtectionIdentity, ReplicatedTargetReadOutcome,
     },
     CrashInjectionPoint, DeviceIoClass, IntegrityDigest64, LocalObjectStore, ObjectKey,
     ObjectLocation, StoreError,
@@ -2798,9 +2798,42 @@ pub(crate) fn load_state_from_transaction_pool_for_dataset(
     root: &RootCommitRecord,
     root_authentication_key: RootAuthenticationKey,
 ) -> Result<FileSystemState> {
+    load_pool_transaction_for_dataset(
+        pool, dataset_id, root, root_authentication_key, TransactionMetadataRead::Recovery,
+    )
+}
+
+pub(crate) fn scrub_pool_transaction_for_dataset(
+    pool: &Pool,
+    dataset_id: DatasetId,
+    root: &RootCommitRecord,
+    root_authentication_key: RootAuthenticationKey,
+) -> Result<()> {
+    let metadata = if matches!(pool.redundancy_policy(), PoolRedundancyPolicy::Erasure { .. }) {
+        TransactionMetadataRead::ScrubErasure
+    } else {
+        TransactionMetadataRead::Recovery
+    };
+    load_pool_transaction_for_dataset(pool, dataset_id, root, root_authentication_key, metadata).map(drop)
+}
+
+#[derive(Clone, Copy)]
+enum TransactionMetadataRead {
+    Recovery,
+    ScrubErasure,
+}
+
+fn load_pool_transaction_for_dataset(
+    pool: &Pool,
+    dataset_id: DatasetId,
+    root: &RootCommitRecord,
+    root_authentication_key: RootAuthenticationKey,
+    metadata: TransactionMetadataRead,
+) -> Result<FileSystemState> {
     let keyspace = FilesystemObjectKeyspace::new(dataset_id);
-    let candidate =
-        read_pool_transaction_candidate_objects(pool, root, root_authentication_key, keyspace)?;
+    let candidate = read_pool_transaction_candidate_objects_with_metadata(
+        pool, root, root_authentication_key, keyspace, metadata,
+    )?;
     let superblock = decode_candidate_superblock(root, &candidate.superblock_bytes)?;
     let materialized = load_state_from_superblock_for_content_inspection(
         MetadataSource::Candidate(&candidate.objects),
@@ -4386,25 +4419,47 @@ fn read_pool_transaction_candidate_objects(
     root_authentication_key: RootAuthenticationKey,
     keyspace: FilesystemObjectKeyspace,
 ) -> Result<TransactionCandidateObjects> {
-    let (superblock_bytes, manifest, manifest_page_keys) =
-        read_pool_authenticated_transaction_manifest(
-            pool,
-            root,
-            root_authentication_key,
-            keyspace,
-        )?;
+    read_pool_transaction_candidate_objects_with_metadata(
+        pool, root, root_authentication_key, keyspace, TransactionMetadataRead::Recovery,
+    )
+}
+
+fn read_pool_transaction_candidate_objects_with_metadata(
+    pool: &Pool,
+    root: &RootCommitRecord,
+    root_authentication_key: RootAuthenticationKey,
+    keyspace: FilesystemObjectKeyspace,
+    metadata: TransactionMetadataRead,
+) -> Result<TransactionCandidateObjects> {
+    let strict_read = |key| -> Result<_> {
+        Ok(pool.read_current_erasure_stripe(DeviceIoClass::Metadata, key)?.map(|(bytes, _)| bytes))
+    };
+    let (superblock_bytes, manifest, manifest_page_keys) = match metadata {
+        TransactionMetadataRead::Recovery => {
+            read_pool_authenticated_transaction_manifest(pool, root, root_authentication_key, keyspace)?
+        }
+        TransactionMetadataRead::ScrubErasure => read_authenticated_transaction_envelope(
+            root, root_authentication_key, keyspace, |_, key| strict_read(key),
+        )?,
+    };
     let superblock_key = keyspace.transaction_superblock(root.transaction_id);
     let mut objects = BTreeMap::new();
     objects.insert(superblock_key, superblock_bytes.clone());
-    let read = |entry: &TransactionManifestEntry| {
-        validate_pool_transaction_metadata_entry(pool, entry, root, keyspace)
+    let read = |entry: &TransactionManifestEntry| match metadata {
+        TransactionMetadataRead::Recovery => validate_pool_transaction_metadata_entry(pool, entry, root, keyspace),
+        TransactionMetadataRead::ScrubErasure => validate_pool_transaction_metadata_entry_with(
+            entry, root, keyspace, |key, reason| strict_read(key)?.ok_or(FileSystemError::CorruptState { reason }),
+        ),
     };
     let mut accept = |key, bytes| {
         // Manifest decode has already rejected repeated keys.
         objects.insert(key, bytes);
     };
-    let parallel = transaction_metadata_read_workers(pool, manifest.entries.len())
-        .and_then(|workers| Some((workers, pool.singleton_metadata_read_probe()?)));
+    let parallel = match metadata {
+        TransactionMetadataRead::Recovery => transaction_metadata_read_workers(pool, manifest.entries.len())
+            .and_then(|workers| Some((workers, pool.singleton_metadata_read_probe()?))),
+        TransactionMetadataRead::ScrubErasure => None,
+    };
     if let Some(((workers, _permit), probe)) = parallel {
         let checked = |entry: &TransactionManifestEntry| {
             validate_pool_transaction_metadata_entry_with(entry, root, keyspace, |key, reason| {

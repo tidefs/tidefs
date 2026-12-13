@@ -1487,7 +1487,8 @@ fn handle_get(args: SnapshotGetArgs) {
         |runtime, options| match snapshot_source_type(&runtime, &target.source)? {
             DatasetType::Volume => Ok(report(&runtime)),
             DatasetType::Filesystem => {
-                let (fs, _) = verify_exported_filesystem_snapshot(runtime, options, &target, "snapshot get")?;
+                let fs = open_exported_snapshot_filesystem(runtime, options, &target, "snapshot get")?;
+                fs.verify_retained_snapshot(snapshot_name_in_target(&target)).map_err(|error| error.to_string())?;
                 Ok(report(fs.pool_runtime()))
             }
             DatasetType::Snapshot => Err(format!("snapshot source '{}' is itself a snapshot", target.source)),
@@ -1534,8 +1535,10 @@ fn handle_scrub(args: SnapshotScrubArgs) {
                 DatasetType::Volume => ("retained-volume-snapshot",
                     scrub_exported_volume_snapshot(&runtime, &target.target)),
                 DatasetType::Filesystem => ("retained-filesystem-snapshot",
-                    verify_exported_filesystem_snapshot(runtime, options, &target, "snapshot scrub")
-                    .map(|(_, summary)| OfflineSnapshotScrub::Filesystem(summary)),
+                    open_exported_snapshot_filesystem(runtime, options, &target, "snapshot scrub")
+                        .and_then(|fs| fs.scrub_retained_snapshot(snapshot_name_in_target(&target))
+                            .map(OfflineSnapshotScrub::Filesystem)
+                            .map_err(|error| error.to_string())),
                 ),
                 DatasetType::Snapshot => return Err(format!("snapshot source '{}' is itself a snapshot", target.source)),
             })
@@ -1594,20 +1597,21 @@ fn handle_scrub(args: SnapshotScrubArgs) {
     }
 }
 
-fn verify_exported_filesystem_snapshot(
+fn snapshot_name_in_target(target: &NamedSnapshotTarget) -> &str {
+    target.target.rsplit_once('@').expect("parsed snapshot target").1
+}
+
+fn open_exported_snapshot_filesystem(
     runtime: PoolRuntime,
     options: &StoreOptions,
     target: &NamedSnapshotTarget,
     surface: &str,
-) -> Result<(LocalFileSystem, SnapshotSummary), String> {
+) -> Result<LocalFileSystem, String> {
     let key = super::required_root_authentication_key(surface)?;
-    let fs = LocalFileSystem::open_mounted_on_pool(
+    LocalFileSystem::open_mounted_on_pool(
         runtime.into_pool(), &target.source, options.clone(),
         LocalStorageAllocatorPolicy::default(), key, RecoveryPolicy::ReadOnly,
-    ).map_err(|error| format!("read-only filesystem open failed: {error}"))?;
-    let name = target.target.rsplit_once('@').expect("parsed snapshot target").1;
-    let summary = fs.verify_retained_snapshot(name).map_err(|error| error.to_string())?;
-    Ok((fs, summary))
+    ).map_err(|error| format!("read-only filesystem open failed: {error}"))
 }
 
 fn inspect_exported_snapshot<T>(
