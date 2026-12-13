@@ -23204,7 +23204,7 @@ mod tests {
         fn live_pool_repair_after_reopen_preserves_clean_transaction_inode_references() {
             let (engine, root, devices) = temp_replicated_fs_with_block_devices();
             let repair_payload = b"TideFS-live-owner-repair-after-replay";
-            {
+            let committed = {
                 let mut fs = engine.fs.borrow_mut();
                 for (path, payload) in [
                     ("/older.txt", b"older committed inode".as_slice()),
@@ -23233,7 +23233,8 @@ mod tests {
                     .expect("defer the crash-bounded namespace commit");
                 fs.set_max_uncommitted_mutations(1_000_000)
                     .expect("keep the crash-bounded namespace intent uncommitted");
-            }
+                committed
+            };
             let ctx = RequestCtx {
                 uid: 0,
                 gid: 0,
@@ -23242,12 +23243,26 @@ mod tests {
                 groups: vec![0],
             };
             let root_inode = engine.get_root_inode(&ctx).expect("lookup root inode");
-            engine
+            let (created, _handle) = engine
                 .create(root_inode, b"crash-bounded.txt", 0o644, O_WRONLY, &ctx)
                 .expect("stage a replayable namespace create");
             {
                 let mut fs = engine.fs.borrow_mut();
-                assert!(!fs.intent_log_is_empty());
+                assert!(fs.intent_log_pending() > 0);
+                fs.flush_mounted_intents(true)
+                    .expect("sync the queued create intent");
+                assert_eq!(fs.selected_committed_root_summary().unwrap(), committed);
+                let keyspace = fs.object_keyspace();
+                let durable = crate::intent_log::IntentLog::load_for_dataset(
+                    fs.store.pool().raw_primary_store(),
+                    keyspace.dataset_id(),
+                )
+                .expect("reload durable create intent from the member");
+                assert!(durable.pending_entries().iter().any(|entry| matches!(
+                    &entry.entry_kind, crate::IntentLogEntryKind::NamespaceCreateIntent(intent)
+                        if intent.entry.name == b"crash-bounded.txt"
+                            && intent.inode.inode_id == created.inode_id
+                )));
                 // Suppress the best-effort Drop commit so reopening observes
                 // the same durable-intent/canonical-root boundary as an
                 // abruptly terminated mounted owner.
@@ -23263,6 +23278,11 @@ mod tests {
                 "root",
             );
             let engine = VfsLocalFileSystem::new(reopened);
+            assert!(engine.fs.borrow().intent_log_is_empty());
+            assert_eq!(
+                engine.fs.borrow().stat("/crash-bounded.txt").unwrap().inode_id,
+                created.inode_id,
+            );
             assert_eq!(
                 engine
                     .fs
@@ -23309,6 +23329,11 @@ mod tests {
                     .expect("read repaired inode"),
                 repair_payload
             );
+            assert_eq!(
+                engine.fs.borrow().stat("/crash-bounded.txt").unwrap().inode_id,
+                created.inode_id,
+            );
+            drop(engine);
         }
 
         #[test]
