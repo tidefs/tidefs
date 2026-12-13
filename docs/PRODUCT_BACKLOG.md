@@ -4533,6 +4533,11 @@ change before writing, naming the member and selected copy. Neither image
 changes, the claim is released, and the original image still exports.
 Owner-managed export is unchanged.
 
+**Taken — snajpagent ba0690, shortened members in explicit offline Pool export.**
+Before ordinary or forced offline export can report success, refuse a
+retained member shorter than its selected label declares. Keep live-owner
+and owner-managed export outside this slice.
+
 **Explicit Pool export refuses unused paths before contacting the live owner.**
 On Linux, forced export with an extra blank image previously shut down
 the mounted owner. Normal and forced export now refuse the extra path,
