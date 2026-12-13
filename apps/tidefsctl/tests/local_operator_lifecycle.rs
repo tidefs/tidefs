@@ -9147,6 +9147,58 @@ fn scheduled_snapshot_prune_refuses_without_changing_live_pools() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_qualified_snapshot_holds_change_only_the_mounted_child() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "qualified-holds");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let child = format!("{}/child", pool.name);
+    let root_snapshot = format!("{}@saved", pool.name);
+    let child_snapshot = format!("{child}@saved");
+    let mount = pool.mount.join("child");
+    let created = json(ctl().args(["filesystem", "create", &child]));
+    assert_eq!(created["mountpoint"], mount.to_str().unwrap());
+    for snapshot in [&root_snapshot, &child_snapshot] {
+        success(ctl().args(["snapshot", "create", snapshot]).output().unwrap());
+    }
+    let qualified = |operation| ctl().args(["snapshot", operation, &child_snapshot]).output().unwrap();
+    let root_holds = || success(ctl().args(["snapshot", "holds", &pool.name, "saved"]).output().unwrap());
+    let check_child = |operation, count| {
+        let output = String::from_utf8(success(qualified(operation))).unwrap();
+        assert!(output.contains(&format!("'child@saved' kind=snapshot holds={count}")), "{output}");
+    };
+    let assert_refused = |operation, why: &str| {
+        let output = qualified(operation);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(why), "{output:?}");
+    };
+
+    success(ctl().args(["snapshot", "hold", &pool.name, "saved"]).output().unwrap());
+    let root_before = root_holds();
+    check_child("hold", 1);
+    check_child("holds", 1);
+    assert_eq!(root_holds(), root_before);
+    let unmount = || success(ctl().args(["filesystem", "unmount", &child]).output().unwrap());
+    unmount();
+    for operation in ["hold", "release", "holds"] {
+        assert_refused(operation, "not mounted");
+    }
+    json(ctl().args(["filesystem", "mount", &child]).arg(&mount).arg("--read-only"));
+    check_child("holds", 1);
+    for operation in ["hold", "release"] {
+        assert_refused(operation, "read-only");
+    }
+    unmount();
+    json(ctl().args(["filesystem", "mount", &child]).arg(&mount));
+    check_child("release", 0);
+    check_child("holds", 0);
+    assert_eq!(root_holds(), root_before);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_snapshot_commands_require_one_owner_for_a_pool_name() {
     let work = tempfile::tempdir().unwrap();
     let first = Pool::new(work.path(), "hold-first");
