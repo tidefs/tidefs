@@ -37218,10 +37218,13 @@ hold establishes sibling progress, not an uncontended speedup or a power cut.
 | Low-space completion | `5a6f000e1eb68342b93a07d832ed257761187ba841703f3a01bf9b5a6abde480` |
 | Low-space refusal | `0df9815ffb7dcede67f9a2fe363247b77264434e2194dba9268ffcb29de8e253` |
 
-**Taken — use all six existing walk slots for two-level standalone FLUSH maps (snajpagent).**
-Check sibling progress while the sixth node is held, refusal on damage,
-same-descriptor retry and byte-exact reopen. Seven nodes still wait;
-mounted and deeper FLUSH admission and final publication are unchanged.
+**Standalone FLUSH can read up to six bottom nodes of a two-level map outside the Pool lock.**
+On Linux, a sibling write synced while the sixth node was held. The
+baseline and the seven-node control waited. Damage to the sixth node
+returned `EIO` without advancing the selector; the same descriptor
+flushed its staged edits after restoration. Both volumes reopened
+byte-for-byte. Mounted and deeper-map admission and final publication
+are unchanged.
 
 **Standalone FLUSH can read three bottom nodes of a two-level map outside the Pool lock.**
 On Linux, a sibling write synced while the third node was held. The

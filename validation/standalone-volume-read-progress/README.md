@@ -164,6 +164,10 @@ branches and hold the third bottom node. Use `--fault-flush-map` to check
 that damage leaves the selector unchanged and that the same descriptor
 can retry after repair.
 
+Use `--bottom-flush-width 6` with the same two-level map hold to test the
+last node within the walk budget. Use `--bottom-flush-width 7` without
+`--require-overlap` for the guarded control.
+
 For a four-level map, combine `--flush-map-level 3` with
 `--flush-pair-boundary branch` to stage an 8 KiB overwrite across 256 MiB
 and hold its second bottom map node. Use `--flush-pair-boundary outer`
