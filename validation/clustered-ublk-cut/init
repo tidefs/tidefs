@@ -90,15 +90,11 @@ fi
 . /role.env
 live_clock() {
     echo CUT-LIVE-CLOCK-READY
-    read -r cmd epoch </dev/ttyS0 || fail 'missing live clock command'
+    read -r cmd bounds </dev/ttyS0 || fail 'missing live clock command'
     [ "$cmd" = CLOCK ] || fail 'expected live clock command'
-    case "$epoch" in ''|*[!0-9]*) fail 'missing live clock epoch';; esac
-    busybox date -u -s "@$epoch" >/dev/null || fail 'set guest clock'
-    now=$(busybox date -u +%s) || fail 'read guest clock'
-    [ "$now" -ge "$epoch" ] && [ "$now" -le "$((epoch + 2))" ] || fail 'guest clock did not advance'
-    echo "CUT-LIVE-CLOCK $epoch"
+    set_test_expiry_clock "$bounds"
 }
-if [ "$live_consensus_expiry" = 1 ] || [ "$live_service_expiry" = 1 ]; then
+if [ "$live_consensus_expiry" = 1 ] || [ "$live_consensus_leader_expiry" = 1 ] || [ "$live_service_expiry" = 1 ]; then
     case "$mode" in probe|write-after-recovery) live_clock;; esac
 fi
 if [ -n "${long_fragments:-}" ]; then
@@ -424,7 +420,7 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensu
     if [ "$block_replace" = 1 ] && [ "$mode" = reopen ]; then
         export LD_PRELOAD=/replacement-cut.so
     fi
-    if [ "$live_consensus_expiry" = 1 ] && [ "$mode" = create ]; then
+    if { [ "$live_consensus_expiry" = 1 ] || [ "$live_consensus_leader_expiry" = 1 ]; } && [ "$mode" = create ]; then
         voter "$@" &
         pid=$!
         live_clock
@@ -629,7 +625,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         if [ "$mode" = probe-busy ]; then echo 'CUT-WRITER-BUSY'; else echo 'CUT-LONE-REFUSED'; fi
         poweroff -f
     fi
-    if [ "$live_service_expiry" = 1 ]; then
+    if [ "$live_consensus_leader_expiry" = 1 ] || [ "$live_service_expiry" = 1 ]; then
         expected='"voter_slot":1'
         [ "$mode" != write-after-recovery ] || expected='"voter_slot":[23]'
         attempts=0
@@ -638,12 +634,12 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 --private-key /cert/writer.key --json >/status.log 2>&1 &&
                 grep -Fq '"status":"confirmed"' /status.log && grep -Eq "$expected" /status.log; then
                 cat /status.log
-                if [ "$mode" = write-after-recovery ]; then echo CUT-LIVE-SERVICE-AFTER;
-                else echo 'CUT-LIVE-SERVICE-BEFORE 1'; fi
+                if [ "$mode" = write-after-recovery ]; then echo CUT-LIVE-LEADER-AFTER;
+                else echo 'CUT-LIVE-LEADER-BEFORE 1'; fi
                 break
             fi
             attempts=$((attempts+1))
-            [ "$attempts" -lt 6 ] || { cat /status.log; fail 'no current leader after holder-service expiry'; }
+            [ "$attempts" -lt 6 ] || { cat /status.log; fail 'expected leader did not confirm status'; }
             sleep 0.3
         done
     fi

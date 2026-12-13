@@ -555,10 +555,13 @@ stopped that voter. Its peers elected a reachable leader without a reboot,
 read the two committed blocks, synced a third, and returned the grant.
 Stopping does not change membership or release any grant.
 
-**Taken — session nine, active block leader consensus expiry:** expire the
-running leader's consensus certificate while its holder service and both
-peers remain live. Require the unchanged current pair to elect, confirm
-status, and serve exact Linux ublk I/O without membership or grant edits.
+**Installed Linux check: consensus expiry of the active block leader.**
+`--live-consensus-leader-expiry` confirmed slot 1 as leader before expiry
+and slot 3 afterward. All three voter kernels stayed up and connected.
+A fresh holder verified both committed blocks, synced and verified a
+third, and returned its grant. No runtime change was needed. The test
+recorded each guest's clock after the targeted expiry and before any
+other certificate expired.
 
 ### Shared storage implementation
 
