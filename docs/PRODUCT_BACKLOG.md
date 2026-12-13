@@ -8801,6 +8801,11 @@ scrub now reject either fault without modifying the members. Ordinary
 extraction and property reads still work, and scrub passes again after the
 original bytes are restored. The existing metadata and rebuild checks passed.
 
+**Taken — snajpagent, pack directory binding in live retained volume scrub.**
+Check the selected directory before reporting a scrub of packed allocations
+as clean. Verify against a real sealed pack and leave ordinary live reads and
+raw-only scrub unchanged.
+
 <a id="installed-named-volume-live-scrub"></a>
 **Installed live named-volume scrub distinguishes current from retained data.**
 The default Nix install from `79c9accae909f5b71abad91fbd0ba5e984325053`
