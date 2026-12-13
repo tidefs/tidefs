@@ -234,11 +234,11 @@ pub enum PoolCommand {
         #[arg(long, conflicts_with = "read_only")]
         range_writes: bool,
 
-        /// Import lock directory to pass to the owner
+        /// Import lock directory (only /run/tidefs/import is supported)
         #[arg(long = "lock-dir")]
         lock_dir: Option<PathBuf>,
 
-        /// Sealed pool key envelope to pass to the owner; this does not rekey a live pool
+        /// Sealed Pool key envelope (not supported for userspace filesystem import)
         #[arg(long = "encryption-envelope", value_name = "PATH")]
         encryption_envelope: Option<PathBuf>,
 
@@ -1046,22 +1046,18 @@ fn handle_pool_import(
         process::exit(1);
     }
 
+    if lock_dir.as_deref().is_some_and(|path| path != std::path::Path::new("/run/tidefs/import")) {
+        exit_pool_import_error(&pool_name, json, "userspace import requires the standard /run/tidefs/import lock directory");
+    }
+    if encryption_envelope.is_some() {
+        exit_pool_import_error(
+            &pool_name, json,
+            &tidefs_pool_import::ImportError::EncryptedFilesystemMountUnsupported.to_string(),
+        );
+    }
+
     let live_args = super::live_owner::live_admin_args([
         ("read_only", LivePoolAdminArg::Bool(read_only)),
-        (
-            "lock_dir",
-            super::live_owner::live_admin_optional_string(
-                lock_dir.as_ref().map(|path| path.display().to_string()),
-            ),
-        ),
-        (
-            "encryption_envelope",
-            super::live_owner::live_admin_optional_string(
-                encryption_envelope
-                    .as_ref()
-                    .map(|path| path.display().to_string()),
-            ),
-        ),
     ]);
     let Some(devices) = devices.filter(|devices| !devices.is_empty()) else {
         super::live_owner::route_with_format_and_args(
@@ -1098,7 +1094,7 @@ fn handle_pool_import(
     );
 
     let config = named_device_pool_config(&devices, &pool_name)
-        .unwrap_or_else(|error| exit_background_import_error(&pool_name, json, &error));
+        .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error));
     super::live_owner::route_reachable_owner_for_uuid_with_format_and_args(
         "pool",
         "import",
@@ -1109,12 +1105,6 @@ fn handle_pool_import(
     );
 
     let launch = || -> Result<(u32, Option<PathBuf>), String> {
-        if lock_dir.as_deref().is_some_and(|path| path != std::path::Path::new("/run/tidefs/import")) {
-            return Err("starting the owner requires the standard /run/tidefs/import lock directory".into());
-        }
-        if encryption_envelope.is_some() {
-            return Err(tidefs_pool_import::ImportError::EncryptedFilesystemMountUnsupported.to_string());
-        }
         let mut mount = super::auto_mount::AutoMount::prepare_import(mountpoint.as_deref(), config.pool_uuid, !no_mount)?;
         let pid = mount.start(&pool_name, &devices, read_only)?;
         Ok((pid, mount.mountpoint.clone()))
@@ -1131,11 +1121,11 @@ fn handle_pool_import(
             "already_owned": false,
         })),
         Ok((pid, path)) => println!("pool imported: {pool_name}\n  owner:      fuse (pid {pid})\n  mountpoint: {}", path.as_deref().map_or_else(|| "not mounted".into(), |path| path.display().to_string())),
-        Err(error) => exit_background_import_error(&pool_name, json, &error),
+        Err(error) => exit_pool_import_error(&pool_name, json, &error),
     }
 }
 
-fn exit_background_import_error(pool: &str, json: bool, error: &str) -> ! {
+fn exit_pool_import_error(pool: &str, json: bool, error: &str) -> ! {
     if json {
         println!("{}", serde_json::json!({"ok": false, "command": "pool import", "pool_name": pool, "error": error}));
     } else {

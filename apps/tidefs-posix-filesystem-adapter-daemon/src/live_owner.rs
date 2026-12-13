@@ -4450,11 +4450,9 @@ fn validate_request_arg_names(
 fn pool_import_request_read_only(args: &LivePoolAdminArgs) -> Result<bool, LivePoolAdminError> {
     validate_request_arg_names(
         args,
-        &["read_only", "lock_dir", "encryption_envelope", "devices", "mountpoint"],
+        &["read_only", "devices", "mountpoint"],
     )?;
     let read_only = request_arg_bool(args, "read_only")?.unwrap_or(false);
-    request_arg_str(args, "lock_dir")?;
-    request_arg_str(args, "encryption_envelope")?;
     request_arg_string_array(args, "devices")?;
     request_arg_str(args, "mountpoint")?;
     Ok(read_only)
