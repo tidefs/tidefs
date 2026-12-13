@@ -1018,3 +1018,23 @@ Theorem cross_leaf_padding_preserves_length (start left_start left_end boundary 
   (boundary + right_start - left_end) + (right_end - right_start) +
   (stop - (boundary + right_end)) = stop - start.
 Proof. lia. Qed.
+
+(* The far leaf may be padded only when the authenticated walk says it is
+   absent. A present leaf is not evidence that its requested range is zero. *)
+Definition cross_absent_read {Block : Type} (zero : Block) (absent hole_left : bool) holes before after slice :=
+  if absent then
+    if hole_left then padded_volume_read zero (holes + before) after slice
+    else padded_volume_read zero before (after + holes) slice
+  else None.
+
+Theorem cross_absent_read_matches_slices {Block : Type} (zero : Block)
+    absent hole_left holes before after slice result :
+  cross_absent_read zero absent hole_left holes before after slice = Some result ->
+  absent = true /\ exists bytes, slice = Some bytes /\
+    length result = holes + before + length bytes + after.
+Proof.
+  destruct absent, hole_left; cbn [cross_absent_read]; try discriminate;
+    intros H; split; [reflexivity| | reflexivity | ];
+    apply padded_volume_read_requires_verified_slice in H;
+    destruct H as [bytes [Hslice [_ Hlength]]]; exists bytes; split; [exact Hslice|lia|exact Hslice|lia].
+Qed.

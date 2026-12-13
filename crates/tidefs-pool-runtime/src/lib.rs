@@ -4520,15 +4520,23 @@ impl<'a> ResolvedVolumeMapRead<'a> {
         if first_len != self.len {
             let right_len = self.len - first_len;
             if large {
-                let (Some((_, left)), Some((_, right))) = (left, right) else { return Ok(None); };
                 if !defer_pair_receipt { return Ok(None); }
-                let [left] = overlapping_volume_spans(&left, self.within, VOLUME_CHUNK_SIZE)
-                else { return Ok(None); };
-                let [right] = overlapping_volume_spans(&right, 0, right_len)
-                else { return Ok(None); };
-                return self.volume.prepare_padded_pair(
-                    pool, self.within..self.within + self.len, [left, right], VOLUME_CHUNK_SIZE,
-                ).map(|read| read.map(LocalExportBlockRead::Detached));
+                let left = left.as_ref().map(|(_, spans)| {
+                    overlapping_volume_spans(spans, self.within, VOLUME_CHUNK_SIZE)
+                });
+                let right = right.as_ref().map(|(_, spans)| {
+                    overlapping_volume_spans(spans, 0, right_len)
+                });
+                let range = self.within..self.within + self.len;
+                let read = match (left, right) {
+                    (Some([left]), Some([right])) => self.volume.prepare_padded_pair(
+                        pool, range, [left, right], VOLUME_CHUNK_SIZE,
+                    )?,
+                    (Some([span]), None) => self.volume.prepare_padded_span(pool, range, span, 0)?,
+                    (None, Some([span])) => self.volume.prepare_padded_span(pool, range, span, VOLUME_CHUNK_SIZE)?,
+                    _ => return Ok(None),
+                };
+                return Ok(read.map(LocalExportBlockRead::Detached));
             }
             let read = match (left, right) {
                 (Some((_, left)), Some((_, right))) => self.volume.prepare_two_leaf_payload(
@@ -5550,20 +5558,29 @@ impl PoolVolume {
         let end = within + len;
         let spans = overlapping_volume_spans(spans, within, end);
         match spans {
-            [span] => {
-                let start = within.max(usize::from(span.start) * BLOCK);
-                let stop = end.min(usize::from(span.end()) * BLOCK);
-                if start == within && stop == end { return Ok(None); }
-                self.prepare_single_padded_payload(
-                    pool, spans, start, stop - start,
-                    ReadPadding { before: start - within, after: end - stop },
-                )
-            }
+            [span] => self.prepare_padded_span(pool, within..end, span, 0),
             [left, right] if len > PAYLOAD_BLOCKS * BLOCK => {
                 self.prepare_padded_pair(pool, within..end, [left, right], 0)
             }
             _ => Ok(None),
         }
+    }
+
+    fn prepare_padded_span(
+        &self,
+        pool: &Pool,
+        range: std::ops::Range<usize>,
+        span: &volume_ranges::Span,
+        leaf_origin: usize,
+    ) -> Result<Option<PreparedLocalVolumeRead<'_>>> {
+        use volume_ranges::BLOCK;
+        let start = range.start.max(leaf_origin + usize::from(span.start) * BLOCK);
+        let end = range.end.min(leaf_origin + usize::from(span.end()) * BLOCK);
+        if start == range.start && end == range.end { return Ok(None); }
+        self.prepare_single_padded_payload(
+            pool, std::slice::from_ref(span), start - leaf_origin, end - start,
+            ReadPadding { before: start - range.start, after: range.end - end },
+        )
     }
 
     fn prepare_padded_pair(
@@ -11819,9 +11836,6 @@ mod tests {
         volume.write_blocks(&pool, count + 1, &[7; BLOCK]).unwrap();
         volume.flush(&mut pool).unwrap();
         assert!(volume.prepare_volume_map_read(&pool, count, count, false).unwrap().is_none());
-        let map = volume.prepare_volume_map_read(&pool, count + 1, count, true)
-            .unwrap().unwrap().read().unwrap();
-        assert!(map.finish(&pool, true).unwrap().is_none());
         assert!(volume.prepare_volume_map_read(&pool, count, count + 1, true).unwrap().is_none());
         let map = volume.prepare_volume_map_read(&pool, count, count, true).unwrap().unwrap().read().unwrap();
         let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
@@ -11839,6 +11853,34 @@ mod tests {
         volume.write_blocks(&pool, 2 * count - 2, &[9; 2 * BLOCK]).unwrap();
         volume.flush(&mut pool).unwrap();
         let map = volume.prepare_volume_map_read(&pool, count, count, true).unwrap().unwrap().read().unwrap();
+        assert!(map.finish(&pool, true).unwrap().is_none());
+    }
+
+    #[test]
+    fn prepared_volume_read_full_padding_requires_a_verified_absent_neighbor() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let count = u64::from(BLOCKS);
+        volume.write_blocks(&pool, count - 2, &[7; BLOCK]).unwrap();
+        volume.write_blocks(&pool, 2 * count + 1, &[8; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        for start in [count / 2, count + count / 2] {
+            let map = volume.prepare_volume_map_read(&pool, start, count, true)
+                .unwrap().unwrap().read().unwrap();
+            let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+                panic!("expected one pinned allocation beside a verified absent leaf");
+            };
+            assert!(read.defers_range_receipt());
+            assert_eq!(read.read().unwrap().unwrap(), volume.read_blocks(&pool, start, count).unwrap());
+        }
+        // A present leaf without any overlapping span isn't admitted here.
+        volume.write_blocks(&pool, 2 * count - 2, &[9; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        let map = volume.prepare_volume_map_read(&pool, count / 2, count, true)
+            .unwrap().unwrap().read().unwrap();
         assert!(map.finish(&pool, true).unwrap().is_none());
     }
 
