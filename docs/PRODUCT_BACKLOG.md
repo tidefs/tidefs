@@ -5757,10 +5757,14 @@ without preserving all three inputs. Attribution SHA-256:
 
 ### Installed support bundle
 
-**Taken — snajpagent 065d, offline Pool evidence in `tidefsctl diag`.**
-Report mixed label state and a missing committed root as limited evidence,
-not a verified exported Pool. Keep the report independent of member order
-and leave ordinary import and the live-owner protocol unchanged.
+`tidefsctl diag --devices` now reports limited evidence when member states
+disagree or when the offline scanner cannot locate a committed root. The
+Linux CLI regression reproduced the prior `available` result for mixed
+labels, then passed both member orders, the missing-root case, and the
+positive root control. With an ordinary exported two-member Pool, the stdout
+and file bundles agreed, offline status still reported `EXPORTED`, and both
+member checksums stayed unchanged. The scanner did not locate the ordinary
+Pool's root in this test; the bundle is not an importability check.
 
 The default sandboxed Nix install from `tidefs/tidefs@04696f7d` produced
 redacted bundles with both `tidefsctl diag --json` and
