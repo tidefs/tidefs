@@ -16088,10 +16088,15 @@ identifies mutation routes that still need to invalidate the ticket or
 prevent parking. Mounted dispatch is unchanged. Run log SHA-256:
 `0bc83ba72a8831d30a25d76d6c548798ec68714bd298323b054ca03814dbb852`.
 
-**Taken — snajpagent, share adapter dirty capture and settlement.**
-Extract the synchronous `fsync` mirror boundary and exercise it with a
-bounded ticket and two handles to one hard-linked inode. Keep release
-dispatch synchronous.
+**The adapter shares file-sync dirty capture and settlement.**
+The production callback keeps its existing inode guard across the
+barrier. In the adapter test with a real local filesystem, an overwrite
+through a hard-link alias invalidated the pending ticket even though the
+dirty intervals matched. A failed barrier retained dirty state; a fresh
+successful barrier cleared only the target inode's adapter mirrors. The
+test supplies mutation notifications explicitly. It does not park the
+production FUSE callback. Integrated Linux run log SHA-256:
+`2e79198c799e107dde1e6fb0255161b5437b15da640c9084abd6fea842845e3a`.
 
 **A clean `noatime` direct read can bypass the held Pool owner.**
 On a Linux file-backed singleton, the normal VFS engine returned all
