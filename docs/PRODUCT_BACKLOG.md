@@ -485,12 +485,11 @@ maintenance and a valid holder verified, wrote, and returned through ublk.
 The holder-expiry check passed on the same package. Existing holds are not
 lifted by expiry; credential renewal remains open.
 
-**Taken — session four: verify guest time on the installed expiry checks.**
-On the signed `tidefs/tidefs@ad988ec5` package, the packaged Linux guest did
-not use the requested QEMU RTC date. Neither the holder timeout nor the
-operator entering a hold is evidence about an expired credential. Verify
-Linux time between the issued certificate end dates, then rerun the
-holder, operator, both endpoint checks and offline preflight.
+**The expiry fixture now verifies Linux time.** On signed
+`tidefs/tidefs@ad988ec5`, the packaged guest ignored the requested QEMU RTC
+date. Neither the holder timeout nor the operator entering a hold was
+evidence about expiry. The test now sets and checks the Linux wall clock
+against the exact issued leaves before the affected role runs.
 
 **Clustered block restart survives expiry of one original voter endpoint.**
 The installed `--consensus-expiry` and `--service-expiry` checks reproduced
@@ -534,11 +533,13 @@ voter refused startup. The surviving quorum confirmed the unchanged hold,
 resumed, and served exact Linux block I/O. A new replacement still needs
 current credentials and both live probes; this does not rotate credentials
 or change quorum requirements.
-The combined packaged-kernel check is still open: this fixture separately
-uses QEMU RTC for restarted voters, which the clock probe showed is
-insufficient on Linux 7.3.8 under nested KVM. Keep the original refusal
-and receipt checks; verify the guest clock on both restarted voters and
-the still-running operator before counting this path on that package.
+On signed `tidefs/tidefs@9ea3b7418` with built-in ublk, both survivors,
+the promoted voter, the running operator and the successor holder all
+logged Linux time strictly within the issued window. The fixture kept
+the earlier exact receipt and changed-request refusal, confirmed the hold,
+resumed writes, recovered the two acknowledged blocks and synced a third.
+The other five expiry checks also passed on this package. Replacement run
+SHA-256: `9fe8ecd4c17fa7f4056c4abab472549da4955eace4a1bf3fc8731779dbaa3453`.
 
 **Clustered block Raft streams enforce consensus certificate expiry.**
 The installed `--live-consensus-expiry` check advanced guest clocks without
