@@ -2866,6 +2866,10 @@ a missing device, a blank member, and a valid member of a different Pool.
 The commands return no health or integrity result, and the media stay
 unchanged. Text diagnostics and live-owner routing remain available.
 
+**Taken — snajpagent bb61, JSON for early background Pool import refusals.**
+Use the existing JSON error for explicit-device discovery and name mismatch.
+Import admission, foreground operation, and kernel recovery are unchanged.
+
 **Pool destroy reports a wrong name in the requested format.** The Linux CLI
 test supplies the exact UUID but a different Pool name. Both normal destroy
 and label zeroing refuse in text and JSON, with the entire member unchanged.
