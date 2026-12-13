@@ -1951,6 +1951,12 @@ pub trait VfsEngineStatFs: VfsEngine {
         Ok(None)
     }
 
+    /// Bind a deferred positioned write to its exact writable handle.
+    #[cfg(target_os = "linux")]
+    fn positioned_write_handle_generation(&self, _handle: &EngineFileHandle) -> Result<Option<u64>, Errno> {
+        Ok(None)
+    }
+
     /// Handle an imported-pool admin request owned by this live engine.
     ///
     /// Live-owner control records are typed and versioned here so adapters do

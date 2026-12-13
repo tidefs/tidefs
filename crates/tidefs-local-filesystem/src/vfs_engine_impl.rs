@@ -8602,6 +8602,16 @@ impl VfsEngineStatFs for VfsLocalFileSystem {
             .then_some(live.generation))
     }
 
+    #[cfg(target_os = "linux")]
+    fn positioned_write_handle_generation(&self, handle: &EngineFileHandle)
+        -> std::result::Result<Option<u64>, Errno>
+    {
+        let live = self.validate_file_handle(handle)?;
+        let excluded = libc::O_APPEND | libc::O_DIRECT | libc::O_DSYNC | libc::O_SYNC;
+        Ok((!self.read_only && open_flags_allow_write(live.open_flags)
+            && live.open_flags & excluded as u32 == 0).then_some(live.generation))
+    }
+
     fn live_pool_admin_request(
         &self,
         request: &LivePoolAdminRequest,

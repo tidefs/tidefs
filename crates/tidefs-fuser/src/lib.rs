@@ -453,6 +453,12 @@ pub trait Filesystem {
         false
     }
 
+    /// Whether a file write may retain its reply and receive interrupts.
+    #[cfg(target_os = "linux")]
+    fn defers_file_write(&self) -> bool {
+        false
+    }
+
     /// Earliest owner deadline for pending work, if any.
     #[cfg(target_os = "linux")]
     fn completion_deadline(&self) -> Option<std::time::Instant> {

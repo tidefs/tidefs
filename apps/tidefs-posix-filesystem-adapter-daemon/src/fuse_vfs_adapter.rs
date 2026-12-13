@@ -3353,6 +3353,7 @@ struct HostedCloseLane {
     owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
     directory: std::path::PathBuf,
     fence: std::fs::File,
+    successor: Option<DeferredCloseWrite>,
     pending: Option<HostedCloseReply>,
 }
 
@@ -3363,6 +3364,22 @@ struct HostedCloseReply {
     ino: u64,
     lock_owner: u64,
     request: RequestCtx,
+    started: std::time::Instant,
+}
+
+/// A queued kernel operation, not a dirty inode or an acknowledged write.
+/// One slot bounds custody of the FUSE receive buffer's successor bytes.
+#[cfg(target_os = "linux")]
+struct DeferredCloseWrite {
+    ino: u64,
+    fh: u64,
+    handle: EngineFileHandle,
+    generation: u64,
+    bytes: Box<[u8; 4096]>,
+    request: RequestCtx,
+    flags: WriteDispatchFlags,
+    reply: ReplyWrite,
+    abort: AbortHandle,
     started: std::time::Instant,
 }
 
@@ -4010,7 +4027,7 @@ impl FuseVfsAdapter {
     pub(crate) fn with_hosted_file_close(mut self, owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
         directory: std::path::PathBuf, fence: std::fs::File,
     ) -> Self {
-        self.hosted_close = Some(HostedCloseLane { owner, directory, fence, pending: None });
+        self.hosted_close = Some(HostedCloseLane { owner, directory, fence, pending: None, successor: None });
         self
     }
 
@@ -4042,6 +4059,52 @@ impl FuseVfsAdapter {
         crate::observability::HIST_FLUSH.record(started.elapsed());
         match result {
             Ok(()) => reply.ok(),
+            Err(error) => reply.reply_errno(error),
+        }
+        if let Some(row) = self.hosted_close.as_mut().and_then(|lane| lane.successor.take()) {
+            self.settle_deferred_close_write(row, result.map_err(|_| Errno::EIO));
+        }
+    }
+
+    // Swallow no normal write checks: the engine and adapter perform them
+    // when the predecessor has settled. Before then only request custody moves.
+    #[cfg(target_os = "linux")]
+    fn deferred_close_write_binding(&self, ino: u64, fh: u64, offset: i64,
+        flags: WriteDispatchFlags, size: usize,
+    ) -> Result<Option<(EngineFileHandle, u64)>, Errno> {
+        let Some(lane) = self.hosted_close.as_ref() else { return Ok(None); };
+        let Some(close) = lane.pending.as_ref() else { return Ok(None); };
+        let excluded = libc::O_APPEND | libc::O_DIRECT | libc::O_DSYNC | libc::O_SYNC;
+        if ino == close.ino || offset != 0 || size != 4096
+            || flags.write & FUSE_WRITE_CACHE != 0 || flags.request_open & excluded as u32 != 0
+            || self.writeback_cache_enabled || self.write_sync_datasync(0).is_some()
+        {
+            return Ok(None);
+        }
+        let handle = self.resolve_file_handle(ino, fh, 0)?;
+        let generation = self.engine.try_lock().map_err(|_| Errno::EAGAIN)?
+            .positioned_write_handle_generation(&handle)?;
+        if generation.is_some() && lane.successor.is_some() { return Err(Errno::EAGAIN); }
+        Ok(generation.map(|generation| (handle, generation)))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn settle_deferred_close_write(&self, row: DeferredCloseWrite, predecessor: Result<(), Errno>) {
+        let DeferredCloseWrite { ino, fh, handle, generation, bytes, request, flags, reply, abort, started } = row;
+        let result = if abort.is_aborted() { Err(Errno::EINTR) } else {
+            predecessor.and_then(|()| {
+                if self.resolve_file_handle(ino, fh, 0).as_ref() != Ok(&handle)
+                    || self.engine.try_lock().map_err(|_| Errno::EAGAIN)?
+                        .positioned_write_handle_generation(&handle)? != Some(generation)
+                {
+                    return Err(Errno::EBADF);
+                }
+                self.dispatch_write_with_request_flags(&request, ino, fh, 0, bytes.as_slice(), flags)
+            })
+        };
+        crate::observability::HIST_WRITE.record(started.elapsed());
+        match result {
+            Ok(size) => reply.written(size),
             Err(error) => reply.reply_errno(error),
         }
     }
@@ -10077,6 +10140,11 @@ impl Filesystem for FuseVfsAdapter {
     fn defers_file_read(&self) -> bool { self.hosted_read.is_some() }
 
     #[cfg(target_os = "linux")]
+    fn defers_file_write(&self) -> bool {
+        self.hosted_close.as_ref().is_some_and(|lane| lane.pending.is_some())
+    }
+
+    #[cfg(target_os = "linux")]
     fn completion_sources(&self) -> fuser::CompletionSources<'_> {
         fuser::CompletionSources {
             read: self.hosted_read.as_ref().and_then(|lane| lane.pending.as_ref()).map(|read| read.io.readiness()),
@@ -10132,6 +10200,10 @@ impl Filesystem for FuseVfsAdapter {
         #[cfg(target_os = "linux")]
         if let Some(pending) = self.hosted_close.as_mut().and_then(|lane| lane.pending.take()) {
             pending.reply.reply_errno(Errno::EIO);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(row) = self.hosted_close.as_mut().and_then(|lane| lane.successor.take()) {
+            self.settle_deferred_close_write(row, Err(Errno::EIO));
         }
         // Step 1: stop deferred advisory-lock waits before tearing down the
         // carrier. Reset wakes registered waiters; the shutdown flag makes
@@ -10641,17 +10713,23 @@ impl Filesystem for FuseVfsAdapter {
             return;
         }
 
-        let result = self.dispatch_write_with_request_flags(
-            &ctx,
-            ino,
-            fh,
-            offset,
-            data,
-            WriteDispatchFlags {
-                write: write_flags,
-                request_open: flags as u32,
-            },
-        );
+        let flags = WriteDispatchFlags { write: write_flags, request_open: flags as u32 };
+        #[cfg(target_os = "linux")]
+        if let Some(abort) = req.abort_handle() {
+            match self.deferred_close_write_binding(ino, fh, offset, flags, data.len()) {
+                Ok(Some((handle, generation))) => {
+                    let bytes = Box::<[u8; 4096]>::try_from(Box::<[u8]>::from(data))
+                        .expect("successor range was checked before copying");
+                    self.hosted_close.as_mut().expect("successor has a predecessor lane").successor =
+                        Some(DeferredCloseWrite { ino, fh, handle, generation, bytes, request: ctx,
+                            flags, reply, abort, started: _start });
+                    return;
+                }
+                Ok(None) => {}
+                Err(error) => { reply.reply_errno(error); return; }
+            }
+        }
+        let result = self.dispatch_write_with_request_flags(&ctx, ino, fh, offset, data, flags);
         if diagnostic {
             eprintln!(
                 "tidefs-diagnostic: fuse write end unique={} ino={} fh={} status={} errno={:?} elapsed_ms={}",
