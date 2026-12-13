@@ -524,3 +524,23 @@ sustained performance.
 | Mounted election log | `36d8423c02694294f32085f5ff493cd874d7d64924ca633fcc0d05d2de118d04` |
 | Election trial outcomes | `83dee8ff7a3f442ae386f9b4bf1979a38893a5bd946d9c6f31d02ce436bea8d9` |
 | Model assumptions | `e70ed2b02bbb05140ba7ad843b0286e87e58d01206b3dd29392066a9b0b9e012` |
+
+<a id="offline-verified-ce796359"></a>
+
+### Disconnected install and local recovery on `ce796359`
+
+On December 13, 2026, the disconnected receiver installed
+`tidefs/tidefs@ce79635929f89bddcbdf0e6ef603c3ea9e75faa6`. It checked the test transfer signature,
+verified 28 closure paths and the Linux 7.3.8 kernel and module releases,
+and refused eight invalid transfer inputs. All three local recovery gates
+passed on their first run. This does not qualify release signing, the
+clustered carriers, physical power loss or sustained performance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Archive (71,717,656 bytes) | `bd2487096d27f462a5892c1c38876ea14e485cc6f92c4c7bcbd9e862ae3c8ff6` |
+| Identical producer and receiver closure manifests | `98c5dd4abcbd8fe752fed6c58214dc86fc0208de051632bbf858a957669041ef` |
+| Receiver runtime hash list | `cd0d2ef86d29bd9c2f7a7865d0c1d5f45f807ce83d0f31ab9ae94af93bb54dd5` |
+| Local FUSE and ublk recovery | `0d8643723a0d616d951db003a8cc2b64cc69eb33436627b00fc11cd80546c0b5` |
+| Native FUSE recovery | `e3980368502a68d0e3e89b0b610911745bc84272d146691e1fb34a9eae94fe94` |
+| Native block recovery | `ba54df7d4f0a8ac529e8941f40ad90126336d6e7de1e56b13ad36bee0ef89166` |
