@@ -2630,6 +2630,33 @@ impl SharedPoolOwnerGuard<'_> {
         Ok(())
     }
 
+    /// Give an otherwise refused named write one bounded turn of the
+    /// existing mounted worker. A retry must obtain a fresh reservation.
+    pub fn checkpoint_after_mounted_volume_refusal(&mut self) -> Result<bool> {
+        let owner = &mut self.owner;
+        if !owner.store.mounted_singleton_write_retry_needed()
+            || owner.mounted_mutation_quiescence_failure().is_some()
+        {
+            return Ok(false);
+        }
+        let open_reads = self.open_reads;
+        let deadline = Instant::now() + Duration::from_millis(10);
+        for _ in 0..8 {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let turn = owner.idle_reclaim_slice_with_barrier(
+                16, 256, 4096, remaining,
+                || { open_reads.lock().unwrap().fill(None); },
+            )?;
+            if !turn.preparing {
+                return Ok(turn.checkpoint_bytes != 0);
+            }
+        }
+        Ok(false)
+    }
+
     fn prepare_first_raw_file_write(&mut self, inode: InodeId) -> Result<()> {
         let owner = &mut self.owner;
         if owner.filesystem.in_transaction

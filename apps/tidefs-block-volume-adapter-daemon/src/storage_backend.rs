@@ -1636,7 +1636,7 @@ fn apply_mounted_volume_edit(
     } else {
         edit
     };
-    let (guard, edit) = if local && edit.can_capture_fresh_leaves() {
+    let (guard, mut edit) = if local && edit.can_capture_fresh_leaves() {
         let captured = edit.capture_fresh_leaves(guard.pool_runtime()).map_err(map_pool_runtime_error)?;
         drop(guard);
         let edit = captured.prepare().map_err(map_pool_runtime_error)?;
@@ -1646,8 +1646,19 @@ fn apply_mounted_volume_edit(
     } else {
         (guard, edit)
     };
-    edit.write_releasing_owner(guard, |guard| guard.pool_runtime())
-        .map_err(map_pool_runtime_error)
+    let guard = match edit.stage_releasing_owner(guard, |guard| guard.pool_runtime()) {
+        Err((held, error @ tidefs_pool_runtime::PoolRuntimeError::PhysicalNoSpace { .. })) if local => {
+            let mut held = held;
+            if !held.checkpoint_after_mounted_volume_refusal().map_err(map_filesystem_error)? {
+                return Err(map_pool_runtime_error(error));
+            }
+            held
+        }
+        result => return result.map_err(|(_, error)| map_pool_runtime_error(error)),
+    };
+    guard.ensure_mutation_allowed(operation).map_err(map_filesystem_error)?;
+    edit.stage_releasing_owner(guard, |guard| guard.pool_runtime())
+        .map_err(|(_, error)| map_pool_runtime_error(error))
 }
 
 // New media work must not replace draining reads, including a retry or the

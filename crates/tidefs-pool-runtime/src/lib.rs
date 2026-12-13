@@ -3167,6 +3167,14 @@ impl PoolRuntime {
             && self.pool.raw_singleton_checkpoint_needed()
     }
 
+    /// Do not change mounted append credit under a held payload or file
+    /// grant. The mounted owner checks its own filesystem quiescence.
+    pub fn mounted_singleton_write_retry_needed(&self) -> bool {
+        self.standalone_checkpoint_turn_needed()
+            && self.root.file_reservations.total == 0
+            && !self.pool.raw_singleton_read_pins_active()
+    }
+
     pub fn standalone_checkpoint_pins_active(&self) -> bool {
         self.pool.raw_singleton_read_pins_active()
     }

@@ -29789,6 +29789,24 @@ no progress; two other Strict controls raced idle maintenance. They
 do not qualify as matched retry successes. Evidence:
 `0e829f1b101868e651da7756beef1570f3fbad0777a19eb6dc2b9742fd5785da`.
 
+**Landed — bounded admission retry on the shared raw singleton.** A
+local named edit refused before reserving space can retry once when the
+ordinary mounted retirement worker selects a checkpoint. Only a quiet
+owner without pending payload claims, selected file grants, or raw
+read pins may start the turn. The retried write takes a fresh ordinary
+reservation; its durability contract, selector, and on-disk format are
+unchanged. A checkpoint that does not make progress does not retry the
+edit. [MountedNamedRetry](../proofs/local-root/MountedNamedRetry.v)
+checks the retry decision, not the Rust or device I/O.
+
+The uninstrumented `5f9f5a6db` integration build with this patch passed
+192 `pwrite`/`fsync` pairs in both profiles on real Linux FUSE and ublk,
+then matched the full volume and every synced file after `SIGKILL`.
+The fuller control still safely refused its first overwrite and
+reopened with the original data. This does not fix that geometry, the
+mixed second refill, or qualify physical power loss or OpenZFS parity.
+Evidence: `cb07e63a4f57a9c452119fdd55723714d45eb8c51fab634015ceb2929cf6cb31`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
