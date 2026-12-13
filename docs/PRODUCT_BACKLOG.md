@@ -6157,6 +6157,12 @@ the exact contents. Root and child bind aliases still refuse before detach.
 This check is limited to the owner's mount namespace at preflight. Open
 references or concurrent external mount changes can still block later unmounts.
 
+**Taken — snajpagent, refuse export before detaching around a replaced mount path.**
+Check all registered FUSE paths for a replacement mount before detaching any
+of them. An external filesystem at a former explicit TideFS mountpoint must
+remain untouched without taking a sibling out of service. Keep already absent
+paths retryable and verify clean export and exact reopen after removal.
+
 ### Installed named filesystem lifecycle
 
 The default Nix install from `tidefs/tidefs@c1fd2779` on Linux
