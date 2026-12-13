@@ -23,7 +23,7 @@ else
     set -- "$@" /dev/vdb
 fi
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$(cat /test-key)"
-insmod /ublk.ko
+if [ -f /ublk.ko ]; then insmod /ublk.ko; fi
 [ -c /dev/ublk-control ]
 pool=tidebench
 mount_owner() {

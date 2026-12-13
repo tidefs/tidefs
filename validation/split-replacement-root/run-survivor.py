@@ -12,7 +12,10 @@ import tempfile
 
 home = Path(__file__).absolute().parent
 source = home.parents[1]
-cli, kernel, ublk, dest = map(lambda value: Path(value).resolve(), sys.argv[1:])
+if len(sys.argv) != 5:
+    raise SystemExit(f'usage: {sys.argv[0]} CLI KERNEL UBLK_MODULE|builtin NEW_OUTPUT_DIRECTORY')
+cli, kernel, dest = (Path(sys.argv[n]).resolve() for n in (1, 2, 4))
+ublk = None if sys.argv[3] == 'builtin' else Path(sys.argv[3]).resolve(strict=True)
 power = runpy.run_path(str(source / 'validation/power-cut/run.py'))
 assert shutil.disk_usage(dest.parent).free > (3 << 30)
 dest.mkdir(mode=0o700)
@@ -26,7 +29,9 @@ def digest(path):
 with tempfile.TemporaryDirectory(dir=dest) as d:
     stage = Path(d)
     bins = {cli: 'bin/tidefsctl', Path('/bin/busybox'): 'bin/busybox', Path('/usr/bin/jq'): 'bin/jq'}
-    files = {home / 'init-survivor': 'init', ublk: 'ublk.ko', **bins}
+    files = {home / 'init-survivor': 'init', **bins}
+    if ublk is not None:
+        files[ublk] = 'ublk.ko'
     for binary in bins:
         for path in power['elf_runtime_paths'](binary):
             target = str(path.relative_to('/'))
@@ -53,7 +58,7 @@ with tempfile.TemporaryDirectory(dir=dest) as d:
                input=('\0'.join(names) + '\0').encode(), stdout=archive, check=True, timeout=45)
     sp.run(['gzip', '-1', dest / 'boot.cpio'], check=True, timeout=45)
 
-print('CLI/kernel/ublk:', *(digest(p) for p in (cli, kernel, ublk)), flush=True)
+print('CLI/kernel/ublk:', digest(cli), digest(kernel), digest(ublk) if ublk else 'builtin', flush=True)
 
 
 def disk(path):
