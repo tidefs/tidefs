@@ -23851,6 +23851,11 @@ sources returned their grants. This validates the fixed-slot handoff in
 this fixture, not latency isolation, a package release, or parity. No
 runtime changes landed.
 
+**Taken — Pool cache delivery:** hold an idle paired frame source's recall
+poll across an uncached read. Check whether it delays TLS, then separate
+recall monitoring from demand only if fresh pair and send checks still
+exclude recalled grants. Leave successor route storage and writer I/O alone.
+
 **Diagnosed — the uncached recovery read stalled before a receive was posted.**
 On the diagnostics branch `tidefs/tidefs@5185c0fcb`, two Linux ublk/RXE
 runs reproduced EIO after both status roles confirmed the restored quorum.
