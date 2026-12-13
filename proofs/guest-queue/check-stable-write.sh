@@ -5,18 +5,24 @@ here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 mkdir "$work/root" "$work/guest"
 cp "$here/../local-root/RootPublication.v" "$work/root/"
-for unit in QueueLifetime Completion ReadOnlyBlock StableWrite SectorWindow WriterReservation PortReservation; do cp "$here/$unit.v" "$work/guest/"; done
+for unit in QueueLifetime Completion ReadOnlyBlock StableWrite SectorWindow CardPeer WriterReservation PortReservation; do cp "$here/$unit.v" "$work/guest/"; done
 cd "$work"; set -- -q -Q root TideRoot -Q guest TideGuest
 rocq compile "$@" root/RootPublication.v
-for unit in QueueLifetime Completion ReadOnlyBlock StableWrite SectorWindow WriterReservation PortReservation; do rocq compile "$@" "guest/$unit.v"; done
-rocq check -silent -Q root TideRoot -Q guest TideGuest TideGuest.StableWrite TideGuest.SectorWindow TideGuest.WriterReservation TideGuest.PortReservation
+for unit in QueueLifetime Completion ReadOnlyBlock StableWrite SectorWindow CardPeer WriterReservation PortReservation; do rocq compile "$@" "guest/$unit.v"; done
+rocq check -silent -Q root TideRoot -Q guest TideGuest TideGuest.StableWrite TideGuest.SectorWindow TideGuest.CardPeer TideGuest.WriterReservation TideGuest.PortReservation
 cat > guest/Audit.v <<'END'
 From Stdlib Require Import Strings.String.
-From TideGuest Require Import StableWrite SectorWindow WriterReservation PortReservation.
+From TideGuest Require Import StableWrite SectorWindow CardPeer WriterReservation PortReservation.
 Open Scope string_scope.
 Set Printing Width 2000.
 Redirect "stable_reply" Eval vm_compute in StableWrite.stable_reply.
 Redirect "write_address" Eval vm_compute in StableWrite.address_check.
+Print Assumptions no_foreign_effect.
+Print Assumptions identical_retry.
+Print Assumptions dispatch_installs_answer.
+Print Assumptions dispatch_once.
+Print Assumptions no_old_dispatch.
+Print Assumptions failed_dispatch_terminal.
 Print Assumptions stale_before_bind.
 Print Assumptions bound_selected.
 Print Assumptions refused_port_drops.
@@ -35,7 +41,7 @@ Print Assumptions error_can_hide_commit.
 Print Assumptions lost_ring_cut_never_reenters.
 END
 rocq compile "$@" -output-directory . guest/Audit.v >audit.log
-[ "$(grep -cx 'Closed under the global context' audit.log)" = 16 ]
+[ "$(grep -cx 'Closed under the global context' audit.log)" = 22 ]
 for inc in write_address stable_reply; do
     sed -n 's/^ *=[[:space:]]*"\([^"\\]*\)"$/\1/p' "$inc.out" > "$inc.inc"
     cmp "$inc.inc" "$here/../../crates/tidefs-guest-volume/src/$inc.inc"

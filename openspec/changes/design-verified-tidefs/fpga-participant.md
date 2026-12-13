@@ -135,10 +135,9 @@ unbound function ignores guest writes. A guest reset alone can't retire
 an owner, clear a fence, or discard a quarantined DMA mapping.
 
 Keep the last session number and accepted generation across retirement.
-The [block](../../../gateware/frame/replay/rtl_join/peer.rs) and
-[file](../../../gateware/frame/replay/rtl_join/file_peer.rs) peers
-require a strictly higher session and a nondecreasing generation. Check
-both on the card. Trust the manager to retire the peer's old rights,
+The manager must give the [block](../../../gateware/frame/peer/src/block.rs)
+and [file](../../../gateware/frame/peer/src/file.rs) peers a strictly
+higher session and a nondecreasing generation. Check both on the card. Trust the manager to retire the peer's old rights,
 resolve ambiguous operations at the selected root, and preserve freshness
 across power loss. Keep the export, MAC addresses, serial, and capacity
 fixed. Install the new key, session, and generation together. Reset only
@@ -489,6 +488,50 @@ This serializes one round trip per sector and adds authentication work.
 Measure clocks and area, not wire-rate bandwidth. Reject any prefix write,
 corrupt or stale read, success on a nonterminal acknowledgment, or second
 mutation after a lost reply. Compare the entire member volume on reopen.
+
+### Separate the two storage peers
+
+At `tidefs/tidefs@65b7cd528` the Linux test can only reach the named
+owners by writing text to a single simulator process. The two ports share
+its lifetime. Their packet decoders hard-code the test MAC addresses,
+attachments and keys. Neither decoder can serve a provisioned card. Don't
+introduce a third decoder or give a remote host a guest RAM mapping.
+
+Use the same [peer library](../../../gateware/frame/peer) for the two
+replays and the independent Ethernet endpoints. A trusted local caller
+owns one admitted dataset and one private link per session. Bind the
+address pair, attachment, strictly increasing session, root floor and
+fresh key before I/O, as on the private Wishbone port. No packet can
+select a dataset, open a Pool, supply a key or initiate a takeover.
+Return the real serial and sector count of the pinned volume. Use the
+ordinary named guest's fixed persona, not credentials from Ethernet.
+Test-only fault injection changes a copy of the outgoing frame outside
+the library. Keep fixed grants and trace vectors out of a running peer.
+
+Match one request per frame with no FCS, as at the card MAC. Ignore
+unrelated traffic, stale bindings and invalid tags without touching the
+owner or its retry cache. A reply is evidence of exactly one authenticated
+request on one lane. Keep one answer per lane. Authenticate a retry even
+if the cached tag matches. In particular a retry of the final write may
+still carry the generation from *before* publication. Dispatch once,
+cache before transmission, and return the identical answer to that retry.
+Once the lane advances, older operation numbers cannot dispatch again.
+A storage error, invalid authenticated sequence or transport loss ends the
+session. Don't risk repeating a mutation whose outcome is unknown. A
+fresh session starts with empty caches after the previous owner releases
+for recovery or cleanly exports. The manager must confirm card drain;
+link silence isn't an acknowledgment.
+
+A slow commit blocks its owner, not the other link. Bound memory by one
+request or result per lane and one saved Ethernet response per lane,
+independent of uptime. This favors a small local owner over a shared
+multiplexer with unbounded completion history. Serial round trips and
+synchronous barriers can limit throughput. Keep the existing Linux
+workload, complete-volume comparison and precise fault replay. Reject
+any duplicate dispatch, old-grant answer, premature release, failed
+independent recovery or change in the guest data. Compare against the
+ordinary named owner, not a byte array in a network echo server. The
+cycle model cannot establish physical link speed or OpenZFS parity.
 
 ### Stage a block payload before release
 

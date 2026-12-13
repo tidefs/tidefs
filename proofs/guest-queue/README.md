@@ -144,6 +144,14 @@ The consumer uses the observed generation, reads all 128 KiB including holes, ch
 
 `sh proofs/guest-queue/check-stable-write.sh` checks the guest OUT range classifier, the link from observed success to the root publication model, and the distinction between an unknown outcome and a rollback. It compares the emitted Rust address check and success/error mapping with the expressions compiled into `StableExport`. The storage primitive and the device honoring its durability contract are assumptions at this layer. See the [backend-loss test](../../validation/guest-block/README.md) for what was exercised on Linux.
 
+[CardPeer.v](CardPeer.v) models a single stop-and-wait lane during a
+single grant. The same script checks that foreign traffic cannot change
+the lane, that the saved answer is returned on retry without dispatch,
+that an older operation cannot dispatch again, and that a failed call
+fences the session. Admission, fresh ordinals, stable tag identity and
+storage outcomes are inputs, not proofs of the Rust parser, BLAKE3 or
+safe grant replacement across restarts.
+
 The same script checks [SectorWindow.v](SectorWindow.v) for the
 [Linux card peer](../../gateware/frame/replay/rtl_join/named.rs).
 `covered_window` uses `write_exact` and a whole-block capacity to bound

@@ -287,8 +287,19 @@ gateware/frame/linux/check.sh "/boot/vmlinuz-$release" \
     "/lib/modules/$release/kernel/fs/fuse/virtiofs.ko.zst"
 ```
 
-The script first disconnects a live mount. The peer must report an error
-instead of exporting the Pools cleanly. It then runs a [contention test](linux/contention.h)
+By default each link carries one Ethernet frame per local `SOCK_SEQPACKET`
+message. To exercise Linux Ethernet forwarding, run the same command with
+`--tap` before the kernel path. First have the test supervisor create a
+private network namespace with two isolated bridges. On one bridge put
+`blkcard` and `blkpool`, on the other `fscard` and `fspool`. Bring all
+four TAP devices and both bridges up. Assign the TAP devices to the test
+user. Disable address configuration, including IPv6 autoconfiguration,
+and don't attach a host NIC. [The TAP launcher](linux/tap.py) opens only
+these four ports. The guest, card and both peers still run unprivileged.
+
+The script first disconnects each manager during a live grant. Each peer
+must report an error instead of exporting its Pool cleanly. It then runs a
+[contention test](linux/contention.h)
 on the same executable. All three queues stage different 8 KiB inputs
 in the last MiB of DDR. The test resets each function during a pending
 write while the other continues. It also resets both during readback.
@@ -304,9 +315,13 @@ own MAC to accept all 672 bytes. The block reset must finish even while
 file TX remains stalled. Both sessions must stay fenced. Look for
 `PASSED independent MAC drain`.
 
-The guest has no host disk or network device. The [Linux storage
-peer](replay/rtl_join/named.rs) creates two temporary file-backed Pools.
-Each has its own import lock, named dataset and lifetime:
+The guest has no host disk or network device. For each function, the
+[launcher](linux/boot.py) starts a separate [storage process](replay/rtl_join/named.rs)
+with a temporary file-backed Pool. Each process has its own import lock,
+Ethernet descriptor and private management socket. The board model drops
+the first terminal write acknowledgment on each link. The card must retry
+the identical frame and get the identical answer without a second write.
+Look for `PASSED identical terminal write retries on both MACs`.
 
 - Block exports `cardblk/disk`. Linux writes 4 KiB, flushes and reads it
   back, then overwrites sectors 7 and 8 across a block boundary and writes
@@ -326,13 +341,51 @@ driver resets the device. The peer drops each old owner and reimports the
 Pool. The guest checks the surviving name, mode, link count, size, missing
 temporary name and both payloads without rewriting them. Both mounts must
 finish `DESTROY`. The board must report that both MACs drained. A dropped
-connection without that confirmation is an error. Expect two lines that
-start with `PASSED Linux` and a zero exit status.
+connection without that confirmation is an error. Expect `PASSED Linux`
+from both owners and the guest, and a zero exit status.
 
 Both functions share one fixed guest RAM object. The test excludes the
 first MiB from DMA. It doesn't test IOMMU translation, migration, hostile
 guests or PCIe link timing. The card clock pauses while the owners process
 frames. Don't use this boot as a throughput or board result.
+
+### Serve a named dataset on a private link
+
+The [storage library](peer/src/lib.rs) serves both card ports:
+[block](peer/src/block.rs) and
+[filesystem](peer/src/file.rs). Both replays use these decoders. Enable
+`named-pool` on Linux to use [the named owners](peer/src/named.rs).
+The library doesn't depend on a simulator, open network interfaces,
+allocate session numbers or expose a management command.
+
+1. Reserve one [frame descriptor](peer/src/link.rs) and a private local
+   management stream per owner. The former reads and writes whole Ethernet
+   frames without FCS or extra headers, for example `IFF_TAP | IFF_NO_PI`
+   without a vnet header. Only this owner may use the descriptors.
+2. Set `Target` to the admitted Pool UUID, roster, lock and metadata
+   directories, dataset path and ID, and minimum generation. Use the same
+   import lock directory as other owners. `serve_volume` requires an
+   exclusive writable 4 KiB volume. `serve_filesystem` takes a root
+   authentication key and a fixed local UID and GID. Each call owns one
+   standalone Pool import for one session. These aren't clustered exports.
+3. In `ready`, use the checked generation and, for block, the exact
+   capacity and serial. [Program the card](#provision-the-card-from-litex)
+   over a trusted path. Return the matching `Grant` with a fresh key,
+   session, attachment and distinct unicast addresses. Never transmit
+   grant material on the storage link. The test passes it through a local
+   socket, not a persistent management service.
+4. After card drain, write `D` to the management stream. A clean file
+   handback also requires a completed `DESTROY`. Wait for the serving call
+   to return before replacing the owner. On loss, close management even
+   if the Ethernet descriptor doesn't report link status. Recover the
+   selected root before granting another session. Don't replay an
+   uncertain operation on the replacement.
+
+A lane saves one answer. A valid retry of the final write can still name
+its **old** generation. Authenticate it before looking in the cache, then
+return the saved answer before comparing generations. [The lane model](../../proofs/guest-queue/CardPeer.v)
+assumes authenticated tags identify requests. It doesn't prove the Rust
+parser or durable session allocation.
 
 ### Execute a block request
 
@@ -343,7 +396,7 @@ from the same attachment before enabling the function. The card returns the
 negotiated flush policy before issuing a storage command. Invalid requests
 return an error status. Invalid descriptor chains fence the function.
 
-The card sends checked writes and flushes to the [storage peer](replay/rtl_join/peer.rs).
+The card sends checked writes and flushes to the [storage peer](peer/src/block.rs).
 It accepts read sectors into DDR only after authentication. It publishes
 read data only after the whole request passes the DDR check. A timeout
 can mean that a write committed and the reply was lost.
@@ -619,7 +672,7 @@ fences the file session. A function reset alone cannot clear `file_fenced`.
 [Replace the file session](#install-or-replace-a-storage-session) for both
 queues together. Block traffic may continue.
 
-The [test peer](replay/rtl_join/file_peer.rs) checks the authenticated
+The [file peer](peer/src/file.rs) checks the authenticated
 packets and caches the last answer on each lane. The [Linux boot](#boot-linux-against-the-litex-card)
 passes each complete FUSE message directly to the named Pool dispatcher
 used by `tidefsctl filesystem guest`. The storage peer never sees guest

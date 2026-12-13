@@ -21,7 +21,32 @@ def stop(child):
     child.wait()
 
 
-def boot(kernel, initrd, card, peer):
+def disconnect(peer):
+    # Keep the MAC connected. Management EOF alone must refuse handback.
+    for kind in ('file', 'block'):
+        with ExitStack() as stack:
+            wire, ethernet = socket.socketpair(type=socket.SOCK_SEQPACKET)
+            manager, local = socket.socketpair()
+            for sock in (wire, ethernet, manager, local):
+                stack.enter_context(sock)
+            child = sp.Popen([peer, '--linux-' + kind], stdin=ethernet, stdout=local,
+                             stderr=sp.PIPE, start_new_session=True)
+            stack.callback(stop, child)
+            local.close()
+            manager.settimeout(120)
+            if len(manager.recv(68, socket.MSG_WAITALL)) != 68:
+                raise SystemExit(f'{kind}: no grant before disconnect')
+            manager.close()
+            _, errors = child.communicate(timeout=120)
+            if not child.returncode or b'card disconnected before handback' not in errors:
+                sys.stderr.buffer.write(errors)
+                raise SystemExit(f'{kind}: disconnect not refused')
+            print(f'PASSED {kind} disconnect refused before handback', flush=True)
+
+
+def boot(kernel, initrd, card, peer, *links):
+    if links and len(links) != 4:
+        raise SystemExit('expected four private TAP descriptors or none')
     with ExitStack() as stack:
         def launch(args, **kw):
             child = sp.Popen(args, start_new_session=True, **kw)
@@ -30,13 +55,22 @@ def boot(kernel, initrd, card, peer):
 
         blk, blk_vm = socket.socketpair()
         fs, fs_vm = socket.socketpair()
-        owner, wire = socket.socketpair()
-        sockets = (blk, blk_vm, fs, fs_vm, owner, wire)
+        block_owner, block_control = socket.socketpair()
+        file_owner, file_control = socket.socketpair()
+        if links:
+            # Supervisor-provisioned TAP pairs without packet or vnet headers.
+            net, disk, files, mount = [os.fdopen(int(fd), 'r+b', buffering=0, closefd=False) for fd in links]
+        else:
+            net, disk = socket.socketpair(type=socket.SOCK_SEQPACKET)
+            files, mount = socket.socketpair(type=socket.SOCK_SEQPACKET)
+        sockets = (blk, blk_vm, fs, fs_vm, block_owner, block_control, file_owner, file_control,
+                   net, disk, files, mount)
         for sock in sockets:
             stack.enter_context(sock)
-        storage = launch([peer, '--linux'], stdin=owner, stdout=owner)
-        board = launch([card, str(blk.fileno()), str(fs.fileno())], stdin=wire, stdout=wire,
-                       pass_fds=(blk.fileno(), fs.fileno()))
+        volume = launch([peer, '--linux-block'], stdin=disk, stdout=block_owner)
+        filesystem = launch([peer, '--linux-file'], stdin=mount, stdout=file_owner)
+        fds = tuple(sock.fileno() for sock in (blk, fs, net, files, block_control, file_control))
+        board = launch([card, *map(str, fds)], stdin=sp.DEVNULL, pass_fds=fds)
         serial = stack.enter_context(tempfile.TemporaryFile())
         vm = launch(['qemu-system-x86_64', '-machine', 'pc,accel=kvm,memory-backend=ram',
                      '-object', 'memory-backend-memfd,id=ram,share=on,size=256M',
@@ -52,15 +86,16 @@ def boot(kernel, initrd, card, peer):
         # The full directory workload crosses the cycle model for each
         # lookup, including revalidation on both sides of a rename.
         deadline = time.monotonic() + 1800
+        children = (board, volume, filesystem, vm)
         try:
-            while any(p.poll() is None for p in (vm, board, storage)):
-                for p in (board, storage, vm):
+            while any(p.poll() is None for p in children):
+                for p in children:
                     if p.poll():
                         raise SystemExit(f'{p.args[0]} exited {p.returncode}')
                 if time.monotonic() > deadline:
                     raise SystemExit('Linux card test timed out')
                 time.sleep(0.1)
-            if any(p.returncode for p in (vm, board, storage)):
+            if any(p.returncode for p in children):
                 raise SystemExit('guest, card or storage owner failed')
         finally:
             log = os.pread(serial.fileno(), 1 << 20, 0)
@@ -70,4 +105,7 @@ def boot(kernel, initrd, card, peer):
 
 
 if __name__ == '__main__':
-    boot(*sys.argv[1:])
+    if sys.argv[1:2] == ['--disconnect']:
+        disconnect(sys.argv[2])
+    else:
+        boot(*sys.argv[1:])

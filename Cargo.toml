@@ -149,6 +149,7 @@ members = [
   "crates/tidefs-compression",
   "crates/tidefs-frame",
   "crates/tidefs-canonical-frame",
+  "gateware/frame/peer",
   "gateware/frame/replay",
   "crates/tidefs-guest-ring",
   "crates/tidefs-guest-volume",

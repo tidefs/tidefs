@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <unistd.h>
 
 using Card = Vtidefs_ddr_sim;
 using namespace std;
@@ -18,26 +19,87 @@ static void require(bool valid, const char *why) {
     if (!valid) throw runtime_error(why);
 }
 
-// The peer's text protocol puts the lowest wire lane last.
-static vector<uint8_t> receive() {
-    string kind, hex;
-    cin >> kind >> hex;
-    require(kind == "frame" && (hex.size() == 320 || hex.size() == 1344) &&
-            hex.find_first_not_of("0123456789abcdef") == string::npos, "bad peer response");
-    vector<uint8_t> frame;
-    for (size_t i = hex.size(); i; i -= 2)
-        frame.push_back(stoul(hex.substr(i-2, 2), nullptr, 16));
-    return frame;
-}
-
+// Two dedicated MAC links. Management uses separate, private streams:
+// the card cannot program its grants from an Ethernet packet.
 struct Mac {
+    int ethernet = -1, manager = -1;
+    array<uint32_t, 8> key{};
+    vector<uint8_t> lost, saved;
+    bool writing = false, retried = false;
+
+    void grant(bool files, uint64_t &generation, uint64_t &sectors, array<uint32_t, 5> &serial,
+               bool initial) {
+        // Test harness only: little-endian generation, sectors, serial, session key.
+        uint8_t bytes[68];
+        for (size_t i = 0; i < sizeof bytes;) {
+            auto n = read(manager, bytes+i, sizeof bytes-i);
+            require(n > 0, "lost management grant");
+            i += n;
+        }
+        uint64_t next, size;
+        memcpy(&next, bytes, 8);
+        memcpy(&size, bytes+8, 8);
+        require(next && next >= generation, "regressed attachment");
+        generation = next;
+        if (!files) {
+            require(size && (initial || (sectors == size && !memcmp(serial.data(), bytes+16, 20))),
+                    "changed volume identity");
+            sectors = size;
+            memcpy(serial.data(), bytes+16, 20);
+        }
+        require(memcmp(key.data(), bytes+36, 32), "reused session key");
+        memcpy(key.data(), bytes+36, 32);
+    }
+    void drain() const {
+        require(drained() && retried && lost.empty(), "missing MAC retry or unfinished handback");
+        require(write(manager, "D", 1) == 1, "lost handback");
+    }
+    void transfer(bool files) {
+        require(write(ethernet, request.data(), request.size()) == ssize_t(request.size()),
+                "short MAC transmission");
+        // The cycle model waits for the owner at the frame boundary. It
+        // measures neither physical line rate nor host scheduling latency.
+        vector<uint8_t> reply(673);
+        for (unsigned skipped = 0;; ++skipped) {
+            auto n = read(ethernet, reply.data(), reply.size());
+            require(n > 0, "lost MAC descriptor");
+            if (n >= 14 && reply[12] == 0x88 && reply[13] == 0xb5) {
+                require(n == 160 || n == 672, "bad storage response length");
+                reply.resize(n);
+                break;
+            }
+            // A Linux bridge can emit unrelated multicast frames. Don't
+            // consume a pending storage response on another EtherType.
+            require(skipped < 16, "too many unrelated MAC frames");
+            if (n >= 14) cerr << "Ignored non-storage frame length " << n
+                              << " type " << ((reply[12] << 8) | reply[13]) << endl;
+        }
+        bool priority = files && request[20] == 'H';
+        if (!priority && !retried && request[62] == 1) {
+            if (!request[60] && !request[61])
+                writing = !files || (request.size() == 672 && request[132] == 16);
+            if (writing && (reply[63] & 2)) {
+                // Withhold the first terminal write acknowledgment. The
+                // RTL, not this model, must request the same sector again.
+                if (lost.empty()) {
+                    lost = request;
+                    saved = reply;
+                    return;
+                }
+                require(lost == request && saved == reply, "changed write retry");
+                lost.clear(); saved.clear(); retried = true;
+            }
+        }
+        require(replies.size() < 2, "too many pending MAC replies");
+        replies.push_back(move(reply));
+    }
     vector<uint8_t> request;
     deque<vector<uint8_t>> replies;
     size_t cursor = 0;
     unsigned packets = 0;
 
     bool drained() const { return request.empty() && replies.empty() && !cursor; }
-    void transmit(const char *port, bool valid, bool ready, uint64_t data, unsigned keep, bool last) {
+    void transmit(bool files, bool online, bool valid, bool ready, uint64_t data, unsigned keep, bool last) {
         require(valid || request.empty(), "gap in TX frame");
         if (!valid || !ready) return;
         require(keep == 255 && request.size() < 672, "bad TX lanes");
@@ -46,13 +108,8 @@ struct Mac {
         require(request.size() == 160 || request.size() == 672, "short frame");
         // A disconnected MAC can still drain its client interface. Do not
         // send a test frame to a peer after the link has gone down.
-        if (port) {
-            cout << port << " valid ";
-            for (auto i = request.rbegin(); i != request.rend(); ++i) printf("%02x", *i);
-            cout << endl;
-            require(replies.size() < 2, "too many pending MAC replies");
-            replies.push_back(receive());
-        } else require(request.size() == 672, "lost a partial write on link failure");
+        if (online) transfer(files);
+        else require(request.size() == 672, "lost a partial write on link failure");
         request.clear();
         ++packets;
     }
@@ -135,14 +192,8 @@ struct Board {
         c.cpl_valid = c.cpl_failed = 0;
     }
     void attach() {
-        string name, id;
-        cin >> name >> hex >> sectors >> generation[0] >> id;
-        require(name == "attach" && id.size() == 40, "no block attachment");
-        for (int i = 0; i < 5; ++i)
-            serial[i] = stoul(id.substr(32-8*i, 8), nullptr, 16);
-        cout << "mount 1" << endl;
-        cin >> name >> generation[1];
-        require(name == "mounted" && generation[1], "no file attachment");
+        net.grant(false, generation[0], sectors, serial, true);
+        file.grant(true, generation[1], sectors, serial, true);
     }
     // One Wishbone Classic transaction. Sample the result before the
     // terminating edge. A rejected operation must not return any data.
@@ -173,7 +224,8 @@ struct Board {
         unsigned start = files ? 48 : 32;
         program(start, session[files]); program(start+1, session[files] >> 32);
         program(start+2, generation[files]); program(start+3, generation[files] >> 32);
-        for (int i = 4; i < 12; ++i) program(start+i, files ? 0x64646464 : 0x73737373);
+        auto &port = files ? file : net;
+        for (int i = 0; i < 8; ++i) program(start+4+i, port.manager < 0 ? 1 : port.key[i]);
         program(start+12, 1);
         uint64_t seen = read_word(start+14);
         seen |= uint64_t(read_word(start+15)) << 32;
@@ -261,10 +313,10 @@ struct Board {
             if (edge == fr) file.drive(c.file_rx_valid, c.file_rx_data, c.file_rx_last);
             c.eval();
             if (edge == nt)
-                net.transmit(c.net_online ? "packet" : nullptr, c.net_tx_valid, c.net_tx_ready,
+                net.transmit(false, c.net_online, c.net_tx_valid, c.net_tx_ready,
                              c.net_tx_data, c.net_tx_keep, c.net_tx_last);
             if (edge == ft)
-                file.transmit(c.file_online ? "file" : nullptr, c.file_tx_valid, c.file_tx_ready,
+                file.transmit(true, c.file_online, c.file_tx_valid, c.file_tx_ready,
                               c.file_tx_data, c.file_tx_keep, c.file_tx_last);
             require(!(edge == nr && c.net_rx_drop) && !(edge == fr && c.file_rx_drop),
                     "lost a storage reply in the MAC bridge");
@@ -308,10 +360,10 @@ struct Board {
             if (manage(true, files ? 61 : 45, 1, unused)) break;
         require((read_word(31) & 7) == (files ? 3 : 5), "isolated retirement");
         require((files ? file : net).drained(), "MAC still active at replacement");
-        cout << (files ? "mount " : "bind ") << ++session[files] << endl;
-        string name;
-        cin >> name >> generation[files];
-        require(name == (files ? "mounted" : "bound") && generation[files], "no new grant");
+        auto &port = files ? file : net;
+        port.drain();
+        ++session[files];
+        port.grant(files, generation[files], sectors, serial, false);
         install(files);
         if (files) resetting_file = false;
         cerr << "Replaced " << (files ? "file" : "block") << " session " << session[files] << endl;
@@ -376,7 +428,14 @@ struct Board {
         require(file.drained() && net.drained(), "MAC still active at shutdown");
         c.final();
         // A dropped simulator socket alone is not a clean handback.
-        cout << "drained" << endl;
+        net.drain(); file.drain();
+        // Keep both frame descriptors open through handback. In particular
+        // SOCK_SEQPACKET EOF must not race the control byte. boot.py also
+        // requires a clean exit from each storage process.
+        uint8_t extra;
+        for (auto *port : {&net, &file})
+            require(read(port->manager, &extra, 1) == 0, "unexpected final grant");
+        cerr << "PASSED identical terminal write retries on both MACs" << endl;
     }
 };
 
@@ -387,8 +446,10 @@ int main(int argc, char **argv) try {
         contention();
         return 0;
     }
-    require(argc == 3, "expected two PCI proxy sockets");
+    require(argc == 7, "expected two PCI proxies, two MACs and two management streams");
     Board board;
+    board.net.ethernet = stoi(argv[3]); board.file.ethernet = stoi(argv[4]);
+    board.net.manager = stoi(argv[5]); board.file.manager = stoi(argv[6]);
     board.attach();
     board.power_on();
     board.run(stoi(argv[1]), stoi(argv[2]));

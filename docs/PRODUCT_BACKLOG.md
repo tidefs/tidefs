@@ -48704,12 +48704,22 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: connect the card to independent storage peers.**
-Move the block and file packet handlers out of `gateware/frame/replay`
-into a shared TideFS carrier. Bind each to an explicitly admitted named
-Pool dataset, independent of the simulator. Exercise both MACs across
-separate Ethernet links, including loss and recovery. The test grants,
-fixed keys and temporary Pools in the Linux boot must stay test-only.
+**Taken — FPGA gateware maintainer: keep the other guest device live on link failure.**
+Remove the blocking peer wait from `gateware/frame/linux/card.cpp`.
+Drive Linux I/O on one function while the other link withholds replies.
+Check the failing function's fence, independent progress and safe owner
+replacement. Don't restart the guest or replay an uncertain write.
+
+The [shared card peer](../gateware/frame/README.md#serve-a-named-dataset-on-a-private-link)
+now serves explicitly admitted named datasets without a simulator API.
+Linux drove separate owner processes over two isolated TAP bridges. Each
+link lost a terminal write acknowledgment. The card retried the same
+frame, got the saved answer, and neither owner repeated a write. Both
+Pools reopened after independent session replacement. Both owners refused
+management EOF instead of exporting cleanly. The [retry model](../proofs/guest-queue/CardPeer.v)
+assumes authenticated request identity. The simulated clocks still pause
+for peer calls. The test allocates temporary Pools and fresh keys. Durable
+provisioning, product control integration and physical links remain open.
 
 The [local LiteX bus](../gateware/frame/README.md#provision-the-card-from-litex)
 reduces the configuration and status interface from 1,775 to 84 bits. The card locks its resource map until cold reset. The

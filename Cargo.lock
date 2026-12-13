@@ -2564,6 +2564,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "tidefs-card-peer"
+version = "0.421.0"
+dependencies = [
+ "blake3",
+ "rustix",
+ "tidefs-guest-ring",
+ "tidefs-guest-volume",
+ "tidefs-local-filesystem",
+ "tidefs-local-member",
+ "tidefs-local-object-store",
+ "tidefs-pool-import",
+ "tidefs-pool-runtime",
+ "tidefs-posix-filesystem-adapter-daemon",
+]
+
+[[package]]
 name = "tidefs-checksum-tree"
 version = "0.421.0"
 dependencies = [
@@ -2957,6 +2973,7 @@ dependencies = [
  "blake3",
  "tempfile",
  "tidefs-canonical-frame",
+ "tidefs-card-peer",
  "tidefs-dataset-lifecycle",
  "tidefs-dataset-properties",
  "tidefs-guest-ring",
@@ -2966,7 +2983,6 @@ dependencies = [
  "tidefs-local-object-store",
  "tidefs-pool-import",
  "tidefs-pool-runtime",
- "tidefs-posix-filesystem-adapter-daemon",
  "vm-memory",
 ]
 

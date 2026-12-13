@@ -62,7 +62,7 @@ pub(crate) fn run(
                      output: &mut dyn BufRead|
      -> Result<(), Box<dyn std::error::Error>> {
         let generation = disk.flush()?.generation.get();
-        peer.bind(1, generation);
+        peer.bind(1, generation, serial);
         attach(input, disk.capacity(), generation, serial)?;
 
         let mut export = None;
@@ -100,7 +100,7 @@ pub(crate) fn run(
             }
             if let ["bind", session] = &fields[..] {
                 let generation = disk.flush()?.generation.get();
-                peer.bind(session.parse()?, generation);
+                peer.bind(session.parse()?, generation, serial);
                 writeln!(input, "bound {generation:x}")?;
                 continue;
             }
@@ -139,7 +139,7 @@ pub(crate) fn run(
                     volume: &mut disk,
                     generation: peer.generation(),
                 };
-                let mut response = peer.exchange(&mut member, serial, &bytes)?.to_vec();
+                let mut response = peer.exchange(&mut member, &bytes)?.to_vec();
                 peer::alter(&mut response, cut);
                 response
             };

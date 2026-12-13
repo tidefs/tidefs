@@ -1,0 +1,36 @@
+[package]
+name = "tidefs-card-peer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+authors.workspace = true
+description = "Storage endpoints for the two TideFS LiteX card MACs"
+
+[dependencies]
+blake3 = { version = "=1.5.5", default-features = false, features = ["pure"] }
+tidefs-guest-ring = { path = "../../../crates/tidefs-guest-ring" }
+tidefs-guest-volume = { path = "../../../crates/tidefs-guest-volume" }
+
+[features]
+named-pool = [
+    "dep:tidefs-local-filesystem",
+    "dep:tidefs-local-member",
+    "dep:tidefs-local-object-store",
+    "dep:tidefs-pool-import",
+    "dep:tidefs-pool-runtime",
+    "dep:tidefs-posix-filesystem-adapter-daemon",
+]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["event"] }
+tidefs-local-filesystem = { workspace = true, optional = true }
+tidefs-local-member = { path = "../../../crates/tidefs-local-member", optional = true }
+tidefs-local-object-store = { workspace = true, optional = true }
+tidefs-pool-import = { workspace = true, optional = true }
+tidefs-pool-runtime = { workspace = true, optional = true }
+tidefs-posix-filesystem-adapter-daemon = { workspace = true, optional = true }
