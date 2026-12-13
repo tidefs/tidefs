@@ -528,17 +528,30 @@ candidate write must sync without a caller retry. Use `exhaust` on the
 candidate to fail both attempts: the write must return EIO without
 selecting an inventory, and reopen must show the exact predecessor.
 
-## Preserve a ready checkpoint against a late clean FLUSH
+## Give the reserved checkpoint priority over a clean FLUSH
 
-Use the `terminal-hole` instrumentation and run with `--hold-volume-leaf
---exhaust-while-pinned --resume-at 220 --mapped-hole --terminal-hole overlap`.
-The extra volume holds a clean export. Its first FLUSH must complete while
-the read pin is held. When the pin drops but the reserved turn is still held
-before retaking the owner, send another clean FLUSH. With `--late-clean-flush
-admit`, the baseline reaches the actual member barrier. Use
-`--late-clean-flush defer` on the candidate: the late FLUSH must wait until
-the turn is released. The boundary write must sync without a caller retry,
-and all three volumes must reopen exactly.
+Instrument with `instrument-leaf-wake.py SOURCE deadline`. Run with
+`--hold-volume-leaf --primary-blocks 8 --exhaust-while-pinned --resume-at 220`.
+The extra volume holds a clean export. After the writer reserves the turn,
+send a clean FLUSH while the read pin is still held.
+
+- On the pin-free-only baseline, use `--zeroout timeout --expired-turn
+  wake-overlap`. Hold the clean FLUSH's actual member sync and release the
+  read pin. The write still returns `ENOSPC` and all volumes reopen at the
+  predecessor.
+- On the candidate, use `--zeroout resume --expired-turn drain-resume`.
+  The clean FLUSH must not enter the member barrier while the pin is held.
+  Release the pin and check that the original zeroout syncs without another
+  ioctl. Check all three volumes and the mapped zeroed tail after reopen.
+- Use `--zeroout timeout --expired-turn drain-timeout` on the candidate to
+  hold the pin past expiry. The FLUSH must then enter its real barrier,
+  with the selector unchanged and the predecessor exact on reopen.
+
+For the earlier pin-free case, use `terminal-hole` instrumentation with
+`--hold-volume-leaf --exhaust-while-pinned --resume-at 220 --mapped-hole
+--terminal-hole overlap --late-clean-flush defer` on the candidate.
+`--late-clean-flush admit` is the historical control before the pin-free
+rule: it admits one clean FLUSH while pinned and another after pin release.
 
 ## Zero a mapped range at the append limit
 
@@ -560,14 +573,14 @@ acknowledged data. Use `--zeroout early-refusal` on the older build to
 reproduce immediate refusal. These checks cover admission and clean reopen,
 not physical power loss or performance parity.
 
-To hold a clean FLUSH's member sync across the deadline, instrument the
+For the historical baseline that admitted FLUSH during drain, instrument the
 disposable source with `instrument-leaf-wake.py SOURCE read`. Run the
 same timeout probe with `--resume-at 220 --expired-turn overlap`. The
 third volume used for the clean FLUSH moves the append limit to 220.
 Use `--expired-turn wait` on the baseline. Both runs must preserve the
 selector during the hold and reopen all three volumes exactly.
 
-To release the read pin before expiry while the clean FLUSH still holds
+On that historical baseline, to release the read pin while a clean FLUSH holds
 the Pool lock, instrument with `instrument-leaf-wake.py SOURCE deadline`
 and use `--expired-turn wake-overlap`. The original `BLKZEROOUT` must
 return `ENOSPC` during the held sync and reopen the predecessor. With
