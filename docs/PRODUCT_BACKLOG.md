@@ -3126,16 +3126,14 @@ refuses without a live owner, leaves the old host key and member unchanged,
 and does not create an absent host keystore. Live dispatch and encrypted Pool
 creation are unchanged.
 
-**Taken — snajpagent 1c37, key command authority registry.** Match the
-operator registry and generated authorization table to the existing live-owner
-requirement for filesystem and volume `seal-key` and `pool rotate-key`.
-Verify the registry and its documentation without changing dispatch, key
-storage, or mounted encryption support.
-
-**Taken — snajpagent 1c37, local `filesystem guest` admission entry.**
-Restore the full-feature command registry and the local-only guard for this
-existing virtiofs command. Verify refusal before Pool access; leave peer and
-RAM validation, the guest transport, and storage behavior unchanged.
+**The command registry reflects live key authority and local guest admission.**
+Filesystem and volume `seal-key` and `pool rotate-key` report that explicit
+devices identify a live owner, not an offline write route. `filesystem guest`
+checks locality before receiving the VMM handoff. On Linux, an injected
+missing process identity refused before handoff; a normal local invocation
+still reached the existing handoff check. Full-feature authorization tests
+passed, and all 127 rows reported by `diag --json` matched the three authority
+tables. Key dispatch, guest transport and storage behavior are unchanged.
 
 **FUSE startup has no detached passphrase verifier.** Neither `pool import`
 nor the selected-root fixture accepted passphrase or salt flags; only an
@@ -24586,9 +24584,9 @@ After drain, the command changed the count without replacing any slot
 inode. A bypassed attachment stayed uncached; a new peer reader reused
 the slot and served a warm read without RXE payload. The writer still
 needed committed reader and source returns. The command changes only an
-existing, preprovisioned policy; it does not resize live caches. Keep it
-off `master`: the full-feature command registry check reports missing
-admission metadata for the existing `filesystem guest` command.
+existing, preprovisioned policy; it does not resize live caches. The then-failing
+full-feature registry lacked `filesystem guest` admission; that registry check
+now passes on `master`. The experiment remains off `master` and unreleased.
 
 Configured host RAM admission also refuses the entire `cache-ram`
 directory when it is mounted separately beneath `/run/tidefs`. On Linux
