@@ -127,11 +127,11 @@ fn writable_local_import_uses_one_to_one_replay_keys() {
             let mut owner = pool_import_owned_for_carrier(&paths, &locks, POOL, None).unwrap();
             drop(
                 owner
-                    .open_admitted_volume(&metadata, &options, AdmittedPoolOpen::VolumeProbe)
+                    .open_fixed_roster_pool(&metadata, &options, AdmittedPoolOpen::VolumeProbe)
                     .unwrap(),
             );
             let result =
-                owner.open_admitted_volume(&metadata, &options, AdmittedPoolOpen::Writable);
+                owner.open_fixed_roster_pool(&metadata, &options, AdmittedPoolOpen::Writable);
             if colliding {
                 assert!(matches!(result, Err(error) if error.to_string().contains(AMBIGUOUS)));
                 assert_eq!(members.each_ref().map(|p| digest(p)), before);

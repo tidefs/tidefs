@@ -79,7 +79,7 @@ pub(super) fn run(raw_target: &str, devices: &[PathBuf], socket: PathBuf) -> Res
     // The local backend owns all I/O in this process and lends no reusable
     // kernel block device or provider FD to its peer. Never recover a stale
     // ublk carrier claim as an ordinary guest owner.
-    let mut owner = tidefs_pool_import::pool_import_owned_for_block_service(
+    let mut owner = tidefs_pool_import::pool_import_owned_for_fixed_roster(
         devices,
         Path::new("/run/tidefs/import"),
         config.pool_uuid,
@@ -91,7 +91,7 @@ pub(super) fn run(raw_target: &str, devices: &[PathBuf], socket: PathBuf) -> Res
     use tidefs_local_object_store::pool::AdmittedPoolOpen;
     let served = (|| {
         let (id, readonly) = {
-            let probe = super::open_admitted_volume(
+            let probe = super::open_fixed_roster_pool(
                 &mut owner, &meta, &options, AdmittedPoolOpen::VolumeProbe,
             )
             .map_err(|e| format!("inspect canonical Pool: {e}"))?;
@@ -100,7 +100,7 @@ pub(super) fn run(raw_target: &str, devices: &[PathBuf], socket: PathBuf) -> Res
                 .map_err(|e| e.to_string())?;
             (volume.dataset_id(), volume.export_read_only())
         };
-        let runtime = super::open_admitted_volume(
+        let runtime = super::open_fixed_roster_pool(
             &mut owner,
             &meta,
             &options,

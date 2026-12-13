@@ -389,7 +389,7 @@ impl PoolImportOwner {
     /// Open the requested view on the verified members, without resolving
     /// their paths again. Drop the probe before opening the serving view and
     /// drop the serving Pool before export. Writable serving has a fixed roster.
-    pub fn open_admitted_volume(
+    pub fn open_fixed_roster_pool(
         &mut self,
         metadata_dir: &Path,
         options: &StoreOptions,
@@ -831,9 +831,9 @@ pub fn pool_import_owned_for_filesystem_mount(
     )
 }
 
-/// Hold ordinary Pool custody without activating its labels. A block service
-/// admits its volume and any journal before activating labels.
-pub fn pool_import_owned_for_block_service(
+/// Hold ordinary Pool custody without activating labels. A fixed-roster
+/// writer validates its target before activation and exports the held members.
+pub fn pool_import_owned_for_fixed_roster(
     device_paths: &[PathBuf],
     lock_dir: &Path,
     expected_pool: [u8; 16],
@@ -4291,10 +4291,10 @@ mod tests {
             assert!(!stale.lock_path.exists());
             assert_eq!(fs::read(&path).unwrap(), before);
 
-            let owner = pool_import_owned_for_block_service(paths, &lock_dir, guid).unwrap();
+            let owner = pool_import_owned_for_fixed_roster(paths, &lock_dir, guid).unwrap();
             assert_eq!(owner.imported().config.state, PoolState::Active);
             assert!(matches!(
-                pool_import_owned_for_block_service(paths, &lock_dir, guid),
+                pool_import_owned_for_fixed_roster(paths, &lock_dir, guid),
                 Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == guid
             ));
             owner.export().unwrap();
@@ -6187,7 +6187,7 @@ mod tests {
         let original_digest = before(&held_path);
         let replacement_digest = before(&path);
         for view in [AdmittedPoolOpen::VolumeProbe, AdmittedPoolOpen::ReadOnly] {
-            let pool = owner.open_admitted_volume(&metadata_dir, &options, view).unwrap();
+            let pool = owner.open_fixed_roster_pool(&metadata_dir, &options, view).unwrap();
             assert!(pool.is_read_only());
             assert_eq!(pool.pool_guid(), guid);
             let (root, pending) = pool.read_canonical_root_for_open().unwrap();
@@ -6198,7 +6198,7 @@ mod tests {
         assert_eq!(before(&held_path), original_digest);
         assert_eq!(before(&path), replacement_digest);
 
-        let mut pool = owner.open_admitted_volume(&metadata_dir, &options, AdmittedPoolOpen::Writable).unwrap();
+        let mut pool = owner.open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::Writable).unwrap();
         assert_eq!(pool.pool_guid(), guid);
         assert!(!pool.is_read_only());
         assert_eq!(owner.imported().config.topology_generation, 0);
@@ -6221,7 +6221,7 @@ mod tests {
         let mut successor = pool_import_owned_for_carrier(
             std::slice::from_ref(&held_path), &lock_dir, guid, None,
         ).unwrap();
-        let pool = successor.open_admitted_volume(&metadata_dir, &options, AdmittedPoolOpen::ReadOnly).unwrap();
+        let pool = successor.open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::ReadOnly).unwrap();
         assert_eq!(pool.read_canonical_root_for_open().unwrap().0.as_deref(), Some(new_root.as_slice()));
         drop(pool);
         successor.export().unwrap();
@@ -6268,7 +6268,7 @@ mod tests {
             "terminal_handoff", 0, 1, PoolState::Exported,
         );
         let devices = std::slice::from_ref(&member);
-        let mut owner = pool_import_owned_for_block_service(devices, &lock_dir, uuid).unwrap();
+        let mut owner = pool_import_owned_for_fixed_roster(devices, &lock_dir, uuid).unwrap();
         owner.activate_admitted_labels().unwrap();
         let lock = lock_dir.join(hex_uuid(&uuid));
         let active = fs::read(&member).unwrap();
@@ -6294,7 +6294,7 @@ mod tests {
         let devices = std::slice::from_ref(&member);
         let lock = lock_dir.join(hex_uuid(&uuid));
         let before = fs::read(&member).unwrap();
-        let owner = pool_import_owned_for_block_service(devices, &lock_dir, uuid).unwrap();
+        let owner = pool_import_owned_for_fixed_roster(devices, &lock_dir, uuid).unwrap();
         let retained = owner.retain_member_io().unwrap();
         assert!(matches!(
             owner.release_for_recovery(),

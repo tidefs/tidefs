@@ -1172,7 +1172,7 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
                         Some((TcpListener::bind(addr).await?, server))
                     } else { None };
                     let pool_id = deploy.domain.pool;
-                    let mut owner = tidefs_pool_import::pool_import_owned_for_block_service(&devices, Path::new(IMPORT_DIR), pool_id)
+                    let mut owner = tidefs_pool_import::pool_import_owned_for_fixed_roster(&devices, Path::new(IMPORT_DIR), pool_id)
                         .map_err(|e| configuration_error("claim learner Pool", e))?;
                     let result = async {
                         let v = Voter::open_canonical(&state_dir, deploy.domain, 4, net.clone(), |read_only| {
@@ -1261,7 +1261,7 @@ fn rebuild_member_offline(
     let metadata_dir = state_dir.parent().expect("checked state parent");
     let pool_id = domain.pool;
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-    let mut owner = tidefs_pool_import::pool_import_owned_for_block_service(devices, Path::new(IMPORT_DIR), pool_id)
+    let mut owner = tidefs_pool_import::pool_import_owned_for_fixed_roster(devices, Path::new(IMPORT_DIR), pool_id)
         .map_err(|e| configuration_error("claim voter Pool", e))?;
     let result = runtime.block_on(Voter::rebuild_canonical_member(
         state_dir, domain, slot, net, |read_only| {
@@ -1323,7 +1323,7 @@ pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
             let service = TcpListener::bind(service_addr).await?;
             let source = source.map(frame_source::Binding::bind).transpose()?;
             let pool_id = domain.pool;
-            let mut owner = tidefs_pool_import::pool_import_owned_for_block_service(
+            let mut owner = tidefs_pool_import::pool_import_owned_for_fixed_roster(
                 &args.devices, Path::new(IMPORT_DIR), pool_id,
             )
             .map_err(|e| configuration_error("claim voter Pool", e))?;

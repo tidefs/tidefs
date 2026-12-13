@@ -691,13 +691,13 @@ fn attach_canonical(
     res.map(|_| ()).map_err(|e| e.to_string())
 }
 
-fn open_admitted_volume(
+fn open_fixed_roster_pool(
     owner: &mut tidefs_pool_import::PoolImportOwner,
     metadata_dir: &Path,
     options: &tidefs_local_object_store::StoreOptions,
     view: tidefs_local_object_store::pool::AdmittedPoolOpen,
 ) -> Result<tidefs_pool_runtime::PoolRuntime, String> {
-    let pool = owner.open_admitted_volume(metadata_dir, options, view)
+    let pool = owner.open_fixed_roster_pool(metadata_dir, options, view)
         .map_err(|error| error.to_string())?;
     tidefs_pool_runtime::PoolRuntime::open(pool).map_err(|error| error.to_string())
 }
@@ -858,7 +858,7 @@ fn handle_attach(
     use tidefs_local_object_store::pool::AdmittedPoolOpen;
     // Resolve access under the import claim without another member path
     // lookup. An inadmissible target must not cause recovery or reclamation.
-    let admission = open_admitted_volume(
+    let admission = open_fixed_roster_pool(
         &mut import_owner, &metadata_dir, &store_options, AdmittedPoolOpen::VolumeProbe,
     )
     .and_then(|probe| {
@@ -877,7 +877,7 @@ fn handle_attach(
         }
     };
 
-    let open = open_admitted_volume(
+    let open = open_fixed_roster_pool(
         &mut import_owner,
         &metadata_dir,
         &store_options,

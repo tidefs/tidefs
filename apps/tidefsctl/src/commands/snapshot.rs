@@ -18,7 +18,7 @@ use tidefs_local_filesystem::{
     SnapshotDescriptor, SnapshotKind, SnapshotRetentionPolicy, SnapshotRetentionReport,
     SnapshotSummary,
 };
-use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+use tidefs_local_object_store::{pool::AdmittedPoolOpen, PoolRedundancyPolicy, StoreOptions};
 use tidefs_pool_runtime::{
     PoolRuntime, VolumeCloneDestroyResult, VolumeCloneSummary, VolumeSnapshotDestroyResult,
     VolumeSnapshotSummary,
@@ -2272,51 +2272,156 @@ fn handle_bookmark_delete(args: SnapshotBookmarkDeleteArgs) {
 
 fn handle_hold(args: SnapshotHoldArgs) {
     let _guard = super::authz::require_local_only("snapshot hold");
-
-    let (pool, name) =
-        parse_named_snapshot_operands("hold", args.backing_dir.as_ref(), &args.operands);
-    let mut fs = open_filesystem_with_live_args(
-        args.backing_dir.as_ref(),
-        pool.as_deref(),
-        args.devices.as_deref(),
+    change_snapshot_hold(
         "hold",
-        RecoveryPolicy::default(),
-        super::live_owner::live_admin_args([("name", LivePoolAdminArg::String(name.clone()))]),
+        "held",
+        args.backing_dir.as_ref(),
+        args.devices.as_deref(),
+        &args.operands,
+        |fs, name| fs.hold_snapshot(name),
     );
-
-    match fs.hold_snapshot(&name) {
-        Ok(info) => {
-            println!("{info} held");
-        }
-        Err(err) => {
-            eprintln!("tidefsctl snapshot hold: failed to hold '{name}': {err}");
-            process::exit(1);
-        }
-    }
 }
 
 fn handle_release(args: SnapshotReleaseArgs) {
     let _guard = super::authz::require_local_only("snapshot release");
-
-    let (pool, name) =
-        parse_named_snapshot_operands("release", args.backing_dir.as_ref(), &args.operands);
-    let mut fs = open_filesystem_with_live_args(
-        args.backing_dir.as_ref(),
-        pool.as_deref(),
-        args.devices.as_deref(),
+    change_snapshot_hold(
         "release",
-        RecoveryPolicy::default(),
-        super::live_owner::live_admin_args([("name", LivePoolAdminArg::String(name.clone()))]),
+        "released",
+        args.backing_dir.as_ref(),
+        args.devices.as_deref(),
+        &args.operands,
+        |fs, name| fs.release_snapshot(name),
     );
+}
 
-    match fs.release_snapshot(&name) {
-        Ok(info) => {
-            println!("{info} released");
+fn change_snapshot_hold(
+    operation: &str,
+    reply: &str,
+    backing_dir: Option<&PathBuf>,
+    devices: Option<&[PathBuf]>,
+    operands: &[String],
+    change: impl FnOnce(&mut LocalFileSystem, &str) -> tidefs_local_filesystem::Result<HoldInfo>,
+) {
+    let (pool, name) = parse_named_snapshot_operands(operation, backing_dir, operands);
+    let live_args =
+        super::live_owner::live_admin_args([("name", LivePoolAdminArg::String(name.clone()))]);
+    let mutate = |fs: &mut LocalFileSystem| {
+        change(fs, &name).map_err(|error| format!("failed to {operation} '{name}': {error}"))
+    };
+    let result = if let Some(devices) = devices.filter(|devices| !devices.is_empty()) {
+        let pool = pool
+            .as_deref()
+            .expect("explicit devices require a Pool name");
+        change_exported_snapshot_hold(pool, devices, operation, live_args, mutate)
+    } else {
+        let mut fs = open_filesystem_with_live_args(
+            backing_dir,
+            pool.as_deref(),
+            None,
+            operation,
+            RecoveryPolicy::default(),
+            live_args,
+        );
+        mutate(&mut fs)
+    };
+    let info = result.unwrap_or_else(|error| volume_snapshot_exit(operation, error, false));
+    println!("{info} {reply}");
+}
+
+fn change_exported_snapshot_hold(
+    pool: &str,
+    devices: &[PathBuf],
+    operation: &str,
+    live_args: LivePoolAdminArgs,
+    change: impl FnOnce(&mut LocalFileSystem) -> Result<HoldInfo, String>,
+) -> Result<HoldInfo, String> {
+    let config = scan_device_pool_config(pool, devices, operation);
+    super::live_owner::route_or_refuse_active_for_uuid_with_args(
+        "snapshot",
+        operation,
+        pool,
+        config.pool_uuid,
+        config.state == tidefs_types_pool_label_core::PoolState::Active,
+        live_args.clone(),
+    );
+    let mut owner = match tidefs_pool_import::pool_import_owned_for_fixed_roster(
+        devices,
+        std::path::Path::new("/run/tidefs/import"),
+        config.pool_uuid,
+    ) {
+        Ok(owner) => owner,
+        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+            super::live_owner::route_imported_with_format_and_args(
+                "snapshot", operation, pool, pool_uuid, false, live_args,
+            )
         }
-        Err(err) => {
-            eprintln!("tidefsctl snapshot release: failed to release '{name}': {err}");
-            process::exit(1);
+        Err(error) => return Err(format!("pool import failed: {error}")),
+    };
+    let metadata_dir = super::offline_pool::metadata_dir("snapshot", operation, &config.pool_uuid);
+    let options = StoreOptions::default();
+    let preflight = (|| {
+        let read_only = owner
+            .open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::OfflineInspection)
+            .map_err(|error| format!("read-only Pool preflight failed: {error}"))?;
+        if read_only.config().name != pool {
+            return Err("opened member name no longer matches the requested Pool".into());
         }
+        let key = super::required_root_authentication_key(&format!("snapshot {operation}"))?;
+        LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), key)
+            .map_err(|error| format!("read-only filesystem preflight failed: {error}"))?;
+        Ok(key)
+    })();
+    let key = match preflight {
+        Ok(key) => key,
+        Err(error) => {
+            return match owner.export() {
+                Ok(()) => Err(error),
+                Err(release) => Err(format!("{error}; release refused import claim: {release}")),
+            }
+        }
+    };
+
+    // From writable recovery onward, do not cleanly export after an uncertain
+    // result. The ordinary claim is left for fresh recovery when we exit.
+    let recover = |error| {
+        format!("{error}; Pool not cleanly exported; reopen to establish the durable outcome")
+    };
+    let writable = owner
+        .open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::Writable)
+        .map_err(|error| recover(format!("writable Pool open failed: {error}")))?;
+    owner
+        .activate_admitted_labels()
+        .map_err(|error| recover(format!("activate Pool labels: {error}")))?;
+    let mut fs = LocalFileSystem::open_mounted_on_pool(
+        writable,
+        "root",
+        options,
+        LocalStorageAllocatorPolicy::default(),
+        key,
+        RecoveryPolicy::default(),
+    )
+    .map_err(|error| recover(format!("writable filesystem open failed: {error}")))?;
+    let result = change(&mut fs);
+    if fs.mutation_requires_reopen() {
+        return Err(recover(
+            result
+                .err()
+                .unwrap_or_else(|| "filesystem requires reopen".into()),
+        ));
+    }
+    let closed = fs
+        .close_mounted()
+        .map_err(|error| format!("close filesystem: {error}"));
+    drop(fs);
+    let finish = closed.and_then(|()| {
+        owner
+            .export()
+            .map_err(|error| format!("export Pool: {error}"))
+    });
+    match (result, finish) {
+        (result, Ok(())) => result,
+        (Ok(_), Err(error)) => Err(recover(error)),
+        (Err(error), Err(finish)) => Err(recover(format!("{error}; additionally {finish}"))),
     }
 }
 
