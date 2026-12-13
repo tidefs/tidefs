@@ -479,7 +479,7 @@ impl CopyService {
             r.bytes_consumed = (per * count + overhead) * BLOCK;
             r.has_more = true;
         } else {
-            let mut o = shared.lock().map_err(|_| Error::WriterFenced)?;
+            let o = shared.lock().map_err(|_| Error::WriterFenced)?;
             if self.stop.load(Ordering::Acquire) {
                 return Err(Error::WriterFenced);
             }
@@ -518,7 +518,14 @@ impl CopyService {
             copy.set_read_mirror(self.mirror.as_ref().filter(|m| m.read_fallback).cloned());
             let follow_mirror = (self.follow && self.mirror.is_some())
                 .then(|| (copy.mirror_cut(), copy.first_pack_start()));
-            o.install_pack_copy(copy)?;
+            // The candidate keeps the pack pins. Metadata checks need not
+            // hold the shared owner across I/O to the auxiliary tier.
+            drop(o);
+            let check_running = || crate::pack_s3::mirror_running(&self.stop);
+            let checked = copy.check_charges(check_running)?;
+            let mut o = shared.lock().map_err(|_| Error::WriterFenced)?;
+            check_running()?;
+            o.install_charge_checked_pack(checked)?;
             if let Some((cut, first)) = follow_mirror {
                 self.repairs.bind(cut, first);
             }
