@@ -1197,6 +1197,64 @@ fn offline_filesystem_destroy_keeps_member_writes_inside_the_claim() {
 }
 
 #[test]
+fn offline_volume_destroy_admits_the_exact_volume_before_writes() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "volume-destroy-claim");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let qualified = |name| format!("{}/{name}", pool.name);
+    for name in ["victim", "retained"] {
+        success(ctl().args(["volume", "create", &qualified(name), "--size", "1MiB", "--devices"])
+            .arg(&pool.member).output().unwrap());
+    }
+    success(ctl().args(["filesystem", "create", &qualified("file"), "--devices"])
+        .arg(&pool.member).output().unwrap());
+    let destroy = |name| {
+        let mut command = ctl();
+        command.args(["volume", "destroy", &qualified(name), "--devices"]).arg(&pool.member);
+        command
+    };
+    let digest = || {
+        blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize()
+    };
+    let before = digest();
+    let modified = || fs::metadata(&pool.member).unwrap().modified().unwrap();
+    let before_modified = modified();
+    for (name, reason) in [("missing", "does not exist"), ("file", "not a volume")] {
+        let refused = destroy(name).arg("--force").arg("--json").output().unwrap();
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
+        assert_eq!(digest(), before);
+        // Activation followed by export can restore the same label bytes.
+        assert_eq!(modified(), before_modified);
+    }
+    let members = std::slice::from_ref(&pool.member);
+    let entries = tidefs_pool_scan::scan_labels(members).unwrap();
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
+    tidefs_pool_import::with_exported_pool_inspection(
+        members, Path::new("/run/tidefs/import"), config.pool_uuid,
+        |_| {
+            let refused = destroy("victim").output().unwrap();
+            assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+            assert_eq!(digest(), before);
+            assert_eq!(modified(), before_modified);
+        },
+    ).unwrap();
+    let result = json(&mut destroy("victim"));
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["destroyed_entries"], 1, "{result}");
+    let status = json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member));
+    assert_eq!(status["state"], "EXPORTED", "{status}");
+    let catalog = json(ctl().args(["dataset", "list", "--pool", &pool.name, "--devices"]).arg(&pool.member));
+    let rows = catalog["items"].as_array().unwrap();
+    assert!(!rows.iter().any(|row| row["name"] == qualified("victim")), "{catalog}");
+    for name in ["retained", "file"] {
+        assert!(rows.iter().any(|row| row["name"] == qualified(name)), "{catalog}");
+    }
+}
+
+#[test]
 fn offline_pool_properties_read_a_block_only_catalog() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "block-only-properties");
