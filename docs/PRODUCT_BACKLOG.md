@@ -30982,6 +30982,20 @@ and checkpoint selection with session three. Mounted admission needs the raw
 planner to distinguish clean no-fit from an uncertain write, and to account
 for control records separately from the space held for ordinary data writes.
 
+**Mounted `generic/077` — check new bytes on the second copy.**
+The pinned test output alone does not establish sustained reuse: it does
+not require both copies to succeed. A companion on `tidefs/tidefs@ef5761fd`
+kept the same 256 MiB carrier, copy order, and file sizes but changed
+only the source bytes for the second copy. Strict fully replaced 142 of
+194 initially complete files; Writeback replaced 144. An independent
+check compared each acknowledged write prefix to the source for that
+pass and compared all 231 paths, including their inode and ACL, after
+clean export and fresh read-only import. The partial result was exact;
+reuse still failed. Require the second copy to restore the first copy's
+accepted length on every path with the new bytes, not just match its
+aggregate count. Keep the unmodified-source row and owner-loss checks
+separate.
+
 **Mounted `generic/077` — refresh parent link counts.**
 After the first copy, Writeback reported two directories with link count 2
 although their child directories required counts of 3 and 14. `mkdir` and
