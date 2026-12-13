@@ -792,7 +792,9 @@ fn route_dataset_devices<'a>(
     live_args: LivePoolAdminArgs,
 ) -> (&'a [PathBuf], tidefs_pool_scan::PoolConfig) {
     let Some(devs) = devices.filter(|devs| !devs.is_empty()) else {
-        super::live_owner::route_with_format_and_args("dataset", operation, pool, json, live_args);
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
+            "dataset", operation, pool, json, live_args,
+        );
     };
     let config = scan_device_pool_config(pool, devs, surface, json);
     // A live request passes the Pool UUID, not these paths. Check the
@@ -1828,7 +1830,7 @@ fn handle_list(args: DatasetListArgs, object_type: Option<DatasetTypeArg>) {
     {
         inspect_offline_catalog(&pool, devices, command, args.json, live_args)
     } else {
-        super::live_owner::route_with_format_and_args(
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
             "dataset", "list", &pool, args.json, live_args,
         )
     };
@@ -1904,7 +1906,7 @@ fn handle_resize(args: DatasetResizeArgs) {
         resize_exported_volume(&target, devices, size, args.json, live_args)
             .unwrap_or_else(|error| exit_dataset_error(command, error, args.json))
     } else {
-        super::live_owner::route_with_format_and_args(
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
             "dataset",
             "resize",
             &target.pool,
@@ -2939,7 +2941,7 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
 
     if object_type == DatasetTypeArg::Volume {
         let Some(devices) = args.devices.as_deref().filter(|devices| !devices.is_empty()) else {
-            super::live_owner::route_with_format_and_args(
+            super::live_owner::route_unique_reachable_owner_with_format_and_args(
                 "dataset", "destroy", &target.pool, args.json, live_args,
             );
         };
@@ -2980,7 +2982,7 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
     }
 
     let Some(devices) = args.devices.as_deref().filter(|devices| !devices.is_empty()) else {
-        super::live_owner::route_with_format_and_args(
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
             "dataset", "destroy", &target.pool, args.json, live_args,
         );
     };
