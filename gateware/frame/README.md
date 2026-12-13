@@ -277,22 +277,28 @@ establish any required storage guarantee before replying. This is the queue
 engine, not a PCIe endpoint or a storage backend.
 
 1. Bind a fixed, authorized `[base, limit)` mapping with `bind_valid` while
-   `stopped` is high. Select `block`, supply the three table addresses, a
-   power-of-two `slots` count up to 128 and the `start_cursor`. Protect
+   `stopped` is high. Set `block` for the block queue, `hiprio` for the
+   priority file queue, or neither for the ordinary file queue. Supply the
+   three table addresses, a power-of-two `slots` count up to 128 for the
+   standalone engine (64 on the card) and the `start_cursor`. Protect
    other queues' tables separately. The owner checks the used index before
    asserting `ready`.
 2. Assert `poll` when `ready` is high. An empty poll pulses `empty`. Otherwise
    the engine copies the direct chain and checks all extents before sending
    the request. The block layout allows a 16-byte header, up to 32 data
    segments of up to 4 KiB each in one direction, and a one-byte status. The
-   file layout allows up to 36 spans, starting with a 40-byte header or a
-   single 48-byte `FORGET`. The file service must check the opcode and sizes.
+   file layout allows up to 64 spans and 132 KiB in each direction. The
+   40-byte input header can cross spans. The ordinary queue needs at least
+   16 writable bytes. The priority queue accepts no writable bytes in the
+   TideFS forget-only profile. The file service must check the opcode and
+   sizes. This profile does not support `FUSE_INTERRUPT`.
 3. Accept the low `request_size` bytes on `request_valid && request_ready`
    through `request_last`. `input_bytes` includes the header. `capacity`
    excludes block status. Return `reply_length` and `reply_status` with
    `reply_valid`, then supply the low `output_size` bytes on each output
    handshake. Block success fills the grant exactly. A block error writes
-   only status. File replies may be shorter than the grant.
+   only status. An ordinary file reply includes a 16-byte header and may
+   be shorter than the grant. Return zero bytes for forgets.
 4. After `published`, poll again for notification suppression and more
    work. Use `interrupt`, not `published`, to notify the host. A DMA fault
    or malformed chain fences the queue. Assert `stop` to cancel, then wait

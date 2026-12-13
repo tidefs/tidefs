@@ -68,3 +68,19 @@ module interrupt_step(input clk, clear, published, polled, suppress,
     end
     assign transition = due==expected;
 endmodule
+
+// One saved FUSE span. Check the totals with independent full-width sums.
+// A prefix may end in the middle of either header. The last span may not.
+module file_span_check(input [31:0] size, input [17:0] input_bytes, capacity, reply_length,
+    input hiprio, writable, more, input [6:0] count, output exact);
+    wire allowed, fits;
+    tidefs_file_span dut(.*);
+    wire [32:0] incoming = {15'b0,input_bytes} + (writable ? 0 : {1'b0,size});
+    wire [32:0] outgoing = {15'b0,capacity} + (writable ? {1'b0,size} : 0);
+    wire direction = writable ? (!hiprio && incoming>=40) : capacity==0;
+    wire complete = incoming>=40 && (hiprio ? outgoing==0 : outgoing>=16);
+    wire valid = count<64 && size!=0 && direction && incoming<=135168 &&
+                 outgoing<=135168 && (more || complete);
+    wire sized = hiprio ? reply_length==0 : reply_length>=16 && reply_length<=capacity;
+    assign exact = allowed==valid && fits==sized;
+endmodule

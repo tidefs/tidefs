@@ -8,6 +8,7 @@ module queue_test;
   reg [63:0] base=GPA, limit=GPA+8192, desc=GPA, avail=GPA+256, used=GPA+512;
   reg [7:0] slots=8;
   reg [15:0] start_cursor=16'hffff;
+  wire hiprio=!block;
   wire stopped, ready, empty, fault, published, interrupt, service_flush;
   wire [15:0] cursor, head;
   wire dma_valid, dma_write;
@@ -196,6 +197,54 @@ module queue_test;
       stop=1; tick; stop=0; cases=cases+1;
     end
   endtask
+  // One 64-byte BATCH_FORGET split at every byte. A larger table in
+  // the standalone owner also lets us try a 65th span. The card offers 64.
+  task automatic full_chain(input bit extra);
+    integer i, j, at, got, writes, reads, cycles;
+    reg [127:0] entry;
+    begin
+      for(i=0;i<8192;i=i+1) ram[i]=0;
+      slots=extra ? 128 : 64; start_cursor=0; block=0;
+      desc=GPA+2048; avail=GPA+256; used=GPA+576;
+      ram[258]=1; ram[1280]=64+extra; ram[1284]=42; ram[1288]=1;
+      ram[1320]=1; ram[1328]=9; ram[1336]=1;
+      for(i=0;i<64+extra;i=i+1) begin
+        entry[63:0]=GPA+1280+i; entry[95:64]=1;
+        entry[111:96]=i+1<64+extra; entry[127:112]=i+1;
+        for(j=0;j<16;j=j+1) ram[2048+16*i+j]=entry[j*8+:8];
+      end
+      got=0; writes=0; reads=0; cycles=0;
+      dma_ready=1; request_ready=1; reply_length=0; reply_status=0;
+      bind_valid=1; tick; bind_valid=0;
+      while(!fault && cursor==0 && cycles<5000) begin
+        cycles=cycles+1; poll=ready; reply_valid=got==64; #1;
+        if(request_valid) begin
+          if(extra || input_bytes!==64 || capacity!==0 || request_size!==1 ||
+             request_data[7:0]!==ram[1280+got] || request_last!==(got==63))
+            $fatal(1,"wrong byte in full chain at %0d",got);
+          got=got+1;
+        end
+        if(dma_valid) begin
+          at=dma_address-GPA;
+          if(dma_write) begin
+            if(extra || got!=64 || (writes==0 ? at!=580 : at!=578) || writes>=2)
+              $fatal(1,"unearned full chain publication");
+            writes=writes+1;
+          end else if(at>=1280 && at<2048) begin
+            if(extra || at!=1280+reads || dma_size!=1) $fatal(1,"unexpected payload DMA");
+            reads=reads+1;
+          end
+          ack_data='x;
+          for(j=0;j<dma_size;j=j+1) ack_data[j*8+:8]=ram[at+j];
+          tick; ack_valid=1;
+        end
+        tick; ack_valid=0;
+      end
+      if(fault!==extra || cursor!==(extra ? 0 : 1) || writes!=(extra ? 0 : 2) ||
+         reads!=(extra ? 0 : 64)) $fatal(1,"full chain outcome");
+      reply_valid=0; poll=0; stop=1; tick; stop=0;
+    end
+  endtask
   integer k;
   initial begin
     tick; cold_reset=0;
@@ -208,6 +257,8 @@ module queue_test;
     for(k=1;k<=6;k=k+1) begin exercise("in",k); exercise("in",k+10); end
     exercise("in",OK);
     $display("PASSED %0d split-ring transactions",cases);
+    full_chain(0); full_chain(1);
+    $display("PASSED all 64 FUSE spans and rejected the 65th before payload DMA");
     $finish;
   end
 endmodule

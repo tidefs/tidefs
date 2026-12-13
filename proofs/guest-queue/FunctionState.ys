@@ -13,3 +13,7 @@ prep -flatten -top interrupt_step
 check -assert
 sat -verify -seq 2 -set-at 1 clear 1 -prove-skip 1 -prove invariant 1 -prove transition 1
 sat -verify -seq 2 -set-at 1 invariant 1 -prove-skip 1 -prove invariant 1 -prove transition 1
+design -load before_prep
+prep -flatten -top file_span_check
+check -assert
+sat -verify -prove exact 1

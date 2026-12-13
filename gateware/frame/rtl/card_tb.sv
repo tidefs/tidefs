@@ -48,6 +48,10 @@ module card_test;
   reg [24:0] held;
   reg [8*1480-1:0] line;
   integer extent_words=16;
+  wire [4:0] grant_size[1:2];
+  wire [2:1] grant_ready;
+  reg [127:0] file_reply=0;
+  localparam [127:0] DESTROY_REPLY={64'd1,32'd0,32'd16};
 `define DMA(p,i) \
   .p``_dma_valid(offer[i]), .p``_dma_write(writing[i]), .p``_dma_ready(1'b1), \
   .p``_dma_address(address[i]), .p``_dma_size(size[i]), .p``_dma_data(data[i]), \
@@ -57,9 +61,9 @@ module card_test;
   .p``_request_valid(request[i]), .p``_request_ready(!hold_service[i]), \
   .p``_request_last(last[i]), .p``_request_size(bytes[i]), .p``_request_data(payload[i]), \
   .p``_reply_valid(reply[i]), .p``_reply_ready(reply_ready[i]), \
-  .p``_reply_length(18'd0), .p``_reply_status(8'd0), \
-  .p``_capacity(), .p``_input_bytes(), .p``_output_ready(), .p``_output_size(), \
-  .p``_output_valid(1'b0), .p``_output_data(128'd0)
+  .p``_reply_length(i==1 ? 18'd0 : 18'd16), .p``_reply_status(8'd0), \
+  .p``_capacity(), .p``_input_bytes(), .p``_output_ready(grant_ready[i]), \
+  .p``_output_size(grant_size[i]), .p``_output_valid(i==2), .p``_output_data(file_reply)
   tidefs_virtio_card dut(`DMA(blk,0), `PORT(hip,1), `PORT(fs,2), .*);
 `undef PORT
 `undef DMA
@@ -143,6 +147,8 @@ module card_test;
       tx_stalled=net_tx_valid && !net_tx_ready;
       tx_held={net_tx_last,net_tx_data};
       pending=cold_reset ? 0 : (pending & ~ack) | offer;
+      if(reply[2] && reply_ready[2]) file_reply<=DESTROY_REPLY;
+      if(grant_ready[2]) file_reply<=file_reply>>(8*grant_size[2]);
       clk=1;
       for(q=1;q<3;q=q+1) begin
         if(flush[q] || (reply[q] && reply_ready[q])) begin reply[q]<=0; received[q]=0; end
@@ -201,7 +207,7 @@ module card_test;
       a=q*4096; received[q]=0; releases[q]=0;
       for(j=0;j<4096;j=j+1) ram[a+j]=0;
       put(a+258,2,1); put(a,8,BASE+a+768);
-      put(a+8,4,q==0?16:q==1?48:40);
+      put(a+8,4,q==0 ? 16 : 7);
       if(q==0) begin
         put(a+768,4,4); // FLUSH
         put(a+12,4,32'h10001); put(a+16,8,BASE+1024);
@@ -209,6 +215,14 @@ module card_test;
       end else begin
         put(a+768,4,q==1?48:40); put(a+772,4,q==1?2:38); // FORGET / DESTROY
         put(a+776,8,1); put(a+784,8,9); put(a+808,8,1);
+        put(a+12,4,32'h10001); put(a+16,8,BASE+a+775);
+        put(a+24,4,q==1 ? 41 : 33);
+        if(q==2) begin
+          put(a+28,4,32'h20001); put(a+32,8,BASE+a+1024);
+          put(a+40,4,5); put(a+44,4,32'h30003);
+          put(a+48,8,BASE+a+1040); put(a+56,4,16); put(a+60,4,2);
+          for(j=0;j<32;j=j+1) ram[a+1024+j]='hcd;
+        end
       end
     end
   endtask
@@ -465,8 +479,19 @@ module card_test;
     hold_dma[0]=0; repeat(8) tick; rd(0,20,0); admitted[0]=0;
     if(resets!=saved+1 || flush_negotiated) $fatal(1,"bad reset completion");
     ram[8192+256]=1; hold_service[2]=0;
-    while(releases[2]==0) tick;
+    while(releases[2]==0) begin
+      if(fs_irq) $fatal(1,"split ordinary request faulted");
+      tick;
+    end
     repeat(12) tick; rd(1,'h200,0); // suppression sampled after publish
+    for(saved=0;saved<32;saved=saved+1) begin
+      if(saved<5) begin
+        if(ram[9216+saved]!==DESTROY_REPLY[saved*8+:8]) $fatal(1,"split reply prefix");
+      end else if(saved>=16 && saved<27) begin
+        if(ram[9216+saved]!==DESTROY_REPLY[(saved-11)*8+:8]) $fatal(1,"split reply tail");
+      end else if(ram[9216+saved]!=='hcd) $fatal(1,"overwrote unused grant");
+    end
+    if(ram[8192+520]!==16 || ram[4096+520]!==0) $fatal(1,"file used lengths");
     // An input alias of the live hiprio table must fault before service.
     put(8192+258,2,2); put(8192,8,BASE+4096); wr(1,'h104,3,1);
     while(!fs_irq) tick;
@@ -474,6 +499,20 @@ module card_test;
     if(releases[2]!=1 || blk_irq) $fatal(1,"cross-ring alias");
     fs_flr=1; tick; fs_flr=0; repeat(4) tick;
     rd(1,20,0); rd(1,28,0);
+    // Five plus ten writable bytes cannot hold even the reply header.
+    // Reject the final span before reading the guest request.
+    setup(1); setup(2); put(8192+56,4,10);
+    negotiate(1); ring(1,0,1); ring(1,1,2);
+    wr(1,20,1,15); wr(1,'h104,3,1);
+    while(!fs_irq) begin
+      if(request[2] || (offer[2] && address[2]>=BASE+8192+768))
+        $fatal(1,"serviced a short FUSE grant");
+      tick;
+    end
+    rd(1,'h200,2); rd(1,20,32'h1004f);
+    if(releases[2]!=0) $fatal(1,"released short FUSE grant");
+    fs_flr=1; tick; fs_flr=0; repeat(4) tick;
+    $display("PASSED split FUSE headers, unused reply bytes and short grant refusal");
     // A guest declining FLUSH is still owed a stable completion.
     enable_flush=0; setup(0); negotiate(0); ring(0,0,0); wr(0,20,1,15);
     if(flush_negotiated) $fatal(1,"flush unexpectedly enabled");

@@ -102,6 +102,33 @@ class BlockSpan(LiteXModule):
             Mux(self.writable, self.input_bytes == 16, self.capacity == 0))
 
 
+class FileSpan(LiteXModule):
+    """The FUSE headers can straddle spans. Validate the two byte streams."""
+
+    MAX_FRAME = 128 * 1024 + 4096
+
+    def __init__(self):
+        self.size, self.count = Signal(32), Signal(7)
+        self.input_bytes, self.capacity, self.reply_length = Signal(18), Signal(18), Signal(18)
+        self.hiprio, self.writable, self.more = Signal(), Signal(), Signal()
+        self.allowed, self.fits = Signal(), Signal()
+        # A 32-bit descriptor length can wrap a comparison-sized sum.
+        # Reject the high bits before adding, and preserve the carry.
+        size = Cat(self.size[:18], C(0, 1))
+        incoming = self.input_bytes + Mux(self.writable, 0, size)
+        outgoing = self.capacity + Mux(self.writable, size, 0)
+        # Once the writable part has started, no more input can follow.
+        direction = Mux(self.writable, ~self.hiprio & (self.input_bytes >= 40), self.capacity == 0)
+        complete = (incoming >= 40) & Mux(self.hiprio, outgoing == 0, outgoing >= 16)
+        self.comb += [
+            self.allowed.eq((self.count < 64) & (self.size[18:] == 0) & (size != 0) & direction &
+                            (incoming <= self.MAX_FRAME) & (outgoing <= self.MAX_FRAME) &
+                            (self.more | complete)),
+            self.fits.eq(Mux(self.hiprio, self.reply_length == 0,
+                             (self.reply_length >= 16) & (self.reply_length <= self.capacity))),
+        ]
+
+
 def table_ranges(desc, avail, used, slots):
     return [(desc, end_of(desc, slots << 4)),
             (avail, end_of(avail, (slots << 1) + 6)),
@@ -128,7 +155,7 @@ class SplitQueue(LiteXModule):
         self.dma = dma = QueueDma()
         self.commit = commit = QueueCommit()
         self.cold_reset, self.stop, self.stopped = dma.cold_reset, Signal(), Signal()
-        self.bind_valid, self.block = Signal(), Signal()
+        self.bind_valid, self.block, self.hiprio = Signal(), Signal(), Signal()
         self.base, self.limit = Signal(64), Signal(64)
         self.desc, self.avail, self.used = Signal(64), Signal(64), Signal(64)
         self.slots, self.start_cursor = Signal(8), Signal(16)
@@ -165,7 +192,7 @@ class SplitQueue(LiteXModule):
             self.ready.eq((state == ready) & active),
         ]
         desc, avail, used = Signal(64), Signal(64), Signal(64)
-        block, slots = Signal(), Signal(8)
+        block, hiprio, slots = Signal(), Signal(), Signal(8)
         slot = self.cursor[:7] & (slots - 1)[:7]
         ranges = table_ranges(desc, avail, used, slots)
         layout = ((slots != 0) & (slots <= 128) & ((slots & (slots - 1)) == 0) &
@@ -177,7 +204,7 @@ class SplitQueue(LiteXModule):
 
         # Walk once. Every subsequent address comes from private memory.
         current, seen = Signal(16), Signal(128)
-        count, readable, scan, part = Signal(6), Signal(6), Signal(6), Signal(6)
+        count, readable, scan, part = Signal(7), Signal(7), Signal(6), Signal(6)
         raw = Signal(128)
         address, size, flags, link = raw[:64], raw[64:96], raw[96:112], raw[112:]
         more, writable = flags[0], flags[1]
@@ -192,19 +219,17 @@ class SplitQueue(LiteXModule):
         # Filesystem service parses its own operation-specific argument layout.
         first = count == 0
         self.span_check = span_check = BlockSpan()
-        self.comb += [
-            span_check.size.eq(size), span_check.count.eq(count), span_check.writable.eq(writable),
-            span_check.input_bytes.eq(self.input_bytes), span_check.capacity.eq(self.capacity),
-        ]
+        self.file_span = file_span = FileSpan()
+        for check_span in (span_check, file_span):
+            self.comb += [
+                check_span.size.eq(size), check_span.count.eq(count), check_span.writable.eq(writable),
+                check_span.input_bytes.eq(self.input_bytes), check_span.capacity.eq(self.capacity),
+            ]
+        self.comb += [file_span.hiprio.eq(hiprio), file_span.more.eq(more),
+                      file_span.reply_length.eq(self.reply_length)]
         block_ok = Mux(first, (size == 16) & (flags == 1),
                        Mux(more, span_check.allowed, writable & (size == 1)))
-        # The high-priority queue also admits single-descriptor FORGET.
-        prefix = (size == 40) | ((size == 48) & ~more)
-        file_ok = ((count < 36) & (size > 0) & (size <= 131072) &
-                   (~first | (~writable & prefix)) &
-                   (writable | (self.capacity == 0)) &
-                   (Mux(writable, self.capacity, self.input_bytes) + size <= 131072))
-        descriptor_ok = (flags <= 3) & within & Mux(block, block_ok, file_ok)
+        descriptor_ok = (flags <= 3) & within & Mux(block, block_ok, file_span.allowed)
         spans = Memory(82, 64, name='spans')
         wp = spans.get_port(write_capable=True)
         rp = spans.get_port(async_read=True)
@@ -212,7 +237,7 @@ class SplitQueue(LiteXModule):
         span, length = rp.dat_r[:64], rp.dat_r[64:]
         clash = overlaps(address, end_of(address, size), span, end_of(span, length))
         self.comb += [
-            wp.adr.eq(count), wp.dat_w.eq(Cat(address, size[:18])),
+            wp.adr.eq(count[:6]), wp.dat_w.eq(Cat(address, size[:18])),
             wp.we.eq(active & (state == compare) & (scan == count)),
             rp.adr.eq(Mux(state == compare, scan, part)),
         ]
@@ -236,11 +261,11 @@ class SplitQueue(LiteXModule):
         reply_ok = Mux(block,
             Mux(self.reply_status == 0, self.reply_length == self.capacity,
                 (self.reply_status <= 2) & (self.reply_length == 0)),
-            self.reply_length <= self.capacity)
+            file_span.fits)
         self.comb += [
             amount.eq(Mux(commit.remaining < take, commit.remaining, take)),
             self.request_valid.eq(active & (state == deliver)),
-            self.request_last.eq((part + 1 == readable) & (available <= 16)),
+            self.request_last.eq((Cat(part, C(0, 1)) + 1 == readable) & (available <= 16)),
             self.request_size.eq(take),
             self.reply_ready.eq(active & (state == reply)),
             commit.start.eq(self.reply_valid & self.reply_ready & reply_ok),
@@ -283,7 +308,7 @@ class SplitQueue(LiteXModule):
             ).Elif(self.fault | dma.failed, refuse)
             .Elif((state == off) & self.bind_valid,
                 dma.base.eq(self.base), dma.limit.eq(self.limit), block.eq(self.block),
-                desc.eq(self.desc), avail.eq(self.avail), used.eq(self.used),
+                hiprio.eq(self.hiprio), desc.eq(self.desc), avail.eq(self.avail), used.eq(self.used),
                 self.cursor.eq(self.start_cursor), slots.eq(self.slots), state.eq(resume)
             ).Elif(state == resume,
                 If(~layout, refuse).Elif(dma.retired,

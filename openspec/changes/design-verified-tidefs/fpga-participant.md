@@ -56,6 +56,28 @@ and remote commit latency can each limit throughput; bound in-flight work
 rather than assuming more DDR removes either limit. The software participant
 must remain usable without a card or a change to the durable format.
 
+### Admit filesystem packets independently of descriptor boundaries
+
+At `92de6ca86` the queue requires a separate 40-byte request header
+except for a single 48-byte `FORGET`. That rejects a header split across
+two buffers and accepts ordinary requests without space for the reply.
+Follow VIRTIO 1.2 §2.7.4 and the framed guest path in
+`tidefs-guest-ring/src/file_dispatch.rs`. Keep one descriptor snapshot
+and check both directions before the first payload read. A descriptor
+boundary doesn't delimit a FUSE header, argument or result.
+
+Bound each direction to 128 KiB plus 4 KiB for framing. Reject zero-length
+spans, a readable span after a writable one and a header shorter than
+40 bytes in total. Require at least 16 writable bytes on the ordinary
+queue. The priority queue carries forgets and permits no writable spans.
+Return only the actual reply bytes, even if the last span is longer.
+Check the header fields separately in the filesystem service.
+
+Use the existing 64-entry snapshot, not another copy of the request.
+Test split headers on both queues, a reply ending in the middle of a
+span, and refusal before service when the final span leaves too little
+space. Retain the block-specific segment limits and direction checks.
+
 ### Carry an exclusive attachment over a MAC stream
 
 At `9f41f304d` the simulator supplies a trusted storage result directly.

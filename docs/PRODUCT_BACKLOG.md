@@ -42338,6 +42338,13 @@ file-backed TideFS attachment. Check request and reply bounds, priority
 progress, reset and recovery through the MAC, DDR and guest rings. Keep
 changes in `gateware` and the corresponding control models in `proofs`.
 
+The [queue engine](../gateware/frame/README.md#own-a-guest-split-ring)
+accepted a 64-byte `BATCH_FORGET` split across 64 descriptors on generated
+RTL and mapped `xc7` logic. A 65th span failed before payload DMA. The
+standalone engine mapped to 1,173 flip-flops, 28 RAM64M cells and an
+estimated 2,263 logic cells. The source BAR replay split both input headers
+and a scripted reply, left unused bytes intact and refused a 15-byte grant.
+
 The [storage MAC replay](../gateware/frame/README.md#connect-the-storage-mac)
 passed on generated RTL. Dropping the first write reply caused an identical
 retry and one storage mutation. Dropping both replies fenced the attachment

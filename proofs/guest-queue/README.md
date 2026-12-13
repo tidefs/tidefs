@@ -171,8 +171,11 @@ gates, the read-to-clear ISR and reset while a queue is draining.
 read or cancellation and that suppression blocks the interrupt.
 `segment_check` compares the RTL predicate with a 4 KiB limit per block
 data segment, a maximum of 32 segments, and one data direction per request.
-The two clocked checks cover reset and an inductive step. The segment check
-covers all binary inputs.
+`file_span_check` compares the file admission and reply predicates with
+33-bit sums. It checks the span count, direction change, room for both
+headers, per-direction limit and the zero-byte reply for forgets. The two
+clocked checks cover reset and an inductive step. Both span checks cover
+all binary inputs, including descriptor sizes that overflow 32-bit sums.
 
 The proof treats setup validity, drain and retirement as inputs. The
 [BAR replay](../../gateware/frame/README.md#connect-the-virtio-functions)

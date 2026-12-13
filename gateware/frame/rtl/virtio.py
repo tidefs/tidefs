@@ -139,6 +139,7 @@ class VirtioFunction(LiteXModule):
             self.comb += [
                 q.cold_reset.eq(ctrl.cold_reset), q.stop.eq(~ctrl.run),
                 q.bind_valid.eq(ctrl.run & q.stopped), q.block.eq(int(block)),
+                q.hiprio.eq(int(not block and number == 0)),
                 q.base.eq(self.base), q.limit.eq(self.limit), q.start_cursor.eq(0),
                 q.desc.eq(r.desc), q.avail.eq(r.avail), q.used.eq(r.used), q.slots.eq(r.size[:8]),
                 q.poll.eq(pending & q.ready),
