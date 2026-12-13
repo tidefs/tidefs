@@ -42062,6 +42062,13 @@ suite passed. These are service shutdown measurements, not write parity.
 | Old carrier, held GET | `d3f1027a8748f06aa28e8c648083a36a3dc4ac3f691a558caf263f8447c346a1` |
 | Integrated carrier | `f8809efe22534e3dca23b5ff3232a451df80bf4eb45a55341800cbc9bdd9fc3e` |
 
+**Taken — Pool cache delivery: shared node auxiliary custody ceiling.**
+Try one preconfigured Linux limit across independent following auxiliary
+attachments. Keep the reservation with exact pack custody, including
+unconfirmed retirement. Compare real ublk contention, returned credit,
+and owner loss under separate kernel quotas. Do not equate live custody
+with disk consumption or admission on another node.
+
 **Experimental — bound live auxiliary pack custody bytes.**
 The prototype at `tidefs/tidefs@e156754c7` reserves the complete pack
 before staging. The reservation follows the exact inode into placement
