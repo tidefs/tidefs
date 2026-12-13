@@ -852,6 +852,10 @@ evidence that it used combined file preparation.
      through each conversion, including receipts and publication. Refuse
      before granting if unfunded. Otherwise fill and recover the complete
      range. Keep the successful balanced control and vary member order.
+     **Taken — session six:** extend `validation/local-volume-snapshot-identity`
+     to spend a reopened FUSE grant with a named ublk writer on three
+     members. Compare balanced and uneven mirrors through final import.
+     No runtime changes.
      **Keep grants payable as workers spend them.** Implement the
      [shared target check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#which-targets-keep-the-remaining-grants-payable)
      before fixing new placements. Race a FUSE single on B against a
