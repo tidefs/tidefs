@@ -42,21 +42,31 @@ pub fn check_new_snapshot_output(path: &Path) -> std::io::Result<()> {
 /// Publish a complete snapshot output without replacing an existing path.
 /// An existing path could name the source member.
 pub fn write_new_snapshot_output(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut output = StagedSnapshotOutput::new(path)?;
-    output.file.write_all(bytes)?;
-    output.publish()
+    let mut output = StagedSnapshotOutput::new(Some(path))?;
+    output.file_mut().write_all(bytes)?;
+    output.finish(io::sink())
 }
 
 /// A private, complete snapshot output awaiting publication. Dropping it
 /// without publishing removes the temporary file and directory.
-pub struct StagedSnapshotOutput {
-    file: tempfile::NamedTempFile,
-    destination: PathBuf,
-    _directory: tempfile::TempDir,
+pub struct StagedSnapshotOutput(SnapshotStage);
+
+enum SnapshotStage {
+    File {
+        file: tempfile::NamedTempFile,
+        destination: PathBuf,
+        _directory: tempfile::TempDir,
+    },
+    Stdout(std::fs::File),
 }
 
 impl StagedSnapshotOutput {
-    fn new(path: &Path) -> io::Result<Self> {
+    fn new(path: Option<&Path>) -> io::Result<Self> {
+        let Some(path) = path else {
+            // Use an unnamed spool: stdout has no target directory and the
+            // authenticated bytes need not be visible in the host namespace.
+            return Ok(Self(SnapshotStage::Stdout(tempfile::tempfile()?)));
+        };
         check_new_snapshot_output(path)?;
         let parent = path.parent().filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
@@ -72,19 +82,37 @@ impl StagedSnapshotOutput {
         #[cfg(unix)]
         builder.permissions(std::fs::Permissions::from_mode(0o666));
         let file = builder.tempfile_in(directory.path())?;
-        Ok(Self { file, destination: path.to_owned(), _directory: directory })
+        Ok(Self(SnapshotStage::File { file, destination: path.to_owned(), _directory: directory }))
     }
 
-    /// Synchronize and publish without replacing an existing path.
-    pub fn publish(self) -> io::Result<()> {
-        self.file.as_file().sync_all()?;
-        self.file.persist_noclobber(&self.destination).map(|_| ()).map_err(|error| {
-            if error.error.kind() == io::ErrorKind::AlreadyExists {
-                occupied_snapshot_output()
-            } else {
-                error.error
+    fn file_mut(&mut self) -> &mut std::fs::File {
+        match &mut self.0 {
+            SnapshotStage::File { file, .. } => file.as_file_mut(),
+            SnapshotStage::Stdout(file) => file,
+        }
+    }
+
+    /// Once the source claim is released, publish a new file or copy the
+    /// verified spool to stdout without buffering the whole file.
+    pub fn finish(self, mut stdout: impl Write) -> io::Result<()> {
+        match self.0 {
+            SnapshotStage::File { file, destination, _directory } => {
+                file.as_file().sync_all()?;
+                file.persist_noclobber(destination).map(|_| ()).map_err(|error| {
+                    if error.error.kind() == io::ErrorKind::AlreadyExists {
+                        occupied_snapshot_output()
+                    } else {
+                        error.error
+                    }
+                })
             }
-        })
+            SnapshotStage::Stdout(mut file) => {
+                file.sync_all()?;
+                file.rewind()?;
+                io::copy(&mut file, &mut stdout)?;
+                stdout.flush()
+            }
+        }
     }
 }
 
@@ -215,10 +243,11 @@ impl LocalFileSystem {
     }
 
     /// Stage a retained file one authenticated chunk at a time, keeping holes sparse.
+    /// Without a destination, stage in an unnamed file in the temporary directory.
     /// The caller must retain the offline Pool claim until this returns and
     /// release it before publishing the returned stage.
     pub fn stage_snapshot_file(
-        mut self, snapshot: &str, file_path: &str, destination: &Path,
+        mut self, snapshot: &str, file_path: &str, destination: Option<&Path>,
     ) -> Result<StagedSnapshotOutput> {
         if !self.store.pool().is_read_only() {
             return Err(FileSystemError::CorruptState {
@@ -244,11 +273,14 @@ impl LocalFileSystem {
         let reader = self.mounted_content_reader();
         let layout = reader.read_layout(inode, &record)?;
         let output_error = |source| StoreError::Io {
-            operation: "stage snapshot output", path: destination.to_owned(), source,
+            operation: "stage snapshot output",
+            path: destination.map_or_else(std::env::temp_dir, Path::to_owned),
+            source,
         };
         let mut output = StagedSnapshotOutput::new(destination).map_err(output_error)?;
+        let file = output.file_mut();
         match layout {
-            ContentLayout::Inline(content) => output.file.write_all(&content.bytes).map_err(output_error)?,
+            ContentLayout::Inline(content) => file.write_all(&content.bytes).map_err(output_error)?,
             ContentLayout::Chunked(manifest) => {
                 // read_layout checked the manifest's ordering, ranges and size.
                 // Omitted and explicit hole rows need no reads or writes.
@@ -262,13 +294,13 @@ impl LocalFileSystem {
                     }
                     let offset = reference.chunk_index * u64::from(manifest.chunk_size);
                     if position != offset {
-                        output.file.seek(SeekFrom::Start(offset)).map_err(output_error)?;
+                        file.seek(SeekFrom::Start(offset)).map_err(output_error)?;
                     }
-                    output.file.write_all(&chunk.bytes).map_err(output_error)?;
+                    file.write_all(&chunk.bytes).map_err(output_error)?;
                     position = offset + u64::from(reference.len);
                 }
                 if position < manifest.file_size {
-                    output.file.as_file().set_len(manifest.file_size).map_err(output_error)?;
+                    file.set_len(manifest.file_size).map_err(output_error)?;
                 }
             }
         }

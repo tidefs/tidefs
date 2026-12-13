@@ -8835,10 +8835,15 @@ fn offline_snapshot_extract_stages_large_files_below_the_payload_memory_limit() 
         .join(created["pool_guid"].as_str().unwrap().replace('-', ""));
     let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
     let before = digest();
-    let run = |fail_write| {
+    let spool_dir = work.path().join("spool");
+    fs::create_dir(&spool_dir).unwrap();
+    let extract = |fail_write, output: Option<&Path>| {
         let mut command = ctl();
         command.args(["snapshot", "extract", &format!("{}@saved", pool.name), "/large", "--devices"])
-            .args(members).arg("--output").arg(&destination);
+            .args(members).env("TMPDIR", &spool_dir);
+        if let Some(output) = output {
+            command.arg("--output").arg(output);
+        }
         // SAFETY: the child changes only its own resource limits and signal
         // disposition with libc before exec; no locks or heap work on success.
         unsafe {
@@ -8854,9 +8859,9 @@ fn offline_snapshot_extract_stages_large_files_below_the_payload_memory_limit() 
                 Ok(())
             });
         }
-        command.output().unwrap()
+        command
     };
-    assert!(success(run(false)).is_empty());
+    assert!(success(extract(false, Some(&destination)).output().unwrap()).is_empty());
     let mut recovered = File::open(&destination).unwrap();
     let metadata = recovered.metadata().unwrap();
     assert_eq!(metadata.len(), SIZE);
@@ -8875,13 +8880,51 @@ fn offline_snapshot_extract_stages_large_files_below_the_payload_memory_limit() 
     let allocated = metadata.blocks() * 512;
     assert!(allocated < SIZE / 16, "snapshot output materialized holes: {allocated} allocated bytes for {SIZE} logical bytes");
     assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 1);
+
+    // Both destinations must yield identical bytes, but a blocked stdout
+    // consumer must not keep the exported Pool claimed.
+    recovered.rewind().unwrap();
+    let expected = blake3::Hasher::new().update_reader(&mut recovered).unwrap().finalize();
+    let mut child = extract(false, None).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut pipe = child.stdout.take().unwrap();
+    let mut ready = libc::pollfd { fd: std::os::fd::AsRawFd::as_raw_fd(&pipe), events: libc::POLLIN, revents: 0 };
+    // SAFETY: ready is one initialized pollfd referring to the open child pipe.
+    if unsafe { libc::poll(&mut ready, 1, 15_000) } != 1 || ready.revents & libc::POLLIN == 0 {
+        let _ = child.kill();
+        panic!("bounded stdout did not deliver bytes: {:?}", child.wait_with_output().unwrap());
+    }
+    let mut first = [0; 1];
+    pipe.read_exact(&mut first).unwrap();
+    let labels = tidefs_pool_scan::scan_labels(members).unwrap();
+    let selected = tidefs_pool_scan::PoolAssembler::assemble(&labels, None).unwrap();
+    let contender = tidefs_pool_import::with_exported_pool_inspection(
+        members, Path::new("/run/tidefs/import"), selected.pool_uuid, |_| (),
+    );
+    if contender.is_err() {
+        drop(pipe);
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("blocked stdout kept the Pool claim: {contender:?}");
+    }
+    let mut observed = blake3::Hasher::new();
+    observed.update(&first).update_reader(pipe).unwrap();
+    success(child.wait_with_output().unwrap());
+    assert_eq!(observed.finalize(), expected);
+
     fs::remove_file(&destination).unwrap();
-    let limited = run(true);
-    assert_eq!(limited.status.code(), Some(1), "{limited:?}");
-    let error = String::from_utf8_lossy(&limited.stderr);
-    assert!(error.contains("stage snapshot output") && error.contains("File too large"), "{limited:?}");
+    for output in [Some(destination.as_path()), None] {
+        let limited = extract(true, output).output().unwrap();
+        assert_eq!(limited.status.code(), Some(1), "{limited:?}");
+        assert!(limited.stdout.is_empty(), "stage failure emitted bytes");
+        let error = String::from_utf8_lossy(&limited.stderr);
+        assert!(error.contains("stage snapshot output") && error.contains("File too large"), "{limited:?}");
+        assert!(!claim.exists());
+    }
     assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 0);
-    assert!(!claim.exists());
+    let remaining: Vec<_> = fs::read_dir(&spool_dir).unwrap()
+        .map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(remaining, [std::ffi::OsString::from("tidefs-offline-pools")],
+        "only the ordinary offline Pool metadata directory may remain");
     assert!(!claim.exists() && !pool.mount.exists());
     assert_eq!(digest(), before);
 }

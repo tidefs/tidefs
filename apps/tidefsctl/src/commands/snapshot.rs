@@ -3191,13 +3191,7 @@ fn handle_extract(args: SnapshotExtractArgs) {
 }
 
 fn extract_exported_snapshot_file(args: &SnapshotExtractArgs, members: &[PathBuf]) -> Result<(), String> {
-    use std::io::Write;
     use tidefs_local_filesystem::StagedSnapshotOutput;
-
-    enum ExtractedFile<'a> {
-        Stdout(Vec<u8>),
-        Staged(&'a Path, StagedSnapshotOutput),
-    }
 
     let NamedSnapshotTarget { pool, target, source } = parse_named_snapshot_target(&args.snapshot_name)?;
     let (_, snapshot) = target.split_once('@').expect("canonical snapshot target");
@@ -3220,35 +3214,26 @@ fn extract_exported_snapshot_file(args: &SnapshotExtractArgs, members: &[PathBuf
     let options = StoreOptions::default();
     let extracted = tidefs_pool_import::with_exported_pool(
         members, Path::new("/run/tidefs/import"), selected.pool_uuid, &metadata_dir, &options,
-        |opened| -> Result<ExtractedFile<'_>, String> {
+        |opened| -> Result<StagedSnapshotOutput, String> {
             if opened.config().name != pool {
                 return Err("opened member name no longer matches the requested Pool".into());
             }
             if opened.topology_status().missing_members != 0 {
                 return Err("snapshot extract requires the complete exported Pool roster".into());
             }
-            let mut filesystem = LocalFileSystem::open_mounted_on_pool(
+            let filesystem = LocalFileSystem::open_mounted_on_pool(
                 opened, &source, options.clone(), LocalStorageAllocatorPolicy::default(), key,
                 RecoveryPolicy::ReadOnly,
             ).map_err(|error| format!("open snapshot filesystem '{source}': {error}"))?;
-            match args.output.as_deref() {
-                Some(output) => filesystem.stage_snapshot_file(snapshot, &path, output)
-                    .map(|staged| ExtractedFile::Staged(output, staged)),
-                None => filesystem.extract_snapshot_file_from_open_pool(snapshot, &path)
-                    .map(ExtractedFile::Stdout),
-            }.map_err(|error| error.to_string())
+            filesystem.stage_snapshot_file(snapshot, &path, args.output.as_deref())
+                .map_err(|error| error.to_string())
         },
     ).map_err(|error| format!("offline Pool inspection refused: {error}"))??;
 
     // Expose no final file or stdout before releasing the Pool claim.
-    match extracted {
-        ExtractedFile::Staged(path, output) => output.publish()
-            .map_err(|error| output_error(path, error)),
-        ExtractedFile::Stdout(bytes) => {
-            let mut stdout = std::io::stdout().lock();
-            stdout.write_all(&bytes).and_then(|()| stdout.flush())
-                .map_err(|error| format!("write stdout: {error}"))
-        }
+    match args.output.as_deref() {
+        Some(path) => extracted.finish(std::io::sink()).map_err(|error| output_error(path, error)),
+        None => extracted.finish(std::io::stdout().lock()).map_err(|error| format!("write stdout: {error}")),
     }
 }
 

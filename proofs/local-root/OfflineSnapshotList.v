@@ -157,6 +157,15 @@ Proof. destruct read_complete, claim_released, free; simpl; intuition discrimina
 
 Print Assumptions offline_extract_cannot_publish_after_read_or_release_failure.
 
+(* Stdout has no destination pathname; even its first byte is gated on the
+   complete source read and successful claim release. *)
+Theorem offline_extract_stdout_requires_read_and_release read_complete claim_released :
+  admits_offline_extract_output read_complete claim_released true = true ->
+  read_complete = true /\ claim_released = true.
+Proof. destruct read_complete, claim_released; simpl; intuition discriminate. Qed.
+
+Print Assumptions offline_extract_stdout_requires_read_and_release.
+
 (* Route only with supported feature words from the very same selected
    labels that identify the Pool. Name-only routing has no supplied labels. *)
 Definition route_explicit_snapshot_with_features supported reachable disjoint supplied selected :=
