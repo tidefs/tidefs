@@ -10225,6 +10225,13 @@ commitment when its layout is agreed with the userspace manifest owner.
 Do not fork the format or replace the singleton Pool publication protocol.
 Test changed-path cost, cold verification, and the unchanged matched row.
 
+**Taken — session b851, sample mounted native rename caller CPU.**
+Use the exact signed package and an equal-generation native mount comparison.
+Attribute caller CPU to verification, edit planning, and publication where
+kernel callchains and symbol boundaries permit. Keep cold cross-carrier
+readback and verify the sampling overhead in a matched uninstrumented run.
+This does not replace the required uninstrumented performance gate.
+
 **Checked the one-leaf case for a bounded native file move.**
 `NativeMoveLeaf.v` checks both names against one verified predecessor,
 then produces one ordered replacement with the same row count and inode
