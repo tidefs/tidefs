@@ -25300,6 +25300,11 @@ released the Pool claim, and did not write the source member. The final path
 is published only after releasing the claim, without replacing an existing
 destination. Stdout and live-owner extraction still use whole-file buffering.
 
+**Taken — snajpagent 326b, sparse offline snapshot file output.**
+Preserve manifest holes when staging `snapshot extract --devices --output`.
+Verify exact length and bytes, including trailing holes, and allocated space
+on Linux. Keep atomic no-replacement publication and stdout unchanged.
+
 **Linux ublk can verify hard inode ceilings for auxiliary packs.**
 `--pack-quota-max-inodes PROJECT_INODES:GROUP_INODES` extends the existing
 block ceiling checks. The [ext4 carrier test](../validation/auxiliary-project-quota/README.md#require-enforced-hard-inode-limits)
