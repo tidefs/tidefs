@@ -36277,9 +36277,11 @@ zero-range operation still retried after pin release and returned `ENOSPC`
 when the pin stayed held. Reopen verified exact bytes in both cases.
 Clustered staging and publication order are unchanged.
 
-**Taken — read 128 KiB of staged standalone ublk edits without the Pool lock (snajpagent).**
-Exercise a fully staged direct read through a held sibling sync. A missing
-block must still use the guarded path; check exact bytes after reopen.
+**Standalone ublk reads up to 128 KiB entirely from staged edits.** On
+Linux, a fully staged read at a nonzero offset completed during the held
+sibling sync; the baseline waited. Leaving one block unstaged kept the
+guarded path. Both volumes reopened byte-for-byte, and clustered reads
+are unchanged.
 
 **Standalone ublk reads supplied entirely by staged edits bypass the Pool
 owner.** On Linux, a fully staged 32 KiB read, including a zeroed block,

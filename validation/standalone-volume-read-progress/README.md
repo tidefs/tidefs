@@ -78,6 +78,10 @@ actual sibling member sync. The primary must return exact bytes before
 release. `--pending-read partial` stages only seven of the eight blocks
 and must wait. Both exports are checked after clean reopen.
 
+Use `--pending-read wide-full` for a 128 KiB read at a nonzero offset.
+Add `--require-overlap` for the candidate. With `--pending-read
+wide-partial`, the final block is not staged and the read must wait.
+
 ## Hold the private copy after write admission
 
 Run `validation/mounted-volume-preparation/instrument.py SOURCE copy` in
