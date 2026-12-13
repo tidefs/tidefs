@@ -4111,10 +4111,12 @@ rows regardless of input order, released the claim, and left each image
 unchanged. Retrying with the exact roster returned the same inventory. The
 receipt policy, writable admission and mounted routing are unchanged.
 
-**Taken — snajpagent deeb, filesystem parents for dataset rename.**
-Reject a volume as the destination parent before the ordinary offline or
-live catalog can move a dataset there. The live dispatcher already checks
-that the requested source kind matches the catalog entry.
+**Ordinary dataset rename requires a filesystem destination parent.** On
+Linux, offline filesystem rename and mounted volume rename previously moved
+entries beneath a volume. Both paths now refuse. The offline trace showed
+no member writes; the mounted volume kept its original name and identity.
+A valid move beneath a filesystem preserved the volume identity on both
+paths. Top-level moves and existing catalog entries are unchanged.
 
 **Ordinary dataset operations refuse overlapping explicit member ranges.**
 On Linux, `filesystem get` and `volume create` previously reached the live
