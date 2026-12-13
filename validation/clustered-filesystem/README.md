@@ -303,6 +303,32 @@ with `UnexpectedEof` on the first route. The mount submitted no edit.
 The baseline and the fixed build both reached `ENOSPC` on write eight
 in the next comparison. This does not explain the earlier `EIO`.
 
+### Independent signed check of the edit send boundary
+
+The December 13, 2026 UTC [signed `tidefs/tidefs@a4613cc7c` receiver](../offline-transfer/README.md#signed-receiver-with-clustered-fuse-send-boundary-handling)
+provided the CLI for three voters and a Linux `6.8.0-147-generic` FUSE
+mount in one VM. With `--cut-edit-connect`, the failed extending write
+never reached a voter. A later sync preserved the original file and
+commands, and an overwrite on the same descriptor succeeded. Minority
+refusal, exact cold readback, and grant return also passed.
+
+The `--reply-cut retry` arm stopped at the journal comparison for the
+first, unsent write, before the planned lost reply. Voter 1 still showed
+committed index 2 while voters 2 and 3 showed index 5. No retained journal
+contained a filesystem write command. Establish a common command baseline
+before arming the cut and repeat both arms. This result neither identifies
+an accidental replay nor qualifies the lost-reply case.
+
+The `FilesystemMount` theorems check when an interrupted edit can create
+a pending request and that it cannot replace an older one. The Linux run
+checks the actual caller and retained journals separately.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Unsent-write arm | `04a7473a9cd80691fffa2511f415d1e9ddc20fddfe71e3c73188ae2c60ed7a73` |
+| Lost-reply arm, stopped before the reply cut | `09628200d970a9f4d6805d03cb211d96289e4c0451ee888b23af4addb4f2bf95` |
+| Combined Rocq check | `cf9fa3b039dce77bfb4d33e6fae8b34af4c739f3249c531892b5de5a6606ece7` |
+
 <a id="write-timeout-after-truncation"></a>
 **Write timeout after truncation.** In one `--resize` run the first
 write after `O_TRUNC` returned `EIO` before the planned reply cut. All
