@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use tidefs_pool_runtime::filesystem_reclaim_index::{
-    DEBT_MAGIC, MAGIC as INDEX_MAGIC, MAX_DEBT_BASE_PAGES, MAX_PAGE_ENTRIES as PAGE_ENTRIES,
-    debt_batch_key, debt_index, page_key, rows as index_rows,
+    DEBT_MAGIC, MAGIC as INDEX_MAGIC, MAX_PAGE_ENTRIES as PAGE_ENTRIES,
+    base_pages, debt_batch_key, debt_index, page_key, rows as index_rows,
 };
 use tidefs_pool_runtime::{FilesystemReclaimQueueUpdate, PoolRuntime};
 
@@ -60,12 +60,10 @@ fn load_debt(runtime: &PoolRuntime, keyspace: FilesystemObjectKeyspace, index: &
     let id = keyspace.dataset_id();
     let (base_key, base) = runtime.filesystem_reclaim_base(id, *debt.base)?;
     protect(base_key);
-    if base.len() > tidefs_pool_runtime::filesystem_reclaim_index::encoded_len(MAX_DEBT_BASE_PAGES).unwrap() {
-        return Err(corrupt("selected reclaim base exceeds its page bound"));
-    }
-    let mut queue = load_flat(runtime, keyspace, &base)?;
-    for (_, digest) in index_rows(&base)? {
-        protect(page_key(id, digest));
+    let pages = base_pages(&base)?;
+    let mut queue = load_pages(runtime, keyspace, pages.iter().map(|p| (p.prefix, p.count, p.digest)))?;
+    for page in pages {
+        protect(page_key(id, page.digest));
     }
     for (count, digest) in [debt.frozen, debt.active].into_iter().flatten() {
         let key = debt_batch_key(id, digest);
@@ -87,12 +85,17 @@ fn load_debt(runtime: &PoolRuntime, keyspace: FilesystemObjectKeyspace, index: &
 }
 
 fn load_flat(runtime: &PoolRuntime, keyspace: FilesystemObjectKeyspace, index: &[u8]) -> Result<BPlusTreeReclaimQueue> {
-    let mut rows = index_rows(index)?;
+    load_pages(runtime, keyspace, index_rows(index)?.map(|(count, digest)| (None, count, digest)))
+}
+
+fn load_pages<'a>(runtime: &PoolRuntime, keyspace: FilesystemObjectKeyspace, mut rows: impl Iterator<Item = (Option<u8>, usize, &'a [u8; 32])>) -> Result<BPlusTreeReclaimQueue> {
+    let mut prefix = None;
     let mut page = Vec::<u8>::new();
     let mut offset = 0;
     let entries = std::iter::from_fn(|| {
         if offset == page.len() {
-            let (count, digest) = rows.next()?;
+            let (route, count, digest) = rows.next()?;
+            prefix = route;
             page = match read_page(runtime, keyspace, count, digest) {
                 Ok(page) => page,
                 Err(error) => return Some(Err(error)),
@@ -103,10 +106,14 @@ fn load_flat(runtime: &PoolRuntime, keyspace: FilesystemObjectKeyspace, index: &
             .try_into()
             .expect("validated page width");
         offset += ENTRY_BYTES;
-        Some(
-            ReclaimQueueEntry::decode(bytes)
-                .map_err(|_| corrupt("selected mounted reclaim entry is invalid")),
-        )
+        Some(ReclaimQueueEntry::decode(bytes)
+            .map_err(|_| corrupt("selected mounted reclaim entry is invalid"))
+            .and_then(|row| {
+                if prefix.is_some_and(|p| p != row.object_key.0[0]) {
+                    return Err(corrupt("selected reclaim row is outside its route"));
+                }
+                Ok(row)
+            }))
     });
     let queue = BPlusTreeReclaimQueue::from_ordered_stream(entries, |_| {
         corrupt("selected mounted reclaim pages failed ordered decode")
@@ -288,6 +295,9 @@ fn encode_paged_from_checked_index(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use tidefs_pool_runtime::filesystem_reclaim_index::MAX_DEBT_BASE_PAGES;
+    use tidefs_pool_runtime::ReclaimFoldPageCredit;
+
     use crate::{
         LocalFileSystem, ReclaimObjectKey, ReclaimQueueFamily, RecoveryPolicy,
         RootAuthenticationKey, StoreOptions,
@@ -378,7 +388,7 @@ pub(super) mod tests {
             &area, std::slice::from_ref(member), "tidefs", Default::default(),
             StoreOptions::default(), RootAuthenticationKey::demo_key(), policy,
         );
-        for name in ["before", "after", "damaged", "appended", "frozen", "fold-prepared", "folded"] {
+        for name in ["before", "after", "damaged", "appended", "frozen", "fold-prepared", "folded", "routed"] {
             let member = area.join(name);
             let raw = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&member).unwrap();
             raw.set_len(64 << 20).unwrap();
@@ -393,9 +403,21 @@ pub(super) mod tests {
             for k in [1, 2, 3] {
                 old.insert(ReclaimQueueEntry::new(ReclaimObjectKey([k; 32]), -i64::from(k), ReclaimQueueFamily::Extent));
             }
-            let fold_case = matches!(name, "fold-prepared" | "folded");
+            let fold_case = matches!(name, "fold-prepared" | "folded" | "routed");
             if fold_case {
                 old.insert(ReclaimQueueEntry::new(ReclaimObjectKey([128; 32]), -128, ReclaimQueueFamily::Extent));
+            }
+            let routed = name == "routed";
+            if routed {
+                for prefix in 32..80 {
+                    old.insert(ReclaimQueueEntry::new(ReclaimObjectKey([prefix; 32]), -1, ReclaimQueueFamily::Extent));
+                }
+                for seq in 0..1024_u32 {
+                    let mut key = [0; 32];
+                    key[0] = 1;
+                    key[28..].copy_from_slice(&seq.to_be_bytes());
+                    old.insert(ReclaimQueueEntry::new(ReclaimObjectKey(key), -1, ReclaimQueueFamily::Extent));
+                }
             }
             encode_paged(&fs.store, keyspace, &old, None).unwrap().unwrap()
                 .persist(&mut fs.store, keyspace).unwrap();
@@ -410,7 +432,7 @@ pub(super) mod tests {
                 let location = fs.store.pool().raw_primary_store().location_of(page_key(id, digest)).unwrap();
                 raw.write_all_at(&[0xFF], location.payload_offset).unwrap();
                 raw.sync_all().unwrap();
-                assert!(select_verified_debt(&mut fs).is_err());
+                assert!(select_verified_debt(&mut fs, routed).is_err());
                 assert_eq!(fs.store.generation(), generation);
                 assert_eq!(fs.store.pool().raw_canonical_selection(), Some(selection));
                 assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
@@ -421,10 +443,16 @@ pub(super) mod tests {
                 assert!(!fs.store.select_verified_flat_reclaim_base(generation - 1, base).unwrap());
                 assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
                 assert_eq!(fs.store.pool().raw_canonical_selection(), Some(selection));
-                assert!(select_verified_debt(&mut fs).unwrap());
+                assert!(select_verified_debt(&mut fs, routed).unwrap());
                 assert_eq!(fs.store.generation(), generation + 1);
                 assert!(fs.store.publication_requires_reopen());
-                assert_eq!(fs.store.filesystem_reclaim_index(id).unwrap().unwrap(), empty_debt_index(base));
+                let index = fs.store.filesystem_reclaim_index(id).unwrap().unwrap();
+                if routed {
+                    assert!(fs.store.filesystem_reclaim_base(id, *debt_index(&index).unwrap().base).unwrap().1
+                        .starts_with(tidefs_pool_runtime::filesystem_reclaim_index::ROUTED_MAGIC));
+                } else {
+                    assert_eq!(index, empty_debt_index(base));
+                }
             }
             let mut expected = old.clone();
             if fold_case || matches!(name, "appended" | "frozen") {
@@ -459,7 +487,7 @@ pub(super) mod tests {
                 let location = fs.store.pool().raw_primary_store().location_of(batch_key).unwrap();
                 let mut keys = std::collections::BTreeSet::new();
                 protect_pages(&fs.store, keyspace, &mut keys).unwrap();
-                assert_eq!(keys.len(), if fold_case { 7 } else { 6 });
+                assert_eq!(keys.len(), if routed { 56 } else if fold_case { 7 } else { 6 });
                 assert!(keys.contains(&index_key) && keys.contains(&batch_key));
                 if name == "appended" {
                     std::fs::write(area.join("batch-offset"), location.payload_offset.to_string()).unwrap();
@@ -489,7 +517,29 @@ pub(super) mod tests {
                     assert_eq!(load_debt(&fs.store, keyspace, &index, |_| {}).unwrap().entries(), expected.entries());
                     let plan = if fold_case {
                         let (generation, predecessor) = frozen(&fs);
-                        Some(fs.store.prepare_reclaim_fold(generation, predecessor).unwrap().unwrap())
+                        let mut credit = ReclaimFoldPageCredit { reads: 4, payload_bytes: 1027 * ENTRY_BYTES };
+                        if routed {
+                            let frontier = fs.store.pool().raw_member_next_records();
+                            let mut short = ReclaimFoldPageCredit { reads: 4, payload_bytes: credit.payload_bytes - 1 };
+                            let start = fs.store.pool().stats().total_read_ops;
+                            assert!(fs.store.prepare_reclaim_fold(generation, predecessor, &mut short).unwrap().is_none());
+                            let refusal_reads = fs.store.pool().stats().total_read_ops - start;
+                            assert_eq!(short.payload_bytes, credit.payload_bytes - 1);
+                            let mut short = ReclaimFoldPageCredit { reads: 3, ..credit };
+                            assert!(fs.store.prepare_reclaim_fold(generation, predecessor, &mut short).unwrap().is_none());
+                            assert_eq!(short.reads, 3);
+                            assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
+                            let start = fs.store.pool().stats().total_read_ops;
+                            let plan = fs.store.prepare_reclaim_fold(generation, predecessor, &mut credit).unwrap().unwrap();
+                            let fit_reads = fs.store.pool().stats().total_read_ops - start;
+                            assert_eq!(credit, ReclaimFoldPageCredit { reads: 0, payload_bytes: 0 });
+                            assert!(fit_reads > refusal_reads && fit_reads < 53);
+                            eprintln!("routed fold read 4 of 53 base pages (including 2 in one prefix); counted reads exact={fit_reads} short={refusal_reads}");
+                            Some(plan)
+                        } else {
+                            credit.payload_bytes = usize::MAX;
+                            Some(fs.store.prepare_reclaim_fold(generation, predecessor, &mut credit).unwrap().unwrap())
+                        }
                     } else { None };
                     let newer = [update(1, -401), update(9, -402), update(1, -403)];
                     assert!(append_verified_debt(&mut fs, &newer).unwrap());
@@ -512,7 +562,7 @@ pub(super) mod tests {
                     let active = debt_batch_key(id, active);
                     let mut keys = std::collections::BTreeSet::new();
                     protect_pages(&fs.store, keyspace, &mut keys).unwrap();
-                    assert_eq!(keys.len(), if fold_case { 8 } else { 7 });
+                    assert_eq!(keys.len(), if routed { 57 } else if fold_case { 8 } else { 7 });
                     assert!(keys.contains(&index_key) && keys.contains(&batch_key) && keys.contains(&active));
                     assert_eq!(fs.store.dataset_root(id), Some(&semantic));
                     if name == "frozen" {
@@ -520,12 +570,12 @@ pub(super) mod tests {
                     }
                     if let Some(plan) = plan {
                         let (_, base_index) = fs.store.filesystem_reclaim_base(id, *refs.base).unwrap();
-                        let (_, inherited) = index_rows(&base_index).unwrap().last().unwrap();
+                        let inherited = base_pages(&base_index).unwrap().last().unwrap().digest;
                         let inherited_key = page_key(id, inherited);
                         let member = fs.store.pool().raw_primary_store();
                         let inherited_offset = member.location_of(inherited_key).unwrap().payload_offset;
                         let inherited_history = member.version_locations_of(inherited_key);
-                        if name == "folded" {
+                        if matches!(name, "folded" | "routed") {
                             let active_ref = refs.active;
                             assert!(fs.store.install_reclaim_fold(&plan).unwrap());
                             let selection = fs.store.pool().raw_canonical_selection();
@@ -538,7 +588,7 @@ pub(super) mod tests {
                             assert!(folded.frozen.is_none());
                             assert_eq!(folded.active, active_ref);
                             let (_, base_after) = fs.store.filesystem_reclaim_base(id, *folded.base).unwrap();
-                            assert_eq!(index_rows(&base_after).unwrap().last().unwrap().1, inherited);
+                            assert_eq!(base_pages(&base_after).unwrap().last().unwrap().digest, inherited);
                             assert_eq!(fs.store.pool().raw_primary_store().version_locations_of(inherited_key), inherited_history);
                             assert_eq!(load_debt(&fs.store, keyspace, &index, |_| {}).unwrap().entries(), expected.entries());
                             let mut keys = std::collections::BTreeSet::new();
@@ -546,7 +596,8 @@ pub(super) mod tests {
                             assert!(keys.contains(&active) && keys.contains(&inherited_key) && !keys.contains(&batch_key));
                             assert!(fs.store.pool().raw_primary_store().location_of(batch_key).is_some());
                             assert_eq!(fs.store.dataset_root(id), Some(&semantic));
-                            std::fs::write(area.join("inherited-offset"), inherited_offset.to_string()).unwrap();
+                            let offset_file = if routed { "routed-offset" } else { "inherited-offset" };
+                            std::fs::write(area.join(offset_file), inherited_offset.to_string()).unwrap();
                             eprintln!("fold replaced the base and cleared frozen with the exact newer active ref; inherited history unchanged; stale reinstall refused");
                         } else {
                             eprintln!("unselected fold left frozen and later active rows selected");
@@ -568,7 +619,7 @@ pub(super) mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    fn select_verified_debt(fs: &mut LocalFileSystem) -> Result<bool> {
+    fn select_verified_debt(fs: &mut LocalFileSystem, routed: bool) -> Result<bool> {
         if fs.mounted_mutation_quiescence_failure().is_some() {
             return Ok(false);
         }
@@ -584,7 +635,11 @@ pub(super) mod tests {
         if verified.entries() != fs.filesystem.reclaim_queue.lock().unwrap().entries() {
             return Ok(false);
         }
-        fs.store.select_verified_flat_reclaim_base(generation, digest).map_err(Into::into)
+        if routed {
+            fs.store.select_verified_routed_reclaim_base(generation, digest).map_err(Into::into)
+        } else {
+            fs.store.select_verified_flat_reclaim_base(generation, digest).map_err(Into::into)
+        }
     }
 
     #[cfg(target_os = "linux")]
