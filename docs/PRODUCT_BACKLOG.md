@@ -41275,6 +41275,11 @@ file’s descriptor and a truncate after all three voters restarted changed
 only that inode and its hard link. A second holder verified both files.
 This covers two moves to vacant names, not replacement of an open inode.
 
+**Taken — session 6952, clustered FUSE handoff with a full pipe.**
+Check the handoff timer, interruption and replacement mount with an
+undrained stderr pipe. Scope: `tidefsctl` handoff diagnostics, queue
+proof and `validation/clustered-filesystem`.
+
 **Clustered FUSE handoff with failed stderr.** A failed progress message
 no longer strands a queued writer. At `tidefs/tidefs@26c345f32` a full
 log made the second writer exit with status 101 and blocked a third
