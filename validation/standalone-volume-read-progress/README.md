@@ -672,6 +672,14 @@ selection. Use `--packed-pair-owner relock` on the baseline. Repeat with
 `--flush-pair fault` to check that both requests are fenced and reopen the
 exact predecessor.
 
+For a populated singleton, run `--flush-pair success --pair-map-level 4
+--hold-pair-map --require-overlap --packed-pair-owner relock`. Both packs
+must finish during the held member sync. The pair still releases the lock
+for map reads, so a third export can sync before the held read returns.
+Use `late-pack` instead of `relock` on the baseline, where packing waits
+for the member sync to finish. Both success cases select one generation
+and reopen the three volumes byte-for-byte.
+
 To check leader reuse after a clean refusal, run `--flush-pair success
 --hold-pair-map --require-overlap --pair-refused-reads 1`. Use `2` on the
 baseline. The fixture damages the follower's map during the held leader

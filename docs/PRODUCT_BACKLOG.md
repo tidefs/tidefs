@@ -39876,11 +39876,13 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
-**Taken — pack populated singleton FLUSH pairs before owner admission (snajpagent).**
-Use the existing ready slot while an actual sibling member sync holds the
-Pool owner. Verify both private packs, detached predecessor reads, and
-one selecting generation. Keep the mirror, failed-selection, and clean
-pair-refusal behavior unchanged.
+**Populated standalone singleton FLUSH pairs pack before owner admission.**
+On Linux, both packs finished during a held member sync; the baseline
+waited. Neither request replied or selected early. A third export still
+synced during the subsequent map read, and the pair selected one Pool
+generation. All three volumes reopened byte-for-byte. The existing ready
+slot, mirror behavior, clean-refusal fallback, and failure fencing are
+unchanged.
 
 **A fully packed first singleton FLUSH pair keeps the Pool lock through selection.**
 On Linux, both requests packed during a held member sync. The baseline
