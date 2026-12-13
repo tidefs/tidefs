@@ -2824,6 +2824,15 @@ impl PoolRuntime {
             ));
         }
 
+        if let Some((parent, _)) = clone_path.rsplit_once('/') {
+            match self.root.catalog.dataset_type(parent) {
+                Ok(DatasetType::Filesystem) => {}
+                Ok(_) => return Err(CatalogError::ParentNotFilesystem.into()),
+                Err(CatalogError::NotFound) => return Err(CatalogError::ParentNotFound.into()),
+                Err(error) => return Err(error.into()),
+            }
+        }
+
         let (snapshot_id, snapshot_reference, snapshot_root) =
             self.open_volume_snapshot(snapshot_path)?;
         let (source_path, captured_root) =
