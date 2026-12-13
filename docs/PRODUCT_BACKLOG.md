@@ -2792,11 +2792,14 @@ changes member bytes. Valid settings survive two separate updates and cold
 reads, with exported labels after the update. Live routing and assignment
 preflight are unchanged.
 
-**Taken — snajpagent deeb, block-only Pool properties.** Read `pool get`
-and `pool list-props` from the exact selected Pool catalog when no filesystem
-exists. Keep the retained read-only roster and import claim. Do not initialize
-a filesystem or bypass filesystem authentication on mixed Pools. Volume
-property commands and the setter are separate.
+**Offline Pool properties work on a volume-only Pool.** On Linux, the old
+`pool get --devices` refused a valid Pool because it had no root filesystem.
+Both `pool get` and `pool list-props` now read the selected volume-only catalog
+under the read-only import claim. The check verified the member count and
+committed generation without a filesystem key or member writes. After a
+filesystem was added, missing and wrong keys still refused, and the correct
+key returned the property. Volume property commands and the setter are
+unchanged.
 
 **Offline Pool property reads respect the import claim.** The previous
 `pool get --devices` could return a value while another process held the
