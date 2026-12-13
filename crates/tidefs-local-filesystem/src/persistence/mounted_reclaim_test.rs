@@ -13,6 +13,7 @@ use nix::fcntl::{flock, FlockArg};
 use nix::poll::{poll, PollFd, PollFlags};
 use nix::sys::{pthread::pthread_kill, signal::Signal};
 use reclaim_persistence::tests::{prepare_bounded_pages, CheckedQueue, FinishedReclaimReadWave};
+use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, BorrowedFd, IntoRawFd};
@@ -36,6 +37,8 @@ const DIRECT: u64 = 3;
 const SYNC: u64 = 2;
 const MAPPED: u64 = 4;
 const LOOKUP_ONLY: u64 = 5;
+const LOOKUP_SLOTS: usize = LOOKUP_ONLY as usize + 1;
+const CLEANUP_LIMIT: usize = 3;
 const WAIT: Duration = Duration::from_secs(8);
 const OLD: [u8; 4096] = [0x93; 4096];
 const NEW: [u8; 4096] = [0x4c; 4096];
@@ -73,10 +76,7 @@ enum Cleanup {
         fh: u64,
         reply: ReplyEmpty,
     },
-    Forget {
-        ino: u64,
-        nlookup: u64,
-    },
+    Forget([u64; LOOKUP_SLOTS]),
 }
 
 impl Cleanup {
@@ -84,7 +84,7 @@ impl Cleanup {
         match self {
             Self::Flush { .. } => CleanupKind::Flush,
             Self::Release { .. } => CleanupKind::Release,
-            Self::Forget { .. } => CleanupKind::Forget,
+            Self::Forget(_) => CleanupKind::Forget,
         }
     }
 }
@@ -103,10 +103,11 @@ struct ReclaimMount {
     interrupted: Option<SyncSender<()>>,
     next_fh: u64,
     handles: BTreeMap<u64, u64>,
-    lookups: BTreeMap<u64, u64>,
-    cleanup: Vec<Cleanup>,
+    lookups: [u64; LOOKUP_SLOTS],
+    cleanup: VecDeque<Cleanup>,
     cleanup_events: mpsc::Sender<(bool, CleanupKind)>,
     refused_truncate: SyncSender<u64>,
+    teardown_started: SyncSender<()>,
 }
 
 fn attr(ino: u64) -> FileAttr {
@@ -287,11 +288,12 @@ impl ReclaimMount {
                 assert_eq!(self.handles.remove(&fh), Some(ino));
                 reply.ok();
             }
-            Cleanup::Forget { ino, nlookup } => {
-                let refs = self.lookups.get_mut(&ino).expect("looked-up inode");
-                *refs = refs
-                    .checked_sub(nlookup)
-                    .expect("forget does not exceed lookups");
+            Cleanup::Forget(counts) => {
+                for (refs, count) in self.lookups.iter_mut().zip(counts) {
+                    *refs = refs
+                        .checked_sub(count)
+                        .expect("forget does not exceed lookups");
+                }
             }
         }
     }
@@ -299,9 +301,21 @@ impl ReclaimMount {
     fn queue_cleanup(&mut self, cleanup: Cleanup) {
         if self.parked.is_some() {
             self.cleanup_events.send((false, cleanup.kind())).unwrap();
-            self.cleanup.push(cleanup);
+            assert!(
+                self.cleanup.len() < CLEANUP_LIMIT,
+                "receive gate reserves one frame"
+            );
+            self.cleanup.push_back(cleanup);
         } else {
             self.settle_cleanup(cleanup);
+        }
+    }
+
+    fn drain_cleanup(&mut self) {
+        while let Some(cleanup) = self.cleanup.pop_front() {
+            let kind = cleanup.kind();
+            self.settle_cleanup(cleanup);
+            let _ = self.cleanup_events.send((true, kind));
         }
     }
 
@@ -313,8 +327,18 @@ impl ReclaimMount {
                     interrupted.try_send(()).map_err(io::Error::other)?;
                 }
             }
+            // Stop before receiving another frame, not after its reply
+            // is ours. The independent worker wake stays armed at the limit.
+            let receive = self.cleanup.len() < CLEANUP_LIMIT;
             let mut fds = [
-                PollFd::new(&fuse, PollFlags::POLLIN),
+                PollFd::new(
+                    &fuse,
+                    if receive {
+                        PollFlags::POLLIN
+                    } else {
+                        PollFlags::empty()
+                    },
+                ),
                 PollFd::new(&self.wake, PollFlags::POLLIN),
             ];
             match poll(&mut fds, -1) {
@@ -322,9 +346,20 @@ impl ReclaimMount {
                 Err(nix::errno::Errno::EINTR) => continue,
                 Err(err) => return Err(io::Error::from_raw_os_error(err as i32)),
             }
-            let request_ready = fds[0].revents().is_some_and(|flags| !flags.is_empty());
+            if fds[0].revents().is_some_and(|flags| {
+                flags.intersects(PollFlags::POLLERR | PollFlags::POLLHUP | PollFlags::POLLNVAL)
+            }) {
+                // Let the session observe the disconnected channel even
+                // with receive credit exhausted.
+                return Ok(());
+            }
+            let request_ready = receive && fds[0].revents().is_some_and(|flags| !flags.is_empty());
             if fds[1].revents().is_some_and(|flags| !flags.is_empty()) {
-                self.wake.recv(&mut [0])?;
+                let mut wake = [0];
+                self.wake.recv(&mut wake)?;
+                if wake == [2] {
+                    return Err(io::Error::from_raw_os_error(libc::ECANCELED));
+                }
                 assert!(
                     self.lane.is_finished(),
                     "worker wakes only after sending its result"
@@ -336,13 +371,7 @@ impl ReclaimMount {
                     }
                 }
                 self.collect()?;
-                for cleanup in std::mem::take(&mut self.cleanup) {
-                    let kind = cleanup.kind();
-                    self.settle_cleanup(cleanup);
-                    self.cleanup_events
-                        .send((true, kind))
-                        .map_err(io::Error::other)?;
-                }
+                self.drain_cleanup();
             }
             if request_ready {
                 return Ok(());
@@ -352,6 +381,24 @@ impl ReclaimMount {
 }
 
 impl Filesystem for ReclaimMount {
+    fn destroy(&mut self) -> std::result::Result<(), i32> {
+        if let Some(pending) = self.parked.take() {
+            let _ = self.teardown_started.try_send(());
+            // No Pool-owner lock across the join. Keep both the attempt
+            // and the import owner alive while the worker is in member I/O.
+            self.lane.close();
+            let mut fs = self.fs.borrow_mut();
+            let refusal = FileSystemError::Unsupported {
+                operation: "parked fsync",
+                reason: "FUSE session is closing",
+            };
+            let _ = fs.settle_mounted_commit(pending.attempt, Err(refusal));
+            pending.reply.error(libc::EINTR);
+        }
+        self.drain_cleanup();
+        Ok(())
+    }
+
     fn init(&mut self, _: &Request<'_>, config: &mut KernelConfig) -> std::result::Result<(), i32> {
         // Exercise O_TRUNC on OPEN itself, not a separate SETATTR request.
         config
@@ -367,7 +414,7 @@ impl Filesystem for ReclaimMount {
             (1, Some("lookup-only")) => LOOKUP_ONLY,
             _ => return reply.error(libc::ENOENT),
         };
-        *self.lookups.entry(ino).or_default() += 1;
+        self.lookups[ino as usize] += 1;
         reply.entry(&Duration::ZERO, &attr(ino), 0);
     }
 
@@ -422,7 +469,22 @@ impl Filesystem for ReclaimMount {
     }
 
     fn forget(&mut self, _: &Request<'_>, ino: u64, nlookup: u64) {
-        self.queue_cleanup(Cleanup::Forget { ino, nlookup });
+        let mut counts = [0; LOOKUP_SLOTS];
+        counts[ino as usize] = nlookup;
+        self.queue_cleanup(Cleanup::Forget(counts));
+    }
+
+    fn batch_forget(&mut self, _: &Request<'_>, nodes: &[fuser::fuse_forget_one]) {
+        // Every lookup in this fixture is for a fixed inode. Fold the
+        // whole kernel frame into one slot without losing any references.
+        let mut counts = [0u64; LOOKUP_SLOTS];
+        for node in nodes {
+            let count = &mut counts[node.nodeid as usize];
+            *count = count
+                .checked_add(node.nlookup)
+                .expect("bounded lookup count");
+        }
+        self.queue_cleanup(Cleanup::Forget(counts));
     }
 
     fn read(
@@ -535,16 +597,22 @@ impl Filesystem for ReclaimMount {
 #[test]
 #[ignore = "requires /dev/fuse, a private mount namespace, and hold-reclaim-page.so"]
 fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
-    mounted_checked_reclaim_page(false);
+    mounted_checked_reclaim_page(false, false);
 }
 
 #[test]
 #[ignore = "requires /dev/fuse, a private mount namespace, and hold-reclaim-page.so"]
 fn mounted_checked_reclaim_page_discards_provisional_inode_cache() {
-    mounted_checked_reclaim_page(true);
+    mounted_checked_reclaim_page(true, false);
 }
 
-fn mounted_checked_reclaim_page(with_intent: bool) {
+#[test]
+#[ignore = "requires /dev/fuse, a private mount namespace, and hold-reclaim-page.so"]
+fn mounted_reclaim_shutdown_drains_before_releasing_custody() {
+    mounted_checked_reclaim_page(false, true);
+}
+
+fn mounted_checked_reclaim_page(with_intent: bool, shutdown: bool) {
     let area = std::path::PathBuf::from(std::env::var_os("TIDEFS_TEST_RECLAIM_HOLD").unwrap());
     assert!(area.is_absolute() && area.read_dir().unwrap().next().is_none());
     let member = area.join("member.img");
@@ -703,6 +771,7 @@ fn mounted_checked_reclaim_page(with_intent: bool) {
     );
 
     let (wake, notify) = UnixDatagram::pair().unwrap();
+    let stop = notify.try_clone().unwrap();
     let lane = PreparationLane::new_notifying(move || {
         let _ = notify.send(&[1]);
     })
@@ -715,6 +784,7 @@ fn mounted_checked_reclaim_page(with_intent: bool) {
     let (interrupted, intrusion) = mpsc::sync_channel(1);
     let (cleanup_events, events) = mpsc::channel();
     let (refused_truncate, refused) = mpsc::sync_channel(1);
+    let (teardown_started, teardown) = mpsc::sync_channel(1);
     let fixture = ReclaimMount {
         fs: fs.clone(),
         read_inode,
@@ -729,10 +799,11 @@ fn mounted_checked_reclaim_page(with_intent: bool) {
         interrupted: Some(interrupted),
         next_fh: LOOKUP_ONLY,
         handles: BTreeMap::new(),
-        lookups: BTreeMap::new(),
-        cleanup: Vec::new(),
+        lookups: [0; LOOKUP_SLOTS],
+        cleanup: VecDeque::with_capacity(CLEANUP_LIMIT),
         cleanup_events,
         refused_truncate,
+        teardown_started,
     };
     let mut session = fuser::Session::new(fixture, &mount, &[]).unwrap();
     let notifier = session.notifier();
@@ -842,6 +913,7 @@ fn mounted_checked_reclaim_page(with_intent: bool) {
         .write(true)
         .open(mount.join("sync-alias"))
         .unwrap();
+    let extra_close = alias.try_clone().unwrap();
     // Python's mmap object duplicates the fd, adding a second FLUSH
     // before RELEASE. The native mapping retains only the kernel view.
     let mut mapped = std::process::Command::new("python3")
@@ -920,6 +992,9 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
     // The final mapped reference can make the child wait for RELEASE.
     // Observe the request, not the child's exit, while collection is held.
     notifier.inval_entry(1, OsStr::new("lookup-only")).unwrap();
+    // The notifier owns a clone of /dev/fuse. Do not let the test keep
+    // the kernel connection alive after the session has stopped receiving.
+    drop(notifier);
     let mut pending = Vec::new();
     while ![
         CleanupKind::Flush,
@@ -935,6 +1010,80 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
         assert!(!applied);
         pending.push(kind);
     }
+    assert_eq!(pending.len(), CLEANUP_LIMIT, "fill the cleanup queue");
+    if shutdown {
+        stop.send(&[2]).unwrap();
+        teardown.recv_timeout(WAIT).unwrap();
+        assert!(budget.try_reserve(1).is_none());
+        assert_custody(true);
+        assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(matches!(events.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        std::fs::write(area.join("release"), b"release").unwrap();
+        let error = owner.join().unwrap().unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ECANCELED));
+        assert_eq!(
+            reply
+                .recv_timeout(WAIT)
+                .unwrap()
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::EINTR)
+        );
+        sync_task.join().unwrap();
+        for kind in pending {
+            assert_eq!(events.recv_timeout(WAIT).unwrap(), (true, kind));
+        }
+        assert!(budget.try_reserve(1).is_some());
+        assert_custody(false);
+        // The outstanding client descriptors can keep the mount busy
+        // even after the session has stopped receiving requests.
+        closed.recv_timeout(WAIT).unwrap().unwrap();
+        close_task.join().unwrap();
+        assert!(mapped.wait().unwrap().success());
+        if std::fs::read_to_string("/proc/self/mountinfo")
+            .unwrap()
+            .lines()
+            .any(|line| line.split_whitespace().nth(4) == mount.to_str())
+        {
+            assert!(std::process::Command::new("umount")
+                .arg("-l")
+                .arg(&mount)
+                .status()
+                .unwrap()
+                .success());
+        }
+        drop((reader, sync, extra_close));
+        let mut fs = fs.into_inner();
+        assert_eq!(fs.store.pool().raw_canonical_selection(), Some(before));
+        assert_eq!(fs.store.pool().stats().total_write_ops, writes);
+        assert!(fs.inode_has_pending_sync_work(sync_inode));
+        // Verify recovery of the predecessor, not a second implicit commit.
+        fs.recovery_policy = RecoveryPolicy::ReadOnly;
+        fs.close_selected_filesystem(false).unwrap();
+        drop(fs);
+        Arc::try_unwrap(import).unwrap().export().unwrap();
+        assert!(!record.exists());
+        let mut imported = pool_import_owned_for_filesystem_mount(devices, &locks, true).unwrap();
+        let cold = open(&mut imported, RecoveryPolicy::ReadOnly);
+        assert_eq!(cold.store.pool().raw_canonical_selection(), Some(before));
+        assert_eq!(cold.read_file("/sync").unwrap(), OLD);
+        assert_eq!(cold.read_file("/sync-alias").unwrap(), OLD);
+        drop(cold);
+        imported.export().unwrap();
+        eprintln!("shutdown joined the held worker, drained three cleanup frames and exported the predecessor");
+        return;
+    }
+    let (extra_done, extra_closed) = mpsc::sync_channel(1);
+    let extra_task = thread::spawn(move || {
+        extra_done
+            .send(nix::unistd::close(extra_close.into_raw_fd()))
+            .unwrap();
+    });
+    assert!(matches!(
+        extra_closed.recv_timeout(Duration::from_millis(25)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    assert!(matches!(events.try_recv(), Err(mpsc::TryRecvError::Empty)));
     assert!(matches!(closed.try_recv(), Err(mpsc::TryRecvError::Empty)));
     assert!(budget.try_reserve(1).is_none());
     assert_custody(true);
@@ -959,6 +1108,8 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
     }
     closed.recv_timeout(WAIT).unwrap().unwrap();
     close_task.join().unwrap();
+    extra_closed.recv_timeout(WAIT).unwrap().unwrap();
+    extra_task.join().unwrap();
     assert!(mapped.wait().unwrap().success());
     for kind in [
         CleanupKind::Flush,
@@ -971,7 +1122,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
         );
     }
     eprintln!(
-        "same-inode O_TRUNC refused; kernel FLUSH, RELEASE, FORGET ran only after collection"
+        "same-inode O_TRUNC refused; three cleanup slots drained and the extra close completed"
     );
     sync_task.join().unwrap();
     assert!(
