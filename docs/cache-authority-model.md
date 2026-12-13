@@ -207,6 +207,25 @@ entries are hot. Compare the plan and the queue for mixed sizes, verify
 that old protection expires under continued pressure, and test a mounted
 scan of the full queue with one frequently reused file.
 
+### Include the file header in a packed span
+
+At `tidefs/tidefs@64a8dbf24`, a repeated header could pair with one
+other page but could not share a triple or bitmap. A file reader that
+returned to byte zero could lose a much larger set of verified pages.
+Use the same packed offsets for all 4 KiB pages, including the header.
+Keep the independent header demand bit. A repeated page can complete a
+triple containing page zero without an interior three-page cycle. The
+layout tag, not the lowest page, distinguishes a whole file. A partial
+copy must cover the entire request, including reads starting at zero.
+
+Track the length of the displacement list in the hint's padding. Page
+zero is valid in that list, but unused slots must not imply demand.
+Preserve the eight-page bound, the existing charge and the hit path.
+Check a 64-page loop starting at byte zero on both builds and OpenZFS.
+Reject if a first pass fills the cache, an uncovered byte looks like EOF,
+a scan replaces the new span or a write exposes stale bytes. Compare
+warm hits and total read time including both warmup passes.
+
 ### Count attribute reply probes separately from the inode ARC
 
 At `tidefs/tidefs@0eb3977d5`, a hit in the GETATTR reply table avoided

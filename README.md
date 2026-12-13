@@ -395,8 +395,9 @@ misses.
 
 If a reader cycles through three disjoint interior ranges, the daemon
 can retain all three in one entry. They must have the same length and
-generation. Consecutive starts in file order must be at most 255 pages
-apart. The third range needs fresh credit. Otherwise the daemon can
+generation. For 4 KiB reads, one of the three ranges can start at zero.
+Consecutive starts in file order must be at most 255 pages apart.
+The third range needs fresh credit. Otherwise the daemon can
 replace one half of a compatible pair in place. It keeps the half that
 served the last nonempty hit. This replacement needs no extra credit.
 
@@ -413,11 +414,11 @@ generation or request length changes. A one-pass scan adds no offsets
 to this history.
 
 For repeated or displaced pages, an entry can grow from three to 64
-4 KiB pages within a 256 KiB span starting on any page. Each new page
-needs room in both budgets. The fourth page also needs eight bytes for
-a bitmap that tracks which pages the entry holds. Without that room,
-the daemon can replace a page in the existing buffer. A read across a
-gap still misses, even if the buffer holds the pages on both sides.
+4 KiB pages within a 256 KiB span, including the first 64 pages of a
+file. Each new page needs room in both budgets. The fourth page also
+needs eight bytes for a bitmap that tracks which pages the entry holds.
+Without that room, the daemon can replace a page in the existing buffer.
+A read across a gap still misses even if both sides are in the buffer.
 
 The start must be 4 KiB aligned and below 16 TiB. A cached header
 starts at zero but cannot establish the file size. Requests outside

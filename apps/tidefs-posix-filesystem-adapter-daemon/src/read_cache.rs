@@ -50,8 +50,9 @@ struct WindowMiss {
     // Bit i records a 4 KiB miss at seen_base + i.
     seen_base: u32,
     seen: u64,
-    // Pages displaced from a triple, newest first. Zero is never interior.
+    // Newest first. Only the occupied prefix can include the header.
     displaced: [u32; DISPLACED_PAGES],
+    displaced_len: u8,
     cycle: bool,
     header: bool,
     size: NonZeroU32,
@@ -60,7 +61,7 @@ struct WindowMiss {
 
 impl WindowMiss {
     fn cold_repeat(&mut self, page: u32) -> bool {
-        if self.size.get() as usize != PAGE_BYTES || self.displaced[0] != 0 {
+        if self.size.get() as usize != PAGE_BYTES || self.displaced_len != 0 {
             return false;
         }
         let (base, mask) = shift_span(self.seen_base, self.seen, page);
@@ -70,10 +71,17 @@ impl WindowMiss {
         mask & bit != 0
     }
 
+    fn displaced_index(&self, page: u32) -> Option<usize> {
+        self.displaced[..usize::from(self.displaced_len)].iter().position(|&p| p == page)
+    }
+
     fn remember_displacement(&mut self, incoming: u32, outgoing: u32) {
         self.seen = 0;
-        // Drop the returning page, or the oldest if it was new.
-        let end = self.displaced.iter().position(|&p| p == incoming).unwrap_or(DISPLACED_PAGES - 1);
+        // Drop the returning page, or the oldest if the list is full.
+        let end = self.displaced_index(incoming).unwrap_or_else(|| {
+            self.displaced_len = (self.displaced_len + 1).min(DISPLACED_PAGES as u8);
+            usize::from(self.displaced_len - 1)
+        });
         self.displaced.copy_within(..end, 1);
         self.displaced[0] = outgoing;
     }
@@ -84,7 +92,7 @@ const MAX_CHANCES: u8 = 2;
 
 /// Bounded non-authoritative clock cache keyed by inode ID.
 ///
-/// Each inode holds a whole file or up to three verified windows.
+/// Each inode holds a whole file or verified windows at one generation.
 /// Writes, truncates, and other content-modifying operations invalidate
 /// the corresponding cache entries via `invalidate`.
 ///
@@ -445,7 +453,7 @@ impl ReadCacheEntry {
         };
         let left = u8::try_from(b - a).ok()?;
         let right = u8::try_from(c - b).ok()?;
-        if a == 0 || u64::from(left.min(right)) * WINDOW_UNIT < len as u64 {
+        if (a == 0 && len != PAGE_BYTES) || u64::from(left.min(right)) * WINDOW_UNIT < len as u64 {
             return None;
         }
         Some((c, u16::from_be_bytes([left, right]), at))
@@ -513,7 +521,7 @@ impl ReadCacheEntry {
     fn grow_cluster(
         &mut self, page: u32, data: &[u8], room: usize, budget: Option<&ReadCacheBudget>,
     ) -> Option<usize> {
-        if data.len() != PAGE_BYTES || page == 0 {
+        if data.len() != PAGE_BYTES {
             return None;
         }
         let (base, mask, preferred, old) = self.cluster_parts(page)?;
@@ -582,7 +590,7 @@ impl ReadCacheEntry {
     }
 
     fn replace_cluster_page(&mut self, page: u32, data: &[u8]) -> Option<u32> {
-        if data.len() != PAGE_BYTES || page == 0 {
+        if data.len() != PAGE_BYTES {
             return None;
         }
         let (base, mask, preferred, _) = self.cluster_parts(page)?;
@@ -1029,15 +1037,16 @@ impl ReadCache {
             .filter(|m| m.ino == ino && m.generation == generation && m.size == size)
             .unwrap_or(WindowMiss {
                 ino, generation, size, header: false, body: 0, previous_body: 0,
-                older_delta: 0, cycle: false, seen_base: page, seen: 0, displaced: [0; DISPLACED_PAGES],
+                older_delta: 0, cycle: false, seen_base: page, seen: 0,
+                displaced: [0; DISPLACED_PAGES], displaced_len: 0,
             });
         miss.cycle = false;
-        let history = page != 0 && miss.displaced.contains(&page);
+        let history = miss.displaced_index(page).is_some();
         if history {
             self.stats.window_history_misses = self.stats.window_history_misses.saturating_add(1);
         }
         let repeat = if page == 0 {
-            std::mem::replace(&mut miss.header, true)
+            std::mem::replace(&mut miss.header, true) || history
         } else if page == miss.body {
             true
         } else {
@@ -1103,7 +1112,10 @@ impl ReadCache {
                 hint.cycle && hint.ino == ino && hint.generation == generation
                     && hint.body == page && hint.size.get() as usize == len
             });
-            if !cycle {
+            // The header has its own repeat bit. It never advances the
+            // interior cycle, even when the reader repeats all three pages.
+            let with_header = len == PAGE_BYTES && (page == 0 || entry.lower_page() == Some(0));
+            if !cycle && !with_header {
                 return entry.replace_partner(page, data);
             }
             if len == 0 || entry.bytes.len() != len.checked_mul(2)? {
@@ -1121,16 +1133,17 @@ impl ReadCache {
                 let mut hint = self.window_misses.iter_mut().flatten().find(|hint| {
                     hint.ino == ino && hint.generation == generation && hint.size.get() as usize == len
                 });
-                if let Some(row) = hint.as_mut().filter(|_| page != 0) {
-                    let returning = row.displaced.iter().position(|&p| p == page);
+                if let Some(row) = hint.as_mut() {
+                    let returning = row.displaced_index(page);
                     let cold_cycle = row.cycle && row.body == page && row.seen != 0;
-                    if returning.is_some() || cold_cycle {
+                    if returning.is_some() || cold_cycle || (page == 0 && row.header) {
                         let room = self.max_bytes.saturating_sub(self.current_bytes + tables);
                         if let Some(growth) = entry.grow_cluster(page, data, room, self.budget.as_ref()) {
                             self.current_bytes += growth;
                             if let Some(index) = returning {
                                 row.displaced.copy_within(index + 1.., index);
                                 row.displaced[DISPLACED_PAGES - 1] = 0;
+                                row.displaced_len -= 1;
                             }
                             return Some(true);
                         }
@@ -1387,6 +1400,7 @@ impl ReadCache {
         let removed = self.data.remove(&ino)?;
         if removed.layout == CopyLayout::Cluster || removed.layout.triple_order().is_some() {
             if let Some(hint) = self.window_misses.iter_mut().flatten().find(|hint| hint.ino == ino) {
+                hint.displaced_len = 0;
                 hint.displaced.fill(0);
                 hint.seen = 0;
             }
@@ -1724,6 +1738,52 @@ mod tests {
             cache.fill(1, repeat, &[page as u8; 4096], 9);
         }
         cache
+    }
+
+    #[test]
+    fn packed_prefix_never_proves_eof_or_serves_a_gap() {
+        for pages in [[0, 1, 2], [1, 0, 2], [1, 2, 0]] {
+            let mut cache = interior_cycle(pages, 4 * PAGE_BYTES + BITMAP_BYTES);
+            let prefix: Vec<_> = (0..3).flat_map(|p| [p; PAGE_BYTES]).collect();
+            assert_eq!(cache.get_through_eof(1, 0, 12288, 9), Some(prefix.clone()));
+            assert_eq!(cache.get_through_eof(1, 0, 12289, 9), None);
+            assert_eq!(cache.repeated_window(1, 4 * WINDOW_UNIT, 4096, 9), None);
+            assert_eq!(cache.repeated_window(1, 5 * WINDOW_UNIT, 4096, 9), None);
+            assert_eq!(cache.repeated_window(1, 6 * WINDOW_UNIT, 4096, 9), None);
+            let repeat = cache.repeated_window(1, 4 * WINDOW_UNIT, 4096, 9);
+            assert_eq!(repeat, Some(4));
+            cache.fill(1, repeat, &[4; PAGE_BYTES], 9);
+            assert_eq!(cache.sample().residency.cluster_windows, 4);
+            assert_eq!(cache.get_through_eof(1, 0, 12288, 9), Some(prefix));
+            assert_eq!(cache.get_through_eof(1, 0, 12289, 9), None);
+            assert_eq!(cache.get_through_eof(1, 0, 1, 10), None);
+            assert!(cache.get(1).is_none());
+            assert_eq!(cache.stats.window_history_misses, 0);
+        }
+    }
+
+    #[test]
+    fn displaced_header_returns_without_matching_unused_history() {
+        let mut cache = interior_cycle([1, 2, 3], 3 * PAGE_BYTES);
+        for p in [1, 2] {
+            assert!(cache.get_through_eof(1, p * WINDOW_UNIT, 1, 9).is_some());
+        }
+        assert_eq!(cache.repeated_window(1, 0, 4096, 9), None);
+        assert_eq!(cache.repeated_window(1, 0, 4096, 9), Some(0));
+        cache.fill(1, Some(0), &[0; PAGE_BYTES], 9);
+        assert_eq!(cache.stats.window_history_misses, 0);
+        assert_eq!(cache.repeated_window(1, 3 * WINDOW_UNIT, 4096, 9), Some(3));
+        cache.fill(1, Some(3), &[3; PAGE_BYTES], 9);
+        assert_eq!(cache.get_through_eof(1, 0, 1, 9), None);
+        assert_eq!(cache.repeated_window(1, 0, 4096, 9), Some(0));
+        assert_eq!(cache.stats.window_history_misses, 2);
+        cache.max_bytes = 4 * PAGE_BYTES + BITMAP_BYTES;
+        cache.fill(1, Some(0), &[0; PAGE_BYTES], 9);
+        assert_eq!(cache.window_misses[0].unwrap().displaced_len, 0);
+        assert_eq!(cache.sample().residency.cluster_windows, 4);
+        assert_eq!(cache.get_through_eof(1, 0, 1, 9), Some(vec![0]));
+        cache.invalidate(1);
+        assert_eq!(cache.repeated_window(1, 0, 4096, 9), None);
     }
 
     #[test]
@@ -2194,12 +2254,21 @@ mod tests {
         let entry = cache.data.get_mut(&1).unwrap();
         let before = entry.bytes.clone();
         assert_eq!(entry.replace_third(300, &[8; 4096]), None);
-        assert_eq!(entry.replace_third(0, &[8; 4096]), None);
+        assert_eq!(entry.replace_third(0, &[8; 4095]), None);
         assert_eq!(entry.replace_third(2, &[8; 4095]), None);
         assert_eq!(entry.bytes, before);
         assert_eq!(entry.replace_third(5, &[55; 4096]), Some(5));
         let full = cache.get_through_eof(1, 4 * WINDOW_UNIT, 12288, 9).unwrap();
         assert_eq!(full, [vec![4; 4096], vec![55; 4096], vec![6; 4096]].concat());
+        let entry = cache.data.get_mut(&1).unwrap();
+        assert_eq!(entry.replace_third(0, &[8; 4096]), Some(6));
+        assert_eq!(cache.get_through_eof(1, 0, 4096, 9), Some(vec![8; 4096]));
+        assert_eq!(cache.get_through_eof(1, 0, 4097, 9), None);
+        let mut distant = interior_cycle([256, 257, 258], 12288);
+        let far = distant.data.get_mut(&1).unwrap();
+        let before = far.bytes.clone();
+        assert_eq!(far.replace_third(0, &[8; 4096]), None);
+        assert_eq!(far.bytes, before);
         cache.fill(1, Some(9), &[9; 4096], 10);
         assert_eq!(cache.used_bytes(), 4096);
         assert_eq!(cache.get_through_eof(1, 4 * WINDOW_UNIT, 4096, 10), None);

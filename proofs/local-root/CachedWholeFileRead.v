@@ -1080,3 +1080,32 @@ Proof. cbn zeta. lia. Qed.
 Print Assumptions trim_keeps_exactly_preferred.
 Print Assumptions trim_pair_ordered.
 Print Assumptions trim_refill_funded.
+
+(* Page zero is a valid displaced offset. Unused slots contain zero too,
+   so consult exactly the occupied prefix and never infer EOF from it. *)
+Definition stored_history (live : list nat) := live ++ repeat 0 (8 - length live).
+Theorem occupied_history_exact live p :
+  In p (firstn (length live) (stored_history live)) <-> In p live.
+Proof.
+  unfold stored_history. rewrite firstn_app, Nat.sub_diag, firstn_all. simpl.
+  now rewrite app_nil_r.
+Qed.
+Theorem displaced_header_visible incoming prior :
+  let live := displaced_pages 0 incoming prior in
+  In 0 (firstn (length live) (stored_history live)).
+Proof. cbn zeta. apply occupied_history_exact. apply displaced_page_returns. Qed.
+Theorem header_triple_gap_exact middle high :
+  0 < middle -> middle < high -> middle <= 255 -> high - middle <= 255 ->
+  let gaps := middle * 256 + (high - middle) in
+  high - gaps mod 256 = middle /\ high - gaps mod 256 - gaps / 256 = 0.
+Proof.
+  intros A B C D. pose proof (triple_gaps_round_trip 0 middle high A B ltac:(lia) D) as H.
+  cbn zeta in H. rewrite Nat.sub_0_r in H. exact (proj2 H).
+Qed.
+Theorem packed_prefix_not_eof cached current requested :
+  length (bytes cached) < requested -> window_reply cached current 0 0 requested = None.
+Proof. intro H. apply stale_or_crossing_window_misses. lia. Qed.
+Print Assumptions occupied_history_exact.
+Print Assumptions displaced_header_visible.
+Print Assumptions header_triple_gap_exact.
+Print Assumptions packed_prefix_not_eof.

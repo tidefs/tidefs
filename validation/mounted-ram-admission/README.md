@@ -873,6 +873,32 @@ pages and the first and last files again. Page 123 misses on the new
 build and hits on the old one. Both builds return the correct bytes
 after reimport. This case checks the replacement decision, not latency.
 
+### A span starting at byte zero
+
+The loop over pages 0–63 went from 24 to 3,072 hits in 3,072 warm
+reads. At `tidefs/tidefs@64a8dbf24`, the owner lost the header when
+adding the third page. It retained 63 pages after the second pass but
+lost them on the next header fill. Each 384-read batch needed another
+192 fills. The new owner keeps all 64 pages and needs no more fills.
+
+Repeat the [full-region comparison](#a-full-region-of-64-pages) with
+`warm-reads.py --cycle prefix-before` on the old build and `--cycle prefix`
+on the new one. Repeat in reverse order. After the timed batches, scan
+pages 64–255 once, reread the loop and overwrite three bytes at page 23.
+Both builds returned the changed file before and after reimport.
+
+Including warmup, read time fell from 3,997 to 1,071 ms across both
+trials. OpenZFS took 167 ms alongside the new build. Timing varied:
+the slowest batch on the new build took 265 ms despite all 384 reads
+hitting the cache.
+
+| Build | Filesystem | Total ms | Warmup passes ms | Median reads/s | Median p95 µs | Batch ms, runs 1–8 | Reads/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---|---:|---:|---|---|---|
+| Before | TideFS FUSE | 3997.248 | 54.658, 59.163, 77.041, 57.062 | 956.0 | 1486.6660 | 389.378, 1067.868, 414.642, 417.414, 311.298, 286.007, 515.888, 346.827 | 986, 360, 926, 920, 1234, 1343, 744, 1107 | 1546.111, 2957.602, 1506.318, 1458.327, 1087.112, 972.603, 2639.462, 1467.014 |
+| Before | OpenZFS | 151.473 | 12.852, 7.264, 11.503, 4.995 | 25810.5 | 47.8830 | 17.364, 7.029, 16.656, 11.382, 17.487, 13.442, 18.381, 13.118 | 22115, 54627, 23054, 33737, 21959, 28567, 20891, 29272 | 80.986, 24.496, 50.536, 38.453, 50.982, 45.230, 56.969, 40.238 |
+| After | TideFS FUSE | 1071.484 | 52.418, 60.450, 85.554, 71.031 | 5433.5 | 215.8150 | 265.420, 106.752, 61.626, 67.475, 67.215, 64.254, 95.101, 74.189 | 1447, 3597, 6231, 5691, 5713, 5976, 4038, 5176 | 2311.293, 417.250, 191.102, 200.764, 198.081, 216.156, 273.913, 215.474 |
+| After | OpenZFS | 167.225 | 9.646, 3.896, 12.290, 3.515 | 22875.0 | 53.7925 | 16.883, 16.371, 18.094, 12.755, 19.929, 16.692, 21.131, 16.023 | 22745, 23456, 21222, 30106, 19268, 23005, 18173, 23965 | 52.824, 54.764, 57.076, 38.219, 58.093, 54.761, 52.790, 48.885 |
+
 ### A span across a 256 KiB boundary
 
 Moving the loop from pages 64–127 to 96–159 exposed an alignment limit
