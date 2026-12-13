@@ -8317,10 +8317,12 @@ missing dataset, a volume, a wrong key, or a live import claim refused without
 reporting a substitute filesystem. Omitting `--dataset` retains the existing
 live and default-root behavior.
 
-**Taken — snajpagent 065d, Pool name recheck for offline integrity.**
-Recheck the requested name against the Pool selected under the offline
-import claim before reporting filesystem evidence. Keep UUID admission
-and the live verifier unchanged.
+**Offline integrity rechecks the Pool name after discovery.** On Linux,
+the previous CLI passed under the requested name even when the member
+reopened under the same UUID carried a different name. The CLI now reports
+both names and refuses before producing a filesystem verdict. Checking under
+the replacement's actual name still passes. The check changed neither image
+and left no import claim behind.
 
 **Shipped — explicit-device Pool status honors local import exclusion
 (`a23759b1c`).** With live routing hidden, the control reported `EXPORTED`
