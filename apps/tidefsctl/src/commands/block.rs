@@ -764,7 +764,7 @@ fn handle_attach(
             .map_err(|error| error.to_string())?;
         // The live owner uses its own handles. Check the requester's ranges
         // and capacities here, before routing or starting standalone recovery.
-        tidefs_pool_import::verify_live_import_members(&config.device_tree)
+        tidefs_pool_import::verify_live_member_geometry(&config.device_tree)
             .map_err(|error| error.to_string())?;
         Ok(())
     };
