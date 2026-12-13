@@ -2755,6 +2755,10 @@ impl SharedPoolOwnerGuard<'_> {
         let after = index_len(owner);
         let fits = after.is_some_and(|bytes| bytes <= allowance(32));
         eprintln!("QA_RECLAIM_INGRESS {before:?} {after:?} {steps} {drained} {fits}");
+        let stats = owner.filesystem.reclaim_queue.lock().unwrap().stats();
+        eprintln!("QA_RECLAIM_FAMILIES {} {} {} {}", stats.total_entries,
+            stats.filesystem_metadata_entries, stats.extent_entries,
+            owner.store.pool().has_raw_checkpoint_work_for_files());
         if !fits {
             return Err(FileSystemError::ReclaimAdmissionDeferred);
         }

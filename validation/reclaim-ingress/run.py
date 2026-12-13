@@ -101,7 +101,8 @@ def run(args, root):
                 assert not refused and not probes and accepted == args.count
             print('admission', json.dumps({'mode': args.mode, 'overwrite_bytes': args.size,
                   'writes': accepted, 'refusals': refused, 'resumed_writes': resumed,
-                  'probes': probes}), flush=True)
+                  'probes': probes, 'families': re.findall(r'^QA_RECLAIM_FAMILIES (.+)$',
+                                                           log.read_text(), re.M)}), flush=True)
             # Keep the descriptor open through the cut so close cannot rescue a sync.
             kill_owner()
             cut = True
