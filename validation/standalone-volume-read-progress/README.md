@@ -718,7 +718,6 @@ Add `--primary-blocks 128` to test a 512 KiB overwrite within one leaf,
 or `--primary-blocks 256` for a 1 MiB overwrite crossing two leaves at the
 default offset. The Linux block issue trace verifies one data request per
 attempt. The 1 MiB probe also checks zero blocks throughout the request.
-Use the deep `--edit-pair-boundary outer` case below for the guarded control.
 
 With `--primary-blocks 256` on the default map, use `--edit-primary zero`
 or `--edit-primary discard` to check a single 1 MiB `BLKZEROOUT` or
@@ -735,4 +734,6 @@ With `--edit-map-level 5`, add `--edit-pair-boundary branch` to hold the
 second leaf of an 8 KiB overwrite across 256 MiB. Its paths fit the
 nine-object budget. The fault case checks both halves before retrying.
 The same-depth `--edit-pair-boundary outer` case crosses 64 GiB and needs
-ten objects; run it without `--require-overlap` to check the guarded path.
+ten objects. Omit `--require-overlap` on the six-slot baseline and add it
+on the standalone seven-slot build. Run `--edit-primary fault` to check
+damage refusal, the unchanged predecessor, and retry on the same descriptor.
