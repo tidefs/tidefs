@@ -339,6 +339,14 @@ import recovered B's exact bytes and A's old empty file, even though A's
 frame had reached the member. In the success case, both files reopened
 with exact bytes after A's worker was released.
 
+A held write also returned `EIO` at timeout and `EINTR` after an interrupt.
+Both cases recovered A's old empty file and B's exact bytes. In a separate
+mounted run, changing a byte in B's selected frame produced one unreadable
+content chunk. A and the guard remained readable. Restoring the byte made
+scrub and read-only reopen pass, without invoking repair. The same-inode
+`chmod` and rename probes returned `EIO` while A was held, so neither
+qualifies metadata progress or rejection of a stale frame after a rename.
+
 The feature-gated path prepares a write before acknowledging it. It does
 not isolate a write already admitted into the ordinary dirty buffer. This
 trial does not measure throughput against OpenZFS.
@@ -347,3 +355,6 @@ trial does not measure throughput against OpenZFS.
 | --- | --- |
 | Experiment and reproducer | `8f19ae017d21dac7fc46ea6094db5e973d0bf2cd` |
 | Linux mounted log | `4a63354c9600b409495820eb88185865fbdc36929cbf0a902a475c520b34cd70` |
+| Timeout, interrupt and scrub reproducer | `eb55e38a0071d6971cf0f8d18632e11f33fbdc33` |
+| Linux timeout and interrupt log | `f1eff2ef7b9e36834b0bacbefd703cab7cd6deeda7426aced01ab08c4940e57a` |
+| Linux mounted scrub log | `65736bcb6f977849550dbf0c87661469de66e871e8812094f718ff800558a5eb` |

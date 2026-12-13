@@ -12824,9 +12824,10 @@ then let the filesystem engine select an unrelated inode while a worker held
 its slot. The FUSE timeout and takeover tests still passed. The [ingress trial](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#two-fresh-writes-share-the-same-mounted-pool)
 then routed two ordinary fresh writes from one mount through the shared WRITE
 service. With two workers, B synced while A's write was still pending. A fresh
-owner recovered only B after a process cut. Next, qualify same-inode conflicts
-and interrupt handling, and separate already acknowledged dirty buffers from
-the set a commit can publish.
+owner recovered only B after a process cut, a timeout, or an interrupted write.
+Scrub detected damage in B's exact frame. Same-inode metadata changes remain
+unqualified. Next, separate already acknowledged dirty buffers from the set a
+commit can publish.
 The format stays on its experiment branch. Existing carrier, allocator, repair
 and membership claims keep their current owners.
 
