@@ -12077,6 +12077,27 @@ impl LocalObjectStore {
         self.verify_block_device_tail_terminator_with_read(offset, RawPositionedIo::Recovery)
     }
 
+    /// Replay may stop at a torn active frame. That is not evidence that
+    /// the stopped prefix can be used to admit an exported rebake.
+    pub(crate) fn require_clean_rebake_frontier(&mut self) -> Result<()> {
+        if self.raw_span.is_none_or(|active| {
+            self.current_offset.checked_add(RECORD_HEADER_LEN_U64)
+                .is_none_or(|end| end > active.end.min(self.capacity_bytes()))
+        }) {
+            return Err(StoreError::InvalidOptions {
+                reason: "offline rebake has no complete raw stop header",
+            });
+        }
+        match self.verify_block_device_tail_terminator(self.current_offset) {
+            Err(StoreError::InvalidOptions { reason: RAW_TAIL_TERMINATOR_CHANGED }) => {
+                Err(StoreError::InvalidOptions {
+                    reason: "offline rebake requires a zero raw stop header",
+                })
+            }
+            result => result,
+        }
+    }
+
     fn verify_block_device_tail_terminator_with_read(
         &mut self, offset: u64, read: RawPositionedIo,
     ) -> Result<()> {

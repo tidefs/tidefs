@@ -5899,6 +5899,9 @@ impl Pool {
                 open_devices_read_only_existing(&config, options, &identities, admitted_files)?
             }
         };
+        if mode == PoolOpenMode::OfflineRebake {
+            devices[0].store_mut().require_clean_rebake_frontier()?;
+        }
         let ceiling = OpenReceiptCeiling::observe(&devices, pg, allow_split)?;
         if preflight_ceiling.is_some_and(|preflight| preflight != ceiling) {
             return Err(StoreError::InvalidOptions {
@@ -38086,6 +38089,66 @@ mod tests {
         member.sync_data().unwrap();
         assert!(matches!(pool.verify_clean_raw_volume_receipts(), Err(StoreError::ChecksumMismatch { .. })));
         assert!(pool.mutation_requires_reopen());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn exported_rebake_refuses_a_nonzero_replay_stop() {
+        use std::os::unix::fs::FileTypeExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = regular_file_pool_config(dir.path(), "rebake-stop", 64 << 20);
+        if let Some(path) = std::env::var_os("TIDEFS_TEST_REBAKE_STOP_MEMBER").map(PathBuf::from) {
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            config.devices[0].path = path.clone();
+            config.devices[0].kind = DeviceKind::Block { path };
+            config.devices[0].backing = DeviceBacking::BlockDevice;
+        }
+        let properties = PoolProperties::default();
+        let options = StoreOptions::default();
+        let root = Pool::canonical_root_key();
+        let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+        pool.put(IoClass::Data, root, b"predecessor").unwrap();
+        pool.sync_all().unwrap();
+        let tail = pool.raw_primary_store().replacement_stage_offset(0).unwrap();
+        let frontier = pool.raw_member_next_records();
+        pool.export().unwrap();
+        drop(pool);
+
+        let member = &config.devices[0];
+        let disk = fs::OpenOptions::new().read(true).write(true).open(&member.path).unwrap();
+        let open = |mode| {
+            let file = disk.try_clone().unwrap();
+            let selected_label = read_pool_label_copies(member).unwrap().remove(0).bytes;
+            Pool::open_admitted(
+                config.clone(), properties.clone(), &options, mode,
+                [(member.path.clone(), AdmittedPoolMember { file, selected_label })].into(),
+            )
+        };
+        let verify_predecessor = |pool: Pool| {
+            assert_eq!(pool.raw_member_next_records(), frontier);
+            assert_eq!(pool.read_canonical_root_for_open().unwrap().0.as_deref(), Some(b"predecessor".as_slice()));
+        };
+        verify_predecessor(open(AdmittedPoolOpen::OfflineRebake).unwrap());
+
+        // A nonzero incomplete header can be ignored by prefix recovery,
+        // but is not a verified stop at which rebake can begin appending.
+        disk.write_all_at(&[0x5a], tail).unwrap();
+        disk.sync_data().unwrap();
+        let image = || {
+            let mut bytes = vec![0; 64 << 20];
+            disk.read_exact_at(&mut bytes, 0).unwrap();
+            bytes
+        };
+        let damaged = image();
+        assert_invalid_options_reason_contains(open(AdmittedPoolOpen::OfflineRebake), "requires a zero raw stop header");
+        assert_eq!(image(), damaged, "refusal must not repair or append to the member");
+        verify_predecessor(open(AdmittedPoolOpen::OfflineInspection).unwrap());
+        assert_eq!(image(), damaged, "inspection must not repair the active tail");
+
+        disk.write_all_at(&[0], tail).unwrap();
+        disk.sync_data().unwrap();
+        verify_predecessor(open(AdmittedPoolOpen::OfflineRebake).unwrap());
     }
 
     #[test]

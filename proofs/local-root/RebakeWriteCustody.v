@@ -135,3 +135,15 @@ Proof. destruct selected, terminal, retired, transferred; simpl; intuition discr
 
 Print Assumptions abandoned_retirement_requires_old_selection_and_exact_new_pair.
 Print Assumptions inventory_clear_requires_terminal_transfer_or_retirement.
+
+(* Prefix replay can recover the predecessor even when the next frame is
+   torn. A writable rebake needs a separate, complete zero stop read. *)
+Definition admits_rebake_stop prefix_recovered complete_stop zero_stop :=
+  prefix_recovered && complete_stop && zero_stop.
+
+Theorem recovered_prefix_alone_cannot_admit_rebake complete_stop zero_stop :
+  admits_rebake_stop true complete_stop zero_stop = true ->
+  complete_stop = true /\ zero_stop = true.
+Proof. destruct complete_stop, zero_stop; simpl; intuition discriminate. Qed.
+
+Print Assumptions recovered_prefix_alone_cannot_admit_rebake.

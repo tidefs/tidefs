@@ -23920,9 +23920,11 @@ transfer in the canonical selector. Recovery must preserve reused and
 selected objects. No writer changed; implement the inventory fence and
 verify the cold cuts before enabling an operator caller.
 
-**Taken — snajpagent, refuse an ambiguous tail on exported rebake open.**
-Verify the replay frontier on the retained singleton before handing out a
-rebake Pool. Test a nonzero incomplete tail without changing normal replay.
+**Exported rebake refuses an ambiguous raw tail.**
+On a Linux loop member, an incomplete, nonzero header at the replay stop
+refused rebake admission without changing the image. Read-only inspection
+still recovered the predecessor. Normal replay and native admission are
+unchanged; the attempt inventory is not yet implemented.
 
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only

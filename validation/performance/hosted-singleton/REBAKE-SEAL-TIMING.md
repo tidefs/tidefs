@@ -400,6 +400,20 @@ staging-barrier case was not run); all nine focused reclaim tests passed.
 Log SHA-256:
 `436eb5ae2239fd5c0eeffd9448cd8ea551e0626c5b48daf9011054dd347c4c10`.
 
+## Refuse a nonzero replay stop
+
+On a 64 MiB Linux loop member, a nonzero incomplete header at the replay
+frontier refused `OfflineRebake` admission. Read-only inspection recovered
+the exact predecessor and frontier. Comparing all member bytes before and
+after each open confirmed that neither wrote. Restoring the zero stop made
+rebake admission succeed again. The test exercised retained Pool admission;
+it did not run native admission or write an attempt inventory.
+
+The file-backed control, funded marker test, and 19 signed rebake tests also
+passed at `tidefs/tidefs@6636375af` with the change applied. The injected
+staging-barrier case was not run. Log SHA-256:
+`9713acc7409a381f14463abb03bcfe863d67f69e4577b2e875dcb90647f644eb`.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.

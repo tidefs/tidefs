@@ -490,6 +490,13 @@ Corrupt or ambiguous inventory, receipts, or a selector fence mutation
 rather than authorizing reclamation. A missing inventory lookup is not
 proof of absence if the raw replay stopped at an ambiguous prefix.
 
+Exported rebake now reads a complete zero stop at the recovered replay
+frontier on the retained member before granting a rebake Pool. Userspace
+replay can recover the preceding prefix even if this check refuses;
+read-only inspection and ordinary replay keep that behavior. A zero stop
+is only one admission condition. It does not prove that earlier records
+contain no unresolved attempt.
+
 Publish an installed-attempt digest in the same canonical selector as
 the successor filesystem and reclaim references. Before selection, check
 that every newly sealed data or queue object transfers into the exact
