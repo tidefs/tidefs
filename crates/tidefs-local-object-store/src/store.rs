@@ -981,13 +981,31 @@ impl RawReadLease {
 
     pub(crate) fn read(&self, record: &LeasedRawRecord) -> Result<Option<Vec<u8>>> {
         assert!(self.held, "raw member read requires a held generation");
-        let location = record.location;
         let (payload, compression) = LocalObjectStore::read_bound_raw_record(
             &self.current_file,
             &self.path,
             self.data_end,
-            location,
+            record.location,
         )?;
+        Self::verify_plain_payload(record, payload, compression)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn read_published_payload(&self, record: &LeasedRawRecord) -> Result<Option<Vec<u8>>> {
+        assert!(self.held, "raw member read requires a held generation");
+        let Some(tail) = LocalObjectStore::read_published_raw_tail(
+            &self.current_file, &self.path, self.data_end, record.location,
+        ) else {
+            return self.read(record);
+        };
+        let Some(tail) = tail? else { return Ok(None); };
+        let decoded = tail.into_verified_record(&self.path, record.location)?;
+        Self::verify_plain_payload(record, decoded.payload, decoded.header.compression_algorithm)
+    }
+
+    fn verify_plain_payload(
+        record: &LeasedRawRecord, payload: Vec<u8>, compression: u8,
+    ) -> Result<Option<Vec<u8>>> {
         // Historical data can use a transform even after policy changes.
         // Do not run that decompressor within the plain-record budget.
         if compression != 0 {
@@ -12745,6 +12763,41 @@ impl LocalObjectStore {
             range,
             bytes: tail,
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn read_published_raw_tail(
+        file: &File, path: &Path, data_end: u64, location: ObjectLocation,
+    ) -> Option<Result<Option<RawRecordTail>>> {
+        use std::io::IoSliceMut;
+
+        // The small-frame path already makes one read. Bound the larger
+        // transfer using the pinned index, not an unverified header.
+        let range = record_wire::checked_record_range(
+            RECORD_FORMAT_VERSION, location.payload_len, location.record_offset,
+        )?;
+        let len = usize::try_from(range.end_offset - location.record_offset).ok()?;
+        if len <= Self::SMALL_RAW_FRAME_BYTES || range.end_offset > data_end {
+            return None;
+        }
+        Some((|| {
+            Self::validate_indexed_payload_offset(location)?;
+            let mut header_bytes = [0; RECORD_HEADER_LEN];
+            let mut bytes = vec![0; len - RECORD_HEADER_LEN];
+            let mut parts = [IoSliceMut::new(&mut header_bytes), IoSliceMut::new(&mut bytes)];
+            let operation = "read exact published member frame";
+            let read = rustix::io::preadv(file, &mut parts, location.record_offset)
+                .map_err(|error| io_error(operation, path, error.into()))?;
+            if read != len {
+                return Err(io_error(operation, path, io::ErrorKind::UnexpectedEof.into()));
+            }
+            let header = decode_header(&header_bytes, location.segment_id, location.record_offset)?;
+            if header.format_version != RECORD_FORMAT_VERSION {
+                return Ok(None);
+            }
+            validate_location_header(location, header)?;
+            Ok(Some(RawRecordTail { header, header_bytes, range, bytes }))
+        })())
     }
 
     fn read_location(&self, location: ObjectLocation) -> Result<Vec<u8>> {

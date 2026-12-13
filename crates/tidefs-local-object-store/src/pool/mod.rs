@@ -2615,7 +2615,15 @@ impl PreparedMemberReads {
                 };
                 &decoded
             };
-            let Some(payload) = self.accounting.observe(self.lease.read(&plan.payload))? else {
+            #[cfg(target_os = "linux")]
+            let body = if matches!(plan.receipt, PreparedReadReceipt::PublishedDigest { .. }) {
+                self.lease.read_published_payload(&plan.payload)
+            } else {
+                self.lease.read(&plan.payload)
+            };
+            #[cfg(not(target_os = "linux"))]
+            let body = self.lease.read(&plan.payload);
+            let Some(payload) = self.accounting.observe(body)? else {
                 return Ok(None);
             };
             verify_detached_payload(&payload, receipt)?;
