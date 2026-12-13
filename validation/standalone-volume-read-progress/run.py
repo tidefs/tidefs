@@ -1237,7 +1237,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     if queued:
                         synced(queued)
             if short_mirror_map:
-                assert short_peer.is_file(), 'did not shorten the exact peer map read'
+                assert short_peer.is_file(), 'did not shorten the exact peer node read'
                 print('a short peer map read fell back to the guarded mirror', flush=True)
             if packed_pair_owner:
                 released = (row / 'owner-released').exists()
@@ -1322,10 +1322,12 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             node_offset.write_text(str(node))
             probed_env.update(TIDEFS_TEST_STALL_MANIFEST='volume-leaf' if hold_leaf else 'volume-map',
                               TIDEFS_TEST_STALL_MAP_OFFSET=str(node_offset))
-            if pair_mirror and flush_primary and not hold_leaf:
+            if pair_mirror and (flush_primary or edit_primary):
                 peer_allocation, _ = allocation_positions(images[1], seeded)
-                peer_node, _ = map_positions(images[1], peer_allocation, edit_map_level, bottom=True)
-                peer_offset = row / 'serial-map-peer-offset'
+                peer_map, peer_leaf = map_positions(images[1], peer_allocation, edit_map_level,
+                                                    leaf_only=hold_leaf, bottom=True)
+                peer_node = peer_leaf if hold_leaf else peer_map
+                peer_offset = row / 'serial-node-peer-offset'
                 peer_offset.write_text(str(peer_node))
                 probed_env.update(TIDEFS_TEST_STALL_MAP_PEER=members[1],
                                   TIDEFS_TEST_STALL_MAP_PEER_OFFSET=str(peer_offset))
@@ -1483,7 +1485,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 print('sibling sync ' + ('overlapped the second bottom map read' if overlap else 'waited'), flush=True)
             synced(first)
             if short_mirror_map:
-                assert short_peer.is_file(), 'did not shorten the exact peer map read'
+                assert short_peer.is_file(), 'did not shorten the exact peer node read'
             if pack_then_map:
                 assert [max(pool_root_generations(path)) for path in images] == [n + 2 for n in before]
             stop(devices)
@@ -1527,7 +1529,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 assert len(original) == 1
                 assert os.pwrite(backing.fileno(), bytes([original[0] ^ 1]), at) == 1
                 os.fsync(backing.fileno())
-        if pair_mirror and flush_primary and hold_map:
+        if pair_mirror and (flush_primary and hold_map or edit_primary == 'write'):
             serial_before = [max(pool_root_generations(path)) for path in images]
         else:
             serial_before = None
@@ -1736,7 +1738,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
         assert first.wait(timeout=15) == second.wait(timeout=15) == 0
         first = second = None
         if short_mirror_map:
-            assert short_peer.is_file(), 'did not shorten the exact peer map read'
+            assert short_peer.is_file(), 'did not shorten the exact peer node read'
             print('a short peer map read fell back to the guarded mirror', flush=True)
         if serial_before is not None:
             assert [max(pool_root_generations(path)) for path in images] == [n + 1 + int(write_sibling) for n in serial_before]
@@ -2040,8 +2042,9 @@ if __name__ == "__main__":
                                    or args.hold_pair_encoding):
             parser.error('--hold-pair-map needs a populated --flush-pair success without an encoder hold')
         if args.short_mirror_map and (not args.pair_mirror or not (args.hold_pair_map
-                or (args.flush_primary and (args.hold_volume_map or args.pack_during_sync)))):
-            parser.error('--short-mirror-map needs a held mirror FLUSH map')
+                or (args.flush_primary and (args.hold_volume_map or args.pack_during_sync))
+                or (args.edit_primary == 'write' and args.hold_volume_leaf))):
+            parser.error('--short-mirror-map needs a held mirror FLUSH map or edit leaf')
         if args.disjoint_pair_read and (not args.hold_pair_map or args.pair_mirror or args.pair_refused_reads
                                         or args.wide_flush_map or args.pair_in_flight):
             parser.error('--disjoint-pair-read needs an ordinary singleton --hold-pair-map success')
@@ -2131,8 +2134,9 @@ if __name__ == "__main__":
             parser.error('the dedicated FLUSH probes cannot be combined with read-progress probes')
         if args.flush_pair == 'fault-one' and not args.pair_mirror:
             parser.error('--flush-pair fault-one requires --pair-mirror')
-        if args.pair_mirror and not (args.flush_pair or args.cold_receipts or args.flush_primary):
-            parser.error('--pair-mirror requires a dedicated FLUSH probe')
+        if args.pair_mirror and not (args.flush_pair or args.cold_receipts or args.flush_primary
+                or (args.edit_primary == 'write' and args.hold_volume_leaf)):
+            parser.error('--pair-mirror requires a dedicated FLUSH or held write leaf probe')
         if args.pair_mirror and args.fault_flush_map:
             parser.error('--fault-flush-map damages only one copy; use a singleton')
         if args.cold_receipts in ('count-right', 'fault-right') and not args.pair_mirror:
