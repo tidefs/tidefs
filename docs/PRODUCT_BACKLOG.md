@@ -4112,6 +4112,11 @@ claim, naming the member and label offset. Both images stay unchanged and
 the claim is released. Restoring the supported labels permits export.
 Owner-managed export and redundant label selection are unchanged.
 
+**Taken — snajpagent ba0690, device-layout records before offline Pool export.**
+Refuse malformed or capacity-mismatched device-layout records on the opened
+members selected for explicit offline export. Preserve redundant copy
+selection and owner-managed export.
+
 **Explicit Pool export refuses unused paths before contacting the live owner.**
 On Linux, forced export with an extra blank image previously shut down
 the mounted owner. Normal and forced export now refuse the extra path,
