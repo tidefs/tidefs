@@ -541,6 +541,39 @@ raise a limit or change the on-disk format.
 | Five integrated cases | `131583c90e7a1e6fbea25930193a393ad89b506f4dd5febd3601ac3c39c1d066` |
 | Rocq check and generated rule comparison | `389f5e500612e61821329d2a75b26439ba724bac3c9d99620f2f4546437fb870` |
 
+## Refuse a pack directory on the serving ublk disk
+
+Use independent local storage for named packs. Do not mount the backing
+filesystem on the volume that reads those packs, including through an
+intermediate block layer. The admission check detects the serving disk
+and its direct partitions from the held directory's device identity; it
+is not a general block-dependency graph check.
+
+Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL self-backing`.
+The fixture mounts a verity-enabled ext4 on the original ublk disk and
+bind-mounts its private pack directory under a second name. Stock
+`tidefs/tidefs@690e3f110` timed out when configuring the direct path.
+`tidefs/tidefs@fd3d42314` definitively refused both names, left the pack
+directory empty, and reported no selected backing. With the same pool,
+mount and original descriptor still open, it accepted an independent
+backing, moved a pack and completed another synced write. The separate
+cold boot matched the full 64 MiB live and snapshot images and refused
+the stale attachment. Ordinary placement, coalescing reuse and both
+selector-boundary cuts also passed on Linux `7.0.0-44-generic` in KVM.
+
+The admin thread resolves the directory before enqueueing the request.
+The ublk queue checks that exact descriptor before it lets the Pool probe
+or publish. The [checked rule](../../proofs/local-root/VolumeHandleRetirement.v)
+uses the kernel's device identity and sysfs parent relationship. The Pool
+still checks custody and selects the backing through its usual publisher.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock write console | `934dd57b50648003d37e3eea6f26285e0720bb76ad14ce09880734106fac6f00` |
+| Published release CLI | `de13147ec28675abf4605ceacfa5bc1a77f8e9e2c99f61ccb9d620c17bb1bb5a` |
+| Published carrier cases | `5fcf951db99f2a66afaf13be7dfe3d8fcc3ab5c88b8942a426313bceb3c95b3f` |
+| Published Rocq and generated rule checks | `04bb44fdd2f1adaecc81e86d7f12bcc56367fbc40ac03e404e886ae70e4c3aad` |
+
 ## Shrink a pack when the first fitting source cannot shrink
 
 Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL coalesce-single-fit`.

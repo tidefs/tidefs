@@ -1725,10 +1725,11 @@ status reported the same attachment and turn with both former pack keys.
 The original descriptor reused the space. The result is informational and
 clears on a new attachment; it does not authorize retirement.
 
-**Taken — session 926a, refuse self-backed named packs at live admission.**
-Check a pack directory on ext4 mounted from the original ublk attachment.
-Require a definite refusal before the backing probe and verify that the
-same attachment can still complete normal I/O and configure local packs.
+**Live ublk pack admission refuses the serving disk.**
+The [real ublk test](../validation/pack-power/README.md#refuse-a-pack-directory-on-the-serving-ublk-disk)
+refused the direct ext4 path and a bind-mount alias before probing.
+Independent backing, pack placement and synced writes still worked on
+the same attachment; a cold boot matched the live and snapshot images.
 
 **Live coalescing can skip an unchanged sole candidate.**
 When no pair fits, a complete pack no longer prevents a shrinkable pack
