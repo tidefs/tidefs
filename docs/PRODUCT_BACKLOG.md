@@ -3938,6 +3938,11 @@ labels remained `ACTIVE`. Read-only reopen authenticated the named filesystem
 and recovered the volume's requested capacity and zeroed first block. This
 does not certify a clean export or change recovery before commit.
 
+**Taken — snajpagent deeb, parent identity across nested offline dataset creation recovery.**
+Pin the filesystem parent admitted before writable recovery for ordinary
+filesystem and volume creation. Refuse a same-path replacement without
+publishing a child, and preserve top-level and explicit default-root creation.
+
 **Nested offline dataset creation requires a filesystem parent.** On an
 exported Linux Pool, `filesystem create` previously created a child under a
 volume. Both filesystem and volume creation now reject a volume parent
