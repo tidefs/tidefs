@@ -41716,6 +41716,11 @@ file’s descriptor and a truncate after all three voters restarted changed
 only that inode and its hard link. A second holder verified both files.
 This covers two moves to vacant names, not replacement of an open inode.
 
+**Taken — session 6952, verified clustered FUSE listings and barriers.**
+Use one verification pass per voter observation for `entries` and
+`verify_selected` in `tidefs-local-member`. Measure mounted listings
+and sync. Check corruption, retained directory handles and quorum loss.
+
 **Clustered FUSE name lookup.** The voter uses the names and inode
 metadata from the current verification pass. With 13 sibling files,
 each [mounted `stat`](../validation/clustered-filesystem/README.md#cost-of-name-lookup)
