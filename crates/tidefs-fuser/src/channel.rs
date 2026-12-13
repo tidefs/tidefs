@@ -120,3 +120,37 @@ impl ReplySender for ChannelSender {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::fd::{AsFd, OwnedFd};
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn wait_for_event_preserves_both_lanes_and_kernel_preference() {
+        let (device, mut kernel) = UnixStream::pair().unwrap();
+        let (read, mut read_worker) = UnixStream::pair().unwrap();
+        let (write, write_worker) = UnixStream::pair().unwrap();
+        let channel = Channel::new(Arc::new(File::from(OwnedFd::from(device))));
+        let sources = || CompletionSources {
+            read: Some(read.as_fd()),
+            write: Some(write.as_fd()),
+        };
+        kernel.write_all(b"request").unwrap();
+        read_worker.write_all(b"completion").unwrap();
+        drop(write_worker);
+
+        // The write worker's disconnect is terminal readiness, not absence.
+        assert!(matches!(
+            channel.wait_for_event(sources(), false).unwrap(),
+            SessionEvent::Completion(CompletionReady { read: true, write: true })
+        ));
+        assert!(matches!(channel.wait_for_event(sources(), true).unwrap(), SessionEvent::Kernel));
+
+        drop(kernel);
+        // Kernel teardown takes precedence even with ready completions.
+        assert!(matches!(channel.wait_for_event(sources(), false).unwrap(), SessionEvent::Kernel));
+    }
+}
