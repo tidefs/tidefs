@@ -329,6 +329,15 @@ Proof.
   apply Nat.eqb_eq in Hall. contradiction.
 Qed.
 
+(* Fallback selection may find both Active and Exported copies. Both states
+   are importable by themselves, but reuse requires one agreed state. *)
+Definition may_reuse_pool_state owner importable states_agree :=
+  owner && importable && states_agree.
+
+Theorem disagreeing_selected_pool_state_denies_reuse owner importable :
+  may_reuse_pool_state owner importable false = false.
+Proof. destruct owner, importable; reflexivity. Qed.
+
 (* This option cannot proceed to discovery or owner reuse on the userspace
    path. The refusal is independent of request format and existing ownership. *)
 Definition import_mode_allowed (kernel range_writes : bool) :=

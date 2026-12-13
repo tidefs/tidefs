@@ -2513,7 +2513,7 @@ fn verify_label_agreement(report: &LabelAgreementReport) -> Result<(), ImportErr
     ensure_pool_uuids_agree(report)?;
     ensure_topology_generations_agree(report)?;
     ensure_device_counts_agree(report)?;
-    ensure_pool_states_agree(report)?;
+    verify_pool_state_agreement(report.members.iter().map(|member| member.pool_state))?;
     ensure_committed_txgs_agree(report)?;
     ensure_redundancy_policies_agree(report)?;
     verify_device_class_agreement(report.members.iter().map(|member| member.device_class))?;
@@ -2641,20 +2641,22 @@ fn ensure_device_counts_agree(report: &LabelAgreementReport) -> Result<(), Impor
     Ok(())
 }
 
-fn ensure_pool_states_agree(report: &LabelAgreementReport) -> Result<(), ImportError> {
-    let first = report.members[0].pool_state;
-    if report
-        .members
-        .iter()
-        .any(|member| member.pool_state != first)
-    {
+/// Apply fresh import's state check to the copies used for discovery.
+pub fn verify_selected_pool_states(selected: &tidefs_pool_scan::SelectedLabels) -> Result<(), ImportError> {
+    verify_pool_state_agreement(selected.entries.iter().filter_map(|entry| entry.pool_state))
+}
+
+fn verify_pool_state_agreement(
+    states: impl Iterator<Item = tidefs_types_pool_label_core::PoolState> + Clone,
+) -> Result<(), ImportError> {
+    let mut remaining = states.clone();
+    let Some(first) = remaining.next() else {
+        return Err(ImportError::Assembly { msg: "no selected member labels supplied for import".into() });
+    };
+    if remaining.any(|state| state != first) {
         return Err(ImportError::SuperblockDisagreement {
             field: "pool_state".to_string(),
-            values: report
-                .members
-                .iter()
-                .map(|member| member.pool_state.to_string())
-                .collect(),
+            values: states.map(|state| state.to_string()).collect(),
         });
     }
     if !first.is_importable() {
