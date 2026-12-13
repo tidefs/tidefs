@@ -857,14 +857,20 @@ Theorem early_pair_follower_has_same_selection
   finish_packed_pair finish_left finish_right credit (pack left) (pack right).
 Proof. reflexivity. Qed.
 
-(* The ready slot may fund early packing without granting live authority.
-   A populated singleton still needs its predecessor observed by the owner. *)
-Definition pair_early_pack (raw_hint empty mirror : bool) :=
-  raw_hint && (empty || mirror).
+(* The ready slot funds a leaf pack even for a populated singleton.
+   Packing grants no live authority and cannot replace its guarded map
+   check when detached observations are missing or stale. *)
+Definition pair_early_pack (raw_hint : bool) := raw_hint.
 
-Theorem singleton_follower_packs_only_empty raw_hint empty :
-  pair_early_pack raw_hint empty false = true <-> raw_hint = true /\ empty = true.
-Proof. now destruct raw_hint, empty. Qed.
+Theorem populated_pair_can_pack_before_owner : pair_early_pack true = true.
+Proof. reflexivity. Qed.
+
+Theorem early_packed_pair_preserves_map_refusal
+    {Map Pack Result : Type} (finish : Map -> Pack -> Result)
+    guarded rebuild packed :
+  serial_map_after_pack finish guarded rebuild true None packed = guarded packed /\
+  forall stale, serial_map_after_pack finish guarded rebuild false (Some stale) packed = rebuild.
+Proof. split; reflexivity. Qed.
 
 (* Fully packed pairs can enter the same live selection without a second
    owner acquisition. Both paths test authority at the selecting owner. *)

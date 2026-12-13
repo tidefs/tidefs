@@ -4845,13 +4845,16 @@ impl ParkedLocalVolumeFlush {
     }
 
     pub fn prepare(&mut self, map: Option<ReadLocalFlushMap>) -> Option<PreparedPairFollower<'_>> {
-        let flush = if let Some(prepared) = self.packed.take() {
-            PreparedLocalVolumeFlush { volume: &mut self.volume, prepared, map_predecessor: None }
-        } else {
-            match map {
-                Some(map) => map.prepare(&mut self.volume).ok()?,
-                None => self.volume.prepare_local_flush()?,
+        let flush = match (self.packed.take(), map) {
+            (Some(prepared), map) => {
+                let flush = PreparedLocalVolumeFlush { volume: &mut self.volume, prepared, map_predecessor: None };
+                match map {
+                    Some(map) => flush.with_read_map(map).ok()?,
+                    None => flush,
+                }
             }
+            (None, Some(map)) => map.prepare(&mut self.volume).ok()?,
+            (None, None) => self.volume.prepare_local_flush()?,
         };
         Some(PreparedPairFollower { flush, returned: &mut self.returned })
     }
@@ -13026,8 +13029,8 @@ mod tests {
         let right_read = right.pin_local_flush_map(&owner).unwrap().unwrap().read().unwrap();
         let left_key = left_read.predecessor.key;
         let right_key = right_read.predecessor.key;
-        let first = left_read.prepare(&mut left).unwrap();
-        let mut parked = right.park_standalone_flush(false);
+        let first = left.prepare_local_flush().unwrap().with_read_map(left_read).unwrap();
+        let mut parked = right.park_standalone_flush(true);
         let second = parked.prepare(Some(right_read)).unwrap();
         owner.pool_mut().put_with_receipt(DeviceIoClass::Data, left_key, b"other bytes").unwrap();
         let roots = [left_id, right_id].map(|id| *owner.dataset_root(id).unwrap());

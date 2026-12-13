@@ -462,10 +462,6 @@ impl StandalonePoolRuntime {
         }
     }
 
-    fn can_pack_ready_volume(&self, volume: &PoolVolume) -> bool {
-        self.pack_before_wait && (volume.has_empty_flush_map() || self.pack_populated_before_wait)
-    }
-
     pub fn lock(&self) -> LockResult<MutexGuard<'_, PoolRuntime>> {
         self.owner.lock()
     }
@@ -1420,7 +1416,7 @@ fn flush_ready_volume(
             });
             drop(ready);
             let packing = FollowerPacking(reply);
-            let pack = runtime.can_pack_ready_volume(volume);
+            let pack = runtime.pack_before_wait;
             let volume = slot.take().expect("live export").park_standalone_flush(pack);
             {
                 let mut state = reply.state.lock().unwrap();
@@ -1452,7 +1448,7 @@ fn flush_ready_volume(
     let leader = ReadyFlushLeader(&runtime.ready);
     let leader_dataset = volume.dataset_id();
     let leader_empty = volume.has_empty_flush_map();
-    let early = if runtime.can_pack_ready_volume(volume) {
+    let early = if runtime.pack_before_wait {
         volume.prepare_local_flush()
     } else {
         None
@@ -1499,7 +1495,10 @@ fn flush_ready_volume(
                 // A declined pin is not a request outcome. Joint selection can
                 // still authenticate that predecessor on the guarded path.
                 let (early, left) = match early {
-                    Some(prepared) => (Some(prepared), None),
+                    Some(prepared) => {
+                        let pinned = if singleton { prepared.pin_map(&guard).ok().flatten() } else { None };
+                        (Some(prepared), pinned)
+                    }
                     None if singleton => (None, volume.pin_local_flush_map(&guard).ok().flatten()),
                     None => (None, None),
                 };
@@ -1515,9 +1514,11 @@ fn flush_ready_volume(
                 if pinned {
                     admission.read_stage_finished();
                 }
-                let left = match early {
-                    Some(prepared) => Some(prepared),
-                    None => prepare_standalone_pair_side(volume, left),
+                let left = match (early, left) {
+                    (Some(prepared), Some(read)) => prepared.with_read_map(read).ok(),
+                    (Some(prepared), None) => Some(prepared),
+                    (None, Some(read)) => read.prepare(volume).ok(),
+                    (None, None) => volume.prepare_local_flush(),
                 };
                 let right = other.prepare(right);
                 guard = lock_pool_runtime(runtime)?;
@@ -1562,9 +1563,12 @@ fn flush_ready_volume(
     let mut guard = owner?;
     if let Some(prepared) = early {
         if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
-            return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+            let (next, prepared) = verify_standalone_early_map(runtime, prepared, guard)?;
+            guard = next;
+            if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
+                return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+            }
         }
-        drop(prepared);
     }
     drop(leader);
     flush_standalone_volume(runtime, volume, guard)
@@ -1590,19 +1594,8 @@ fn flush_unpaired_volume(runtime: &SharedPoolRuntime, volume: &mut PoolVolume) -
         if let Some(prepared) = volume.prepare_local_flush() {
             let mut guard = lock_pool_runtime(runtime)?;
             if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
-                let mut prepared = prepared;
-                if guard.can_protect_ordinary_root() {
-                    if let Some(pinned) = prepared.pin_map(&guard).map_err(map_pool_runtime_error)? {
-                        let admission = guard.standalone_checkpoint_admission();
-                        drop(guard);
-                        let read = pinned.read();
-                        admission.read_stage_finished();
-                        if let Some(read) = read {
-                            prepared = prepared.with_read_map(read).map_err(map_pool_runtime_error)?;
-                        }
-                        guard = lock_pool_runtime(runtime)?;
-                    }
-                }
+                let (next, prepared) = verify_standalone_early_map(runtime, prepared, guard)?;
+                guard = next;
                 if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
                     return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
                 }
@@ -1614,14 +1607,25 @@ fn flush_unpaired_volume(runtime: &SharedPoolRuntime, volume: &mut PoolVolume) -
     flush_standalone_volume(runtime, volume, lock_pool_runtime(runtime)?)
 }
 
-fn prepare_standalone_pair_side(
-    volume: &mut PoolVolume,
-    map: Option<tidefs_pool_runtime::ReadLocalFlushMap>,
-) -> Option<tidefs_pool_runtime::PreparedLocalVolumeFlush<'_>> {
-    match map {
-        Some(map) => map.prepare(volume).ok(),
-        None => volume.prepare_local_flush(),
+// A ready slot or serial permit still owns the leaf pack across this read.
+fn verify_standalone_early_map<'owner, 'volume>(
+    runtime: &'owner SharedPoolRuntime,
+    mut prepared: tidefs_pool_runtime::PreparedLocalVolumeFlush<'volume>,
+    guard: MutexGuard<'owner, PoolRuntime>,
+) -> Result<(MutexGuard<'owner, PoolRuntime>, tidefs_pool_runtime::PreparedLocalVolumeFlush<'volume>), BackendError> {
+    if guard.can_protect_ordinary_root() {
+        if let Some(pinned) = prepared.pin_map(&guard).map_err(map_pool_runtime_error)? {
+            let admission = guard.standalone_checkpoint_admission();
+            drop(guard);
+            let read = pinned.read();
+            admission.read_stage_finished();
+            if let Some(read) = read {
+                prepared = prepared.with_read_map(read).map_err(map_pool_runtime_error)?;
+            }
+            return Ok((lock_pool_runtime(runtime)?, prepared));
+        }
     }
+    Ok((guard, prepared))
 }
 
 fn flush_standalone_volume<'a>(
