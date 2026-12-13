@@ -1215,6 +1215,17 @@ fn handle_pool_import(
         );
     }
 
+    // The scan measured the same handles it used to select the labels.
+    // Refuse a known-short member before launch; the child still admits its own handles.
+    for member in selected.entries.iter().filter(|member| selected.offsets.contains_key(&member.device_path)) {
+        if let Some(declared) = member.device_capacity_bytes.filter(|&bytes| bytes > member.size_bytes) {
+            exit_pool_import_error(&pool_name, json, &format!(
+                "{}: member has {} bytes, label declares {declared}",
+                member.device_path.display(), member.size_bytes,
+            ));
+        }
+    }
+
     let launch = || -> Result<(u32, Option<PathBuf>), String> {
         let mut mount = super::auto_mount::AutoMount::prepare_import(mountpoint.as_deref(), config.pool_uuid, !no_mount)?;
         let pid = mount.start(&pool_name, &devices, read_only)?;

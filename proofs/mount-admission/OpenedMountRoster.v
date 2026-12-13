@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List Bool.
+From Stdlib Require Import List Bool Arith.PeanoNat.
 
 (* Each tuple denotes a Pool identity, topology, or selected leaf identity.
    The runtime compares the roster in assembly order, including each
@@ -53,6 +53,23 @@ Section Launch.
 
   Print Assumptions background_claim_needs_the_launcher_identity.
 End Launch.
+
+(* The launcher can refuse a known-short backing from discovery. Passing
+   this check alone does not grant custody or authorize the child. *)
+Definition background_capacity_fits (sizes : list (nat * nat)) :=
+  forallb (fun size => Nat.leb (snd size) (fst size)) sizes.
+
+Theorem short_discovery_member_refuses_background_launch sizes actual declared :
+  In (actual, declared) sizes -> actual < declared ->
+  background_capacity_fits sizes = false.
+Proof.
+  intros Present Short. unfold background_capacity_fits.
+  destruct (forallb _ sizes) eqn:Fits; [|reflexivity].
+  apply forallb_forall with (x := (actual, declared)) in Fits; [|exact Present].
+  cbn in Fits. apply Nat.leb_gt in Short. congruence.
+Qed.
+
+Print Assumptions short_discovery_member_refuses_background_launch.
 
 (* The adapter supplies the verified handle, not the result of a second
    lookup by path. Assume the held handle still refers to the same medium
