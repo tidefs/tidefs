@@ -8564,10 +8564,12 @@ recorded shard. An ordinary read still reconstructed the exact 64 KiB, but
 scrub failed without changing any member. The intact and restored controls
 passed. This checks exported retained volumes, not whole-Pool scrub or repair.
 
-**Taken — snajpagent, volume scrub on a local three-copy Pool.**
-Check all recorded replica copies of the pinned volume graph rather than
-accepting an ordinary serving read. Verify exported retained scrub with all
-three members present and one corrupt copy; leave serving and repair unchanged.
+**Retained volume scrub detects a damaged replica on a local three-copy Pool.**
+With all three members present, the old offline scrub passed despite damage to
+one retained payload copy. The corrected scrub requires the current receipt
+and verifies every named replica against the pinned digest. Ordinary reads
+still returned the exact 64 KiB, and scrub did not change any member. The
+intact and restored controls passed. This is detection, not repair.
 
 **Retained filesystem scrub detects damaged erasure-coded metadata.** On a
 local 2+1 Pool, the old offline scrub reported a clean snapshot after one
