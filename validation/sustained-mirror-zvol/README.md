@@ -1743,6 +1743,46 @@ intervals, not the filesystem or storage timing.
 | Diagnostic source manifest | `de8f5b62ab2806e05361e5d645fb14ac4e9fde2076f2a86a771b8c82363fdf9b` |
 | Checked model source | `5349a903a27236fcd8aea4b8e37e554f678f92933726c247b9d3f15af204591a` |
 
+### Mounted commit time inside isolated file fsync
+
+An untraced control and a traced repeat on signed `tidefs/tidefs@2001ca6c`
+each completed 1,536 file syncs without a volume writer. Both verified
+live and retained bytes after clean export and a cold boot on stock
+Linux `7.0.0-44-generic`. The control reached 8.182
+writes/s through export and the traced arm reached
+8.003. This is a diagnostic pair, not a stability
+or performance gate.
+
+The trace kept all 84,410 events and matched each successful
+consumer syscall to one FUSE request. Of 189.591 seconds
+inside `fsync`, 180.844 were inside the mounted commit.
+The following rows do not overlap:
+
+| Part of file sync | Wall seconds |
+| --- | ---: |
+| FUSE preflush | 7.349 |
+| Filesystem checkpoint publisher | 68.356 |
+| Other work within the mounted commit | 112.489 |
+| Final local sync check and barrier | 0.711 |
+| Other request work and time outside the traced request | 0.686 |
+
+All 1,536 calls entered the checkpoint publisher; none entered the
+probed intent flush. The publisher includes preparation and selection.
+The remaining commit interval has not been split into its internal
+stages. This measures wall time, not device latency or removable work.
+Keep the durability checks and test any new committed-work design under
+both steady overwrites and pressure. `MixedMirrorTail.v` and
+`CheckpointPhaseTrace.v` check interval ordering and accounting, not the
+compiled probe locations or media behavior.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Trace | `efcd51e23d0ebea8f0f015f0daeba6010f2b2cb328771926ec74c5e390881ed6` |
+| Traced run and recovery | `9706701e615e7ca78ef153a1c0616de93645a10968e5fd9966ec920b0860f0c3` |
+| Untraced control and recovery | `37af132a9f38779c5d2450d6b3bf3a7f038e7b80913aa786626bfd2319fd6a89` |
+| Diagnostic source manifest | `919495b2d3e7055fca2f644fa173ce935d4dc9161c3c99336b185265e18f7965` |
+| Combined Rocq check | `7d23f313f7d7a13ff6d5360a2f8aa4b4be742768049b903c7bc3ee0315d16f0f` |
+
 ## Volume writer alone on the saved mixed mirror
 
 Three more matched pairs used the same signed CLI, both carriers, and

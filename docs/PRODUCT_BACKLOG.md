@@ -41730,12 +41730,13 @@ address the dominant overwrite cost. This is not a physical power-loss check.
 | Three-round timing log | `ac89d6e4bf33364baf981c84ae71822b4e6d167b8e3f953f0df4c0700f73b907` |
 | Earlier diagnostic log | `4580a86e0e80bfaf785a2c1f3e8a91fb5ec8583b5837d6b483800323fa09c1d1` |
 
-**Taken — session four, isolated mirrored FUSE sync stages.**
-Use the [file-only workload](../validation/sustained-mirror-zvol/README.md#where-the-isolated-file-writer-spent-its-time)
-on the combined signed CLI to separate FUSE preflush, committed-root work,
-and final sync wall time. Check event coverage and compare with an
-untraced control; verify cold bytes and export in both arms. No runtime or
-barrier changes, and no parallel work on the singleton overwrite format.
+**Measured — isolated mirrored FUSE sync stages.** The
+[matched trace](../validation/sustained-mirror-zvol/README.md#mounted-commit-time-inside-isolated-file-fsync)
+put 180.844 of 189.591 `fsync` seconds inside the mounted commit;
+only 0.711 seconds were inside the final barrier. Both arms recovered
+exact bytes. Preserve the final barrier. Within the commit, 68.356 seconds
+were in the checkpoint publisher and 112.489 seconds were outside it.
+Do not treat the latter as one known operation or the pair as acceptance.
 
 **Taken — session three, mounted overwrite durability without per-sync root folding.**
 The remaining gap is about 20×. Test an authenticated, bounded successor
