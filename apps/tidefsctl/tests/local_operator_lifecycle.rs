@@ -2702,14 +2702,17 @@ fn offline_snapshot_bookmark_changes_require_exclusive_admission() {
     fs.close_mounted().unwrap();
     drop(fs);
 
-    let bookmark = |operation| {
+    let bookmark_for = |operation, target, source| {
         let mut command = ctl();
-        command.args(["snapshot", "bookmark", operation, &pool.name, "anchor"]);
-        if operation == "create" {
-            command.arg("source");
+        command.args(["snapshot", "bookmark", operation, &pool.name, target]);
+        if let Some(source) = source {
+            command.arg(source);
         }
         command.arg("--devices").args(&members);
         command
+    };
+    let bookmark = |operation| {
+        bookmark_for(operation, "anchor", (operation == "create").then_some("source"))
     };
     let list = || {
         let mut command = ctl();
@@ -2730,7 +2733,25 @@ fn offline_snapshot_bookmark_changes_require_exclusive_admission() {
                 .finalize()
         })
     };
+    let modified = || {
+        members.each_ref().map(|member| fs::metadata(member).unwrap().modified().unwrap())
+    };
+    let refuse = |mut command: Command, reason: &str| {
+        let before = modified();
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
+        // Activation followed by export can leave the label bytes equal.
+        assert_eq!(modified(), before, "refused bookmark edit wrote a member");
+        assert!(!claim.exists());
+    };
     let before = digest();
+    refuse(bookmark_for("create", "anchor", Some("missing")), "snapshot not found");
+    refuse(bookmark_for("create", "source", Some("source")), "snapshot already exists");
+    refuse(bookmark_for("delete", "source", None), "bookmark not found");
+    refuse(bookmark("delete"), "bookmark not found");
+    assert_eq!(digest(), before);
     let refused = tidefs_pool_import::with_exported_pool_inspection(&members, locks, guid, |_| {
         let record = fs::read(&claim).unwrap();
         let outputs = ["create", "delete"].map(|op| bookmark(op).output().unwrap());
@@ -2781,6 +2802,9 @@ fn offline_snapshot_bookmark_changes_require_exclusive_admission() {
     assert!(listed.contains("origin='source'"), "{listed}");
     assert!(!claim.exists());
 
+    let created_bytes = digest();
+    refuse(bookmark("create"), "snapshot already exists");
+    assert_eq!(digest(), created_bytes);
     let deleted = String::from_utf8(success(bookmark("delete").output().unwrap())).unwrap();
     assert!(deleted.contains("bookmark 'anchor' deleted"), "{deleted}");
     assert!(!claim.exists());
