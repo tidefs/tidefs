@@ -71,3 +71,44 @@ mount. Use a private mount namespace and a private `/run/tidefs` tmpfs.
 preparation, first selection, successor admission and successor selection.
 Both stated properties closed under the global context. The mounted test
 checks the actual request path and bytes.
+
+## Hold the later write worker instead
+
+The second fixture holds the worker after it receives all 64 KiB, before
+it computes or returns the checksum. Release of the earlier reclaim-page
+read lets the first `fsync` return while the later `write` is still blocked.
+At that point, the later inode still has no dirty buffer or size change in
+the Pool. Once the worker completes, the owner can admit the write without
+another selection. Only the later `fsync` selects its new bytes.
+
+The fixture checks the same images with a read-only import and then a
+writable import on each killed owner's member. The writable import uses
+normal recovery policy. Both imports preserve the guard and read these
+exact bytes:
+
+| Worker held: process cut | Earlier file | Later file |
+| --- | --- | --- |
+| Before releasing either hold | Exact predecessor | Empty |
+| First `fsync` returned; worker still held | Exact new bytes | Empty |
+| First `fsync` and later `write` returned | Exact new bytes | Empty |
+| Both `fsync` calls returned | Exact new bytes | Exact 64 KiB |
+
+The same binary passed the original worker-first cuts, including the peer
+Pool, and the existing parked reclaim regressions. The extended Rocq
+model checks that the two event orders reach the same ready state, both
+are needed for admission, and only the later selection changes recovery
+visibility. The cuts cover process loss; they do not simulate power loss
+or inject a journal record that recovery must replay. No production path
+or performance change is claimed.
+
+Use the same build and runner commands with the revision below. Pass
+`--reverse` to hold the worker; omit it to hold only the first checkpoint.
+
+| Input | Revision or SHA-256 |
+| --- | --- |
+| Branch `validate/mounted-successor-reverse` | `7c3b66feebcb8433e0ff9f7ea23cc6abb80c83f0` |
+| Test executable | `a3c1aeca4579c8fdfc36649c5d5b9fc8a1799e0a1f9ded600e8c5bf3283e2fe2` |
+| Runner | `0dbe4370d195e0767d8b06605dafc4bc44358f19df4ce7de84a92573db94629c` |
+| Checkpoint-first cut log | `af822515dc7a39130419f73547d53bdbe5cfc7c3a4221eb689cc555355988cc6` |
+| Worker-first cut and peer log | `290fbcdfc491b43277a1942706f91beb9d5f8759a6d7881276bff961382ba6ae` |
+| Parked reclaim regression log | `b919699b3ac5982175146e2e2ae6a7cb086f9c129f3c94dafa7ad3857c0e4a01` |

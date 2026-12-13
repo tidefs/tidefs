@@ -164,12 +164,12 @@ bounded request handoff at ingress, not another per-chunk round trip at
 close. A primitive worker is not the foreground write producer.
 
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
-showed that a shared worker could finish a later ordinary write's byte
-preparation before a parked reclaim check let the first checkpoint select.
-The later write stayed outside the Pool until then. Repeat the three cold
-cuts on the production route, including writable recovery. Either the
-worker or the first checkpoint can finish first; retain the exact lease
-until both succeed, or refuse it without changing the selected image.
+exercised both orders: a shared worker completed the later request before
+selection, and the first `fsync` returned while the worker was still held.
+The later write stayed outside the Pool until both events succeeded. Both
+read-only and writable imports recovered the expected bytes after each
+cut. Repeat those checks on the production route, with the same exact
+lease and a defined outcome for cancellation or provider loss.
 Measure throughput, file p95, publication count and remaining drain work
 against current FUSE and matched OpenZFS. If there is no
 same-mount progress, or moving preparation leaves the cost in serial
