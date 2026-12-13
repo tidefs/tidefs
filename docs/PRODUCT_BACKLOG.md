@@ -9017,10 +9017,14 @@ Guest b851 `m3-signed-fuse-seed-native-admission.hD68ur` evidence:
 `2f4008ae60735f156e2553f223b032b4dfea8db513d70b19e8af1fd71af37dbc`.
 The retained `seed-128.raw.zst` decompresses to the exact 2 GiB member with
 SHA-256 `277ca4296704c5cb98fb0a0ae1a18fdcdc62f2c1171a1b273be8497efa627eda`.
-Use this member as the before control. Derive a bounded shared replay or
-inventory handoff before changing native admission. Keep checks for exact
-selection, historical receipt births and non-overlapping staging; do not
-admit a writer by treating a serial checkpoint as an empty inventory.
+Use this member as the before control for the
+[bounded replay and retaining handoff](design/pool-writeback-and-reuse.md#hand-off-a-selected-serial-span-to-native-linux).
+The first checked case covers exact sealed replay and retaining rollover,
+not large serial media or an unresolved prepare. Coq checked seven new
+claims and the adjoining replay, fence and budgeting models. Guest b851
+`m3-native-serial-replay-design.kVSGWM` checker log SHA-256:
+`49b5ee6a77ca820a062ef2ea62068f7cae5717f3c77d8aa92bea49faa688e2d9`.
+No runtime code or carrier admission changed yet.
 
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)

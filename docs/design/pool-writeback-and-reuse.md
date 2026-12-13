@@ -766,6 +766,90 @@ checks agreed. Taking `max(live, C)` admitted 45,963 unsafe cases. Always
 adding `C` refused 16,341 safe cases under these assumptions. These counts
 do not estimate how often a real allocator can share space.
 
+#### Hand off a selected serial span to native Linux
+
+**Observed on `tidefs/tidefs@149c5fa8f`.** A FUSE Pool with a clean
+export can still select a serial span. `prepare_seal` links the old
+record range to the active tail without writing an inventory. Online
+inventory checkpoints depend on space pressure, not on export. Both
+native Pool imports reject the selected `Sealed` descriptor before
+checking the filesystem root. Cold userspace replay accepts the same
+member. The retained 128-file image has 7,322 frames in its sealed run,
+19 in the active tail, and a zero stop at 8,709,299. The selected Pool
+receipt is birth 7,336; the next physical birth is 7,342. A cursor based
+on the receipt alone would reuse five occupied births. These counts
+come from framing the saved image, not from authenticating every PUT.
+
+**Initial cutover.** Reuse `raw_span_wire::Chain` and the shared record
+wire to replay a cold, settled serial prefix under the native member
+claim. Do not make a clean userspace export depend on compaction, space
+for another window, or the choice of the next carrier. Do not create a
+second selector format. Import the small settled serial case first;
+keep existing genesis and inventory behavior. Use one cumulative
+`MAX_RECORDS` limit and one member-byte budget across descriptors,
+sealed runs, gaps and the active zero header, initially `2 * TARGET`
+from `DATA_START`. Bound descriptor walking before allocating or
+reading the runs. Exhaustion is an explicit refusal, not an empty
+inventory, and leaves higher-volume serial media unqualified until
+both producers and consumers share a bounded recovery boundary.
+
+1. Check both raw span selectors and the descent to genesis with the
+   shared link and geometry rules. Replay oldest to newest; require
+   exact final offsets on sealed runs and a zero header on the active
+   tail. Keep epoch zero and a single sequence counter starting at one
+   across the gaps. Verify PUT framing and full DELETE/RETIRE evidence.
+   Keep the exact birth locations for history and the canonical receipt
+   pair. Resolve the visible root only through the existing canonical
+   receipt selection, high-water and exact payload checks. Neither
+   the latest PUT nor the serial descriptor elects a new Pool root.
+2. A read-only native mount verifies the named filesystem or volume
+   from that view and writes nothing. A writable import may hold the
+   bounded settled view but gives out no append credit for a selected
+   serial span. The first writable carrier activation must authenticate
+   its named dataset under exclusive custody, then install a retaining
+   inventory using the existing native rollover protocol before taking
+   append authority. Refuse an unsettled span pair or an unresolved
+   receipt prepare on this first serial path. Keep the existing
+   inventory recovery rules separate. The native VFS and named block
+   readers share the cold replay; qualify write activation for each
+   before granting it serial-import append authority.
+3. Retain every required birth and address, including historical receipt
+   inputs. Do not reclaim, move data, advance the Pool/dataset root, or
+   change the placement reservation in this conversion. Quote the
+   inventory, descriptor, first zero header and usable append runway
+   beyond the predecessor's entire prefix through its zero header. That
+   prefix includes descriptor gaps and tombstones, not just live PUTs.
+   Recheck the exact predecessor and receipt selection before staging
+   and again before switching selectors. Read back the candidate after
+   its barrier, then use the existing two ordered selector writes and
+   readbacks. No writer until both agree. A candidate with only the first
+   copy selected must yield the same root when read-only; it is not an
+   append grant. If there is no safe window, refuse before staging.
+
+**Acceptance.** Use the exact failed member as the before control.
+Require cold native read-only FUSE equivalence without a byte change.
+Then admit native writes on a separate clone and prove the conversion
+alone did not move the selected receipt, root, or next birth. Make one
+native rename, reopen through FUSE, and check inode identity, old and
+new names, sentinels, and all 128 payloads. Add a named-volume sibling
+for native block/ublk and check data, holes, and exact root custody. Cut
+before the first selection and between selector copies; test wrong
+member identity, a damaged sealed frame, a missing active stop, a stale
+birth at the first record after the descriptor, and a no-fit window.
+Count cold reads, allocated memory and activation time against native
+inventory admission and userspace serial replay of the same view. If
+ordinary remount has to scan past the bound or successful activation
+starts changing Pool roots, change the producer or replay unit instead
+of widening the native scan opportunistically. This does not replace
+or certify the native steady-state performance gate.
+
+[`NativeSerialHandoff.v`](../../proofs/local-root/NativeSerialHandoff.v)
+checks the continuous global birth count, exact sealed-run termination,
+frame rejection, predecessor-range exclusion and the split-copy append
+rule. It assumes decoded descriptor geometry and the receipt/root/next
+birth equality that candidate verification must establish. It does not
+check the kernel decoder, authenticate payloads or simulate barriers.
+
 #### Fund reclaim to the next safe stop
 
 Reclaim can consume the last space it needs to record a deletion. Quote
