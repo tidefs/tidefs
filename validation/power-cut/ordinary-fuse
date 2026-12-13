@@ -96,6 +96,7 @@ fuse-seed)
     export_pool
     echo 'M2:fuse-seed-exported';;
 fuse-first-cut)
+    : > /fuse-before-selector
     tidefsctl pool create "$pool" --no-mount --devices /dev/vda
     export LD_PRELOAD=/checkpoint-cut.so
     : > /arm
@@ -115,6 +116,7 @@ fuse-cut|fuse-receipt-cut|fuse-receipt-ack)
     mount_pool
     unset LD_PRELOAD
     case "$1" in
+        fuse-cut) : > /fuse-before-selector;;
         fuse-receipt-cut) : > /observe-receipt; : > /cut-receipt;;
         fuse-receipt-ack) : > /observe-receipt;;
     esac

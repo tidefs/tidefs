@@ -357,7 +357,7 @@ FUSE reopen verified the independent guard file and exported.
 | `ordinary-fuse-mixed-io.log` (SHA-256) | `2b118798dd610fda1996cd779f0bb5c272273ef4b94a302ef0c81ff4831b0220` |
 | `mixed-loss-to-ublk.log` (SHA-256) | `51cb9766a2360b52416daad02c288459b1cda92daae05a7ba3e1e18eefb009e8` |
 
-## Ordinary FUSE: cut before the Pool-root receipt
+## Ordinary FUSE: cut before the first receipt selector
 
 ```sh
 python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$ARTIFACTS" --ordinary-fuse
@@ -368,11 +368,12 @@ and virtio block support, and no ublk module. It creates a new 128 MiB scratch
 member and uses ordinary `pool create`, `pool import`, and `pool export`.
 The guest checks the member's test serial before using it. It seeds two
 files, syncs them and their directory, and exports. The next boot attempts
-an overwrite. Only the owner in that boot loads the fault hook. After an
-actual raw Pool-root append and successful `fdatasync`, the hook confirms
-the replacement generation on the member and stops the writer before it
-can publish the receipt. The host kills the VM before the consumer can
-acknowledge the write.
+an overwrite. Only the owner in that boot loads the fault hook. The hook
+matches the staged root and receipt on the test member to the witness and
+checks that both normal selectors still agree on the predecessor. It stops
+the writer before the first normal selector write. The host kills the VM
+without observing an acknowledgment. The prepared root and receipt can
+share a barrier; the test does not require a separate root-payload sync.
 
 The next boot checks both predecessor files byte for byte, commits and
 syncs another file, scrubs the Pool, and exports. A fresh read-only mount
@@ -408,8 +409,8 @@ python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$ARTIFACTS" --o
 ```
 
 Create a labelled Pool with `--no-mount`, then cut its first writable mount
-after the initial canonical root reaches the carrier, before a catalog is
-selected. The retry must publish the catalog, accept two file writes and a
+after the initial root and receipt are prepared, before the first normal
+selector write. The retry must publish the catalog, accept two file writes and a
 directory sync, cleanly export, and read both expected byte strings on a fresh
 read-only mount. This is separate from tests that seed a predecessor catalog
 before cutting a later write.

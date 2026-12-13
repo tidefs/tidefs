@@ -23209,13 +23209,34 @@ successor that reads back the acknowledged data on independent nodes.
 
 ### M2: hand off the two-cut test to a physical NVMe bench
 
-**Taken — session b851, refresh the installed M2 recovery check.**
-Build one current `master` revision on the pinned Linux 7.3.8 kernel and
-install the signed bundle in an empty disconnected Nix store. Rerun the
-canonical FUSE/ublk two-cut workload through the existing external-boot
-fixture, and check ordinary raw Pool recovery on the same install. Keep
-the physical NVMe gate open. This does not claim changes to the recovery
-protocol, mounted performance or other carriers.
+**Installed M2 recovery on Linux 7.3.8.** An empty disconnected Nix store
+accepted the signed `tidefs/tidefs@3e08348993be4b33e0ed40da8c5154d4d27692e7`
+bundle after rejecting the eight negative controls. The installed binaries
+passed the canonical FUSE/ublk two-cut run, both native handoff checks, and
+the external-boot rehearsal on emulated NVMe. The NVMe run also refused a
+wrong UUID and a missing device without changing the image.
+
+The ordinary FUSE fixture then missed its cut: the shared publisher no
+longer stops between the root payload and receipt. The repaired hook
+observes the actual first normal selector write, matching the staged
+receipt, witness and predecessor pair before the write. With byte-identical
+package outputs, a cut there recovered the exact predecessor and allowed a
+new sync. A separate first-publication cut recovered and reopened the new
+filesystem. Rocq 9.3 checked the prepared/selected distinction in
+`PreparedReceiptWitness.v`. No product code or barrier changed.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Disconnected install, two cuts, emulated NVMe and original missed cut | `2f0f41b7ecca5b4eea5ad213de48fd23505fc335d4ebe0cf10f149f93a4d5e88` |
+| Selector fixture results and byte-identical closure | `d1506457d14f63252e1b7d9139cf419a6bf7b416daa51b2a851bc26cb3ce4f86` |
+
+**Taken — session b851, rebind the ordinary FUSE receipt-damage check.**
+The receipt-damage arm also returned before its old hook fired; it did not
+inject a fault. Bind the pre-acknowledgment fault to the prepared receipt
+before selector activation, and the post-acknowledgment fault to the
+selected receipt after the client reads back the new bytes. Keep the
+expected predecessor recovery and corruption refusal distinct. Neither
+the successful VM cuts nor this gate can replace the physical NVMe run.
 
 [Stage the installed recovery workload for an external boot](../validation/power-cut/PHYSICAL.md).
 The initramfs checks the scratch ext4 UUID before mounting. It reuses the

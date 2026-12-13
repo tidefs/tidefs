@@ -552,9 +552,9 @@ def ordinary_fuse(opts):
     with disk.open('xb') as image:
         image.truncate(128 * 1024 * 1024)
     boot(opts, 'fuse-seed', disk, expect=('M2:fuse-seed-exported',))
-    boot(opts, 'fuse-cut', disk, cut_when=('M2:fuse-root-payload-durable ',),
+    boot(opts, 'fuse-cut', disk, cut_when=('M2:fuse-before-first-selector ',),
          forbid=('M2:fuse-unexpected-ack',))
-    interrupted = dst / 'before-root-receipt.raw'
+    interrupted = dst / 'before-first-selector.raw'
     shutil.copyfile(disk, interrupted)
     boot(opts, 'fuse-verify', disk,
          expect=('M2:fuse-predecessor-recovered', 'M2:fuse-reopen-exact'))
@@ -568,7 +568,7 @@ def ordinary_first_publication(opts):
     disk = opts.artifacts / 'unpublished.raw'
     with disk.open('xb') as image:
         image.truncate(128 << 20)
-    boot(opts, 'fuse-first-cut', disk, cut_when=('M2:fuse-root-payload-durable ',),
+    boot(opts, 'fuse-first-cut', disk, cut_when=('M2:fuse-before-first-selector ',),
          forbid=('M2:fuse-first-unexpected-mount-return',))
     boot(opts, 'fuse-first-recover', disk, expect=('M2:fuse-first-published-and-exact',))
 
