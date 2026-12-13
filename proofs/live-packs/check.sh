@@ -17,6 +17,7 @@ check raw_veto_guard crates/tidefs-block-kmod/src/raw_veto.in
 check pack_cut_guard crates/tidefs-local-member/src/pack_cut.in
 check pack_unlink_guard crates/tidefs-local-member/src/pack_unlink.in
 check pack_custody_admit crates/tidefs-local-member/src/pack_custody_admit.in
+check pack_node_custody_fits crates/tidefs-local-member/src/pack_node_custody_fits.in
 check mirror_continue_guard crates/tidefs-local-member/src/mirror_continue.in
 check mirror_get_guard crates/tidefs-local-member/src/mirror_get.in
 check retry_dispatch crates/tidefs-local-member/src/mirror_retry.in

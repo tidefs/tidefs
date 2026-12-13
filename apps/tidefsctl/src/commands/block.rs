@@ -562,6 +562,8 @@ fn attach_canonical(
                         Some(limit) => dir.with_custody_limit(crate::output::size_or_exit("--pack-custody-bytes", limit)),
                         None => dir,
                     };
+                    #[cfg(target_os = "linux")]
+                    let dir = if canonical.pack_follow { dir.with_host_custody()? } else { dir };
                     Ok(Some((Arc::new(dir), target)))
                 }
                 Err(tidefs_local_member::Error::MemberBusy)
@@ -694,6 +696,9 @@ fn attach_canonical(
             }
             if canonical.pack_custody_bytes.is_some() {
                 eprintln!("auxiliary pack custody peak_bytes={} bypasses={}", report.peak_custody_bytes, report.custody_bypasses);
+            }
+            if report.node_custody {
+                eprintln!("auxiliary pack node custody bypasses={}", report.node_custody_bypasses);
             }
             let (s3_hits,s3_fallbacks)=backend.remote_read_counts().map_err(|e|e.to_string())?;
             backend.pack_read_counts().map(|(reads, fallbacks)| {
