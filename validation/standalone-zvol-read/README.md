@@ -362,3 +362,41 @@ all three reads to fail without writing a reply. After restoration, the
 same export must return the expected data and zeros. The point lookup build
 `tidefs/tidefs@1892f56d3` passed this check and kept the same member read
 counts as the control. No latency gain was measured for this change.
+
+## Compare durable overwrites on a shared owner
+
+From the same isolated root mount namespace used for `shared.py`, run:
+
+```sh
+python3 validation/standalone-zvol-read/writes.py \
+  "$cli" "$cli_sha256" "$empty_ext4_workdir" "$zvol_id" strict
+```
+
+Run again in another empty directory with `writeback`. Use an isolated
+`/run/tidefs`, keep other I/O off the test devices, and provide matching
+OpenZFS userspace and kernel support. The runner creates and removes only
+its own unique pools, zvols and loop members. It never uses an existing
+pool. Existing idle ublk devices must remain unchanged.
+
+Each profile runs four alternating pairs on fresh 256 MiB singleton loop
+members. Both sides seed the same two blocks on sparse 8 MiB volumes.
+The timed phase does one aligned direct 4 KiB in-place overwrite and one
+successful `fsync` per operation; timing excludes import and readback.
+OpenZFS uses `ashift=12`, 4 KiB zvol blocks, `sync=standard`, checksums on,
+and no deduplication or compression. TideFS uses the installed named
+attachment of a real FUSE owner. Exact readback before and after a clean
+reopen covers the updated block, the untouched guard, and all holes.
+
+| Profile | TideFS IOPS / p95 | OpenZFS IOPS / p95 |
+| --- | ---: | ---: |
+| Strict | 571 / 1.99 ms | 1,698 / 0.64 ms |
+| Writeback | 546 / 2.06 ms | 1,564 / 0.67 ms |
+
+Linux `7.0.0-44-generic`, OpenZFS kernel `2.4.1-1ubuntu5.1`, userspace
+`2.4.1-1`, and the ordinary TideFS CLI from the `e6dfb2557` validation
+build (`4bff495ab23971a30ae70a16e8bd571526721cd3381a32d75b4fcf2c448ee660`).
+The maximum single-arm deviation was 16.61%, above 5%. The measured gap
+is not parity; use tighter runs before reporting smaller changes. This
+is not a contended, near-full, or power-loss benchmark. Raw samples and
+whole-volume checks are in evidence
+`e24dbbd8a9b0ff49dfac613a682da18c7ee8bf164602dc666116d32ebf35a129`.

@@ -29983,6 +29983,21 @@ the private layout off `master`; the [allocation cutover](design/pool-writeback-
 must preserve the stock fill before claiming the refusal fixed. Evidence:
 `69722230520dbdf9bd052146d0da423e1d042903a5e2bae98f02a08da8fdbed2`.
 
+**Measured — shared-owner named overwrite misses equal-durability OpenZFS.**
+With free space on fresh 256 MiB loop members on the same Linux guest,
+ordinary FUSE-owned ublk completed 192 sequential 4 KiB direct overwrites
+of one mapped block, each followed by `fsync`. The OpenZFS 4 KiB zvol used
+the same bytes and flush boundary with `sync=standard` and checksums on.
+Four alternating trials per profile recovered the exact 8 MiB volume
+including its holes and guard after clean export and a fresh attachment.
+TideFS delivered 571 IOPS / 1.99 ms p95 against 1,698 / 0.64 ms (Strict),
+and 546 / 2.06 ms against 1,564 / 0.67 ms (Writeback). Some arms exceeded
+5% run-to-run variation; the gap is large, but these medians do not
+qualify a smaller improvement. This isolates a single writer with an
+idle FUSE mount, not mixed refill or physical power loss. Profile the
+shared-owner named flush path before choosing an optimization.
+Evidence: `e24dbbd8a9b0ff49dfac613a682da18c7ee8bf164602dc666116d32ebf35a129`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
