@@ -7056,6 +7056,15 @@ The matched ext4 run was 19.01 s. The row still misses its 1.25× limit;
 authenticated incremental filesystem closure and repeated matched baselines
 remain open.
 
+**Taken — session b851, native cross-directory rename to a vacant name.**
+On an ordinary native named filesystem, move one regular file between two
+existing directories on the same mount. Both parent edits must publish in
+one authenticated transaction. Reproduce the refusal on the mounted path,
+then check old-or-new recovery on both sides of selection; require exact
+native and FUSE readback. This does not claim replacement, directory moves,
+exchange, or performance parity. Keep the scope on native VFS and its
+ordinary recovery decoder; leave userspace manifest publication alone.
+
 **Ordinary native directory sync reports the live writer fence.**
 After a successful namespace edit, `fsync` on a directory descriptor now
 acknowledges the already-published root without writing again. It reports
