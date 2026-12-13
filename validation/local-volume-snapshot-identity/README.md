@@ -192,6 +192,60 @@ markers and other publication costs. A positive margin cannot guarantee
 completion. A negative margin rules out finishing from those tails at
 these prices. The alternatives are arithmetic, not mounted trials.
 
+### Change only the file sync interval
+
+**The balanced Pool also broke its reservation.** Syncing every 16 KiB
+write made the next `pwrite` return `ENOSPC` at offset 26,558,464, with
+57,327,616 bytes still reserved. The same writes finished when synced
+once per MiB or once at the end.
+
+On the `3e9f6fc58` Linux install, start each run from a hash-checked copy
+of the same [balanced grant](#replay-the-same-reservation-with-and-without-a-volume-write)
+(256, 192, 192 MiB). Verify the empty range. Overwrite and sync the first
+4 KiB of the source through ublk and leave it attached. Generate the same
+80 MiB of file data in advance. Split each MiB into 64 sequential 16 KiB
+`pwrite` calls through FUSE. Vary only the `fsync` interval, in table order.
+Time from opening the file for conversion through close, then through
+volume detach and Pool export. These are single diagnostic runs, not a
+performance comparison at equal durability.
+
+| File sync interval | Successful syncs | Bytes synced | Through close | Through export | Member log growth (bytes) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 MiB | 80 | 83,886,080 | 66.409 s | 70.157 s | 224,000,805 |
+| End only | 1 | 83,886,080 | 10.014 s | 11.886 s | 181,965,483 |
+| 16 KiB | 1,621 | 26,558,464 | 539.107 s | 565.516 s | 500,961,000 |
+
+No short write or `fsync` failure preceded the refusal. All three fresh
+imports verified the entire synced prefix, zero tail, `space.reserved`,
+catalog and snapshot IDs and every byte of the source and clone. All
+exports succeeded. The failed conversion still exited nonzero. This
+checks a clean restart, not a crash.
+
+**Where the space went.** After the verification export, compare the
+[framed records](#when-did-the-remaining-chunks-stop-fitting) with the
+saved grant. The initial record prefixes were unchanged. Sum the advance
+to the last frame on each member, including gaps and the volume edit.
+Count both copies of each file chunk and content manifest by receipt.
+The table gives framed bytes, not device traffic or live space.
+
+| Sync interval | Content manifests by member (bytes, in Pool order) | Transaction manifests (`VLFSPLAN`) | Reclaim queue (`RCLM`) | Extent leaves (`VFSEMPAG`) |
+| --- | --- | ---: | ---: | ---: |
+| 1 MiB | 5,202,644 / 5,033,684 / 6,396,632 | 18,606,784 | 315,576 | 5,487,708 |
+| End only | 164,116 / 369,192 / 205,076 | 458,296 | 1,240 | 1,258,382 |
+| 16 KiB | 34,864,456 / 31,809,496 / 39,391,320 | 119,254,400 | 97,110,564 | 55,568,450 |
+
+One final `fsync` did **not** mean one manifest. The 4,096-entry and
+5,120-entry content manifests both had receipts before the same next
+Pool root. At the other extreme the 1,621 successive manifests cost
+`2 × sum(276 + 40 × j, j = 1..1621)` = 106,065,272 bytes, matching the
+[whole-grain projection](../../docs/POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#price-a-grant-before-the-caller-chooses-when-to-sync)
+up to the refusal. These four metadata categories accounted for 75.5%
+of log growth in the failed run. The file chunks themselves took
+53,985,784 bytes. The third member ended 2,139,361 bytes below the
+protected append reserve after allowing for the terminator. This scan
+does not identify the first check that refused the write or establish
+which records could have been reused in time.
+
 ## Scrub equal file and volume pages
 
 Run the [fixture](run.py) with `--equal-payload-scrub` and Python 3.11 or

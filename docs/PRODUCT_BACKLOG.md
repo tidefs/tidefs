@@ -1108,9 +1108,13 @@ evidence that it used combined file preparation.
      spend the remaining publication budget. Count manifest bytes per
      member, actual reuse before the next sync and time through export.
      If full copies dominate, compare bounded map edits at equal durability.
-     **Taken — session six:** replay the balanced file grant with fixed
-     writes and varied sync intervals. Check recovery and manifest cost in
-     `validation/local-volume-snapshot-identity`. No allocator edits.
+     **[Even the balanced grant failed](../validation/local-volume-snapshot-identity/README.md#change-only-the-file-sync-interval)**
+     on `3e9f6fc58` when the caller synced each 16 KiB write. After 1,621
+     syncs, `pwrite` returned `ENOSPC` with 57,327,616 bytes still owed.
+     Both coarser sync schedules finished. Bound the transaction manifest,
+     content map, reclaim queue and extent edits together. Count staged
+     copies even when several precede one selected root. Require the full
+     grant to survive all three schedules, not just the two that passed.
      **Recover the [shape of the grant](design/pool-writeback-and-reuse.md#price-the-shape-of-an-unwritten-range).**
      Compare equal bytes in one grain, across grain boundaries and in
      separate files. Sync one byte per grain, pin the result with a
