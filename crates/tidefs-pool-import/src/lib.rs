@@ -1111,7 +1111,8 @@ fn release_import_lock(lock_dir: &Path, pool_uuid: &[u8; 16]) -> Result<(), Impo
 
 /// Inspect the exported labels and selected member ranges under local import
 /// exclusion without opening the Store. An incomplete roster can still report
-/// degraded health; it does not gain runtime authority.
+/// degraded health; it does not gain runtime authority. Every supplied path
+/// must be part of the selected roster.
 pub fn with_exported_pool_inspection<T>(
     device_paths: &[PathBuf],
     lock_dir: &Path,
@@ -1177,7 +1178,8 @@ pub fn with_exported_singleton_pool<T>(
 }
 
 /// Inspect the selected exported roster on the exact read-only handles used
-/// to select its labels. Finish all member I/O within the inspection callback.
+/// to select its labels. Refuse unused paths. Finish all member I/O within the
+/// inspection callback.
 pub fn with_exported_pool<T>(
     paths: &[PathBuf],
     lock_dir: &Path,
@@ -1300,6 +1302,11 @@ fn admit_exported_members(
         })?;
         Ok(member)
     }).collect::<Result<Vec<_>, ImportError>>()?;
+    if !by_path.is_empty() {
+        return Err(ImportError::Assembly {
+            msg: "offline inspection requires every supplied device to be an admitted Pool member".into(),
+        });
+    }
     #[cfg(target_os = "linux")]
     verify_disjoint_member_ranges(&mut members)?;
     let report = build_label_agreement_report_for_devices(&mut members, true)?;
