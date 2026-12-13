@@ -3823,6 +3823,82 @@ fn assert_mounted_raw_overwrite_recycling(member_mib: usize, guard_mib: u64, pag
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mounted_snapshot_extract_refuses_existing_destinations() {
+    use std::io::Write;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "extract-output");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let payload = pool.mount.join("payload");
+    let saved = b"retained snapshot bytes\0\xff";
+    let current = b"different live bytes";
+    let write = |bytes: &[u8]| {
+        let mut file = File::create(&payload).unwrap();
+        file.write_all(bytes).unwrap();
+        file.sync_all().unwrap();
+        File::open(&pool.mount).unwrap().sync_all().unwrap();
+    };
+    write(saved);
+    let selector = format!("{}@retained", pool.name);
+    success(ctl().args(["snapshot", "create", &selector]).output().unwrap());
+    write(current);
+    pool.export();
+    pool.mount_again(&["--read-only"]);
+
+    let extract = || {
+        let mut cmd = ctl();
+        cmd.args(["snapshot", "extract", &selector, "payload"]);
+        cmd
+    };
+    let refuse = |path: &Path| {
+        let output = extract().arg("-o").arg(path).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("failed to write output") && error.contains("requires a new output file"), "{error}");
+    };
+    let occupied = work.path().join("already-exists");
+    fs::write(&occupied, b"keep these bytes").unwrap();
+    refuse(&occupied);
+    assert_eq!(fs::read(&occupied).unwrap(), b"keep these bytes");
+
+    let digest = |path: &Path| {
+        blake3::Hasher::new()
+            .update_reader(File::open(path).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let before = digest(&pool.member);
+    let hard = work.path().join("member-hard-link");
+    let sym = work.path().join("member-symlink");
+    fs::hard_link(&pool.member, &hard).unwrap();
+    std::os::unix::fs::symlink(&pool.member, &sym).unwrap();
+    for path in [&pool.member, &hard, &sym] {
+        refuse(path);
+        assert_eq!(digest(&pool.member), before);
+    }
+    let absent = work.path().join("not-created-through-symlink");
+    let dangling = work.path().join("dangling-symlink");
+    std::os::unix::fs::symlink(&absent, &dangling).unwrap();
+    refuse(&dangling);
+    assert!(!absent.exists() && fs::symlink_metadata(&dangling).unwrap().is_symlink());
+
+    assert_eq!(success(extract().output().unwrap()), saved);
+    let extracted = work.path().join("new-output");
+    success(extract().arg("-o").arg(&extracted).output().unwrap());
+    assert_eq!(fs::read(&extracted).unwrap(), saved);
+    assert_eq!(fs::read(&payload).unwrap(), current);
+    pool.export();
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(fs::read(&payload).unwrap(), current);
+    assert_eq!(success(extract().output().unwrap()), saved);
+    assert_eq!(digest(&pool.member), before);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn offline_integrity_accepts_a_verified_root_without_content_objects() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "empty-integrity");
