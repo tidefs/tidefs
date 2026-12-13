@@ -159,6 +159,64 @@ write_unbound() {
     printf '%s\n' "$snapshot_pack" >/backing/snapshot.pack
 }
 
+write_seal_before_name() {
+    attach_pack_fixture
+    head -c 65536 /dev/urandom >/tmp/new
+    fd-check write 2097152 /tmp/new
+    ls -A /backing/packs >/tmp/names-before
+    sync
+    free_before=$(stat -f -c %f /backing)
+    touch /arm-pack-seal
+    if packs move 2 --instance "$inst" >/tmp/refused 2>&1; then exit 48; fi
+    cat /tmp/refused
+    grep -q 'Text file busy (os error 26)' /tmp/refused
+    [ ! -e /arm-pack-seal ]
+    # A no-op retirement syncs the backing directory on this same owner.
+    # Release the test-held writer at that sync, not from a signal handler.
+    touch /release-pack-seal
+    packs retire "$(printf '%064d' 0)" --instance "$inst" | grep -q '"retired":[[:space:]]*false'
+    [ ! -e /release-pack-seal ]
+    echo PACK-SEAL-ETXTBSY
+    ls -A /backing/packs >/tmp/names-after
+    if ! cmp -s /tmp/names-before /tmp/names-after; then
+        echo PACK-SEAL-LEFT-NAME
+        exit 49
+    fi
+    sync
+    [ "$(stat -f -c %f /backing)" = "$free_before" ]
+    packs status | grep -q '"publication_requires_reopen":[[:space:]]*false'
+    fd-check read 2097152 /tmp/new
+    packs move 2 --instance "$inst" | grep -q '"moved":[[:space:]]*true'
+    echo PACK-SEAL-LIVE-RETRY-OK
+
+    # Simulate the legacy unsealed inode after obtaining its real key from
+    # an independent interrupted move. This fixture owns the directory.
+    head -c 65536 /dev/urandom >/tmp/legacy-data
+    fd-check write 3145728 /tmp/legacy-data
+    ls /backing/packs >/tmp/old
+    touch /arm-pack-stage
+    if packs move 3 --instance "$inst" >/tmp/refused 2>&1; then exit 50; fi
+    grep -q 'Input/output error' /tmp/refused
+    key=$(ls /backing/packs | grep -Fxv -f /tmp/old)
+    [ "${#key}" = 64 ]
+    [ ! -e "/backing/packs/.selected/$key" ]
+    cmp -s /tmp/legacy-data "/backing/packs/$key"
+    rm "/backing/packs/$key"
+    (umask 077; cp /tmp/legacy-data "/backing/packs/$key")
+    if packs retire "$key" --instance "$inst" >/tmp/refused 2>&1; then exit 51; fi
+    grep -q 'requires a sealed inode' /tmp/refused
+    packs move 3 --instance "$inst" | grep -q '"moved":[[:space:]]*true'
+    [ "/backing/packs/$key" -ef "/backing/packs/.selected/$key" ]
+    echo PACK-SEAL-LEGACY-RETRY-OK
+    fd-check read 1048576 /tmp/first-live
+    fd-check read 2097152 /tmp/new
+    fd-check read 3145728 /tmp/legacy-data
+    [ "$(cat /sys/block/ublkb0/diskseq)" = "$seq1" ]
+    sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
+    printf '%s\n' "$inst" >/backing/old.instance
+    printf '%s\n' "$snapshot_pack" >/backing/snapshot.pack
+}
+
 prepare_retirement_oracle() {
     victim=$(cat /backing/victim)
     snapshot_pack=$(cat /backing/snapshot.pack)

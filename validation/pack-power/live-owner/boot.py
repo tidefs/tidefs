@@ -41,6 +41,10 @@ try:
             assert not pack_case.endswith('-cut') and not selector and 'PACK-LIVE-EXIT' not in log
             if pack_case == 'retirement':
                 assert re.search(r'PACK-REUSE before=\d+ freed=\d+ after=\d+', log)
+            if pack_case == 'seal-before-name':
+                assert log.count('PACK-SEAL-ETXTBSY') == 1
+                assert 'PACK-SEAL-LIVE-RETRY-OK' in log
+                assert 'PACK-SEAL-LEGACY-RETRY-OK' in log
             if pack_case == 'unbound':
                 assert 'PACK-UNBOUND-REFUSALS-OK' in log
                 assert re.search(r'PACK-UNBOUND-REUSE before=\d+ freed=\d+ after=\d+', log)
@@ -66,6 +70,8 @@ try:
         assert 'PACK-COALESCE-COLD-OK' in log
     elif pack_case in ('coalesce-before', 'coalesce-after'):
         assert f'PACK-COALESCE-CUT-RECOVERED {pack_case}' in log
+    elif pack_case == 'seal-before-name':
+        assert 'PACK-SEAL-COLD-OK' in log
     elif pack_case == 'unbound':
         assert 'PACK-UNBOUND-COLD-OK' in log
     elif pack_case != 'placement':

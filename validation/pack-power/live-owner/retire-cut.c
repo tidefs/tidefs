@@ -3,9 +3,12 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+
+static int seal_writer = -1;
 
 int fsync(int fd)
 {
@@ -14,12 +17,26 @@ int fsync(int fd)
     int rc = sync_real(fd);
     int saved = errno;
     if (rc) return rc;
-    if (access("/arm-pack-stage", R_OK) && access("/arm-pack-retirement", R_OK)) goto unarmed;
+    if (access("/arm-pack-seal", R_OK) && access("/arm-pack-stage", R_OK) &&
+        access("/arm-pack-retirement", R_OK) && access("/release-pack-seal", R_OK)) goto unarmed;
     char proc[64], actual[128], stage[32], key[65], path[192];
     snprintf(proc, sizeof proc, "/proc/self/fd/%d", fd);
     ssize_t len = readlink(proc, actual, sizeof actual - 1);
     if (len < 0) goto unarmed;
     actual[len] = '\0';
+    /* Keep a writer on just this temporary inode so the real kernel verity
+     * ioctl returns ETXTBSY. The guest releases it before the live retry. */
+    if (!strncmp(actual, "/backing/packs/#", sizeof "/backing/packs/#" - 1) &&
+        !unlink("/arm-pack-seal")) {
+        struct stat st;
+        if (fstat(fd, &st) || st.st_nlink != 0 || seal_writer >= 0) _exit(76);
+        seal_writer = open(proc, O_WRONLY | O_CLOEXEC);
+        if (seal_writer < 0) _exit(77);
+    }
+    if (!strcmp(actual, "/backing/packs") && !unlink("/release-pack-seal")) {
+        if (seal_writer < 0 || close(seal_writer)) _exit(78);
+        seal_writer = -1;
+    }
     /* Fail after the staging directory sync, before the move can bind a
      * custody name. The next command runs on the same owner. */
     if (!strcmp(actual, "/backing/packs") && !unlink("/arm-pack-stage")) {
