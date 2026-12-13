@@ -4750,6 +4750,7 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     file.sync_all().unwrap();
     let short_error = format!("member has {shortened} bytes, label declares {full_size}");
     refuse(&short_error);
+    refuse_snapshot(&short_error);
     let short_before = fingerprints();
     for paths in [[copied[0].as_path(), copied[1].as_path()], [copied[1].as_path(), copied[0].as_path()]] {
         let [status, integrity, get] = ["status", "integrity-check", "get"].map(|operation| {
@@ -4805,6 +4806,11 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     label.device_class = tidefs_types_pool_label_core::DeviceClass::Ssd;
     write_second_label(label);
     refuse_snapshot("device_class");
+    assert!(!claim.exists());
+    write_second_label(decode_label(&second).unwrap());
+    file.set_len(shortened).unwrap();
+    file.sync_all().unwrap();
+    refuse_snapshot(&short_error);
     assert!(!claim.exists());
     let exported = success(list_snapshots(members));
     assert!(String::from_utf8_lossy(&exported).contains("snapshot entry 'retained'"));
