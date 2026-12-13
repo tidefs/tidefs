@@ -183,6 +183,33 @@ def test(row):
             assert owner.poll() is None and os.path.ismount(mnt)
             assert claim.read_bytes() == held and digest(merged) == before
         print('LIVE-OWNER-OVERLAP-REFUSED-UNCHANGED', flush=True)
+        originals = (digest(separate), digest(shared))
+        for args in ((), ('--devices', old, survivor)):
+            live_status = json.loads(ctl('pool', 'status', pool, '--json', *args).stdout)
+            assert live_status['pid'] == owner.pid, live_status
+            live_check = json.loads(ctl('pool', 'integrity-check', pool, '--json', *args).stdout)
+            assert live_check['pass'] is True and live_check['state_source'] == 'live-owner', live_check
+        accepted = []
+        for command, success_key in (('status', 'ok'), ('integrity-check', 'pass')):
+            for paths in ((first, second), (second, first)):
+                proc = sp.run([cli, 'pool', command, pool, '--json', '--devices', *paths],
+                              env=env, text=True, capture_output=True, timeout=30)
+                report = json.loads(proc.stdout)
+                if proc.returncode == 0:
+                    accepted.append((command, paths, {
+                        key: report.get(key) for key in ('pid', 'health', 'pass', 'state_source')
+                    }))
+                    continue
+                assert proc.returncode == 1 and not proc.stderr, proc
+                assert report[success_key] is False, report
+                assert 'overlapping Pool member media ranges' in report['error'], report
+                assert all(p in report['error'] for p in paths), report
+                assert not {'pid', 'health', 'verifier', 'state'} & report.keys(), report
+                assert owner.poll() is None and os.path.ismount(mnt)
+                assert claim.read_bytes() == held and digest(merged) == before
+        assert not accepted, ('live inspection accepted overlapping explicit paths', accepted)
+        assert path.read_bytes() == payload and (digest(separate), digest(shared)) == originals
+        print('LIVE-INSPECTION-OVERLAP-REFUSED-UNCHANGED', flush=True)
         export()
         detach(survivor)
         detach(old)

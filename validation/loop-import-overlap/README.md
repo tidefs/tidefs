@@ -16,6 +16,10 @@ labels. While the Pool is mounted on the original disjoint members, a
 background `pool import --json` must refuse the overlapping paths in either
 order without replacing the owner, changing its claim, or writing to the
 overlapping image. Supplying the original paths must return the same owner.
+Explicit `pool status` and `pool integrity-check` also refuse the overlapping
+paths in either order, without reporting the owner's health, PID, or verifier
+result. Both commands still work by name or with the original disjoint paths.
+The recorded claim, file contents, and all three backing images stay unchanged.
 A writable foreground import, then a read-only foreground import with reversed inputs,
 must refuse the overlap without mounting, publishing an import claim, or
 changing the whole backing image. Adjacent windows containing the original
