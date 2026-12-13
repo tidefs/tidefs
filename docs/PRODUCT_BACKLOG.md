@@ -707,6 +707,10 @@ third, and returned its grant. Rocq checked final membership and exact route
 admission and minority refusal. See the [renewal procedure](CLUSTERED_BLOCK_OPERATIONS.md#renew-the-promoted-block-holder-service-certificate).
 The promoted consensus credential and membership are unchanged.
 
+The [independent signed repeat on `tidefs/tidefs@48691e80d`](../validation/clustered-ublk-cut/README.md#signed-promoted-service-renewal-and-full-restart)
+verified the same published route, refusal without a quorum, and committed
+writer return. It did not qualify first-read recovery at source Raft rejoin.
+
 - Installed CLI SHA-256: `8d490dbe631e502aa45e9360e520ec1150c84d13e9406044869229bb31a8b108`.
 - Promoted service renewal (23 Linux boots): `5c00882644d5398dc98f18c993252b76ae150595d6246e1a2da11b935b2ac2b3`.
 

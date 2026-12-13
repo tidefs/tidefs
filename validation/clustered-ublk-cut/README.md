@@ -1357,6 +1357,36 @@ connection closed. Session nine owns the source authority and route check.
 | Trial 2 log | `9dd0fc5ee8cea3d946f25e71c7fd508d21c597593996599a40e10d3f60c168b6` |
 | Trial 2 switch trace | `3a1fd72a6756b283563af8116f75ae7921d5da66e3c9fcfbdc5d85267c447cd1` |
 
+### Signed promoted service renewal and full restart
+
+On December 13, 2026 UTC, the independently signed receiver for
+`tidefs/tidefs@48691e80d` ran these separate checks on packaged Linux 7.3.8.
+
+- **Promoted service renewal:** the unchanged original slot 4 journal and
+  saved route served ublk after the original service leaf expired. The fixture
+  refused pre-final replacement, an expired leaf and reissues with wrong key,
+  name, role, CA or original leaf. Slot 4 alone refused status and attach.
+  With a voting peer but no original holder service reachable, it resumed the
+  exact hold, verified both old blocks, synced and verified a third, and
+  committed its return. This is not promoted consensus renewal.
+- **Complete voter restart:** all three voter guests were killed and
+  reopened their original journals. A newly booted reader verified all
+  1,024 committed blocks through ublk. The switch counted 32,768 source-to-
+  reader and 2,048 reader-to-source software RXE packets; the source returned
+  its grant. This is not a throughput or physical-network comparison.
+
+The [same installed build failed the split-rejoin cases](#held-recall-and-split-rejoin-on-48691e80d).
+Neither success replaces the first-read rejoin gate. Rocq checked exact
+route admission and minority refusal in `VolumeEnrollment.v`. The proofs
+do not establish certificate expiry, guest restart, or ublk I/O; those
+observations came from the fixture.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Promoted service renewal log | `c79e1431240aabf70c5d8da39e75c12271cf1c38e21eb88bfbf56b0673c4fadd` |
+| Full restart log | `dfd2b2612a14989f6f66574c481378391a68aed7c672cd194fc4e8eaea512e5b` |
+| Combined Rocq check log | `d00567d7d9c1d2f05404f395a60e87d90c20ff28ec94085bbbe4e60d98b89545` |
+
 ### Check a mixed block with a zero head
 
 Run with `--blocks 2 --source-return --zero-blocks local --mixed-zero-head
