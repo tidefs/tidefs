@@ -2150,16 +2150,19 @@ fn exit_pool_property_error(operation: &str, json: bool, error: &str) -> ! {
     process::exit(1);
 }
 
-fn verify_pool_property_member_ranges(
+fn verify_live_pool_property_members(
     config: &tidefs_pool_scan::PoolConfig,
+    features: &tidefs_pool_scan::SelectedLabelFeatures,
     operation: &str,
     json: bool,
 ) {
+    tidefs_pool_import::verify_selected_label_features(features)
+        .unwrap_or_else(|error| exit_pool_property_error(operation, json, &error.to_string()));
     #[cfg(target_os = "linux")]
     tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
         .unwrap_or_else(|error| exit_pool_property_error(operation, json, &error.to_string()));
     #[cfg(not(target_os = "linux"))]
-    let _ = (config, operation, json);
+    let _ = config;
 }
 
 fn route_pool_property_devices<'a>(
@@ -2168,12 +2171,16 @@ fn route_pool_property_devices<'a>(
     operation: &str,
     json: bool,
     live_args: &LivePoolAdminArgs,
-) -> (&'a [PathBuf], tidefs_pool_scan::PoolConfig) {
+) -> (
+    &'a [PathBuf],
+    tidefs_pool_scan::PoolConfig,
+    tidefs_pool_scan::SelectedLabelFeatures,
+) {
     let Some(devs) = devices.filter(|devs| !devs.is_empty()) else {
         super::live_owner::route_with_format_and_args("pool", operation, pool, json, live_args.clone());
     };
 
-    let (config, _) = named_device_pool_config(devs, pool)
+    let (config, features) = named_device_pool_config(devs, pool)
         .unwrap_or_else(|error| exit_pool_property_error(operation, json, &error));
     // The owner handles the property request, not the supplied device list.
     if config.device_tree.leaf_count() != devs.len() {
@@ -2187,12 +2194,12 @@ fn route_pool_property_devices<'a>(
         config.state == tidefs_types_pool_label_core::PoolState::Active,
         json,
         || {
-            verify_pool_property_member_ranges(&config, operation, json);
+            verify_live_pool_property_members(&config, &features, operation, json);
             live_args.clone()
         },
     );
 
-    (devs, config)
+    (devs, config, features)
 }
 
 fn update_offline_pool_properties(
@@ -2203,7 +2210,7 @@ fn update_offline_pool_properties(
 ) -> Result<(), String> {
     use tidefs_local_object_store::pool::AdmittedPoolOpen;
 
-    let (devs, config) = route_pool_property_devices(pool, devices, "set", false, &live_args);
+    let (devs, config, features) = route_pool_property_devices(pool, devices, "set", false, &live_args);
     let metadata_dir = super::offline_pool::metadata_dir("pool", "set", &config.pool_uuid);
     let key = super::required_root_authentication_key("pool set")?;
     let options = StoreOptions::default();
@@ -2212,7 +2219,7 @@ fn update_offline_pool_properties(
     ) {
         Ok(owner) => owner,
         Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
-            verify_pool_property_member_ranges(&config, "set", false);
+            verify_live_pool_property_members(&config, &features, "set", false);
             super::live_owner::route_imported_with_format_and_args(
                 "pool", "set", pool, pool_uuid, false, live_args,
             )
@@ -2300,7 +2307,7 @@ fn read_offline_pool_properties(
     json: bool,
     live_args: LivePoolAdminArgs,
 ) -> tidefs_local_filesystem::operator_properties::PropertyRows {
-    let (devs, config) = route_pool_property_devices(pool, devices, operation, json, &live_args);
+    let (devs, config, features) = route_pool_property_devices(pool, devices, operation, json, &live_args);
     let metadata_dir = super::offline_pool::metadata_dir("pool", operation, &config.pool_uuid);
     let options = StoreOptions::default();
     let report = tidefs_pool_import::with_exported_read_only_pool(
@@ -2323,7 +2330,7 @@ fn read_offline_pool_properties(
         Ok(Ok(rows)) => return rows,
         Ok(Err(error)) => error,
         Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
-            verify_pool_property_member_ranges(&config, operation, json);
+            verify_live_pool_property_members(&config, &features, operation, json);
             super::live_owner::route_imported_with_format_and_args(
                 "pool", operation, pool, pool_uuid, json, live_args,
             )
