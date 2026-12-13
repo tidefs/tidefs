@@ -3584,7 +3584,8 @@ fn pool_status(
                 // another engine's gauges for a dataset missing at sample time.
                 if category == DataCache {
                     let active = read_stats.and_then(|s| s.by_dataset.get(row.partition.as_bytes()));
-                    dataset["mount_activity"] = json!(active);
+                    dataset["mount_activity"] = json!(active.map(|s| s.activity));
+                    dataset["mount_residency"] = json!(active.map(|s| s.residency));
                 } else if let Some(stats) = arc {
                     dataset["balance"] = json!(stats.by_dataset.get(row.partition.as_bytes()));
                 }
@@ -3654,9 +3655,10 @@ fn pool_status(
                 let _ = write!(text, "\n    {}: {} bytes", row.partition, row.used);
                 if category == DataCache {
                     if let Some(active) = read_stats.and_then(|s| s.by_dataset.get(row.partition.as_bytes())) {
-                        let _ = write!(text, ", active mounts: {active}");
+                        let _ = write!(text, ", active mounts: {}", active.activity);
+                        let _ = write!(text, "\n      mounted payload: {}", active.residency);
                     } else {
-                        text.push_str(", active mounts: unavailable");
+                        text.push_str(", active mounts: unavailable\n      mounted payload: unavailable");
                     }
                 } else if let Some(stats) = arc {
                     if let Some(balance) = stats.by_dataset.get(row.partition.as_bytes()) {

@@ -253,6 +253,21 @@ write to the body. Compare open, header read, body read and close on
 both builds and OpenZFS. Include warmup. Reject a slower total, stale
 hits or a new allocation in resident or miss metadata.
 
+### Show current read cache contents by dataset
+
+At `tidefs/tidefs@d3c72a7ae`, the owner groups mount activity by dataset
+but reports payloads and remaining eviction chances only for the Pool.
+Use each mount's existing sample for both totals after releasing the
+adapter lock. Add all residency fields for the same dataset key. Do no
+extra work on hits, fills or evictions.
+
+Only activity survives detach. A missing or incomplete sample gives an
+unavailable value for the matching charge, never a zero or another
+mount's bytes. The governor samples charges separately. On a quiet Pool,
+check that the rows partition each residency gauge, the three chance
+counts partition payload bytes and each row accounts for its own charge.
+Check that the child starts cold on remount and leaves the parent intact.
+
 ### Identify larger resident windows in Pool status
 
 At `tidefs/tidefs@0d3e32a1e`, `window_bytes` and `windows` showed only

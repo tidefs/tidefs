@@ -343,6 +343,15 @@ keeps the previous mount's activity, so the rows need not add up to the
 Pool total. A `null` value means the owner couldn't match a complete
 sample to that charge.
 
+To see which datasets hold the bytes, check
+`mounted_read_cache.datasets[].mount_residency` or the `mounted payload`
+line under each dataset. The fields match `mounted_read_cache.residency`.
+For example, `zero_chance_bytes` shows how much payload the owner can
+evict on its next visit to those entries. On a quiet Pool, add
+`whole_file_bytes`, `window_bytes` and `table_bytes` to check a dataset's
+`retained_bytes`. During I/O the charges can change between samples.
+A missing mount sample gives `null` in JSON or `unavailable` in text.
+
 To measure how long the owner takes to reach a cache decision, sample
 `mounted_read_cache.activity` twice during the same import. Divide the
 increase in `hit_probe_ns` by the increase in `hits` to get mean

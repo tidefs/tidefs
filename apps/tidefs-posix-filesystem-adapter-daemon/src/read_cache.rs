@@ -257,14 +257,13 @@ impl fmt::Display for ReadCacheResidency {
 #[derive(Default)]
 pub(crate) struct ReadCacheReport {
     pub(crate) pool: ReadCacheSample,
-    pub(crate) by_dataset: std::collections::BTreeMap<[u8; 16], ReadCacheStats>,
+    pub(crate) by_dataset: std::collections::BTreeMap<[u8; 16], ReadCacheSample>,
 }
 
 impl ReadCacheReport {
     pub(crate) fn include(&mut self, mount: ReadCacheSample) {
         if let Some(key) = mount.dataset {
-            let row = self.by_dataset.entry(*key.as_bytes()).or_default();
-            *row = row.plus(mount.activity);
+            self.by_dataset.entry(*key.as_bytes()).or_default().include(mount);
         }
         self.pool.include(mount);
     }
@@ -2888,11 +2887,28 @@ mod tests {
             let mut mount = ReadCacheSample::default();
             mount.dataset = Some([key; 16].into());
             mount.activity.hits = hits;
+            mount.residency.table_bytes = 12;
+            if key == 1 {
+                mount.residency.windows = 1;
+                mount.residency.window_bytes = WINDOW_UNIT;
+                mount.residency.zero_chance_bytes = WINDOW_UNIT;
+            } else {
+                mount.residency.whole_files = 1;
+                mount.residency.whole_file_bytes = 123;
+                mount.residency.one_chance_bytes = 123;
+            }
             report.include(mount);
         }
         assert_eq!(report.pool.activity.hits, 19);
-        assert_eq!(report.by_dataset[&[1; 16]].hits, 7);
-        assert_eq!(report.by_dataset[&[2; 16]].hits, 5);
+        let first = &report.by_dataset[&[1; 16]];
+        let second = &report.by_dataset[&[2; 16]];
+        assert_eq!((first.activity.hits, second.activity.hits), (7, 5));
+        assert_eq!((first.residency.windows, first.residency.whole_files), (2, 0));
+        assert_eq!((second.residency.windows, second.residency.whole_files), (0, 1));
+        assert_eq!(first.residency.zero_chance_bytes, 2 * WINDOW_UNIT);
+        assert_eq!(second.residency.one_chance_bytes, 123);
+        assert_eq!((first.residency.table_bytes, second.residency.table_bytes), (24, 12));
+        assert_eq!(report.pool.residency.table_bytes, 36);
         assert_eq!(report.by_dataset.len(), 2);
     }
 

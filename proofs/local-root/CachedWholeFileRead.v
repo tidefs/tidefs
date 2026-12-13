@@ -1298,3 +1298,28 @@ Theorem failed_reopen_no_retry first second event rest :
 Proof. unfold reopen_attempts. simpl. now rewrite consumed_sender_stays_silent. Qed.
 Print Assumptions reopen_targets_independent.
 Print Assumptions failed_reopen_no_retry.
+
+(* One residency gauge over the live mounts. Unlike cumulative activity,
+   its total begins at zero and the charged bytes bound the sum. *)
+Fixpoint live_gauge (select : nat -> bool) (mounts : list (nat * nat)) :=
+  match mounts with
+  | [] => 0
+  | (key,n) :: rest => (if select key then n else 0) + live_gauge select rest
+  end.
+Theorem dataset_gauge_partition key mounts :
+  live_gauge (fun _ => true) mounts =
+  live_gauge (Nat.eqb key) mounts + live_gauge (fun k => negb (key =? k)) mounts.
+Proof.
+  induction mounts as [|[k n] rest IH]; simpl; [reflexivity|].
+  destruct (key =? k); simpl; lia.
+Qed.
+Theorem dataset_gauge_detach key k n mounts :
+  live_gauge (Nat.eqb key) ((k,n) :: mounts) - live_gauge (Nat.eqb key) mounts =
+  (if key =? k then n else 0).
+Proof. simpl. lia. Qed.
+Theorem dataset_gauge_subset key mounts :
+  live_gauge (Nat.eqb key) mounts <= live_gauge (fun _ => true) mounts.
+Proof. rewrite (dataset_gauge_partition key). lia. Qed.
+Print Assumptions dataset_gauge_partition.
+Print Assumptions dataset_gauge_detach.
+Print Assumptions dataset_gauge_subset.

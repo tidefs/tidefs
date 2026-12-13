@@ -256,6 +256,22 @@ counters stayed the same across child detach and remount. The child's
 first read on the new mount showed one miss and no hits. A repeat gave
 it one hit and brought the Pool total to two.
 
+The sibling check also compares `mount_residency` to `mounted payload`
+under each dataset. On a quiet Pool all 15 gauges summed to the Pool
+totals. After replacement the root held 16,695,296 payload bytes. The
+child held 65,536 bytes with one eviction chance left. Its remount
+started with zero chances and gained one on the first hit. The root's
+payload stayed the same.
+
+With those two datasets charged, compare `pool status` against
+`tidefs/tidefs@d3c72a7ae`. Alternate text and JSON, discard the first
+two calls of each kind and time 24 of each. Reverse build order on the
+second run. Median CLI times including JSON decoding were 50.42 and
+50.40 ms before, 50.35 and 50.35 ms after. Text medians were 50.23 and
+50.09 ms before, 50.13 and 50.10 ms after. Compact JSON grew from 3,828
+to 4,494–4,495 bytes. The timings include process startup and the wait
+for the owner. They don't isolate the cost of grouping live gauges.
+
 Add `--table-charge funded` to read 32 files and observe both payload and
 table charges. Overwriting 31 files releases their payload charges but
 keeps the tables charged. Overwriting the last file releases both. A

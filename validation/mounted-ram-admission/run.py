@@ -490,6 +490,7 @@ def trim_pressure(cli, scratch, control):
                 stats = pool.activity(evictions=0, evicted_bytes=0, window_trims=1, window_trim_bytes=saved)
                 [row] = pool.status()['mounted_read_cache']['datasets']
                 assert row['mount_activity'] == stats
+                assert row['mount_residency'] == after
                 text = pool.status(text=True).split()
                 assert 'window_trims=1' in text and f'window_trim_bytes={saved}' in text
             read_page(99)
@@ -936,14 +937,30 @@ def sibling_budget(cli, scratch):
         cache = pool.status()['mounted_read_cache']
         text = pool.status(text=True).splitlines()
         rows = {}
+        totals = dict.fromkeys(cache['residency'], 0)
         for row in cache['datasets']:
             key = row['dataset_id']
             stats = row['mount_activity']
             assert stats.keys() == cache['activity'].keys(), row
             prefix = f"{key}: {row['retained_bytes']} bytes, active mounts: "
-            [line] = [line.strip() for line in text if line.strip().startswith(prefix)]
+            [index] = [i for i, line in enumerate(text) if line.strip().startswith(prefix)]
+            line = text[index].strip()
             assert set(line[len(prefix):].split()) == {f'{k}={v}' for k, v in stats.items()}, line
+            now = row['mount_residency']
+            assert now.keys() == totals.keys(), row
+            line = text[index + 1].strip()
+            assert line.startswith('mounted payload: '), line
+            assert set(line.split(': ', 1)[1].split()) == {f'{k}={v}' for k, v in now.items()}, line
+            payload = after_replace if key == ROOT else len(quiet_data)
+            assert now['whole_file_bytes'] == payload and now['window_bytes'] == 0, row
+            assert now['whole_files'] == (count if key == ROOT else 1), row
+            assert payload + now['table_bytes'] == row['retained_bytes'], row
+            assert now['one_chance_bytes'] == (payload if stats['hits'] else 0), row
+            assert now['zero_chance_bytes'] == (0 if stats['hits'] else payload), row
+            for field, value in now.items():
+                totals[field] += value
             rows[key] = stats
+        assert totals == cache['residency'], (totals, cache['residency'])
         return rows
 
     with ExitStack() as cleanup:

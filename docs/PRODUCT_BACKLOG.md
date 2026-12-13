@@ -20425,9 +20425,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, show payload residency by mounted dataset.**
-Group the existing residency sample alongside each dataset's activity.
-Check the Pool totals and the change after detaching a mount.
+**Pool status shows payload residency by mounted dataset.** Compare
+`mount_residency` with `mount_activity` to see which datasets retain
+bytes and which get hits. The [sibling check](../validation/mounted-ram-admission/README.md)
+matched all 15 gauges to the Pool totals across child detach and remount.
 
 **The owner keeps ordinary FUSE reply senders inline.** The
 [warm reopen check](../validation/mounted-ram-admission/README.md#reply-allocations-on-warm-reopens)
