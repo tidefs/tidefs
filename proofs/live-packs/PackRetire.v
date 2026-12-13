@@ -68,6 +68,33 @@ Local Close Scope string_scope.
 Print Assumptions node_custody_bounded.
 Print Assumptions node_ranges_fit.
 
+(* A shared anchor blocks policy changes even before there is a policy.
+   A surviving lease retains the anchor independently of its attachment. *)
+Definition node_policy_change (anchor_exclusive file_exclusive : bool)
+    (current : option nat) (initialize : bool) (pages : nat) :=
+  if anchor_exclusive then
+    match current with
+    | None => if initialize then Some pages else None
+    | Some _ => if andb file_exclusive (negb initialize) then Some pages else None
+    end
+  else None.
+
+Theorem shared_anchor_blocks_change file current initialize pages :
+  node_policy_change false file current initialize pages = None.
+Proof. reflexivity. Qed.
+
+Theorem live_file_blocks_resize anchor old pages :
+  node_policy_change anchor false (Some old) false pages = None.
+Proof. now destruct anchor. Qed.
+
+Theorem idle_policy_resizes old pages :
+  node_policy_change true true (Some old) false pages = Some pages.
+Proof. reflexivity. Qed.
+
+Print Assumptions shared_anchor_blocks_change.
+Print Assumptions live_file_blocks_resize.
+Print Assumptions idle_policy_resizes.
+
 (* An interrupted read supplies no header evidence. The follow worker retries
    inspection of the same queued inode, not the unlink. The subsequent
    complete header observation must still pass the ordinary identity gate. *)

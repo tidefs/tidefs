@@ -42,6 +42,15 @@ pub enum ImportOwner {
 
 #[derive(Parser, Debug)]
 pub enum PoolCommand {
+    /// Initialize or resize the shared Linux auxiliary pack custody budget.
+    CachePackPages {
+        /// Maximum live custody, in 4 KiB pages (zero disables retention).
+        #[arg(value_parser = clap::value_parser!(u64).range(0..=i64::MAX as u64))]
+        count: u64,
+        /// Create the policy before any participating attachments start.
+        #[arg(long)]
+        initialize: bool,
+    },
     /// Initialize host RAM cache slots or change the count after reservations drain
     CacheRamSlots {
         /// Number of enabled 40 MiB slots (0 through 32)
@@ -436,6 +445,24 @@ fn parse_pool_name(value: &str) -> Result<String, String> {
 /// Dispatch the parsed `PoolCommand` to the appropriate handler.
 pub fn handle_pool(cmd: PoolCommand) {
     match cmd {
+        PoolCommand::CachePackPages { count, initialize } => {
+            let _local = super::authz::require_local_only("pool cache-pack-pages");
+            #[cfg(target_os = "linux")]
+            let change = tidefs_local_member::configure_node_pack_pages(count, initialize);
+            #[cfg(not(target_os = "linux"))]
+            let change: std::io::Result<Option<u64>> = {
+                let _ = initialize;
+                Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "node pack custody requires Linux"))
+            };
+            match change {
+                Ok(Some(old)) => println!("Configured node pack custody pages: {old} -> {count}"),
+                Ok(None) => println!("Initialized node pack custody pages: {count}"),
+                Err(error) => {
+                    eprintln!("pool cache-pack-pages: {error}");
+                    process::exit(1);
+                }
+            }
+        }
         PoolCommand::CacheRamSlots { count, initialize } => {
             let _local = super::authz::require_local_only("pool cache-ram-slots");
             #[cfg(target_os = "linux")]

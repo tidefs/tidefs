@@ -289,6 +289,12 @@ fn update_registry_digest_bytes(hasher: &mut blake3::Hasher, bytes: &[u8]) {
 
 pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
     CommandSurface {
+        path: "pool cache-pack-pages",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::NoLivePoolState,
+        summary: "initialize Linux auxiliary pack custody pages or change the limit after owners drain",
+    },
+    CommandSurface {
         path: "pool cache-ram-slots",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::NoLivePoolState,
