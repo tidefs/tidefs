@@ -1684,9 +1684,9 @@ fn snapshot_source_type(
     Ok(source_type)
 }
 
-fn mutate_volume_snapshot<T>(
+fn mutate_volume_snapshot<T, E: std::fmt::Display>(
     writable: Pool,
-    apply: impl FnOnce(&mut PoolRuntime) -> tidefs_pool_runtime::Result<T>,
+    apply: impl FnOnce(&mut PoolRuntime) -> Result<T, E>,
 ) -> Result<T, OfflineSnapshotError> {
     let mut runtime = PoolRuntime::open(writable).map_err(|error| {
         OfflineSnapshotError::NeedsReopen(format!("failed to open canonical Pool runtime: {error}"))
@@ -1757,6 +1757,10 @@ fn with_admitted_snapshot_mutation<S, T>(
     let metadata_dir = super::offline_pool::metadata_dir("snapshot", operation, &config.pool_uuid);
     let options = StoreOptions::default();
     let preflight = (|| {
+        let admitted = &owner.imported().config;
+        if admitted.pool_name != pool || admitted.state != tidefs_types_pool_label_core::PoolState::Exported {
+            return Err("opened member name or export state no longer matches the requested Pool".into());
+        }
         let read_only = owner
             .open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::OfflineInspection)
             .map_err(|error| format!("read-only Pool preflight failed: {error}"))?;
@@ -2231,66 +2235,15 @@ fn change_exported_volume_clone<A, R>(
     inspect: impl FnOnce(&PoolRuntime) -> Result<A, String>,
     apply: impl FnOnce(&mut PoolRuntime, A) -> Result<R, String>,
 ) -> Result<R, String> {
-    let config = scan_device_pool_config(pool, devices, operation);
-    super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
-        "snapshot", operation, pool, config.pool_uuid,
-        config.state == tidefs_types_pool_label_core::PoolState::Active, false, live_args.clone(),
-    );
-    let metadata_dir = super::offline_pool::metadata_dir("snapshot", operation, &config.pool_uuid);
-    let options = StoreOptions::default();
-    let mut owner = match tidefs_pool_import::pool_import_owned_for_fixed_roster(
-        devices, std::path::Path::new("/run/tidefs/import"), config.pool_uuid,
-    ) {
-        Ok(owner) => owner,
-        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
-            super::live_owner::route_imported_with_format_and_args(
-                "snapshot", operation, pool, pool_uuid, false, live_args,
-            )
-        }
-        Err(error) => return Err(format!("offline Pool import refused: {error}")),
-    };
-    let preflight = (|| {
-        let admitted = &owner.imported().config;
-        if admitted.pool_name != pool || admitted.state != tidefs_types_pool_label_core::PoolState::Exported {
-            return Err("opened member name or export state no longer matches the requested Pool".into());
-        }
-        let read_only = owner
-            .open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::OfflineInspection)
-            .map_err(|error| format!("read-only Pool preflight failed: {error}"))?;
-        let runtime = PoolRuntime::open(read_only)
-            .map_err(|error| format!("read-only catalog open failed: {error}"))?;
-        inspect(&runtime)
-    })();
-    let admitted = match preflight {
-        Ok(admitted) => admitted,
-        Err(error) => {
-            return match owner.export() {
-                Ok(()) => Err(error),
-                Err(release) => Err(format!("{error}; release refused import claim: {release}")),
-            };
-        }
-    };
-
-    let recover = |error| {
-        format!("{error}; Pool not cleanly exported; reopen to establish the durable outcome")
-    };
-    let writable = owner
-        .open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::Writable)
-        .map_err(|error| recover(format!("writable Pool open failed: {error}")))?;
-    owner.activate_admitted_labels()
-        .map_err(|error| recover(format!("activate Pool labels: {error}")))?;
-    let mut runtime = PoolRuntime::open(writable)
-        .map_err(|error| recover(format!("writable catalog open failed: {error}")))?;
-    let result = apply(&mut runtime, admitted);
-    if runtime.publication_requires_reopen() {
-        return Err(recover(result.err().unwrap_or_else(|| "clone change requires reopen".into())));
-    }
-    drop(runtime);
-    match (result, owner.export()) {
-        (result, Ok(())) => result,
-        (Ok(_), Err(error)) => Err(format!("clone committed but Pool export failed: {error}")),
-        (Err(change), Err(export)) => Err(format!("{change}; Pool export also failed: {export}")),
-    }
+    with_admitted_snapshot_mutation(
+        pool, devices, operation, live_args,
+        |pool, _| {
+            let runtime = PoolRuntime::open(pool)
+                .map_err(|error| format!("read-only catalog open failed: {error}"))?;
+            inspect(&runtime)
+        },
+        |pool, _, admitted| mutate_volume_snapshot(pool, |runtime| apply(runtime, admitted)),
+    )
 }
 
 fn change_offline_volume_clone<R>(
