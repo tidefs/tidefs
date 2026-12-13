@@ -286,8 +286,11 @@ mod tests {
         writer.write_blocks(&owner, 0, &packed).unwrap();
         writer.flush(&mut owner).unwrap();
         assert!(writer.move_named_pack(&mut owner, 0).unwrap());
+        // A snapshot advances the source generation. Set it up before
+        // claiming the continuously open writer used by the cleaning turn.
+        let reader = writer;
         owner.create_volume_snapshot("volume@packed").unwrap();
-        let reader = owner.open_volume("volume").unwrap();
+        let mut writer = owner.open_volume_export("volume").unwrap();
         let old = owner.pool.named_pack_content_key(&packed);
         let fresh = vec![0xc7; 8 * 4096];
         writer.write_blocks(&owner, 0, &fresh).unwrap();
