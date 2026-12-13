@@ -170,6 +170,7 @@ with tempfile.TemporaryDirectory() as work:
             ('named-pack-charge-raw-payload', 'tidefs-pool-runtime/src/named_pack_charge_raw_payload.inc'),
             ('named-pack-target-matches', 'tidefs-pool-runtime/src/named_pack_target_matches.inc'),
             ('named-pack-retained-slice', 'tidefs-pool-runtime/src/named_pack_retained_slice.inc'),
+            ('named-pack-page-index', 'tidefs-pool-runtime/src/named_pack_page_index.inc'),
             ('named-pack-slice-identity', 'tidefs-pool-runtime/src/named_pack_slice_identity.inc'),
             ('named-pack-slice-fits', 'tidefs-pool-runtime/src/named_pack_slice_fits.inc'),
             ('named-pack-source-limit', 'tidefs-pool-runtime/src/named_pack_source_limit.inc'),
