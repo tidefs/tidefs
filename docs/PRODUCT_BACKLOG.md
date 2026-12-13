@@ -13132,10 +13132,14 @@ replacement still required a fresh check (tidefs/tidefs@fad79d378).
 The paged allocation trial rewrote only the affected group when a
 snapshot released one slot. Both selector cuts recovered the correct
 slot ownership, and damage to a selected group refused import
-(tidefs/tidefs@5a7d61db1). Stock tar still finished faster. The publisher
-still visits all tracked rows to find changes. Bound that scan to the
-changed groups and their protection edges. Existing carrier, allocator,
-repair and membership claims keep their current owners.
+(tidefs/tidefs@5a7d61db1). The next trial projected only changed and
+pending allocation rows against the selected live root. With 34 live
+allocations, an unrelated commit visited none; removal and reuse each
+visited one (tidefs/tidefs@5df1f6bd7). Manifest comparison and the index
+walk remain. Import and snapshot changes still use the full projection.
+Archive recovery passed, but the timing controls varied too much to
+qualify a speedup. Existing carrier, allocator, repair and membership
+claims keep their current owners.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

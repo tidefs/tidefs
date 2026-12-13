@@ -349,3 +349,20 @@ limits page writes; it still scans the tracked rows for changes.
 | --- | --- |
 | Paged directory trial | `tidefs/tidefs@5a7d61db1` |
 | Linux build, cuts, corruption, mounted controls and archive runs | `b4b331140bb13a25d57414c12b1181aeb70be0e522a4706ead4aba0b545c7895` |
+
+The live allocation delta trial visited no allocation rows for an
+unrelated commit with 34 live allocations. Removal and subsequent
+reuse each visited one row. The Pool still compares the authenticated
+manifests and walks the directory index. Import and snapshot changes
+still take the full projection path.
+
+All four archive runs recovered the exact tree after sync and owner
+loss. Hosted extraction took 6.736 and 7.138 s, versus 7.390 s on stock
+TideFS and 7.844 s inline. Each control ran once, and both were slower
+than in the previous trial. The visit counts establish the work saved;
+the timings do not establish an extraction speedup.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Live allocation delta trial | `tidefs/tidefs@5df1f6bd7` |
+| Linux build, mounted recovery, archive and focused Rust tests | `0215751f9bbbc70d8c210cc01c9ecb9357638f2f591487cd9dac9215dd28a883` |
