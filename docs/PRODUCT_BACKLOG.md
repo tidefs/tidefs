@@ -46159,6 +46159,13 @@ the original write, and a lost reply did not duplicate it. Both 96-write
 controls passed. Intermittent write failures outside this cut remain
 open. Measured runs now let the holder report the first failure on exit.
 
+**Taken — session 6952, clustered FUSE overwrite during follower apply.**
+Check the next mounted overwrite while the first is still publishing
+on the followers. Test whether journal replication can progress without
+unbounded queued apply in `tidefs-pool-log`. Keep fresh quorum, durable
+log, leader apply, refusal and cold replay checks in
+`validation/clustered-filesystem`.
+
 **Clustered FUSE sync during follower apply.** Empty filesystem heartbeats
 no longer wait for the block retirement check while a follower publishes
 an edit. With [both followers paused inside publication](../validation/clustered-filesystem/README.md#sync-during-follower-publication),
