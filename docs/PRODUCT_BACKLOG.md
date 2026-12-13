@@ -40032,6 +40032,11 @@ first syncs after repeated splits. The new build passed both. In four
 additional trials, voters 2 and 3 recovered together after losing voter 1.
 A first call can still return `EIO` if the surviving pair commits too late.
 
+**Taken — session 6952, clustered FUSE recovery after a failed sync.**
+Check the acknowledged overwrite on the original descriptor after a
+leader loss outlasts `fsync`. Verify a fresh majority and exact journal
+history in `validation/clustered-filesystem`. Preserve the first error.
+
 **Clustered FUSE replay accounting.** The [renewal model](../openspec/changes/design-verified-tidefs/cluster-protocol.md#replacing-a-replay-limit)
 checks the three offers against one generation and the exact edit history.
 The lowest limit must cover missed edits before the leader can spend any
