@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 static _Thread_local int fail_readback;
+static _Thread_local unsigned directory_syncs;
 
 ssize_t pread64(int fd, void *buf, size_t count, off64_t offset)
 {
@@ -49,6 +50,8 @@ int fsync(int fd)
     snprintf(proc, sizeof proc, "/proc/self/fd/%d", fd);
     ssize_t n = readlink(proc, path, sizeof path);
     if (n < 0 || (size_t)n != strlen(dir) || memcmp(path, dir, (size_t)n))
+        return sync(fd);
+    if (getenv("TIDEFS_TEST_SECOND_LINK_SYNC") && ++directory_syncs != 2)
         return sync(fd);
     if (snprintf(entered, sizeof entered, "%s/entered", gate) >= (int)sizeof entered ||
         snprintf(release, sizeof release, "%s/release", gate) >= (int)sizeof release) _exit(81);

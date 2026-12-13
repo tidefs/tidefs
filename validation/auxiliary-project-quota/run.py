@@ -68,6 +68,7 @@ QUOTA_OWNER = sys.argv[4:] == ['quota-owner']
 RECEIPT_QUOTA_OWNER = sys.argv[4:] == ['receipt-quota-owner']
 RECEIPT_QUOTA_LIMIT = sys.argv[4:] == ['receipt-quota-limit']
 RECEIPT_QUOTA_CHARGE = sys.argv[4:] == ['receipt-quota-charge']
+INSTALL_PACK_CHARGE = sys.argv[4:] == ['install-pack-charge']
 RETIRE_QUOTA_OWNER = sys.argv[4:] == ['retire-quota-owner']
 LEGACY_QUOTA_OWNER = sys.argv[4:] == ['legacy-quota-owner']
 UNMARKED_QUOTA_OWNER = sys.argv[4:] == ['unmarked-quota-owner'] or LEGACY_QUOTA_OWNER
@@ -88,7 +89,7 @@ INTERRUPT_S3 = sys.argv[4:] == ['wait-interrupt-s3']
 INTERRUPT = sys.argv[4:] == ['wait-interrupt'] or INTERRUPT_S3
 SLOT_REUSE = sys.argv[4:] == ['canonical-slot-reuse']
 PACK_START = sys.argv[4:] == ['pack-start-refusal']
-assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RECEIPT_QUOTA_LIMIT, RECEIPT_QUOTA_CHARGE, RETIRE_QUOTA_OWNER, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, BUSY,
+assert not sys.argv[4:] or any((RACE, HOLE_REFILL, GROWTH_REFUSAL, REUSE, SHORT_REUSE, REMOVED_PACK, FULL, LINK_SPACE, MIRROR, MIRROR_READBACK, RETIRE_SYNC, DETACH_REFUSE, LIVE_REFUSAL_DETACH, UNLINK_REFUSAL_DETACH, SHARED, SHARED_INODES, CONTRACT, LAYERED, IDENTITY, HARD_LIMITS, LIVE_HARD_LIMITS, QUOTA_OWNER, RECEIPT_QUOTA_OWNER, RECEIPT_QUOTA_LIMIT, RECEIPT_QUOTA_CHARGE, INSTALL_PACK_CHARGE, RETIRE_QUOTA_OWNER, LIVE_QUOTA_OWNER, STAGE_QUOTA_IDENTITY, PAYLOAD_FAULT, BUSY,
                                ANONYMOUS, STAGE_EIO, READONLY_TIER, LINK_SYNC, RETIRE_HEADER, INTERRUPT, READONLY_UNLINK, PREFIX, MIRROR_PAYLOAD, SLOT_REUSE, PACK_START, MIRROR_OVERFLOW, MIRROR_STOP))
 ROOT = Path(ROOT)
 BLOCK = 4096
@@ -151,7 +152,8 @@ class Volume:
                  mirror=(), retire_gate=None, pack_dir=None, stage_gate=None, create_trace=None,
                  link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False, mirror_read_gate=None, link_readback=False, stop_timeout=20,
                  quota_identity=None, stage_release=None, quota_max_kib=None, require_quota_owner=False,
-                 pack_trace=None, alloc_probe=None, quota_max_inodes=None, stage_fail=None):
+                 pack_trace=None, alloc_probe=None, quota_max_inodes=None, stage_fail=None,
+                 second_link_sync=False):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -205,6 +207,9 @@ class Volume:
                 env['TIDEFS_TEST_FAIL_LINK_READBACK'] = '1'
             if keep_link_sync:
                 env['TIDEFS_TEST_KEEP_LINK_SYNC'] = '1'
+            if second_link_sync:
+                assert keep_link_sync and not link_readback
+                env['TIDEFS_TEST_SECOND_LINK_SYNC'] = '1'
         if retire_header_gate is not None:
             assert env is None
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-retire-header.so'),
@@ -1289,6 +1294,71 @@ def receipt_quota_change(left, right, *, change_charge):
         exact(b, 0x32)
     fault = 'changed group charge' if change_charge else 'raised hard quota'
     print(f'PASS: {fault}: {"published" if control else "refused"} the linked pack and reopened both members exact', flush=True)
+
+
+def install_pack_charge(left, right):
+    control = os.environ.get('TIDEFS_TEST_INSTALL_PACK_CHARGE_CONTROL') == '1'
+    base = project_charge(21)
+    foreign = 24602
+    gate = ROOT / 'second-link'
+    gate.mkdir()
+    tail = 2 * BLOCK
+
+    def foreign_charge():
+        raw = sp.check_output([ROOT / 'quota', '--group', DEVICE, str(foreign)], text=True, timeout=10)
+        return tuple(map(int, raw.split()))
+
+    sp.run([ROOT / 'quota', '--group', DEVICE, str(foreign), '16'], check=True, timeout=10)
+    assert foreign_charge() == (16, 0)
+    with right.attached('install-charge-sibling', follow=True) as (b, _):
+        sibling = installed(right, b, 0x32)
+        seq_b = right.diskseq
+        with left.attached('install-charge-drift', follow=True, link_sync_gate=gate,
+                           keep_link_sync=True, second_link_sync=True,
+                           quota_identity='21:24601', quota_max_kib='28:48') as (a, log):
+            seq_a = left.diskseq
+            try:
+                until(lambda: (gate / 'entered').exists() and (gate / 'entered').stat().st_size == 1,
+                      log.read_text)
+                first, second = pack_at(left, 0x21), pack_at(left, 0x42)
+                assert first != second and left.packs() == {first, second}
+                pinned = {p: (p.stat().st_ino, p.read_bytes()) for p in (first, second)}
+                assert project_charge(21) == (base[0], base[1] + sum(len(data) for _, data in pinned.values()))
+                assert first.stat().st_gid == second.stat().st_gid == left.directory.stat().st_gid == 24601
+                os.chown(first, -1, foreign)
+                assert foreign_charge() == (16, len(pinned[first][1]))
+                with pack_open_count(first) as first_opens, pack_open_count(second) as second_opens:
+                    (gate / 'release').touch()
+                    until(lambda: second_opens() >= 1, log.read_text)
+                    for _ in range(20):
+                        exact(a, 0x21)
+                        exact(a, 0x42, tail)
+                        time.sleep(0.025)
+                    reads = first_opens(), second_opens()
+            finally:
+                (gate / 'release').touch()
+            assert left.diskseq == seq_a and left.packs() == set(pinned)
+            assert all((p.stat().st_ino, p.read_bytes()) == pair for p, pair in pinned.items())
+            assert foreign_charge() == (16, len(pinned[first][1]))
+        report = log.read_text()
+        print(report, end='', flush=True)
+        assert 'shutdown phase: backend flush complete' in report
+        assert not left.packs() and project_charge(21) == base and foreign_charge() == (16, 0)
+        if control:
+            assert reads[0] > 0 and reads[1] > 1 and 'auxiliary pack reads=0 ' not in report, (reads, report)
+        else:
+            assert reads == (0, 1), reads
+            assert 'auxiliary pack reads=0 ' in report and ' retired=2 ' in report, report
+            assert 'auxiliary pack quota identity mismatch' in report and ' got project 21 and group 24602' in report, report
+        assert_pack_reads(sibling, b, 0x32)
+        assert right.diskseq == seq_b
+        with left.attached('install-charge-reopen', readonly=True) as (a, _):
+            exact(a, 0x21)
+            exact(a, 0x42, tail)
+    with right.attached('install-charge-sibling-reopen', readonly=True) as (b, _):
+        exact(b, 0x32)
+    print(f'PASS: install charge: {"published" if control else "refused"} the placement; '
+          f'opens={reads}, both members reopened exact', flush=True)
 
 
 def retire_quota_owner(left, right):
@@ -3201,7 +3271,7 @@ for v, value in ((left, 0x21), (right, 0x32)):
         offset = 2 * BLOCK if HOLE_REFILL and v is left else 0
         write(disk, value, offset)
         exact(disk, value, offset)
-        if (REUSE or PREFIX or DETACH_REFUSE or LIVE_REFUSAL_DETACH or UNLINK_REFUSAL_DETACH) and v is left:
+        if (REUSE or PREFIX or DETACH_REFUSE or LIVE_REFUSAL_DETACH or UNLINK_REFUSAL_DETACH or INSTALL_PACK_CHARGE) and v is left:
             write(disk, 0x42, 2 * BLOCK)
             exact(disk, 0x42, 2 * BLOCK)
         if REMOVED_PACK and v is left:
@@ -3322,6 +3392,10 @@ if RECEIPT_QUOTA_OWNER:
 
 if RECEIPT_QUOTA_LIMIT or RECEIPT_QUOTA_CHARGE:
     receipt_quota_change(left, right, change_charge=RECEIPT_QUOTA_CHARGE)
+    sys.exit(0)
+
+if INSTALL_PACK_CHARGE:
+    install_pack_charge(left, right)
     sys.exit(0)
 
 if RETIRE_QUOTA_OWNER:
