@@ -36,7 +36,7 @@ int tidefs_ordinary_rename(const void *mount, u64 parent, u64 child, u64 victim,
                            struct tidefs_ordinary_attr *victim_attr);
 
 int tidefs_ordinary_unlink(const void *mount, u64 parent, u64 child,
-                           const u8 *name, size_t len, s64 stamp,
+                           const u8 *name, size_t len, s64 stamp, bool directory,
                            struct tidefs_ordinary_attr *child_attr,
                            struct tidefs_ordinary_attr *parent_attr);
 void tidefs_ordinary_evict_detached(const void *mount, u64 ino);
@@ -458,7 +458,8 @@ unlock:
 	return rc;
 }
 
-static int tidefs_ordinary_unlink_inode(struct inode *dir, struct dentry *entry)
+static int tidefs_ordinary_remove_inode(struct inode *dir, struct dentry *entry,
+					bool directory)
 {
 	struct tidefs_ordinary_sb *view = tidefs_ordinary_fs(dir->i_sb);
 	struct inode *victim = d_inode(entry);
@@ -467,7 +468,7 @@ static int tidefs_ordinary_unlink_inode(struct inode *dir, struct dentry *entry)
 
 	if (sb_rdonly(dir->i_sb))
 		return -EROFS;
-	if (!S_ISREG(victim->i_mode))
+	if (directory ? !S_ISDIR(victim->i_mode) : !S_ISREG(victim->i_mode))
 		return -EOPNOTSUPP;
 	mutex_lock(&view->io);
 	if (atomic_read(&victim->i_writecount) > 0) {
@@ -476,11 +477,13 @@ static int tidefs_ordinary_unlink_inode(struct inode *dir, struct dentry *entry)
 	}
 	rc = tidefs_ordinary_unlink(view->state, dir->i_ino, victim->i_ino,
 				   entry->d_name.name, entry->d_name.len,
-				   ktime_get_real_ns(), &child, &parent);
+				   ktime_get_real_ns(), directory, &child, &parent);
 	if (!rc) {
 		clear_nlink(victim);
 		victim->i_private = view;
 		i_size_write(dir, parent.size);
+		if (directory)
+			set_nlink(dir, parent.links);
 		inode_set_ctime_to_ts(victim, ns_to_timespec64(child.times[2]));
 		inode_set_mtime_to_ts(dir, ns_to_timespec64(parent.times[1]));
 		inode_set_ctime_to_ts(dir, ns_to_timespec64(parent.times[2]));
@@ -488,6 +491,16 @@ static int tidefs_ordinary_unlink_inode(struct inode *dir, struct dentry *entry)
 unlock:
 	mutex_unlock(&view->io);
 	return rc;
+}
+
+static int tidefs_ordinary_unlink_inode(struct inode *dir, struct dentry *entry)
+{
+	return tidefs_ordinary_remove_inode(dir, entry, false);
+}
+
+static int tidefs_ordinary_rmdir_inode(struct inode *dir, struct dentry *entry)
+{
+	return tidefs_ordinary_remove_inode(dir, entry, true);
 }
 
 static void tidefs_ordinary_evict(struct inode *inode)
@@ -510,6 +523,7 @@ static const struct inode_operations ordinary_dir_iops = {
 	.lookup = tidefs_ordinary_find,
 	.rename = tidefs_ordinary_rename_inode,
 	.unlink = tidefs_ordinary_unlink_inode,
+	.rmdir = tidefs_ordinary_rmdir_inode,
 	.getattr = tidefs_ordinary_stat,
 	.setattr = tidefs_ordinary_refuse_setattr,
 };

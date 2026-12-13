@@ -10,6 +10,7 @@ use crate::{
     root_authentication_wire as wire,
 };
 use kernel::{
+    error::code,
     prelude::*,
     rbtree::{RBTree, RBTreeNode},
     sync::Arc,
@@ -513,6 +514,20 @@ impl Namespace {
         Ok(edges
             .get(index)
             .map(|edge| (edge.target, edge.kind, edge.name())))
+    }
+
+    pub(super) fn remove_empty_dir(&self, n: u64) -> Result<Attr> {
+        let inode = self.0.get(&n).ok_or_else(dirty)?;
+        if inode.kind != DIR {
+            return Err(code::ENOTDIR);
+        }
+        if !inode.edges.as_ref().ok_or_else(dirty)?.is_empty() {
+            return Err(code::ENOTEMPTY);
+        }
+        if n == ROOT || inode.incoming != 1 || inode.links != 2 || inode.size != 0 {
+            return Err(dirty());
+        }
+        Ok(inode.attr)
     }
 
     // Return at most one authenticated extent or one hole, clipped to EOF.

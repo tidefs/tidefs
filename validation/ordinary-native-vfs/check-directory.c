@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s:%d: %s (%s)\n", \
@@ -158,6 +159,61 @@ static int check_unlink(int fd, const char *phase, int fill)
     return 0;
 }
 
+static const char empty_dir[] = "subdir/remove-empty";
+
+static int check_rmdir(int fd, const char *phase, int fill)
+{
+    const int fault = !strcmp(phase, "dirfault");
+    const int old = !strcmp(phase, "dirold");
+    const int live = fault || !strcmp(phase, "dircreate");
+    unsigned long long id = 4 + fill;
+    struct stat s, before, parent;
+    int sibling = openat(fd, "subdir/ordinary", O_RDONLY);
+    CHECK(sibling >= 0);
+    read_moved(sibling);
+    CHECK(close(sibling) == 0);
+
+    if (live || old) {
+        int pin = openat(fd, empty_dir, O_RDONLY | O_DIRECTORY);
+        CHECK(pin >= 0 && fstat(pin, &before) == 0);
+        CHECK(S_ISDIR(before.st_mode) && before.st_nlink == 2);
+        id = before.st_ino;
+        parent = attr(fd, "subdir");
+        CHECK(parent.st_size == 2 + fill && parent.st_nlink == 3);
+        if (old) {
+            printf("M3:ordinary-old-inode=%llu\n", id);
+            CHECK(close(pin) == 0);
+            return 0;
+        }
+        CHECK(unlinkat(fd, "subdir", AT_REMOVEDIR) == -1 && errno == ENOTEMPTY);
+        CHECK(unlinkat(fd, "subdir/ordinary", AT_REMOVEDIR) == -1 && errno == ENOTDIR);
+        CHECK(unlinkat(fd, "subdir/absent-empty", AT_REMOVEDIR) == -1 && errno == ENOENT);
+        CHECK(attr(fd, "subdir").st_nlink == 3);
+        if (fault) {
+            CHECK(unlinkat(fd, empty_dir, AT_REMOVEDIR) == -1 && errno == EIO);
+            CHECK(fstat(pin, &s) == -1 && errno == EIO);
+            CHECK(close(pin) == 0);
+            return 0;
+        }
+        CHECK(unlinkat(fd, empty_dir, AT_REMOVEDIR) == 0);
+        CHECK(fstat(pin, &s) == 0 && s.st_nlink == 0 && s.st_ino == before.st_ino);
+        CHECK(later(s.st_ctim, before.st_ctim));
+        /* glibc readdir hides ENOENT on a dead directory. Check Linux. */
+        char entries[1024];
+        CHECK(syscall(SYS_getdents64, pin, entries, sizeof(entries)) == -1 && errno == ENOENT);
+        CHECK(close(pin) == 0);
+        s = attr(fd, "subdir");
+        CHECK(later(s.st_mtim, parent.st_mtim) && later(s.st_ctim, parent.st_ctim));
+    }
+    CHECK(fstatat(fd, empty_dir, &s, 0) == -1 && errno == ENOENT);
+    s = attr(fd, "subdir");
+    CHECK(s.st_nlink == 2);
+    if (strcmp(phase, "dirfuse"))
+        CHECK(s.st_size == 1 + fill);
+    printf("M3:ordinary-created-inode=%llu\n", id);
+    return 0;
+}
+
 static const char replaced_path[] = "subdir/replace-new";
 
 static void check_displaced(int fd)
@@ -245,7 +301,8 @@ int main(int argc, char **argv)
     int rename = !strcmp(argv[3], "rename");
     int unlink = !strcmp(argv[3], "unlink");
     int replace = !strcmp(argv[3], "replace");
-    CHECK(regular || rename || unlink || replace || !strcmp(argv[3], "directory"));
+    int rmdir = !strcmp(argv[3], "rmdir");
+    CHECK(regular || rename || unlink || replace || rmdir || !strcmp(argv[3], "directory"));
     child = regular ? "create-new" : "mkdir-new";
     path = regular ? "subdir/create-new" : "subdir/mkdir-new";
     fd = open(argv[2], O_RDONLY | O_DIRECTORY);
@@ -259,10 +316,14 @@ int main(int argc, char **argv)
             CHECK(victim >= 0 && write(victim, data, sizeof(data)) == sizeof(data));
             CHECK(fsync(victim) == 0 && close(victim) == 0);
         }
-        CHECK(attr(fd, "subdir").st_size == 1 + fill + replace);
+        if (rmdir)
+            CHECK(mkdirat(fd, empty_dir, 0750) == 0);
+        CHECK(attr(fd, "subdir").st_size == 1 + fill + replace + rmdir);
         return 0;
     }
     seeded_files(fd, fill, 0);
+    if (rmdir)
+        return check_rmdir(fd, argv[1], fill);
     if (replace)
         return check_replace(fd, argv[1], fill);
     if (unlink)

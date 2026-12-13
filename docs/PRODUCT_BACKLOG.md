@@ -6893,14 +6893,26 @@ also failed to remove `sub`. Evidence:
 Ext4 passed in 19.05 s. This does not meet the pass or latency gate; full
 metadata re-admission still occurs and the runs did not do equal work.
 
-**Taken — session b851, M3 native removal of an empty directory.**
-After the raw rollover fix, unchanged `generic/001` completes all five
-iterations. Cleanup then fails at `unlinkat(AT_REMOVEDIR)` with `EPERM`.
-Implement the ordinary named native VFS `rmdir` path for an empty child,
-with exact prepared replay, link and timestamp updates, and open-directory
-lifetime tested on Linux 7.3.8. Refuse nonempty removal without publishing.
-This does not cover directory rename, snapshots or FUSE changes. Rerun the
-unmodified row; do not treat a correctness pass as performance parity.
+**M3 native VFS removes empty directories.**
+Native `rmdir` removes the parent entry, the child's inode and empty table,
+and the allocation bit in one publication. The parent loses one link and
+updates its timestamps. An existing directory descriptor keeps the child's
+inode identity with zero links. Nonempty removal returns `ENOTEMPTY` without
+publishing. Recovery derives the operation from the old authenticated edge
+and validates the exact prepared graph before sealing it.
+
+On Linux 7.3.8, 60 focused boots passed with the rebuilt module and prior
+packaged CLI. They cover inline and indexed parents, live descriptor and
+link counts, selector faults, damaged prepared tables, one-normal recovery,
+cold native and FUSE readback, and regular unlink and replacement regression.
+`NativeRmdir.v` provides four closed checks of the transition model. Focused
+evidence: `c0950fe8d4d8609737032dedf5913584823a144c5fd3b29edd379a966cefa510`.
+
+The byte-identical `generic/001` passed all five iterations and cleanup on
+native TideFS in 140.88 s. The matched ext4 run passed in 19.01 s. The
+roughly 7.4× elapsed-time ratio fails the performance target; neither the
+focused correctness pass nor the row is exact-package release evidence.
+Row evidence: `e7cd7340495f52d5a2fa855ad8c9106c8b342ad67ec65ecbfe2827db6119513c`.
 
 **M3 native named filesystems recover raw admission credit.**
 After the first four `generic/001` iterations, create and regular unlink

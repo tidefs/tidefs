@@ -32,6 +32,7 @@ const ROW: usize = wire::MANIFEST_ROW_BYTES;
 pub(super) struct Unlink<'a> {
     pub(super) parent: u64,
     pub(super) child: u64,
+    pub(super) directory: bool,
     pub(super) name: &'a [u8],
     pub(super) stamp: i64,
 }
@@ -151,22 +152,26 @@ impl<'a> Retirement<'a> {
         if self.keys.iter().count() != self.dropped || (!self.has_map && self.size != 0) {
             return Err(unsupported());
         }
-        let tail = sb.len().checked_sub(76).ok_or_else(dirty)?;
-        if sb[tail + 28..tail + 60] != [0; 32] || sb[tail + 68..] != [0; 8] {
-            return Err(unsupported());
-        }
-        let bit = self.inode.checked_sub(1).ok_or_else(dirty)?;
-        let byte = sb[44..tail].get_mut((bit / 8) as usize).ok_or_else(dirty)?;
-        *byte &= !(1 << (bit % 8));
-        for at in [tail + 12, tail + 20] {
-            let used = u64_at(sb, at)?
-                .checked_sub(self.accounted)
-                .ok_or_else(unsupported)?;
-            set64(sb, at, used);
-        }
-        set64(sb, 28, count.checked_sub(1).ok_or_else(dirty)?);
-        Ok(())
+        clear_inode(sb, self.inode, count, self.accounted)
     }
+}
+
+fn clear_inode(sb: &mut [u8], inode: u64, count: u64, accounted: u64) -> Result<()> {
+    let tail = sb.len().checked_sub(76).ok_or_else(dirty)?;
+    if sb[tail + 28..tail + 60] != [0; 32] || sb[tail + 68..] != [0; 8] {
+        return Err(unsupported());
+    }
+    let bit = inode.checked_sub(1).ok_or_else(dirty)?;
+    let byte = sb[44..tail].get_mut((bit / 8) as usize).ok_or_else(dirty)?;
+    *byte &= !(1 << (bit % 8));
+    for at in [tail + 12, tail + 20] {
+        let used = u64_at(sb, at)?
+            .checked_sub(accounted)
+            .ok_or_else(unsupported)?;
+        set64(sb, at, used);
+    }
+    set64(sb, 28, count.checked_sub(1).ok_or_else(dirty)?);
+    Ok(())
 }
 
 #[inline(never)]
@@ -185,7 +190,12 @@ pub(super) fn plan(
     if state.namespace.lookup(r.parent, r.name)? != r.child {
         return Err(code::ENOENT);
     }
-    let mut retirement = Retirement::new(held, reference.id, r.child, state)?;
+    let mut retirement = if r.directory {
+        state.namespace.remove_empty_dir(r.child)?;
+        None
+    } else {
+        Some(Retirement::new(held, reference.id, r.child, state)?)
+    };
     let pool = pool_root_wire::Root::decode(&held.bytes).map_err(|_| dirty())?;
     let generation = write::target_generation(selected, state.namespace.max_data_version())?;
     if !state.inline
@@ -234,6 +244,7 @@ pub(super) fn plan(
     let [pkey, dkey, skey, mkey] = chosen.ok_or(code::ENOSPC)?;
     let objects = held.objects();
     let mut removed = false;
+    let mut child_table = false;
     let mut parent = None;
     let mut directory = None;
     let mut sb_index = None;
@@ -242,8 +253,10 @@ pub(super) fn plan(
     while !rows.is_empty() {
         let (row, rest) = rows.split_at(ROW);
         rows = rest;
-        if retirement.drop_edge(&objects, row, id, selected.transaction)? {
-            continue;
+        if let Some(retirement) = retirement.as_mut() {
+            if retirement.drop_edge(&objects, row, id, selected.transaction)? {
+                continue;
+            }
         }
         match row[0] {
             1 => {
@@ -254,6 +267,9 @@ pub(super) fn plan(
                 if bytes.starts_with(&wire::INODE_MAGIC) {
                     let n = u64_at(&bytes, 12)?;
                     if n == r.child {
+                        if removed || u32_at(&bytes, 28)? != if r.directory { 1 } else { 2 } {
+                            return Err(dirty());
+                        }
                         removed = true;
                         continue;
                     }
@@ -267,6 +283,13 @@ pub(super) fn plan(
                             .max((u64_at(&bytes, CTIME_OFFSET)? as i64).saturating_add(1));
                         let rev = u64_at(&bytes, 136)?.checked_add(1).ok_or(code::EOVERFLOW)?;
                         let count = u64_at(&bytes, 52)?.checked_sub(1).ok_or_else(dirty)?;
+                        if r.directory {
+                            let links = u32_at(&bytes, 44)?
+                                .checked_sub(1)
+                                .filter(|&n| n >= 2)
+                                .ok_or_else(dirty)?;
+                            bytes[44..48].copy_from_slice(&links.to_le_bytes());
+                        }
                         for (at, v) in [
                             (52, count),
                             (60, generation),
@@ -285,9 +308,20 @@ pub(super) fn plan(
                     }
                 }
             }
-            3 if directory.is_none() => {
+            3 if directory.is_none() || (r.directory && !child_table) => {
                 let old = read_edge(&objects, row, wire::DIRECTORY_PAGE_MAX)?;
-                if u64_at(&old, 12)? == r.parent {
+                let owner = u64_at(&old, 12)?;
+                if r.directory && owner == r.child {
+                    if old.len() != 36
+                        || u64_at(&old, 28)? != 0
+                        || super::envelope::u16_at(&old, 10)? != wire::DIRECTORY_INLINE
+                    {
+                        return Err(dirty());
+                    }
+                    child_table = true;
+                    continue;
+                }
+                if directory.is_none() && owner == r.parent {
                     let prior = directory_edit::page_edges(rows);
                     let edit = directory_edit::unlink(
                         &old,
@@ -315,14 +349,17 @@ pub(super) fn plan(
         }
         manifest.extend_from_slice(row, GFP_KERNEL)?;
     }
-    if !removed {
+    if !removed || r.directory != child_table {
         return Err(unsupported());
     }
     let parent = parent.ok_or_else(dirty)?;
     let dir = directory.ok_or_else(dirty)?;
     let sb_index = sb_index.ok_or_else(dirty)?;
     let mut sb = alloc(&state.superblock)?;
-    retirement.remove_inode(&mut sb, selected.inode_count)?;
+    match retirement {
+        Some(retirement) => retirement.remove_inode(&mut sb, selected.inode_count)?,
+        None => clear_inode(&mut sb, r.child, selected.inode_count, 0)?,
+    }
     set64(&mut sb, 20, generation);
     replace_edge(&mut manifest[sb_index..sb_index + ROW], skey, &sb);
     let count = ((manifest.len() - wire::MANIFEST_HEADER) / ROW) as u64;
@@ -435,17 +472,19 @@ pub(super) fn recover(
     }
     let mut name = None;
     for i in 0.. {
-        let Some((id, _, entry)) = state.namespace.dirent(parent, i)? else {
+        let Some((id, kind, entry)) = state.namespace.dirent(parent, i)? else {
             break;
         };
-        if id == child && name.replace(entry).is_some() {
+        if id == child && name.replace((entry, kind)).is_some() {
             return Err(dirty());
         }
     }
+    let (name, kind) = name.ok_or_else(dirty)?;
     let r = Unlink {
         parent,
         child,
-        name: name.ok_or_else(dirty)?,
+        directory: kind == 1,
+        name,
         stamp,
     };
     let graph = plan(held, reference, old, state, &r, secret, Some(first))?;

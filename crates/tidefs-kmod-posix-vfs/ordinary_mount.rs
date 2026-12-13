@@ -349,7 +349,7 @@ struct Mount {
 /// Read-only mounts use only the immutable initial namespace.
 struct Detached {
     attr: namespace::Attr,
-    file: Arc<content::File>,
+    file: Option<Arc<content::File>>,
     charge: usize,
 }
 
@@ -389,13 +389,19 @@ impl Live {
         namespace: &namespace::Namespace,
         child: u64,
         stamp: i64,
+        directory: bool,
     ) -> Result<(RBTreeNode<u64, Detached>, usize, namespace::Attr)> {
-        let (mut attr, _, file) = namespace.unlink_base(child)?;
+        let (mut attr, file, charge) = if directory {
+            (namespace.remove_empty_dir(child)?, None, 256)
+        } else {
+            let (attr, _, file) = namespace.unlink_base(child)?;
+            let charge = file.iter().try_fold(256usize, |n, e| {
+                n.checked_add(e.bytes.len() + core::mem::size_of::<content::Extent>())
+                    .ok_or(code::EOVERFLOW)
+            })?;
+            (attr, Some(file.clone()), charge)
+        };
         attr.detach(stamp);
-        let charge = file.iter().try_fold(256usize, |n, e| {
-            n.checked_add(e.bytes.len() + core::mem::size_of::<content::Extent>())
-                .ok_or(code::EOVERFLOW)
-        })?;
         let total = self
             .detached_bytes
             .checked_add(charge)
@@ -405,15 +411,7 @@ impl Live {
             return Err(ordinary::dirty());
         }
         // Reserve storage before publication. The admitted data need no copy.
-        let pin = RBTreeNode::new(
-            child,
-            Detached {
-                attr,
-                file: file.clone(),
-                charge,
-            },
-            GFP_KERNEL,
-        )?;
+        let pin = RBTreeNode::new(child, Detached { attr, file, charge }, GFP_KERNEL)?;
         Ok((pin, total, attr))
     }
 
@@ -743,6 +741,7 @@ unsafe extern "C" fn tidefs_ordinary_rename(
                         live.current.as_ref().unwrap_or(&state.namespace),
                         victim,
                         stamp,
+                        false,
                     )
                 })
                 .transpose()?;
@@ -811,6 +810,7 @@ unsafe extern "C" fn tidefs_ordinary_unlink(
     name: *const u8,
     len: usize,
     stamp: i64,
+    directory: bool,
     child_attr: *mut namespace::Attr,
     parent_attr: *mut namespace::Attr,
 ) -> i32 {
@@ -826,12 +826,14 @@ unsafe extern "C" fn tidefs_ordinary_unlink(
                 live.current.as_ref().unwrap_or(&state.namespace),
                 child,
                 stamp,
+                directory,
             )?;
             let member = &*state.borrowed;
             let target = str::from_utf8(&live.target).map_err(|_| ordinary::dirty())?;
             let request = unlink::Unlink {
                 parent,
                 child,
+                directory,
                 name: slice::from_raw_parts(name, len),
                 stamp,
             };
@@ -991,12 +993,11 @@ unsafe extern "C" fn tidefs_ordinary_segment(
     let result = match unsafe { &*state.live.get() } {
         Some(live) if live.writer.is_fenced() => Err(code::EIO),
         Some(live) => match live.detached.get(&n) {
-            Some(pin) => Ok(namespace::file_segment(
-                &pin.file,
-                pin.attr.size(),
-                offset,
-                len,
-            )),
+            Some(pin) => pin
+                .file
+                .as_deref()
+                .map(|file| namespace::file_segment(file, pin.attr.size(), offset, len))
+                .ok_or(code::EISDIR),
             None => live.writer.segment(
                 live.current.as_ref().unwrap_or(&state.namespace),
                 n,
