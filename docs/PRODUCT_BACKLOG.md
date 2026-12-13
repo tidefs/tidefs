@@ -21196,10 +21196,17 @@ The regression now checks both exact atime values with mtime omitted, reads
 without changing atime, and verifies the timestamps and mutation refusal on
 read-only reopen. Other timestamp policies are unchanged.
 
-**Taken — snajpagent, explicit atime on Linux FUSE with read atime enabled.**
-Check an atime-only `utimensat` or `futimens` under `relatime` and
-`strictatime` without discarding the requested value or changing mtime.
-Preserve the adapter's read-time policy and verify exact timestamps on reopen.
+**Local Linux FUSE honors explicit atime under `relatime` and `strictatime`.**
+The old build substituted the current time. Linux checks passed with and
+without writeback caching: pathname and descriptor setters apply the exact
+atime without changing mtime, and a separate read advances atime without
+changing ctime. The explicitly set timestamps survive read-only reopen.
+
+**Open — `strictatime` writeback close can overwrite explicit atime.** Closing
+an unread, read-capable descriptor can advance atime again after an explicit
+setter succeeds. The exact-reopen test uses a write-only descriptor to keep
+this separate from the setter fix. Review the close-time reconciliation
+without losing atime updates for real cached reads.
 
 **Mounted timestamp updates report the writer's I/O error.** After a
 failed final member barrier, the FUSE adapter returns the engine's `EIO`
