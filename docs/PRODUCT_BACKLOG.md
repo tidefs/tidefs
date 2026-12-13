@@ -781,10 +781,6 @@ begins. Check fencing and exact acknowledged data after recovery, not
 survival of unsynced writes. The separate mirror file path is a control, not
 evidence that it used combined file preparation.
 
-- **Taken — session six:** specify one owner check for unbound placement
-  on create, edit and clone. Check what happens to an unrelated write
-  when a catalog edit fails after taking a mutable candidate. Contract
-  and Linux evidence only, not the catalog implementation.
 - **Pool roster admission:** writable mounted and standalone Pool admission
   reject duplicate placement replay keys across the durable roster before label
   activation or writable recovery. The [Linux import regression](../apps/tidefsctl/tests/pool_import_roster.rs)
@@ -1140,7 +1136,12 @@ evidence that it used combined file preparation.
      were unchanged. The four omitted-property controls kept their IDs
      on reopen. Test owner-side refusal separately at cutover. Parser
      rejection cannot establish that the catalog enforces a policy.
-     **First, reserve the placement key at the owner.** The [direct
+     **First, reserve the placement key at the owner.** Use [one read-only
+     catalog check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#refuse-before-borrowing-a-mutable-catalog)
+     for create, edit and clone. Replace the two-step live and offline
+     property setters with one Pool owner operation. Refuse before taking
+     a mutable candidate. Never discard an existing transaction to do so.
+     The [direct
      create matrix](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#reject-a-placement-string-without-a-binding)
      published `replicated=2` on a singleton for both kinds, with one
      target per typed root. Reject unbound input before normalizing the
@@ -1156,8 +1157,10 @@ evidence that it used combined file preparation.
      On `7d833d48e` all eight direct edits survived reopen without
      changing a typed root or its receipt. Test set, clear and replacement
      after an ordinary create. Require a specific refusal with unchanged
-     generation, member hashes and capacity. Publish a valid unrelated
-     edit and flush the held write. Reopen and verify both succeeded
+     generation, member hashes and capacity. [Flush the held write first](../validation/local-dataset-identity/README.md#flush-before-any-other-publication).
+     On `ab1d0ca9d` even an unchanged staged copy blocked that flush.
+     The updated diagnostic still found 20 unexpected creates and eight
+     edits. Publish a valid unrelated edit next. Verify both on reopen
      without carrying the refused change into the selected catalog.
      The [owner diagnostic](../validation/local-dataset-identity/README.md#edit-placement-after-an-ordinary-create)
      still reproduced all eight edits on `17cea3238`. On existing rows,

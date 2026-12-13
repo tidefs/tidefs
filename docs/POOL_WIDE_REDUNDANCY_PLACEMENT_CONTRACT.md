@@ -307,6 +307,50 @@ see the selected row. On clean refusal remove only this edit's staged
 state. An unrelated sync must not publish the rejected edit or lose its
 own grant. If selection is uncertain, fence the owner and reopen.
 
+#### Refuse before borrowing a mutable catalog
+
+An unchanged catalog can still block a write. In the [Linux check](../validation/local-dataset-identity/README.md#flush-before-any-other-publication),
+`set_properties` returned `NotFound` without changing a byte. A subsequent
+dirty volume flush failed twice. `PoolRuntime::dataset_catalog_mut` installs
+a pending copy **before** the setter runs. `check_dirty_flush_capacity`
+rejects any such copy. Putting a placement check only inside the setter
+would leave the same problem on a new error path.
+
+Use one read-only preparation step in the catalog under the Pool owner's
+borrow. Feed the original fields to the [placement scan](#reject-a-placement-string-without-a-binding)
+for each input below. Before cutover every input must report omission.
+Check only rows the decision uses. Never treat a failed lookup as omission.
+
+| Operation | Selected bytes to check | Caller input to check |
+| --- | --- | --- |
+| Create filesystem or volume | Destination parent | Original create fields |
+| Edit | Target row, before decoding | Requested keys including clears, and the proposed serialized row |
+| Clone volume | Destination parent, not the snapshot as a policy source | No local override. Keep the independent snapshot and lineage checks. |
+
+For a top-level child use the selected root dataset. Initial Pool creation
+has no such parent. Reuse the checked decision only within that borrow.
+An offline reopen or a released borrow requires another check, including
+the identities on which admission depended. Do not copy the catalog to
+reject a request. The scan costs one pass over the bounded input bytes,
+apart from catalog lookups. Do not put it on each file or volume write.
+
+Have the owner build the successor privately, as for a create. Replace
+the live and offline setters' separate mutable borrow and publish calls
+with one owner operation. If another transaction already owns a candidate,
+decline without touching it. Do not clear the shared slot on every error
+or let volume flush silently publish pending edits. A caller using the
+low-level staging API still owns its transaction until it publishes or
+discards it. No such responsibility may escape a completed admin call.
+
+Test a clean refusal with **dirty volume flush first**, before a file
+checkpoint, another successful edit or any caller cleanup. With all other
+flush conditions satisfied, [Pending.probe_exact](../proofs/local-root/DatasetPropertyRoot.v)
+proves that, among committed catalog inspections, consuming file checkpoints
+and dirty flushes, a trace distinguishes every pending candidate from none
+exactly when it flushes before any consuming checkpoint. A byte-identical
+copy defeats every other order. This does not assume every file sync
+consumes a candidate or prove that a blocked flush has only one cause.
+
 #### Bind a clone to the destination parent's placement decision
 
 The destination parent can keep its ID and typed root while its placement

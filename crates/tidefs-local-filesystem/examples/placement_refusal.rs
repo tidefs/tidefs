@@ -13,7 +13,7 @@ use tidefs_local_filesystem::{
 use tidefs_local_object_store::{
     DeviceIoClass, PlacementReceipt, PoolRedundancyPolicy, StoreOptions,
 };
-use tidefs_pool_runtime::DatasetRootKind;
+use tidefs_pool_runtime::{DatasetRootKind, PoolVolume};
 
 const INPUTS: [(&str, &str); 6] = [
     ("omitted", ""),
@@ -117,6 +117,22 @@ fn check_edit(
     Ok(None)
 }
 
+// Even a byte-identical catalog candidate blocks a dirty volume flush.
+// Probe before another publication can consume it. Keep each page for reopen.
+fn flush_and_hold_next(
+    fs: &mut LocalFileSystem,
+    held: &mut PoolVolume,
+    next: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let id = held.dataset_id();
+    let root = *fs.pool_runtime().dataset_root(id).unwrap();
+    fs.flush_pool_volume(held)?;
+    assert_ne!(*fs.pool_runtime().dataset_root(id).unwrap(), root);
+    let page = [u8::try_from(next)?; 4096];
+    fs.write_pool_volume_blocks(held, u64::try_from(next)?, &page)?;
+    Ok(())
+}
+
 fn check(copies: u8) -> Result<usize, Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let mut members = Vec::new();
@@ -202,6 +218,7 @@ fn check(copies: u8) -> Result<usize, Box<dyn std::error::Error>> {
                 }
             }
             outcomes.push((name, id, volume, root));
+            flush_and_hold_next(&mut fs, &mut held, outcomes.len())?;
         }
     }
 
@@ -227,6 +244,7 @@ fn check(copies: u8) -> Result<usize, Box<dyn std::error::Error>> {
             accepted += 1;
         }
         edits.push((name, id, root, receipt, expected));
+        flush_and_hold_next(&mut fs, &mut held, outcomes.len() + edits.len())?;
     }
     // A valid edit on another row must still publish, with no caller cleanup.
     let readonly = access_readonly_property_key();
@@ -253,6 +271,7 @@ fn check(copies: u8) -> Result<usize, Box<dyn std::error::Error>> {
     drop(fs);
 
     let mut fs = open()?;
+    let pages = 1 + outcomes.len() + edits.len();
     for (name, id, volume, root) in outcomes {
         let owner = fs.pool_runtime();
         assert_eq!(owner.dataset_root(id), root.as_ref(), "{name}");
@@ -283,7 +302,13 @@ fn check(copies: u8) -> Result<usize, Box<dyn std::error::Error>> {
         assert_eq!(actual, Some(receipt), "{name}");
     }
     let held = fs.open_pool_volume("held")?;
-    assert_eq!(fs.read_pool_volume_blocks(&held, 0, 1)?, [0x5a; 4096]);
+    let bytes = fs.read_pool_volume_blocks(&held, 0, 256)?;
+    assert_eq!(bytes.len(), 1 << 20);
+    assert_eq!(&bytes[..4096], &[0x5a; 4096]);
+    for i in 1..pages {
+        assert_eq!(&bytes[i * 4096..][..4096], &[u8::try_from(i)?; 4096]);
+    }
+    assert!(bytes[pages * 4096..].iter().all(|&b| b == 0));
     drop(held);
     fs.close_mounted()?;
     println!("copies={copies}: reopen verified, unexpected creates={failures}");

@@ -91,9 +91,10 @@ other. It uses `DatasetCatalog::set_properties` and, if staging succeeds,
 Require an unsupported placement error. Staging must not change the
 committed catalog. After refusal both the owner's catalog and the committed
 snapshot must match the original bytes. Member hashes, Pool generation and
-reported capacity must also match. Without discarding any candidate, the
-check publishes `access.readonly=on` on `fs-omitted` and flushes `held`.
-On reopen require that property and the pending write, no refused placement,
+reported capacity must also match. [Flush `held` immediately](#flush-before-any-other-publication).
+Then stage another page. After the last edit the check publishes
+`access.readonly=on` on `fs-omitted` and flushes the last page.
+On reopen require that property and every pending write, no refused placement,
 and the original IDs, typed roots and full metadata receipts for all eight
 edited datasets.
 
@@ -127,6 +128,47 @@ on writable sources. Its nested `cargo tree` reordered `rustix` before
 lockfile and read-only sources the edit diagnostic failed to build at that
 step (exit 101). Keep this separate from the owner failures (exit 1).
 Require the dependency check to run without updating the lockfile.
+
+## Flush before any other publication
+
+The example now flushes the original `held` handle after **each** create
+and edit, with no discard or intervening publication. Require the volume
+root to advance, then dirty the next page. On reopen compare all 1 MiB:
+4 KiB of `0x5a`, pages 1 through 16 each filled with its page number,
+then zeros. On Linux with `ab1d0ca9d` product code, both widths passed the
+data checks but the example exited 1. It still counted ten unexpected
+creates and four unexpected edits per width. These were successful
+publications, not tests of the missing refusal path.
+
+**Why the order matters.** A separate library caller on the same build
+compared five cases twice per width. Start each with fresh 64 MiB members,
+the same 1 MiB `held` volume and an empty synced `/other`. For file cases
+write 4 KiB of `0x35` to `/other` without syncing. Hold the first volume
+page dirty. Start with no pending catalog transaction. All cases returned
+`CatalogError::NotFound` for `absent` at Pool generation 3.
+
+| Operation on `absent` | Before the first volume flush | Result on both widths |
+| --- | --- | --- |
+| `dataset_catalog().get_properties` | Nothing | Success |
+| Same lookup, file case | `fsync_file("/other")` | Success |
+| `dataset_catalog_mut()?.set_properties` | Discard the candidate | Success |
+| Same setter | Nothing | Blocked twice. Discard, then success. |
+| Same setter, file case | Nothing | Blocked twice. Sync `/other`, then success. |
+
+Use `held`'s properties with `access.readonly=on` as the replacement
+for the missing row. Compare both catalog encodings, generation, capacity,
+member hashes and the reopen fence after the error and after each blocked
+flush. All stayed unchanged. The error was `CorruptRoot("pending metadata
+must publish before volume flush")`. The original handle still read the
+dirty page. After the indicated recovery and successful flush, all 20
+reopens returned the original catalog and exact file and volume contents.
+
+This exercises the explicit staging API **without** its usual cleanup.
+It does not show a live CLI failure or damaged media. To check the
+diagnostic separately, simulate early unsupported errors on all reserved
+inputs. This passed. Taking the mutable borrow and failing the missing-row
+setter just before the last simulated edit refusal made the diagnostic
+fail on the immediate flush. See the [owner rule](../../docs/POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#refuse-before-borrowing-a-mutable-catalog).
 
 ## Change read-only status on a row with placement text
 
