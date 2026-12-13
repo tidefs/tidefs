@@ -378,7 +378,7 @@ pub(super) mod tests {
             &area, std::slice::from_ref(member), "tidefs", Default::default(),
             StoreOptions::default(), RootAuthenticationKey::demo_key(), policy,
         );
-        for name in ["before", "after", "damaged"] {
+        for name in ["before", "after", "damaged", "appended"] {
             let member = area.join(name);
             let raw = std::fs::File::create(&member).unwrap();
             raw.set_len(64 << 20).unwrap();
@@ -413,7 +413,7 @@ pub(super) mod tests {
                 fs.recovery_policy = RecoveryPolicy::ReadOnly;
                 continue;
             }
-            if name == "after" {
+            if matches!(name, "after" | "appended") {
                 assert!(!fs.store.select_verified_flat_reclaim_base(generation - 1, base).unwrap());
                 assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
                 assert_eq!(fs.store.pool().raw_canonical_selection(), Some(selection));
@@ -422,11 +422,43 @@ pub(super) mod tests {
                 assert!(fs.store.publication_requires_reopen());
                 assert_eq!(fs.store.filesystem_reclaim_index(id).unwrap().unwrap(), empty_debt_index(base));
             }
+            let mut expected = old.clone();
+            if name == "appended" {
+                use tidefs_pool_runtime::filesystem_reclaim_index::MAX_DEBT_ROWS;
+                let update = |k, delta| ReclaimQueueEntry::new(ReclaimObjectKey([k; 32]), delta, ReclaimQueueFamily::Extent);
+                let rows = (0..MAX_DEBT_ROWS).map(|i| update(1 + (i % 7) as u8, -(i as i64) - 101)).collect::<Vec<_>>();
+                let semantic = *fs.store.dataset_root(id).unwrap();
+                assert!(fs.create_file("/fenced", 0o600).is_err());
+                assert!(append_verified_debt(&mut fs, &rows[..MAX_DEBT_ROWS - 1]).unwrap());
+                let (_, prior) = fs.store.filesystem_reclaim_index_reference(id).unwrap();
+                let settled = fs.store.generation();
+                let frontier = fs.store.pool().raw_member_next_records();
+                let selection = fs.store.pool().raw_canonical_selection();
+                assert!(!fs.store.append_verified_reclaim_debt(settled - 1, prior, &rows[..1]).unwrap());
+                assert!(!append_verified_debt(&mut fs, &rows[..2]).unwrap());
+                assert_eq!(fs.store.generation(), settled);
+                assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
+                assert_eq!(fs.store.pool().raw_canonical_selection(), selection);
+                assert!(append_verified_debt(&mut fs, &rows[MAX_DEBT_ROWS - 1..]).unwrap());
+                assert_eq!(fs.store.dataset_root(id), Some(&semantic));
+                for row in rows { expected.insert(row); }
+                let (index_key, _) = fs.store.filesystem_reclaim_index_reference(id).unwrap();
+                let index = fs.store.filesystem_reclaim_index(id).unwrap().unwrap();
+                let (_, digest) = debt_index(&index).unwrap().active.unwrap();
+                let batch_key = debt_batch_key(id, digest);
+                let location = fs.store.pool().raw_primary_store().location_of(batch_key).unwrap();
+                let mut keys = std::collections::BTreeSet::new();
+                protect_pages(&fs.store, keyspace, &mut keys).unwrap();
+                assert_eq!(keys.len(), 6);
+                assert!(keys.contains(&index_key) && keys.contains(&batch_key));
+                std::fs::write(area.join("batch-offset"), location.payload_offset.to_string()).unwrap();
+                eprintln!("63 + 1 rows selected, 63 + 2 and stale attempts wrote no records; semantic root unchanged");
+            }
             // Skip destructor writes on both sides of the format selection.
             fs.recovery_policy = RecoveryPolicy::ReadOnly;
             drop(fs);
             let cold = open(&member, RecoveryPolicy::ReadOnly).unwrap();
-            assert_eq!(cold.filesystem.reclaim_queue.lock().unwrap().entries(), old.entries());
+            assert_eq!(cold.filesystem.reclaim_queue.lock().unwrap().entries(), expected.entries());
             drop(cold);
             pool_export(std::slice::from_ref(&member), &area.join("locks"), false).unwrap();
         }
@@ -451,6 +483,25 @@ pub(super) mod tests {
             return Ok(false);
         }
         fs.store.select_verified_flat_reclaim_base(generation, digest).map_err(Into::into)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn append_verified_debt(fs: &mut LocalFileSystem, rows: &[ReclaimQueueEntry]) -> Result<bool> {
+        if fs.mounted_mutation_quiescence_failure().is_some() {
+            return Ok(false);
+        }
+        let keyspace = fs.object_keyspace();
+        let id = keyspace.dataset_id();
+        let generation = fs.store.generation();
+        let Some((_, digest)) = fs.store.filesystem_reclaim_index_reference(id) else { return Ok(false); };
+        let (_, index) = fs.store.filesystem_reclaim_base(id, digest)?;
+        let mut next = load_debt(&fs.store, keyspace, &index, |_| {})?;
+        let mut live = fs.filesystem.reclaim_queue.lock().unwrap();
+        if next.entries() != live.entries() { return Ok(false); }
+        for &row in rows { next.insert(row); }
+        if !fs.store.append_verified_reclaim_debt(generation, digest, rows)? { return Ok(false); }
+        *live = next;
+        Ok(true)
     }
 
     use tidefs_local_object_store::pool::{RawDependencyReadQuote, ReplacementReadSource};
