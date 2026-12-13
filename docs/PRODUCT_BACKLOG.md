@@ -1782,6 +1782,10 @@ qualification programs. Extend the linked fixtures where a case is missing.
     solo and ready-pair dispatch at equal durability. Keep both p95 limits,
     not just total throughput. Reject a shorter tail bought by delaying
     the last file reply.
+    The [same-build file-only diagnostic](../validation/sustained-mirror-zvol/README.md#file-writer-alone-on-the-saved-mixed-mirror)
+    verified all three pairs. TideFS reached 8.911 file writes/s
+    through export versus 417.192 for OpenZFS, without a volume
+    writer. Fix the file service path in addition to shared scheduling.
   - **Restore timely cold access after mixed writes.** The first
     [matched pair failed at cold readiness](../validation/sustained-mirror-zvol/README.md#cold-readiness-failure-on-1fcd0f3c5).
     Separate label import, shared owner recovery, FUSE readiness and both

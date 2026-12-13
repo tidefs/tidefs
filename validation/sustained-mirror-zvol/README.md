@@ -1675,3 +1675,43 @@ checks passed; this result does not qualify performance or power cuts.
 | --- | --- |
 | Installed TideFS CLI | `443296ceb4fc7ebff759155daabdff849c64ae3a626c91fffcdd7ba9ea43aca3` |
 | Matched run, including final decision | `b08b6976e7ebe1ca9cf729d1a4df7a55caeb5a098b6d4ff56846165cd9083a91` |
+
+## File writer alone on the saved mixed mirror
+
+On the same signed `tidefs/tidefs@2001ca6ca` CLI, removing the volume
+writer did not close the file performance gap. Three fresh pairs kept
+both mounted carriers and the original saved file, volume snapshot, and
+volume clone. Only the file issued 1,536 4 KiB overwrites, each followed
+by `fsync`. The kernel, memory, vCPUs, verified OpenZFS tools, original
+readiness deadline, and media geometry matched the mixed repeat above.
+The diagnostic used a private variant of that runner, not the acceptance
+run. All six boots verified the final live file, saved file, unchanged
+volume, and clone. The file-only arm verifies the unchanged volume
+against its saved bytes instead of asking for a rollback with no change.
+An earlier fixture invocation tried that no-op rollback; TideFS refused
+it as already matching, so that invocation is not a timed pair.
+
+| Arm and trial | Writes/s through export | File p95 (ms) | Import through exact file read (s) |
+| --- | ---: | ---: | ---: |
+| TideFS 1 | 7.595 | 176.742 | 3.235 |
+| TideFS 2 | 8.911 | 146.019 | 3.214 |
+| TideFS 3 | 9.186 | 141.344 | 3.120 |
+| OpenZFS 1 | 383.144 | 2.832 | 6.371 |
+| OpenZFS 2 | 417.192 | 2.599 | 6.362 |
+| OpenZFS 3 | 427.979 | 2.550 | 6.356 |
+| **TideFS median** | **8.911** | **146.019** | **3.214** |
+| **OpenZFS median** | **417.192** | **2.599** | **6.362** |
+
+TideFS file p95 was 146.019 ms alone and 163.395 ms in the
+earlier mixed run. The two runs do not isolate every scheduling cost.
+They do show that the large file slowdown does not require competing
+volume writes. Keep the single-writer service cost in scope; pairing
+requests alone cannot qualify this file path. The finite workload and
+its spread do not qualify sustained performance or physical power loss.
+The checked diagnostic model covers disjoint logical updates, not I/O.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Three matched file-only pairs | `cd3e9ffa1102e16b642914150099ed375d87812c027dde9f71f7a70ee05a5235` |
+| Diagnostic source manifest | `1d566a18aee6e26e079e1987ff18c2a7ac2f2d8c33fb5b4afd50d5dc7939cefa` |
+| Checked oracle | `ad1b3c3e147409a6dbd38ae261616daf0884132dd646716a861263b8b423ad3e` |
