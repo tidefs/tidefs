@@ -3345,6 +3345,11 @@ For a valid leaf, all member writes stay inside one import claim. A fresh
 read-only mount finds the leaf gone and recovers the exact surviving file
 and catalog entries. Volume destroy and live routing are unchanged.
 
+**Taken — snajpagent deeb, retention after selected filesystem content loss.**
+Reproduce the older-root retention test, check the selected typed-root
+contract, and verify that loss of current content does not silently select
+older history or mutate retained snapshot authority.
+
 **Two-member filesystem recovery uses the ordinary Pool mirror fixture.**
 The old test could not open a filesystem with legacy Store replica paths.
 The Linux replacement syncs a file across two raw members, reopens read-only,
