@@ -3498,9 +3498,12 @@ received a live owner receipt on Linux. Both device orders now return a JSON
 refusal without changing the copies or the owner's claim. The actual mirror
 still reuses the same owner and reads its synced data.
 
-**Taken — snajpagent bb61, device class agreement before background Pool import reuse.**
-Apply fresh import's selected device class check before returning an explicit
-live owner receipt. Verify with a class mismatch against a live mirror.
+**Background Pool import requires agreement on selected device classes.**
+On Linux, two copied mirror members marked HDD and SSD previously received
+a live owner receipt. Import now applies the fresh-import class check in
+both device orders, refusing as JSON without changing the copies or the
+owner's claim. The actual mirror still serves its synced data under the
+same owner.
 
 **Background Pool import honors `--no-mount` when reusing an owner.**
 On Linux, this request previously returned success while the root was
