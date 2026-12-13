@@ -9165,6 +9165,12 @@ lifecycle test still verifies nonempty-path refusal and `--no-mount`. This
 covers new live automatic creates, not repair of older missing directories or
 physical power loss.
 
+**Taken — snajpagent, read-only recovery with missing automatic mount path:**
+check a live dataset renamed while detached, then cold-import its Pool
+read-only. Keep missing-path refusal nonwriting and tell the operator how to
+import with no mounts and attach the named dataset at an existing directory.
+Verify that recovery uses the same dataset and leaves every member byte intact.
+
 **Sparse growth from zero in mounted FUSE writeback:** preparation charges
 only touched chunks. On Linux root fsync finished during the held empty
 manifest receipt read for sparse regrowth across an 8 MiB range. The matched
