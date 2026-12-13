@@ -394,6 +394,36 @@ checks; publication and retirement still use the existing Pool path.
 | Fixed release CLI on the tested revision | `c8ec31d4a5082a14967f5b7a1cfb9bdcbeef43ca6bf3108ec6d203d93f147530` |
 | Integrated runs | `1595ec0047bf45605380038622ebc44112a1af17aac116a068756a6571191f1f` |
 
+## Count distinct bytes against the coalescing limit
+
+In `shared-wide`, nine logical ranges retain the same 32 KiB tail. The
+stock CLI from `tidefs/tidefs@56249d755` returned no retirement candidate:
+it counted 288 KiB against the 256 KiB output limit. The fixed coalescer
+charges a slice only when it appends the first copy. It still verifies
+each distinct source extent and expected digest before using a slice.
+The four-source limit and the one-leaf work boundary stay in place.
+
+On `tidefs/tidefs@0d0c10b4e`, compaction and retirement increased free
+blocks from 670 to 678. The previously refused 64 KiB move then
+succeeded, leaving 660. The original ublk descriptor remained open for
+all nine tail and head checks and the new allocation. A separate boot
+verified the complete live and snapshot volumes. The `shared-wide-before`
+and `shared-wide-after` cuts also matched both volumes and proved that
+only the unselected pack could retire. The `distinct-over-limit` control
+kept both old packs when they contained 320 KiB of distinct slices;
+all five source ranges and both complete cold volumes matched.
+
+The [checked capacity rule](../../proofs/local-root/VolumeHandleRetirement.v)
+preserves the output bound at each append and emits the Rust predicate
+used at that point. This is local singleton evidence, not a change to
+mirror timing, recovery ordering, or the on-disk format.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock write console | `30e4476fa79c3883d9b06ee9b543405aa9388c5d9a430cc46be989a5b991ebfa` |
+| Fixed release CLI on the tested revision | `a771c6e2ca71f2884bf90c825dca6548dc08b262d388f08e5c15ff01f0fdd90f` |
+| Nine integrated cases | `b41ac6fa5d247097e4ecd2887e635e2341367ee20c5fbdfe502ee5f97800e6a5` |
+
 ## Exercise a Pool-selected local pack on ordinary named ublk
 
 The ignored `storage_backend::pack_ublk_test::selected_local_pack_funds_a_new_write_on_original_named_ublk_fd`
