@@ -25057,6 +25057,10 @@ On a Linux loop member, both create modes refused a guarded header with no
 guard and a recognizable guard with no raw header. Neither refusal changed
 the member. Clean legacy creation and label retry still passed.
 
+**Taken — snajpagent, reserve the incompatible guarded rebake label bit.**
+Exercise the exact wire feature and distinct raw identity independently.
+Keep ordinary admission and guarded writes disabled.
+
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only
 activation cut or a state change at the original offset. Neither refusal
