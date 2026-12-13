@@ -1457,8 +1457,22 @@ The two journals shared committed index 15, but their final votes were
 uncommitted, in terms 77 and 150. A separate diagnostic left both directions
 open after renewal and slot 4 confirmed a fresh majority. That run stopped
 at quorum, before mounted I/O. Cutting outbound connections does not stop
-local campaigns. These observations do not establish the cause of the
-signed timeout or qualify the signed build.
+local campaigns.
+
+A separate instrumented build from `dd29efbd5` completed the 30-boot
+diagnostic on the same Linux kernel. The renewed voter authenticated and
+answered the original's term-96 append with `HigherVote` in terms 134 and
+135. It rejected the next two ballots, granted the term-137 ballot, and
+accepted the original's append. The original reported the exact hold at
+index 17 with retired slot 3 and the other original stopped. After the
+leadership switch, the original granted renewed slot 4's term-146 ballot
+and accepted its append. Slot 4 resumed hold 8 at revision 19; the new
+writer read both old ublk blocks, synced and read back a third, and returned
+its grant at index 23. Minority status and writer admission still failed.
+
+This trace distinguishes an authenticated higher-term rejection from a TLS
+rejection on the local run. The signed timeout still needs a repeat on the
+packaged kernel with authenticated vote and append outcomes recorded.
 
 | Evidence | SHA-256 |
 | --- | --- |
@@ -1466,6 +1480,9 @@ signed timeout or qualify the signed build.
 | Original-led diagnostic with dial cut | `eceb8ad376949ec33da136487cfd2a2387ee29c4444f560a1b534bda20f48b43` |
 | Unrestricted quorum diagnostic | `737955f4d05afbb5dd825eb60b9c9f766e20442c98e6b1d20d2d0a4ec6938765` |
 | Grant receipts, journal boundaries and switch-trace hashes | `33ca27fce1082de9939883e3ad23bf3a1378f25d8155c8f37f11b5e20b9aae2a` |
+| Instrumented CLI | `c6f2ca38b07e3144d8b238c27922b96bf296e7a7ad07834aa032c9bd306388a2` |
+| Instrumented 30-boot run | `7243630c62f5469b314b2875f3e5de51e9adbc564565e0bed4e368beaa25c65e` |
+| Authenticated outcomes and exact maintenance and writer receipts | `0c18a9e4d6ef50bb9790d849342e54d486e4bbc091474848cf7c62e70b05d62d` |
 
 ### Signed promoted service renewal and full restart
 

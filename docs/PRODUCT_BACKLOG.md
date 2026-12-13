@@ -736,9 +736,11 @@ voter confirmed quorum with renewed slot 4. Session nine owns the renewal
 path. Require both leadership directions and exact mounted I/O and return
 before calling this build recovered. A [comparison on a separately installed
 CLI](../validation/clustered-ublk-cut/README.md#installed-linux-comparison-election-after-renewal)
-passed the unchanged fixture and unrestricted rejoin, but the original-led
-diagnostic with slot 4's outbound dials cut still lost quorum. The signed
-result remains open.
+passed the unchanged fixture. The original-led diagnostic lost quorum in
+one run; a traced repeat observed authenticated higher-term replies, then
+both leadership directions, mounted I/O and grant return. The signed result
+remains open pending a repeat on the packaged kernel with vote and append
+outcomes recorded.
 
 **Delivered — session nine, recover an abandoned clustered block writer ticket:**
 The installed Linux ublk fixture killed a queued writer before it attached.
