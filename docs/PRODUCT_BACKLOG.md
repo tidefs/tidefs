@@ -15223,6 +15223,10 @@ full sync. OpenZFS remains ahead; this does not qualify shared execution.
 Use the selected arena and placement contract below on disposable media.
 This does not change legacy mounted admission, append replay or import.
 
+**Taken — snajpagent, specify the first overwrite carrier's recovery dependencies.**
+Apply the legacy quota process cut to the new format's admission, selected
+references, and acknowledgement rule. No changes to legacy sync.
+
 **Design first: qualify one complete mounted overwrite and reuse cycle.**
 The [overwrite design](design/foreground-storage-redesign.md#specify-the-complete-overwrite-and-reuse-cycle)
 binds admission to placement, checkpoint, recovery and retirement. Do not
