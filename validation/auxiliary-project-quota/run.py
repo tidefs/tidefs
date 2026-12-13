@@ -1315,7 +1315,8 @@ def install_pack_charge(left, right):
         seq_b = right.diskseq
         with left.attached('install-charge-drift', follow=True, link_sync_gate=gate,
                            keep_link_sync=True, second_link_sync=True,
-                           quota_identity='21:24601', quota_max_kib='28:48') as (a, log):
+                           quota_identity='21:24601', quota_max_kib='28:48',
+                           pack_bytes=2 * BLOCK) as (a, log):
             seq_a = left.diskseq
             try:
                 until(lambda: (gate / 'entered').exists() and (gate / 'entered').stat().st_size == 1,
