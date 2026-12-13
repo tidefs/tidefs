@@ -76,6 +76,11 @@ throughput and p95 separately, joint throughput through export, drain
 time and time from import through the first verified file read. The last
 two include guest orchestration. Each metric must meet the measured noise
 bound, capped at 5%. A faster writer cannot compensate for a slower one.
+The report also counts volume sync replies after the last file sync and
+splits that interval into time in `pwrite`, time through `fsync`, and the
+remaining time. It counts only the part after the boundary when a call
+spans it. These [timings](../../proofs/local-root/MixedMirrorTail.v) do not
+identify the publisher's internal work or change the acceptance metrics.
 Keep the 16 MiB space-reuse control separate. This larger geometry does
 not by itself establish that either implementation reached reuse.
 

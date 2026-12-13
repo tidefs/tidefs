@@ -824,7 +824,17 @@ def report_mixed_sync(writes, cold):
             raise RuntimeError(f'invalid {name} sync timing: {streams[name]}')
     if max(s[1] for s in streams.values()) >= min(s[2] for s in streams.values()):
         raise RuntimeError('no overlapping file and volume sync intervals')
-    result = {}
+    tail_count, tail_write, tail_sync = fields(writes, 'volume-tail')
+    tail = max(0, streams['volume'][2] - streams['file'][2])
+    if not (0 <= tail_count <= streams['volume'][0] and bool(tail_count) == bool(tail)
+            and tail_write >= 0 and tail_sync >= 0 and tail_write + tail_sync <= tail):
+        raise RuntimeError('invalid volume timing after the last file sync')
+    other = tail - tail_write - tail_sync
+    result = dict(volume_tail_count=tail_count, volume_tail_ms=tail / 1e6,
+                  volume_tail_write_ms=tail_write / 1e6, volume_tail_sync_ms=tail_sync / 1e6,
+                  volume_tail_other_ms=other / 1e6)
+    print(f'after last file sync: {tail_count} volume replies, {tail / 1e6:.3f} ms total, '
+          f'{tail_write / 1e6:.3f} ms write, {tail_sync / 1e6:.3f} ms sync, {other / 1e6:.3f} ms other')
     for name, (count, first, last, p95, gap) in streams.items():
         rate = count * 1e9 / (last - start)
         result[f'{name}_writes_per_s'] = rate

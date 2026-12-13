@@ -307,8 +307,13 @@ static uint64_t now_ns(void) {
     return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
 
+struct write_timing {
+    uint64_t write_start, sync_start, reply;
+};
+
 struct stream {
     uint64_t *samples;
+    struct write_timing *write_timings;
     uint64_t first, last, max_gap;
     unsigned count;
 };
@@ -317,9 +322,12 @@ static void churn_put(int fd, unsigned char *data, int page, unsigned key, struc
     fill_page(data, key);
     uint64_t start = s->samples ? now_ns() : 0;
     if (pwrite(fd, data, PAGE, (off_t)page * PAGE) != PAGE) fail("churn pwrite");
+    uint64_t sync = s->write_timings ? now_ns() : 0;
     barrier(fd);
     if (!s->samples) return;
     uint64_t end = now_ns();
+    if (s->write_timings)
+        s->write_timings[s->count] = (struct write_timing){start, sync, end};
     if (!s->count) s->first = start;
     if (end - s->last > s->max_gap) s->max_gap = end - s->last;
     s->last = end;
@@ -336,6 +344,31 @@ static void report_stream(const char *name, struct stream *s) {
     uint64_t p95 = s->samples[(s->count * 95 + 99) / 100 - 1];
     printf("M2:mixed-%s %u %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
            name, s->count, s->first, s->last, p95, s->max_gap);
+}
+
+// Attribute only time after the last file reply. An in-progress volume
+// syscall contributes just its suffix; idle time is not a storage phase.
+static uint64_t after_boundary(uint64_t boundary, uint64_t start, uint64_t end) {
+    uint64_t begin = start > boundary ? start : boundary;
+    return end > begin ? end - begin : 0;
+}
+
+static void report_volume_tail(const struct stream *volume, uint64_t boundary) {
+    uint64_t write = 0, sync = 0, previous = volume->first;
+    unsigned remaining = 0;
+    for (unsigned i = 0; i < volume->count; ++i) {
+        struct write_timing t = volume->write_timings[i];
+        if (previous > t.write_start || t.write_start > t.sync_start || t.sync_start > t.reply) {
+            fputs("invalid serial volume timing\n", stderr);
+            exit(1);
+        }
+        previous = t.reply;
+        if (t.reply <= boundary) continue;
+        ++remaining;
+        write += after_boundary(boundary, t.write_start, t.sync_start);
+        sync += after_boundary(boundary, t.sync_start, t.reply);
+    }
+    printf("M2:mixed-volume-tail %u %" PRIu64 " %" PRIu64 "\n", remaining, write, sync);
 }
 
 struct file_churn {
@@ -406,7 +439,9 @@ static int sustained(int argc, char **argv) {
             if (pinned || pinned_to_cut) return 2;
             if (clean) {
                 static uint64_t vs[SHORT_WRITES + 1], fs[SHORT_WRITES / 8];
+                static struct write_timing writes[SHORT_WRITES + 1];
                 volume.samples = vs;
+                volume.write_timings = writes;
                 file.timing.samples = fs;
                 start = volume.last = file.timing.last = now_ns();
             }
@@ -446,6 +481,7 @@ static int sustained(int argc, char **argv) {
                 if (volume.count != count + 1 || file.timing.count != file.count) return 1;
                 // The caller captures this in RAM, not on the serial console.
                 printf("M2:mixed-start %" PRIu64 " %u\n", start, overlap);
+                report_volume_tail(&volume, file.timing.last);
                 report_stream("volume-sync", &volume);
                 report_stream("file-sync", &file.timing);
                 return fflush(stdout) != 0;
