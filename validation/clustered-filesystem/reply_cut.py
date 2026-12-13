@@ -33,10 +33,9 @@ class EditGate:
         self.allow = Event()
 
 
-class DelayedEdit:
-    protocol = EDIT
-
-    def __init__(self):
+class DelayedReply:
+    def __init__(self, protocol):
+        self.protocol = protocol
         self.leader = None
         self.retired = Event()
         self.reused = Event()
@@ -181,7 +180,7 @@ class Exchange(BaseRequestHandler):
             # opened before the cut served an earlier request.
             opened_during_cut = relay.cutting.is_set()
             delay = False
-            if selected and isinstance(relay.hold, DelayedEdit) and relay.slot == relay.hold.leader:
+            if selected and isinstance(relay.hold, DelayedReply) and relay.slot == relay.hold.leader:
                 if relay.hold.retired.is_set():
                     relay.hold.fresh.set()
                 else:
@@ -213,6 +212,8 @@ class Exchange(BaseRequestHandler):
                                 return
                         if delay and relay.hold.retired.is_set():
                             relay.hold.reused.set()
+                            if protocol == OBSERVE:
+                                continue  # The voter already closed its end.
                         protected.set()
                         server.sendall(data)
                     server.shutdown(SHUT_WR)
@@ -229,7 +230,7 @@ class Exchange(BaseRequestHandler):
                                 break
                         if delay and protected.is_set():
                             if len(buffered) + len(data) > 4096:
-                                raise ValueError('oversized protected edit reply')
+                                raise ValueError('oversized protected reply')
                             buffered.extend(data)
                         elif selected and protected.is_set() and relay.cutting.is_set():
                             dropped += len(data)
@@ -241,6 +242,10 @@ class Exchange(BaseRequestHandler):
                         relay.result.put((relay.slot, len(buffered)))
                         relay.hold.retired.set()
                         client.sendall(buffered)
+                        if protocol == OBSERVE:
+                            # Delay EOF too. The upload worker waits for the
+                            # holder to close this leg, bounded by its timeout.
+                            return 0
                     if dropped and isinstance(relay.hold, (HeldReply, QueueReply)):
                         # The voter finished its reply. Let the test stop it
                         # before the holder sees EOF and tries the next route.

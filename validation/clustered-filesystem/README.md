@@ -246,6 +246,22 @@ and missing names must return `EIO`. Six runs with three voter processes
 on one Linux VM passed these checks, cold recovery and grant return.
 The runs covered rename, overwrite, resize and `--observe-window`.
 
+<a id="delayed-observation-reply"></a>
+**Read after a delayed observation reply.** Add `--delay-read-reply` to
+a mounted overwrite run. The relay waits for the voter to close its
+idle observation stream, forwards the complete 498 encrypted reply
+bytes, and withholds EOF. The first 321-byte range must be exact. The
+next read on the same descriptor must use a fresh connection and return
+127 exact bytes without changing the leader.
+
+With the CLI from `tidefs/tidefs@83dbbf933`, the next read reused the
+retired connection and returned `EIO` after 3.095 seconds. With the
+reuse window measured from frame send, it opened a fresh connection and
+returned in 0.041 seconds. Minority refusal, cold readback and grant
+return passed. The existing `--observe-stream` control used two new TLS
+connections for 64 reads, recovered each partial-reply case, and the
+delayed-edit control still opened a fresh edit connection.
+
 The relay never terminates TLS. The framed observation protocol uses
 `tidefs-filesystem-observe/2`. Deploy the holder and all voters from
 the same package; the older EOF-delimited observation protocol is not

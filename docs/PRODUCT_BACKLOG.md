@@ -47699,11 +47699,13 @@ the original write, and a lost reply did not duplicate it. Both 96-write
 controls passed. Intermittent write failures outside this cut remain
 open. Measured runs now let the holder report the first failure on exit.
 
-**Taken — session 6952, clustered FUSE reads after a delayed reply.**
-Check whether the mount reuses an observation connection after the voter
-closes it for idleness. Keep the next read working without extending the
-route deadline. Scope: `tidefs-pool-log` filesystem observations and
-`validation/clustered-filesystem`.
+**Clustered FUSE reads after a delayed reply.** Observation streams now
+measure their 100 ms reuse window from the last frame send, not local
+publication. In the [mounted check](../validation/clustered-filesystem/README.md#delayed-observation-reply),
+the old client reused a retired connection and returned `EIO` after
+3.095 seconds. The fixed client opened a fresh route and returned the
+exact range in 0.041 seconds. Existing partial-reply, idle-expiry and
+delayed-edit controls passed without extending the route deadline.
 
 **Clustered FUSE edits that never reach send.** The queue now saves
 an edit just before its first send. If every connection fails before

@@ -23,8 +23,8 @@ from threading import Event
 from machine import (BLOCK, LABEL_AREA, allocator_frontier, applied_position,
                      committed_edits, filesystem_decisions, journal_commands, journal_edits,
                      root_generation, root_slots, windows)
-from reply_cut import (EDIT, RETURN_REPLIES, DelayedEdit, EditConnectCut, EditGate, HeldReply,
-                       ObservationStreams, QueueReply, relays)
+from reply_cut import (EDIT, OBSERVE, RETURN_REPLIES, DelayedReply, EditConnectCut, EditGate,
+                       HeldReply, ObservationStreams, QueueReply, relays)
 from seed import DATA, FS, POOL, Lab, durable, fingerprint, require
 
 SLOTS = (1, 2, 3)
@@ -156,6 +156,8 @@ def main():
     p.add_argument("--mounted", action="store_true", help="exercise real quorum FUSE I/O and clean handback")
     p.add_argument('--reply-cut', choices=('retry', 'syncfs', 'abandon', 'reopen', 'refill'),
                    help='withhold an edit reply; refill times out the write after O_TRUNC with --resize')
+    p.add_argument('--delay-read-reply', action='store_true',
+                   help='deliver a read after voter idle close and delay EOF on that connection')
     p.add_argument('--delay-edit-reply', action='store_true',
                    help='deliver the first overwrite reply only after the voter closes its idle stream')
     p.add_argument('--cut-edit-connect', action='store_true',
@@ -298,12 +300,12 @@ def main():
         p.error('--lose-slot-one requires a leader loss scenario')
     pending_sync = args.reply_cut == 'retry' and (args.sync_election or args.sync_minority)
     interruptions = sum((args.delay_edit_reply, args.stall_edit_followers, args.hold_follower_apply,
-                         args.cut_edit_connect))
+                         args.cut_edit_connect, args.delay_read_reply))
     if interruptions:
         if (not args.overwrite or cut_leader or args.observe_stream or args.measure_read
                 or (args.reply_cut and not (args.cut_edit_connect and args.reply_cut == 'retry'))
                 or args.mount_refused or interruptions > 1):
-            p.error('each edit interruption needs its own --mounted --overwrite run')
+            p.error('each interruption needs its own --mounted --overwrite run')
     resize_election = args.write_election and args.resize and not args.truncate_open
     if cut_leader and (not (args.overwrite or resize_election) or (args.reply_cut and not pending_sync)
                        or args.observe_stream or args.mount_refused or waiter):
@@ -825,8 +827,8 @@ def main():
     hold = HeldReply(RETURN_REPLIES[args.return_cut]) if args.return_cut in RETURN_REPLIES else None
     if refill:
         hold = HeldReply(EDIT)
-    if args.delay_edit_reply:
-        hold = DelayedEdit()
+    if args.delay_edit_reply or args.delay_read_reply:
+        hold = DelayedReply(EDIT if args.delay_edit_reply else OBSERVE)
     if args.stall_edit_followers:
         hold = EditGate()
     if args.cut_edit_connect:
@@ -886,6 +888,24 @@ def main():
         require(streams.interrupted_all(), f'{step} missed an interrupted route')
         require(connections <= 4 * len(SLOTS), f'{step} exceeded four sweeps')
         return elapsed
+
+    def delayed_read(fd):
+        time.sleep(.15)  # Open a new connection for the delayed reply.
+        original = current_leader()
+        hold.leader = original[0]
+        require(os.pread(fd, 321, 17) == DATA[17:338], 'delayed read returned the wrong range')
+        slot, size = dropped.get(timeout=1)
+        require(slot == original[0] and size > 321 and not hold.fresh.is_set(),
+                'first read did not consume the delayed leader reply')
+        started = time.monotonic()
+        try:
+            require(os.pread(fd, 127, 0) == DATA[:127], 'wrong bytes after idle close')
+        finally:
+            print(f'read after {size} delayed bytes: {time.monotonic() - started:.3f}s, '
+                  f'fresh={hold.fresh.is_set()} reused={hold.reused.is_set()}', flush=True)
+        require(current_leader() == original, 'leader changed between reads')
+        require(hold.fresh.is_set() and not hold.reused.is_set(),
+                'expected only a fresh observation connection after idle close')
 
     def fail_before_send(action, reason):
         hold.blocked.set()
@@ -1988,6 +2008,8 @@ def main():
             opened = files.enter_context((mount / 'source').open(mode, buffering=0))
             ino = os.fstat(opened.fileno()).st_ino
             require(opened.read() == DATA, 'initial clustered read mismatch')
+            if args.delay_read_reply:
+                delayed_read(opened.fileno())
             if args.measure_read:
                 print(f'measuring source with {len(siblings)} sibling files', flush=True)
                 fd = opened.fileno()
