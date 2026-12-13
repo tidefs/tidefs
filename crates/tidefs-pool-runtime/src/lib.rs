@@ -684,6 +684,8 @@ pub struct PoolRuntime {
     committed_catalog: CommittedDatasetCatalog,
     pool: Pool,
     root: CanonicalPoolRoot,
+    #[cfg(feature = "root-bound-allocation-trial")]
+    allocation_directory: Option<root_allocation::Directory>,
     pending_metadata: Option<PoolMetadataCandidate>,
     publication_requires_reopen: bool,
     #[cfg(feature = "root-sync-fault")]
@@ -730,16 +732,18 @@ impl PoolRuntime {
         validate_catalog_root_types(&root.catalog, &root.dataset_roots)?;
         pool.verify_raw_member_next_records(&root.member_next_records)?;
         #[cfg(feature = "root-bound-allocation-trial")]
-        let pool = {
+        let (pool, allocation_directory) = {
             let mut pool = pool;
+            let mut directory = None;
             if let Some(digest) = root.allocation_page {
-                let allocation = root_allocation::Page::load(&pool, digest)?;
+                let (allocation, observed) = root_allocation::Page::load(&pool, digest)?;
                 allocation.verify_bodies(&pool)?;
                 if let Some(bodies) = allocation.file_bodies()? {
                     pool.trial_select_file_bodies(allocation.slots, bodies);
                 }
+                directory = observed;
             }
-            pool
+            (pool, directory)
         };
         replicated_volume::verify_head(&pool, &root)?;
         #[cfg(target_os = "linux")]
@@ -767,6 +771,8 @@ impl PoolRuntime {
             raw_canonical_selection: pool.raw_canonical_selection(),
             pool,
             root,
+            #[cfg(feature = "root-bound-allocation-trial")]
+            allocation_directory,
             pending_metadata: None,
             publication_requires_reopen: false,
             #[cfg(feature = "root-sync-fault")]
@@ -6590,7 +6596,7 @@ fn canonical_root_object_keys_for(pool: &Pool, root: &CanonicalPoolRoot) -> Resu
     keys.push(canonical_pool_root_key());
     #[cfg(feature = "root-bound-allocation-trial")]
     if let Some(digest) = root.allocation_page {
-        keys.push(root_allocation::page_key(&digest));
+        keys.extend(root_allocation::allocation_keys(pool, digest)?);
     }
     keys.extend(root.filesystem_reclaim_indexes.iter().map(|(&id, digest)| {
         filesystem_reclaim_index_key(id, digest)

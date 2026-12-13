@@ -19,6 +19,25 @@ pub(super) fn page_key(digest: &[u8; 32]) -> ObjectKey {
 
 use tidefs_local_object_store::pool::{DetachedBody as Body, PrepublicationLeaf, MAX_DETACHED_BODY, slots_in_detached_range};
 
+mod directory;
+pub(super) use directory::Directory;
+
+pub(super) fn load_checked(pool: &Pool, digest: [u8; 32]) -> Result<Vec<u8>> {
+    let (bytes, receipt) = pool.get_with_current_receipt(DeviceIoClass::Data, page_key(&digest))?
+        .ok_or_else(invalid)?;
+    if receipt.payload_digest != digest || blake3::hash(&bytes).as_bytes() != &digest { return Err(invalid()); }
+    Ok(bytes)
+}
+
+pub(super) fn allocation_keys(pool: &Pool, digest: [u8; 32]) -> Result<Vec<ObjectKey>> {
+    let bytes = load_checked(pool, digest)?;
+    let mut keys = directory::group_keys(pool, &bytes)?;
+    keys.push(page_key(&digest));
+    Ok(keys)
+}
+
+pub(super) use directory::group_keys;
+
 fn read_body(body: Body, pool: &Pool) -> Result<Vec<u8>> {
     Ok(pool.trial_read_body(body.slot, body.birth, body.key, body.len, body.sum, &body.digest)?)
 }
@@ -83,13 +102,13 @@ impl Page {
         Ok(bytes)
     }
 
-    pub(super) fn load(pool: &Pool, digest: [u8; 32]) -> Result<Self> {
-        let key = page_key(&digest);
-        let (bytes, receipt) = pool.get_with_current_receipt(DeviceIoClass::Data, key)?.ok_or_else(invalid)?;
-        if receipt.payload_digest != digest || blake3::hash(&bytes).as_bytes() != &digest {
-            return Err(invalid());
+    pub(super) fn load(pool: &Pool, digest: [u8; 32]) -> Result<(Self, Option<Directory>)> {
+        let bytes = load_checked(pool, digest)?;
+        if bytes.starts_with(directory::MAGIC) {
+            let (directory, page) = Directory::decode(pool, digest, &bytes)?;
+            return Ok((page, Some(directory)));
         }
-        Self::decode(pool, &bytes)
+        Ok((Self::decode(pool, &bytes)?, None))
     }
 
     fn decode(pool: &Pool, bytes: &[u8]) -> Result<Self> {
@@ -252,16 +271,24 @@ impl PoolRuntime {
             return Err(invalid());
         }
         let selected = page.file_bodies()?.ok_or_else(invalid)?;
-        let bytes = page.encode()?;
-        let digest = *blake3::hash(&bytes).as_bytes();
+        let (mut directory, digest, allocations) = if page.slots > LEGACY_SLOTS {
+            let (directory, digest, entries) = Directory::prepare(&self.pool, &page,
+                self.allocation_directory.as_ref(), self.root.allocation_page)?;
+            (Some(directory), digest, entries)
+        } else {
+            let bytes = page.encode()?;
+            let digest = *blake3::hash(&bytes).as_bytes();
+            (None, digest, vec![(page_key(&digest), bytes)])
+        };
         next.allocation_page = Some(digest);
-        deps.extend(entries.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
-        deps.push((page_key(&digest), bytes.as_slice()));
+        deps.extend(entries.iter().chain(&allocations).map(|(key, bytes)| (*key, bytes.as_slice())));
         self.validate_root_publication(&next)?;
         let floor = next.file_reservations.total.max(self.root.file_reservations.total);
         let credit = self.held_payload_with_grants(floor)?;
         self.publish_root_with_required_dependencies(next, &deps, Some(credit))?;
         self.pool.trial_select_file_bodies(page.slots, selected);
+        if let Some(directory) = &mut directory { directory.selected(&self.pool, digest, &allocations); }
+        self.allocation_directory = directory;
         self.pending_metadata = None;
         Ok(())
     }
@@ -289,7 +316,7 @@ impl PoolRuntime {
             return Err(error.into());
         }
         let mut page = if let Some(digest) = self.root.allocation_page {
-            Page::load(&self.pool, digest)?
+            Page::load(&self.pool, digest)?.0
         } else {
             if !matches!(edit, AllocationTrialEdit::Write { .. }) { return Err(invalid()); }
             self.pool.trial_reserve_body_group(LEGACY_SLOTS)?;
@@ -329,7 +356,7 @@ impl PoolRuntime {
     /// Read using only the mapping selected by this Pool runtime.
     pub fn read_allocation_trial(&self, block: u64, retained: bool) -> Result<Option<Vec<u8>>> {
         let Some(digest) = self.root.allocation_page else { return Ok(None); };
-        let page = Page::load(&self.pool, digest)?;
+        let (page, _) = Page::load(&self.pool, digest)?;
         let map = if retained { page.retained } else { page.live };
         map.get(&block).map(|body| read_body(*body, &self.pool)).transpose()
     }
@@ -346,7 +373,7 @@ mod tests {
     }
 
     fn selected(owner: &PoolRuntime) -> Page {
-        Page::load(&owner.pool, owner.root.allocation_page.unwrap()).unwrap()
+        Page::load(&owner.pool, owner.root.allocation_page.unwrap()).unwrap().0
     }
 
     fn cold(config: &PoolConfig, read_only: bool) -> Result<PoolRuntime> {

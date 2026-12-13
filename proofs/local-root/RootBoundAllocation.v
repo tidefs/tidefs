@@ -246,3 +246,26 @@ Proof.
 Qed.
 
 Print Assumptions reuse_requires_exact_checked_parent_edge.
+
+(* The selected index is the full directory. Unchanged groups inherit
+   checked edges; a staged change does not replace one group in isolation. *)
+Definition group_index := nat -> nat.
+Definition select_group_index (selected dependencies_exact : bool) (old next : group_index) :=
+  if selected then if dependencies_exact then Some next else None else Some old.
+
+Theorem unselected_group_updates_keep_all_old_edges old next exact :
+  select_group_index false exact old next = Some old.
+Proof. reflexivity. Qed.
+
+Theorem selected_index_rejects_missing_group old next :
+  select_group_index true false old next = None.
+Proof. reflexivity. Qed.
+
+Theorem inherited_group_retains_the_same_edge (old next : group_index) group :
+  old group = next group ->
+  forall index, select_group_index true true old next = Some index -> index group = old group.
+Proof. intros Equal index Selected. inversion Selected; subst; symmetry; exact Equal. Qed.
+
+Print Assumptions unselected_group_updates_keep_all_old_edges.
+Print Assumptions selected_index_rejects_missing_group.
+Print Assumptions inherited_group_retains_the_same_edge.

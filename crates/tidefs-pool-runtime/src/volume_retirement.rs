@@ -334,6 +334,13 @@ impl DatasetRetirementGraph {
     }
 
     fn add_roots(&mut self, pool: &Pool, root: &CanonicalPoolRoot, historical: bool) -> RetirementScanResult<()> {
+        #[cfg(feature = "root-bound-allocation-trial")]
+        if let Some(digest) = root.allocation_page {
+            let key = root_allocation::page_key(&digest);
+            if let Some(bytes) = self.metadata(pool, key, digest, historical)? {
+                for key in root_allocation::group_keys(pool, &bytes)? { self.nominate(key)?; }
+            }
+        }
         for (&id, &digest) in &root.filesystem_reclaim_indexes {
             let key = filesystem_reclaim_index_key(id, &digest);
             let Some(index) = self.metadata(pool, key, digest, historical)? else {
