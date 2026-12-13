@@ -518,9 +518,18 @@ recovery or physical NVMe.
 Append `busy-directory` to give two canonical ublk volumes the same
 auxiliary directory. When the first owns its lock, the second attaches
 without an auxiliary worker if you requested local `--pack-follow`
-without S3. The second keeps serving member data for the life of that
-attachment, even after the first releases the lock. A fresh attachment
-can then create and read packs normally.
+without S3, hard ceiling checks, or a required owner marker. The second
+keeps serving member data for the life of that attachment, even after the
+first releases the lock. A fresh attachment can then create and read packs
+normally.
+
+With `--pack-quota-max-kib`, a busy directory now prevents export rather
+than skipping the requested quota checks. The ext4 fixture holds the
+destination lock with a live ublk volume and verifies that the contender
+leaves both block and control device lists, its member image, and the
+project and group charges unchanged. After the first owner drains, the
+same quota-checked attachment opens and uses a verified pack. This does
+not change quota enforcement or the read path.
 
 On Linux `7.0.0-44-generic`, the control `tidefs/tidefs@0842ae0af` refused
 the second attach with `MemberBusy`. With `tidefs/tidefs@c2cfa135b`, the

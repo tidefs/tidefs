@@ -30240,9 +30240,14 @@ fresh attach. One-shot copies, S3 mirroring, invalid paths, and
 authoritative backing retain the existing checks. No budget or placement
 authority changed.
 
-**Taken — Pool cache delivery:** make a busy auxiliary pack directory
-refuse a canonical ublk attach with explicitly requested hard block
-ceilings. Preserve the member-only fallback when copying is optional.
+**Hard block ceilings cannot be skipped when a pack directory is busy.**
+The [Linux ublk and ext4 quota test](../validation/auxiliary-project-quota/README.md#attach-with-a-busy-auxiliary-directory)
+showed that `--pack-quota-max-kib` now refuses before export when the
+lock is held. The original owner keeps its pack, both quota charges stay
+unchanged, and the contender's member stays byte-identical. After the lock
+is released, the same quota-checked attachment builds a verified pack.
+Optional local copying still bypasses a busy directory. This is a local
+admission fix, not a change to the read path or cluster accounting.
 
 An auxiliary pack whose name was linked but whose directory sync failed
 now keeps its create-time inode for exact retirement on clean follow

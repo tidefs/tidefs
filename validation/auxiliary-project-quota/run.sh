@@ -36,7 +36,7 @@ trap cleanup EXIT
 truncate -s 64M "$root/tier.img"
 case ${3-} in full) reserved=0;; *) reserved=5;; esac
 case ${3-} in
-    layered|quota-identity|hard-limits|live-hard-limits|hard-inode-limits|quota-owner|live-quota-owner|receipt-quota-owner|receipt-quota-limit|receipt-quota-charge|install-pack-charge|retire-quota-owner|unmarked-quota-owner|legacy-quota-owner|stage-quota-identity) types=grpquota:prjquota; options=loop,grpquota,prjquota;;
+    busy-directory|layered|quota-identity|hard-limits|live-hard-limits|hard-inode-limits|quota-owner|live-quota-owner|receipt-quota-owner|receipt-quota-limit|receipt-quota-charge|install-pack-charge|retire-quota-owner|unmarked-quota-owner|legacy-quota-owner|stage-quota-identity) types=grpquota:prjquota; options=loop,grpquota,prjquota;;
     *) types=prjquota; options=loop,prjquota;;
 esac
 mkfs.ext4 -F -b 4096 -m "$reserved" -O quota,project -E "quotatype=$types" "$root/tier.img"
@@ -79,7 +79,7 @@ else
     "$root/quota" "$dev" 22 40
 fi
 case ${3-} in
-    layered|quota-identity|hard-limits|live-hard-limits|hard-inode-limits|quota-owner|live-quota-owner|receipt-quota-owner|receipt-quota-limit|receipt-quota-charge|install-pack-charge|retire-quota-owner|unmarked-quota-owner|legacy-quota-owner|stage-quota-identity)
+    busy-directory|layered|quota-identity|hard-limits|live-hard-limits|hard-inode-limits|quota-owner|live-quota-owner|receipt-quota-owner|receipt-quota-limit|receipt-quota-charge|install-pack-charge|retire-quota-owner|unmarked-quota-owner|legacy-quota-owner|stage-quota-identity)
         chgrp 24601 "$tier/a" "$tier/b"
         chmod g+s "$tier/a" "$tier/b"
         group_kib=32

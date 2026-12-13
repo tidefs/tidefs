@@ -2118,20 +2118,47 @@ def anonymous_stage(left, right):
 
 
 def busy_directory(left, right):
+    def devices():
+        return (set(Path('/sys/class/block').glob('ublkb*')),
+                set(Path('/sys/class/ublk-char').iterdir()))
+
+    def group_charge():
+        raw = sp.check_output([ROOT / 'quota', '--group', DEVICE, '24601'], text=True, timeout=10)
+        return tuple(map(int, raw.split()))
+
     def refuses(message, *args):
-        before = set(Path('/sys/class/block').glob('ublkb*'))
+        before = devices()
+        member_before = hashlib.sha256(right.image.read_bytes()).digest()
         result = sp.run([CLI, 'block', 'attach', right.target, *right.common, *args],
                         stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=20)
         assert result.returncode != 0 and message in result.stdout, result.stdout
         assert 'carrier: serving' not in result.stdout and 'pack copying disabled' not in result.stdout
-        assert set(Path('/sys/class/block').glob('ublkb*')) == before
+        assert devices() == before and not right.packs()
+        assert hashlib.sha256(right.image.read_bytes()).digest() == member_before
 
+    quota_policy = dict(quota_identity='21:24601', quota_max_kib='16:32')
+    control = os.environ.get('TIDEFS_TEST_BUSY_CEILING_CONTROL') == '1'
     with contextlib.ExitStack() as contender:
         with left.attached('busy-owner', follow=True) as (a, alog):
             pack = installed(left, a, 0x21)
             original = (pack.stat().st_ino, pack.read_bytes())
             seq_a = left.diskseq
             opts = ('--pack-copy-dir', left.directory, '--pack-bytes', '12288')
+            project_before = project_charge(21)
+            group_before = group_charge()
+            assert project_before == (16, 4 * BLOCK), project_before
+            assert group_before == (32, project_before[1] + quota(22)), group_before
+            if control:
+                with right.attached('busy-hard-ceiling-control', follow=True, pack_dir=left.directory,
+                                    **quota_policy) as (b, log):
+                    assert 'pack copying disabled for this attachment' in log.read_text()
+                    exact(b, 0x32)
+                print('CONTROL: busy directory bypassed the requested hard block ceiling checks', flush=True)
+            else:
+                refuses('MemberBusy', *opts, '--pack-follow', '--pack-quota-identity', quota_policy['quota_identity'],
+                        '--pack-quota-max-kib', quota_policy['quota_max_kib'])
+                print('PASS: hard block ceiling refused a busy destination before exposing a device', flush=True)
+            assert project_charge(21) == project_before and group_charge() == group_before
             refuses('MemberBusy', *opts)
             refuses('No such file or directory', '--pack-follow', '--pack-bytes', '12288',
                     '--pack-copy-dir', ROOT / 'missing')
@@ -2158,7 +2185,7 @@ def busy_directory(left, right):
         exact(b, 0x56)
     assert 'auxiliary pack reads=' not in blog.read_text(), blog.read_text()
 
-    with right.attached('busy-restored', follow=True, pack_dir=left.directory) as (b, log):
+    with right.attached('busy-restored', follow=True, pack_dir=left.directory, **quota_policy) as (b, log):
         pack = until(lambda: next(iter(left.packs()), None), log.read_text)
         assert_pack_reads(pack, b, 0x56)
     assert not left.packs() and quota(left.project) == BLOCK
