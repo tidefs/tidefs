@@ -168,6 +168,11 @@ Use `--bottom-flush-width 6` with the same two-level map hold to test the
 last node within the walk budget. Use `--bottom-flush-width 7` without
 `--require-overlap` for the guarded control.
 
+With `--flush-map-level 2 --bottom-flush-width 3`, the three edits are
+64 GiB apart and use six descendant slots, including their parent nodes.
+Require overlap on the current build. Use `--bottom-flush-width 4` without
+`--require-overlap` to check the guarded path.
+
 For a four-level map, combine `--flush-map-level 3` with
 `--flush-pair-boundary branch` to stage an 8 KiB overwrite across 256 MiB
 and hold its second bottom map node. Use `--flush-pair-boundary outer`
