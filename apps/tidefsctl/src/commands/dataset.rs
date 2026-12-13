@@ -2779,7 +2779,7 @@ fn with_offline_filesystem_mutation<T>(
             }
         });
     }
-    match (result, owner.export()) {
+    match (result, owner.export_offline()) {
         (result, Ok(())) => result,
         (Ok(_), Err(error)) => Err(format!(
             "filesystem {operation} committed but Pool export failed: {error}"
