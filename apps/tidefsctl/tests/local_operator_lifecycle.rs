@@ -9960,6 +9960,27 @@ fn live_dataset_commands_refuse_two_owners_with_the_same_name() {
         assert_eq!(reply["pool_uuid"], uuid.as_str());
         assert_eq!(reply["already_owned"], true);
     }
+    let property = |operation: &str, operand: Option<&str>, member: Option<&Path>| {
+        let mut command = ctl();
+        command.args(["pool", operation, &first.name]).args(operand);
+        if let Some(member) = member {
+            command.arg("--devices").arg(member);
+        }
+        command
+    };
+    let workers = |member| json(&mut property("get", Some("perf.write-workers"), member))["value"].clone();
+    for (pool, assignment) in [(&first, "perf.write-workers=2"), (&second, "perf.write-workers=3")] {
+        success(property("set", Some(assignment), Some(&pool.member)).output().unwrap());
+    }
+    let ambiguous_get = property("get", Some("perf.write-workers"), None).arg("--json").output().unwrap();
+    let ambiguous_list = property("list-props", None, None).output().unwrap();
+    let ambiguous_set = property("set", Some("perf.write-workers=5"), None).output().unwrap();
+    let workers_after = [workers(Some(&first.member)), workers(Some(&second.member))];
+    for pool in [&first, &second] {
+        let listed = success(property("list-props", None, Some(&pool.member)).output().unwrap());
+        assert!(String::from_utf8_lossy(&listed).contains("perf.write-workers"));
+    }
+    assert_eq!(claims(), import_before);
     let inventory = |pool: &Pool<'_>| json(ctl().args(list).arg("--devices").arg(&pool.member))["items"].clone();
     let before = [inventory(&first), inventory(&second)];
     let held = claims();
@@ -10022,8 +10043,29 @@ fn live_dataset_commands_refuse_two_owners_with_the_same_name() {
     assert_eq!(unique["pool_uuid"], second_uuid);
     assert_eq!(unique["pid"], explicit[1]["pid"]);
     assert_eq!(unique["already_owned"], true);
+    success(property("set", Some("perf.write-workers=4"), None).output().unwrap());
+    assert_eq!(workers(None), 4);
     success(ctl().args(["pool", "export", &second.name]).output().unwrap());
     assert!(!claim_paths[1].exists());
+
+    assert_eq!(ambiguous_set.status.code(), Some(1), "{ambiguous_set:?}; workers={workers_after:?}");
+    assert_eq!(workers_after, [Value::from(2), Value::from(3)]);
+    for output in [ambiguous_set, ambiguous_list] {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("ambiguous live-owner identity"), "{output:?}");
+        assert!(error.contains(&first_uuid) && error.contains(&second_uuid), "{output:?}");
+    }
+    assert_eq!(ambiguous_get.status.code(), Some(1), "{ambiguous_get:?}");
+    assert!(ambiguous_get.stderr.is_empty(), "{ambiguous_get:?}");
+    let report: Value = serde_json::from_slice(&ambiguous_get.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert_eq!(report["operation"], "get", "{report}");
+    assert!(report.get("value").is_none(), "{report}");
+    let error = report["error"].as_str().unwrap();
+    assert!(error.contains("ambiguous live-owner identity"), "{report}");
+    assert!(error.contains(&first_uuid) && error.contains(&second_uuid), "{report}");
 
     // Both owners have been exported before reporting a regressed receipt.
     assert_eq!(ambiguous_import.status.code(), Some(1), "{ambiguous_import:?}");
