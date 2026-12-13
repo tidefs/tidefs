@@ -23068,6 +23068,10 @@ In the [two-reader check](../validation/mounted-ram-admission/README.md#close-an
 the second reader hit the cache after unlink. Closing it released all
 65,724 bytes, including the tables. The old owner kept the full charge.
 
+**Taken — session 1550, preserve colliding groups in mounted read history.**
+Use the existing storage for two competing groups of cold files. Compare
+returns, observed losses and credit on a sparse rotation.
+
 **Pool status counts forgotten whole-file identities.**
 In the [history collision check](../validation/mounted-ram-admission/README.md#count-forgotten-inode-numbers),
 the third eviction displaced two inode numbers. Both the Pool and the
