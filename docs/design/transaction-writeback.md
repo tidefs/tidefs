@@ -395,10 +395,19 @@ sync. An injected member barrier failure during FUSE teardown made
 both the CLI and the owner fail export, leaving the labels `ACTIVE`.
 Read-only import recovered the previously synced file and guard. A
 subsequent writable owner verified the prior bytes and exported cleanly.
-Both cases passed twice. Before proposing a supported option, test
-background and unrelated error reporting, dirty-credit saturation,
-export under pressure, and mixed namespace operations
-(tidefs/tidefs@65a9fb217).
+Both cases passed twice (tidefs/tidefs@65a9fb217).
+
+A clean guard's `fsync` did not touch the retained file. Syncing a
+separate dirty file drained the group and persisted both files. A
+barrier failure on the retained file instead made the peer's `fsync`
+return `EIO` and fenced later syncs on both files. Recovery returned
+the two empty predecessors and the synced guard. Each case passed
+twice (tidefs/tidefs@4297c20f).
+
+Keep the opt-in trial off `master`. Before proposing a supported
+option, specify who observes a failed group after the original handle
+closes. Test background and administrative errors, dirty-credit
+saturation, export under pressure, and mixed namespace operations.
 
 ## Reserve a persistent intent log per dataset
 

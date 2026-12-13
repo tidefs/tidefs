@@ -13246,10 +13246,13 @@ from 2,514 to 134 and time through explicit sync from 10.450 s to
 7.062 s in three archive pairs. The injected barrier failure moved
 from `close` to `fsync` (tidefs/tidefs@d2d0d62a). Clean export drained the
 retained file. A failed drain refused export, kept the labels `ACTIVE`,
-and recovered the prior synced files (tidefs/tidefs@65a9fb217). Keep the
-default and test deferred errors, dirty-credit pressure and export under
-that pressure before proposing a change. Existing carrier, allocator,
-repair and membership claims keep their current owners.
+and recovered the prior synced files (tidefs/tidefs@65a9fb217).
+A clean guard sync did not drain the retained file. Syncing a dirty
+peer did and surfaced the retained file's injected barrier failure as
+`EIO` (tidefs/tidefs@4297c20f). Keep the default. Test error reporting
+from other commit triggers, dirty-credit saturation, and export under
+that pressure. Existing carrier, allocator, repair and membership
+claims keep their current owners.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
