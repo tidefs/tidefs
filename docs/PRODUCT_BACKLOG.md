@@ -4002,6 +4002,11 @@ rows regardless of input order, released the claim, and left each image
 unchanged. Retrying with the exact roster returned the same inventory. The
 receipt policy, writable admission and mounted routing are unchanged.
 
+**Taken — snajpagent deeb, overlapping member ranges before ordinary dataset operations.**
+Check the explicit members before routing filesystem and volume mutation
+or property requests through the shared dataset route. Keep dataset listing,
+snapshot commands, and Pool property commands in their separate slices.
+
 **Ordinary snapshot commands refuse unused paths before owner routing.**
 On Linux, `snapshot list` previously returned the mounted inventory despite
 an extra blank device. Listing and holding now refuse that device in either
