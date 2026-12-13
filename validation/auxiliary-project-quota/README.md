@@ -355,8 +355,9 @@ reopens both volumes.
 Append `receipt-quota-limit` to raise the project hard limit from 20 to
 28 KiB after the linked pack's directory sync. The worker must complete its
 readback but refuse the receipt and placement, serve exact member bytes, and
-leave the linked pack charged. The same test keeps a sibling pack live and
-reopens both volumes. This observes current ext4 quota limits; it does not
+leave the linked pack charged until normal detach retires it. The same test
+keeps a sibling pack live and reopens both volumes. This observes current
+ext4 quota limits; it does not
 make administrative changes atomic with pack publication.
 
 Append `retire-quota-owner` to change the marker while a verified pack is
