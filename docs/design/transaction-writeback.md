@@ -399,6 +399,12 @@ ext4 file-backed carrier. The [mounted loop control](../../validation/source-tre
 also kept the same median flush count despite writing fewer sectors.
 Neither change addresses the serial per-close durability wait.
 
+[A dedicated virtual block member](../../validation/source-tree-slice/linux-7.3.8-close-profile.md#a-raw-member-shortens-the-wait-but-still-flushes)
+roughly halved time in the member sync calls in three archive pairs, but
+kept about 4,100 guest flushes per extraction. All six runs recovered
+exact bytes after explicit sync and owner loss. Keep the raw member as a
+comparison for carrier cost, not a way to remove the close barrier.
+
 The [mounted close controls](../../validation/mounted-close-member-write-failure/README.md)
 persisted both a complete append and a torn prefix, then killed the
 owner before it could finish `FLUSH`. Neither cut exposed the new file

@@ -73,6 +73,36 @@ or checksumming the few incoming kilobytes takes hundreds of milliseconds.
 The full-archive run did not capture CPU call stacks, so this prefix
 cannot apportion the full run's 92 s of `WRITE` time.
 
+## A raw member shortens the wait but still flushes
+
+Three paired runs used the same CLI and the first 4,096 regular files
+of the Linux 7.3.8 archive. One arm used a fresh preallocated 3 GiB file
+on guest ext4. The other used a freshly discarded 3 GiB virtual disk
+without guest ext4. Both used the same Proxmox guest and host storage
+pool with QEMU `cache=none`. The run order was file/raw, raw/file,
+file/raw. Both arms used the same FUSE probe.
+
+| Pair | Extraction, file/raw (s, whole seconds) | Time inside `FLUSH` member syncs, file/raw (s) | Guest block flush completions during tar, file/raw |
+| --- | ---: | ---: | ---: |
+| 1 | 14 / 10 | 5.659 / 2.672 | 4,129 / 4,127 |
+| 2 | 13 / 9 | 5.139 / 2.524 | 4,127 / 4,127 |
+| 3 | 13 / 10 | 5.401 / 2.698 | 4,130 / 4,127 |
+
+Each probe captured 3,958 `FLUSH` callbacks with 3,966 member syncs.
+The counter omits an incomplete final window. Guest block counts cover
+all requests to the measured disk during tar, not just TideFS calls.
+Raw block reduced the time inside those calls without reducing their
+count. That makes the backing layer a cost on this guest, not the cause
+of the one-wait-per-close pattern. The two arms use different virtual
+disks and alignment and I/O paths differ by carrier. Do not assign the
+entire difference to ext4 or extrapolate it to physical media.
+
+Every run synced 4,096 files and 226 directories, including the mount
+root, then killed the verified writer using a pidfd. The read-only
+reopens matched all 4,322 paths, attributes and exact data on two passes
+per arm. This tests owner loss after explicit sync. It does not show
+power-loss durability, a clean writable export, or OpenZFS parity.
+
 ## What to change and how to measure it
 
 Treat close and write admission as separate costs. Reducing the work
@@ -112,3 +142,5 @@ with no candidate speedup or OpenZFS result.
 | Interposer source SHA-256 | `caea52bb1999192a3da701b834d6df670a129fb24cf7623d5a883fc4c6a21cb0` |
 | 32,768-file prefix SHA-256 | `476a9f45e25872e0efb4a0981a17a49750a42e056bccf68854ae0381d6046ff2` |
 | Joined callback/CPU trace SHA-256 | `92dda163f55cc72e5fb848076ccae79e6100d5db44442d9e4ccfd9ccc2519454` |
+| 4,096-file prefix SHA-256 | `f3aec61f211c41f67336c5a312ab241041e3acb3c8d906f8047e73df6c5573c6` |
+| Six file/raw arms log SHA-256 | `cb889e076cf4e71f78c3b4cf056fee74a32f3cecb5a5147614dd0635430ef8d4` |
