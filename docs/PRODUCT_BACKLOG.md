@@ -2952,6 +2952,11 @@ Linux checks verified unchanged member bytes for fresh, initialized, and
 claimed Pools. Empty and whitespace-only edits stay quiet on an initialized
 root; a missing root or competing import claim refuses.
 
+**Taken — snajpagent deeb, feature-root retention authority.** Use the
+Pool-selected feature pointer when building the filesystem retention set.
+Verify that a pointer recoverable from a peer still protects its selected
+feature trees when the primary member lacks a copy.
+
 **Feature-tree staging no longer overwrites the selected flag set.**
 Explicit feature changes stage trees in two reusable slots per dataset and
 class, sync the trees, then select them with the existing V1 pointer. An
