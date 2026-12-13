@@ -85,3 +85,42 @@ used a different allocation path and cannot replace this stock control.
 | Linux probe | `f1aa44361854562e5e81706770629ec720d3ffa0d131ca2eb48eaf069040b14b` |
 | First release/cut pair | `37d44e523080a6e04c94587314f1146db96336de683b6e9f6ac541e52045758e` |
 | Second release/cut pair | `9f302f51a96a84313274ede4aae252a929e546bf00f733fdaec47c8a67d523cf` |
+
+## Park the close while a shared WRITE worker crosses its barrier
+
+A private build moved the member transfer and its `fdatasync` out of the
+ordinary FUSE `FLUSH` callback for a funded, plain small file on a
+file-backed singleton. The worker wrote the leaf, manifest, and their
+receipts in one reserved prefix. The Pool owner kept the close reply and
+verified the prefix before installing it in the live index. The test did
+not move the barrier past `close` or introduce a new on-disk format.
+
+| Input | Value |
+| --- | --- |
+| Candidate | `experiment/ordinary-fuse-host-close` at `01d16b3d97ad5c54e2c186fc4ab81ec5444cc13e` |
+| CLI SHA-256 | `d3dc73b54e8303136db3d898c53166d55cd3853bb8c61f3f592d317954708a86` |
+| WRITE service SHA-256 | `b4ff2c593677daacca2bf6df4e4ff1ec2ff28823ad84b9f0d42e86e256869323` |
+| Guest | Linux `7.0.0-44-generic`, Rust `1.88.0`, private mount namespace |
+| Pool | Fresh authenticated 512 MiB file-backed singleton per row on disposable ext4 |
+| Gate | `fdatasync` in the worker, after transfer, on the exact member inode |
+
+Three fresh repetitions each tested release, an injected member `EIO`,
+and owner loss before the worker entered the real barrier. An unrelated
+4 KiB direct read returned exact bytes on the same mount during every
+hold. The unrelated write reached the dispatcher but returned `EIO`
+without accepting its bytes. The append reservation still excludes that
+write from the Pool; this is not successor write progress.
+
+| Boundary | Mounted result and fresh read-only recovery |
+| --- | --- |
+| Release the barrier | Close returned success. The test synced the file and directory, then cut the owner. It recovered the exact 4 KiB target and 4 KiB guard. |
+| Return `EIO` at the barrier | Close returned `EIO`. A later sync was fenced. Reopen recovered the empty target and the exact guard. |
+| Cut the owner while close was pending | Close did not succeed. The harness killed the worker before reopen. Reopen recovered the empty target and the exact guard. |
+
+All rows verified the complete name set, the empty unrelated file, and
+exact bytes in two passes after reopen. These are process cuts with a
+known test gate, not physical power-loss tests. No matched OpenZFS or
+archive speedup follows. Keep the candidate off `master`: it still does
+close preparation and post-barrier verification on the owner, and it
+rejects a disjoint write during the hold. Test successor admission and
+handoff without a second publisher before widening the route.

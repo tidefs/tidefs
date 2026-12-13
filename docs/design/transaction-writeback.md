@@ -397,6 +397,13 @@ the engine and Pool owner locks across that wait. Cross-Pool progress
 alone is not evidence that the carrier shares workers or that one mount
 can use two lanes.
 
+The [hosted close trial](../../validation/mounted-close-member-write-failure/README.md#park-the-close-while-a-shared-write-worker-crosses-its-barrier)
+let an unrelated read finish on the same mount while the WRITE worker
+held the exact member barrier. An injected barrier failure still reached
+`close` as `EIO`. The append reservation also rejected an unrelated write
+without accepting bytes. The next cut needs bounded successor admission
+that cannot append or select ahead of the reserved prefix.
+
 On the SSD archive, 2,495 member sync calls came from sealing content
 and its manifest inside `FLUSH`. The explicit sync phase issued five.
 Ready-close grouping cannot remove the serial wait on this workload.
