@@ -48,6 +48,114 @@ fn digest(path: &Path) -> blake3::Hash {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn ordinary_create_preflight_reports_json_without_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member.img");
+    let envelope = dir.path().join("pool.envelope");
+    let _member = member(&path);
+    let before = digest(&path);
+    let modified = path.metadata().unwrap().modified().unwrap();
+    let pool = "create-preflight";
+    for (flags, mount, file_devices, has_envelope, reason, prefix) in [
+        (
+            &["--feature-flags", "compression"][..],
+            false,
+            true,
+            true,
+            "unsupported --feature-flags",
+            "tidefsctl pool create",
+        ),
+        (
+            &[],
+            false,
+            true,
+            true,
+            "--encryption-envelope requires --feature-flags encryption",
+            "tidefsctl pool create",
+        ),
+        (
+            &["--feature-flags", "encryption"],
+            true,
+            true,
+            true,
+            "use --no-mount",
+            "tidefsctl pool create",
+        ),
+        (
+            &["--feature-flags", "encryption"],
+            false,
+            true,
+            false,
+            "requires --encryption-envelope",
+            "tidefsctl pool create",
+        ),
+        (
+            &["--redundancy", "bogus"],
+            false,
+            true,
+            false,
+            "unknown redundancy policy",
+            "tidefsctl",
+        ),
+        (&[], false, false, false, "use --file-devices", "tidefsctl"),
+    ] {
+        let run = |json: bool| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+            command.args(["pool", "create", pool, "--zero"]).args(flags);
+            if !mount {
+                command.arg("--no-mount");
+            }
+            if file_devices {
+                command.arg("--file-devices");
+            }
+            if has_envelope {
+                command.arg("--encryption-envelope").arg(&envelope);
+            }
+            if json {
+                command.arg("--json");
+            }
+            command.arg("--devices").arg(&path).output().unwrap()
+        };
+        let refused = run(true);
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        let report: serde_json::Value =
+            serde_json::from_slice(&refused.stdout).unwrap_or_else(|error| {
+                panic!("expected a JSON create refusal ({error}): {refused:?}")
+            });
+        assert!(refused.stderr.is_empty(), "{refused:?}");
+        let error = report["error"].as_str().expect("refusal reason");
+        assert!(error.contains(reason), "{error}");
+        assert_eq!(
+            report,
+            serde_json::json!({"ok":false,"created":false,"pool_name":pool,"error":error})
+        );
+        let text = run(false);
+        assert_eq!(text.status.code(), Some(1), "{text:?}");
+        assert!(text.stdout.is_empty(), "{text:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&text.stderr),
+            format!("{prefix}: {error}\n")
+        );
+        assert_eq!(digest(&path), before);
+        assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+        assert!(!envelope.exists());
+    }
+    let valid = create(pool, &[&path], false);
+    assert!(valid.status.success(), "{valid:?}");
+    let created: serde_json::Value = serde_json::from_slice(&valid.stdout).unwrap();
+    assert_eq!(created["state"], "EXPORTED", "{created}");
+    let reopened = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["pool", "status", pool, "--json", "--devices"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(reopened.status.success(), "{reopened:?}");
+    let status: serde_json::Value = serde_json::from_slice(&reopened.stdout).unwrap();
+    assert_eq!(status["pool_uuid"], created["pool_guid"], "{status}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn pool_create_refuses_an_envelope_without_encryption() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("member.img");
