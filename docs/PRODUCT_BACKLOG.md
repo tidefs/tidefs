@@ -24657,10 +24657,17 @@ not yet explain why the source did not begin its handshake. The same
 fixture also completed cleanly with exact RXE data and committed return.
 No runtime fix, retries, or timeout changes landed.
 
-**Taken — Pool cache delivery:** port the ordered peer RAM allowance and
-its replay checks to the current block carrier. Verify zero and one slot
-across promoted-voter restart and exact return. Keep the cap experimental;
-do not change voter routes, quorum rules, or witness deadlines.
+**Experimental — the ordered peer RAM charge survives promoted-voter replay.**
+On `tidefs/tidefs@43a86d1dc`, a wrong slot count could not reopen the
+promoted voter and changed neither its journal nor its member bytes. In
+both Linux ublk/RXE runs, the minority refused direct reads and both
+status roles returned `unknown`. The original count restored the same
+grants. With one slot, the reader kept its 128 KiB allowance, served
+warm bytes without RXE payload, and released the charge at committed
+return. With zero slots, the reader fetched exact bytes over RXE before
+and after restart without a charge. This verifies replay and return on
+the updated block carrier, not cross-dataset isolation or steady-state
+performance. The cluster cap remains off `master`.
 
 **Verified — a promoted voter refuses a changed experimental peer RAM limit.**
 On `tidefs/tidefs@4583e1cd6`, the promoted voter refused a zero-to-one or
