@@ -20449,14 +20449,15 @@ without rewriting them. The signed filesystem recovery test preserved
 the predecessor and snapshot until selection; the final-seal fault test
 still required reopen. No mounted dispatcher or ordinary read changed.
 
-**Taken — session three, one exact readback for a funded raw append.**
-The selected-singleton replacement stager reads its zero tail separately,
-then reads the same tail again with the full verified prefix. Combine those
-checks without changing the member format, durability barrier, exact
-record checks, or failure fence. Verify the funded dependency and cold
-receipt-ceiling paths on a Linux block member, including a one-short
-budget and an invalid tail. This does not change ordinary append, mounted
-publication, or the separately owned direct overwrite arena.
+**Shipped: one readback for a funded raw append.** The singleton
+replacement stager now verifies the exact records and zero stop with one
+read after `fdatasync`, without an extra pre-barrier tail read. On a Linux
+loop member, fresh dependency staging and cold receipt-ceiling reservation
+both issued one write, one barrier, and one read of the written range. A
+short grant issued no write; after an injected change to the zero stop,
+the live owner fenced and read-only reopen recovered the predecessor once
+the test restored the stop. This does not change ordinary append or mounted
+publication and does not qualify mounted throughput or physical power loss.
 
 The serial replacement stager checks the captured root before sealing an
 ordinary Data batch. Each batch is limited to 32 objects and 2 MiB of
