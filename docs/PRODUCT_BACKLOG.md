@@ -24966,6 +24966,10 @@ On a Linux loop member with legacy-compatible discovery labels, ordinary
 and forced export, destroy, and zeroing refused without changing member
 bytes. Ordinary legacy export and destroy controls still passed.
 
+**Taken — snajpagent, refuse orphan guard evidence before legacy create.**
+Distinguish a missing guard after a guarded header from a recognizable guard
+with no raw header. Check both cases before any `--zero` write.
+
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only
 activation cut or a state change at the original offset. Neither refusal
