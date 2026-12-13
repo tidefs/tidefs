@@ -2936,11 +2936,14 @@ Linux checks verified unchanged member bytes for fresh, initialized, and
 claimed Pools. Empty and whitespace-only edits stay quiet on an initialized
 root; a missing root or competing import claim refuses.
 
-**Taken — snajpagent deeb, cold recovery across filesystem flag classes.**
-Stage each feature tree in a slot not referenced by the selected pointer,
-sync the staged trees, and then publish the existing V1 pointer. Keep
-slot usage bounded and ordinary file commits out of the publication path.
-Verify old and new exact flag sets across interrupted writes and cold reopen.
+**Feature-tree staging no longer overwrites the selected flag set.**
+Explicit feature changes stage trees in two reusable slots per dataset and
+class, sync the trees, then select them with the existing V1 pointer. An
+unrelated file sync does not republish feature flags. Linux cold reopen
+recovered the complete old flag set at the pre-pointer cut and the complete
+new set after publication, and a later edit reused the original slots.
+The check assumes Pool recovery can select a complete pointer; it does not
+qualify physical power-loss behavior or failed members.
 
 **Live filesystem upgrade keeps confirmed flags after a write failure.**
 An injected member write failure previously left the attempted upgrade
@@ -2948,15 +2951,13 @@ visible. Upgrade now uses the same publication and reopen fence as
 `set-strategy`. Both fault tests passed with and without `data-policy`.
 A successful mounted Linux upgrade enabled fourteen flags, and the same
 flags were visible after export. The broader live test filter reported the
-same eight failures on the exact parent and candidate. Atomic cold recovery
-across feature classes remains open.
+same eight failures on the exact parent and candidate.
 
 **Live strategy keeps confirmed flags after a persistence error.** On Linux,
 an injected member write failure previously left the attempted flag visible
 through the live owner. The owner now keeps the last confirmed flag set,
 fences further mutations, and tells the operator to reopen. The mounted
-success path and media format are unchanged. Atomic crash recovery across
-the separate on-media feature classes remains open.
+success path and media format were unchanged by this live-owner fix.
 
 **A rejected live filesystem strategy no longer changes mounted flags.**
 Previously a valid enable became visible even when a later disable failed.
