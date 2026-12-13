@@ -1262,18 +1262,34 @@ fn offline_status_refuses_a_shortened_member() {
     let (members, _) = fixture(work.path(), false);
     let uuid = POOL.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     let claim = Path::new("/run/tidefs/import").join(uuid);
-    let status = |paths: &[&PathBuf]| {
-        Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
-            .args(["pool", "status", NAME, "--json", "--devices"])
-            .args(paths).output().unwrap()
+    let request = |paths: &[&PathBuf], json: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command.args(["pool", "status", NAME]);
+        if json {
+            command.arg("--json");
+        }
+        command.arg("--devices").args(paths).output().unwrap()
     };
+    let status = |paths: &[&PathBuf]| request(paths, true);
     let health = |paths: &[&PathBuf], expected| {
         let output = status(paths);
         assert!(output.status.success(), "{output:?}");
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["source_classification"], "source:offline-member-labels", "{report}");
+        assert_eq!(report["source:status"], "source:offline-member-labels", "{report}");
+        assert_eq!(report["scope"], "local-pool", "{report}");
+        assert_eq!(report["store_integrity_checked"], false, "{report}");
         assert_eq!(report["health"], expected, "{report}");
+        let output = request(paths, false);
+        assert!(output.status.success() && output.stderr.is_empty(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains("source_classification: source:offline-member-labels"), "{text}");
+        assert!(text.contains("Store integrity was not checked"), "{text}");
+        assert!(text.contains(&format!("  health:      {expected}")), "{text}");
     };
+    let original = members.each_ref().map(|path| digest(path));
     health(&[&members[0], &members[1]], "ONLINE");
+    assert_eq!(members.each_ref().map(|path| digest(path)), original);
 
     // Keep the valid primary but remove part of the member and its backup.
     let shortened = CAPACITY / 2;
