@@ -16,13 +16,13 @@ args = parser.parse_args()
 
 with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
     work = Path(tmp)
-    for unit in ('Rename', 'RenameRust', 'RenameEffects', 'EmitRenameEffects', 'NativeRename', 'NativeCrossRename', 'NativeHardLink', 'NativeAliasUnlink', 'NativeReplace', 'NativeRmdir', 'NativeSuccessorHandoff', 'NativeRetainedFrontier', 'NativeManifestRows', 'NativeDirSync', 'NativeResidentChunk', 'MountedReplacement', 'NativeDetached', 'LastLink', 'EmitLastLink', 'HardLink', 'PinSweep', 'HandleSerial',
+    for unit in ('Rename', 'RenameRust', 'RenameEffects', 'EmitRenameEffects', 'NativeRename', 'NativeCrossRename', 'NativeHardLink', 'NativeAliasUnlink', 'NativeLinkedCheckpoint', 'NativeReplace', 'NativeRmdir', 'NativeSuccessorHandoff', 'NativeRetainedFrontier', 'NativeManifestRows', 'NativeDirSync', 'NativeResidentChunk', 'MountedReplacement', 'NativeDetached', 'LastLink', 'EmitLastLink', 'HardLink', 'PinSweep', 'HandleSerial',
                  'OpenIssue', 'EmitPinSweep', 'EmitHandleSerial', 'EmitOpenIssue', 'VolumeRange', 'EmitVolumeRange', 'LiveDirectory', 'EmitLiveDirectory', 'LiveLookup', 'EmitLiveLookup',
                  'PinBinding', 'EmitPinBinding', 'PinAdvance', 'FileWindow', 'EmitFileWindow', 'DenseSeek', 'DenseResize', 'SparseWrite', 'CarryWrite', 'TrimWrite', 'MappedZero', 'VolumeResize'):
         src = unit + '.v'
         shutil.copyfile(here / src, work / src)
         subprocess.run(['rocq', 'c', '-q', '-output-directory', '.', src], cwd=work, check=True)
-    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'NativeRename', 'NativeCrossRename', 'NativeHardLink', 'NativeAliasUnlink', 'NativeReplace', 'NativeRmdir', 'NativeSuccessorHandoff', 'NativeRetainedFrontier', 'NativeManifestRows', 'NativeDirSync', 'NativeResidentChunk', 'MountedReplacement', 'NativeDetached', 'EmitLastLink', 'HardLink', 'EmitPinSweep', 'EmitHandleSerial', 'EmitOpenIssue', 'EmitVolumeRange', 'EmitLiveDirectory', 'EmitLiveLookup', 'EmitPinBinding', 'PinAdvance', 'EmitFileWindow', 'DenseSeek', 'DenseResize', 'SparseWrite', 'CarryWrite', 'TrimWrite', 'MappedZero', 'VolumeResize'], cwd=work, check=True)
+    subprocess.run(['rocqchk', '-silent', 'EmitRenameEffects', 'NativeRename', 'NativeCrossRename', 'NativeHardLink', 'NativeAliasUnlink', 'NativeLinkedCheckpoint', 'NativeReplace', 'NativeRmdir', 'NativeSuccessorHandoff', 'NativeRetainedFrontier', 'NativeManifestRows', 'NativeDirSync', 'NativeResidentChunk', 'MountedReplacement', 'NativeDetached', 'EmitLastLink', 'HardLink', 'EmitPinSweep', 'EmitHandleSerial', 'EmitOpenIssue', 'EmitVolumeRange', 'EmitLiveDirectory', 'EmitLiveLookup', 'EmitPinBinding', 'PinAdvance', 'EmitFileWindow', 'DenseSeek', 'DenseResize', 'SparseWrite', 'CarryWrite', 'TrimWrite', 'MappedZero', 'VolumeResize'], cwd=work, check=True)
     theorems = ['plan_exact', 'exchange_observations', 'move_observations', 'no_change', 'compiled_exact',
                 'edits_refine', 'compiled_rename_refines', 'scan_exact', 'eviction_exact', 'table_refinement',
                 'NativeRename.unpublished_keeps_projection', 'NativeRename.replace_preserves_held_binding',
@@ -37,6 +37,9 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
                 'NativeAliasUnlink.repair_refuses_undecremented_count',
                 'NativeAliasUnlink.writer_cannot_enter_detach', 'NativeAliasUnlink.clean_writer_alias_removal',
                 'NativeAliasUnlink.pending_range_cannot_stage_alias',
+                'NativeLinkedCheckpoint.no_unlinked_checkpoint', 'NativeLinkedCheckpoint.all_aliases_keep_one_identity',
+                'NativeLinkedCheckpoint.both_cuts_preserve_acknowledged_bytes', 'NativeLinkedCheckpoint.retire_only_after_confirmation',
+                'NativeLinkedCheckpoint.repair_preserves_binding_and_payload',
                 'NativeRetainedFrontier.warm_requires_exact_frontier', 'NativeRetainedFrontier.changed_boundary_fences',
                 'NativeRetainedFrontier.append_and_checkpoint_invalidate', 'NativeRetainedFrontier.fence_cannot_reacquire',
                 'NativeRetainedFrontier.only_confirmation_establishes_frontier', 'NativeRetainedFrontier.new_placement_excludes_old',
@@ -83,7 +86,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
                 'VolumeResize.last_sufficient', 'VolumeResize.noop_no_mutation', 'VolumeResize.protected_no_mutation',
                 'VolumeResize.changed_budget', 'VolumeResize.growth_preserves',
                 'VolumeResize.observe_exact', 'VolumeResize.mixed_no_writer', 'VolumeResize.change_requires_clean']
-    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects NativeRename NativeCrossRename NativeReplace NativeRmdir NativeSuccessorHandoff NativeRetainedFrontier NativeManifestRows NativeDirSync NativeResidentChunk MountedReplacement NativeDetached LastLink HardLink PinSweep HandleSerial OpenIssue VolumeRange LiveDirectory LiveLookup PinBinding PinAdvance FileWindow DenseSeek DenseResize SparseWrite CarryWrite TrimWrite MappedZero VolumeResize.\n' + ''.join(
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects NativeRename NativeCrossRename NativeLinkedCheckpoint NativeReplace NativeRmdir NativeSuccessorHandoff NativeRetainedFrontier NativeManifestRows NativeDirSync NativeResidentChunk MountedReplacement NativeDetached LastLink HardLink PinSweep HandleSerial OpenIssue VolumeRange LiveDirectory LiveLookup PinBinding PinAdvance FileWindow DenseSeek DenseResize SparseWrite CarryWrite TrimWrite MappedZero VolumeResize.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):

@@ -493,6 +493,47 @@ scoped correctness fix does not clear native performance parity.
 
 [namespace model]: ../../proofs/local-namespace/NativeAliasUnlink.v
 
+### Full native file sync with more than one name
+
+On signed `tidefs/tidefs@d9e08a7ee`, an `O_DSYNC` overwrite and `fdatasync`
+acknowledge the selected range. A full `fsync` on that two-link inode still
+returns `EOPNOTSUPP`, while the same inode shape with one link checkpoints.
+Ext4 accepts both barriers on the same Linux kernel. The named native
+checkpoint currently tests for one name when reconstructing a whole file.
+The selected graph already proves that each name of a regular file points
+to the same inode and that their count matches the inode record.
+
+Reuse the existing checkpoint for a linked inode in that checked subset.
+The newest selected range timestamp and ordered byte overlay become the
+same inode's durable metadata and contents. Keep all directory objects,
+name bindings, link count, allocation bit and file size unchanged. The
+number of names does not create another data owner or another extent. Do
+not extend this to a detached inode, shared allocation, packed inode,
+sparse or multi-extent partial history, multiple written inodes, snapshots
+or wider manifest support. Do not equate `fdatasync` with a full metadata
+checkpoint. `unlink` still must not start a hidden checkpoint to turn its
+pending-journal refusal into success.
+
+Use the existing reservations, ordered append and exact selector readback.
+Prepared repair must reconstruct identical bytes and objects against the
+old selected inode and prefix, then verify the exact graph and receipts
+before sealing. Until selection, the acknowledged range is read through the
+old root and selected head; after selection, the new content already covers
+it. Head retirement is a later operation and may not precede confirmation.
+The [linked checkpoint model](../../proofs/local-namespace/NativeLinkedCheckpoint.v)
+checks the observable names, inode, bytes and retirement decision. It assumes
+authenticated reads, the exact overlay and sound prepared-graph readback.
+
+Require the same open two-link inode to pass full sync, recover both names
+and bytes before and after checkpoint selection, preserve timestamp and
+link count, and permit the existing alias unlink only after that explicit
+checkpoint. Match same- and cross-directory cases against ext4, including
+cold FUSE readback. Keep the existing single-link and no-implicit-fold
+controls. Reject a change that stages more objects for aliases, alters any
+name on sync, accepts a damaged prepare, or loses acknowledged bytes. This
+is a repair to the current bounded full-sync operation, not a way to meet
+native performance parity or to add a second manifest representation.
+
 ### Refill native named filesystem rollover credit
 
 The unchanged `generic/001` on `f0a0a4958` completed four iterations before
