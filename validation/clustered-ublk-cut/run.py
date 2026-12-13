@@ -283,6 +283,8 @@ def stage(opts, report, tmp):
                 role_env.write('pair_refill=1\n')
             if opts.peer_resident_bytes:
                 role_env.write('long_fragments=1\n')
+            if opts.default_peer_scan:
+                role_env.write('default_peer_scan=1\n')
         overlay = tmp / f'role-{slot}.gz'
         archive(role, overlay)
         with (tmp / f'boot-{slot}.gz').open('xb') as f:
@@ -1161,6 +1163,39 @@ def replacement_reader(lab):
     print('PASS: the successor majority served cold and retained Linux ublk reads', flush=True)
 
 
+def default_peer_scan(lab, votes, source, commands):
+    require(lab.has(6, 'CUT-EXACT direct-sweep 16') and lab.frame_connects == 32,
+            'the initial sweep must fill the default 32 frames')
+
+    def probe(block):
+        start = len(lab.lines[6])
+        rx, tcp, connects = lab.roce.copy(), lab.traffic.copy(), lab.frame_connects
+        commands.write(f'SCAN {block}\n'.encode())
+        commands.flush()
+        marker = f'CUT-DEFAULT-SCAN {block}'
+        lab.wait(marker, lambda: marker in lab.lines[6][start:], 30, holders=(6,))
+        demand = lab.frame_connects - connects
+        fwd = lab.roce[source, 6] - rx[source, 6]
+        rev = lab.roce[6, source] - rx[6, source]
+        require(demand in (0, 1, 2) and (bool(fwd) == bool(rev) == bool(demand)),
+                f'{marker}: inconsistent peer demand and datagrams {demand}: {fwd}/{rev}')
+        require(any(lab.traffic[s, 6] > tcp[s, 6] for s in votes), f'{marker}: no voter response')
+        return demand
+
+    for hot, scan in ((1, range(17, 37)), (36, range(2, 22))):
+        before = [probe(hot), probe(hot)]
+        require(before[-1] == 0, 'repeat did not warm the new hot block')
+        cold, recurring = [], []
+        for i, block in enumerate(scan, 1):
+            cold.append(probe(block))
+            if i % 4 == 0:
+                recurring.append(probe(hot))
+        print(f'DEFAULT-SCAN hot={hot} warmup={before} scan={sum(cold)} recurring={recurring}', flush=True)
+    require(probe(36) == 0, 'minority probe was not warm before the cut')
+    commands.write(b'END-SCAN\n')
+    commands.flush()
+
+
 def maintenance_hold(lab, votes, elected):
     lab.spawn(4, 'write-maintenance')
     lab.wait('live writer refused maintenance, then returned', lambda: lab.has(4, 'CUT-MAINTENANCE-RETURNED'),
@@ -1977,7 +2012,9 @@ def run(opts, tmp):
             require(lab.roce[source, 6] and lab.roce[6, source], 'cold sweep did not fetch payload over RXE')
             before, controls = lab.roce.copy(), lab.traffic.copy()
             commands = lab.vm[6].stdin
-            if opts.peer_resident_bytes:
+            if opts.default_peer_scan:
+                default_peer_scan(lab, votes, source, commands)
+            elif opts.peer_resident_bytes:
                 require(lab.has(6, 'CUT-EXACT direct-sweep 32') and lab.frame_connects == 32,
                         'each cold block must fetch its single nonzero frame')
                 oldest = int(opts.peer_resident_bytes == 'bounded')
@@ -2447,7 +2484,9 @@ def run(opts, tmp):
             print('PASS: same direct reader refused warm and cold reads in minority, recovered and drained before handoff',
                   flush=True)
         elif opts.warm_minority_read:
-            if opts.reader_host_ram != 'none':
+            if opts.default_peer_scan:
+                print('PASS: default peer cache scan and working-set change used exact direct reads and refused in minority', flush=True)
+            elif opts.reader_host_ram != 'none':
                 print(f'PASS: host RAM {opts.reader_host_ram} routed exact reads and refused in minority', flush=True)
             elif opts.reader_cache_frames is None:
                 print('PASS: warm reader skipped RXE payload but still refused the same cached block in minority', flush=True)
@@ -2525,6 +2564,8 @@ def main():
                         help='probe exact reads with a zero-, one-, or two-frame cache')
     parser.add_argument('--peer-resident-bytes', choices=['bounded', 'payload-control'],
                         help='probe 32 long frames competing for one 128 KiB node RAM cell')
+    parser.add_argument('--default-peer-scan', action='store_true',
+                        help='probe hot-block residency during two scans with the default 32 frames')
     parser.add_argument('--pair-refill', choices=['preserve', 'fifo-control'],
                         help='check a two-frame refill after a one-fragment mixed-block read')
     parser.add_argument('--reader-host-ram',
@@ -2703,7 +2744,13 @@ def main():
                 opts.reader_cache_frames is None and not any(value is True and name != 'warm_minority_read'
                     for name, value in vars(opts).items()),
                 '--peer-resident-bytes requires RXE warm minority, free host RAM and 32 blocks')
-    require(not opts.warm_minority_read or (opts.rxe_root and (opts.blocks <= 16 or opts.peer_resident_bytes) and
+    if opts.default_peer_scan:
+        require(opts.warm_minority_read and opts.reader_host_ram == 'free' and opts.blocks == 36 and
+                opts.reader_cache_frames is None and not opts.peer_resident_bytes and
+                not any(value is True and name not in ('default_peer_scan', 'warm_minority_read')
+                        for name, value in vars(opts).items()),
+                '--default-peer-scan requires RXE warm minority, free host RAM and 36 blocks')
+    require(not opts.warm_minority_read or (opts.rxe_root and (opts.blocks <= 16 or opts.peer_resident_bytes or opts.default_peer_scan) and
                                            not (opts.rxe_cut or opts.leader_cut or opts.handoff or opts.failed_drain)),
             '--warm-minority-read requires RXE and an allowed block count with no other fault or handoff option')
     require(not opts.write_cut or (opts.blocks == 2 and not opts.return_cut),
@@ -2742,7 +2789,7 @@ def main():
             (opts.warm_minority_read and opts.blocks >= 2 and not opts.reader_control_cut),
             '--reader-cache-frames requires --warm-minority-read with at least two blocks and no control cut')
     require(opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.reader_host_refusal or opts.reader_host_ram == 'none' or opts.reader_cache_frames == 2 or opts.peer_resident_bytes or
-            (opts.reader_host_ram == 'free' and opts.reader_cache_frames == 1),
+            opts.default_peer_scan or (opts.reader_host_ram == 'free' and opts.reader_cache_frames == 1),
             '--reader-host-ram requires two frames (free also accepts one frame)')
     require(not opts.reader_host_ram.startswith('fuse-') or not (
             opts.minority_write or opts.writer_leader_cut or opts.write_cut or opts.return_cut or
