@@ -2076,7 +2076,6 @@ fn read_offline_pool_properties(
 ) -> tidefs_local_filesystem::operator_properties::PropertyRows {
     let (devs, config) = route_pool_property_devices(pool, devices, operation, json, &live_args);
     let metadata_dir = super::offline_pool::metadata_dir("pool", operation, &config.pool_uuid);
-    let root_auth_key = super::root_authentication_key_or_exit(&format!("pool {operation}"));
     let options = StoreOptions::default();
     let report = tidefs_pool_import::with_exported_read_only_pool(
         devs,
@@ -2088,9 +2087,10 @@ fn read_offline_pool_properties(
             if read_only.config().name != pool {
                 return Err("opened member name no longer matches the requested Pool".into());
             }
-            LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), root_auth_key)
-                .map(|fs| fs.operator_pool_properties(selector, false))
-                .map_err(|error| format!("read-only filesystem open failed: {error}"))
+            tidefs_local_filesystem::operator_properties::inspect_offline_pool_properties(
+                read_only, options.clone(), selector,
+                || super::required_root_authentication_key(&format!("pool {operation}")),
+            )
         },
     );
     let error = match report {

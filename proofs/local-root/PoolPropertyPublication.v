@@ -94,3 +94,20 @@ Proof. destruct valid, claim, roster; cbn; intuition discriminate. Qed.
 
 Print Assumptions unowned_offline_assignment_preserves_media.
 Print Assumptions offline_assignment_opens_only_under_exact_custody.
+
+(* The block-only case is selected from the admitted catalog. Raw filesystem
+   evidence cannot authorize a report, and a filesystem is never exempt from
+   authentication merely because the same Pool also contains volumes. *)
+Inductive PropertySource := BlockOnly | ContainsFilesystem | NoDataset.
+Definition may_inspect (source : PropertySource) (raw_slots filesystem_authenticated : bool) : bool :=
+  match source with
+  | BlockOnly => if raw_slots then false else true
+  | ContainsFilesystem => filesystem_authenticated
+  | NoDataset => false
+  end.
+
+Theorem block_only_properties_have_no_filesystem_bypass source raw_slots :
+  may_inspect source raw_slots false = true -> source = BlockOnly /\ raw_slots = false.
+Proof. destruct source, raw_slots; cbn; intuition discriminate. Qed.
+
+Print Assumptions block_only_properties_have_no_filesystem_bypass.

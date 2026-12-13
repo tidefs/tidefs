@@ -244,6 +244,33 @@ pub fn volume_properties(runtime: &tidefs_pool_runtime::PoolRuntime, path: &str,
     dataset_metadata(runtime, path, selector, "live-owner").map(|(rows, _, _)| rows)
 }
 
+/// Read Pool properties on the retained offline roster. Only a selected
+/// volume-only catalog can supply properties without a filesystem key.
+pub fn inspect_offline_pool_properties(
+    pool: tidefs_local_object_store::pool::Pool,
+    options: tidefs_local_object_store::StoreOptions,
+    selector: &str,
+    filesystem_key: impl FnOnce() -> Result<crate::RootAuthenticationKey, String>,
+) -> Result<PropertyRows, String> {
+    if !pool.is_read_only() || pool.is_locked() {
+        return Err("Pool property inspection requires an unlocked read-only Pool".into());
+    }
+    let runtime = tidefs_pool_runtime::PoolRuntime::open(pool)
+        .map_err(|error| format!("read-only Pool open failed: {error}"))?;
+    let catalog = runtime.dataset_catalog().list_all();
+    let volume_only = catalog.iter().any(|entry| entry.2 == DatasetType::Volume)
+        && !catalog.iter().any(|entry| entry.2 == DatasetType::Filesystem);
+    if volume_only {
+        crate::require_no_raw_filesystem_root_slots(runtime.pool())
+            .map_err(|error| error.to_string())?;
+        return Ok(pool_properties(&runtime, selector, false, std::iter::empty()));
+    }
+    // Preserve filesystem-backed admission and reuse the exact opened roster.
+    PoolDatasetOwner::inspect_read_only_pool(runtime.into_pool(), options, filesystem_key()?)
+        .map(|fs| fs.operator_pool_properties(selector, false))
+        .map_err(|error| format!("read-only filesystem open failed: {error}"))
+}
+
 pub fn pool_properties(
     runtime: &tidefs_pool_runtime::PoolRuntime,
     selector: &str,
