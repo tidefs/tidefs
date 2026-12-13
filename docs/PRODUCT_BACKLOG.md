@@ -514,13 +514,12 @@ evidence that it used combined file preparation.
   in this order, coordinating with [grant recovery](#mixed-file-grants-after-mirror-rebuild)
   and allocator turnover. The model checks the arithmetic, not the encoders
   or the ability to find usable ranges.
-  1. **Taken — session two, price each Pool batch before the first member write.**
-     Derive costs from the actual [batch planner](../crates/tidefs-local-object-store/src/pool/mod.rs).
-     Include exact receipts, changed roots, marker growth and the following
-     workspace. Compare with emitted records on a singleton and unequal pair.
-     Force the last receipt number and a short tail. Check that the first
-     unpayable operation changes no member.
-  2. **Runtime:** replace scalar-only [claim replacement](../crates/tidefs-pool-runtime/src/pending_payload.rs)
+  1. **Pool batch:** the [checked paths and limits](design/pool-writeback-and-reuse.md#one-raw-batch)
+     cover a singleton and a complete mirror. The short-member test checks
+     the last receipt number, a larger root, refusal before any write and
+     the space left after the next barrier. A batch cannot account for
+     promises that the caller did not pass in.
+  2. **Taken — session two, Runtime:** replace scalar-only [claim replacement](../crates/tidefs-pool-runtime/src/pending_payload.rs)
      for [file](../crates/tidefs-local-filesystem/src/write_buffer_space.rs)
      and [volume](../crates/tidefs-pool-runtime/src/lib.rs) writes together.
      Charge catalog growth and maintenance against the same commitments.

@@ -343,6 +343,25 @@ successful batch checks prove that **all** the pending publications fit.
    frame. A raw prefix reader cannot skip an unfilled reservation. Allocate
    exact offsets in publication order when order determines the offset.
 
+#### One raw batch
+
+The [Pool planner](../../crates/tidefs-local-object-store/src/pool/mod.rs)
+checks two different limits before it refills receipt numbers. The live-byte
+watermark counts each fresh payload copy, not internal receipts or barrier
+records. The member tail must fit those records as well as payloads, marker
+growth and any gap at a seal. A protected checkpoint also leaves the caller's
+held credit on each member. Neither a shared prepare nor its serial fallback
+may spend that credit. The [volume writer](../../crates/tidefs-pool-runtime/src/lib.rs)
+includes file grants and their conversion workspace in the protected amount.
+
+`checkpoint_prices_refill_and_changed_root_on_the_short_member` leaves one
+receipt number for two objects. With one byte too little, both the singleton
+and the unequal mirror retain byte-identical images. At the quoted bound,
+the test compares the marker, payloads and receipts with the actual tail
+movement, checks the remaining allowance and cold-reads both generations.
+The bound includes work a particular barrier may skip. This tests the raw
+batch, not a proof of the encoder or a ledger for all pending writers.
+
 #### Budget the losing outcome too
 
 For one such resource let `limit` be its verified capacity still available
