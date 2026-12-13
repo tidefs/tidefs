@@ -10021,6 +10021,13 @@ The FUSE voter VMs share one physical host; the virtiofs voters were
 separate processes. Neither suite qualifies physical fencing or native
 clustered access.
 
+**Taken — session b851, clustered block cut correspondence on `921ccfd9df`.**
+Use the exact installed package from the host and guest checks to repeat
+the established guest block lost-reply and minority rows, including ublk
+handback. Also repeat the host ublk writer-machine cut and saved return
+rows. This does not claim live voter promotion, peer RDMA replay or
+physical fencing.
+
 **Taken — session b851, native carrier admission under clustered custody.**
 Trace where the Linux block and VFS paths would acquire and relinquish
 cluster authority. Compare direct member submission with an existing
