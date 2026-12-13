@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool Arith.PeanoNat.
+From Stdlib Require Import Bool Arith.PeanoNat Lists.List.
 
 (* The marker is an observation at each handoff, not a lock against future
    changes. A refusal keeps the authoritative member and the linked inode. *)
@@ -56,3 +56,28 @@ Print Assumptions drift_after_link_refuses_receipt.
 Print Assumptions drift_after_accept_refuses_placement.
 Print Assumptions raised_limit_after_link_refuses_receipt.
 Print Assumptions raised_limit_after_accept_refuses_placement.
+
+Definition matches_charge (expected observed : nat * nat) :=
+  (fst expected =? fst observed) && (snd expected =? snd observed).
+
+(* One observed charge per pinned pack, not one per frame. A receipt's
+   earlier observation does not stand in for the installation observation. *)
+Definition publish_charged same_cut accepted admitted observed hard_limit ceiling
+    expected charges :=
+  publish same_cut accepted admitted observed hard_limit ceiling &&
+  List.forallb (matches_charge expected) charges.
+
+Theorem published_placement_has_every_observed_charge
+    same_cut accepted admitted observed hard_limit ceiling expected charges actual :
+  publish_charged same_cut accepted admitted observed hard_limit ceiling expected charges = true ->
+  List.In actual charges -> actual = expected.
+Proof.
+  intros Published InCharges. unfold publish_charged in Published.
+  apply andb_true_iff in Published as [_ All].
+  apply List.forallb_forall with (x := actual) in All; [|exact InCharges].
+  unfold matches_charge in All. apply andb_true_iff in All as [Project Group].
+  apply Nat.eqb_eq in Project. apply Nat.eqb_eq in Group.
+  destruct expected, actual; simpl in *; congruence.
+Qed.
+
+Print Assumptions published_placement_has_every_observed_charge.
