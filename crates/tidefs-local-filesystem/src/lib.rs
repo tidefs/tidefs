@@ -3174,6 +3174,7 @@ impl SharedPoolDatasetOwner {
         }
         let file = PreparedSmallFile::new(record.clone(), data, &fs.content_compression_policy)?;
         let base = base.clone();
+        drop(segments);
         let space = owner.object_keyspace();
         let mount = owner.dataset_mount_id();
         let pending = file.post_seal(owner.store.pool_mut(), space, directory, fence)?;
