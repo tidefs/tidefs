@@ -3965,6 +3965,10 @@ publishing no standalone disk record. Exact-device and name-only requests
 still reach the owner. The guest verified refusal ordering, not a successful
 native ublk attachment.
 
+**Taken — snajpagent bb61, overlapping member ranges before block attach.**
+Reject overlapping explicit Linux member ranges before the live owner route
+or standalone recovery. Test against a real owner on disjoint members.
+
 **Exported snapshot listing refuses unused supplied devices.** On Linux,
 `snapshot list --devices` previously returned inventory when it ignored a
 blank image. The read-only helper now requires every supplied path to select
