@@ -3653,6 +3653,11 @@ authenticated report without member writes. A real deletion still runs under
 exclusive writable ownership and cold reopen preserves the newest and held
 snapshots. Live and scheduled pruning are unchanged.
 
+**Taken — session e384, retained deletion set across manual offline prune.**
+Compare the recovered deletion set with the exact selected names and roots
+admitted read-only. Refuse before any deletion if recovery changes that set.
+Keep no-op, live, and scheduled pruning behavior unchanged.
+
 **Offline dataset rename checks the source before writer activation.** The
 old CLI issued two member writes even though a missing volume made rename
 fail. Linux syscall tracing now shows no member writes on missing and
