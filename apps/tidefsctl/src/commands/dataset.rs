@@ -2438,111 +2438,210 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
     let target = parse_target_or_exit(&args.target, command, args.json, object_type);
     let assignment = parse_property_assignment_or_exit(&args.assignment, command, args.json);
     let live_assignment = normalized_assignment(&assignment);
-    let mut fs = open_filesystem_with_live_args(
-        &target.pool,
-        args.devices.as_deref(),
-        "set",
-        command,
-        RecoveryPolicy::RepairWriteback,
-        args.json,
-        super::live_owner::live_admin_args([
-            ("target", LivePoolAdminArg::String(args.target.clone())),
-            ("name", LivePoolAdminArg::String(target.dataset.clone())),
-            (
-                "type",
-                LivePoolAdminArg::String(object_type.label().to_string()),
-            ),
-            (
-                "property",
-                LivePoolAdminArg::String(assignment.key.to_string()),
-            ),
-            ("assignment", LivePoolAdminArg::String(live_assignment)),
-            ("value", property_value_live_admin_arg(&assignment.value)),
-            (
-                "display_value",
-                LivePoolAdminArg::String(assignment.value.to_string()),
-            ),
-            ("clear", LivePoolAdminArg::Bool(assignment.clear)),
-        ]),
-    );
-
-    require_catalog_object_type(fs.dataset_catalog(), &target.dataset, object_type)
-        .unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
-
+    let live_args = super::live_owner::live_admin_args([
+        ("target", LivePoolAdminArg::String(args.target.clone())),
+        ("name", LivePoolAdminArg::String(target.dataset.clone())),
+        (
+            "type",
+            LivePoolAdminArg::String(object_type.label().to_string()),
+        ),
+        (
+            "property",
+            LivePoolAdminArg::String(assignment.key.to_string()),
+        ),
+        ("assignment", LivePoolAdminArg::String(live_assignment)),
+        ("value", property_value_live_admin_arg(&assignment.value)),
+        (
+            "display_value",
+            LivePoolAdminArg::String(assignment.value.to_string()),
+        ),
+        ("clear", LivePoolAdminArg::Bool(assignment.clear)),
+    ]);
     let registry = tidefs_dataset_properties::build_registry();
     let key = PropertyKey::new(&assignment.key);
-
-    let def = match tidefs_dataset_properties::lookup_property(&registry, &key) {
-        Some(def) => def,
-        None => exit_dataset_error(
-            command,
-            format!("unsupported object property key: {}", assignment.key),
+    let prepare = |fs: &LocalFileSystem| {
+        let catalog = fs.dataset_catalog();
+        let id = require_catalog_object_type(catalog, &target.dataset, object_type)?;
+        let def = tidefs_dataset_properties::lookup_property(&registry, &key)
+            .ok_or_else(|| format!("unsupported object property key: {key}"))?;
+        let mut props = catalog.get_properties(&target.dataset).unwrap_or_default();
+        tidefs_dataset_properties::validate_set(&key, &assignment.value, def, &props)
+            .map_err(|error| format!("validation failed: {error}"))?;
+        if assignment.clear {
+            props.remove_local_override(&key);
+        } else {
+            props.set_local(key.clone(), assignment.value.clone());
+        }
+        Ok::<_, String>((id, props))
+    };
+    let apply = |fs: &mut LocalFileSystem, expected: Option<DatasetId>| {
+        let (id, props) = prepare(fs)?;
+        if expected.is_some_and(|expected| id != expected) {
+            return Err("filesystem identity changed during writable recovery".into());
+        }
+        let catalog = fs
+            .dataset_catalog_mut()
+            .map_err(|error| format!("filesystem mutation requires reopen: {error}"))?;
+        catalog
+            .set_properties(&target.dataset, &props)
+            .map_err(|error| {
+                format!("cannot write properties for '{}': {error}", target.dataset)
+            })?;
+        fs.persist_dataset_catalog()
+            .map_err(|error| format!("property set but catalog persist failed: {error}"))
+    };
+    let result = if object_type == DatasetTypeArg::Filesystem {
+        update_offline_filesystem_properties(
+            &target.pool,
+            args.devices.as_deref(),
             args.json,
-        ),
+            live_args,
+            |fs| prepare(fs).map(|(id, _)| id),
+            |fs, id| apply(fs, Some(id)),
+        )
+    } else {
+        let mut fs = open_filesystem_with_live_args(
+            &target.pool,
+            args.devices.as_deref(),
+            "set",
+            command,
+            RecoveryPolicy::RepairWriteback,
+            args.json,
+            live_args,
+        );
+        apply(&mut fs, None)
+    };
+    result.unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
+    if args.json {
+        print_json_or_exit(serde_json::json!({
+            "ok": true,
+            "operation": "set",
+            "pool": target.pool,
+            "name": target.dataset,
+            "type": object_type.label(),
+            "property": assignment.key,
+            "value": property_value_json(&assignment.value),
+            "display_value": assignment.value.to_string(),
+            "clear": assignment.clear,
+        }));
+    } else if assignment.clear {
+        println!("cleared '{}' (now using default/inherited value)", key);
+    } else {
+        println!("{} = {}", key, crate::output::property(&assignment.value));
+    }
+}
+
+fn update_offline_filesystem_properties(
+    pool: &str,
+    devices: Option<&[PathBuf]>,
+    json: bool,
+    live_args: LivePoolAdminArgs,
+    preflight: impl FnOnce(&LocalFileSystem) -> Result<DatasetId, String>,
+    change: impl FnOnce(&mut LocalFileSystem, DatasetId) -> Result<(), String>,
+) -> Result<(), String> {
+    use tidefs_local_object_store::pool::AdmittedPoolOpen;
+
+    let (devs, config) = route_dataset_devices(
+        pool,
+        devices,
+        "set",
+        "filesystem set",
+        json,
+        live_args.clone(),
+    );
+    let key = super::required_root_authentication_key("filesystem set")?;
+    let metadata_dir = super::offline_pool::metadata_dir("dataset", "set", &config.pool_uuid);
+    let options = StoreOptions::default();
+    let mut owner = match tidefs_pool_import::pool_import_owned_for_fixed_roster(
+        devs,
+        Path::new("/run/tidefs/import"),
+        config.pool_uuid,
+    ) {
+        Ok(owner) => owner,
+        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+            super::live_owner::route_imported_with_format_and_args(
+                "dataset", "set", pool, pool_uuid, json, live_args,
+            )
+        }
+        Err(error) => return Err(format!("offline Pool import refused: {error}")),
     };
 
-    // Validate the proposed value against the registry.
-    let path = target.dataset.as_str();
-    let existing_props = fs
-        .dataset_catalog()
-        .get_properties(path)
-        .unwrap_or_default();
-
-    if let Err(verr) =
-        tidefs_dataset_properties::validate_set(&key, &assignment.value, def, &existing_props)
-    {
-        exit_dataset_error(command, format!("validation failed: {verr}"), args.json);
-    }
-
-    // Apply the change: clear or set.
-    let mut props = existing_props;
-    if assignment.clear {
-        props.remove_local_override(&key);
-    } else {
-        props.set_local(key.clone(), assignment.value.clone());
-    }
-
-    let catalog = fs.dataset_catalog_mut().unwrap_or_else(|err| {
-        exit_dataset_error(
-            command,
-            format!("filesystem mutation requires reopen: {err}"),
-            args.json,
-        )
-    });
-    match catalog.set_properties(path, &props) {
-        Ok(()) => {
-            if let Err(e) = fs.persist_dataset_catalog() {
-                exit_dataset_error(
-                    command,
-                    format!("property set but catalog persist failed: {e}"),
-                    args.json,
-                );
-            }
-            if args.json {
-                print_json_or_exit(serde_json::json!({
-                    "ok": true,
-                    "operation": "set",
-                    "pool": target.pool,
-                    "name": target.dataset,
-                    "type": object_type.label(),
-                    "property": assignment.key,
-                    "value": property_value_json(&assignment.value),
-                    "display_value": assignment.value.to_string(),
-                    "clear": assignment.clear,
-                }));
-            } else if assignment.clear {
-                println!("cleared '{}' (now using default/inherited value)", key);
-            } else {
-                println!("{} = {}", key, crate::output::property(&assignment.value));
-            }
-        }
-        Err(e) => {
-            exit_dataset_error(
-                command,
-                format!("cannot write properties for '{}': {e}", target.dataset),
-                args.json,
+    let inspected = (|| {
+        let admitted = &owner.imported().config;
+        if admitted.pool_name != pool
+            || admitted.state != tidefs_types_pool_label_core::PoolState::Exported
+        {
+            return Err(
+                "opened member name or export state no longer matches the requested Pool".into(),
             );
         }
+        let read_only = owner
+            .open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::OfflineInspection)
+            .map_err(|error| format!("read-only Pool preflight failed: {error}"))?;
+        let fs = LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), key)
+            .map_err(|error| format!("read-only filesystem preflight failed: {error}"))?;
+        preflight(&fs)
+    })();
+    let id = match inspected {
+        Ok(id) => id,
+        Err(error) => {
+            return match owner.export() {
+                Ok(()) => Err(error),
+                Err(release) => Err(format!("{error}; release refused import claim: {release}")),
+            }
+        }
+    };
+
+    let mut needs_reopen = true;
+    let result = (|| {
+        let writable = owner
+            .open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::Writable)
+            .map_err(|error| format!("writable Pool open failed: {error}"))?;
+        owner
+            .activate_admitted_labels()
+            .map_err(|error| format!("activate Pool labels: {error}"))?;
+        let mut fs = LocalFileSystem::open_mounted_on_pool(
+            writable,
+            "root",
+            options,
+            Default::default(),
+            key,
+            RecoveryPolicy::RepairWriteback,
+        )
+        .map_err(|error| format!("writable filesystem open failed: {error}"))?;
+        let changed = change(&mut fs, id);
+        if fs.mutation_requires_reopen() {
+            return Err(changed
+                .err()
+                .unwrap_or_else(|| "filesystem requires reopen".into()));
+        }
+        let closed = fs.close_mounted();
+        needs_reopen = closed.is_err();
+        match (changed, closed) {
+            (result, Ok(())) => result,
+            (Ok(()), Err(error)) => {
+                Err(format!("property committed but Pool close failed: {error}"))
+            }
+            (Err(update), Err(error)) => Err(format!("{update}; Pool close also failed: {error}")),
+        }
+    })();
+    if needs_reopen {
+        let error = result.expect_err("uncertain Pool close cannot report success");
+        return Err(match owner.release_for_recovery() {
+            Ok(()) => {
+                format!("{error}; Pool not cleanly exported; reopen to establish the outcome")
+            }
+            Err(release) => {
+                format!("{error}; Pool not cleanly exported; claim release also failed: {release}")
+            }
+        });
+    }
+    match (result, owner.export()) {
+        (result, Ok(())) => result,
+        (Ok(()), Err(error)) => Err(format!(
+            "property committed but Pool export failed: {error}"
+        )),
+        (Err(update), Err(error)) => Err(format!("{update}; Pool export also failed: {error}")),
     }
 }
 
