@@ -284,6 +284,58 @@ would copy 3,231,360 references per list. At two copies of 40 and 44
 bytes each, the rows alone need 542,868,480 bytes. This is a projection,
 not an explanation of the exact refusal offset.
 
+### Spend a grant across the mounted mirror scan limit
+
+**Even with the volume already synced, a complete mirror failed to honor
+a 20 MiB grant.** On `71309142a` FUSE returned `ENOSPC` on write 1,230.
+The new owner recovered 20,135,936 synced bytes and reported the remaining
+835,584 bytes as reserved. Neither member had a selected checkpoint
+inventory. This differs from the [tight overwrite run](../power-cut/README.md#bounded-inventory-handoff-on-the-tight-mirror):
+the file grows into unwritten space and the volume client makes no more
+writes during conversion.
+
+Reproduce with this variation of the [file grant test](#spend-a-file-reservation-beside-a-named-volume):
+
+1. Use two 160 MiB ext4 files and two copies. Keep the 8 MiB volume,
+   saved page, snapshot and clone. Call `posix_fallocate` for 20 MiB,
+   sync the file and export. Start each trial on verified copies of these
+   same two images. Check the entire file reads as zeros after import.
+2. Attach the source, overwrite its first 4 KiB via `O_DIRECT` and sync
+   that descriptor. Keep it open. Split each distinct MiB of file data
+   into 64 sequential 16 KiB writes. Sync each write on one file handle.
+3. After success or refusal, close the file, check the volume, detach and
+   export. With a fresh owner verify the entire source and clone, catalog
+   IDs, snapshot properties, synced file prefix, zero tail and remaining
+   `space.reserved`. Export again. Require all 1,280 writes and syncs.
+
+The Linux 7.0.0-44-generic run used a Rust 1.88.0 dev build of `tidefsctl`
+with `block-volume`. There were no short writes or failed syncs. All
+content and export checks passed, but the incomplete conversion failed
+the test. This is a clean restart, not a cut or a release timing result.
+
+**Count retained records, not selector changes.** On each exported
+member both `TFRAWSEL` copies at offsets 274,432 and 278,528 named
+generation 20. Follow the pointer at byte 16 and each `TFRAWDES`
+predecessor at byte 32. All 19 descriptors had zero inventory length
+at byte 72. [These are ordinary span seals](../../crates/tidefs-local-object-store/src/store/raw_span_wire.rs).
+The generation alone would pass `verify_inventory_selectors` in
+[`power-cut/run.py`](../power-cut/run.py) but does not prove inventory
+selection or reuse. The separate first-selector cut checks length too.
+
+Walk the framed records in those spans and the final append tail. Match
+each canonical root to its prepared receipt and compare both members.
+The pair started with six roots and receipts per member and ended with
+2,284 of each. At root 896 the file had consumed 532 chunks. Roots 1,024
+and 1,025 **both** showed 596 chunks consumed and 11,206,656 bytes owed.
+Counting client syncs instead of births misses the end of the scan window.
+
+At the end of root 2,279's receipt, after 1,224 chunks, each member had
+938,685 bytes above the recovery reserve after the terminator. Even
+without another manifest or root, 56 more chunks and their receipts
+needed `56 × (16,652 + 569) = 964,376` bytes per member. The deficit
+predated the refusal by five successful writes. This bound assumes no
+reuse. The images do not tell us which scans ran or why none installed.
+
 ## Scrub equal file and volume pages
 
 Run the [fixture](run.py) with `--equal-payload-scrub` and Python 3.11 or

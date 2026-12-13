@@ -1293,10 +1293,14 @@ evidence that it used combined file preparation.
      silent writer. Compare the any-order budget with a sealed order only
      where the Pool controls every settlement. Keep the grant spendable
      if the scan cannot install. Cut during settlement and selection.
-     **Taken — session six:** on a complete two-member mirror, compare
-     spending a reopened FUSE grant with the same named ublk write synced
-     before or after conversion. Check the inventory window and both
-     payloads on reopen. Linux check only.
+     **[A complete mirror still broke the grant](../validation/local-volume-snapshot-identity/README.md#spend-a-grant-across-the-mounted-mirror-scan-limit).**
+     On `71309142a` the volume was already synced. The file exhausted
+     the 1,024-root scan window after only 596 of 1,280 chunks. At
+     `ENOSPC` it still had 835,584 bytes reserved. Record each eligible
+     turn and refusal. Check the descriptor's inventory length and actual
+     space returned, not just the selector generation. Require full spend.
+     **Taken — session six:** compare the same grant with the ublk sync
+     delayed until after file conversion. Linux check only.
      **[Vary sync boundaries](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#price-a-grant-before-the-caller-chooses-when-to-sync).**
      Compare the same accepted file grant with one final sync, one per
      MiB and one per whole grain. Interrupt after a grouped sync and
