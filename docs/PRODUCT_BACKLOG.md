@@ -9787,6 +9787,13 @@ Guest `m3-signed-native-flush.UEgTVO` (block) and
 `205acfd3214a2f8d769a77eaedabf1a1a7454233e78e4b3cf442b4fd582a291d` and
 `fd297a6c063a6606a00bb10b2c7fb5be1dc9fc5150224108be5b7da5e2828baa`.
 
+**Taken — session b851, current offline package and ordinary M4 guest handoffs.**
+Build the locked revision `tidefs/tidefs@921ccfd9df`, install its QA-signed closure
+into an empty offline store, and run the seven ordinary virtiofs and
+vhost-user-blk handoff, in-flight reset, selector and barrier cases using
+those installed binaries. This does not claim clustered guest mounts,
+other owners' FUSE coverage, or the native performance gate.
+
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
 identify the proof and publication boundary for an authenticated regular-file
