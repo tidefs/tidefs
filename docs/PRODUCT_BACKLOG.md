@@ -20124,6 +20124,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, retain a read span across an alignment boundary.**
+Shift a 64-page loop by 32 pages and compare both placements under the
+same Pool and dataset credit. Preserve scans, gaps, generation checks
+and in-place replacement when growth cannot fit.
+
 **The owner can retain all 64 pages in a bitmap region.** Including
 warmup, [two mounted trials](../validation/mounted-ram-admission/README.md#a-full-region-of-64-pages)
 took 436 ms in read batches instead of 2,146 ms. A one-pass scan of 192
