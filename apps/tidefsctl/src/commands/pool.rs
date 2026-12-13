@@ -1051,8 +1051,7 @@ fn handle_pool_import(
     }
 
     if range_writes {
-        eprintln!("tidefsctl pool import: --range-writes requires --owner kernel");
-        process::exit(1);
+        exit_pool_import_error(&pool_name, json, "--range-writes requires --owner kernel");
     }
 
     if lock_dir.as_deref().is_some_and(|path| path != std::path::Path::new("/run/tidefs/import")) {

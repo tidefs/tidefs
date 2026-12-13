@@ -256,3 +256,14 @@ Proof.
 Qed.
 
 Print Assumptions repeat_explicit_import_refuses_unused_path.
+
+(* This option cannot proceed to discovery or owner reuse on the userspace
+   path. The refusal is independent of request format and existing ownership. *)
+Definition import_mode_allowed (kernel range_writes : bool) :=
+  kernel || negb range_writes.
+
+Theorem userspace_import_refuses_range_writes :
+  import_mode_allowed false true = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions userspace_import_refuses_range_writes.
