@@ -2425,7 +2425,7 @@ impl PreparedMemberNodeWalk {
         mut select: impl FnMut(&[u8], u8, u64, (ObjectKey, [u8; 32]))
             -> Option<[Option<(u64, ObjectKey, [u8; 32])>; Self::MAX_PATH_INTERIOR]>,
     ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; Self::MAX_PATH_INTERIOR])> {
-        if !(1..=2).contains(&level) { return None; }
+        if !(1..=Self::MAX_PATH_LEVEL).contains(&level) { return None; }
         let (root, bytes) = self.read_node(self.root, self.digest).ok()??;
         let mut pending = Vec::with_capacity(Self::MAX_PATH_INTERIOR);
         let mut observations: [Option<ObservedMemberNode>; Self::MAX_PATH_INTERIOR] = std::array::from_fn(|_| None);

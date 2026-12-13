@@ -907,3 +907,9 @@ Proof.
   unfold three_level_flush_fits. rewrite !andb_true_iff, Nat.eqb_eq, Nat.leb_le.
   intros H. repeat split; try tauto; lia.
 Qed.
+
+(* Three distinct bottom prefixes with a common ancestor at each higher
+   level consume three slots at the bottom and one per higher level. *)
+Theorem shared_parent_flush_budget (level : nat) :
+  1 <= level -> (3 + (level - 1) <= 6 <-> level <= 4).
+Proof. lia. Qed.

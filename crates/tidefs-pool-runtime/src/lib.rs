@@ -6138,7 +6138,7 @@ impl PoolVolume {
         self.pin_flush_map(runtime, false)
     }
 
-    /// The standalone carrier can use the full two-path walk budget.
+    /// The standalone carrier can use all six slots for touched descendants.
     pub fn pin_standalone_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
         self.pin_flush_map(runtime, true)
     }
@@ -6154,11 +6154,7 @@ impl PoolVolume {
                 return Ok(None);
             }
             // Count dirty prefixes even when the committed edge may be absent.
-            let width = match (standalone, level) {
-                (true, 1) => paths.len(),
-                (true, 2) => 3,
-                _ => 2,
-            };
+            let width = if standalone { paths.len() } else { 2 };
             let mut selected = paths[..width].iter_mut();
             let mut last = None;
             for prefix in self.dirty_ranges.keys().map(|leaf| leaf & !0xff) {
@@ -12302,6 +12298,43 @@ mod tests {
         volume.write_blocks(&owner, 256 * 256 * u64::from(BLOCKS), &[3; BLOCK]).unwrap();
         assert!(volume.can_capture_local_flush_map());
         assert!(volume.pin_standalone_flush_map(&owner).unwrap().is_none());
+    }
+
+    #[test]
+    fn prepared_committed_flush_counts_shared_ancestors_at_maximum_budget() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let branch = 256 * u64::from(BLOCKS);
+        for level in [4, 5] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut owner = runtime(dir.path());
+            let id = DatasetId::from_bytes([6; 16]);
+            owner.create_volume("vol", id, (1 << (20 + 8 * level)) + BLOCK as u64, Vec::new(),
+                                DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+            let mut volume = owner.open_volume_export("vol").unwrap();
+            assert_eq!(volume.root.geometry.map_level(), level);
+            for start in [0, branch, 2 * branch] {
+                volume.write_blocks(&owner, start, &[1; BLOCK]).unwrap();
+            }
+            volume.flush(&mut owner).unwrap();
+            for start in [0, branch, 2 * branch] {
+                volume.write_blocks(&owner, start, &[2; BLOCK]).unwrap();
+            }
+            assert!(volume.pin_local_flush_map(&owner).unwrap().is_none());
+            let pin = volume.pin_standalone_flush_map(&owner).unwrap();
+            if level == 5 {
+                assert!(pin.is_none());
+                continue;
+            }
+            let read = pin.unwrap().read().unwrap();
+            assert_eq!(read.children.len(), PreparedMemberNodeWalk::MAX_PATH_INTERIOR);
+            assert_eq!(read.children.iter().filter(|(_, node)| node.level == 0).count(), 3);
+            read.prepare(&mut volume).unwrap().flush_standalone(&mut owner).unwrap();
+            drop(volume);
+            let after = owner.open_volume_export("vol").unwrap();
+            for start in [0, branch, 2 * branch] {
+                assert_eq!(after.read_blocks(&owner, start, 1).unwrap(), vec![2; BLOCK]);
+            }
+        }
     }
 
     #[test]
