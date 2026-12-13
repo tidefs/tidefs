@@ -926,6 +926,27 @@ pages and the first and last files again. Page 123 misses on the new
 build and hits on the old one. Both builds return the correct bytes
 after reimport. This case checks the replacement decision, not latency.
 
+### Counting window summaries
+
+Run the [twelve-file rotation](#round-robin-reopens) with `--cycle rotate`
+at `tidefs/tidefs@938706da7` and `--cycle rotate-stats` on the new build.
+After timing, read one page from a thirteenth file. Check both JSON and
+text for the Pool and the dataset. The second pass through twelve files
+counted twelve `window_summary_repeats`. The thirteenth file raised
+`window_summary_replacements` from zero to one. All residency gauges
+stayed the same, with no evictions or window displacements.
+
+Both builds served all 1,920 warm reads from the owner cache. Median
+throughput fell 5.6% in this run. The counters change on misses, not
+on the timed warm hits. These timings don't establish a cause.
+
+| Build | Filesystem | Total ms | Warmup passes ms | Median reopens/s | Median p95 µs | Batch ms | Reopens/s | p95 µs |
+|---|---|---:|---|---:|---:|---|---|---|
+| Before | TideFS FUSE | 704.663 | 15.829, 14.648, 14.209, 11.699 | 2978.5 | 387.2600 | 85.460, 82.775, 88.408, 81.042, 77.369, 76.841, 80.096, 76.287 | 2808, 2899, 2715, 2961, 3102, 3123, 2996, 3146 | 430.680, 420.731, 437.362, 403.313, 355.939, 357.065, 371.207, 349.734 |
+| Before | OpenZFS | 97.903 | 2.116, 0.938, 1.811, 0.617 | 20870.0 | 68.5915 | 12.610, 11.386, 13.163, 11.150, 11.835, 10.137, 11.616, 10.524 | 19032, 21079, 18234, 21525, 20279, 23675, 20661, 22805 | 77.883, 63.200, 79.505, 65.038, 72.584, 59.905, 72.145, 61.276 |
+| After | TideFS FUSE | 732.634 | 14.183, 13.313, 13.350, 13.262 | 2812.0 | 426.7375 | 79.866, 76.476, 85.591, 90.065, 85.112, 83.619, 89.099, 88.696 | 3005, 3138, 2804, 2665, 2820, 2870, 2694, 2706 | 378.416, 354.072, 431.114, 456.304, 422.361, 395.524, 487.427, 445.117 |
+| After | OpenZFS | 95.799 | 2.072, 0.558, 2.125, 0.844 | 21424.0 | 65.2260 | 11.076, 9.681, 11.552, 9.713, 13.173, 11.332, 12.932, 10.740 | 21668, 24792, 20776, 24709, 18219, 21180, 18558, 22345 | 75.555, 54.729, 68.439, 53.468, 83.373, 62.013, 82.516, 58.460 |
+
 ### Round-robin reopens
 
 With twelve files, the owner served all 1,920 warm reads from the cache,

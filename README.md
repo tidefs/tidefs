@@ -363,6 +363,18 @@ and the generation check. It ends after copying a hit or recording demand
 on a miss. It excludes any subsequent engine read, access time update
 and FUSE transport. Concurrent probes can overlap.
 
+To check whether the owner remembers enough files, compare these
+counters under `mounted_read_cache.activity` or a dataset's
+`mount_activity`:
+
+- `window_summary_repeats` counts misses where a saved summary helped
+  the owner recognize a repeated read. The owner still needs the file
+  bytes. A match doesn't guarantee a fill.
+- `window_summary_replacements` counts times the owner replaced a
+  summary because all eight slots were full. This loses read history
+  without evicting cached bytes. Check `evictions` and
+  `window_displacements` for loss of resident data.
+
 To check whether readers return to displaced ranges, compare these
 `mounted_read_cache.activity` counters over the same interval:
 

@@ -20509,9 +20509,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, show read history reuse and replacement.**
-Expose where a summary helped recognize a miss and where the owner
-replaced a summary for lack of a free slot, by Pool and dataset.
+**Pool status shows when a read summary helped or ran out of room.**
+The [summary check](../validation/mounted-ram-admission/README.md#counting-window-summaries)
+found twelve repeats and one summary replacement without losing any
+resident bytes. Dataset rows show the same counters for active mounts.
 
 **The owner remembers repeat reads across more than four files.** The
 [rotation check](../validation/mounted-ram-admission/README.md#round-robin-reopens)

@@ -194,6 +194,9 @@ pub(crate) struct ReadCacheStats {
     // distinct third window. A history match supplies no payload.
     window_history_misses: u64,
     window_displacements: u64,
+    // Misses only. Summary replacement never discards resident bytes.
+    window_summary_repeats: u64,
+    window_summary_replacements: u64,
     // Gross charge released by partial reclamation, including the bitmap.
     window_trims: u64,
     window_trim_bytes: u64,
@@ -221,6 +224,8 @@ impl ReadCacheStats {
             window_refused_fills: self.window_refused_fills.saturating_add(other.window_refused_fills),
             window_history_misses: self.window_history_misses.saturating_add(other.window_history_misses),
             window_displacements: self.window_displacements.saturating_add(other.window_displacements),
+            window_summary_repeats: self.window_summary_repeats.saturating_add(other.window_summary_repeats),
+            window_summary_replacements: self.window_summary_replacements.saturating_add(other.window_summary_replacements),
             window_trims: self.window_trims.saturating_add(other.window_trims),
             window_trim_bytes: self.window_trim_bytes.saturating_add(other.window_trim_bytes),
         }
@@ -238,7 +243,9 @@ impl fmt::Display for ReadCacheStats {
         write!(f, " window_history_misses={} window_displacements={}",
             self.window_history_misses, self.window_displacements)?;
         write!(f, " hit_probe_ns={} miss_probe_ns={}", self.hit_probe_ns, self.miss_probe_ns)?;
-        write!(f, " window_trims={} window_trim_bytes={}", self.window_trims, self.window_trim_bytes)
+        write!(f, " window_trims={} window_trim_bytes={}", self.window_trims, self.window_trim_bytes)?;
+        write!(f, " window_summary_repeats={} window_summary_replacements={}",
+            self.window_summary_repeats, self.window_summary_replacements)
     }
 }
 
@@ -1251,17 +1258,20 @@ impl ReadCache {
             return None;
         }
         let size = NonZeroU32::new(size)?;
-        let (index, prior) = if let Some(index) = self.window_hint(ino) {
-            (index, self.window_misses[index])
+        let (index, prior, restored) = if let Some(index) = self.window_hint(ino) {
+            (index, self.window_misses[index], false)
         } else {
             // Read first: returning and departing inodes can share a slot.
             let prior = self.take_summary(ino).map(WindowSummary::restore);
             if let Some(old) = self.window_misses[WINDOW_HINTS - 1] {
-                let slot = self.summaries.iter().position(Option::is_none)
-                    .unwrap_or(old.ino as usize % WINDOW_SUMMARIES);
+                let slot = self.summaries.iter().position(Option::is_none).unwrap_or_else(|| {
+                    let count = &mut self.stats.window_summary_replacements;
+                    *count = count.saturating_add(1);
+                    old.ino as usize % WINDOW_SUMMARIES
+                });
                 self.summaries[slot] = Some(WindowSummary::save(old));
             }
-            (WINDOW_HINTS - 1, prior)
+            (WINDOW_HINTS - 1, prior, prior.is_some())
         };
         let prior = prior.filter(|m| m.generation == generation);
         // A one-page header has a fixed length, independent of the body.
@@ -1309,6 +1319,9 @@ impl ReadCache {
         };
         self.window_misses.copy_within(..index, 1);
         self.window_misses[0] = Some(miss);
+        if restored && repeat {
+            self.stats.window_summary_repeats = self.stats.window_summary_repeats.saturating_add(1);
+        }
         repeat.then_some(page)
     }
 
@@ -2926,6 +2939,9 @@ mod tests {
             assert_eq!(cache.used_bytes(), 0);
             assert_eq!(cache.table_bytes(), 0);
             assert_eq!(cache.stats.window_history_misses, 0);
+            // Only the first range in each file restores a summary.
+            assert_eq!(cache.stats.window_summary_repeats, files);
+            assert_eq!(cache.stats.window_summary_replacements, 0);
         }
     }
 
@@ -2957,6 +2973,34 @@ mod tests {
             }
             assert_eq!(cache.repeated_window(1, WINDOW_UNIT, 4096, 1), None);
         }
+    }
+
+    #[test]
+    fn summary_counts_exclude_wrong_ranges_and_survive_retirement() {
+        let mut cache = ReadCache::new(1);
+        for ino in 1..=13 {
+            assert_eq!(cache.repeated_window(ino, WINDOW_UNIT, 4096, 9), None);
+        }
+        assert_eq!(cache.stats.window_summary_replacements, 1);
+        assert_eq!(cache.repeated_window(3, 0, 4096, 9), None);
+        assert_eq!(cache.repeated_window(3, WINDOW_UNIT, 4096, 9), Some(1));
+        assert_eq!(cache.repeated_window(4, WINDOW_UNIT, 4096, 10), None);
+        assert_eq!(cache.repeated_window(5, WINDOW_UNIT, 8192, 9), None);
+        assert_eq!(cache.stats.window_summary_repeats, 0);
+        assert_eq!(cache.repeated_window(6, WINDOW_UNIT, 4096, 9), Some(1));
+        assert_eq!(cache.stats.window_summary_repeats, 1);
+        assert_eq!(cache.stats.window_summary_replacements, 1);
+        assert_eq!((cache.stats.evictions, cache.stats.window_displacements), (0, 0));
+        cache.clear();
+        let combined = cache.stats.plus(cache.stats);
+        assert!(combined.to_string().contains("window_summary_repeats=2 window_summary_replacements=2"));
+        let full = ReadCacheStats {
+            window_summary_repeats: u64::MAX,
+            window_summary_replacements: u64::MAX,
+            ..ReadCacheStats::default()
+        };
+        assert_eq!(full.plus(combined).window_summary_repeats, u64::MAX);
+        assert_eq!(full.plus(combined).window_summary_replacements, u64::MAX);
     }
 
     #[test]

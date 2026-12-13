@@ -1387,3 +1387,27 @@ Proof.
 Qed.
 Print Assumptions vacancy_is_empty.
 Print Assumptions fallback_only_when_full.
+
+(* Taking a summary supplies a vacancy before saving another. Only the
+   immediate repeat is counted, not a later match in the detailed rows. *)
+Definition summary_events (taken matched save full : bool) :=
+  (taken && matched, save && full && negb taken).
+Theorem summary_events_disjoint taken matched save full :
+  andb (fst (summary_events taken matched save full))
+       (snd (summary_events taken matched save full)) = false.
+Proof. destruct taken, matched, save, full; reflexivity. Qed.
+Theorem summary_repeats_require_match taken matched save full :
+  fst (summary_events taken matched save full) = true ->
+  taken = true /\ matched = true.
+Proof. apply andb_true_iff. Qed.
+Theorem summary_replacement_requires_full taken matched save full :
+  snd (summary_events taken matched save full) = true ->
+  taken = false /\ save = true /\ full = true.
+Proof. destruct taken, save, full; simpl; intuition discriminate. Qed.
+Theorem summary_activity_merge cap m n a b :
+  a <= m -> b <= n -> Nat.min cap (a + b) <= Nat.min cap (m + n).
+Proof. lia. Qed.
+Print Assumptions summary_events_disjoint.
+Print Assumptions summary_repeats_require_match.
+Print Assumptions summary_replacement_requires_full.
+Print Assumptions summary_activity_merge.

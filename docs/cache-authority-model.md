@@ -519,6 +519,22 @@ Keep the existing size and generation checks before caching. Finalized
 ranges still use the block volume, with zeros for unwritten extents and
 internal holes. Check flushed data at the mapped physical offset.
 
+### Distinguish summary reuse from payload hits
+
+At `tidefs/tidefs@938706da7`, the owner could recognize a returning
+window from a short summary, but status didn't show whether the summary
+helped or another file replaced it. Count `window_summary_repeats` only
+on the miss that restores a summary and matches the range and generation.
+A later match in the detailed history does not count again. Count
+`window_summary_replacements` only when storing a departing history
+requires overwriting an occupied slot. Taking a summary frees a slot,
+so a repeat and a replacement cannot come from the same probe.
+
+Use the existing saturating activity totals for the Pool and its active
+datasets. Neither event changes the cache hit count or payload charge.
+Check the first twelve files, a thirteenth and the second pass. Keep
+status work and extra locks off the read path.
+
 ### Recognize a return after four other files miss
 
 At `tidefs/tidefs@b81bd0409`, reading the same window from each of five

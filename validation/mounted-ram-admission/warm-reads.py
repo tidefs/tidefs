@@ -178,6 +178,28 @@ def compare_rotation(pool, other, mode):
             print(json.dumps(dict(run=run, fs=name, activity=delta, count=count, files=files,
                                   elapsed_ns=elapsed, reopens_per_second=round(count * 1e9 / elapsed),
                                   reopen_p95_ns=sorted(durations)[(95 * count - 1) // 100])), flush=True)
+    if mode == 'rotate-stats':
+        def check_summaries(replaced):
+            cache = pool.status()['mounted_read_cache']
+            [row] = cache['datasets']
+            expected = dict(window_summary_repeats=files, window_summary_replacements=replaced,
+                            evictions=0, window_displacements=0)
+            for counters in (cache['activity'], row['mount_activity']):
+                assert all(counters[key] == value for key, value in expected.items()), counters
+            text = pool.status(text=True).splitlines()
+            for label in ('activity since import:', 'active mounts:'):
+                [line] = [line for line in text if label in line]
+                assert all(f'{key}={value}' in line.split() for key, value in expected.items()), line
+            print('Summary counters:', expected, flush=True)
+            return cache['residency']
+
+        resident = check_summaries(0)
+        # The seed file has not participated in this rotation. Its first
+        # read displaces a summary without replacing any resident window.
+        with pool.file.open('rb', buffering=0) as reader:
+            os.posix_fadvise(reader.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
+            assert os.pread(reader.fileno(), PAGE, OFFSETS[0]) == EXPECTED[0]
+        assert check_summaries(1) == resident
     changed, offset, original = paths[0][1][1]
     with changed.open('r+b', buffering=0) as writer:
         assert os.pwrite(writer.fileno(), b'new', offset) == 3
@@ -607,7 +629,7 @@ if __name__ == '__main__':
                                           'batch32', 'batch128', 'batch-stats', 'batch-mixed-before',
                                           'batch-mixed', 'batch-reverse', 'batch-group-before',
                                           'batch-group', 'batch-group-reverse', 'rotate', 'rotate-before',
-                                          'rotate-five', 'rotate-five-before'),
+                                          'rotate-five', 'rotate-five-before', 'rotate-stats'),
                       help='repeat pages as UID/GID 65534, or reopen for larger reads as root')
     mode.add_argument('--reopen', choices=('owner', 'kernel', 'attrs-before', 'attrs', 'getattr'),
                       help='check who serves clean reopens on a read-only import')
