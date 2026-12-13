@@ -578,10 +578,42 @@ fn foreground_import_refuses_a_fifo_at_the_label_agreement_reopen() {
 }
 
 #[test]
+fn foreground_import_checks_mountpoint_bytes_before_member_discovery() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let work = tempfile::tempdir().unwrap();
+    let invalid = work.path().join(OsStr::from_bytes(b"mount-\xff"));
+    let exact = work.path().join("mount-\u{fffd}");
+    fs::create_dir(&invalid).unwrap();
+    fs::create_dir(&exact).unwrap();
+    let absent = work.path().join("missing-member.img");
+    let import = |path: &Path| {
+        ctl().args(["pool", "import", "exact-mountpoint", "--foreground", "--mountpoint"])
+            .arg(path).arg("--devices").arg(&absent).output().unwrap()
+    };
+    let refused = import(&invalid);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    let diagnostic = String::from_utf8(refused.stderr).unwrap();
+    assert!(diagnostic.contains("not valid UTF-8"), "{diagnostic}");
+    assert!(diagnostic.to_lowercase().contains(r"mount-\xff"), "{diagnostic}");
+    assert!(!diagnostic.contains("missing-member.img"), "{diagnostic}");
+
+    let control = import(&exact);
+    assert_eq!(control.status.code(), Some(1), "{control:?}");
+    assert!(String::from_utf8_lossy(&control.stderr).contains("missing-member.img"), "{control:?}");
+    assert!(fs::read_dir(&invalid).unwrap().next().is_none());
+    assert!(fs::read_dir(&exact).unwrap().next().is_none());
+    assert!(!absent.exists());
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn supervised_import_exits_only_after_external_unmount_or_export() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "supervised-import");
+    pool.mount = work.path().join("supervised-mount-\u{fffd}");
     let created = json(pool.create().arg("--no-mount"));
     let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
     let runtime_dir = Path::new("/run/tidefs/pools").join(&uuid);

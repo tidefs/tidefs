@@ -1096,6 +1096,11 @@ fn handle_pool_import(
         );
     };
 
+    let exact_mountpoint = mountpoint.as_ref().map(|path| {
+        path.to_str().unwrap_or_else(|| {
+            exit_pool_import_error(&pool_name, json, &format!("mountpoint {path:?} is not valid UTF-8"));
+        })
+    });
     if foreground {
         if !no_mount && mountpoint.is_none() {
             eprintln!("tidefsctl pool import: --foreground requires --mountpoint or --no-mount");
@@ -1111,10 +1116,7 @@ fn handle_pool_import(
     }
 
     let mut owner_args = live_args;
-    if let Some(path) = mountpoint.as_ref() {
-        let exact = path.to_str().unwrap_or_else(|| {
-            exit_pool_import_error(&pool_name, json, &format!("mountpoint {path:?} is not valid UTF-8"));
-        });
+    if let Some(exact) = exact_mountpoint {
         owner_args.0.insert("mountpoint".into(), LivePoolAdminArg::String(exact.to_owned()));
     }
     owner_args.0.insert(

@@ -3129,10 +3129,12 @@ now refuses the unrepresentable path without an owner receipt. The exact
 valid path still reuses the owner, and the mounted file survives export
 and reimport.
 
-**Taken — snajpagent ba0690, exact mountpoints in foreground Pool import.**
-Apply the existing background mountpoint encoding check before foreground
-import scans or activates members. Verify the refusal on Linux and keep
-an exact UTF-8 mount and owner reuse working.
+**Foreground Pool import checks mountpoint encoding before discovery.**
+On Linux, foreground import previously attempted to open a member before
+rejecting an unrepresentable mountpoint. Foreground and background now share
+the UTF-8 argument check. Two distinct test directories stayed unchanged;
+a valid UTF-8 path with the literal replacement character mounted and its
+data reopened, and background exact-path owner reuse still passed.
 
 **Userspace Pool import refuses unsupported options before owner reuse.**
 Previously, a running owner reported success despite a custom lock directory
