@@ -8954,11 +8954,19 @@ reopened with exact data, hole placement and EOF. The repaired
 [encoder hold](../validation/local-write-preparation/README.md) let the root
 sync during the held child encoder in the no-truncate control.
 
-**Taken — snajpagent, sparse FUSE size `SETATTR` publication:** identify
-which commit decision materializes a pending write during `ftruncate` on a
-named local mount. The detached `fsync` candidate did not reach the encoder
-and stays off `master`. Preserve size change admission, acknowledgement
-order, and rollback and reopen behavior.
+The named child inherits the filesystem engine's immediate-commit default.
+The ordinary root mount explicitly selects deferred commits instead. A
+stack trace on the same build put the child's payload write below
+`truncate_file_by_inode_with_target` → `commit_mutation` → checkpoint
+preparation, before the separate attribute update. The matched root-mount
+run wrote the payload during `fsync`, and cold reopen passed the same
+byte, hole and EOF checks. This is a difference in the observed checkpoint
+boundary, not a power-loss qualification or a timing comparison.
+
+The `fsync`-only candidate stays off `master`. For a named mount, any future
+change must preserve which truncate and prior-write states survive a cut
+before and after the reply, or explicitly revise that contract. Test that
+boundary and admission rollback before moving preparation off the Pool owner.
 
 **Sparse growth from zero in mounted FUSE writeback:** preparation charges
 only touched chunks. On Linux root fsync finished during the held empty
