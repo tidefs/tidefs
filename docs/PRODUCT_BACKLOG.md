@@ -34483,6 +34483,16 @@ owner loss and explicit media edits, not physical power loss. Evidence SHA-256:
 `2b4ea47c1c59eba177fc29c4ff83ae574be69469297c1f4136490a5a6d7c020b`,
 `326fc26b1b093bf23a6063e458b7ce0c3f35c0059d4f849f971cc8c346e91c3f`.
 
+**Taken — session three, funded batching for stock singleton volume release.**
+Use the existing checked raw retirement batch for eligible released-volume
+cursor work during an administrative operation or writable reopen, instead
+of submitting each object as a separate deletion. Keep read-only open,
+block acknowledgement and the on-disk format unchanged. Compare a real
+raw single-member destroy/reuse and interruption with the serial control;
+verify surviving volume, snapshot, and filesystem bytes, no cursor advance
+past a held read, and bounded clean refusal under pressure. Independent of
+the overwrite arena, FUSE file admission and rebake retirement debt.
+
 <a id="shared-inline-batch-rejected"></a>
 **The bounded inline fold misses the shared-owner write gate.** Private
 `f2f0c6a4c` acknowledged a 4 KiB overwrite after one pair barrier while
