@@ -722,3 +722,45 @@ Proof. unfold layout_entries. now rewrite filter_app, length_app. Qed.
 Print Assumptions resident_entries_partition.
 Print Assumptions window_entries_recover_total.
 Print Assumptions include_live_window_entries.
+
+(* Slots in file order. Two distinct nonempty hits select the survivors;
+   a fill puts the new range behind both of them. *)
+Inductive third := LowSlot | MiddleSlot | HighSlot.
+Definition promote_third (recent : third * third) (hit : third) :=
+  match fst recent, hit with
+  | LowSlot, LowSlot | MiddleSlot, MiddleSlot | HighSlot, HighSlot => recent
+  | _, _ => (hit, fst recent)
+  end.
+Theorem two_hits_select_survivors recent a b :
+  a <> b -> promote_third (promote_third recent a) b = (b, a).
+Proof. destruct recent as [[] old], a, b; intro H; try contradiction; reflexivity. Qed.
+
+Definition replace_third (incoming : third) (left right fresh : list nat) :=
+  match incoming with
+  | LowSlot => fresh ++ left ++ right
+  | MiddleSlot => left ++ fresh ++ right
+  | HighSlot => left ++ right ++ fresh
+  end.
+Theorem replace_third_preserves_survivors incoming left right fresh n :
+  length left = n -> length right = n -> length fresh = n ->
+  let packed := replace_third incoming left right fresh in
+  let low := firstn n packed in
+  let mid := firstn n (skipn n packed) in
+  let high := skipn n (skipn n packed) in
+  length packed = 3 * n /\
+  match incoming with
+  | LowSlot => (low, mid, high) = (fresh, left, right)
+  | MiddleSlot => (low, mid, high) = (left, fresh, right)
+  | HighSlot => (low, mid, high) = (left, right, fresh)
+  end.
+Proof.
+  intros L R F. destruct incoming; cbn zeta; unfold replace_third.
+  - pose proof (packed_windows_keep_exact_bytes fresh left right n F L R) as H.
+    cbn zeta in H. destruct H as [N [A [B C]]]. now rewrite N, A, B, C.
+  - pose proof (packed_windows_keep_exact_bytes left fresh right n L F R) as H.
+    cbn zeta in H. destruct H as [N [A [B C]]]. now rewrite N, A, B, C.
+  - pose proof (packed_windows_keep_exact_bytes left right fresh n L R F) as H.
+    cbn zeta in H. destruct H as [N [A [B C]]]. now rewrite N, A, B, C.
+Qed.
+Print Assumptions two_hits_select_survivors.
+Print Assumptions replace_third_preserves_survivors.

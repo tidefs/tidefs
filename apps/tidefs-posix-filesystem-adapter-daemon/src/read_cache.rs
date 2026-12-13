@@ -260,10 +260,49 @@ enum CopyLayout {
     // Encode the preferred half in the layout byte, not a larger slot.
     PairPreferLower,
     PairPreferHigher,
-    Triple,
+    // The last two distinct hit positions, newest first. The remaining
+    // position is cold. All six orders fit in the existing layout byte.
+    LowMiddle,
+    MiddleLow,
+    LowHigh,
+    HighLow,
+    MiddleHigh,
+    HighMiddle,
 }
 
 impl CopyLayout {
+    fn triple_order(self) -> Option<[usize; 3]> {
+        Some(match self {
+            Self::LowMiddle => [0, 1, 2],
+            Self::MiddleLow => [1, 0, 2],
+            Self::LowHigh => [0, 2, 1],
+            Self::HighLow => [2, 0, 1],
+            Self::MiddleHigh => [1, 2, 0],
+            Self::HighMiddle => [2, 1, 0],
+            _ => return None,
+        })
+    }
+
+    fn triple(cold: usize, prefer_lower: bool) -> Self {
+        match (cold, prefer_lower) {
+            (0, true) => Self::MiddleHigh,
+            (0, false) => Self::HighMiddle,
+            (1, true) => Self::LowHigh,
+            (1, false) => Self::HighLow,
+            (_, true) => Self::LowMiddle,
+            (_, false) => Self::MiddleLow,
+        }
+    }
+
+    fn promote(self, slot: usize) -> Self {
+        let Some([hot, warm, cold]) = self.triple_order() else { return self; };
+        if slot == hot {
+            self
+        } else {
+            Self::triple(if slot == warm { cold } else { warm }, slot < hot)
+        }
+    }
+
     fn paired(self) -> bool {
         matches!(self, Self::PairPreferLower | Self::PairPreferHigher)
     }
@@ -309,18 +348,13 @@ impl ReadCacheEntry {
 
     // Pack the two distances in the same space as a pair's back_pages.
     // Return the new highest page, packed gaps and byte insertion point.
-    fn triple_plan(&self, page: u32, len: usize) -> Option<(u32, u16, usize)> {
-        if self.bytes.len() != len.checked_mul(2)? || len == 0 {
-            return None;
-        }
-        let low = self.lower_page()?;
-        let high = self.page;
+    fn triple_plan(low: u32, high: u32, page: u32, len: usize) -> Option<(u32, u16, usize)> {
         let (a, b, c, at) = if page < low {
             (page, low, high, 0)
         } else if page < high {
             (low, page, high, len)
         } else {
-            (low, high, page, self.bytes.len())
+            (low, high, page, 2 * len)
         };
         let left = u8::try_from(b - a).ok()?;
         let right = u8::try_from(c - b).ok()?;
@@ -330,23 +364,54 @@ impl ReadCacheEntry {
         Some((c, u16::from_be_bytes([left, right]), at))
     }
 
-    fn triple_source(&self, offset: u64) -> Option<(u64, &[u8])> {
+    fn triple_pages(&self) -> Option<[u32; 3]> {
         let [left, right] = self.back_pages.to_be_bytes();
-        let high = u64::from(self.page) * WINDOW_UNIT;
-        let middle = high.checked_sub(u64::from(right) * WINDOW_UNIT)?;
-        let low = middle.checked_sub(u64::from(left) * WINDOW_UNIT)?;
+        let middle = self.page.checked_sub(u32::from(right))?;
+        Some([middle.checked_sub(u32::from(left))?, middle, self.page])
+    }
+
+    fn triple_source(&self, offset: u64) -> Option<(u64, &[u8], usize)> {
+        let [low, middle, high] = self.triple_pages()?.map(|p| u64::from(p) * WINDOW_UNIT);
         let len = self.bytes.len() / 3;
         if offset >= high {
-            return Some((high, &self.bytes[2 * len..]));
+            return Some((high, &self.bytes[2 * len..], 2));
         }
         let end = if middle + len as u64 == high { 3 * len } else { 2 * len };
         if offset >= middle {
-            Some((middle, &self.bytes[len..end]))
+            Some((middle, &self.bytes[len..end], 1))
         } else if low + len as u64 == middle {
-            Some((low, &self.bytes[..end]))
+            Some((low, &self.bytes[..end], 0))
         } else {
-            Some((low, &self.bytes[..len]))
+            Some((low, &self.bytes[..len], 0))
         }
+    }
+
+    fn replace_third(&mut self, page: u32, data: &[u8]) -> Option<bool> {
+        let len = data.len();
+        if len == 0 || len.checked_mul(3)? != self.bytes.len() {
+            return None;
+        }
+        let [hot, warm, cold] = self.layout.triple_order()?;
+        let pages = self.triple_pages()?;
+        if let Some(slot) = pages.iter().position(|&p| p == page) {
+            // Another reader already installed this window during the miss.
+            self.bytes[slot * len..(slot + 1) * len].copy_from_slice(data);
+            return Some(true);
+        }
+        let low = pages[hot.min(warm)];
+        let high = pages[hot.max(warm)];
+        let (highest, gaps, at) = Self::triple_plan(low, high, page, len)?;
+        let from = cold * len;
+        if at < from {
+            self.bytes.copy_within(at..from, at + len);
+        } else if at > from {
+            self.bytes.copy_within(from + len..at + len, from);
+        }
+        self.bytes[at..at + len].copy_from_slice(data);
+        self.page = highest;
+        self.back_pages = gaps;
+        self.layout = CopyLayout::triple(at / len, hot < warm);
+        Some(true)
     }
 
     // Both halves have already been paid for. Preserve the most recently
@@ -489,7 +554,7 @@ impl ReadCache {
                 CopyLayout::PairPreferLower | CopyLayout::PairPreferHigher => {
                     residency.two_window_entries += 1;
                 }
-                CopyLayout::Triple => residency.three_window_entries += 1,
+                _ => residency.three_window_entries += 1,
             }
             // All ranges of an entry share its eviction decision and charge.
             if entry.layout != CopyLayout::Complete {
@@ -617,19 +682,19 @@ impl ReadCache {
             // Both halves share a generation. Join them for coverage only
             // when the lower range ends at the higher file offset.
             let lower_half = offset < base;
-            let (base, source) = if entry.layout.paired() {
+            let (base, source, slot) = if entry.layout.paired() {
                 let (lower, higher) = entry.bytes.split_at(entry.bytes.len() / 2);
                 if lower_half {
                     let start = u64::from(entry.lower_page()?) * WINDOW_UNIT;
                     let contiguous = start.checked_add(lower.len() as u64) == Some(base);
-                    (start, if contiguous { entry.bytes.as_ref() } else { lower })
+                    (start, if contiguous { entry.bytes.as_ref() } else { lower }, 0)
                 } else {
-                    (base, higher)
+                    (base, higher, 1)
                 }
-            } else if entry.layout == CopyLayout::Triple {
-                entry.triple_source(offset)?
+            } else if matches!(entry.layout, CopyLayout::Window | CopyLayout::Complete) {
+                (base, entry.bytes.as_ref(), 0)
             } else {
-                (base, entry.bytes.as_ref())
+                entry.triple_source(offset)?
             };
             let start = usize::try_from(offset.checked_sub(base)?).ok()?;
             let end = start.checked_add(size as usize)?;
@@ -644,6 +709,8 @@ impl ReadCache {
             if served != 0 {
                 if entry.layout.paired() {
                     entry.layout = CopyLayout::pair(lower_half);
+                } else if !matches!(entry.layout, CopyLayout::Window | CopyLayout::Complete) {
+                    entry.layout = entry.layout.promote(slot);
                 }
                 entry.record_hit();
             }
@@ -767,12 +834,20 @@ impl ReadCache {
             if !cycle {
                 return entry.replace_partner(page, data);
             }
-            let Some((high, gaps, at)) = entry.triple_plan(page, len) else {
+            if len == 0 || entry.bytes.len() != len.checked_mul(2)? {
+                return None;
+            }
+            let low = entry.lower_page()?;
+            let Some((high, gaps, at)) = ReadCacheEntry::triple_plan(low, entry.page, page, len) else {
                 return entry.replace_partner(page, data);
             };
-            (high, gaps, at, CopyLayout::Triple)
+            let layout = CopyLayout::triple(at / len, entry.layout == CopyLayout::PairPreferLower);
+            (high, gaps, at, layout)
         } else {
-            if entry.layout != CopyLayout::Window || entry.bytes.len() != len {
+            if entry.layout != CopyLayout::Window {
+                return entry.replace_third(page, data);
+            }
+            if entry.bytes.len() != len {
                 return None;
             }
             let distance = pair_distance(page, entry.page, len as u64)?;
@@ -1345,6 +1420,58 @@ mod tests {
             assert_eq!(cache.used_bytes(), 0);
             assert_eq!(cache.repeated_window(1, WINDOW_UNIT, 4096, 9), None);
         }
+    }
+
+    #[test]
+    fn triple_turnover_keeps_two_distinct_hits_in_every_order() {
+        let pages = [3_u32, 7, 11];
+        let start = |page: u32| u64::from(page) * WINDOW_UNIT;
+        for a in pages {
+            for b in pages.into_iter().filter(|&p| p != a) {
+                let dropped = pages.into_iter().find(|&p| p != a && p != b).unwrap();
+                for next in [1, 5, 9, 13] {
+                    let mut cache = interior_cycle(pages, 12288);
+                    let address = cache.data[&1].bytes.as_ptr();
+                    for p in [a, b, b] {
+                        assert_eq!(cache.get_through_eof(1, start(p), 1, 9), Some(vec![p as u8]));
+                    }
+                    assert_eq!(cache.get_through_eof(1, start(dropped), 4097, 9), None);
+                    cache.fill(1, Some(next), &[next as u8; 4096], 9);
+                    assert_eq!(cache.used_bytes(), 12288);
+                    assert_eq!(cache.data[&1].bytes.as_ptr(), address);
+                    assert_eq!(cache.data[&1].chances, 2);
+                    assert_eq!(cache.order, [1]);
+                    assert_eq!(cache.stats.evictions, 0);
+                    assert_eq!(cache.get_through_eof(1, start(dropped), 1, 9), None);
+                    for p in [a, b, next] {
+                        let expected = vec![p as u8; 4096];
+                        assert_eq!(cache.get_through_eof(1, start(p), 4096, 9), Some(expected));
+                    }
+                    cache.fill(1, Some(15), &[15; 4096], 9);
+                    assert_eq!(cache.get_through_eof(1, start(a), 1, 9), None);
+                    for p in [b, next, 15] {
+                        assert_eq!(cache.get_through_eof(1, start(p), 1, 9), Some(vec![p as u8]));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn triple_turnover_checks_coverage_before_moving_bytes() {
+        let mut cache = interior_cycle([4, 5, 6], 12288);
+        let entry = cache.data.get_mut(&1).unwrap();
+        let before = entry.bytes.clone();
+        assert_eq!(entry.replace_third(300, &[8; 4096]), None);
+        assert_eq!(entry.replace_third(0, &[8; 4096]), None);
+        assert_eq!(entry.replace_third(2, &[8; 4095]), None);
+        assert_eq!(entry.bytes, before);
+        assert_eq!(entry.replace_third(5, &[55; 4096]), Some(true));
+        let full = cache.get_through_eof(1, 4 * WINDOW_UNIT, 12288, 9).unwrap();
+        assert_eq!(full, [vec![4; 4096], vec![55; 4096], vec![6; 4096]].concat());
+        cache.fill(1, Some(9), &[9; 4096], 10);
+        assert_eq!(cache.used_bytes(), 4096);
+        assert_eq!(cache.get_through_eof(1, 4 * WINDOW_UNIT, 4096, 10), None);
     }
 
     #[test]

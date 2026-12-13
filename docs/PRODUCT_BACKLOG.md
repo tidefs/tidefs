@@ -19931,9 +19931,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, preserve two hot windows when the third moves.**
-Reuse a funded three-window entry on compatible misses. Check exact bytes,
-replacement order, Pool credit and hit counts with two fixed offsets.
+**A moving third window can reuse its storage.** On a mounted workload
+with [two fixed pages](../validation/mounted-ram-admission/README.md#moving-one-of-three-windows),
+the owner kept both pages and cut misses from 1,732 to 1,152 in 2,880
+reads. Throughput rose 34%, but p95 rose from 659 to 701 µs.
 
 **Pool status shows how many read windows share an entry.** Under
 `mounted_read_cache.residency`, `one_window_entries`, `two_window_entries`

@@ -165,6 +165,45 @@ def compare_cycle(pool, other, expect_hits):
     pool.export()
 
 
+def compare_shift(pool, other, keep):
+    # Start with a three-window cycle. Then change just the third page.
+    warm = (*OFFSETS, 61 * PAGE)
+    pages = (12, 31, 57, 14, 33, 61)
+    pattern = tuple(pos for page in pages for pos in (*OFFSETS, *([page * PAGE] * 3)))
+    expected = tuple(PAYLOAD[pos:pos + PAGE] for pos in pattern)
+    count = 12 * len(pattern)
+    with pool.file.open('rb', buffering=0) as tide, other.open('rb', buffering=0) as zfs:
+        readers = [('fuse', tide.fileno()), ('zfs', zfs.fileno())]
+        for _, fd in readers:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
+            with reader_identity(True):
+                read_batch(fd, True, 6, warm, tuple(PAYLOAD[pos:pos + PAGE] for pos in warm))
+        start = pool.payload_residency(windows=3, window_bytes=3 * PAGE)
+        assert start['three_window_entries'] == 1 and start['zero_chance_bytes'] == 3 * PAGE
+        # Hits give the entry two eviction chances, without changing its charge.
+        hot = dict(start, zero_chance_bytes=0, two_chance_bytes=3 * PAGE)
+        for run in range(4):
+            for name, fd in readers[::1 if run % 2 == 0 else -1]:
+                before = pool.activity() if name == 'fuse' else arc()
+                with reader_identity(True):
+                    result = read_batch(fd, True, count, pattern, expected)
+                after = pool.activity() if name == 'fuse' else arc()
+                changed = {k: v - before[k] for k, v in after.items() if before[k] != v}
+                print(json.dumps(dict(run=run, fs=name, activity=changed, **result)), flush=True)
+                if name == 'zfs':
+                    assert after['demand_data_misses'] == before['demand_data_misses']
+                    assert changed['demand_data_hits'] == count
+                elif keep:
+                    assert changed['window_hits'] == count * 3 // 5
+                    assert changed['misses'] == count * 2 // 5
+                    assert changed['window_fills'] == count // 5
+                    now = pool.payload_residency(windows=3, window_bytes=3 * PAGE)
+                    assert now == hot, (now, hot)
+                else:
+                    assert changed['window_hits'] < count * 3 // 5
+    pool.export()
+
+
 def reopen_batch(path, count):
     durations = [0] * count
     begin = time.perf_counter_ns()
@@ -224,7 +263,7 @@ def compare_reopens(pool, other, expect_owner):
     pool.export()
 
 
-def main(cli, scratch, non_root, reopen, cycle):
+def main(cli, scratch, non_root, reopen, cycle, shift):
     if not __debug__:
         raise ValueError('run with assertions enabled')
     require_private_runtime()
@@ -240,6 +279,10 @@ def main(cli, scratch, non_root, reopen, cycle):
         pool.payload = PAYLOAD
         pool.seed()
         other = stack.enter_context(reference(work, read_only=bool(reopen)))
+        if shift:
+            pool.mount('shift', '--options', 'noatime,allow_other')
+            compare_shift(pool, other, shift == 'retain')
+            return
         if cycle:
             pool.mount('cycle', '--options', 'noatime,allow_other')
             compare_cycle(pool, other, cycle == 'cache')
@@ -257,10 +300,12 @@ if __name__ == '__main__':
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--shift', choices=('control', 'retain'),
+                      help='move one of three ranges as UID/GID 65534')
     mode.add_argument('--cycle', choices=('engine', 'cache'),
                       help='check three interior ranges as UID/GID 65534')
     mode.add_argument('--reopen', choices=('owner', 'kernel'),
                       help='check who serves clean reopens on a read-only import')
     mode.add_argument('--non-root', action='store_true', help='read both open files as UID/GID 65534')
     args = parser.parse_args()
-    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.non_root, args.reopen, args.cycle)
+    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.non_root, args.reopen, args.cycle, args.shift)

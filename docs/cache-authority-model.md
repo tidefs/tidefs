@@ -426,6 +426,16 @@ Each entry contributes its payload length once, regardless of how many
 windows it holds. Only attached mounts contribute to these counts. No
 new work on reads, fills, eviction or invalidation.
 
+At `tidefs/tidefs@b2cca9f09`, filling a new range could discard a
+three-window entry even after hits on two of its windows. Use the layout
+byte to remember the last two distinct starting windows of nonempty
+hits. For a compatible fill, keep those two in file order. Move only the
+bytes between the discarded slot and the insertion point. Give the new
+range the lowest priority until a hit. Keep the payload allocation, Pool
+charge, queue position and eviction chances. If length, generation or
+gaps prevent reuse, fall back to ordinary replacement. Compare the same
+two anchors as the third page moves before, between and after them.
+
 At `tidefs/tidefs@740f3fe61` a refused window could miss for as long
 as a sibling held cold payloads. At `tidefs/tidefs@5cfbe8435`, alternating
 refusals for two files erased each other's demand. Keep four inline

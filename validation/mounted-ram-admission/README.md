@@ -766,6 +766,40 @@ can still replace one half of a compatible pair.
 | Before, two | TideFS paired | 10879.5 | 105.6030 | 351.584, 369.304, 376.636, 376.331, 376.655, 385.874, 397.088, 341.877 | 11650, 11091, 10875, 10884, 10875, 10615, 10315, 11981 | 93.587, 109.861, 108.139, 102.926, 103.067, 109.922, 120.098, 87.594 |
 | After, two | TideFS paired | 10972.0 | 106.1770 | 393.826, 381.231, 362.107, 365.698, 386.932, 441.527, 364.345, 347.373 | 10401, 10744, 11312, 11200, 10586, 9277, 11242, 11791 | 122.567, 111.740, 98.401, 100.875, 110.461, 117.439, 101.893, 92.057 |
 
+### Moving one of three windows
+
+Across 2,880 reads of 4 KiB each, the owner served 1,728 hits instead
+of 1,148. Median throughput rose from 2,395.5 to 3,208 reads/s. Median
+p95 latency rose from 659 to 701 µs. OpenZFS reached 86,485 reads/s in
+the comparison with the new build. With all three offsets fixed, the
+TideFS builds differed by less than 1% in median throughput.
+
+Run `warm-reads.py` in the same private guest setup as the three-window
+comparison. Use `--shift control` for `tidefs/tidefs@b2cca9f09` and
+`--shift retain` for the new build, then repeat in reverse order. Warm
+pages 23, 37 and 61 twice. Read pages 23 and 37 once each, then read
+a third page three times. Move that page through 12, 31, 57, 14, 33 and
+61. Repeat the sequence 12 times per batch. Alternate filesystem order
+across four batches. Verify every read as UID/GID 65534 after advising
+`DONTNEED` for the requested page. Check status outside the timers.
+
+The new build hit both fixed pages. The moving page missed twice, then
+hit. Each batch produced 216 hits and 72 fills at the same charge. The
+owner reused the 12 KiB buffer and shifted up to 8 KiB inside it to
+keep the windows in file order. The paired fixed-offset control ran
+separate TideFS Pools in alternating order. Warm pages 23, 37 and 61
+nine reads in total, then run 63 untimed reads and 4,095 timed reads
+per batch. Check that the owner served all timed reads from the cache.
+
+| Build, case | Filesystem | Median reads/s | Median p95 µs | Batch ms, runs 1–8 | Reads/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---:|---|---|---|
+| Before, moving | TideFS FUSE | 2395.5 | 659.3185 | 149.952, 141.793, 144.366, 141.864, 150.601, 151.258, 158.752, 156.402 | 2401, 2539, 2494, 2538, 2390, 2380, 2268, 2302 | 665.351, 614.955, 636.090, 621.572, 659.449, 659.188, 734.758, 708.462 |
+| Before, moving | OpenZFS | 87152.5 | 19.8840 | 3.751, 3.907, 3.998, 4.088, 5.488, 4.345, 5.402, 4.174 | 95963, 92137, 90045, 88065, 65599, 82857, 66642, 86240 | 13.103, 17.618, 19.233, 19.711, 21.896, 20.057, 20.698, 20.396 |
+| After, moving | TideFS FUSE | 3208.0 | 701.4840 | 119.639, 115.153, 101.959, 101.620, 108.136, 109.430, 117.986, 129.911 | 3009, 3126, 3531, 3543, 3329, 3290, 3051, 2771 | 881.804, 757.390, 580.734, 578.387, 643.101, 645.578, 929.687, 959.590 |
+| After, moving | OpenZFS | 86485.0 | 16.5070 | 4.252, 4.077, 3.880, 3.839, 4.338, 4.522, 4.901, 3.855 | 84661, 88309, 92781, 93770, 82993, 79615, 73451, 93379 | 13.368, 17.672, 14.758, 19.727, 17.425, 15.589, 20.206, 14.967 |
+| Before, fixed | TideFS paired | 12260.0 | 83.7425 | 335.184, 327.666, 325.982, 402.137, 329.642, 348.381, 332.837, 339.530 | 12217, 12497, 12562, 10183, 12423, 11754, 12303, 12061 | 83.929, 83.138, 81.660, 103.168, 83.556, 79.980, 84.901, 85.474 |
+| After, fixed | TideFS paired | 12240.0 | 86.4955 | 344.657, 328.280, 334.935, 334.179, 333.267, 338.958, 332.810, 352.398 | 11881, 12474, 12226, 12254, 12287, 12081, 12304, 11620 | 87.197, 81.990, 87.831, 88.224, 82.479, 85.794, 85.423, 93.321 |
+
 ## Compare retention under a synced writer
 
 Run `compare.py` in the same private mount namespace and tmpfs as `run.py`:

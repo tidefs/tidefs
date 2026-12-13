@@ -332,6 +332,11 @@ apart. The third range needs fresh credit. Otherwise the daemon can
 replace one half of a compatible pair in place. It keeps the half that
 served the last nonempty hit. This replacement needs no extra credit.
 
+When one of three ranges moves, the daemon can reuse the same storage.
+It keeps the two distinct windows where the last nonempty hits started.
+The new range must still fit the length, generation and distance limits.
+A fill alone doesn't give it priority over the two retained windows.
+
 The start must be 4 KiB aligned and below 16 TiB. A cached header
 starts at zero but cannot establish the file size. Requests outside
 the cached ranges go back to the filesystem. Windows and whole
