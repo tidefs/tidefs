@@ -8065,10 +8065,25 @@ long sibling entries. The native single-link `fsync` control passed.
 Evidence: `m3-signed-pending-alias.0KG00r`, SHA-256
 `84368f7904ee21ac5ebf12b5e6507c0a83ee4a7488b386f8e68d05385e556e56`.
 
-**Taken — session b851, signed install with combined alias unlink.**
-Build the `tidefs/tidefs@149c5fa8f` release closure, install it into an
-empty disconnected receiver, and repeat the native/FUSE crash and readback
-matrix with its exact runtime and Linux kernel.
+**Signed install passes native alias unlink with an acknowledged overwrite.**
+The exact `tidefs/tidefs@149c5fa8f` package installed all 28 closure
+paths into an empty disconnected receiver and rejected eight invalid
+bundles. Its Linux 7.3.8 kernel and byte-matched native module passed
+all 172 boots. Nonfinal unlink after `fdatasync` took one selector
+transition. A cut before selection kept both names and the acknowledged
+byte; exact repair removed just the alias. Damaged prepares were refused
+without writes. Cold native and FUSE readback agreed, and a later write
+survived reuse of the covered journal. The standard M2 emulated cut,
+M3 FUSE descriptor checks, and native block mixed-height recovery also
+passed. No physical power loss or performance acceptance is claimed.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `bdad7968d1a2b133eb1c6bdc4ab9c6c6bb045ef1d84f5f2605725d25688ec24a` |
+| Native VFS module | `f6f97800eac2810817e574ac8c8d1ed1b9f1c827259aa6226846f81f1186150a` |
+| Signed manifest | `c02891f33903f95fd1bb5ac74d59ba1a803135ec3b49eef0be545ceb5668e6bc` |
+| Archived export (71,916,997 bytes) | `de853330b6a77fb8f7aa550607814ce4ab73df3010827ac55d4ab9a1a5170988` |
+| Evidence manifest, `m3-offline-pending-alias.kExboB` | `1952aad35a42bfcebd81955130b135a88e50fb1b3636301af64ad197f0453cfc` |
 
 **Native alias unlink preserves its acknowledged overwrite in one publication.**
 After `O_DSYNC` and `fdatasync`, the rebuilt native VFS module matched ext4
