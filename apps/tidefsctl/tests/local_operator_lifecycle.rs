@@ -3426,6 +3426,83 @@ fn offline_volume_clone_resolves_both_operands_before_activation() {
 }
 
 #[test]
+#[ignore = "requires strace and writable TideFS runtime directories"]
+fn offline_volume_clone_mutations_admit_the_target_before_writes() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "clone-change-admission");
+    File::options().write(true).open(&pool.member).unwrap().set_len(64 << 20).unwrap();
+    let created = json(pool.create().arg("--no-mount"));
+    let volume = format!("{}/source", pool.name);
+    let snapshot = format!("{volume}@base");
+    let promoted = format!("{}/promoted", pool.name);
+    let deleted = format!("{}/deleted", pool.name);
+    let missing = format!("{}/missing", pool.name);
+    let offline = |args: &[&str]| {
+        ctl().args(args).arg("--devices").arg(&pool.member).output().unwrap()
+    };
+    success(offline(&["volume", "create", &volume, "--size", "1MiB"]));
+    success(offline(&["snapshot", "create", &snapshot]));
+    for clone in [&promoted, &deleted] {
+        success(offline(&["snapshot", "clone", "create", clone, &snapshot]));
+    }
+    let member_fd = format!("<{}>", pool.member.display());
+    let claim = Path::new("/run/tidefs/import")
+        .join(created["pool_guid"].as_str().unwrap().replace('-', ""));
+    let claim_path = format!("\"{}\"", claim.display());
+    let trace_path = work.path().join("clone-change.trace");
+    let change = |operation, target| {
+        let output = Command::new("strace")
+            .args(["-f", "-yy", "-e", "trace=write,writev,pwrite64,pwritev,pwritev2,rename,renameat,renameat2,unlink,unlinkat", "-o"])
+            .arg(&trace_path).arg(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["snapshot", "clone", operation, target, "--devices"])
+            .arg(&pool.member).output().unwrap();
+        (output, fs::read_to_string(&trace_path).unwrap())
+    };
+    let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
+    let refuse = |operation, target, reason: &str| {
+        let before = digest();
+        let (output, trace) = change(operation, target);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
+        assert!(!trace.contains(&member_fd), "refused clone {operation} wrote to the member: {target}");
+        assert!(!claim.exists());
+        assert_eq!(digest(), before);
+    };
+    for operation in ["promote", "delete"] {
+        refuse(operation, &missing, "not found");
+        refuse(operation, &volume, "not an unpromoted volume clone");
+    }
+    for (operation, target, outcome) in [
+        ("promote", &promoted, "promoted"),
+        ("delete", &deleted, "logically destroyed"),
+    ] {
+        let (output, trace) = change(operation, target);
+        let text = String::from_utf8(success(output)).unwrap();
+        assert!(text.contains(outcome), "{text}");
+        let mut held = false;
+        let mut wrote = false;
+        for row in trace.lines() {
+            if row.contains(&claim_path) && row.ends_with("= 0") {
+                held = row.contains("rename");
+            }
+            if row.contains(&member_fd) {
+                assert!(held, "member write outside import claim: {row}");
+                wrote = true;
+            }
+        }
+        assert!(wrote && !held && !claim.exists());
+    }
+    refuse("delete", &promoted, "not an unpromoted volume clone");
+    success(offline(&["snapshot", "destroy", &snapshot]));
+    let geometry = json(ctl().args(["volume", "get", &promoted, "space.capacity", "--devices"]).arg(&pool.member));
+    assert_eq!(geometry["value"], 1 << 20, "{geometry}");
+    let catalog = json(ctl().args(["dataset", "list", "--pool", &pool.name, "--devices"]).arg(&pool.member));
+    assert!(!catalog["items"].as_array().unwrap().iter().any(|row| row["name"] == deleted), "{catalog}");
+    assert_eq!(json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member))["state"], "EXPORTED");
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn volume_clone_and_property_commands_use_full_dataset_names() {
     let work = tempfile::tempdir().unwrap();
