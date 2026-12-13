@@ -2451,6 +2451,11 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent bb61, local Pool label read errors.** Do not report a
+failed label read as unlabeled media. Verify that `pool scan --devices`
+distinguishes a read failure from a successfully read blank member without
+changing either image. Preserve redundant selection for readable copies.
+
 The table tracks evidence and remaining work for the four README modes. A
 result applies to the installed revision and carrier named in its evidence,
 not to a newer build or another carrier. No row qualifies a release yet.
