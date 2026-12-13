@@ -860,6 +860,9 @@ qualification programs. Extend the linked fixtures where a case is missing.
     guest reads within 8 KiB. Test for fewer small reads at 1 GiB and less
     repeated work at 2 GiB, where both boots still read 1,355 MiB. Keep
     the original deadline and both attachment checks for acceptance.
+    **Taken — session six:** specify the minimum fresh receipt coverage
+    at cold import and how to avoid redundant reads within a pass.
+    Design and model only, no format change or collector implementation.
 - **Clustered:** extend [mounted recovery](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
   and [block recovery](../validation/clustered-ublk-cut/README.md) with the
   same data, policy, transition and fault oracle, plus minority refusal,
