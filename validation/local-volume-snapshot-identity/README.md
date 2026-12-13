@@ -17,6 +17,25 @@ old package. The test then requires all three GUIDs to match. This fixture
 does not qualify filesystem snapshot identity, clustered checkpoints, or
 physical power-loss recovery.
 
+## Integrated Linux run on c7fbe3dd4
+
+All four cases passed with the default Nix package and [runner](run.py)
+from `c7fbe3dd4d979f9b60ec6a2dc8612a1ec4bdde8e`. Each ran on Linux
+`7.0.0-44-generic` with fresh ext4-backed member files, a private mount
+namespace and a fresh `/run/tidefs`. No `tidefsctl` process or ublk disk
+remained after any case. The [offline metadata helper](../../apps/tidefsctl/src/commands/offline_pool.rs)
+left empty directories under `TMPDIR`.
+
+| Case | Result | Log SHA-256 |
+| --- | --- | --- |
+| Default | Three distinct snapshot IDs and the expected rollback bytes after rename | `2d49f436039523cb13dd612377d956e8f584c3853e73ba652bd92f5264ee51ba` |
+| `--promote-mirror` | Both refusals and both volumes' data and IDs after reopen | `6d7a77bb91e1d0227b5cd3578c06f831636b3f1cdc8a932b1b911228a0aea657` |
+| `--rename-boundary mounted` | Refused 256 bytes, accepted 255, restored the saved page | `d33952af519460dda17c897f83097e220d64e11237907fc17b2b83fc418b4218` |
+| `--rename-boundary offline` | Same result with explicit devices | `54005346e8c13e5a67875c885480d623db4630439395c640358dd637d597fd26` |
+
+Installed CLI SHA-256 `a18dc97aceb4e08aec428165e88d896a3eb272feac384d9e827b4b3f580ef031`.
+Runner SHA-256 `4078e6af75efe7d5dc09ac47ecf005dbb6c5bf4f5e859f94aa53ba358f5781d8`.
+
 ## Reopen a promoted clone after deleting its source snapshot
 
 Run the [same fixture](run.py) with `--promote-mirror` in the isolated
