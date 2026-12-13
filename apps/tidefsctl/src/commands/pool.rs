@@ -1613,6 +1613,15 @@ fn handle_pool_integrity_check(
     let config = named_device_pool_config(&device_paths, &pool).unwrap_or_else(|error| {
         exit_offline_integrity_error(&pool, device_paths.len(), json, &error)
     });
+    // A live verifier checks the owner's members, not unused input paths.
+    if config.device_tree.leaf_count() != device_paths.len() {
+        exit_offline_integrity_error(
+            &pool,
+            device_paths.len(),
+            json,
+            "pool integrity-check requires every supplied device to be a selected Pool member",
+        );
+    }
     super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
         "pool",
         "integrity-check",
