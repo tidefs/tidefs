@@ -305,6 +305,22 @@ SHA-256 was `1be7180eab1cb7d6293433ffe127f9ecf5d303dae86d4dfd6fa80eddf54d3804`.
 The interval excludes import and predecessor validation and is not a
 bound on total offline admission time.
 
+## Verify the exported predecessor before reserving receipts
+
+The funded cold-quote fixture now validates the signed predecessor graph
+with the original source read grant. On a fresh 64 MiB Linux loop member,
+one content read covered the nominated chunk but not the predecessor
+graph. With a full grant, corruption in the other chunk also refused.
+Neither attempt changed the selected root, append frontier, write count,
+or receipt reservation. After restoring the injected byte, the funded
+control selected and reopened the successor, exact file, and snapshot.
+This verifies the signed fixture, not an operator command.
+
+The loop cases and the file-backed signed suite ran at
+`tidefs/tidefs@e7a927076` with the change applied. The suite passed 15 cases;
+its injected staging-barrier error case was not run. Log SHA-256:
+`bf7f9807d852ac71b2af6a4c86777ce30b1adbea280734dc42bfdef7ccfe107c`.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.

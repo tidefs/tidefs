@@ -77,6 +77,7 @@ pub(crate) struct PreparedChunkMove {
     source: DatasetRootRef,
     evidence: Vec<(ObjectKey, RawReceiptIdentity)>,
     predecessor: PredecessorRows,
+    checked_predecessor: bool,
     layout: ContentManifestObject,
     old_key: ObjectKey,
     old_receipt: PlacementReceipt,
@@ -116,7 +117,7 @@ impl ExactChunkSource {
         }
         let keyspace = FilesystemObjectKeyspace::new(source.dataset_id);
         let mut evidence = Vec::new();
-        let mut read = |key, metadata| {
+        let mut read = |grant: &mut Grant, key, metadata| {
             if cancelled.load(Ordering::Acquire) {
                 return Err(refuse("rebake source copy cancelled"));
             }
@@ -126,7 +127,7 @@ impl ExactChunkSource {
             evidence.push((key, birth));
             Ok((bytes, receipt))
         };
-        let (bytes, _) = read(source.object_key, true)?;
+        let (bytes, _) = read(grant, source.object_key, true)?;
         let root = decode_root_commit(&bytes)?;
         if blake3::hash(&bytes).as_bytes() != &source.digest
             || root.generation != source.semantic_generation
@@ -134,25 +135,26 @@ impl ExactChunkSource {
         {
             return Err(refuse("invalid or oversized signed rebake predecessor"));
         }
-        let (superblock, signed, _) = read_authenticated_transaction_envelope(&root, auth, keyspace, |part, key| {
+        let (superblock_bytes, signed, _) = read_authenticated_transaction_envelope(&root, auth, keyspace, |part, key| {
             if part == TransactionEnvelopePart::Page {
                 return Err(refuse("rebake source does not read paged manifests"));
             }
-            read(key, true).map(|row| Some(row.0))
+            read(grant, key, true).map(|row| Some(row.0))
         })?;
-        let superblock = decode_candidate_superblock(&root, &superblock)?;
+        let superblock = decode_candidate_superblock(&root, &superblock_bytes)?;
         let signed_row = |key, role| {
             signed.entries.iter().find(|row| row.object_key == key && row.role == role)
                 .ok_or_else(|| refuse("source row missing from signed rebake predecessor"))
         };
         let inode_rows = || signed.entries.iter().enumerate().filter(|(_, row)| row.role == TransactionInode);
         let mut read_inodes = |row: &TransactionManifestEntry| {
-            let (bytes, _) = read(row.object_key, true)?;
+            let (bytes, _) = read(grant, row.object_key, true)?;
             if checksum64(&bytes) != row.checksum {
                 return Err(refuse("source inode checksum differs from signed rebake row"));
             }
             crate::transaction_inodes::decode_object(&bytes)
         };
+        let checked_predecessor = matches!(source_inode, SourceInode::Nomination(_));
         let (inode_position, inode) = match source_inode {
             SourceInode::Mounted(inode, key) => {
                 let (position, row) = inode_rows().find(|(_, row)| row.object_key == key)
@@ -181,7 +183,7 @@ impl ExactChunkSource {
         }
         let layout_key = keyspace.content(inode.inode_id, inode.data_version);
         let expected = signed_row(layout_key, VersionedContent)?;
-        let (layout_bytes, _) = read(layout_key, true)?;
+        let (layout_bytes, _) = read(grant, layout_key, true)?;
         if checksum64(&layout_bytes) != expected.checksum {
             return Err(refuse("source layout differs from signed rebake row"));
         }
@@ -195,7 +197,7 @@ impl ExactChunkSource {
             .ok_or_else(|| refuse("rebake source is a hole"))?;
         let old_key = keyspace.content_chunk(inode.inode_id, row.data_version, chunk_index);
         let expected = signed_row(old_key, VersionedContentChunk)?;
-        let (raw, receipt) = read(old_key, false)?;
+        let (raw, receipt) = read(grant, old_key, false)?;
         if expected.checksum != row.checksum || receipt.generation != row.placement_receipt_generation {
             return Err(refuse("rebake source chunk receipt or signed checksum changed"));
         }
@@ -224,7 +226,7 @@ impl ExactChunkSource {
                     return Err(refuse("rebake superblock row differs from the authenticated root"));
                 }
                 TransactionSnapshotCatalogEntry => {
-                    let (bytes, _) = read(row.object_key, true)?;
+                    let (bytes, _) = read(grant, row.object_key, true)?;
                     if checksum64(&bytes) != row.checksum {
                         return Err(refuse("rebake snapshot checksum differs from signed rows"));
                     }
@@ -240,13 +242,18 @@ impl ExactChunkSource {
         if !signed.entries.iter().any(|row| row.role == TransactionSuperblock) {
             return Err(refuse("rebake superblock row missing from signed rows"));
         }
+        if checked_predecessor {
+            // Reuse the authenticated envelope and the same remaining grant.
+            // Include the inherited observations in the seal's birth check.
+            validate_signed_graph(&root, &superblock, &superblock_bytes, &signed, keyspace, grant, read)?;
+        }
         let predecessor = PredecessorRows { root, superblock, auth, entries: signed.entries, file_span, snapshots };
         let mut next = inode;
         next.data_version = next.data_version.checked_add(1)
             .ok_or_else(|| refuse("rebake data version exhausted"))?;
         let encoded = encode_content_chunk(&next, chunk_index, &decoded.bytes, &ContentCompressionPolicy::off())?;
         Ok(PreparedChunkMove {
-            credit, captured, source, evidence, predecessor, layout, old_key, old_receipt: receipt, encoded,
+            credit, captured, source, evidence, predecessor, checked_predecessor, layout, old_key, old_receipt: receipt, encoded,
             inode: next, chunk_index,
         })
     }
@@ -279,7 +286,13 @@ impl PreparedChunkMove {
         if runtime.pool().raw_primary_store().location_of(head).is_some() {
             return Err(refuse("exported rebake requires an absent intent log head"));
         }
+        if !self.checked_predecessor {
+            return Err(refuse("exported rebake requires a checked predecessor graph"));
+        }
         let prior = &self.predecessor;
+        if prior.superblock.space_counters.reserved_bytes != runtime.filesystem_reserved_bytes(self.source.dataset_id) {
+            return Err(refuse("rebake predecessor reservation disagrees with the Pool ledger"));
+        }
         let generation = prior.successor_generation()?;
         let tx = prior.first_transaction()?;
         let (root, metadata) = prior.encode_successor(&self.inode, tx, generation, self.source.dataset_id)?;
@@ -295,12 +308,15 @@ impl PreparedChunkMove {
 
     pub(crate) fn seal(self, runtime: &mut PoolRuntime) -> Result<StagedChunkMove> {
         let Self { mut credit, captured, source, evidence, mut predecessor, mut layout, old_key, old_receipt, encoded,
-            inode, chunk_index } = self;
+            inode, chunk_index, checked_predecessor } = self;
         if runtime.filesystem_replacement_source(&captured) != Some(source) {
             return Err(refuse("rebake source capture is stale or foreign"));
         }
         if !exact_births_current(runtime.pool(), &evidence) {
             return Err(refuse("rebake source records changed before seal"));
+        }
+        if runtime.pool().is_offline_rebake() && !checked_predecessor {
+            return Err(refuse("exported rebake requires a checked predecessor graph"));
         }
         let keyspace = FilesystemObjectKeyspace::new(source.dataset_id);
         let new_key = keyspace.content_chunk(inode.inode_id, inode.data_version, chunk_index);
@@ -702,6 +718,77 @@ fn refuse(reason: &'static str) -> FileSystemError {
     FileSystemError::CorruptState { reason }
 }
 
+fn validate_signed_graph(
+    root: &RootCommitRecord,
+    superblock: &SuperblockRecord,
+    superblock_bytes: &[u8],
+    manifest: &TransactionManifestRecord,
+    keyspace: FilesystemObjectKeyspace,
+    grant: &mut Grant,
+    mut read: impl FnMut(&mut Grant, ObjectKey, bool) -> Result<(Vec<u8>, PlacementReceipt)>,
+) -> Result<FileSystemState> {
+    // Each signed row needs a body and at least two receipt reads.
+    // The envelope already read the superblock. Charge exact costs at issue.
+    use TransactionManifestObjectRole::*;
+    let (mut metadata_reads, mut content_reads) = (0, 0);
+    for row in &manifest.entries {
+        match row.role {
+            TransactionSuperblock => (),
+            TransactionInode | TransactionDirectory | DirectoryPage
+            | TransactionSnapshotCatalogEntry | TransactionExtentMap => metadata_reads += 1,
+            VersionedContent | VersionedContentChunk => content_reads += 1,
+        }
+    }
+    if grant.metadata.reads < metadata_reads
+        || grant.content.reads < content_reads
+        || grant.control.reads < 2 * (metadata_reads + content_reads)
+    {
+        return Err(refuse("rebake read grant cannot cover signed rows"));
+    }
+    if superblock
+        .inode_allocation_bitmap
+        .iter()
+        .map(|word| u64::from(word.count_ones()))
+        .sum::<u64>()
+        != root.inode_count
+    {
+        return Err(refuse("rebake bitmap differs from the signed inode count"));
+    }
+    let mut objects = BTreeMap::new();
+    for row in &manifest.entries {
+        if let Some(bytes) =
+            validate_pool_transaction_metadata_entry_with(row, root, keyspace, |key, _| {
+                read(grant, key, true).map(|row| row.0)
+            })?
+        {
+            objects.insert(row.object_key, bytes);
+        }
+    }
+    let metadata = MetadataSource::Candidate(&objects);
+    let materialized = load_state_from_superblock_for_content_inspection(
+        metadata,
+        superblock,
+        root.transaction_id,
+        &manifest.entries,
+        keyspace,
+    )?;
+    let signed: BTreeMap<_, _> = manifest
+        .entries
+        .iter()
+        .map(|row| (row.object_key, row))
+        .collect();
+    validate_transaction_manifest_matches_loaded_state_with_content(
+        metadata,
+        root,
+        &materialized,
+        manifest,
+        superblock_bytes,
+        |inode| content_rows(inode, keyspace, &signed, |key| read(grant, key, false)),
+        keyspace,
+    )?;
+    Ok(materialized.state)
+}
+
 impl Validated {
     /// Independent serial diagnostic; never supplies the live worker result.
     pub(crate) fn read_for_diagnosis(
@@ -779,67 +866,10 @@ impl Validated {
                 }
                 read(grant, key, true).map(|row| Some(row.0))
             })?;
-        // Each signed row needs a body and at least two receipt reads.
-        // The envelope already read the superblock. Charge exact costs at issue.
-        use TransactionManifestObjectRole::*;
-        let (mut metadata_reads, mut content_reads) = (0, 0);
-        for row in &manifest.entries {
-            match row.role {
-                TransactionSuperblock => (),
-                TransactionInode | TransactionDirectory | DirectoryPage
-                | TransactionSnapshotCatalogEntry | TransactionExtentMap => metadata_reads += 1,
-                VersionedContent | VersionedContentChunk => content_reads += 1,
-            }
-        }
-        if grant.metadata.reads < metadata_reads
-            || grant.content.reads < content_reads
-            || grant.control.reads < 2 * (metadata_reads + content_reads)
-        {
-            return Err(refuse("rebake read grant cannot cover signed rows"));
-        }
         let superblock = decode_candidate_superblock(&root, &superblock_bytes)?;
-        if superblock
-            .inode_allocation_bitmap
-            .iter()
-            .map(|word| u64::from(word.count_ones()))
-            .sum::<u64>()
-            != root.inode_count
-        {
-            return Err(refuse("rebake bitmap differs from the signed inode count"));
-        }
-        let mut objects = BTreeMap::new();
-        for row in &manifest.entries {
-            if let Some(bytes) =
-                validate_pool_transaction_metadata_entry_with(row, &root, keyspace, |key, _| {
-                    read(grant, key, true).map(|row| row.0)
-                })?
-            {
-                objects.insert(row.object_key, bytes);
-            }
-        }
-        let metadata = MetadataSource::Candidate(&objects);
-        let materialized = load_state_from_superblock_for_content_inspection(
-            metadata,
-            &superblock,
-            root.transaction_id,
-            &manifest.entries,
-            keyspace,
+        let mut state = validate_signed_graph(
+            &root, &superblock, &superblock_bytes, &manifest, keyspace, grant, read,
         )?;
-        let signed: BTreeMap<_, _> = manifest
-            .entries
-            .iter()
-            .map(|row| (row.object_key, row))
-            .collect();
-        validate_transaction_manifest_matches_loaded_state_with_content(
-            metadata,
-            &root,
-            &materialized,
-            &manifest,
-            &superblock_bytes,
-            |inode| content_rows(inode, keyspace, &signed, |key| read(grant, key, false)),
-            keyspace,
-        )?;
-        let mut state = materialized.state;
         state.set_inode_authority_dataset_id(*reference.dataset_id.as_bytes());
         Ok(Self {
             captured,

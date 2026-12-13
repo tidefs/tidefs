@@ -2758,11 +2758,15 @@ mod prior_manifest_tests {
                 let cancelled = AtomicBool::new(false);
                 let frontier = runtime.pool().raw_member_next_records();
                 let writes = runtime.pool().stats().total_write_ops;
+                let mut short_graph = credit();
+                // The selected chunk fits, but the complete predecessor graph does not.
+                short_graph.reads.content.reads = 1;
                 let mut short = credit();
                 // Root, superblock, and manifest fit; the first inode row does not.
                 short.reads.metadata.reads = 3;
                 for (nomination, grant, reason) in [
                     (inode, short, "source read unavailable within rebake grant"),
+                    (inode, short_graph, "rebake read grant cannot cover signed rows"),
                     (InodeId::new(inode.get() + 1), credit(), "rebake source inode is not in the signed predecessor"),
                 ] {
                     let result = ExactChunkSource::capture(&runtime, &captured, grant).unwrap()
@@ -2772,12 +2776,27 @@ mod prior_manifest_tests {
                     assert_eq!(runtime.pool().stats().total_write_ops, writes);
                     assert_eq!(runtime.dataset_root(id), Some(&old_reference));
                 }
+                if case == RebakeCase::ColdQuote {
+                    let inherited = keyspace.content_chunk(inode, old_inode.data_version, 2);
+                    let location = runtime.pool().raw_primary_store().location_of(inherited).unwrap();
+                    let member = std::fs::OpenOptions::new().read(true).write(true)
+                        .open(if file_backed { &held } else { &devices[0] }).unwrap();
+                    let mut byte = [0];
+                    member.read_exact_at(&mut byte, location.payload_offset).unwrap();
+                    member.write_all_at(&[byte[0] ^ 1], location.payload_offset).unwrap();
+                    member.sync_data().unwrap();
+                    let damaged = ExactChunkSource::capture(&runtime, &captured, credit()).unwrap()
+                        .prepare(auth, SourceInode::Nomination(inode), 1, &cancelled);
+                    member.write_all_at(&byte, location.payload_offset).unwrap();
+                    member.sync_data().unwrap();
+                    assert!(matches!(damaged, Err(FileSystemError::Store(_))));
+                    assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+                    assert_eq!(runtime.pool().stats().total_write_ops, writes);
+                    assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                    assert!(!runtime.pool().has_reserved_replacement_generation());
+                }
                 let prepared = ExactChunkSource::capture(&runtime, &captured, credit()).unwrap()
                     .prepare(auth, SourceInode::Nomination(inode), 1, &cancelled).unwrap();
-
-                // Keep full predecessor semantics separate from nomination and
-                // the bounded raw head check at the first write.
-                let (_, root) = crate::recovery::load_canonical_committed_state_for_dataset(&runtime, id, auth).unwrap();
                 let mut marker = ReplacementCommitCredit {
                     read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
                     writes: 1, write_bytes: 4096, data_barriers: 1,
@@ -2801,7 +2820,6 @@ mod prior_manifest_tests {
                     assert_eq!(runtime.dataset_root(id), Some(&old_reference));
                     let log = IntentLog::load_for_dataset(runtime.pool().raw_primary_store(), id).unwrap();
                     assert_eq!(log.len(), 1);
-                    assert!(!intent_log_requires_commit_after(&log, &IntentLogRootAnchor::from_committed_root_summary(&root.summary())));
                     return old_reference;
                 }
                 assert!(!prepared.reserve_cold_receipts(&mut runtime, &mut ReplacementCommitCredit {

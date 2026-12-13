@@ -292,8 +292,16 @@ raw intent head in the retained singleton index. Ordinary raw recovery
 loads only the prefix named by this head; an absent head names none. Refuse
 any present head, even if its entries might already be covered, rather
 than reading or retiring the prefix. This is not a replay check for a
-separate log device or another carrier. The full predecessor semantic load
-still needs a bound before an operator path can claim bounded admission.
+separate log device or another carrier.
+
+Validate the full predecessor graph before the first write. The exported
+fixture reuses the authenticated envelope and the remaining source grant
+with the same graph validator used after staging. It carries the observed
+record identities into the seal and compares the signed reservation with
+the Pool ledger before reserving receipts. The graph walk can reread source
+rows, but pays for each read. A short grant or inherited damage stops the
+move without reserving receipts. This bounds signed graph reads, not total
+import time or inspection of recovery state outside the graph.
 
 Test this path through the real import owner on a disposable Linux
 member. Try it while another owner holds the Pool, and replace the

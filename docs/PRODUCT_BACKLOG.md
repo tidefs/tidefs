@@ -22768,9 +22768,12 @@ retained singleton index. A covered but present head refused on a Linux
 loop member without member I/O, credit use, or log retirement. Cold reopen
 kept the predecessor and the log. The absent-head control selected the move.
 
-**Taken — snajpagent, bound the exported rebake predecessor graph read.**
-Use the signed graph validator and original read grant before receipt
-reservation. Refuse inherited damage without issuing a marker.
+**The exported rebake fixture verifies its predecessor within the read grant.**
+It reuses the authenticated envelope and checks the signed graph before
+receipt reservation, without a separate filesystem load. On a Linux loop
+member, a grant that paid for the nominated chunk but not the full graph
+refused without writes, as did a damaged inherited chunk. The funded
+control selected and reopened. No operator or mounted route changed.
 
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only

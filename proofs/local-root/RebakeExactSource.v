@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith List.
+From Stdlib Require Import Arith Bool Lia List.
 Import ListNotations.
 
 (* One verified chunk supplies bytes for its own slot. A hole (including
@@ -143,3 +143,19 @@ Proof. reflexivity. Qed.
 
 Print Assumptions exported_rebake_admits_no_raw_replay.
 Print Assumptions present_head_refuses_even_if_empty.
+
+(* Source copy and the predecessor graph spend one balance. The graph
+   must verify before the first durable reservation; validation cannot
+   discard the source debit and start from the original balance. *)
+Definition admit_checked_predecessor budget copy_cost graph_cost graph_valid :=
+  graph_valid && (copy_cost <=? budget) && (graph_cost <=? budget - copy_cost).
+
+Theorem admitted_predecessor_spends_one_grant budget copy_cost graph_cost valid :
+  admit_checked_predecessor budget copy_cost graph_cost valid = true ->
+  valid = true /\ copy_cost + graph_cost <= budget.
+Proof.
+  unfold admit_checked_predecessor. rewrite !andb_true_iff, !Nat.leb_le.
+  intros [[Valid Copy] Graph]. split; [exact Valid | lia].
+Qed.
+
+Print Assumptions admitted_predecessor_spends_one_grant.
