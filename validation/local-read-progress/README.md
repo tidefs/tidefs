@@ -65,6 +65,12 @@ For the same clean positioned overwrite on a complete mirror, add
 The unrelated root sync waits on the baseline and completes on the
 candidate; both files must reopen with exact bytes.
 
+Use `--overwrite-admission overwrite-sync-whole --mirror` to stage one
+whole chunk before arming the gate, then hold the peer manifest during
+child `fsync`. The root sync must complete during the hold only on the
+candidate. With `overwrite-sync-partial`, the root sync must still wait.
+Check both files after reopen.
+
 Add `--primary-reader --sibling-writer` to hold the primary overwrite and
 check progress of an attached writer instead.
 

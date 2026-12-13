@@ -324,6 +324,12 @@ admission and recheck the selected dataset, inode version and physical
 births before using the layout. Dirty admission and durable publication
 stay on their existing paths.
 
+For mirrored FUSE sync, a bounded dirty image that covers each touched
+chunk without changing EOF can use the same detached manifest verifier.
+The current dirty extents and the manifest births are checked separately
+before materializing the image. Partial chunks keep the guarded path,
+and fsync still waits for the existing publication and barrier.
+
 Before a bounded mounted or standalone edit, verify both copies of the committed map
 paths and their leaves. The existing limit is two paths and five levels
 below the root. Drop the pins before staging, then recheck the selected
