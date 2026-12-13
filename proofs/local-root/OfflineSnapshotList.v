@@ -186,14 +186,22 @@ Proof. apply Nat.le_min_r. Qed.
 Print Assumptions staged_extract_window_is_bounded.
 Print Assumptions staged_extract_window_stops_at_end.
 
-(* A understood feature bit does not admit a device transform that the
-   userspace snapshot path cannot apply. *)
-Definition route_userspace_snapshot encrypted supported reachable disjoint supplied selected :=
-  negb encrypted && route_explicit_snapshot_with_features supported reachable disjoint supplied selected.
+(* An understood feature bit does not admit an unsupported transform or an
+   invalid layout from the same label selection. Both paths use preflight. *)
+Definition admits_snapshot_media encrypted layout_valid : bool :=
+  negb encrypted && layout_valid.
 
-Theorem unsupported_snapshot_transform_denies_routing supported reachable disjoint supplied selected :
-  route_userspace_snapshot true supported reachable disjoint supplied selected = false.
+Definition route_userspace_snapshot encrypted layout_valid supported reachable disjoint supplied selected :=
+  admits_snapshot_media encrypted layout_valid &&
+    route_explicit_snapshot_with_features supported reachable disjoint supplied selected.
+
+Theorem unsupported_snapshot_transform_denies_routing layout_valid supported reachable disjoint supplied selected :
+  route_userspace_snapshot true layout_valid supported reachable disjoint supplied selected = false.
 Proof. reflexivity. Qed.
+
+Theorem invalid_snapshot_layout_denies_preflight encrypted :
+  admits_snapshot_media encrypted false = false.
+Proof. now destruct encrypted. Qed.
 
 (* An authenticated reference supplies data; an absent or explicit hole
    supplies only zeros. Setting the staged length preserves trailing holes. *)
