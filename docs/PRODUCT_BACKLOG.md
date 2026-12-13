@@ -1320,6 +1320,12 @@ write that the unmoved control refused, and verified live and snapshot
 bytes in a new guest. This does not reclaim packs left by failures after
 admission or make the path operator-accessible.
 
+**Taken — session 926a, mirror roster readback before selection.**
+Measure the canonical target and receipt readbacks within ext4 `generic/047`.
+Separate the repeated reads from the initial prepare prefix, the two ordered
+member barriers and the final selector confirmation. Keep the existing
+validation and recovery checks until the carrier evidence warrants a change.
+
 **Prewriting the guest disks does not close the durable ublk gap.**
 [Two matched Linux rounds](../validation/sustained-mirror-zvol/README.md#prewritten-outer-ext4-images)
 confirmed that writing the outer ext4 extents before the run speeds up
