@@ -9246,7 +9246,7 @@ fn mounted_snapshot_extract_can_publish_inside_its_own_mount() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
-fn live_snapshot_outputs_refuse_two_owners_with_the_same_name() {
+fn live_snapshot_commands_refuse_two_owners_with_the_same_name() {
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
     use tidefs_local_object_store::{pool::PoolRedundancyPolicy, StoreOptions};
 
@@ -9274,9 +9274,7 @@ fn live_snapshot_outputs_refuse_two_owners_with_the_same_name() {
     let second_uuid = prepare(&second, second_bytes);
     assert_ne!(first_uuid, second_uuid);
     let mount = |pool: &mut Pool<'_>, uuid: &str, witness: &[u8]| {
-        // Live send syncs the selected filesystem before encoding.
-        let options: &[&str] = if cfg!(feature = "replication-io") { &[] } else { &["--read-only"] };
-        pool.mount_again(options);
+        pool.mount_again(&[]);
         // Name-only status may observe the first owner during the second
         // import. Wait for this owner to publish and serve its own file.
         let manifest = Path::new("/run/tidefs/pools").join(uuid).join("owner.json");
@@ -9292,7 +9290,18 @@ fn live_snapshot_outputs_refuse_two_owners_with_the_same_name() {
         success(ctl().args(["pool", "export", &pool.name, "--devices"]).arg(&pool.member).output().unwrap());
         assert!(pool.child.take().unwrap().wait().unwrap().success());
     };
-    let target = format!("{}@saved", first.name);
+    let pool_name = first.name.clone();
+    let target = format!("{pool_name}@saved");
+    let candidate = format!("{pool_name}@admission-check");
+    let list = || {
+        let mut command = ctl();
+        command.args(["snapshot", "list", &pool_name]);
+        command
+    };
+    let list_on = |pool: &Pool<'_>| {
+        success(list().arg("--devices").arg(&pool.member).output().unwrap())
+    };
+    let create = || ctl().args(["snapshot", "create", &candidate]).output().unwrap();
     let extract = || {
         let mut command = ctl();
         command.args(["snapshot", "extract", &target, "file"]);
@@ -9300,7 +9309,10 @@ fn live_snapshot_outputs_refuse_two_owners_with_the_same_name() {
     };
     mount(&mut first, &first_uuid, first_bytes);
     assert_eq!(success(extract().output().unwrap()), first_bytes);
+    let first_inventory = list_on(&first);
+    assert_eq!(success(list().output().unwrap()), first_inventory);
     mount(&mut second, &second_uuid, second_bytes);
+    let second_inventory = list_on(&second);
     let assert_ambiguous = |result: Output| {
         assert_eq!(result.status.code(), Some(1), "{result:?}");
         assert!(result.stdout.is_empty(), "{result:?}");
@@ -9308,6 +9320,10 @@ fn live_snapshot_outputs_refuse_two_owners_with_the_same_name() {
         assert!(diagnostic.contains("ambiguous live-owner identity"), "{diagnostic}");
         assert!(diagnostic.contains(&first_uuid) && diagnostic.contains(&second_uuid), "{diagnostic}");
     };
+    assert_ambiguous(list().output().unwrap());
+    assert_ambiguous(create());
+    assert_eq!(list_on(&first), first_inventory);
+    assert_eq!(list_on(&second), second_inventory);
     let destination = work.path().join("ambiguous-output");
     for path in [None, Some(destination.as_path())] {
         let mut command = extract();
@@ -9317,8 +9333,6 @@ fn live_snapshot_outputs_refuse_two_owners_with_the_same_name() {
         assert_ambiguous(command.output().unwrap());
         assert!(!destination.exists());
     }
-    #[cfg(feature = "replication-io")]
-    let pool_name = first.name.clone();
     #[cfg(feature = "replication-io")]
     let send = |destination: &Path| {
         let mut command = ctl();
@@ -9344,6 +9358,10 @@ fn live_snapshot_outputs_refuse_two_owners_with_the_same_name() {
     }
     export(&mut first);
     assert_eq!(success(extract().output().unwrap()), second_bytes);
+    assert_eq!(success(list().output().unwrap()), second_inventory);
+    success(create());
+    let remaining = String::from_utf8(success(list().output().unwrap())).unwrap();
+    assert!(remaining.contains("snapshot 'admission-check'"), "{remaining}");
     #[cfg(feature = "replication-io")]
     {
         let unique = work.path().join("unique-stream");
