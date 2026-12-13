@@ -36663,17 +36663,19 @@ restoring the byte recovered exact data and zeros. The
 keeps fresh map verification as an acceptance condition. No runtime
 or cache policy changed.
 
-**Taken — release the Pool before the receipt read for a staged standalone range (snajpagent).**
-Keep the captured base and staged overlay exact for a single published
-allocation. Verify sibling progress during its held receipt read, guarded
-fallback after receipt damage, and refusal after whole-allocation damage.
+**Standalone staged ranges can release the Pool before reading the receipt.**
+On Linux, a sibling read finished while a staged 32 KiB range held the
+receipt for its one published allocation; the baseline waited. An
+unreadable receipt still used the guarded path. Allocation corruption
+outside the reply was refused without changing the caller's buffer.
+Both volumes reopened byte-for-byte after FLUSH.
 
 **Clean standalone named ublk ranges release the Pool before reading the receipt.**
 For a range within one published allocation, the owner pins the receipt and
 payload positions. The reader verifies both frames and the whole allocation
 before slicing the reply. A failed check returns to the guarded path.
-Map I/O, edited and multi-allocation ranges, mounted reads, and clustered
-reads are unchanged.
+This slice did not change map I/O, edited or multi-allocation ranges,
+mounted reads, or clustered reads.
 
 On Linux `7.0.0-44-generic`, a sibling read finished during the held 32 KiB
 allocation receipt; the control waited. Both builds returned exact bytes

@@ -34,6 +34,12 @@ case: verify exact bytes with an unreadable receipt, refuse damage outside
 the reply but within the allocation without touching the read buffer, and
 verify the restored bytes on the same descriptor and after reopen.
 
+Add `--staged-receipt` to the 32 KiB case to overwrite the leading block
+before holding the receipt. The candidate must let the sibling read finish
+and return the staged block with the verified committed bytes. The baseline
+holds the Pool during the receipt read. The same damage checks apply, and
+the staged overwrite must survive FLUSH and clean reopen.
+
 The hold establishes sibling progress, not speed. It does not cover
 writes during the hold or mounted and clustered carriers.
 
