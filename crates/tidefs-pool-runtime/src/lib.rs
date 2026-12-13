@@ -2306,13 +2306,13 @@ impl PoolRuntime {
         Ok(dataset_id)
     }
 
-    /// Validate the requested capacity against the selected volume without
-    /// publishing anything. The writer still checks mappings on shrink.
-    pub fn check_volume_resize_geometry(&self, path: &str, capacity_bytes: u64) -> Result<()> {
-        self.volume_resize_geometry(path, capacity_bytes).map(|_| ())
+    /// Validate the requested capacity and any mapped shrink tail without
+    /// publishing anything. The writer checks again after recovery.
+    pub fn check_volume_resize(&self, path: &str, capacity_bytes: u64) -> Result<()> {
+        self.volume_resize_target(path, capacity_bytes).map(|_| ())
     }
 
-    fn volume_resize_geometry(&self, path: &str, capacity_bytes: u64) -> Result<(VolumeGeometry, PoolVolume)> {
+    fn volume_resize_target(&self, path: &str, capacity_bytes: u64) -> Result<(VolumeGeometry, PoolVolume)> {
         let geometry = VolumeGeometry::new(capacity_bytes)?;
         let volume = self.open_volume(path)?;
         self.ensure_volume_not_exported(volume.dataset_id, "resizing the volume")?;
@@ -2320,6 +2320,9 @@ impl PoolRuntime {
             return Err(PoolRuntimeError::InvalidVolume(
                 "requested capacity already matches committed capacity",
             ));
+        }
+        if capacity_bytes < volume.root.geometry.capacity_bytes {
+            check_volume_shrink_tail(&self.pool, &volume.root, capacity_bytes)?;
         }
         Ok((geometry, volume))
     }
@@ -2335,11 +2338,7 @@ impl PoolRuntime {
                 "pending metadata must publish before volume resize",
             ));
         }
-        let (geometry, volume) = self.volume_resize_geometry(path, capacity_bytes)?;
-
-        if capacity_bytes < volume.root.geometry.capacity_bytes {
-            check_volume_shrink_tail(&self.pool, &volume.root, capacity_bytes)?;
-        }
+        let (geometry, volume) = self.volume_resize_target(path, capacity_bytes)?;
 
         let generation = next_generation(volume.root.generation)?;
         let resize_generation = next_generation(volume.root.resize_generation)?;

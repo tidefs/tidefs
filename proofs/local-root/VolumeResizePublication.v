@@ -326,3 +326,23 @@ Proof. unfold offline_resize_activate. now rewrite andb_true_iff, Nat.eqb_eq; in
 Print Assumptions offline_resize_requires_claimed_volume.
 Print Assumptions offline_invalid_target_leaves_labels_and_root.
 Print Assumptions offline_resize_activation_keeps_target_identity.
+
+Definition offline_shrink_writer claim roster target limit highest :=
+  offline_resize_writer claim roster target && shrink_ready limit highest.
+
+Lemma mapped_tail_refuses_offline_writer claim roster target limit block :
+  limit <= block -> offline_shrink_writer claim roster target limit (Some block) = false.
+Proof.
+  intro H. unfold offline_shrink_writer, shrink_ready.
+  rewrite (proj2 (Nat.ltb_ge _ _) H). apply andb_false_r.
+Qed.
+
+Lemma offline_shrink_requires_safe_recovered_tail claim roster target limit inspected recovered :
+  offline_shrink_writer claim roster target limit inspected && shrink_ready limit recovered = true ->
+  shrink_ready limit inspected = true /\ shrink_ready limit recovered = true.
+Proof.
+  unfold offline_shrink_writer. repeat rewrite andb_true_iff. intuition.
+Qed.
+
+Print Assumptions mapped_tail_refuses_offline_writer.
+Print Assumptions offline_shrink_requires_safe_recovered_tail.
