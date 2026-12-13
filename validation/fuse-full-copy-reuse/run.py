@@ -2,6 +2,7 @@
 import argparse
 import errno
 import hashlib
+import json
 import mmap
 import os
 import re
@@ -15,6 +16,7 @@ import time
 from pathlib import Path
 
 
+FIRST_FILL_SCHEMA = 1
 FILE_BYTES = 4 << 20
 FILE_COUNT = 72
 FIRST_WRITE_BYTES = 128 << 10
@@ -176,7 +178,24 @@ class NamedVolume:
             assert not self.worker.is_alive(), 'named overwrite stalled'
 
 
-def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor, mixed):
+def check_first_fill(reference, measured):
+    roster = measured['lengths']
+    if (not isinstance(reference, dict) or reference.keys() != measured.keys()
+            or any(reference[k] != measured[k] for k in measured if k != 'lengths')
+            or not isinstance(reference['lengths'], dict) or reference['lengths'].keys() != roster.keys()
+            or any(type(size) is not int or not 0 <= size <= FILE_BYTES
+                   for size in reference['lengths'].values())
+            or FILE_BYTES not in reference['lengths'].values()):
+        raise ValueError('first-fill reference does not match this fixture and profile')
+    baseline = reference['lengths']
+    shorter = [(file, baseline[file], size) for file, size in roster.items() if size < baseline[file]]
+    assert not shorter, ('first fill regressed', len(shorter), shorter[:12])
+    print('first-fill reference matched:', len(roster), 'files;',
+          sum(baseline.values()), 'reference bytes;', sum(roster.values()), 'actual bytes', flush=True)
+
+
+def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor, mixed,
+         first_fill_reference):
     case = Path(tempfile.mkdtemp(prefix=f'full-copy-{profile}-', dir=scratch))
     print('fixture:', case, flush=True)
     mount = case / 'mnt'
@@ -291,7 +310,8 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
             for n in range(FILE_COUNT):
                 name = f'blob-{n:03}'
                 (source / name).write_bytes(contents(phase, name))
-        assert os.listdir(sources[0]) == os.listdir(sources[1]), 'copy source order differs'
+        source_order = os.listdir(sources[0])
+        assert source_order == os.listdir(sources[1]), 'copy source order differs'
         with image.open('xb') as f:
             f.truncate(256 << 20)
         if loop_member:
@@ -317,6 +337,17 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
         assert 'system.posix_acl_access' in os.listxattr(guard)
         first = copy_tree(sources[0], 1)
         assert any(size == FILE_BYTES for size, _ in first.values())
+        first_fill = {
+            'version': FIRST_FILL_SCHEMA,
+            'profile': profile,
+            'carrier': 'loop' if loop_member else 'file',
+            'mixed': mixed,
+            'source_order': source_order,
+            'lengths': {file: first[file][0] for file in source_order},
+        }
+        (case / 'first-fill.json').write_text(json.dumps(first_fill) + '\n', encoding='utf-8')
+        if first_fill_reference is not None:
+            check_first_fill(first_fill_reference, first_fill)
         if named is not None:
             previous_seq = named.attach('live', owner_log=case / 'live.log')
             named.verify()
@@ -477,6 +508,8 @@ mode.add_argument('--passes', type=int, default=2)
 mode.add_argument('--first-write', action='store_true',
                   help='check the first write after a single truncate instead of a second copy')
 parser.add_argument('--loop-member', action='store_true')
+parser.add_argument('--first-fill-reference', type=Path,
+                    help='require at least each file length from an earlier first-fill.json')
 parser.add_argument('--mixed', action='store_true',
                     help='run six uncapped copies with concurrent named ublk writes')
 parser.add_argument('--truncate-donor', action='store_true',
@@ -492,5 +525,13 @@ cli = args.cli.resolve(strict=True)
 scratch = args.scratch.resolve(strict=True)
 if not cli.is_file() or not os.access(cli, os.X_OK) or not scratch.is_dir():
     parser.error('expected an executable tidefsctl and an existing private scratch directory')
+reference = None
+if args.first_fill_reference is not None:
+    try:
+        reference = json.loads(args.first_fill_reference.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as error:
+        parser.error(f'cannot read first-fill reference: {error}')
+    if not isinstance(reference, dict):
+        parser.error('expected a first-fill reference object')
 test(cli, scratch, args.profile, args.passes, args.loop_member, args.first_write,
-     args.truncate_donor, args.mixed)
+     args.truncate_donor, args.mixed, reference)

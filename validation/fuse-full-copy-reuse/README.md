@@ -45,6 +45,18 @@ before the target. The runner checks that the donor remains empty with its
 metadata unchanged through both imports, and still checks the exact target
 prefix and untouched files. This is a separate first-activation regression.
 
+## Compare first-fill capacity across builds
+
+The runner saves `first-fill.json` under the fixture path it prints. To
+compare another build, pass `--first-fill-reference /path/to/first-fill.json`
+using the same profile, member type, mixed mode, and source traversal order.
+The candidate must accept at least as many bytes in each corresponding file.
+More bytes in one file cannot compensate for a shorter file elsewhere.
+
+The runner checks this comparison before the refill. A matching first fill
+is not a refill or recovery pass. A reference can come from an earlier run
+that filled the Pool but then failed a later check.
+
 ## Concurrent named block writes during refill
 
 On the authorized Linux guest, with loop, FUSE and ublk available, use an
