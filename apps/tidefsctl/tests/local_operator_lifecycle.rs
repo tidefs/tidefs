@@ -8162,12 +8162,17 @@ fn filesystem_snapshot_rollback_refuses_live_writeback_and_reopens_exact_state()
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
-fn live_snapshot_holds_require_one_owner_for_a_pool_name() {
+fn live_snapshot_commands_require_one_owner_for_a_pool_name() {
     let work = tempfile::tempdir().unwrap();
     let first = Pool::new(work.path(), "hold-first");
     let mut second = Pool::new(work.path(), "hold-second");
     second.name.clone_from(&first.name);
     let target = format!("{}@saved", first.name);
+    let cut = format!("{}@cut", first.name);
+    let cut_command = |operation| ctl().args(["snapshot", operation, &cut]).output().unwrap();
+    let list_snapshots = |pool: &Pool<'_>| {
+        success(ctl().args(["snapshot", "list", &pool.name, "--devices"]).arg(&pool.member).output().unwrap())
+    };
     let snapshot = |operation, member: Option<&Path>| {
         let mut command = ctl();
         command.args(["snapshot", operation, &first.name, "saved"]);
@@ -8176,17 +8181,26 @@ fn live_snapshot_holds_require_one_owner_for_a_pool_name() {
         }
         command.output().unwrap()
     };
-    let prepare = |pool: &Pool<'_>| {
+    let prepare = |pool: &Pool<'_>, retained: u8, live: u8| {
         let created = json(pool.create().arg("--no-mount"));
         fs::create_dir(&pool.mount).unwrap();
         json(ctl().args(["pool", "import", &pool.name, "--devices"]).arg(&pool.member)
             .arg("--mountpoint").arg(&pool.mount));
-        success(ctl().args(["snapshot", "create", &target, "--devices"]).arg(&pool.member).output().unwrap());
+        let payload = pool.mount.join("payload");
+        let publish = |byte: u8| {
+            fs::write(&payload, [byte; 8]).unwrap();
+            File::open(&payload).unwrap().sync_all().unwrap();
+        };
+        publish(retained);
+        for snapshot in [&target, &cut] {
+            success(ctl().args(["snapshot", "create", snapshot, "--devices"]).arg(&pool.member).output().unwrap());
+        }
+        publish(live);
         created["pool_guid"].as_str().unwrap().replace('-', "")
     };
-    let first_uuid = prepare(&first);
+    let first_uuid = prepare(&first, 1, 2);
     success(snapshot("hold", None));
-    let second_uuid = prepare(&second);
+    let second_uuid = prepare(&second, 3, 4);
     assert_ne!(first_uuid, second_uuid);
     success(snapshot("hold", Some(&second.member)));
     success(snapshot("hold", Some(&second.member)));
@@ -8195,8 +8209,12 @@ fn live_snapshot_holds_require_one_owner_for_a_pool_name() {
     let before = [held(&first.member), held(&second.member)];
     assert!(String::from_utf8_lossy(&before[0]).contains("holds=1"));
     assert!(String::from_utf8_lossy(&before[1]).contains("holds=2"));
-    for operation in ["holds", "hold", "release"] {
-        let output = snapshot(operation, None);
+    let inventory = [list_snapshots(&first), list_snapshots(&second)];
+    for operation in ["holds", "hold", "release", "destroy", "rollback"] {
+        let output = match operation {
+            "destroy" | "rollback" => cut_command(operation),
+            _ => snapshot(operation, None),
+        };
         assert_eq!(output.status.code(), Some(1), "snapshot {operation}: {output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
         let error = String::from_utf8_lossy(&output.stderr);
@@ -8204,12 +8222,20 @@ fn live_snapshot_holds_require_one_owner_for_a_pool_name() {
         assert!(error.contains(&first_uuid) && error.contains(&second_uuid), "{error}");
     }
     assert_eq!([held(&first.member), held(&second.member)], before);
+    assert_eq!([list_snapshots(&first), list_snapshots(&second)], inventory);
+    assert_eq!(fs::read(first.mount.join("payload")).unwrap(), [2; 8]);
+    assert_eq!(fs::read(second.mount.join("payload")).unwrap(), [4; 8]);
 
     success(ctl().args(["pool", "export", &first.name, "--devices"]).arg(&first.member).output().unwrap());
     assert_eq!(success(snapshot("holds", None)), before[1]);
     success(snapshot("release", None));
     assert!(String::from_utf8_lossy(&held(&second.member)).contains("holds=1"));
     assert!(String::from_utf8_lossy(&held(&first.member)).contains("holds=1"));
+    success(cut_command("rollback"));
+    assert_eq!(fs::read(second.mount.join("payload")).unwrap(), [3; 8]);
+    success(cut_command("destroy"));
+    assert!(!String::from_utf8_lossy(&list_snapshots(&second)).contains("snapshot 'cut'"));
+    assert!(String::from_utf8_lossy(&list_snapshots(&first)).contains("snapshot entry 'cut'"));
     second.export();
 }
 
