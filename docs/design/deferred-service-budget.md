@@ -576,6 +576,12 @@ Using the tail rather than shifting `DATA_START` preserves the genesis
 span and predecessor rules. It reserves one fixed block per member, not
 per span, and needs no search or per-write format probe.
 
+Userspace now retains the replay end with the whole-member size. Direct,
+leased, and receipt-wave reads use that end rather than subtracting the
+label size again. Write-space checks may narrow the admitted end if the
+backing shrinks, but cannot widen it. Admission still uses the legacy end
+for opened members and refuses guarded members before replay.
+
 Current `PoolCreator::create_pool_inner` publishes discovery labels before
 `bootstrap_labelled_pool`. Do not use that order for guarded creation.
 Under the retained blank-member claim, establish a durable distinct raw

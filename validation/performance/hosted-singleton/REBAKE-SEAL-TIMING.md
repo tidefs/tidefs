@@ -483,6 +483,17 @@ retirement test calls noted above. Log SHA-256:
 The run did not test a guard writer, physical power loss or rollback of a
 valid old sector.
 
+## Keep the admitted log end in detached reads
+
+On a regular file and a 64 MiB Linux loop device, direct and leased Store
+reads accepted a frame ending exactly at the retained test bound. They
+refused a one-byte overrun of the full frame and of the header. The test
+narrowed the in-memory end after a legacy open; it did not replay guarded
+media. Guard refusal, legacy bootstrap, and lease-through-checkpoint
+regression checks also passed. All eight focused invocations ran on
+`tidefs/tidefs@af9e2acea` without the earlier retirement test adjustments.
+Log SHA-256: `c91f36513c42e5a44ba61469341a873007f47611bd1578abc94937d7365ebe89`.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.

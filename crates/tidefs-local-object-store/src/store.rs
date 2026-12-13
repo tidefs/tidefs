@@ -288,6 +288,12 @@ struct BlockFormatHeader {
     identity: BlockStoreIdentity,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct RawMemberGeometry {
+    capacity: u64,
+    data_end: u64,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum BlockFormatHeaderState {
     Blank,
@@ -1044,11 +1050,9 @@ pub struct LocalObjectStore {
     pub(crate) free_map: PoolAllocator,
     current_offset: u64,
     current_file: File,
-    /// Exact raw capacity captured from the retained byte-device handle at
-    /// admission.  Keeping it here avoids seeking a duplicated descriptor:
-    /// `File::try_clone` shares the open-file-description offset and would
-    /// disturb the writer even when used only for a read-side size probe.
-    block_device_capacity: Option<u64>,
+    /// Whole-member size and exclusive log end captured at admission. A
+    /// retained reader must not seek a shared descriptor or widen this end.
+    raw_member_geometry: Option<RawMemberGeometry>,
     segment_created_at: Instant,
     segment_write_count: u64,
     index: Arc<RwLock<BTreeMap<ObjectKey, ObjectLocation>>>,
@@ -3254,7 +3258,7 @@ impl LocalObjectStore {
             free_map,
             current_offset,
             current_file: file,
-            block_device_capacity: Some(capacity),
+            raw_member_geometry: Some(RawMemberGeometry { capacity, data_end: device_end }),
             segment_created_at: Instant::now(),
             segment_write_count: 0,
             index: Arc::new(RwLock::new(index)),
@@ -3624,7 +3628,7 @@ impl LocalObjectStore {
             free_map,
             current_offset,
             current_file,
-            block_device_capacity: None,
+            raw_member_geometry: None,
             index: Arc::new(RwLock::new(index)),
             stats_live_objects,
             stats_live_bytes,
@@ -4329,8 +4333,8 @@ impl LocalObjectStore {
 
     /// The open whole-member handle and its admitted size, including labels.
     pub(crate) fn retained_byte_member(&self) -> Option<(&File, u64)> {
-        self.block_device_capacity
-            .map(|capacity| (&self.current_file, capacity))
+        self.raw_member_geometry
+            .map(|geometry| (&self.current_file, geometry.capacity))
     }
 
     /// Total raw storage capacity in bytes (segment_count * max_segment_bytes).
@@ -4341,10 +4345,7 @@ impl LocalObjectStore {
     #[must_use]
     pub fn capacity_bytes(&self) -> u64 {
         if self.block_device_mode {
-            return self
-                .block_device_capacity
-                .unwrap_or(0)
-                .saturating_sub(POOL_LABEL_SIZE as u64);
+            return self.raw_member_geometry.map_or(0, |geometry| geometry.data_end);
         }
         self.options
             .segment_count
@@ -7589,10 +7590,7 @@ impl LocalObjectStore {
                 .ok_or(StoreError::InvalidOptions {
                     reason: "prepublication readback range overflows u64",
                 })?;
-            let data_end = self
-                .block_device_capacity
-                .unwrap_or(0)
-                .saturating_sub(POOL_LABEL_SIZE as u64);
+            let data_end = self.capacity_bytes();
             if !self.block_device_mode || end > data_end {
                 first_error = Some(StoreError::InvalidOptions {
                     reason: "prepublication readback range leaves the block data region",
@@ -8960,7 +8958,7 @@ impl LocalObjectStore {
         const MIN_INVENTORY: usize = 1024;
         let mut locations = slots.locations();
         let desired = *CHECKSUM_READBACK_THREADS;
-        let mut read_ahead = self.block_device_capacity.filter(|_| {
+        let mut read_ahead = self.raw_member_geometry.map(|geometry| geometry.data_end).filter(|_| {
             self.options.worker_budget.limit(desired) >= 2
                 && self.prepublication_readback_records.is_empty()
                 && locations.clone().nth(MIN_INVENTORY - 1).is_some()
@@ -8971,7 +8969,7 @@ impl LocalObjectStore {
         let mut next = 0;
         std::iter::from_fn(move || {
             if next == wave.len() {
-                let Some(capacity) = read_ahead else {
+                let Some(data_end) = read_ahead else {
                     return locations
                         .next()
                         .map(|(key, location)| (key, self.read_location(location)));
@@ -8983,7 +8981,6 @@ impl LocalObjectStore {
                 }
                 next = 0;
                 checked.clear();
-                let data_end = capacity.saturating_sub(POOL_LABEL_SIZE as u64);
                 // The workers borrow only the immutable handle and indexed
                 // locations. Small reads verify at most 1 KiB of frame bytes
                 // per slot through the same decoder as the inline reader.
@@ -9018,13 +9015,13 @@ impl LocalObjectStore {
                 // oversized frame takes the remaining exact reader at this
                 // position, without trying the small read a second time.
                 None => {
-                    let Some(capacity) = read_ahead else {
+                    let Some(data_end) = read_ahead else {
                         return Some((key, self.read_location(location)));
                     };
                     Self::read_raw_record(
                         &self.current_file,
                         &self.root,
-                        capacity.saturating_sub(POOL_LABEL_SIZE as u64),
+                        data_end,
                         location,
                     )
                 }
@@ -10249,7 +10246,7 @@ impl LocalObjectStore {
         {
             return Ok(None);
         }
-        let Some(capacity) = self.block_device_capacity else {
+        let Some(geometry) = self.raw_member_geometry else {
             return Ok(None);
         };
         let expected = self.raw_read_generation.load(Ordering::Acquire) & !RawReadLease::PIN_MASK;
@@ -10261,7 +10258,7 @@ impl LocalObjectStore {
             index: Arc::clone(&self.index),
             file: Arc::new(current_file),
             path: self.root.clone(),
-            data_end: capacity.saturating_sub(POOL_LABEL_SIZE as u64),
+            data_end: geometry.data_end,
             generation: Arc::clone(&self.raw_read_generation),
             expected,
         }))
@@ -12400,7 +12397,7 @@ impl LocalObjectStore {
             .current_file
             .seek(SeekFrom::End(0))
             .map_err(|source| io_error("block_device_seek_end", &self.root, source))?;
-        let end = capacity.saturating_sub(POOL_LABEL_SIZE as u64);
+        let end = self.capacity_bytes().min(capacity.saturating_sub(POOL_LABEL_SIZE as u64));
         Ok(self.raw_span.map_or(end, |active| end.min(active.end)))
     }
 
@@ -12555,10 +12552,7 @@ impl LocalObjectStore {
         Self::validate_indexed_payload_offset(location)?;
         if self.block_device_mode {
             let path = &self.root;
-            let data_end = self
-                .block_device_capacity
-                .unwrap_or(0)
-                .saturating_sub(POOL_LABEL_SIZE as u64);
+            let data_end = self.capacity_bytes();
             if let Some(record) = self.prepublication_readback_record(location) {
                 let payload = self
                     .prepublication_readback_bytes
@@ -12831,6 +12825,15 @@ impl LocalObjectStore {
         location: ObjectLocation,
         read: RawPositionedIo,
     ) -> Result<RawRecordTail> {
+        if location.record_offset.checked_add(RECORD_HEADER_LEN_U64)
+            .is_none_or(|end| end > data_end)
+        {
+            return Err(StoreError::CorruptHeader {
+                segment_id: location.segment_id,
+                offset: location.record_offset,
+                reason: "record header extends beyond the admitted data region",
+            });
+        }
         let mut header = [0_u8; RECORD_HEADER_LEN];
         read.read_at(file, &mut header, location.record_offset)
             .map_err(|source| io_error("read_exact_at header", path, source))?;
@@ -15707,6 +15710,68 @@ mod block_device_open_tests {
             corrupt_before,
             "corrupt-header refusal changed media"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raw_store_reads_respect_retained_data_end() {
+        use std::os::unix::fs::FileTypeExt;
+
+        let dir = tempdir().unwrap();
+        let capacity = 64 << 20;
+        let path = if let Some(path) = std::env::var_os("TIDEFS_TEST_RETAINED_DATA_END_MEMBER").map(PathBuf::from) {
+            assert!(path.metadata().unwrap().file_type().is_block_device());
+            path
+        } else {
+            let path = dir.path().join("member.img");
+            File::create(&path).unwrap().set_len(capacity).unwrap();
+            path
+        };
+        let id = block_test_identity();
+        LocalObjectStore::initialize_block_device_bootstrap(&path, id).unwrap();
+        let options = StoreOptions::test_fast();
+        let key = ObjectKey::from_name(b"raw data boundary");
+        // Stay within test_fast's payload cap, but exercise the split read.
+        let payload = vec![0x35; 2048];
+        let mut writer = LocalObjectStore::open_block_device_writable_existing(&path, options.clone(), id).unwrap();
+        writer.put(key, &payload).unwrap();
+        writer.sync_all().unwrap();
+        // Sync can append other records. Bound the exact object frame, not
+        // the frontier after sync.
+        let location = writer.location_of(key).unwrap();
+        let mut header = [0; RECORD_HEADER_LEN];
+        writer.current_file.read_exact_at(&mut header, location.record_offset).unwrap();
+        let record = decode_header(&header, location.segment_id, location.record_offset).unwrap();
+        let frame_end = checked_record_range(record, location.segment_id, location.record_offset).unwrap().end_offset;
+        let header_end = location.record_offset + RECORD_HEADER_LEN_U64;
+        drop(writer);
+
+        for data_end in [frame_end, frame_end - 1, header_end - 1] {
+            let mut reader = LocalObjectStore::open_block_device_read_only_existing(
+                &path, options.clone(), id.pool_guid, id.device_guid,
+            ).unwrap();
+            // Exercise the consumers of a reduced end, without enabling a
+            // guarded format or constructing a new format's replay index.
+            assert_eq!(reader.capacity_bytes(), capacity - POOL_LABEL_SIZE as u64);
+            reader.raw_member_geometry.as_mut().unwrap().data_end = data_end;
+            assert_eq!(reader.capacity_bytes(), data_end);
+            assert_eq!(reader.block_device_usable_end().unwrap(), data_end);
+            assert_eq!(reader.retained_byte_member().unwrap().1, capacity);
+            let source = reader.raw_read_source().unwrap().unwrap();
+            let record = source.record(key).unwrap();
+            let lease = source.pin_shared().unwrap();
+            for result in [reader.get(key), lease.read(&record)] {
+                if data_end == frame_end {
+                    assert_eq!(result.unwrap().as_deref(), Some(payload.as_slice()));
+                } else if data_end == frame_end - 1 {
+                    assert!(matches!(result, Err(StoreError::CorruptHeader { reason, .. })
+                        if reason == "record extends beyond the admitted data region"), "read must refuse at the frame bound");
+                } else {
+                    assert!(matches!(result, Err(StoreError::CorruptHeader { reason, .. })
+                        if reason == "record header extends beyond the admitted data region"), "read must refuse at the header bound");
+                }
+            }
+        }
     }
 
     #[cfg(target_os = "linux")]
