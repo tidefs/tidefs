@@ -16681,11 +16681,12 @@ remains a constraint on any independent physical placement.
 
 The [ordinary hosted file-read trial](../validation/mounted-successor-ingress/HOST-FOREGROUND-READ.md)
 parked both manifest and file-data reads on the shared Linux service. An
-unrelated same-mount read, write and sync finished during the hold. Two
-read-only Pool owners shared one listener and returned exact bytes. The
-candidate stays off `master`: writable read views can be withdrawn during
-the hold, and a missing terminal message can retain raw custody until
-reopen. Neither result qualifies the dirty-close path.
+unrelated same-mount read, write and sync finished during the hold. In
+three follow-up runs, two writable Pool owners shared one worker and
+returned exact bytes. Editing the target instead rejected the pending
+read. The candidate stays off `master`: qualification can still decline
+before dispatch, and loss of terminal evidence can retain raw custody
+until reopen. Neither result qualifies the dirty-close path.
 
 The [mixed preparation control](../validation/mounted-volume-preparation/POOL-WRITEBACK-CREDITS.md)
 showed that one held FUSE flush and one held ublk flush can exhaust a

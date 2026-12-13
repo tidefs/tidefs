@@ -47,17 +47,46 @@ also reopened and verified both files. This exercised process loss, not
 physical power loss or clean writable export. The disposable harness drained
 the mounts and left the scratch device unmounted.
 
+## Writable revalidation
+
+Waiting for pins before idle reclaim and the file-sync checkpoint did not
+fix the mixed case. Both intermediate builds still returned `EAGAIN` after
+an unrelated write and sync. The next candidate rechecked the live handle
+and, after broad view withdrawal, compared the resident inode's content
+version and size and the pinned member's placement identity. The check
+uses the existing owner without reading from media. An uncertain Pool,
+a dirty target, or a changed identity cannot authorize a reply.
+
+| Input | Value |
+| --- | --- |
+| Candidate | `experiment/ordinary-fuse-host-read` at `adf0a5b36634b8cbe0e39cb367bb84cb395d6264` |
+| CLI SHA-256 | `86253b1e9248a94e3d47b669e355e445b003a0ed0d860dab93eb3546f1924ba2` |
+| READ service SHA-256 | `ff5667a2905c17386f64b5e9ddb2194972b49783e0738a9bd629f81a9f1a9c95` |
+| Fixture SHA-256 | `d12f2b264acf2f26a4eae2f6ec7c741588064d5700a483345667628d7c6ca56c` |
+
+Three complete runs used fresh writable Pools and kept reclaim enabled. In
+all three, an unrelated read, write and file `fsync` finished while the
+service was stopped, then the original read returned the exact 128 KiB.
+When the other request edited the target range and synced it, the parked
+read returned `EAGAIN`. The reopened file contained the exact new bytes.
+In each run, two writable Pool owners queued requests to the same stopped
+one-worker service and both got exact replies on resume. The service-loss
+and five-second deadline cases still returned `EIO`. The completed rows
+verified every file after process loss and read-only reopen.
+
+In one earlier run the stale-case read did not enter the service: view
+admission declined and the ordinary path returned bytes before the target
+edit. That row does not test stale completion. It does show that the opt-in
+route is not assured for otherwise matching reads on a writable import.
+
 ## Follow-up gate
 
-Make progress safe when retention and reclaim run on writable media. Record
-which owner operation withdrew the open view and distinguish logical edits
-from physical-only work. The next candidate must preserve exact replies
-for independent stable readers without returning stale bytes or making a
-client poll `EAGAIN`. A missing terminal message currently strands the raw
-pin until reopen; the deadline bounds the application wait, not custody.
-Retain bounded custody until retirement is proven and test late retirement,
-owner loss, service loss and exact reopen together. Repeat the two-Pool
-hold with writable owners. The one-worker pair proves shared routing, not
-throughput scaling or a host-wide admission limit. The ordinary dirty close
-still owns its synchronous media barrier. No archive or matched OpenZFS
-speedup is claimed.
+Make admission reliable for qualified reads, and test busy-owner and
+cold-inode decisions without blocking the dispatcher. Separate a client
+reply deadline from worker custody. Retain the bounded pin until terminal
+retirement can be proven, including after deadline, interrupt, and process
+loss. Test the mounted failure cases and exact reopen together. The
+one-worker pair proves shared routing, not throughput scaling or a
+host-wide admission limit. The ordinary dirty close still owns its
+synchronous media barrier. Keep the candidate off `master`; no archive or
+matched OpenZFS speedup is claimed.
