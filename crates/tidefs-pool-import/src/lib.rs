@@ -1155,7 +1155,23 @@ pub fn with_exported_pool_inspection<T>(
     inspect: impl FnOnce(&PoolConfig) -> T,
 ) -> Result<T, ImportError> {
     with_offline_pool_claim(lock_dir, expected_pool, || {
-        let (config, _members) = open_exported_members(device_paths, expected_pool)?;
+        let (config, mut members) = open_exported_members(device_paths, expected_pool)?;
+        // The labels and assembled roster agree, but a surviving label may
+        // still describe bytes past the end of the held backing.
+        for (member, leaf) in members.iter_mut().zip(collect_leaves(&config.device_tree)) {
+            let actual = member.file.seek(SeekFrom::End(0)).map_err(|error| ImportError::Io {
+                device_path: Some(member.device_path.clone()),
+                msg: format!("measure opened member: {error}"),
+            })?;
+            if actual < leaf.capacity_bytes {
+                return Err(ImportError::Assembly {
+                    msg: format!(
+                        "{}: member has {actual} bytes, label declares {}",
+                        member.device_path.display(), leaf.capacity_bytes,
+                    ),
+                });
+            }
+        }
         Ok(inspect(&config))
     })
 }

@@ -3537,10 +3537,12 @@ a missing device, a blank member, and a valid member of a different Pool.
 The commands return no health or integrity result, and the media stay
 unchanged. Text diagnostics and live-owner routing remain available.
 
-**Taken — snajpagent ba0690, shortened members in offline Pool status.**
-Before reporting label-only status, compare the selected member capacity with
-the retained backing length. Refuse a shorter backing without opening the
-Store; preserve degraded status when a member is not supplied.
+**Offline Pool status refuses shortened members.** Linux reproduced `ONLINE`
+after one supplied image was cut in half with its primary label intact.
+Status now measures each retained backing before returning health. A shorter
+member is refused with its path and both sizes, without changing either image
+or leaving a claim. A full roster still reports `ONLINE`, and omitting the
+shortened member still reports `DEGRADED`. This is not a Store integrity check.
 
 **Canonical Pool status preserves JSON on refusal.** On Linux, a missing
 member or a failed root verification now returns the offline status failure

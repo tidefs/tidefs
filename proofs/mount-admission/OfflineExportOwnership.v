@@ -125,19 +125,24 @@ End CatalogInspection.
 Print Assumptions catalog_inspection_refuses_unused_input.
 
 (* Label discovery does not authorize an offline status result. Present
-   members must be disjoint; missing members still report degraded health. *)
+   members must be disjoint and cover their declared capacity. Missing
+   members still report degraded health. *)
 Inductive status_health := Online | Degraded.
-Definition offline_status (claim : owner) (exported exact disjoint missing : bool) :=
-  if disjoint then inspect_catalog status_health claim exported exact
+Definition offline_status (claim : owner) (exported exact disjoint capacity_fits missing : bool) :=
+  if disjoint && capacity_fits then inspect_catalog status_health claim exported exact
     (if missing then Degraded else Online)
   else None.
 
-Theorem overlapping_members_refuse_offline_status claim exported exact missing :
-  offline_status claim exported exact false missing = None.
+Theorem overlapping_members_refuse_offline_status claim exported exact capacity_fits missing :
+  offline_status claim exported exact false capacity_fits missing = None.
 Proof. reflexivity. Qed.
 
+Theorem short_member_refuses_offline_status claim exported exact disjoint missing :
+  offline_status claim exported exact disjoint false missing = None.
+Proof. unfold offline_status. now rewrite andb_false_r. Qed.
+
 Theorem admitted_missing_members_are_degraded :
-  offline_status OfflineAdmin true true true true = Some Degraded.
+  offline_status OfflineAdmin true true true true true = Some Degraded.
 Proof. reflexivity. Qed.
 
 (* A reachable owner answers for the discovered Pool. It cannot authorize

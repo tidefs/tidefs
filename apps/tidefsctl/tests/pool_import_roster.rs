@@ -1077,6 +1077,46 @@ fn offline_destroy_refuses_invalid_device_layouts() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_status_refuses_a_shortened_member() {
+    let work = tempfile::tempdir().unwrap();
+    let (members, _) = fixture(work.path(), false);
+    let uuid = POOL.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let status = |paths: &[&PathBuf]| {
+        Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["pool", "status", NAME, "--json", "--devices"])
+            .args(paths).output().unwrap()
+    };
+    let health = |paths: &[&PathBuf], expected| {
+        let output = status(paths);
+        assert!(output.status.success(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["health"], expected, "{report}");
+    };
+    health(&[&members[0], &members[1]], "ONLINE");
+
+    // Keep the valid primary but remove part of the member and its backup.
+    let shortened = CAPACITY / 2;
+    File::options().write(true).open(&members[1]).unwrap().set_len(shortened).unwrap();
+    let before = members.each_ref().map(|path| digest(path));
+    for paths in [&[&members[0], &members[1]][..], &[&members[1]][..]] {
+        let output = status(paths);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert!(report.get("health").is_none(), "{report}");
+        let error = report["error"].as_str().unwrap();
+        assert!(error.contains(members[1].to_str().unwrap()), "{report}");
+        assert!(error.contains(&format!("member has {shortened} bytes, label declares {CAPACITY}")), "{report}");
+    }
+    health(&[&members[0]], "DEGRADED");
+    assert_eq!(members.each_ref().map(|path| digest(path)), before);
+    assert!(!claim.exists(), "{}", claim.display());
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_status_requires_a_valid_member_roster() {
     let work = tempfile::tempdir().unwrap();
     let name = "cloned-status-roster";
