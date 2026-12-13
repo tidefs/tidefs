@@ -127,17 +127,10 @@ impl Writer {
         view == ReadView::Live && self.pending.iter().flatten().any(|entry| entry.grant.mapping == mapping)
     }
 
-    fn check_read_authority(&self) -> Result<()> {
-        self.check_transport()?;
-        self.member.publisher.as_ref().expect("arena writer owns its publisher").head()
-            .map_err(|error| refusal(format!("arena publication fenced: {error:?}")))?;
-        Ok(())
-    }
-
     /// The carrier supplies an already resolved inode incarnation and byte
     /// range within one grain. Charge the full grain and one completion slot.
     pub fn reserve_read(&mut self, view: ReadView, mapping: MappingKey, clip: Range<usize>) -> Result<ReadAdmission> {
-        self.check_read_authority()?;
+        self.check_selected_view()?;
         if clip.start >= clip.end || clip.end > GRAIN_BYTES as usize {
             return Err(refusal("arena read requires a nonempty clip within one grain"));
         }
@@ -181,7 +174,7 @@ impl Writer {
             .ok_or_else(|| refusal("arena read completion does not match an issued ticket"))?;
         let pin = slot.take().expect("matched read ticket");
         if matches!(completion.outcome, Ok(None)) { return Ok(ReadReply::Cancelled); }
-        self.check_read_authority()?;
+        self.check_selected_view()?;
         if self.pending_live_read(pin.view, pin.mapping) || self.current_locator(pin.view, pin.mapping) != Some(pin.locator) {
             return Ok(ReadReply::Retry);
         }

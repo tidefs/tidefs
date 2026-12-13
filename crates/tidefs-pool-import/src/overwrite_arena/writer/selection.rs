@@ -5,7 +5,7 @@ use super::{edit::{self, Staging}, Locator, MappingKey, PlacementState, Writer, 
 use crate::overwrite_arena::{refusal, Allocation, Inode, Result};
 use std::{collections::{BTreeMap, BTreeSet}, fs::File, os::unix::fs::FileExt};
 use tidefs_canonical_frame::{
-    overwrite_arena::{page::Tree, root::{Root, TreeRoot}, view::InodeKey, ArenaRef, Choice, Geometry, ARENA_SLOTS, GRAIN_BYTES},
+    overwrite_arena::{page::Tree, root::{Root, TreeRoot}, view::InodeKey, ArenaRef, Choice, Geometry, Identity, ARENA_SLOTS, GRAIN_BYTES},
     DatasetId, FRAME_BYTES,
 };
 
@@ -83,7 +83,7 @@ pub(in crate::overwrite_arena) fn inode_row(InodeKey(key, incarnation): InodeKey
     bytes
 }
 
-fn fresh_retirement(member: &File, dataset: DatasetId, root: TreeRoot, expected: &BTreeSet<u64>, ranges: &BTreeMap<u64, Allocation>) -> Result<()> {
+fn fresh_retirement(member: &File, dataset: DatasetId, root: TreeRoot, expected: &BTreeMap<u64, Allocation>) -> Result<()> {
     let mut frame = [0; FRAME_BYTES];
     let mut count = 0;
     let mut stack = vec![root.expected(dataset, Tree::Retirement)];
@@ -97,7 +97,7 @@ fn fresh_retirement(member: &File, dataset: DatasetId, root: TreeRoot, expected:
         stack.extend(source.children());
         for row in source.leaves() {
             let grain = u64::from_le_bytes(row[8..16].try_into().expect("retirement row width"));
-            if !expected.contains(&grain) || !ranges.get(&grain).is_some_and(|&a| row == retirement_row(grain, a)) {
+            if !expected.get(&grain).is_some_and(|&a| row == retirement_row(grain, a)) {
                 return Err(refusal("selected arena retirement contradicts the admitted graph"));
             }
             count += 1;
@@ -107,44 +107,108 @@ fn fresh_retirement(member: &File, dataset: DatasetId, root: TreeRoot, expected:
     Ok(())
 }
 
-impl Writer {
-    /// Recheck selected durability metadata even when no dirty grants
-    /// remain. An acknowledged overwrite was already selected and sealed.
-    pub fn verify_sync(&self) -> Result<()> {
-        self.check_transport()?;
-        let root = self.member.read_root(self.choice)
-            .map_err(|error| refusal(format!("verify arena sync root: {error:?}")))?;
-        if root != self.state.root { return Err(refusal("arena sync root differs from its owner")); }
-        fresh_retirement(self.member.member(), root.dataset, root.retirement, &self.state.retired, &self.state.ranges)
+#[must_use = "execute and collect this unique Pool publication"]
+pub struct Publication {
+    permit: Permit,
+    publisher: tidefs_local_member::overwrite_selector::Publisher,
+    member: File,
+    _custody: File,
+    identity: Identity,
+    geometry: Geometry,
+    predecessor: Choice,
+    root: Root,
+    retired: BTreeMap<u64, Allocation>,
+    sequence: u64,
+    slots: Vec<u64>,
+    edit: Mutation,
+}
+
+// A lost completion must not leave the owner indefinitely authorizing work
+// from a predecessor whose selector may already have changed.
+struct Permit {
+    owner: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    collected: bool,
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        if !self.collected { self.owner.store(true, std::sync::atomic::Ordering::Release); }
+    }
+}
+
+enum Mutation {
+    Overwrite { index: usize, mapping: MappingKey, old: Locator, placed: Locator,
+        before: Allocation, old_inode: [u8; 104], inode: Inode },
+    Retire { grain: u64, allocation: Allocation },
+}
+
+struct Selected {
+    choice: Choice,
+    root: Root,
+    pages: BTreeMap<u64, (ArenaRef, Box<[u8; FRAME_BYTES]>)>,
+    replaced: BTreeSet<u64>,
+}
+
+#[must_use = "collect this result before acknowledging or reusing storage"]
+pub struct Published {
+    work: Publication,
+    result: Result<Selected>,
+}
+
+impl Publication {
+    /// The control executor receives the only selector writer. It never
+    /// owns live admission, read pins, or permission to issue placements.
+    pub fn run(mut self) -> Published {
+        let result = self.select();
+        Published { work: self, result }
     }
 
-    fn prepare_plan(&mut self, pages: usize) -> Result<(Choice, Plan<'_>)> {
-        self.check_transport()?;
-        let old = self.member.publisher.as_ref().ok_or_else(|| refusal("no arena publisher"))?.head()
-            .map_err(|error| refusal(format!("arena publication fenced: {error:?}")))?;
-        if old.choice() != self.choice { return Err(refusal("arena selector differs from its owner")); }
-        let observed = self.member.read_root(self.choice)
-            .map_err(|error| refusal(format!("verify arena predecessor root: {error:?}")))?;
-        if observed != self.state.root { return Err(refusal("arena predecessor root differs from its owner")); }
-        let generation = self.choice.generation.checked_add(1).ok_or_else(|| refusal("arena generation exhausted"))?;
-        let epoch = self.choice.root.epoch;
-        let slots: Vec<_> = (0..ARENA_SLOTS).filter(|slot| !self.state.pages.contains_key(slot)).take(pages).collect();
-        if slots.len() != pages { return Err(refusal("insufficient arena metadata credit")); }
-        let choice = Choice { generation, root: ArenaRef { slot: 0, epoch, sequence: 0, digest: [0; 32] }, predecessor: old.tag() };
-        Ok((choice, Plan { member: self.member.member(), epoch, sequence: &mut self.next_sequence,
-            slots: slots.into_iter(), staged: BTreeMap::new(), replaced: BTreeSet::new() }))
-    }
-
-    fn install(&mut self, choice: Choice, root: Root, staged: BTreeMap<u64, (ArenaRef, Box<[u8; FRAME_BYTES]>)>, mut replaced: BTreeSet<u64>, body: Option<Locator>) -> Result<()> {
-        let member = self.member.member().try_clone().map_err(|error| refusal(format!("retain arena member: {error}")))?;
+    fn select(&mut self) -> Result<Selected> {
+        let old = self.publisher.head().map_err(|error| refusal(format!("arena publication fenced: {error:?}")))?;
+        if old.choice() != self.predecessor { return Err(refusal("arena selector differs from its owner")); }
+        let member = &self.member;
+        let geometry = self.geometry;
+        let mut root = self.root;
+        let mut frame = [0; FRAME_BYTES];
+        member.read_exact_at(&mut frame, page_offset(self.predecessor.root)?)
+            .map_err(|error| refusal(format!("read arena predecessor root: {error}")))?;
+        if Root::verify(self.identity, geometry, self.predecessor, &frame).ok() != Some(root) {
+            return Err(refusal("verify arena predecessor root"));
+        }
+        fresh_retirement(member, root.dataset, root.retirement, &self.retired)?;
+        let generation = self.predecessor.generation.checked_add(1).ok_or_else(|| refusal("arena generation exhausted"))?;
+        let epoch = self.predecessor.root.epoch;
+        let mut choice = Choice { generation, root: ArenaRef { slot: 0, epoch, sequence: 0, digest: [0; 32] }, predecessor: old.tag() };
+        let mut plan = Plan { member, epoch, sequence: &mut self.sequence,
+            slots: std::mem::take(&mut self.slots).into_iter(), staged: BTreeMap::new(), replaced: BTreeSet::new() };
+        let stage_error = |error| refusal(format!("stage arena publication: {error}"));
+        let body = match &self.edit {
+            Mutation::Overwrite { mapping, old, placed, before, old_inode, inode, .. } => {
+                let after = Allocation { death: generation, ..*before };
+                let allocated = Allocation { birth: placed.birth, introduced: generation, death: 0 };
+                root.inode = edit::change(&mut plan, root.inode, root.dataset, Tree::Inode, Some(old_inode), &inode_row(mapping.0, inode)).map_err(stage_error)?;
+                root.logical = edit::change(&mut plan, root.logical, root.dataset, Tree::LogicalGrain, Some(&logical_row((*mapping, *old))), &logical_row((*mapping, *placed))).map_err(stage_error)?;
+                root.physical = edit::change(&mut plan, root.physical, root.dataset, Tree::PhysicalGrain, Some(&range_row(old.grain, *before)), &range_row(old.grain, after)).map_err(stage_error)?;
+                root.physical = edit::change(&mut plan, root.physical, root.dataset, Tree::PhysicalGrain, Some(&row::<48>(&[placed.grain])), &range_row(placed.grain, allocated)).map_err(stage_error)?;
+                root.retirement = edit::change(&mut plan, root.retirement, root.dataset, Tree::Retirement, None, &retirement_row(old.grain, after)).map_err(stage_error)?;
+                Some(*placed)
+            }
+            Mutation::Retire { grain, allocation } => {
+                let (grain, allocation) = (*grain, *allocation);
+                root.retirement = edit::remove(&mut plan, root.retirement, root.dataset, Tree::Retirement, &retirement_row(grain, allocation)).map_err(stage_error)?;
+                root.physical = edit::change(&mut plan, root.physical, root.dataset, Tree::PhysicalGrain, Some(&range_row(grain, allocation)), &row::<48>(&[grain])).map_err(stage_error)?;
+                None
+            }
+        };
+        stage_root(&mut plan, &mut choice, self.identity, geometry, root)?;
+        let Plan { staged, mut replaced, .. } = plan;
         // Intermediate staged pages from successive edits in one tree cannot
         // be selected. Keep their slots reserved until the plan is complete.
         for (reference, frame) in staged.values().filter(|(r, _)| !replaced.contains(&r.slot)) {
             member.write_all_at(frame.as_slice(), page_offset(*reference)?)
                 .map_err(|error| refusal(format!("stage arena publication: {error}")))?;
         }
-        let geometry = self.member.geometry();
-        self.member.publisher.as_mut().expect("prepared under an admitted publisher").publish(choice, |_| {
+        self.publisher.publish(choice, |_| {
             use tidefs_local_member::overwrite_selector::Error;
             let mut observed = [0; FRAME_BYTES];
             for (reference, frame) in staged.values().filter(|(r, _)| !replaced.contains(&r.slot)) {
@@ -158,21 +222,49 @@ impl Writer {
             }
             Ok(())
         }).map_err(|error| refusal(format!("select arena update: {error:?}")))?;
-        replaced.insert(self.choice.root.slot);
-        // No read tickets can pin metadata yet. The immutable retained view
-        // is the only other metadata root; shared slots remain protected.
-        for &slot in &replaced {
-            if !self.state.retained_slots.contains(&slot) { self.state.pages.remove(&slot); }
-        }
-        self.state.pages.extend(staged.into_iter().filter(|(slot, _)| !replaced.contains(slot)).map(|(slot, (r, _))| (slot, r)));
-        self.choice = choice;
-        self.state.root = root;
-        Ok(())
+        replaced.insert(self.predecessor.root.slot);
+        Ok(Selected { choice, root, pages: staged, replaced })
+    }
+}
+
+impl Writer {
+    /// Recheck selected durability metadata even when no dirty grants
+    /// remain. An acknowledged overwrite was already selected and sealed.
+    pub fn verify_sync(&self) -> Result<()> {
+        self.check_transport()?;
+        self.publisher_head()?;
+        let root = self.member.read_root(self.choice)
+            .map_err(|error| refusal(format!("verify arena sync root: {error:?}")))?;
+        if root != self.state.root { return Err(refusal("arena sync root differs from its owner")); }
+        fresh_retirement(self.member.member(), root.dataset, root.retirement, &self.retirement_rows())
     }
 
-    /// Select a successful transfer. Only this operation can make the new
-    /// body reachable and the old body eligible for a later retirement.
-    pub fn select_overwrite(&mut self, mapping: MappingKey, placed: Locator, changed_ns: i64) -> Result<()> {
+    fn retirement_rows(&self) -> BTreeMap<u64, Allocation> {
+        self.state.retired.iter().map(|&grain| (grain, self.state.ranges[&grain])).collect()
+    }
+
+    fn begin_publication(&mut self, pages: usize, edit: Mutation) -> Result<Publication> {
+        self.check_transport()?;
+        let old = self.publisher_head()?;
+        if old.choice() != self.choice { return Err(refusal("arena selector differs from its owner")); }
+        let slots: Vec<_> = (0..ARENA_SLOTS).filter(|slot| !self.state.pages.contains_key(slot)).take(pages).collect();
+        if slots.len() != pages { return Err(refusal("insufficient arena metadata credit")); }
+        let retired = self.retirement_rows();
+        let member = self.member.member().try_clone().map_err(|error| refusal(format!("retain arena member: {error}")))?;
+        let custody = self.member.retain_member_io()?;
+        // Metadata and foreground births share a single sequence. Reserve
+        // the complete interval before admitting a disjoint data transfer.
+        let sequence = self.next_sequence;
+        self.next_sequence = sequence.checked_add(pages as u64).ok_or_else(|| refusal("arena sequence exhausted"))?;
+        let publisher = self.member.publisher.take().expect("checked publisher head");
+        Ok(Publication { permit: Permit { owner: self.owner.clone(), collected: false }, publisher, member, _custody: custody,
+            identity: self.member.identity(), geometry: self.member.geometry(), predecessor: self.choice,
+            root: self.state.root, retired, sequence, slots, edit,
+        })
+    }
+
+    /// Transfer the single publisher with a bounded exact overwrite edit.
+    pub fn begin_overwrite(&mut self, mapping: MappingKey, placed: Locator, changed_ns: i64) -> Result<Publication> {
         let index = self.pending.iter().position(|entry| entry.as_ref().is_some_and(|entry|
             entry.grant.mapping == mapping && entry.grant.birth == placed.birth && entry.grant.grain == placed.grain
             && matches!(entry.state, PlacementState::Placed(digest) if digest == placed.digest)))
@@ -191,34 +283,12 @@ impl Writer {
         inode.subtree_revision = inode.subtree_revision.checked_add(1).ok_or_else(|| refusal("arena inode revision exhausted"))?;
         inode.times_ns[1] = changed_ns;
         inode.times_ns[2] = changed_ns;
-        let mut root = self.state.root;
-        fresh_retirement(self.member.member(), root.dataset, root.retirement, &self.state.retired, &self.state.ranges)?;
-        let identity = self.member.identity();
-        let geometry = self.member.geometry();
-        let (mut choice, mut plan) = self.prepare_plan(WRITE_PAGES)?;
-        let after = Allocation { death: choice.generation, ..before };
-        let allocated = Allocation { birth: placed.birth, introduced: choice.generation, death: 0 };
-        let stage_error = |error| refusal(format!("stage arena overwrite: {error}"));
-        root.inode = edit::change(&mut plan, root.inode, root.dataset, Tree::Inode, Some(&old_inode), &inode_row(mapping.0, &inode)).map_err(stage_error)?;
-        root.logical = edit::change(&mut plan, root.logical, root.dataset, Tree::LogicalGrain, Some(&logical_row((mapping, grant.predecessor))), &logical_row((mapping, placed))).map_err(stage_error)?;
-        root.physical = edit::change(&mut plan, root.physical, root.dataset, Tree::PhysicalGrain, Some(&range_row(grant.predecessor.grain, before)), &range_row(grant.predecessor.grain, after)).map_err(stage_error)?;
-        root.physical = edit::change(&mut plan, root.physical, root.dataset, Tree::PhysicalGrain, Some(&row::<48>(&[placed.grain])), &range_row(placed.grain, allocated)).map_err(stage_error)?;
-        root.retirement = edit::change(&mut plan, root.retirement, root.dataset, Tree::Retirement, None, &retirement_row(grant.predecessor.grain, after)).map_err(stage_error)?;
-        stage_root(&mut plan, &mut choice, identity, geometry, root)?;
-        let Plan { staged, replaced, .. } = plan;
-        self.install(choice, root, staged, replaced, Some(placed))?;
-        self.pending[index] = None;
-        self.state.live.inodes.insert(mapping.0, inode);
-        self.state.live.mappings.insert(mapping, placed);
-        self.state.ranges.insert(grant.predecessor.grain, after);
-        self.state.ranges.insert(placed.grain, allocated);
-        self.state.retired.insert(grant.predecessor.grain);
-        Ok(())
+        self.begin_publication(WRITE_PAGES, Mutation::Overwrite { index, mapping, old: grant.predecessor, placed,
+            before, old_inode, inode })
     }
 
-    /// Select one free transition before returning its exact grain to the
-    /// allocator. A live READ ticket protects the same birth until collection.
-    pub fn select_retirement(&mut self) -> Result<Option<u64>> {
+    /// Charge one eligible exact retirement, without yet returning its grain.
+    pub fn begin_retirement(&mut self) -> Result<Option<Publication>> {
         let Some((grain, retired)) = self.state.retired.iter().find_map(|&grain| {
             let range = self.state.ranges.get(&grain)?;
             (!self.state.retained.as_ref().is_some_and(|view| range.covers(view.generation))
@@ -227,21 +297,58 @@ impl Writer {
         }) else { return Ok(None); };
         let outstanding = self.pending.iter().flatten().count();
         if ARENA_SLOTS as usize - self.state.pages.len() < outstanding * WRITE_PAGES + CONTROL_FLOOR { return Ok(None); }
-        let mut root = self.state.root;
-        fresh_retirement(self.member.member(), root.dataset, root.retirement, &self.state.retired, &self.state.ranges)?;
-        let identity = self.member.identity();
-        let geometry = self.member.geometry();
-        let (mut choice, mut plan) = self.prepare_plan(DRAIN_PAGES)?;
-        let stage_error = |error| refusal(format!("stage arena retirement: {error}"));
-        root.retirement = edit::remove(&mut plan, root.retirement, root.dataset, Tree::Retirement, &retirement_row(grain, retired)).map_err(stage_error)?;
-        root.physical = edit::change(&mut plan, root.physical, root.dataset, Tree::PhysicalGrain, Some(&range_row(grain, retired)), &row::<48>(&[grain])).map_err(stage_error)?;
-        stage_root(&mut plan, &mut choice, identity, geometry, root)?;
-        let Plan { staged, replaced, .. } = plan;
-        self.install(choice, root, staged, replaced, None)?;
-        self.state.retired.remove(&grain);
-        self.state.ranges.remove(&grain);
-        self.free.insert(grain);
-        Ok(Some(grain))
+        self.begin_publication(DRAIN_PAGES, Mutation::Retire { grain, allocation: retired }).map(Some)
+    }
+
+    /// A successful control completion is the only transition that can
+    /// install a new head or return replaced metadata and retired grains.
+    pub fn finish_publication(&mut self, done: Published) -> Result<Option<u64>> {
+        let Publication { mut permit, publisher, predecessor, edit, _custody, .. } = done.work;
+        if !std::sync::Arc::ptr_eq(&self.owner, &permit.owner) || self.member.publisher.is_some()
+            || self.choice != predecessor
+        { return Err(refusal("arena publication result does not belong to this transition")); }
+        self.member.publisher = Some(publisher);
+        permit.collected = true;
+        let selected = done.result?;
+        let generation = selected.choice.generation;
+        // Pins hold physical locators, not metadata nodes. Retained metadata
+        // roots are independent and continue to protect their shared slots.
+        for &slot in &selected.replaced {
+            if !self.state.retained_slots.contains(&slot) { self.state.pages.remove(&slot); }
+        }
+        self.state.pages.extend(selected.pages.into_iter().filter(|(slot, _)| !selected.replaced.contains(slot))
+            .map(|(slot, (r, _))| (slot, r)));
+        self.choice = selected.choice;
+        self.state.root = selected.root;
+        match edit {
+            Mutation::Overwrite { index, mapping, old, placed, before, inode, .. } => {
+                self.pending[index] = None;
+                self.state.live.inodes.insert(mapping.0, inode);
+                self.state.live.mappings.insert(mapping, placed);
+                self.state.ranges.insert(old.grain, Allocation { death: generation, ..before });
+                self.state.ranges.insert(placed.grain, Allocation { birth: placed.birth, introduced: generation, death: 0 });
+                self.state.retired.insert(old.grain);
+                Ok(None)
+            }
+            Mutation::Retire { grain, .. } => {
+                self.state.retired.remove(&grain);
+                self.state.ranges.remove(&grain);
+                self.free.insert(grain);
+                Ok(Some(grain))
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn select_overwrite(&mut self, mapping: MappingKey, placed: Locator, changed_ns: i64) -> Result<()> {
+        let done = self.begin_overwrite(mapping, placed, changed_ns)?.run();
+        self.finish_publication(done).map(|_| ())
+    }
+
+    #[cfg(test)]
+    pub fn select_retirement(&mut self) -> Result<Option<u64>> {
+        let Some(work) = self.begin_retirement()? else { return Ok(None); };
+        self.finish_publication(work.run())
     }
 }
 

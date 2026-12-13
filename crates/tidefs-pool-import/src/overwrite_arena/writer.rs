@@ -12,6 +12,7 @@ mod remote;
 pub use remote::{Dispatch, HostOutcome, PendingPlacement};
 #[cfg(target_os = "linux")]
 pub use read::PendingRead;
+pub use selection::{Publication, Published};
 
 use super::{refusal, AdmittedMember, Birth, Locator, MappingKey, RecoveredState, Result};
 use std::{collections::BTreeSet, fs::File, io, sync::{Arc, atomic::{AtomicBool, Ordering}}};
@@ -117,6 +118,8 @@ impl Writer {
 
     pub fn state(&self) -> &RecoveredState { &self.state }
 
+    pub fn has_free_grain(&self) -> bool { !self.free.is_empty() }
+
     fn check_transport(&self) -> Result<()> {
         if self.owner.load(Ordering::Acquire) {
             return Err(refusal("arena host outcome uncertain; reopen under a new import claim"));
@@ -124,12 +127,25 @@ impl Writer {
         Ok(())
     }
 
+    pub fn publication_in_flight(&self) -> bool { self.member.publisher.is_none() }
+
+    fn publisher_head(&self) -> Result<tidefs_canonical_frame::overwrite_arena::VerifiedChoice> {
+        self.member.publisher.as_ref().ok_or_else(|| refusal("arena publication already in flight"))?.head()
+            .map_err(|error| refusal(format!("arena publication fenced: {error:?}")))
+    }
+
+    // During one publication the last collected view still authorizes a
+    // disjoint read or placement; its live and retired space stays charged.
+    fn check_selected_view(&self) -> Result<()> {
+        self.check_transport()?;
+        if !self.publication_in_flight() { self.publisher_head()?; }
+        Ok(())
+    }
+
     /// Accept only a supported edit with one grain, one completion slot,
     /// a retirement row, and worst-case COW pages, excluding control floors.
     pub fn reserve(&mut self, mapping: MappingKey, input: Box<[u8]>) -> Result<Option<Placement>> {
-        self.check_transport()?;
-        self.member.publisher.as_ref().expect("arena writer owns its publisher").head()
-            .map_err(|error| refusal(format!("arena publication fenced: {error:?}")))?;
+        self.check_selected_view()?;
         if input.len() as u64 != GRAIN_BYTES {
             return Err(refusal("arena overwrite requires one full grain"));
         }
@@ -187,6 +203,7 @@ impl Writer {
     /// Abandon a completed but unpublished edit. Issued work retains its
     /// claim until terminal collection, even if its caller already left.
     pub fn discard(&mut self, mapping: MappingKey, placed: Locator) -> Result<()> {
+        if self.publication_in_flight() { return Err(refusal("cannot discard during arena publication")); }
         let entry = self.pending.iter_mut().find(|entry| entry.as_ref().is_some_and(|entry|
             entry.grant.mapping == mapping && entry.grant.birth == placed.birth && entry.grant.grain == placed.grain
             && matches!(entry.state, PlacementState::Placed(digest) if digest == placed.digest)))
