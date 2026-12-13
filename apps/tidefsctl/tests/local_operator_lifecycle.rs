@@ -4704,8 +4704,8 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
     let claim = Path::new("/run/tidefs/import")
         .join(decode_label(&original).unwrap().pool_guid.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
     let digest_altered = || blake3::Hasher::new().update_reader(File::open(&altered).unwrap()).unwrap().finalize();
-    for (incompat, ro_compat, compat, reason) in feature_cases {
-        write_labels(make_label(incompat, ro_compat, compat), &valid_layout);
+    let refuse_before_launch = |label, layout, reason| {
+        write_labels(label, layout);
         let before = digest_altered();
         let output = import(&altered).arg("--json").output().unwrap();
         assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -4716,6 +4716,16 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
         assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
         assert!(!claim.exists() && !pool.mount.exists());
         assert_eq!(digest_altered(), before);
+    };
+    let mut outside_system = make_label(0, 0, 0);
+    let system = decode_device_layout_v1(&valid_layout).unwrap();
+    outside_system.system_area_pointer = system.system_area_offset + system.system_area_len;
+    refuse_before_launch(outside_system, &valid_layout, "committed-root extent lies outside DeviceLayoutV1 system area");
+    let mut bad_crc = valid_layout;
+    bad_crc[bad_crc.len() - 1] ^= 1;
+    refuse_before_launch(make_label(0, 0, 0), &bad_crc, "decode DeviceLayoutV1 from label");
+    for (incompat, ro_compat, compat, reason) in feature_cases {
+        refuse_before_launch(make_label(incompat, ro_compat, compat), &valid_layout, reason);
     }
     fs::create_dir(&pool.mount).unwrap();
     let owner = json(&mut import(&pool.member));
