@@ -766,6 +766,36 @@ can still replace one half of a compatible pair.
 | Before, two | TideFS paired | 10879.5 | 105.6030 | 351.584, 369.304, 376.636, 376.331, 376.655, 385.874, 397.088, 341.877 | 11650, 11091, 10875, 10884, 10875, 10615, 10315, 11981 | 93.587, 109.861, 108.139, 102.926, 103.067, 109.922, 120.098, 87.594 |
 | After, two | TideFS paired | 10972.0 | 106.1770 | 393.826, 381.231, 362.107, 365.698, 386.932, 441.527, 364.345, 347.373 | 10401, 10744, 11312, 11200, 10586, 9277, 11242, 11791 | 122.567, 111.740, 98.401, 100.875, 110.461, 117.439, 101.893, 92.057 |
 
+### Returning to a displaced window
+
+Remembering eight displaced offsets per file hint cut misses from 1,152
+to 586 in 2,880 reads. Median throughput rose from 3,282 to 5,130 reads/s.
+Median batch p95 fell from 627 to 600 µs. OpenZFS reached 87,379 reads/s
+in the comparison with the new build. The owner kept the same 12 KiB
+of payload. Four fixed hints grew from 32 to 64 bytes each.
+
+Use the [moving-window workload](#moving-one-of-three-windows) below.
+Run `warm-reads.py --shift retain` with `tidefs/tidefs@bf277a763` and
+`--shift history` with the new build. Repeat in reverse order with fresh
+Pools. Five new pages miss twice. Page 61 has already left the cache,
+so the owner can keep it on its first return. The first 360-read batch
+misses 77 times and later batches miss 72 times. Each batch fills 72
+windows. The script checks bytes, hits, misses, fills and Pool charges.
+
+In a separate trace, follow the mounted owner with `strace -f -yy`
+after the six warmup reads. Count the bytes returned by member file
+reads during the first 60 requests. The old build made 24 reads of
+131,244 bytes. The new one made 17. Including metadata, the member
+returned 3,221,472 and 2,281,876 bytes respectively. Both builds filled
+12 windows. These are bytes returned by system calls, not physical I/O.
+
+| Build | Filesystem | Median reads/s | Median p95 µs | Batch ms, runs 1–8 | Reads/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---:|---|---|---|
+| Before | TideFS FUSE | 3282.0 | 627.4280 | 106.535, 105.758, 107.049, 107.933, 116.108, 111.481, 126.779, 120.650 | 3379, 3404, 3363, 3335, 3101, 3229, 2840, 2984 | 619.140, 618.177, 625.602, 622.562, 629.254, 642.411, 950.343, 934.282 |
+| Before | OpenZFS | 80429.0 | 18.6790 | 4.466, 4.019, 7.012, 4.013, 9.812, 8.122, 4.486, 3.815 | 80600, 89581, 51337, 89702, 36691, 44327, 80258, 94364 | 13.635, 16.719, 23.135, 18.106, 30.202, 28.410, 19.252, 15.558 |
+| After | TideFS FUSE | 5130.0 | 599.6205 | 79.367, 78.187, 69.312, 70.250, 71.843, 67.933, 70.108, 68.731 | 4536, 4604, 5194, 5125, 5011, 5299, 5135, 5238 | 620.105, 626.842, 593.505, 592.581, 628.380, 594.827, 604.414, 581.514 |
+| After | OpenZFS | 87379.0 | 14.6265 | 4.503, 4.045, 4.702, 3.957, 4.198, 3.992, 4.471, 3.968 | 79954, 88994, 76555, 90980, 85764, 90170, 80517, 90717 | 15.182, 14.071, 16.079, 19.292, 11.941, 10.547, 19.359, 12.906 |
+
 ### Moving one of three windows
 
 Across 2,880 reads of 4 KiB each, the owner served 1,728 hits instead

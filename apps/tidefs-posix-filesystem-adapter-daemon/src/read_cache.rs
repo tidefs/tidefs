@@ -23,6 +23,8 @@ pub const DEFAULT_READ_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 // A unit of cache addressing, independent of the kernel's page size.
 const WINDOW_UNIT: u64 = 4096;
 
+const DISPLACED_PAGES: usize = 8;
+
 // Keep only demand evidence. Body page zero means no body miss yet.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct WindowMiss {
@@ -31,10 +33,21 @@ struct WindowMiss {
     previous_body: u32,
     // Relative to previous_body. Zero means no older compatible miss.
     older_delta: i16,
+    // Pages displaced from a triple, newest first. Zero is never interior.
+    displaced: [u32; DISPLACED_PAGES],
     cycle: bool,
     header: bool,
     size: NonZeroU32,
     generation: u64,
+}
+
+impl WindowMiss {
+    fn remember_displacement(&mut self, incoming: u32, outgoing: u32) {
+        // Drop the returning page, or the oldest if it was new.
+        let end = self.displaced.iter().position(|&p| p == incoming).unwrap_or(DISPLACED_PAGES - 1);
+        self.displaced.copy_within(..end, 1);
+        self.displaced[0] = outgoing;
+    }
 }
 
 const WINDOW_HINTS: usize = 4;
@@ -386,7 +399,9 @@ impl ReadCacheEntry {
         }
     }
 
-    fn replace_third(&mut self, page: u32, data: &[u8]) -> Option<bool> {
+    // Return the previous page at the replaced position, or the same
+    // page for a concurrent fill that did not displace a range.
+    fn replace_third(&mut self, page: u32, data: &[u8]) -> Option<u32> {
         let len = data.len();
         if len == 0 || len.checked_mul(3)? != self.bytes.len() {
             return None;
@@ -396,7 +411,7 @@ impl ReadCacheEntry {
         if let Some(slot) = pages.iter().position(|&p| p == page) {
             // Another reader already installed this window during the miss.
             self.bytes[slot * len..(slot + 1) * len].copy_from_slice(data);
-            return Some(true);
+            return Some(page);
         }
         let low = pages[hot.min(warm)];
         let high = pages[hot.max(warm)];
@@ -411,7 +426,7 @@ impl ReadCacheEntry {
         self.page = highest;
         self.back_pages = gaps;
         self.layout = CopyLayout::triple(at / len, hot < warm);
-        Some(true)
+        Some(pages[cold])
     }
 
     // Both halves have already been paid for. Preserve the most recently
@@ -763,7 +778,7 @@ impl ReadCache {
             .filter(|m| m.ino == ino && m.generation == generation && m.size == size)
             .unwrap_or(WindowMiss {
                 ino, generation, size, header: false, body: 0, previous_body: 0,
-                older_delta: 0, cycle: false,
+                older_delta: 0, cycle: false, displaced: [0; DISPLACED_PAGES],
             });
         miss.cycle = false;
         let repeat = if page == 0 {
@@ -773,7 +788,7 @@ impl ReadCache {
         } else {
             miss.cycle = miss.older_delta != 0
                 && miss.previous_body.checked_add_signed(i32::from(miss.older_delta)) == Some(page);
-            let repeat = page == miss.previous_body || miss.cycle;
+            let repeat = page == miss.previous_body || miss.cycle || miss.displaced.contains(&page);
             if pair_distance(page, miss.body, u64::from(size.get())).is_some() {
                 miss.older_delta = if miss.previous_body == 0 || page == miss.previous_body {
                     0
@@ -845,7 +860,16 @@ impl ReadCache {
             (high, gaps, at, layout)
         } else {
             if entry.layout != CopyLayout::Window {
-                return entry.replace_third(page, data);
+                let outgoing = entry.replace_third(page, data)?;
+                // A miss on another inode can move this hint during I/O.
+                if outgoing != page {
+                    if let Some(hint) = self.window_misses.iter_mut().flatten().find(|hint| {
+                        hint.ino == ino && hint.generation == generation && hint.size.get() as usize == len
+                    }) {
+                        hint.remember_displacement(page, outgoing);
+                    }
+                }
+                return Some(true);
             }
             if entry.bytes.len() != len {
                 return None;
@@ -1062,6 +1086,11 @@ impl ReadCache {
 
     fn discard(&mut self, ino: u64) -> Option<usize> {
         let removed = self.data.remove(&ino)?;
+        if removed.layout.triple_order().is_some() {
+            if let Some(hint) = self.window_misses.iter_mut().flatten().find(|hint| hint.ino == ino) {
+                hint.displaced.fill(0);
+            }
+        }
         let bytes = removed.bytes.len();
         drop(removed);
         self.current_bytes -= bytes;
@@ -1399,7 +1428,7 @@ mod tests {
 
     #[test]
     fn three_interiors_share_a_slot_without_covering_gaps_or_proving_eof() {
-        assert_eq!(size_of::<Option<WindowMiss>>(), 32);
+        assert_eq!(size_of::<Option<WindowMiss>>(), 64);
         assert_eq!(size_of::<ReadCacheEntry>(), 32);
         for pages in [[1, 2, 257], [257, 1, 2], [2, 257, 1], [257, 2, 1]] {
             let mut cache = interior_cycle(pages, 12288);
@@ -1419,6 +1448,85 @@ mod tests {
             cache.invalidate(1);
             assert_eq!(cache.used_bytes(), 0);
             assert_eq!(cache.repeated_window(1, WINDOW_UNIT, 4096, 9), None);
+        }
+    }
+
+    #[test]
+    fn displaced_page_supplies_demand_but_not_payload() {
+        let mut cache = interior_cycle([4, 8, 12], 12288);
+        let pos = |p: u32| u64::from(p) * WINDOW_UNIT;
+        for page in [4, 8] {
+            assert!(cache.get_through_eof(1, pos(page), 4096, 9).is_some());
+        }
+        for page in 13..=21 {
+            assert_eq!(cache.repeated_window(1, pos(page), 4096, 9), None);
+            let repeat = cache.repeated_window(1, pos(page), 4096, 9);
+            assert_eq!(repeat, Some(page));
+            cache.fill(1, repeat, &[page as u8; 4096], 9);
+        }
+        // Only the eight displaced offsets remain. A scan cannot insert
+        // itself or turn the oldest displaced page into a repeat.
+        for page in 40..60 {
+            assert_eq!(cache.repeated_window(1, pos(page), 4096, 9), None);
+        }
+        assert_eq!(cache.repeated_window(1, pos(12), 4096, 9), None);
+        assert_eq!(cache.get_through_eof(1, pos(13), 4096, 9), None);
+        assert_eq!(cache.repeated_window(1, pos(13), 4096, 9), Some(13));
+        assert_eq!(cache.get_through_eof(1, pos(13), 4096, 9), None);
+        cache.fill(1, Some(13), &[13; 4096], 9);
+        assert_eq!(cache.get_through_eof(1, pos(13), 4096, 9), Some(vec![13; 4096]));
+        assert_eq!(cache.window_misses[0].unwrap().displaced, [21, 20, 19, 18, 17, 16, 15, 14]);
+        assert_eq!(cache.used_bytes(), 12288);
+        assert_eq!(cache.stats.hits, 3);
+        assert_eq!(cache.stats.misses, 2);
+    }
+
+    #[test]
+    fn displacement_follows_the_hint_across_an_interleaved_engine_read() {
+        let mut cache = interior_cycle([4, 8, 12], 12288);
+        // Hit 4 and 8 before moving the last range. Interleave a different
+        // inode between each repeat decision and the corresponding fill.
+        for page in [4, 8] {
+            assert!(cache.get_through_eof(1, page * WINDOW_UNIT, 4096, 9).is_some());
+        }
+        for page in [17_u32, 18, 19, 20, 12] {
+            let pos = u64::from(page) * WINDOW_UNIT;
+            if page != 12 {
+                assert_eq!(cache.repeated_window(1, pos, 4096, 9), None);
+            }
+            let repeat = cache.repeated_window(1, pos, 4096, 9);
+            assert_eq!(repeat, Some(page));
+            assert_eq!(cache.repeated_window(2, pos, 4096, 9), None);
+            cache.fill(1, repeat, &[page as u8; 4096], 9);
+        }
+        assert_eq!(cache.window_misses[0].unwrap().displaced, [0; DISPLACED_PAGES]);
+        assert_eq!(cache.window_misses[1].unwrap().displaced, [20, 19, 18, 17, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn displacement_does_not_cross_inode_length_generation_or_eviction() {
+        for change in 0..6 {
+            let mut cache = interior_cycle([4, 8, 12], 12288);
+            cache.fill(1, Some(17), &[17; 4096], 9);
+            let page = cache.window_misses[0].unwrap().displaced[0];
+            assert_ne!(page, 0);
+            let offset = u64::from(page) * WINDOW_UNIT;
+            // Age the page out of ordinary miss evidence before testing
+            // the separate displacement history.
+            for scan in 40..44 {
+                assert_eq!(cache.repeated_window(1, scan * WINDOW_UNIT, 4096, 9), None);
+            }
+            match change {
+                0 => assert_eq!(cache.repeated_window(2, offset, 4096, 9), None),
+                1 => assert_eq!(cache.repeated_window(1, offset, 8192, 9), None),
+                2 => assert_eq!(cache.repeated_window(1, offset, 4096, 10), None),
+                3 => cache.invalidate(1),
+                4 => cache.clear(),
+                _ => cache.insert(2, b"new", 9),
+            }
+            if change != 0 {
+                assert_eq!(cache.repeated_window(1, offset, 4096, 9), None);
+            }
         }
     }
 
@@ -1466,7 +1574,7 @@ mod tests {
         assert_eq!(entry.replace_third(0, &[8; 4096]), None);
         assert_eq!(entry.replace_third(2, &[8; 4095]), None);
         assert_eq!(entry.bytes, before);
-        assert_eq!(entry.replace_third(5, &[55; 4096]), Some(true));
+        assert_eq!(entry.replace_third(5, &[55; 4096]), Some(5));
         let full = cache.get_through_eof(1, 4 * WINDOW_UNIT, 12288, 9).unwrap();
         assert_eq!(full, [vec![4; 4096], vec![55; 4096], vec![6; 4096]].concat());
         cache.fill(1, Some(9), &[9; 4096], 10);

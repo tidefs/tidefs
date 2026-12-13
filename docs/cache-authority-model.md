@@ -436,6 +436,20 @@ charge, queue position and eviction chances. If length, generation or
 gaps prevent reuse, fall back to ordinary replacement. Compare the same
 two anchors as the third page moves before, between and after them.
 
+At `tidefs/tidefs@bf277a763`, returning to a displaced third range could
+fetch a 128 KiB chunk twice for the same 4 KiB page. Keep up to eight
+previously displaced page numbers in each of the four existing demand
+hints. This costs 128 fixed bytes per adapter. Only a successful change
+to the three-window entry records a page. A scan cannot add pages to
+this history. Remove an incoming page from the history on replacement.
+Discard the history with the entry, hint, generation or length.
+
+A returning offset still misses. Fetch and verify the bytes before
+reusing them, with the same full-reply and generation checks as a
+repeat. A history match does not supply bytes or count as a payload hit.
+Measure repeated member reads, payload hits, retained credit and the
+cost of the larger hint on the existing moving-range workload.
+
 At `tidefs/tidefs@740f3fe61` a refused window could miss for as long
 as a sibling held cold payloads. At `tidefs/tidefs@5cfbe8435`, alternating
 refusals for two files erased each other's demand. Keep four inline

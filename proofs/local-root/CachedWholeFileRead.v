@@ -764,3 +764,29 @@ Proof.
 Qed.
 Print Assumptions two_hits_select_survivors.
 Print Assumptions replace_third_preserves_survivors.
+
+(* Demand only: remember the outgoing page of a paid triple. When a
+   displaced page returns, replace its history position instead of
+   dropping another one. Zero is not an interior page. *)
+Definition displaced_pages (outgoing incoming : nat) (prior : list nat) :=
+  firstn 8 (outgoing :: filter (fun p => negb (p =? incoming)) prior).
+Theorem displaced_pages_bounded outgoing incoming prior :
+  length (displaced_pages outgoing incoming prior) <= 8.
+Proof. unfold displaced_pages. rewrite length_firstn. lia. Qed.
+Theorem displacement_only_remembers_seen outgoing incoming prior p :
+  In p (displaced_pages outgoing incoming prior) ->
+  p = outgoing \/ (In p prior /\ p <> incoming).
+Proof.
+  unfold displaced_pages. intro Seen.
+  assert (All : In p (outgoing :: filter (fun x => negb (x =? incoming)) prior)).
+  { rewrite <- (firstn_skipn 8 (outgoing :: filter (fun x => negb (x =? incoming)) prior)).
+    apply in_or_app. now left. }
+  destruct All as [Same|Older]; [now left|right].
+  apply filter_In in Older as [I N]. apply negb_true_iff, Nat.eqb_neq in N. auto.
+Qed.
+Theorem displaced_page_returns outgoing incoming prior :
+  In outgoing (displaced_pages outgoing incoming prior).
+Proof. unfold displaced_pages. simpl. auto. Qed.
+Print Assumptions displaced_pages_bounded.
+Print Assumptions displacement_only_remembers_seen.
+Print Assumptions displaced_page_returns.

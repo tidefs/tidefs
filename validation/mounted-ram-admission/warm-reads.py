@@ -165,7 +165,7 @@ def compare_cycle(pool, other, expect_hits):
     pool.export()
 
 
-def compare_shift(pool, other, keep):
+def compare_shift(pool, other, mode):
     # Start with a three-window cycle. Then change just the third page.
     warm = (*OFFSETS, 61 * PAGE)
     pages = (12, 31, 57, 14, 33, 61)
@@ -193,9 +193,12 @@ def compare_shift(pool, other, keep):
                 if name == 'zfs':
                     assert after['demand_data_misses'] == before['demand_data_misses']
                     assert changed['demand_data_hits'] == count
-                elif keep:
-                    assert changed['window_hits'] == count * 3 // 5
-                    assert changed['misses'] == count * 2 // 5
+                elif mode != 'control':
+                    # Five new pages need two misses. The sixth was the
+                    # displaced warm range. Later visits need one miss.
+                    misses = count * 2 // 5 if mode == 'retain' else count // 5 + (5 if run == 0 else 0)
+                    assert changed['window_hits'] == count - misses
+                    assert changed['misses'] == misses
                     assert changed['window_fills'] == count // 5
                     now = pool.payload_residency(windows=3, window_bytes=3 * PAGE)
                     assert now == hot, (now, hot)
@@ -281,7 +284,7 @@ def main(cli, scratch, non_root, reopen, cycle, shift):
         other = stack.enter_context(reference(work, read_only=bool(reopen)))
         if shift:
             pool.mount('shift', '--options', 'noatime,allow_other')
-            compare_shift(pool, other, shift == 'retain')
+            compare_shift(pool, other, shift)
             return
         if cycle:
             pool.mount('cycle', '--options', 'noatime,allow_other')
@@ -300,7 +303,7 @@ if __name__ == '__main__':
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--shift', choices=('control', 'retain'),
+    mode.add_argument('--shift', choices=('control', 'retain', 'history'),
                       help='move one of three ranges as UID/GID 65534')
     mode.add_argument('--cycle', choices=('engine', 'cache'),
                       help='check three interior ranges as UID/GID 65534')

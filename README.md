@@ -337,6 +337,13 @@ It keeps the two distinct windows where the last nonempty hits started.
 The new range must still fit the length, generation and distance limits.
 A fill alone doesn't give it priority over the two retained windows.
 
+Each file hint can remember up to eight offsets displaced from a
+three-window entry. Reading one again still counts as a miss, but the
+daemon can keep the freshly verified bytes on that first return. It
+forgets these offsets when the entry leaves the cache or the hint,
+generation or request length changes. A one-pass scan adds no offsets
+to this history.
+
 The start must be 4 KiB aligned and below 16 TiB. A cached header
 starts at zero but cannot establish the file size. Requests outside
 the cached ranges go back to the filesystem. Windows and whole

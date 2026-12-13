@@ -19942,10 +19942,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, remember demand for displaced windows.**
-Use bounded offset history to avoid fetching the same chunk twice when
-a displaced third range returns. Check generation fencing, member reads,
-scan behavior and the Pool charge.
+**The mounted cache remembers displaced read windows.** In the
+[moving-range comparison](../validation/mounted-ram-admission/README.md#returning-to-a-displaced-window),
+the owner missed 586 times instead of 1,152 across 2,880 reads. It kept
+12 KiB of payload. Offset history adds 128 fixed bytes per adapter.
 
 **A moving third window can reuse its storage.** On a mounted workload
 with [two fixed pages](../validation/mounted-ram-admission/README.md#moving-one-of-three-windows),
