@@ -1283,10 +1283,16 @@ evidence that it used combined file preparation.
      members skipped for payload. Check that any reuse the plan needs is
      funded and survives reopen. Do not spend the recovery reserve or
      rely on the two-member checkpoint fallback for a three-member Pool.
+     **[Reach a clean inventory turn without a client FLUSH](design/pool-writeback-and-reuse.md#drain-accepted-writes-before-the-inventory-scan).**
+     Reserve the outstanding publications and the finish plan against
+     both bytes and scan limits. Exercise the last eligible turn with one
+     silent writer. Compare the any-order budget with a sealed order only
+     where the Pool controls every settlement. Keep the grant spendable
+     if the scan cannot install. Cut during settlement and selection.
      **Taken — session six:** on a complete two-member mirror, compare
      spending a reopened FUSE grant with the same named ublk write synced
      before or after conversion. Check the inventory window and both
-     payloads on reopen. Grant design and Linux check only.
+     payloads on reopen. Linux check only.
      **[Vary sync boundaries](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#price-a-grant-before-the-caller-chooses-when-to-sync).**
      Compare the same accepted file grant with one final sync, one per
      MiB and one per whole grain. Interrupt after a grouped sync and

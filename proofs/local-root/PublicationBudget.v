@@ -321,3 +321,92 @@ Print Assumptions exact_turn_budget.
 Print Assumptions settle_one.
 Print Assumptions all_or_none.
 Print Assumptions every_order.
+
+From Stdlib Require Import Sorting.Permutation.
+Module Sealed.
+Section Pool.
+Context {K : Type}.
+(* One finite set of independent rows whose order is now the owner's.
+   No additions or repricing. A known settlement leaves its consumption
+   and obligations charged. The final job starts after the last row. *)
+Variable finish : K -> nat.
+Definition kept b := Nat.max (retained (previous b)) (retained (successor b)).
+Definition refund b := base b - kept b.
+Definition can_start (limit : K -> nat) xs (q : @row K) :=
+  forall k, held k xs + extra (q k) <= limit k.
+Fixpoint safe (limit : K -> nat) (xs : list (@row K)) : Prop :=
+  match xs with
+  | [] => forall k, finish k <= limit k
+  | q :: more => can_start limit xs q /\
+      forall selected, safe (remainder limit q selected) more
+  end.
+
+(* Extra room above the held bases. A row cannot spend its own refund. *)
+Fixpoint spare (k : K) (xs : list (@row K)) :=
+  match xs with
+  | [] => finish k
+  | q :: more => Nat.max (extra (q k)) (spare k more - refund (q k))
+  end.
+Theorem exact limit xs :
+  safe limit xs <-> forall k, held k xs + spare k xs <= limit k.
+Proof.
+  revert limit. induction xs as [|q more IH]; intro limit; [reflexivity|].
+  cbn [safe]. unfold can_start. split.
+  - intros [H T] k. specialize (H k).
+    pose proof (proj1 (IH _) (T true) k) as A.
+    pose proof (proj1 (IH _) (T false) k) as B.
+    cbn [held spare] in *. unfold remainder, outcome_of, refund, kept, base in *. lia.
+  - intro H. split.
+    + intro k. specialize (H k). cbn [spare] in H. lia.
+    + intro selected. apply IH. intro k. specialize (H k).
+      cbn [held spare] in H. unfold remainder, outcome_of, refund, kept, base in *.
+      destruct selected; lia.
+Qed.
+
+Lemma same_base (k : K) xs ys : Permutation xs ys -> held k xs = held k ys.
+Proof. intro P. induction P; simpl; lia. Qed.
+Lemma remove k l (q : @row K) r :
+  spare k (l ++ r) <= spare k (l ++ q :: r) + refund (q k).
+Proof. induction l; cbn [app spare]; lia. Qed.
+
+Definition possible limit xs := exists ys, Permutation xs ys /\ safe limit ys.
+Definition reserve (limit : K -> nat) (q : @row K) (k : K) := limit k - kept (q k).
+
+(* If any order works, any row which fits now works first. Its worst
+   settlement can be reserved per coordinate for the remaining order. *)
+Theorem take_first limit q xs : can_start limit (q :: xs) q ->
+  (possible limit (q :: xs) <-> possible (reserve limit q) xs).
+Proof.
+  intros H. split.
+  - intros [ys [P F]].
+    assert (I : In q ys) by (eapply Permutation_in; [exact P|now left]).
+    apply in_split in I as [l [r ->]].
+    exists (l ++ r). split.
+    + apply Permutation_cons_inv with q. eapply Permutation_trans; [exact P|].
+      apply Permutation_sym, Permutation_middle.
+    + apply exact. intros k. pose proof (proj1 (exact _ _) F k) as A.
+      pose proof (remove k l q r).
+      pose proof (proj1 (combine k l (q :: r))) as L.
+      pose proof (proj1 (combine k l r)) as R.
+      pose proof (same_base k _ _ P) as B.
+      cbn [held] in *. unfold reserve, refund, base, kept in *. lia.
+  - intros [ys [P F]]. exists (q :: ys). split; [now constructor|].
+    apply exact. intro k. pose proof (proj1 (exact _ _) F k) as A. specialize (H k).
+    cbn [held spare] in *. rewrite (same_base k _ _ P) in H.
+    unfold reserve, refund, base, kept in *. lia.
+Qed.
+
+Theorem no_start limit xs : xs <> [] ->
+  (forall q, In q xs -> ~ can_start limit xs q) -> ~ possible limit xs.
+Proof.
+  intros Ne None [ys [P F]]. destruct ys as [|q rest].
+  - apply Ne. now apply Permutation_nil, Permutation_sym.
+  - apply (None q).
+    + eapply Permutation_in; [apply Permutation_sym; exact P|now left].
+    + intro k. rewrite (same_base _ _ _ P). exact (proj1 F k).
+Qed.
+End Pool.
+Print Assumptions exact.
+Print Assumptions take_first.
+Print Assumptions no_start.
+End Sealed.

@@ -458,6 +458,83 @@ keys, correct bounds, stable sibling prices, a single decision across all
 members and verified capacity. It neither finds ranges nor proves that the
 encoder, allocator or recovery path satisfies those premises.
 
+#### Drain accepted writes before the inventory scan
+
+**Proposed Pool rule.** A file grant must not depend on the block client
+ever issuing another FLUSH. At `71309142a` the [mounted mirror scan](../../crates/tidefs-pool-runtime/src/volume_retirement.rs)
+defers while the owner holds a payload claim. The early [birth check](../../crates/tidefs-local-object-store/src/pool/mod.rs)
+can request a scan at 896–1,024 retained roots or receipts. After a
+failed attempt in the same window it needs at least 32 more births.
+Neither a clean turn nor a successful retirement follows from that hint.
+An attempt at 1,000 leaves no room for another such retry. Do not book a
+return from this scan when admitting work.
+
+If the next grant spend needs turnover, reserve a route to a clean turn
+**before** accepting competing work. Count the roots and receipts that
+settling outstanding writes can still add on each member, including retry
+and recovery. Close conflicting admission before those counts could exceed
+the scan limit. Keep the [finish plan](#fund-reclaim-to-the-next-safe-stop)
+payable in bytes too. Include a safe alternative if that inventory cannot
+install or cannot return enough space. Otherwise decline the new obligation
+while the old ones still have a funded route.
+
+The owner must be able to seal the dirty prefix and drive it to settlement
+without another client call. Keep the [dependency order](transaction-writeback.md#find-the-work-required-by-one-sync),
+all barrier obligations, and the original error for each affected writer.
+Early writeback is not a reply to a future barrier. Do not drain through
+a worker that is itself waiting for this grant. If the owner cannot take
+custody, it must provide an independent route or exclude that dependency
+at admission. An expired timer cannot free a claim.
+
+**When order can save space.** Keep the any-order budget above while
+writers can arrive or choose who goes first. Consider a sealed set of
+independent rows instead. The owner controls the order, prices cannot
+change, and only one row at a time can use extra workspace. Settlement
+returns any unused base before the next row starts. Use the same `base`
+and `extra` as above on every coordinate:
+
+```text
+kept[i]   = max(previous[i], successor[i])     # consumed plus still owed
+refund[i] = base[i] - kept[i]
+slack     = limit - sum(base)                  # reject any deficit first
+```
+
+Plan the entire order before starting. Pick the oldest row whose `extra`
+fits `slack` **everywhere**. Remove it and add only its guaranteed `refund`
+to simulated slack. Repeat until empty, then require slack to cover the
+additional finish plan. No first row means no order works. Any fitting
+row can go first: moving it forward in a feasible order cannot reduce the
+slack seen by the rows it passes. Never use a refund to start its own row.
+At execution, return space only on verified settlement. An uncertain
+selection fences the plan. Reconstruct the surviving obligations on import.
+
+Example with two members and no initial slack: the volume needs `(0,0)`
+extra and returns `(1,0)`. The file needs `(1,0)` extra and returns `(0,1)`.
+Only volume first funds both rows and a final `(1,1)` turn. Change the
+volume's extra to `(0,1)` and neither can start, though each member alone
+admits an order. If a dependency fixes the order, check it backwards:
+start `need` at the finish price, then set
+`need = max(extra[i], need - refund[i])` per row, saturating at zero.
+Require initial slack to cover the result. Never reorder dependent edits.
+
+For `n` independent rows touching `m` coordinates in total, scan a small
+set directly. At high fan-out, sort the unmet extra thresholds per
+coordinate and count unmet tests per row. Slack only increases. Cross each
+threshold once, and use an age heap for ready rows. Planning costs
+`O((m+n) log(n+1))` time and `O(m+n)` space. Plan outside the owner lock,
+then revalidate the sealed set, its costs and authority. If the index or
+seal costs more than the saved space warrants, use the any-order budget.
+Do not serialize unrelated Pools or extend a local turn across sites.
+
+[Sealed.exact, take_first and no_start](../../proofs/local-root/PublicationBudget.v)
+check the fixed-order price and the choice of a first row under both
+outcomes. They assume stable bounds, not owner custody or scan progress.
+Test with an attached writer that stops after one write. Compare early
+and late FLUSH on the same reopened grant. Check both datasets after
+export, cut during settlement and at inventory selection, then finish the
+grant. Compare stalls, admitted space and drain against the any-order
+path at the same durability. Reject a saving that just postpones refusal.
+
 #### Pay for rollback without spending the next recovery
 
 **Design target.** On [the 64 MiB mirror](../../validation/power-cut/README.md#why-the-mirror-refused-offline-rollback),
