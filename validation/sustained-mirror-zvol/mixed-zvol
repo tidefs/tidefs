@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+# Sourced by /init only after it has checked both disposable partitions.
+insmod /spl.ko
+insmod /zfs.ko
+[ -c /dev/zfs ]
+
+# No udev in this guest. Never infer volume identity from discovery order.
+volume() {
+    for attempt in $(seq 1 400); do
+        for dev in /dev/zd*; do
+            [ -b "$dev" ] || continue
+            if [ "$(zvol_id "$dev")" = "$pool/$1" ]; then echo "$dev"; return; fi
+        done
+        sleep .05
+    done
+    echo "missing zvol: $pool/$1" >&2
+    exit 1
+}
+
+if [ "$action" = write ]; then
+    zfs version
+    zpool create -m none -o cachefile=none -o ashift=12 "$pool" mirror /dev/vda1 /dev/vdb1
+    zfs create -o mountpoint=legacy -o recordsize=4K -o compression=off -o dedup=off \
+        -o checksum=on -o sync=standard "$pool/fs"
+    zfs create -s -V 1M -b 4K -o compression=off -o dedup=off -o checksum=on \
+        -o sync=standard "$pool/v"
+    mount -t zfs "$pool/fs" /mnt
+    source=$(volume v)
+    m2-consumer sustained-seed "$source"
+    zfs snapshot "$pool/v@saved"
+    zfs snapshot "$pool/fs@saved"
+    zfs clone "$pool/v@saved" "$pool/clone"
+    for dataset in v fs; do
+        for setting in sync:standard compression:off dedup:off checksum:on; do
+            [ "$(zfs get -Hp -o value "${setting%:*}" "$pool/$dataset")" = "${setting#*:}" ]
+        done
+    done
+    [ "$(zfs get -Hp -o value recordsize "$pool/fs")" = 4096 ]
+    [ "$(zfs get -Hp -o value volblocksize "$pool/v")" = 4096 ]
+    [ "$(zfs get -Hp -o value volsize "$pool/v")" = 1048576 ]
+    zpool status -P "$pool"
+else
+    imported=$(m2-consumer sustained-clock)
+    zpool import -d /dev/vda1 -d /dev/vdb1 -N "$pool"
+    mount -t zfs "$pool/fs" /mnt
+    source=$(volume v)
+fi
+clone=$(volume clone)
+[ "$source" != "$clone" ]
+grep -q ' /mnt .* - zfs ' /proc/self/mountinfo
+if [ "$action" = write ]; then
+    m2-consumer sustained-churn "$source" "$clone" clean >/sync-times
+    umount /mnt
+    zpool export "$pool"
+    exported=$(m2-consumer sustained-clock)
+    cat /sync-times
+    echo "M2:mixed-exported $exported"
+else
+    m2-consumer sustained-live "$source" "$clone" clean
+    echo "M2:mixed-import-start $imported"
+    umount /mnt
+    mount -t zfs -o ro "$pool/fs@saved" /mnt
+    m2-consumer sustained-saved-file /mnt/data
+    umount /mnt
+    zfs rollback "$pool/v@saved"
+    source=$(volume v)
+    m2-consumer sustained-rolled-back "$source"
+    zpool export "$pool"
+    echo M2:mixed-sustained-cold-exact
+fi

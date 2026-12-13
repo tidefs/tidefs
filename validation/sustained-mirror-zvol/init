@@ -18,7 +18,7 @@ for arg in $(cat /proc/cmdline); do
         bench_member_trace=1) [ -z "$member_trace" ]; member_trace=1;;
     esac
 done
-case "$profile" in sustained|smoke) ;; *) exit 2;; esac
+case "$profile" in sustained|smoke|mixed) ;; *) exit 2;; esac
 [ "$(cat /sys/block/vda/serial)" = tidefs-m2-test ]
 [ "$(cat /sys/block/vdb/serial)" = tidefs-mirror-b ]
 for name in vda vdb; do
@@ -29,6 +29,14 @@ done
 action=${mode#*-}
 case "$action" in seed|write|reopen) ;; *) exit 2;; esac
 pool=tidebench
+if [ "$profile" = mixed ]; then
+    case "$mode" in
+        ublk-write) exec /mixed-mirror sustained-write:clean partitions;;
+        ublk-reopen) exec /mixed-mirror sustained-cold:clean partitions;;
+        zvol-write|zvol-reopen) . /mixed-zvol; exit 0;;
+        *) exit 2;;
+    esac
+fi
 case "$mode" in
     ublk-*)
         if [ -f /ublk.ko ]; then insmod /ublk.ko; fi

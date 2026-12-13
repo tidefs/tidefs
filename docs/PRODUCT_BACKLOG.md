@@ -802,9 +802,14 @@ qualification programs. Extend the linked fixtures where a case is missing.
     649 ms on ublk and 626 ms on FUSE in one run. Repeat with matched
     OpenZFS guests and identical geometry. Compare each writer alone and
     together before attributing the gaps to shared publication or reuse.
-  - **Taken — session six:** extend `validation/sustained-mirror-zvol`
-    with the two-writer clean workload on matched mirrors, reusing the
-    `validation/power-cut` consumer. Standalone comparisons stay separate.
+  - **Restore timely cold access after mixed writes.** The first
+    [matched pair failed at cold readiness](../validation/sustained-mirror-zvol/README.md#cold-readiness-failure-on-1fcd0f3c5).
+    Separate label import, shared owner recovery, FUSE readiness and both
+    attachments. Measure bytes read and work repeated per member and per
+    dataset before changing the recovery path. Preserve validation of the
+    selected state. Require the original readiness checks after export and
+    rollback, then finish three clean trials per arm. A retry from `ACTIVE`
+    is not a substitute for opening `EXPORTED` media.
 - **Clustered:** extend [mounted recovery](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
   and [block recovery](../validation/clustered-ublk-cut/README.md) with the
   same data, policy, transition and fault oracle, plus minority refusal,

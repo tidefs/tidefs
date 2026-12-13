@@ -527,7 +527,9 @@ cut locations and limits fixed between competing implementations.
 
 The TideFS [guest cut](../../validation/power-cut/README.md#cut-before-readback-with-two-writers-on-one-mirror)
 and [clean export](../../validation/power-cut/README.md#time-two-writers-through-clean-export)
-now exercise competing writers. The **matched comparison remains open**.
+now exercise competing writers. Use the [matched clean comparison](../../validation/sustained-mirror-zvol/README.md#file-and-volume-on-one-mirror)
+to test both writers on identical media. The clean run cannot establish
+recovery from a guest cut.
 A shared publisher can improve block throughput by making a file sync
 wait. The sequential reuse control and the [standalone zvol comparison](../../validation/sustained-mirror-zvol/README.md)
 cannot detect that tradeoff.

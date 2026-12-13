@@ -43,7 +43,14 @@ def stage(opts, power, dst):
             files[opts.ublk] = 'ublk.ko'
         if opts.member_trace:
             files[HERE / 'member-trace'] = 'member-trace'
-        for binary in (opts.cli, opts.zpool_tool, opts.zfs_tool, opts.busybox):
+        binaries = [opts.cli, opts.zpool_tool, opts.zfs_tool, opts.busybox]
+        if opts.profile == 'mixed':
+            (root / 'mnt').mkdir()
+            files[HERE.parent / 'power-cut/mixed-mirror'] = 'mixed-mirror'
+            files[HERE / 'mixed-zvol'] = 'mixed-zvol'
+            files[opts.zvol_id] = 'bin/zvol_id'
+            binaries.append(opts.zvol_id)
+        for binary in binaries:
             for path in power['elf_runtime_paths'](binary):
                 target = path.relative_to('/')
                 # /init mounts these filesystems before starting any carrier.
@@ -58,10 +65,15 @@ def stage(opts, power, dst):
             path.chmod(0o755)
             print('input', digest(path), str(source), str(target), flush=True)
         (root / 'test-key').write_text(os.urandom(32).hex())
+        if opts.profile == 'mixed':
+            source, consumer = HERE.parent / 'power-cut/mixed-consumer.c', root / 'bin/m2-consumer'
+            flags = ['-pthread']
+        else:
+            source, consumer = HERE / 'consumer.c', root / 'bin/consumer'
+            flags = ['-DMEASURE_PHASES'] if opts.phase_breakdown else []
         sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-static',
-                *(['-DMEASURE_PHASES'] if opts.phase_breakdown else []),
-                HERE / 'consumer.c', '-o', root / 'bin/consumer'], check=True, timeout=30)
-        print('consumer', digest(root / 'bin/consumer'), flush=True)
+                *flags, source, '-o', consumer], check=True, timeout=30)
+        print('consumer', digest(consumer), flush=True)
         names = ['./' + str(path.relative_to(root)) for path in sorted(root.rglob('*'))]
         with (dst / 'boot.cpio').open('xb') as archive:
             sp.run(['cpio', '--null', '--quiet', '-o', '-H', 'newc'], cwd=root,
@@ -90,6 +102,19 @@ def measure(opts, power, dst, arm, run):
                                       kvm=True, extra_cmdline=cmdline)
         return power['run_guest'](argv, out, mode, seconds, **requirements)
 
+    if opts.profile == 'mixed':
+        writes = boot('write', 1500)
+        cold = boot('reopen', 240, expect=('M2:mixed-sustained-cold-exact',))
+        result = dict(arm=arm, trial=run, **power['report_mixed_sync'](writes, cold))
+    else:
+        result = measure_volume(opts, power, boot, media, arm, run)
+    print(json.dumps(result), flush=True)
+    for path in media:
+        path.unlink()
+    return result
+
+
+def measure_volume(opts, power, boot, media, arm, run):
     marker = 'M2:mirror-durable-writes '
     boot('seed', 240, expect=(f'M2:mirror-seed-check-exact pages={PAGES}',))
     phase_marker = 'M2:mirror-write-phases '
@@ -123,15 +148,13 @@ def measure(opts, power, dst, arm, run):
     if opts.member_trace:
         read_trace = runpy.run_path(str(HERE / 'member-trace.py'))['read_trace']
         result.update(read_trace(rows, count))
-    print(json.dumps(result), flush=True)
-    for path in media:
-        path.unlink()
     return result
 
 
-def summarize(samples):
+def summarize(samples, mixed=False):
     medians, deviations = {}, {}
-    metrics = ('writes_per_s', 'p95_ms')
+    metrics = (('file_writes_per_s', 'file_p95_ms', 'volume_writes_per_s', 'volume_p95_ms',
+                'export_writes_per_s', 'drain_ms', 'import_ms') if mixed else ('writes_per_s', 'p95_ms'))
     for arm, runs in samples.items():
         medians[arm] = {key: statistics.median(row[key] for row in runs) for key in metrics}
         deviations[arm] = {key: max(abs(row[key] / medians[arm][key] - 1) for row in runs) for key in metrics}
@@ -139,7 +162,8 @@ def summarize(samples):
     ratios = {key: medians['ublk'][key] / medians['zvol'][key] for key in metrics}
     noise = {key: max(per_arm[key] for per_arm in deviations.values()) for key in metrics}
     stable = all(value <= .05 for value in noise.values())
-    meets = stable and ratios['writes_per_s'] >= 1 - noise['writes_per_s'] and ratios['p95_ms'] <= 1 + noise['p95_ms']
+    meets = stable and all(ratios[key] >= 1 - noise[key] if key.endswith('writes_per_s')
+                           else ratios[key] <= 1 + noise[key] for key in metrics)
     print(json.dumps(dict(tidefs_over_zvol=ratios, stable=stable, matched_durable_write_target=meets)))
     return 0 if meets else 1
 
@@ -154,12 +178,16 @@ def main():
                         help="matching ublk module, or 'builtin' when BLK_DEV_UBLK=y")
     for name in ('zfs', 'spl', 'zfs_tool', 'zpool_tool', 'artifacts'):
         parser.add_argument(name, type=lambda s: Path(s).resolve())
-    parser.add_argument('--profile', choices=('sustained', 'smoke'), default='sustained')
+    parser.add_argument('--profile', choices=('sustained', 'smoke', 'mixed'), default='sustained')
+    parser.add_argument('--zvol-id', type=lambda s: Path(s).resolve(),
+                        help='matching OpenZFS zvol_id helper for --profile mixed')
     parser.add_argument('--phase-breakdown', action='store_true',
                         help='time each syscall for diagnosis, not performance acceptance')
     parser.add_argument('--member-trace', action='store_true',
                         help='correlate member I/O with sync calls in the smoke guest')
     opts = parser.parse_args()
+    if (opts.profile == 'mixed') != bool(opts.zvol_id) or (opts.profile == 'mixed' and opts.phase_breakdown):
+        parser.error('use --profile mixed with --zvol-id and without --phase-breakdown')
     if opts.member_trace and (opts.profile != 'smoke' or opts.phase_breakdown):
         parser.error('--member-trace needs --profile smoke without --phase-breakdown')
     if not re.fullmatch('[0-9a-f]{40}', opts.revision) or digest(opts.cli) != opts.cli_sha256:
@@ -175,7 +203,7 @@ def main():
     stage(opts, power, opts.artifacts)
     orders = [('zvol', 'ublk'), ('ublk', 'zvol'), ('zvol', 'ublk')]
     samples = {'ublk': [], 'zvol': []}
-    for run, arms in enumerate(orders if opts.profile == 'sustained' else orders[:1], 1):
+    for run, arms in enumerate(orders[:1] if opts.profile == 'smoke' else orders, 1):
         for arm in arms:
             samples[arm].append(measure(opts, power, opts.artifacts, arm, run))
     if opts.phase_breakdown:
@@ -187,7 +215,7 @@ def main():
     if opts.profile == 'smoke':
         print('MIRRORED-CUT-SMOKE-EXACT (not timed acceptance)')
         return 0
-    return summarize(samples)
+    return summarize(samples, mixed=opts.profile == 'mixed')
 
 
 if __name__ == '__main__':

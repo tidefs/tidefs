@@ -793,14 +793,20 @@ def report_mixed_sync(writes, cold):
             raise RuntimeError(f'invalid {name} sync timing: {streams[name]}')
     if max(s[1] for s in streams.values()) >= min(s[2] for s in streams.values()):
         raise RuntimeError('no overlapping file and volume sync intervals')
+    result = {}
     for name, (count, first, last, p95, gap) in streams.items():
-        print(f'{name}: {count * 1e9 / (last - start):.3f} writes/s, '
-              f'p95 {p95 / 1e6:.3f} ms, longest gap {gap / 1e6:.3f} ms')
+        rate = count * 1e9 / (last - start)
+        result[f'{name}_writes_per_s'] = rate
+        result[f'{name}_p95_ms'] = p95 / 1e6
+        print(f'{name}: {rate:.3f} writes/s, p95 {p95 / 1e6:.3f} ms, longest gap {gap / 1e6:.3f} ms')
     finish = max(s[2] for s in streams.values())
     total = sum(s[0] for s in streams.values())
+    result.update(export_writes_per_s=total * 1e9 / (exported - start),
+                  drain_ms=(exported - finish) / 1e6, import_ms=(verified - imported) / 1e6)
     print(f'joint {(finish - start) / 1e9:.6f} s, drain {(exported - finish) / 1e6:.3f} ms, '
           f'{total * 1e9 / (exported - start):.3f} writes/s through export, '
           f'import through verified file read {(verified - imported) / 1e6:.3f} ms')
+    return result
 
 
 def mixed_sustained(opts):

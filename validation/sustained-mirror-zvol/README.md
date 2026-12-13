@@ -49,6 +49,61 @@ proof does not establish that either implementation persisted the bytes;
 the post-cut checks test that. The workload covers a small circular working
 set and virtual machine loss, not physical power loss or clustered I/O.
 
+## File and volume on one mirror
+
+Run the [clean two-writer workload](../power-cut/README.md#time-two-writers-through-clean-export)
+on the matched 256 MiB partitions above. Supply the `zvol_id` executable
+from the same OpenZFS installation as `zfs` and `zpool`. The guest has no
+udev, and the original and clone can appear in either order.
+
+```sh
+python3 -IBu validation/sustained-mirror-zvol/run.py \
+  "$SOURCE_REVISION" "$CLI_SHA256" "$CLI" "$KERNEL" "$BUSYBOX" \
+  "$UBLK_KO" "$ZFS_KO" "$SPL_KO" "$ZFS" "$ZPOOL" "$NEW_ARTIFACTS" \
+  --profile mixed --zvol-id "$ZVOL_ID"
+```
+
+Each trial creates a filesystem, a sparse 1 MiB volume, two snapshots
+and a volume clone. Both writers use the same mounted Pool on TideFS or
+the same zpool on OpenZFS. The same consumer runs 1,536 buffered file
+writes and 12,289 direct volume writes. Each 4 KiB write has its own
+`fsync`. The guest exports cleanly. A second boot must recover the live
+data and saved views, then roll back and verify the volume. This checks
+clean shutdown, not the standalone `fdatasync` cut or physical power loss.
+
+The runner alternates three trials per arm. It compares each writer's
+throughput and p95 separately, joint throughput through export, drain
+time and time from import through the first verified file read. The last
+two include guest orchestration. Each metric must meet the measured noise
+bound, capped at 5%. A faster writer cannot compensate for a slower one.
+Keep the 16 MiB space-reuse control separate. This larger geometry does
+not by itself establish that either implementation reached reuse.
+
+### Cold readiness failure on 1fcd0f3c5
+
+**Failed first pair.** OpenZFS 2.4.1 completed the clean trial and cold
+checks. TideFS completed both write streams, detached and exported. On
+the next boot both labels were valid and `EXPORTED`. The CLI reported
+an import time of 5 ms, but the guest did not reach the first verified
+read. It exited after the owner's readiness wait (500 polls, 50 ms sleep
+between attempts). The runner stopped. There is no paired timing result.
+
+The failed boot had changed both labels to `ACTIVE`. On a private copy
+of those images, a diagnostic guest required that state and allowed up to
+3,500 polls. FUSE was still absent at poll 500. The first file read passed
+35.370 s after starting import. Live data, saved views and rollback then
+checked out. The mount after rollback also exceeded 500 polls. This retry
+tests an interrupted import, **not** a fresh clean export. Do not extend
+the acceptance wait or treat the CLI's import time as time to usable data.
+
+| Input or evidence | Version or SHA-256 |
+| --- | --- |
+| Installed TideFS CLI from `1fcd0f3c5` | `191e883f17b2087786e1e5d0e55e4dcebbad111b67c674b057e9abce1760fdad` |
+| Kernel and ZFS modules | `7.0.0-44-generic`, `2.4.1-1ubuntu5.1` |
+| OpenZFS tools | `2.4.1-1` |
+| TideFS write console | `3d564787b01acd4307d79f71c778fdba8fa17ac8a894aad67a9c79fafca8056e` |
+| TideFS cold console | `b67428cbde4f0d1b51c922ce1a04760d3d46fef53e150b98727bb1a56841be8f` |
+
 ## Same-kernel recovery smoke on Linux 7.3.8
 
 Both arms booted the same x86-64 Linux 7.3.8 image with built-in ublk.

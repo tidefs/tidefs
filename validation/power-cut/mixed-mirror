@@ -20,7 +20,11 @@ case "$mode:$order" in
 esac
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$($bb cat /test-key)"
 pool=mirrorcut
-set -- /dev/vda /dev/vdb
+case "$mode:$order:${2-}" in
+    sustained-write:clean:partitions|sustained-cold:clean:partitions)
+        set -- /dev/vda1 /dev/vdb1;;
+    *) set -- /dev/vda /dev/vdb;;
+esac
 redundancy=replicated=2
 if [ -f /mixed-single-prefix ]; then
     set -- /dev/vda
