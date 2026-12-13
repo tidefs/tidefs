@@ -4,11 +4,13 @@ import errno
 import hashlib
 import mmap
 import os
+import re
 import secrets
 import signal
 import subprocess as sp
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -16,6 +18,9 @@ from pathlib import Path
 FILE_BYTES = 4 << 20
 FILE_COUNT = 72
 FIRST_WRITE_BYTES = 128 << 10
+BLOCK_BYTES = 4096
+VOLUME_BYTES = 8 << 20
+MIXED_FIRST_FLOOR = 257687552
 
 
 def contents(phase, name):
@@ -36,7 +41,142 @@ def sync(path):
         os.close(fd)
 
 
-def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor):
+def diskseq(device):
+    try:
+        return int((Path('/sys/block') / device.name / 'diskseq').read_text())
+    except FileNotFoundError:
+        return None
+
+
+class NamedVolume:
+    def __init__(self, cli, ctl, case, env, pool):
+        self.cli, self.ctl, self.case, self.env = cli, ctl, case, env
+        self.name = pool + '/vol'
+        self.baseline = {p.name for p in Path('/sys/block').glob('ublkb*')}
+        self.process = self.device = self.sequence = self.worker = None
+        self.stopped = threading.Event()
+        self.acks = []
+        self.failure = None
+        self.extents = {0: 0x11, 2 << 20: 0x55}
+
+    def attach(self, phase, member=None, owner_log=None):
+        assert self.process is None
+        args = ['block', 'attach', self.name]
+        if member is not None:
+            args += ['--devices', member, '--queue-depth', '8', '--drain-deadline-secs', '5']
+        log = self.case / f'{phase}-block.log'
+        report = owner_log or log
+        start = report.stat().st_size if owner_log is not None else 0
+        with log.open('xb') as out:
+            self.process = sp.Popen([self.cli, *args], env=self.env, stdout=out,
+                                    stderr=sp.STDOUT, stdin=sp.DEVNULL)
+        until = time.monotonic() + 25
+        while time.monotonic() < until and self.process.poll() is None:
+            with report.open('rb') as stream:
+                stream.seek(start)
+                names = re.findall(rb'^tidefs ublk carrier: serving /dev/(ublkb[0-9]+)$',
+                                   stream.read(), re.M)
+            if names:
+                assert len(names) == 1 and names[0].decode() not in self.baseline, names
+                device = Path('/dev') / names[0].decode()
+                sequence = diskseq(device)
+                if sequence is not None and device.is_block_device():
+                    capacity = int(sp.check_output(['blockdev', '--getsize64', device], timeout=10))
+                    assert capacity == VOLUME_BYTES, (device, capacity)
+                    self.device, self.sequence = device, sequence
+                    print('named attached:', phase, device, sequence, capacity, flush=True)
+                    return sequence
+            time.sleep(.025)
+        raise AssertionError(('named attach did not become ready', phase, self.process.poll()))
+
+    def wait_gone(self):
+        if self.device is None:
+            return
+        until = time.monotonic() + 10
+        while diskseq(self.device) == self.sequence and time.monotonic() < until:
+            time.sleep(.025)
+        assert diskseq(self.device) != self.sequence, (self.device, self.sequence)
+
+    def close(self, *, shared=False, killed=False):
+        if self.process is None:
+            return
+        if killed:
+            assert self.process.wait(timeout=12) != 0
+        elif shared:
+            self.ctl('volume', 'detach', self.name)
+            assert self.process.wait(timeout=12) in (0, -signal.SIGTERM)
+        else:
+            self.process.send_signal(signal.SIGTERM)
+            assert self.process.wait(timeout=20) == 0
+        self.wait_gone()
+        self.process = self.device = self.sequence = None
+
+    def seed(self, member):
+        self.ctl('volume', 'create', self.name, '--size', str(VOLUME_BYTES), '--devices', member)
+        self.attach('seed', member=member)
+        with mmap.mmap(-1, BLOCK_BYTES) as page:
+            fd = os.open(self.device, os.O_RDWR | os.O_DIRECT)
+            try:
+                for offset, value in self.extents.items():
+                    page[:] = bytes([value]) * BLOCK_BYTES
+                    assert os.pwrite(fd, page, offset) == BLOCK_BYTES
+                    os.fsync(fd)
+            finally:
+                os.close(fd)
+        self.verify()
+        self.close()
+
+    def verify(self):
+        expected = bytearray(VOLUME_BYTES)
+        for offset, value in self.extents.items():
+            expected[offset:offset + BLOCK_BYTES] = bytes([value]) * BLOCK_BYTES
+        with mmap.mmap(-1, VOLUME_BYTES) as actual:
+            fd = os.open(self.device, os.O_RDONLY | os.O_DIRECT)
+            try:
+                assert os.preadv(fd, [actual], 0) == VOLUME_BYTES
+                assert actual[:] == expected, 'named volume differs from acknowledged image'
+            finally:
+                os.close(fd)
+        print('named exact bytes:', len(expected), hashlib.sha256(expected).hexdigest(), flush=True)
+
+    def overwrite(self):
+        stage = 'open'
+        try:
+            with mmap.mmap(-1, BLOCK_BYTES) as page:
+                fd = os.open(self.device, os.O_RDWR | os.O_DIRECT)
+                try:
+                    counter = 0
+                    while not self.stopped.is_set():
+                        value = 0x80 + counter % 96
+                        counter += 1
+                        page[:] = bytes([value]) * BLOCK_BYTES
+                        begin = time.monotonic_ns()
+                        stage = 'pwrite'
+                        assert os.pwrite(fd, page, 0) == BLOCK_BYTES
+                        stage = 'fsync'
+                        os.fsync(fd)
+                        self.acks.append((begin, time.monotonic_ns()))
+                        self.extents[0] = value
+                        if self.stopped.wait(.025):
+                            break
+                finally:
+                    os.close(fd)
+        except Exception as error:
+            self.failure = (stage, error)
+            print('named overwrite failed:', stage, len(self.acks), repr(error), flush=True)
+
+    def start_overwrites(self):
+        self.worker = threading.Thread(target=self.overwrite, daemon=True)
+        self.worker.start()
+
+    def stop_overwrites(self):
+        if self.worker is not None:
+            self.stopped.set()
+            self.worker.join(timeout=12)
+            assert not self.worker.is_alive(), 'named overwrite stalled'
+
+
+def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor, mixed):
     case = Path(tempfile.mkdtemp(prefix=f'full-copy-{profile}-', dir=scratch))
     print('fixture:', case, flush=True)
     mount = case / 'mnt'
@@ -52,6 +192,17 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
     def ctl(*args):
         return sp.run([cli, *args], env=env, check=True, timeout=60)
 
+    named = NamedVolume(cli, ctl, case, env, pool) if mixed else None
+    short_refills = []
+    refill_intervals = []
+
+    def mounted():
+        # stat can fail after killing the FUSE owner. Mountinfo escapes spaces.
+        def unescape(field):
+            return re.sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), field)
+        return any(unescape(line.split()[4]) == str(mount)
+                   for line in Path('/proc/self/mountinfo').read_text().splitlines())
+
     def start(phase, flags=()):
         nonlocal owner
         with (case / f'{phase}.log').open('xb') as out:
@@ -61,7 +212,7 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
                              stdout=out, stderr=sp.STDOUT)
         deadline = time.monotonic() + 30
         while owner.poll() is None and time.monotonic() < deadline:
-            if os.path.ismount(mount):
+            if mounted():
                 fs, options = sp.check_output(['findmnt', '-rn', '-M', mount, '-o',
                                               'FSTYPE,OPTIONS'], timeout=5, text=True).split()
                 assert fs == 'fuse' and ('ro' if flags else 'rw') in options.split(',')
@@ -82,8 +233,11 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
         return tuple(metadata(p) for p in (root, guard.parent, guard)), guard.read_bytes()
 
     def copy_tree(source, number):
+        began = time.monotonic_ns()
         result = sp.run(['cp', '-rf', source, root], env=env,
                         capture_output=True, timeout=220)
+        if named is not None and number > 1:
+            refill_intervals.append((began, time.monotonic_ns()))
         (case / f'{number:03}-{source.parent.name}.stderr').write_bytes(result.stderr)
         errors = result.stderr.splitlines()
         assert result.returncode == 1 and errors, (result.returncode, result.stderr)
@@ -148,6 +302,8 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
             ctl('pool', 'create', pool, '--no-mount', '--zero', '--devices', member)
         else:
             ctl('pool', 'create', pool, '--file-devices', '--no-mount', '--devices', member)
+        if named is not None:
+            named.seed(member)
         start('live')
         root.mkdir(mode=0o750)
         sp.run(['setfacl', '-dm', 'u:65534:rwx,g::rwx,o::r-x,m::rwx', root],
@@ -161,6 +317,10 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
         assert 'system.posix_acl_access' in os.listxattr(guard)
         first = copy_tree(sources[0], 1)
         assert any(size == FILE_BYTES for size, _ in first.values())
+        if named is not None:
+            previous_seq = named.attach('live', owner_log=case / 'live.log')
+            named.verify()
+            named.start_overwrites()
         if first_write:
             current = first.copy()
             if truncate_donor:
@@ -182,8 +342,25 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
                 assert guard_image() == saved_guard
                 short = [(file, size, current[file][0]) for file, (size, _) in first.items()
                          if current[file][0] < size]
-                assert not short, ('false exhaustion after successful truncate', number,
-                                   len(short), short[:12])
+                if mixed:
+                    print('short refill files:', number, len(short), short[:12], flush=True)
+                    if short:
+                        short_refills.append(number)
+                else:
+                    assert not short, ('false exhaustion after successful truncate', number,
+                                       len(short), short[:12])
+
+        if named is not None:
+            named.stop_overwrites()
+            flushes = [sum(a < end and b > start for a, b in named.acks)
+                       for start, end in refill_intervals]
+            print('overlapping named flushes:', flushes, flush=True)
+            # Refusal before pwrite accepted bytes leaves an exact oracle.
+            # A failed barrier after an accepted write is not such a cut.
+            if named.failure is not None:
+                stage, error = named.failure
+                assert stage == 'pwrite' and isinstance(error, OSError) and error.errno == errno.ENOSPC, named.failure
+            named.verify()
 
         def phase_for(name):
             if first_write:
@@ -200,39 +377,77 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
         owner.kill()
         assert owner.wait(timeout=12) == -signal.SIGKILL
         owner = None
-        sp.run(['fusermount3', '-u', mount], check=True, timeout=10)
+        if named is not None:
+            named.close(killed=True)
+            sp.run(['umount', '--lazy', '--no-canonicalize', mount], check=True, timeout=10)
+        else:
+            sp.run(['fusermount3', '-u', mount], check=True, timeout=10)
         start('cold-writable')
         verify_image(current, phase_for)
         assert guard_image() == saved_guard
 
-        # Replace an existing same-size xattr. Do not require the full Pool to
-        # allocate a new file to prove the recovered writer is usable.
-        new_guard_value = b'after-cold'
-        assert len(new_guard_value) == len(os.getxattr(guard, 'user.copy_guard'))
-        os.setxattr(guard, 'user.copy_guard', new_guard_value, os.XATTR_REPLACE)
-        sync(guard)
-        assert os.getxattr(guard, 'user.copy_guard') == new_guard_value
-        (saved_root, saved_parent, (*guard_stat, guard_xattrs)), guard_data = saved_guard
-        expected_attrs = dict(guard_xattrs)
-        expected_attrs['user.copy_guard'] = new_guard_value
-        new_guard_image = ((saved_root, saved_parent, (*guard_stat, expected_attrs)), guard_data)
-        assert guard_image() == new_guard_image
+        new_guard_image = saved_guard
+        if named is not None:
+            assert named.attach('cold-writable', owner_log=case / 'cold-writable.log') > previous_seq
+            named.verify()
+            named.close(shared=True)
+        else:
+            # Replace an existing same-size xattr. Do not require the full Pool to
+            # allocate a new file to prove the recovered writer is usable.
+            new_guard_value = b'after-cold'
+            assert len(new_guard_value) == len(os.getxattr(guard, 'user.copy_guard'))
+            os.setxattr(guard, 'user.copy_guard', new_guard_value, os.XATTR_REPLACE)
+            sync(guard)
+            assert os.getxattr(guard, 'user.copy_guard') == new_guard_value
+            (saved_root, saved_parent, (*guard_stat, guard_xattrs)), guard_data = saved_guard
+            expected_attrs = dict(guard_xattrs)
+            expected_attrs['user.copy_guard'] = new_guard_value
+            new_guard_image = ((saved_root, saved_parent, (*guard_stat, expected_attrs)), guard_data)
+            assert guard_image() == new_guard_image
         ctl('pool', 'export', pool)
-        assert owner.wait(timeout=12) == 0 and not os.path.ismount(mount)
+        assert owner.wait(timeout=12) == 0 and not mounted()
         owner = None
+        if mixed:
+            with image.open('rb') as raw:
+                before = hashlib.file_digest(raw, 'sha256').digest()
         start('cold-read-only', ['--read-only'])
         verify_image(current, phase_for)
         assert guard_image() == new_guard_image
         ctl('pool', 'export', pool)
-        assert owner.wait(timeout=12) == 0 and not os.path.ismount(mount)
+        assert owner.wait(timeout=12) == 0 and not mounted()
         owner = None
+        if named is not None:
+            with image.open('rb') as raw:
+                assert hashlib.file_digest(raw, 'sha256').digest() == before, 'read-only import changed member'
+            print('FUSE-BLOCK-COLD-EXACT', profile, passes, flush=True)
+            first_bytes = sum(size for size, _ in first.values())
+            assert (first_bytes >= MIXED_FIRST_FLOOR and not short_refills
+                    and named.failure is None and all(flushes)), (
+                'mixed refill gate failed after exact recovery',
+                {'first_bytes': first_bytes, 'required_first_bytes': MIXED_FIRST_FLOOR,
+                 'short_refills': short_refills, 'named_failure': named.failure,
+                 'named_flushes_per_refill': flushes})
     finally:
+        if named is not None:
+            named.stopped.set()
         if owner is not None and owner.poll() is None:
             owner.kill()
             owner.wait(timeout=12)
-        if os.path.ismount(mount):
-            sp.run(['fusermount3', '-u', mount], check=True, timeout=10)
-        assert not os.path.ismount(mount)
+        if named is not None:
+            if named.process is not None:
+                if named.process.poll() is None:
+                    named.process.terminate()
+                    try:
+                        named.process.wait(timeout=12)
+                    except sp.TimeoutExpired:
+                        named.process.kill()
+                        named.process.wait(timeout=12)
+                named.wait_gone()
+            named.stop_overwrites()
+        if mounted():
+            unmount = ['umount', '--lazy', '--no-canonicalize'] if mixed else ['fusermount3', '-u']
+            sp.run([*unmount, mount], check=True, timeout=10)
+        assert not mounted()
         if loop is not None:
             sp.run(['losetup', '--detach', loop], check=True, timeout=15)
             sp.run(['udevadm', 'settle'], check=True, timeout=30)
@@ -245,6 +460,8 @@ def test(cli, scratch, profile, passes, loop_member, first_write, truncate_donor
     carrier = 'loop' if loop_member else 'file'
     if first_write:
         print('FUSE-FIRST-TRUNCATE-WRITE-RECOVERY-PASS', profile, carrier, flush=True)
+    elif mixed:
+        print('FUSE-BLOCK-REFILL-RECOVERY-PASS', profile, passes, carrier, flush=True)
     else:
         print('FUSE-FULL-COPY-REUSE-RECOVERY-PASS', profile, passes, carrier, flush=True)
 
@@ -260,11 +477,15 @@ mode.add_argument('--passes', type=int, default=2)
 mode.add_argument('--first-write', action='store_true',
                   help='check the first write after a single truncate instead of a second copy')
 parser.add_argument('--loop-member', action='store_true')
+parser.add_argument('--mixed', action='store_true',
+                    help='run six uncapped copies with concurrent named ublk writes')
 parser.add_argument('--truncate-donor', action='store_true',
                     help='truncate a second full file before the first-write check')
 args = parser.parse_args()
 if args.truncate_donor and not args.first_write:
     parser.error('--truncate-donor requires --first-write')
+if args.mixed and (not args.loop_member or args.first_write or args.passes != 6):
+    parser.error('--mixed requires --loop-member --passes 6')
 if args.passes < 2:
     parser.error('--passes must be at least 2')
 cli = args.cli.resolve(strict=True)
@@ -272,4 +493,4 @@ scratch = args.scratch.resolve(strict=True)
 if not cli.is_file() or not os.access(cli, os.X_OK) or not scratch.is_dir():
     parser.error('expected an executable tidefsctl and an existing private scratch directory')
 test(cli, scratch, args.profile, args.passes, args.loop_member, args.first_write,
-     args.truncate_donor)
+     args.truncate_donor, args.mixed)

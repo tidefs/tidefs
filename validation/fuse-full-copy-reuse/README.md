@@ -45,6 +45,45 @@ before the target. The runner checks that the donor remains empty with its
 metadata unchanged through both imports, and still checks the exact target
 prefix and untouched files. This is a separate first-activation regression.
 
+## Concurrent named block writes during refill
+
+On the authorized Linux guest, with loop, FUSE and ublk available, use an
+installed `tidefsctl` built with the block-volume adapter. Run the fixture as
+root in a private mount namespace. Use an isolated TideFS control socket
+namespace (a private mount on `/run/tidefs`) so the test cannot contact a
+regular owner. In addition to the tools above it needs `blockdev` and `umount`.
+From the repository root, set `CLI` to the installed executable and `SCRATCH`
+to the private scratch directory:
+
+```sh
+export CLI SCRATCH
+for profile in strict writeback; do
+  unshare --mount --propagation private sh -ec '
+    mount -t tmpfs -o size=32m,nosuid,nodev tmpfs /run/tidefs
+    exec python3 -I validation/fuse-full-copy-reuse/run.py \
+      "$CLI" "$SCRATCH" "$1" --loop-member --passes 6 --mixed
+  ' -- "$profile" || exit
+done
+```
+
+The fixture first seeds two 4 KiB regions on an 8 MiB named volume through a
+standalone ublk attachment. After filling FUSE from the uncapped source, it
+attaches the same volume through the live FUSE owner. A worker overwrites one
+region using a single `O_DIRECT` descriptor and calls `fsync` after each write.
+Each of the five `cp -rf` refills must overlap an acknowledged block write and
+flush. The first fill must reach 257,687,552 bytes. Each refill must preserve
+at least every first-fill file length, not just the aggregate byte count.
+
+The runner verifies the exact files, metadata, guard, and entire block volume,
+then kills the owner it started. It checks them again after a fresh writable
+import with a new ublk disk sequence. A separate read-only FUSE import must
+leave the raw loop member's hash unchanged. `FUSE-BLOCK-COLD-EXACT` marks exact
+recovery even if capacity or named write admission failed.
+`FUSE-BLOCK-REFILL-RECOVERY-PASS` requires both recovery and the refill gate.
+A block barrier failure after an accepted write is not treated as a clean
+admission refusal. The workload is not a power-loss test or a performance
+comparison.
+
 ## Checkpoint prefix barrier failure
 
 On the authorized Linux guest, use a fresh, disposable 32 MiB loop member.

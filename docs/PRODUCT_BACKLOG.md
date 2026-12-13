@@ -30410,6 +30410,16 @@ both profiles went back to 257,949,696 bytes on the first fill and
 writer kept flushing and both cold imports were exact. Control SHA-256:
 `f6ad32ca649302eb0ec3ca4b44128d93204ff52f97e5f0fbfb05ec90109d1aac`.
 
+The [mixed refill fixture](../validation/fuse-full-copy-reuse/README.md#concurrent-named-block-writes-during-refill)
+now runs the same check through the installed CLI without changing the
+uncapped sources. On Linux 7.0.0-44 the stock control made two named
+flushes, then refused the next write with `ENOSPC` in both profiles. Both
+recovered the committed image and exited nonzero for the capacity and
+progress failures. The opt-in prototype passed both profiles, preserving
+61 complete files per refill with raw read-only import unchanged. This
+is not a stock product pass. Four-arm fixture evidence SHA-256:
+`108054dfd67a2013ad7f810958396d0ce4e16cc9ec5f25f90d9390416f7b32dc`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
