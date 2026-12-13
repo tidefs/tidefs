@@ -1449,7 +1449,7 @@ impl VfsLocalFileSystem {
                     LivePoolAdminCommand::SnapshotCreate => {
                         self.live_snapshot_create(&args, wants_json, units)
                     }
-                    LivePoolAdminCommand::SnapshotList => self.live_snapshot_list(wants_json, units),
+                    LivePoolAdminCommand::SnapshotList => self.fs.live_snapshot_list(&[], wants_json, units),
                     LivePoolAdminCommand::SnapshotHold | LivePoolAdminCommand::SnapshotRelease => {
                         self.live_change_snapshot_hold(*command, &args)
                     }
@@ -2962,63 +2962,6 @@ impl VfsLocalFileSystem {
         )
     }
 
-    fn live_snapshot_list(&self, wants_json: bool, units: ByteUnits) -> LivePoolAdminResponse {
-        let fs = self.fs.borrow();
-        let mut snapshots = match fs.list_snapshots_checked() {
-            Ok(snapshots) => snapshots,
-            Err(err) => return live_admin_error(1, format!("snapshot list: {err}")),
-        };
-        let volume_snapshots = match fs.list_volume_snapshot_datasets() {
-            Ok(snapshots) => snapshots,
-            Err(err) => return live_admin_error(1, format!("snapshot list: {err}")),
-        };
-        // Match exported inventory for named filesystems while keeping the
-        // existing short names for the default root.
-        let dataset = fs.mounted_dataset_path();
-        if dataset != "root" {
-            for snapshot in &mut snapshots {
-                snapshot.name = format!("{dataset}@{}", snapshot.name);
-            }
-        }
-        snapshots.sort_by(|a, b| {
-            a.created_at_generation
-                .cmp(&b.created_at_generation)
-                .then_with(|| a.name.cmp(&b.name))
-        });
-        if wants_json {
-            let values: Vec<_> = snapshots
-                .iter()
-                .map(|summary| {
-                    json!({
-                        "name": summary.name,
-                        "source_transaction_id": summary.source_transaction_id,
-                        "source_generation": summary.source_generation,
-                        "created_at_generation": summary.created_at_generation,
-                    })
-                })
-                .collect();
-            let volume_values = volume_snapshots
-                .iter()
-                .map(volume_snapshot_json)
-                .collect::<Vec<_>>();
-            return live_admin_ok_json(json!({
-                "snapshots": values,
-                "volume_snapshots": volume_values,
-            }));
-        }
-        if snapshots.is_empty() && volume_snapshots.is_empty() {
-            return live_admin_ok_text("no snapshots");
-        }
-        live_admin_ok_text(
-            snapshots
-                .iter()
-                .map(snapshot_summary_line)
-                .chain(volume_snapshots.iter().map(|summary| volume_snapshot_line(summary, units)))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
-    }
-
     fn live_snapshot_destroy(
         &self,
         args: &Value,
@@ -3345,6 +3288,57 @@ fn mounted_scrub_finding_text(violation: &crate::scrub::ScrubViolation) -> Strin
 }
 
 impl SharedPoolDatasetOwner {
+    /// Report from the mounted engines while the caller retains their registry.
+    pub fn live_snapshot_list(&self, secondary: &[[u8; 16]], wants_json: bool, units: ByteUnits) -> LivePoolAdminResponse {
+        let fs = self.borrow();
+        let mut snapshots = match fs.list_attached_snapshots_checked(secondary) {
+            Ok(snapshots) => snapshots,
+            Err(err) => return live_admin_error(1, format!("snapshot list: {err}")),
+        };
+        let volume_snapshots = match fs.list_volume_snapshot_datasets() {
+            Ok(snapshots) => snapshots,
+            Err(err) => return live_admin_error(1, format!("snapshot list: {err}")),
+        };
+        drop(fs);
+        snapshots.sort_by(|a, b| {
+            a.created_at_generation
+                .cmp(&b.created_at_generation)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        if wants_json {
+            let values: Vec<_> = snapshots
+                .iter()
+                .map(|summary| {
+                    json!({
+                        "name": summary.name,
+                        "source_transaction_id": summary.source_transaction_id,
+                        "source_generation": summary.source_generation,
+                        "created_at_generation": summary.created_at_generation,
+                    })
+                })
+                .collect();
+            let volume_values = volume_snapshots
+                .iter()
+                .map(volume_snapshot_json)
+                .collect::<Vec<_>>();
+            return live_admin_ok_json(json!({
+                "snapshots": values,
+                "volume_snapshots": volume_values,
+            }));
+        }
+        if snapshots.is_empty() && volume_snapshots.is_empty() {
+            return live_admin_ok_text("no snapshots");
+        }
+        live_admin_ok_text(
+            snapshots
+                .iter()
+                .map(snapshot_summary_line)
+                .chain(volume_snapshots.iter().map(|summary| volume_snapshot_line(summary, units)))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    }
+
     /// Serve snapshot extraction without the FUSE engine lock: output can
     /// be on the filesystem served by that engine.
     pub fn handle_live_snapshot_extract_request(

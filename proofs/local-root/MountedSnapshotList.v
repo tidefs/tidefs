@@ -1,4 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import List.
 
 (* Model the components printed in a list selector. The ordinary CLI selector
    admits one @ separator; the model does not cover other catalog inputs. *)
@@ -22,3 +23,22 @@ Proof. cbn. intros same; now injection same. Qed.
 
 Print Assumptions root_keeps_short_name.
 Print Assumptions equal_named_selectors_require_the_same_filesystem.
+
+(* The owner admits the primary separately. A secondary contributes only
+   while its mount is visible, and contributes under its own qualified path. *)
+Definition secondary_rows {Path Name : Type}
+    (visible : bool) (path : Path) (names : list Name) :=
+  if visible then map (selector (Named Path path)) names else nil.
+
+Theorem secondary_row_requires_visible_source {Path Name : Type}
+    visible (path : Path) (names : list Name) row :
+  In row (secondary_rows visible path names) ->
+  visible = true /\ exists name, In name names /\ row = (Some path, name).
+Proof.
+  destruct visible; simpl; [|contradiction].
+  intro listed. apply in_map_iff in listed.
+  destruct listed as [name [<- member]].
+  split; [reflexivity|now exists name].
+Qed.
+
+Print Assumptions secondary_row_requires_visible_source.

@@ -943,6 +943,14 @@ impl SecondaryFilesystemMounts {
         self.mounts.push(mount);
     }
 
+    fn visible_secondary_mounts<'a>(&'a self, table: &'a [u8]) -> impl Iterator<Item = &'a SecondaryFilesystemMount> {
+        self.mounts.iter().filter(|mount| {
+            !mount.session.guard.is_finished()
+                && FuseExportUnmount::mount_from_table(&mount.unmount.path, table)
+                    .is_ok_and(|identity| identity == mount.unmount.identity)
+        })
+    }
+
     fn visible_dataset_paths(&self) -> (Option<String>, BTreeMap<[u8; 16], String>) {
         let mut paths = BTreeMap::new();
         if self.mounts.is_empty() && self.primary_mount.is_none() {
@@ -953,10 +961,8 @@ impl SecondaryFilesystemMounts {
             FuseExportUnmount::mount_from_table(&mount.path, &table)
                 .is_ok_and(|identity| identity == mount.identity)
         };
-        for mount in &self.mounts {
-            if !mount.session.guard.is_finished() && visible(&mount.unmount) {
-                paths.insert(mount.dataset_id, mount.unmount.path.display().to_string());
-            }
+        for mount in self.visible_secondary_mounts(&table) {
+            paths.insert(mount.dataset_id, mount.unmount.path.display().to_string());
         }
         let primary = self.primary_mount.as_ref()
             .filter(|mount| visible(mount))
@@ -1873,6 +1879,9 @@ fn dispatch_request(
         LivePoolAdminCommand::SnapshotExtract => {
             snapshot_extract(&request, admin, export_completion, shutdown)
         }
+        LivePoolAdminCommand::SnapshotList => {
+            snapshot_list(&request, admin, export_completion, shutdown)
+        }
         #[cfg(feature = "replication-io")]
         LivePoolAdminCommand::SnapshotSend => match admin {
             LiveOwnerAdmin::Fuse { pool_owner, .. } => pool_owner
@@ -1914,7 +1923,6 @@ fn dispatch_request(
         | LivePoolAdminCommand::DatasetListProps
         | LivePoolAdminCommand::DatasetSealKey
         | LivePoolAdminCommand::DatasetRotateKey
-        | LivePoolAdminCommand::SnapshotList
         | LivePoolAdminCommand::SnapshotHold
         | LivePoolAdminCommand::SnapshotRelease
         | LivePoolAdminCommand::SnapshotHolds
@@ -2148,6 +2156,34 @@ impl BlockExportState {
 enum SnapshotSourceKind {
     MountedFilesystem,
     Volume,
+}
+
+fn snapshot_list(
+    request: &LivePoolAdminRequest,
+    admin: &LiveOwnerAdmin,
+    completion: &PoolExportCompletion,
+    shutdown: &AtomicBool,
+) -> LivePoolAdminResponse {
+    #[cfg(target_os = "linux")]
+    if let (LiveOwnerAdmin::Fuse { pool_owner, .. }, Some(inventory)) = (admin, &completion.state.secondary) {
+        let Ok(mounts) = inventory.lock() else {
+            return LivePoolAdminResponse::error(1, "filesystem mount lock poisoned");
+        };
+        if shutdown.load(Ordering::Acquire) {
+            return LivePoolAdminResponse::error(1, "pool owner is shutting down");
+        }
+        let mut visible = Vec::new();
+        if !mounts.mounts.is_empty() {
+            let table = match fs::read("/proc/self/mountinfo") {
+                Ok(table) => table,
+                Err(error) => return LivePoolAdminResponse::error(1, format!("snapshot list: read mountinfo: {error}")),
+            };
+            visible.extend(mounts.visible_secondary_mounts(&table).map(|mount| mount.dataset_id));
+        }
+        return pool_owner.live_snapshot_list(&visible, request.output.wants_json(), request.byte_units);
+    }
+    let _ = (completion, shutdown);
+    delegate_admin_request(request, admin)
 }
 
 fn snapshot_extract(

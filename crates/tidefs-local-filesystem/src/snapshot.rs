@@ -435,6 +435,42 @@ pub(crate) fn remove_snapshot_record_catalog_entry(
 // ---------------------------------------------------------------------------
 
 impl LocalFileSystem {
+    /// Collect the primary inventory and the visible secondary engines under
+    /// one Pool turn. Do not select or attach a filesystem to list it.
+    pub(crate) fn list_attached_snapshots_checked(
+        &self,
+        secondary: &[[u8; 16]],
+    ) -> Result<Vec<SnapshotSummary>> {
+        let mut snapshots = Vec::new();
+        let mut expected = std::collections::BTreeMap::new();
+        let mut append = |engine: &crate::FilesystemDatasetEngine| -> Result<()> {
+            let path = &engine.mounted_dataset_path;
+            let id = DatasetId::from_bytes(engine.mounted_dataset_id);
+            expected.insert(id, checked_snapshot_catalog_names(&self.store, &engine.state, path, id)?);
+            snapshots.extend(engine.state.snapshots.values().map(|record| {
+                let mut summary = record.summary();
+                if path != "root" {
+                    summary.name = format!("{path}@{}", summary.name);
+                }
+                summary
+            }));
+            Ok(())
+        };
+        append(&self.filesystem)?;
+        for id in secondary {
+            // Managed root mounts also appear in the mount registry.
+            if *id == self.mounted_dataset_id() {
+                continue;
+            }
+            let engine = self.parked_filesystems.get(id).ok_or(FileSystemError::CorruptState {
+                reason: "mounted filesystem is missing from the Pool owner",
+            })?;
+            append(engine)?;
+        }
+        ensure_no_orphan_snapshot_entries(&self.store, |id| expected.get(&id).map(Vec::as_slice))?;
+        Ok(snapshots)
+    }
+
     pub(crate) fn ensure_snapshot_authority_consistent(&self) -> Result<()> {
         ensure_snapshot_authority_consistent(
             &self.store,
@@ -1412,6 +1448,16 @@ fn ensure_snapshot_authority_consistent(
     source_dataset_path: &str,
     source_dataset_id: DatasetId,
 ) -> Result<()> {
+    let expected = checked_snapshot_catalog_names(runtime, state, source_dataset_path, source_dataset_id)?;
+    ensure_no_orphan_snapshot_entries(runtime, |id| (id == source_dataset_id).then_some(expected.as_slice()))
+}
+
+fn checked_snapshot_catalog_names(
+    runtime: &tidefs_pool_runtime::PoolRuntime,
+    state: &crate::FileSystemState,
+    source_dataset_path: &str,
+    source_dataset_id: DatasetId,
+) -> Result<Vec<String>> {
     let catalog = runtime.dataset_catalog();
     let mut expected_catalog_names = Vec::new();
 
@@ -1435,16 +1481,23 @@ fn ensure_snapshot_authority_consistent(
     }
 
     expected_catalog_names.sort();
+    Ok(expected_catalog_names)
+}
+
+fn ensure_no_orphan_snapshot_entries<'a>(
+    runtime: &tidefs_pool_runtime::PoolRuntime,
+    expected_for: impl Fn(DatasetId) -> Option<&'a [String]>,
+) -> Result<()> {
+    let catalog = runtime.dataset_catalog();
     for (entry_name, _dataset_id, dataset_type, _txg, _flags, _state) in catalog.list_all() {
-        if dataset_type == DatasetType::Snapshot
-            && catalog
-                .lineage_parent(&entry_name)
-                .map_err(|_| FileSystemError::CorruptState {
-                    reason: "snapshot authority lineage could not be inspected",
-                })?
-                == Some(source_dataset_id)
-            && expected_catalog_names.binary_search(&entry_name).is_err()
-        {
+        if dataset_type != DatasetType::Snapshot {
+            continue;
+        }
+        let parent = catalog.lineage_parent(&entry_name)
+            .map_err(|_| FileSystemError::CorruptState {
+                reason: "snapshot authority lineage could not be inspected",
+            })?;
+        if parent.and_then(&expected_for).is_some_and(|expected| expected.binary_search(&entry_name).is_err()) {
             return Err(FileSystemError::CorruptState {
                 reason: "snapshot authority catalog contains an orphan snapshot entry",
             });
