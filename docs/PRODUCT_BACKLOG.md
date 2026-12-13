@@ -3278,10 +3278,12 @@ For a valid leaf, all member writes stay inside one import claim. A fresh
 read-only mount finds the leaf gone and recovers the exact surviving file
 and catalog entries. Volume destroy and live routing are unchanged.
 
-**Taken — snajpagent deeb, mounted mirror repair retry fault evidence.**
-Reproduce the ENOSPC retry failure and isolate the cut after pending intent
-but before target rewrite. Verify the untouched target and exact generation
-reused by the mounted retry.
+**The mounted mirror repair retry test injects ENOSPC before target rewrite.**
+The old fault budget allowed a full reclaim-queue write although repair now
+stages a delta. The revised test verifies ENOSPC with the corrupt record still
+in place and the predecessor receipt still selected. The same mounted owner
+reuses the pending generation to repair and re-scrub the file. No production
+behavior changed; this fault case does not cover recovery after owner loss.
 
 **Block admin tests distinguish parsing from filesystem dispatch.** The
 live request parser rejects retired `block send` and `block receive` names.
