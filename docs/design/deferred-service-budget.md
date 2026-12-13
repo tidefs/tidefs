@@ -590,17 +590,82 @@ window. A visible attempt key contradicts a clear guard and refuses inspection.
 The caller must keep the member stable; this is not a Pool import or recovery
 owner. Ordinary Store, bootstrap and native paths still refuse guarded media.
 
-Current `PoolCreator::create_pool_inner` publishes discovery labels before
-`bootstrap_labelled_pool`. Do not use that order for guarded creation.
-Under the retained blank-member claim, establish a durable distinct raw
-format identity before creating a guard, and verify `Clear`, Store genesis,
-and the initial fixed-region roots before making either discovery label
-usable. Retry checks must distinguish a guarded but unlabeled provisioning
-cut from blank media; they must not rewrite a damaged guard as `Clear`.
-No inventory or stage writes are allowed until both label copies and the
-guarded geometry are verified. Preserve the legacy bootstrap order on
-unguarded members. In-place conversion and general repair of unlabeled
-guarded media are outside this first slice.
+##### Publish guarded creation only after the member is complete
+
+At `tidefs/tidefs@2fd480860`, `PoolCreator::create_pool_inner` holds the
+creation handle and checks Store bootstrap before `--zero`. It publishes
+both discovery labels, calls `bootstrap_labelled_pool`, and writes the
+initial commit region and system area. The final writes touch only the
+encoded label: the leading label's reserved padding overlaps separately
+owned root regions. Preserve the legacy order for unguarded creation.
+The guarded variant cannot use labelled bootstrap as its admission gate:
+either label can expose an incomplete member after a cut.
+
+Start with a fresh, unencrypted, non-clustered singleton. Before issuing a
+write, hold exclusive custody of the retained member and verify its stable
+identity, capacity, and physical write geometry. Use checked offsets on
+that descriptor, not a path or a separate device open. For the first
+release candidate accept only an independently qualified, directly backed
+Linux block device with a known start and no unverified mapping layer.
+Require positive, power-of-two logical and physical units that divide 4096,
+logical no larger than physical, zero alignment offset, and a member start,
+guard start, and label boundary aligned to 4096 on the actual backing.
+Revalidate before publication or retry; membership or geometry drift
+fences. Do not infer this from logical sector size, file size, or an
+advertised atomic-write capability. Files, loop, mapper and remote carriers
+can test refusal or cut handling, not qualify physical writes. Qualification
+must verify that a guard write preserves both adjacent regions and that a
+flush survives power loss. A torn guard is still invalid, not clear.
+
+Use the following order on the held descriptor. Sync and compare exact
+readback at each boundary before issuing the next write group:
+
+1. Verify both label headers and the bootstrap-owned ranges are blank.
+   This includes the raw format, guard, selector slots, the exact initial
+   marker and stop ranges, and the fixed root regions. Do not zero an already
+   started guarded member. Bytes beyond the initial stop confer no authority.
+2. Persist the exact guarded raw identity, then the initial `Clear` guard
+   with revision 1. Do not submit a later write while either is uncertain.
+3. Persist both genesis span selectors, the initial receipt selector
+   copies, generation-zero marker and zero stop. Verify them using the
+   reduced log end. Persist and verify the initial userspace commit record
+   and native-readable root structures before making either label usable.
+4. Publish and verify the trailing label first, then the leading label,
+   both with the guarded incompatible feature. Preserve each label's exact
+   owned byte range. Return creation success only once both copies and the
+   genesis evidence match. Do not allow staging or ordinary writes just
+   because a label became discoverable.
+
+On retry, a wholly blank observation can start. With an exact trailing
+label and blank leading label, fill only the leading label, and only after
+independently verifying the exact initial identity, geometry, clear guard,
+genesis and roots. Two exact copies with those prerequisites need no write.
+Refuse all other cuts, including raw-only with a valid guard, leading-only,
+a missing, torn or held guard, and valid labels with contradictory roots.
+Refusal leaves the media unchanged; recovery of unlabeled partial creation,
+in-place conversion and automatic repair are outside this slice. These
+rules do not grant any ordinary write or read-write import authority.
+
+The ordered writes require bounded fixed-region work at creation, not a new
+per-append flush, full-device scan, or replicated coordinator. A label-first
+shortcut saves no necessary durability work and cannot give equal recovery
+guarantees after a cut. On an inexpensive disk each barrier raises create
+latency; keep that cost off ingest. At scale, qualify independent devices
+in parallel with bounded workers, but do not extrapolate singleton label
+completion to a roster: multi-member discovery needs a separate authority
+rule. This is not a throughput or OpenZFS/Ceph performance claim.
+
+[`GuardedCreatePublication.v`](../../proofs/local-root/GuardedCreatePublication.v)
+checks retry decisions under verified observations and retained custody.
+It does not prove that the carrier preserves adjacent writes or reports
+durability honestly. Before enabling a writer, run a disposable singleton
+through successful create and existing read-only inspection; cut before and
+after every barrier including short writes, recreate custody, and compare
+whole member bytes on every refusal. Include aligned and misaligned
+carriers and reject any recovery that rewrites verified evidence or treats
+a partial publication as blank. The real-device gate also checks guard and
+neighbor survival across a flush and power cut. A loop test alone cannot
+pass that gate.
 
 The legacy Store checks the raw header before replay or bootstrap mutation,
 including `LocalObjectStore::open_block_device_writable_unbound`. The native

@@ -24766,9 +24766,11 @@ receipt, and active suffix. It accepted a zero stop ending exactly at
 the guard but refused a one-byte stop overrun of the active window.
 It also refused split selectors and serial spans without changing media.
 
-**Taken — snajpagent, define the guarded creation publication fence.**
-Model the cuts between durable raw identity, guard, genesis, and labels;
-specify the backing qualification and refusal rules without enabling a writer.
+**Guarded creation has a checked label-last publication model.**
+Under retained custody, only a fully verified singleton genesis with an
+exact trailing label may fill a missing leading label. Unlabeled partial
+creation and unknown physical geometry remain fenced. The writer and real
+power-cut qualification are still outstanding.
 
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only

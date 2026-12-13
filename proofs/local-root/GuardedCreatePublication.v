@@ -1,0 +1,82 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import Bool.
+
+(* Exact means durable bytes verified for this identity and layout, not a
+   successful write. Other includes a torn, foreign, or unreadable value.
+   Held custody, qualified media and an exact intended roster are inputs. *)
+Inductive observation := Blank | Exact | Other.
+
+Definition matches (want seen : observation) : bool :=
+  match want, seen with
+  | Blank, Blank | Exact, Exact | Other, Other => true
+  | _, _ => false
+  end.
+
+Inductive admission := Fence | StartBlank | CompleteLabel | Complete.
+
+Definition prerequisites raw guard genesis roots :=
+  matches Exact raw && matches Exact guard && matches Exact genesis &&
+  matches Exact roots.
+
+Definition admit qualified held raw guard genesis roots backup leading :=
+  if qualified && held then
+    match raw, guard, genesis, roots, backup, leading with
+    | Blank, Blank, Blank, Blank, Blank, Blank => StartBlank
+    | Exact, Exact, Exact, Exact, Exact, Blank => CompleteLabel
+    | Exact, Exact, Exact, Exact, Exact, Exact => Complete
+    | _, _, _, _, _, _ => Fence
+    end
+  else Fence.
+
+(* A live creator advances only after the previous bytes have crossed a
+   barrier and exact readback. A cut affects the pending write only; the
+   next open reclassifies actual media, not this in-memory phase. *)
+Inductive phase := Raw | Guard | Genesis | Roots | Backup | Leading.
+
+Definition after_cut qualified held (pending : phase) (seen : observation) :=
+  match pending with
+  | Raw => admit qualified held seen Blank Blank Blank Blank Blank
+  | Guard => admit qualified held Exact seen Blank Blank Blank Blank
+  | Genesis => admit qualified held Exact Exact seen Blank Blank Blank
+  | Roots => admit qualified held Exact Exact Exact seen Blank Blank
+  | Backup => admit qualified held Exact Exact Exact Exact seen Blank
+  | Leading => admit qualified held Exact Exact Exact Exact Exact seen
+  end.
+
+Theorem label_completion_requires_verified_prerequisites
+    qualified held raw guard genesis roots backup leading :
+  admit qualified held raw guard genesis roots backup leading = CompleteLabel ->
+  qualified = true /\ held = true /\
+  prerequisites raw guard genesis roots = true /\ backup = Exact /\ leading = Blank.
+Proof.
+  destruct qualified, held, raw, guard, genesis, roots, backup, leading;
+    simpl; intuition discriminate.
+Qed.
+
+Theorem a_cut_cannot_restart_a_nonblank_attempt pending seen :
+  after_cut true true pending seen = StartBlank -> pending = Raw /\ seen = Blank.
+Proof. destruct pending, seen; simpl; intuition discriminate. Qed.
+
+Theorem any_torn_write_fences pending : after_cut true true pending Other = Fence.
+Proof. destruct pending; reflexivity. Qed.
+
+Theorem leading_alone_does_not_authorize_creation raw guard genesis roots :
+  admit true true raw guard genesis roots Blank Exact = Fence.
+Proof. destruct raw, guard, genesis, roots; reflexivity. Qed.
+
+Theorem exact_backup_can_fill_only_the_missing_leading_label :
+  after_cut true true Backup Exact = CompleteLabel /\
+  after_cut true true Leading Blank = CompleteLabel /\
+  after_cut true true Leading Exact = Complete.
+Proof. repeat split; reflexivity. Qed.
+
+Theorem without_carrier_qualification_or_custody_no_cut_admits pending seen :
+  after_cut false true pending seen = Fence /\ after_cut true false pending seen = Fence.
+Proof. destruct pending; split; reflexivity. Qed.
+
+Print Assumptions label_completion_requires_verified_prerequisites.
+Print Assumptions a_cut_cannot_restart_a_nonblank_attempt.
+Print Assumptions any_torn_write_fences.
+Print Assumptions leading_alone_does_not_authorize_creation.
+Print Assumptions exact_backup_can_fill_only_the_missing_leading_label.
+Print Assumptions without_carrier_qualification_or_custody_no_cut_admits.
