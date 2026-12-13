@@ -865,9 +865,12 @@ qualification programs. Extend the linked fixtures where a case is missing.
     guest reads within 8 KiB. Test for fewer small reads at 1 GiB and less
     repeated work at 2 GiB, where both boots still read 1,355 MiB. Keep
     the original deadline and both attachment checks for acceptance.
-    **Taken — session six:** specify the minimum fresh receipt coverage
-    at cold import and how to avoid redundant reads within a pass.
-    Design and model only, no format change or collector implementation.
+    **Store:** [compare physical and key order](design/adaptive-storage.md#read-nearby-receipts-together-without-skipping-a-slot)
+    within the same bounded wave. Corrupt only the second member's slot
+    without changing the saved maximum. Separately fail a read in a gap,
+    then a required frame. Compare the first error, bytes, memory and
+    time to verified access with the exact reader. Keep grouping off if
+    it only cuts call count or moves the delay to the next phase.
 - **Clustered:** extend [mounted recovery](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
   and [block recovery](../validation/clustered-ublk-cut/README.md) with the
   same data, policy, transition and fault oracle, plus minority refusal,

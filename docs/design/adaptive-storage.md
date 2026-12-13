@@ -560,6 +560,59 @@ device or traversal order before changing scheduling. If bounded reads
 still miss readiness, measure the cost of the repeated passes before
 sharing any evidence across them.
 
+### Read nearby receipts together without skipping a slot
+
+**What can a cold open skip?** Under today's full inventory check, a
+successful import must observe every required current receipt slot, even
+on the second mirror member. Leave a saved maximum, selector and all other
+frames unchanged and make just that slot unreadable. A reader that never
+observes it makes the same decision on both images. A checksum records
+what to expect, not whether the device can still supply it. This argument
+does not require three scans, one I/O per slot or reading every payload.
+
+At `07f645e19` the [Store](../../crates/tidefs-local-object-store/src/store.rs)
+starts `scan_block_device_for_index` from a checkpoint when present, then
+checks framing during replay. `apply_raw_receipt_selection` can still
+change the index. The [framing window](../../crates/tidefs-local-object-store/src/store/raw_framing_window.rs)
+may happen to cover receipt bodies. Neither a header and footer nor an
+earlier birth at the same key is the required observation. Keep framing
+and receipt verification separate. Start from the final selected locations.
+
+For each direct member of the mirror, compare two schedules **inside**
+the [existing ordered pass](#stream-placement-receipts-during-mirror-import):
+
+1. Keep exact key-order reads for small or scattered inputs. Otherwise
+   tag the next bounded wave by key ordinal. Sort descriptors by physical
+   offset. Coalesce only checked, admissible ranges on the same held
+   member. Cap both span and extra bytes across gaps. Never widen into a
+   label, a mutable tail or a range outside the grant.
+2. Slice each complete frame at its checked offset. Run the exact decoder
+   against its own key, location, length and birth. Put the result in that
+   ordinal's slot. A wider read can fail in a gap. If the device permits
+   exact retries, charge and perform them for unresolved frames. A real
+   frame error stays an error. If retries or speculative reads could change
+   the required observations, use exact reads from the start.
+3. Feed results to the Pool in original order, not completion order. Keep
+   the member boundary and error priority above. Discard the wave before
+   reusing its slots. No result crosses an authority change, a required
+   second observation or a process restart.
+
+For `k` slots the sort costs `O(k log k)` comparisons and the ordinal array
+costs `O(k)` entries in addition to the bounded read buffers. Budget the
+worst case of both grouped reads and exact retries. Choose grouping only
+when saved requests pay for sorting and extra transfer. Measure distinct
+blocks per wave and repeated blocks across waves. If key order spreads
+neighbors over too many waves, reject grouping rather than allocating a
+member-sized buffer. Measure [guest refaults and reads](../../validation/sustained-mirror-zvol/README.md#file-cache-pressure-during-mirror-import)
+at both RAM sizes, not just positioned calls.
+
+[ColdReceiptCoverage.v](../../proofs/local-root/ColdReceiptCoverage.v)
+checks the lower bound for adaptive readers under independent slot failure.
+It also proves that gathering exact stable outcomes in any order, with an
+exact fallback for missing entries, preserves the member result and first
+error. It assumes correct range selection and decoding. It does not show
+that a provider supports reordering or that this schedule is faster.
+
 ### Check a mirror ceiling without two maps of receipts
 
 **Memory alternative for the same task.** The earlier buffer-only trial
