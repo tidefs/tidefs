@@ -152,7 +152,9 @@ fn dispatch(listener: &OwnedFd, wake: &UnixDatagram, locks: &Path, lane: Lane, p
             let arrival = arrivals.swap_remove(index);
             let Ok((ticket, [member, record, body])) = receive(&arrival.socket, lane) else { continue; };
             let pool = ticket.identity.pool;
+            if lane == Lane::Write { trace_mark("host_packet", ticket.birth.1); }
             let Ok(custody) = custody(locks, arrival.pid, ticket, &record) else { continue; };
+            if lane == Lane::Write { trace_mark("host_custody", ticket.birth.1); }
             let available = active.iter().position(Option::is_none).filter(|_| per_pool_use.get(&pool).copied().unwrap_or(0) < per_pool);
             let Some(slot) = available else { reply(arrival.socket, 2, 0); continue; };
             *per_pool_use.entry(pool).or_default() += 1;

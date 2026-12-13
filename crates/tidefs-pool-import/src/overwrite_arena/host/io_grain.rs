@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::{invalid, Lane, Ticket};
+use tidefs_local_member::overwrite_selector::trace_mark;
 use rustix::fs::{fcntl_add_seals, fcntl_get_seals, fcntl_getfl, memfd_create, MemfdFlags, OFlags, SealFlags};
 use std::{fs::{File, OpenOptions}, io::{self, Seek, SeekFrom}, os::{fd::AsRawFd, unix::fs::{FileExt, FileTypeExt, MetadataExt}}};
 use tidefs_canonical_frame::overwrite_arena::{Geometry, GRAIN_BYTES};
@@ -54,6 +55,7 @@ pub(super) fn execute(lane: Lane, ticket: Ticket, supplied: &File, body: &File, 
     // A block member's geometry seek must not change the owner's offset.
     let mut member = reopen(supplied, lane == Lane::Write)?;
     let reopened = member.metadata()?;
+    if lane == Lane::Write { trace_mark("host_reopened", ticket.birth.1); }
     let mut label_bytes = vec![0; POOL_LABEL_SIZE];
     member.read_exact_at(&mut label_bytes, 0)?;
     let label = decode_label(&label_bytes).map_err(|_| invalid("arena worker member label"))?;
@@ -64,6 +66,7 @@ pub(super) fn execute(lane: Lane, ticket: Ticket, supplied: &File, body: &File, 
     { return Err(invalid("arena worker member differs from ticket")); }
     let offset = Geometry::from_member_bytes(length, POOL_LABEL_SIZE as u64)
         .and_then(|geo| geo.data_offset(ticket.grain)).ok_or_else(|| invalid("arena worker grain out of bounds"))?;
+    if lane == Lane::Write { trace_mark("host_label", ticket.birth.1); }
     let seals = fcntl_get_seals(body)?;
     match lane {
         Lane::Read => {
@@ -77,7 +80,9 @@ pub(super) fn execute(lane: Lane, ticket: Ticket, supplied: &File, body: &File, 
         Lane::Write => {
             if body.metadata()?.len() != GRAIN_BYTES || !seals.contains(sealed()) { return Err(invalid("arena worker input buffer")); }
             body.read_exact_at(bytes, 0)?;
+            trace_mark("host_body_read", ticket.birth.1);
             if blake3::hash(bytes).as_bytes() != &ticket.digest { return Err(invalid("arena worker input digest differs")); }
+            trace_mark("host_body_digest", ticket.birth.1);
             member.write_all_at(bytes, offset)
         }
     }

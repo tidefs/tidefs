@@ -6,7 +6,8 @@ import statistics
 
 NAMES = (
     "write_ingress", "placement_begin", "placement_digest", "placement_sealed",
-    "placement_posted", "host_admitted", "host_start", "host_done", "host_reply",
+    "placement_posted", "host_packet", "host_custody", "host_admitted", "host_start",
+    "host_reopened", "host_label", "host_body_read", "host_body_digest", "host_done", "host_reply",
     "placement_collected", "publish_submit", "publish_start", "publish_predecessor",
     "publish_staged", "witness_sync", "witness_synced", "publish_readback",
     "publish_verified", "normal_sync", "normal_synced", "publish_sealed",
@@ -39,12 +40,15 @@ def phases(log, window, count):
         for left, right in zip(NAMES, NAMES[1:]):
             value = (stamps[right] - stamps[left]) / 1000
             # The WRITE worker can admit a packet before sendmsg returns.
-            assert value >= 0 or (left, right) == ("placement_posted", "host_admitted")
+            assert value >= 0 or (left, right) == ("placement_posted", "host_packet")
             columns.setdefault(f"{left}:{right}", []).append(value)
         for label, left, right in (
             ("write", "write_ingress", "write_reply"),
             ("publisher", "publish_start", "publish_sealed"),
             ("host_roundtrip", "placement_sealed", "placement_collected"),
+            ("peer_to_packet", "placement_sealed", "host_packet"),
+            ("host_execution", "host_start", "host_done"),
+            ("host_delivery", "host_done", "placement_collected"),
         ):
             columns.setdefault(label, []).append((stamps[right] - stamps[left]) / 1000)
         columns.setdefault("barriers", []).append(sum((stamps[end] - stamps[begin]) / 1000 for begin, end in (
