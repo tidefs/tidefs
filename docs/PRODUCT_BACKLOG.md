@@ -8758,11 +8758,12 @@ the root synced while the child's 64 KiB tail encoder paused; on `a851cc9db`
 it waited. An overwrite leaving old bytes in the last chunk still waited.
 Exact bytes and file length survived reopen. Durability order is unchanged.
 
-**Open — trailing holes in empty-base FUSE writeback:** a Linux write followed
-by sparse `ftruncate` reopened with exact data, hole placement and EOF. It did
-not reach the expected receipt or encoder gate during the following fsync.
-Locate where the mounted path materializes those writes before widening
-detached preparation. No runtime change landed.
+**Taken — snajpagent, trailing holes in empty-base FUSE writeback:** trace
+where an ordinary local FUSE write followed by sparse `ftruncate` materializes
+its data. The earlier test reopened with exact bytes, hole placement and EOF,
+but the following `fsync` did not reach the expected receipt or encoder gate.
+Use the local write-preparation carrier and check each operation separately
+before considering a change to detached preparation.
 
 **Sparse growth from zero in mounted FUSE writeback:** preparation charges
 only touched chunks. On Linux root fsync finished during the held empty
