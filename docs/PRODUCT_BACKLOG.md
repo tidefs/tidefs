@@ -982,6 +982,10 @@ qualification programs. Extend the linked fixtures where a case is missing.
     guest reads within 8 KiB. Test for fewer small reads at 1 GiB and less
     repeated work at 2 GiB, where both boots still read 1,355 MiB. Keep
     the original deadline and both attachment checks for acceptance.
+    **Taken — session six:** repeat cold readiness on the installed
+    `47f11c544` mixed mirror at 1 and 2 GiB. Keep the 500-poll limit on
+    both mounts and separate post-rollback results. Scope: the shared
+    FUSE/ublk trial in `validation/sustained-mirror-zvol`, not the Store.
     **Store:** keep exact reads on the [measured mirror](../validation/sustained-mirror-zvol/README.md#receipt-locality-on-the-exported-mirror).
     Focus on memory and repeated passes. Test a corrupt slot on the
     second member with the saved maximum unchanged. Only compare
