@@ -2655,6 +2655,16 @@ fn offline_volume_destroy_admits_the_exact_volume_before_writes() {
 #[test]
 #[ignore = "requires tidefs-local-object-store/distributed-repair and writable TideFS runtime directories"]
 fn offline_erasure_volume_snapshot_scrub_refuses_a_reconstructible_shard() {
+    check_offline_redundant_volume_snapshot_scrub(true);
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
+fn offline_three_copy_volume_snapshot_scrub_refuses_a_corrupt_replica() {
+    check_offline_redundant_volume_snapshot_scrub(false);
+}
+
+fn check_offline_redundant_volume_snapshot_scrub(erasure: bool) {
     use std::os::unix::fs::FileExt;
     use tidefs_dataset_catalog::{DatasetFlags, SyncGuarantee};
     use tidefs_local_object_store::constants::{RECORD_HEADER_LEN, RECORD_MAGIC_BYTES};
@@ -2662,19 +2672,23 @@ fn offline_erasure_volume_snapshot_scrub_refuses_a_reconstructible_shard() {
     use tidefs_pool_runtime::PoolRuntime;
 
     let work = tempfile::tempdir().unwrap();
-    let pool = Pool::new(work.path(), "erasure-snapshot-scrub");
+    let (pool_name, label_policy, policy, damage_error) = if erasure {
+        ("erasure-volume-scrub", "erasure=2+1", PoolRedundancyPolicy::erasure(2, 1), "erasure placement target")
+    } else {
+        ("three-copy-volume-scrub", "replicated=3", PoolRedundancyPolicy::Replicated { copies: 3 }, "replicated placement target")
+    };
+    let pool = Pool::new(work.path(), pool_name);
     let members = [pool.member.clone(), work.path().join("member-1"), work.path().join("member-2")];
     for member in &members[1..] {
         File::create(member).unwrap().set_len(256 << 20).unwrap();
     }
     assert_eq!(json(pool.create().args(&members[1..]).args([
-        "--redundancy", "erasure=2+1", "--no-mount",
+        "--redundancy", label_policy, "--no-mount",
     ]))["state"], "EXPORTED");
 
     let metadata = work.path().join("runtime");
     fs::create_dir(&metadata).unwrap();
     let options = StoreOptions::default();
-    let policy = PoolRedundancyPolicy::erasure(2, 1);
     let mut payload = vec![0; 64 << 10];
     blake3::Hasher::new_derive_key("TideFS retained volume scrub fixture")
         .finalize_xof().fill(&mut payload);
@@ -2714,23 +2728,24 @@ fn offline_erasure_volume_snapshot_scrub_refuses_a_reconstructible_shard() {
     assert_eq!(healthy["payloads"], 1);
     assert_eq!(digest(), pristine);
 
-    // Locate the exact systematic shard by its complete bytes, not a record
-    // ordinal. Only its body changes; the receipt and remaining shards stay put.
-    let shard = &payload[..payload.len() / 2];
+    // Locate the exact record by its complete bytes, not a record ordinal.
+    // Damage one body without altering the receipt or the other targets.
+    let stored_payload = if erasure { &payload[..payload.len() / 2] } else { payload.as_slice() };
+    let search_members = if erasure { &members[..] } else { &members[2..] };
     let mut located = None;
-    for member in &members {
+    for member in search_members {
         let bytes = fs::read(member).unwrap();
         for (at, prefix) in bytes.windows(32).enumerate() {
-            if prefix == &shard[..32] && bytes.get(at..at + shard.len()) == Some(shard) {
+            if prefix == &stored_payload[..32] && bytes.get(at..at + stored_payload.len()) == Some(stored_payload) {
                 assert!(at >= RECORD_HEADER_LEN);
                 assert_eq!(&bytes[at - RECORD_HEADER_LEN..at - RECORD_HEADER_LEN + 8], &RECORD_MAGIC_BYTES);
-                assert!(located.replace((member, at as u64)).is_none(), "duplicate shard");
+                assert!(located.replace((member, at as u64)).is_none(), "duplicate record");
             }
         }
     }
-    let (member, at) = located.expect("retained systematic shard");
+    let (member, at) = located.expect("retained volume payload target");
     let raw = File::options().write(true).open(member).unwrap();
-    raw.write_all_at(&[shard[0] ^ 1], at).unwrap();
+    raw.write_all_at(&[stored_payload[0] ^ 1], at).unwrap();
     raw.sync_all().unwrap();
     let damaged = digest();
     assert_eq!(pristine.iter().zip(&damaged).filter(|(before, after)| before != after).count(), 1);
@@ -2743,10 +2758,10 @@ fn offline_erasure_volume_snapshot_scrub_refuses_a_reconstructible_shard() {
     let (status, failed) = scrub();
     assert_eq!(status.code(), Some(1), "{failed}");
     assert_eq!(failed["pass"], false, "{failed}");
-    assert!(failed["scan_error"].as_str().is_some_and(|error| error.contains("erasure placement target")), "{failed}");
+    assert!(failed["scan_error"].as_str().is_some_and(|error| error.contains(damage_error)), "{failed}");
     assert_eq!(digest(), damaged);
 
-    raw.write_all_at(&shard[..1], at).unwrap();
+    raw.write_all_at(&stored_payload[..1], at).unwrap();
     raw.sync_all().unwrap();
     assert_eq!(digest(), pristine);
     let (status, restored) = scrub();
