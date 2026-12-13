@@ -9610,6 +9610,11 @@ control. Direct reads and reopen verified the cleared range and retained
 neighbors. Holes need no tombstone, and live admission still rechecks the
 exact predecessor and reserves capacity before applying either edit.
 
+**Taken — detach mounted ublk edits at the eleven-object split (snajpagent).**
+Hold the second committed leaf of a 256 KiB overwrite in a six-level map.
+Require unrelated FUSE sync at the 16 TiB split and guarded waiting at
+4 PiB. Preserve live revalidation, admission and exact reopen.
+
 **Mounted ublk edits can verify ten objects outside the Pool lock.**
 On Linux, unrelated FUSE sync finished while the second leaf of a 256 KiB
 overwrite across 64 GiB was held in a six-level map. The nine-object
