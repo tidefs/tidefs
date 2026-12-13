@@ -172,6 +172,30 @@ console SHA-256 in table order:
 `95ee0f744218c0541b6febc7c38b79efc3d8b6fc38215b0cdf1b0a9095e827ae`,
 `3eaf35dbe0419006996e6fb8d6a6a182f0caafdd43b231a38c831ce2baab27d2`.
 
+#### Memory at mirror readiness
+
+Two boots used the original `1fcd0f3c5` CLI, the same diagnostic initrd
+and byte-identical copies of the re-exported pair above. Both required
+`EXPORTED` labels, verified the live and saved views and exported before
+rollback. The only QEMU setting changed was guest RAM. The diagnostic
+wait remained in place. These are single observations, not clean trials.
+
+| Guest RAM | Owner peak RSS (MiB) | Owner RSS at readiness (MiB) | Guest reads | MiB read | Wall seconds |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 GiB | 409.305 | 402.676 | 131,758 | 2,261.938 | 60.531 |
+| 2 GiB | 409.496 | 402.527 | 803 | 1,355.000 | 11.636 |
+
+Sample `VmHWM` and `VmRSS` in `/proc/$owner/status` when FUSE and
+`pool status` are ready, before the first block attachment. Count time
+and completed guest disk reads from just before launching the owner.
+The peak covers the whole process through readiness. It does not isolate
+the receipt maps, distinguish live allocations from retained heap pages,
+or include the guest's block cache. Do not infer a minimum RAM size or a
+cause for the extra reads from this pair. Repeat at both sizes when
+changing import memory use. Console SHA-256 in table order:
+`1eca3ccd2ad9c13ef4b3f85c8220a8ec9484a8d962e46f9d29cc7da467052715`,
+`d568f5f96d7e2a24b7ea484c2ca7e26e15a4706cd3442424c778d0253123fe19`.
+
 ## Same-kernel recovery smoke on Linux 7.3.8
 
 Both arms booted the same x86-64 Linux 7.3.8 image with built-in ublk.

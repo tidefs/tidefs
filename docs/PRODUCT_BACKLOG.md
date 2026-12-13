@@ -821,9 +821,10 @@ qualification programs. Extend the linked fixtures where a case is missing.
     with retention off. Bind reuse to admitted member handles. Test a
     replaced member and partial label activation. Never skip current
     access, selector or media checks to meet the deadline.
-    **Taken — session six:** measure owner memory on the recovered mirror
-    and specify the memory budget and exact fallback for receipt ceiling
-    checks. Separate this from the unshipped candidate-buffer experiment.
+    [Owner RSS peaked near 409 MiB](../validation/sustained-mirror-zvol/README.md#memory-at-mirror-readiness)
+    with both 1 and 2 GiB guest RAM. Measure map allocations separately.
+    **Taken — session six:** specify the memory budget and exact fallback
+    for receipt ceiling checks, distinct from the candidate-buffer trial.
 - **Clustered:** extend [mounted recovery](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
   and [block recovery](../validation/clustered-ublk-cut/README.md) with the
   same data, policy, transition and fault oracle, plus minority refusal,
