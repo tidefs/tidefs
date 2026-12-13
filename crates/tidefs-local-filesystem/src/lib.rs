@@ -2828,12 +2828,12 @@ impl SharedPoolOwnerGuard<'_> {
                 return Err(error.into());
             }
         };
+        if selected { *queue = next; }
         let pool = owner.store.pool();
         let after = pool.stats();
-        let free_after = pool.raw_data_append_credit()?;
+        let free_after = pool.raw_data_append_credit().ok().flatten();
         eprintln!("QA_EARLY_METADATA {selected} {} {} {} {free:?} {free_after:?}", keys.len(),
             after.total_read_ops - before.total_read_ops, after.total_write_ops - before.total_write_ops);
-        if selected { *queue = next; }
         Ok((steps + 1, if selected { keys.len() } else { 0 }))
     }
 

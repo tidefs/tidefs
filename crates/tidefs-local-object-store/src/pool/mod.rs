@@ -11205,7 +11205,12 @@ impl Pool {
                     return false;
                 }
                 if !store.can_append_raw_deletion_prefix(spent) {
-                    if !entries.is_empty() { return false; }
+                    if !entries.is_empty() {
+                        if std::env::var_os("TIDEFS_QA_EARLY_METADATA").is_some() {
+                            eprintln!("QA_EARLY_METADATA_NO_PREFIX {spent} {free} {}", entries.len());
+                        }
+                        return false;
+                    }
                     let phases = if roster.len() == 2 { 4 } else { 3 };
                     // Also reserve selector generations for the root's
                     // normal four barriers and possible ceiling extension.

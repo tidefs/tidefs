@@ -113,7 +113,8 @@ def run(args, root):
                   'writes': accepted, 'refusals': refused, 'resumed_writes': resumed,
                   'p95_ms': round(sorted(durations)[(95 * len(durations) - 1) // 100] * 1000, 3),
                   'elapsed_ms': round((time.monotonic() - started) * 1000, 3),
-                  'probes': probes, 'batches': batches}), flush=True)
+                  'probes': probes, 'batches': batches,
+                  'prefix_refusals': re.findall(r'^QA_EARLY_METADATA_NO_PREFIX (.+)$', trace, re.M)}), flush=True)
             # Keep the descriptor open through the cut so close cannot rescue a sync.
             kill_owner()
             cut = True
