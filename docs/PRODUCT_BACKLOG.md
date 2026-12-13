@@ -3618,6 +3618,10 @@ without reading or changing either Pool's properties. Explicit devices
 still select either owner. Name-only property commands work again after
 one owner exports.
 
+**Taken — snajpagent bb61, unique live owner for name-only Pool integrity-check.**
+Reject ambiguous live Pool names without returning a verifier report. Keep
+explicit-device authority and the missing-offline-input diagnostic unchanged.
+
 **Background Pool import honors `--no-mount` when reusing an owner.**
 On Linux, this request previously returned success while the root was
 mounted. The CLI now preserves the option by name and with explicit devices.
