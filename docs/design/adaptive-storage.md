@@ -843,6 +843,18 @@ owns typed roots, immutable reads and the decision to expose a carrier.
    is legal. Verify the selected snapshots and clones against their own
    immutable references, not today's source data.
 
+[CatalogRootJoin.v](../../proofs/local-root/CatalogRootJoin.v) checks
+the change to each ancestry walk. With unique IDs, a permutation of the
+same rows and a fresh walk number, `Ancestry.fresh_walk` preserves the
+ordered hash input and the first error under the same path check. Start
+with no marked parent, even though the hash already includes the child's
+ID. Check the immediately preceding parent before testing for a cycle.
+`Ancestry.enough_steps` bounds one walk by `N + 1` inspections, including
+the final stop or error. For a self-link the first step follows the ID
+and the next detects the repeated edge. Check the addition for overflow.
+The model specifies lookup by its result. The implementation must still
+verify the search, slot lifetime, path predicate and order across walks.
+
 For the sorted plan budget `O(N)` temporary slots, `O(N log N)` setup
 and `O((L + S + C) log N)` ID lookup work. Count path bytes compared,
 chain bytes hashed and immutable reads separately. Deep chains can still

@@ -671,10 +671,10 @@ evidence that it used combined file preparation.
      catalog per edge](design/adaptive-storage.md#check-ancestry-without-copying-the-catalog-per-edge).
      At 29 entries the diagnostic owner copied 696 rows with 24 extra
      filesystems and 9,048 with 24 extra clones. Use borrowed path rows
-     and one checked ID lookup plan for both carriers. Extend the join
-     model to preserve ordered parent IDs, path checks and error order.
-     **Taken — session six:** check that equivalence in `CatalogRootJoin.v`
-     for borrowed rows and per-walk marks. No runtime edits.
+     and one checked ID lookup plan for both carriers. The [ancestry
+     model](../proofs/local-root/CatalogRootJoin.v) bounds each walk by
+     `N + 1` inspections for `N` entries. Compare ordered parent IDs and
+     the first error with the current path walk, including after mark reuse.
      Test two clones sharing a snapshot, cycles, a stale summary, wrong
      source and tight import memory. Repeat the six cold reopens on
      both builds. Check the first verified reads, not just lookup time.
