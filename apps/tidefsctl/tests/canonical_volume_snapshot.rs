@@ -186,9 +186,17 @@ fn canonical_list_reads_typed_captures_at_one_verified_root() {
             .unwrap()
     };
     let json = |out| serde_json::from_slice::<serde_json::Value>(&success(out)).unwrap();
-    let reject = |out: Output, why| {
-        assert!(out.stdout.is_empty());
-        refused(out, why)
+    let reject = |out: Output, why: &str| {
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|error| panic!("expected one JSON refusal ({error}): {out:?}"));
+        let reason = report["error"].as_str().expect("JSON refusal reason");
+        assert!(reason.contains(why), "{report}");
+        assert_eq!(
+            report,
+            serde_json::json!({"ok": false, "operation": "list", "error": reason})
+        );
+        assert!(out.stderr.is_empty(), "{out:?}");
     };
     let mut pool = LocalPool::create_reclaimable(&path, ID, 2 * LABEL_AREA_BYTES + 80 * B).unwrap();
     let namespace = DatasetId([0xee; 16]);
@@ -259,6 +267,12 @@ fn canonical_list_reads_typed_captures_at_one_verified_root() {
         list(&["--json", "--expected-root-digest", &"00".repeat(32)]),
         "RootDigestMismatch",
     );
+    let refused_text = list(&["--expected-root-digest", &"00".repeat(32)]);
+    assert!(refused_text.stdout.is_empty());
+    assert!(refused_text
+        .stderr
+        .starts_with(b"tidefsctl snapshot list: "));
+    refused(refused_text, "RootDigestMismatch");
     reject(
         list(&[path.to_str().unwrap(), "--json"]),
         "exactly one member path",
