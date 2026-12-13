@@ -135,3 +135,18 @@ before the run. The model requires identical bindings from the confirmed
 publisher index and cold discovery. It does not verify the Linux I/O path.
 This run predates native frontier retention in `tidefs/tidefs@ddb0e6d3`.
 It does not qualify performance or physical power loss.
+
+## Offline package with native frontier retention
+
+A targeted run on the [offline install of `tidefs/tidefs@5a234a43`](../offline-transfer/README.md#offline-verified-5a234a43)
+passed eight guest boots on packaged Linux `7.3.8`. After an acknowledged
+native directory creation, the fixture damaged the selected receipt and
+span separately. The next edit returned `EUCLEAN`, and a second edit
+returned `EIO`. The backing member matched its pre-damage SHA-256 after
+restoring the injected byte. Native and FUSE both reopened the acknowledged
+name without either refused name. The console manifest is `6949317005ce93dea39877d218267f76c790254049a5272985ebe1db986f2a01`.
+
+Rocq 9.0.1 rechecked [`NativeRetainedFrontier.v`](../../proofs/local-namespace/NativeRetainedFrontier.v)
+before the run. The two damage cases used the unchanged fixture with only
+its outer case list restricted. This result is not a full native run or a
+performance qualification.
