@@ -282,6 +282,31 @@ directory has no external writer and that the backing filesystem honors
 directory sync. The test does not qualify physical power loss, automatic
 candidate discovery, or removal of unsealed files.
 
+## Seal before creating the staging name
+
+In `live-owner/run.sh` mode `seal-before-name`, the fixture holds one
+writable descriptor on the temporary inode. The real verity ioctl returns
+`ETXTBSY`. The previous `tidefs/tidefs@d8cda3b33` owner left a staging name.
+The fixed owner left neither a new name nor a change in free backing blocks.
+A retry packed the same 64 KiB on the original ublk descriptor, diskseq 12.
+An exact legacy unsealed inode also recovered through a move retry, after
+`retire` correctly refused it. A separate boot after `SIGKILL` verified
+the full live and snapshot hashes. The unbound retirement, ordinary
+retirement, coalescing, and both coalescing selector-cut modes passed too.
+
+| Tested evidence | Revision or SHA-256 |
+| --- | --- |
+| Source | `c7864c3fb0f2dff2b1770d5debda7c2234c36bda` |
+| Release CLI | `83a839fe3f5c377975fb3b0d335dc8de4af3b8a316992e634539ca1cdd55760a` |
+| Stock failure console | `95902927b447529632ed384d07bc2cd744993a95be7cc44eb8958a5cf2a8ad3a` |
+| Fixed live console | `3f0a9ce14cf8b8224c1dd55643de9caefeca9a2ae5d38b493ae609b77acfbde0` |
+| Fixed cold console | `3c97422c425840be0f8ede0ea35d9e690b8b31287a9bada1071d8e070e2b9cf6` |
+
+`VolumeHandleRetirement.v` checks the order of the new link, not the
+kernel's inode state or physical power-loss behavior. The fixture ran on
+Linux `7.0.0-44-generic` with ext4 backing. No format or durability
+contract changed.
+
 ## Coalesce sparse ranges and reclaim backing space on ublk
 
 Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL coalesce`.

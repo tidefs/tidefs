@@ -1309,13 +1309,13 @@ flush on the preceding write would have even less time once the journal
 writes arrive. See the [submission intervals](../validation/mirrored-block-xfstests/README.md#before-the-ordered-journal-commit).
 Keep the existing recovery and ordering rules; this was not a timing pass.
 
-**Taken — session 926a, seal a named pack before linking its staging entry.**
-On the ordinary raw singleton ublk owner, prevent a failed fs-verity
-seal from leaving an unretirable staging name. Check that the existing
-unnamed inode can be sealed and published without losing its descriptor;
-keep existing selected and legacy entries readable. Exercise an actual
-seal error, a retry on the original attachment, and an independent guest
-cut. No discovery, new format, or additional carriers.
+**A failed seal leaves no named staging pack.**
+The raw singleton ublk owner seals, syncs and verifies a new unnamed
+inode before linking it. The [Linux fixture](../validation/pack-power/README.md#seal-before-creating-the-staging-name)
+forced a verity error, then retried on the original attachment without
+leaking a name or backing blocks. An exact older unsealed staging entry
+can still be sealed by retrying the move that created it; `retire` does
+not delete it. Separate recovery read the live and snapshot images.
 
 **Retire a sealed staging pack left by a failed live move.**
 On a writable raw singleton, the named ublk owner can retire the exact
