@@ -483,6 +483,17 @@ impl CombinedFilesystemCheckpoint {
         queue: &mut BPlusTreeReclaimQueue,
         pending: Option<crate::reclaim_persistence::PendingQueue>,
     ) -> Result<FilesystemStatePublication> {
+        Ok(self.select_with_mode(runtime, queue, pending, false)?
+            .expect("ordinary publication cannot decline without fallback"))
+    }
+
+    fn select_with_mode(
+        self,
+        runtime: &mut PoolRuntime,
+        queue: &mut BPlusTreeReclaimQueue,
+        pending: Option<crate::reclaim_persistence::PendingQueue>,
+        shared_only: bool,
+    ) -> Result<Option<FilesystemStatePublication>> {
         let dataset_id = tidefs_pool_runtime::ROOT_DATASET_ID;
         let update = DatasetRootUpdate {
             dataset_id,
@@ -502,11 +513,15 @@ impl CombinedFilesystemCheckpoint {
             }
             None => None,
         };
-        if !runtime.try_publish_combined_filesystem_checkpoint(&update, reclaim, &self.entries)? {
+        if shared_only {
+            if !runtime.try_publish_shared_filesystem_checkpoint(&update, reclaim, &self.entries)? {
+                return Ok(None);
+            }
+        } else if !runtime.try_publish_combined_filesystem_checkpoint(&update, reclaim, &self.entries)? {
             runtime.publish_filesystem_checkpoint_fallback(&update, reclaim, &self.entries)?;
         }
         *queue = self.candidate;
-        Ok(self.publication)
+        Ok(Some(self.publication))
     }
 }
 

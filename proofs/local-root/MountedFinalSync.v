@@ -260,3 +260,26 @@ Theorem selection_with_read_requires_preserved_births id other cancelled root qu
 Proof. destruct append_only, same; cbn; intros H; try discriminate; auto. Qed.
 
 Print Assumptions selection_with_read_requires_preserved_births.
+
+(* Shared-only selection distinguishes an unmoved decline from a failed
+   attempt. The caller does not ask the ordinary publisher in either case. *)
+Inductive shared_attempt := SharedDecline | SharedSelected | SharedUncertain.
+Inductive shared_disposition := RetryUnmoved | ContinueAfterSelection | Reopen.
+
+Definition settle_shared_only attempt :=
+  match attempt with
+  | SharedDecline => RetryUnmoved
+  | SharedSelected => ContinueAfterSelection
+  | SharedUncertain => Reopen
+  end.
+
+Theorem shared_decline_is_not_publication :
+  settle_shared_only SharedDecline = RetryUnmoved.
+Proof. reflexivity. Qed.
+
+Theorem shared_only_retry_requires_decline attempt :
+  settle_shared_only attempt = RetryUnmoved -> attempt = SharedDecline.
+Proof. now destruct attempt. Qed.
+
+Print Assumptions shared_decline_is_not_publication.
+Print Assumptions shared_only_retry_requires_decline.

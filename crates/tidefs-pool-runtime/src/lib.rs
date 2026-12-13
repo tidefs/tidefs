@@ -1926,6 +1926,30 @@ impl PoolRuntime {
         reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
         transaction: &[(ObjectKey, Vec<u8>)],
     ) -> Result<bool> {
+        self.try_publish_filesystem_checkpoint(update, reclaim, transaction, false)
+    }
+
+    /// Attempt only the shared singleton publisher. A clean decline does
+    /// not enter the serial publisher (including its append-room path).
+    pub fn try_publish_shared_filesystem_checkpoint(
+        &mut self,
+        update: &DatasetRootUpdate<'_>,
+        reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
+        transaction: &[(ObjectKey, Vec<u8>)],
+    ) -> Result<bool> {
+        if !self.pool.has_single_raw_checkpoint_inventory() {
+            return Ok(false);
+        }
+        self.try_publish_filesystem_checkpoint(update, reclaim, transaction, true)
+    }
+
+    fn try_publish_filesystem_checkpoint(
+        &mut self,
+        update: &DatasetRootUpdate<'_>,
+        reclaim: Option<FilesystemReclaimQueueUpdate<'_>>,
+        transaction: &[(ObjectKey, Vec<u8>)],
+        shared_only: bool,
+    ) -> Result<bool> {
         if !self.can_protect_ordinary_root() || self.pending_metadata.is_some()
             || update.dataset_id != ROOT_DATASET_ID || update.kind != DatasetRootKind::Filesystem
             || reclaim.as_ref().is_some_and(|queue| queue.dataset_id != update.dataset_id)
@@ -1962,6 +1986,9 @@ impl PoolRuntime {
         )? {
             self.finish_root_publication(next, len, true)?;
             return Ok(true);
+        }
+        if shared_only {
+            return Ok(false);
         }
         self.publish_root_with_required_dependencies(next, &entries, Some(protected))?;
         Ok(true)

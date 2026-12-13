@@ -257,13 +257,14 @@ impl ReclaimMount {
             live_queue,
             boundary,
         } = self.parked.take().expect("terminal parked request");
+        let shared_only = self.read_pending() && self.trial_selection_with_read;
         let mut guard = self.fs.borrow_mut();
         let fs = &mut *guard;
         let cancelled = abort.is_aborted() || intake_full;
         if cancelled {
             assert!(matches!(terminal, PreparationResult::Cancelled));
         }
-        let refusal = if abort.is_aborted() {
+        let mut refusal = if abort.is_aborted() {
             Some((libc::EINTR, "collect interrupted filesystem sync"))
         } else if intake_full {
             Some((libc::EAGAIN, "collect filesystem sync with receive paused"))
@@ -314,9 +315,25 @@ impl ReclaimMount {
                 .staged_checkpoint
                 .as_mut()
                 .map(|row| row.replacing());
-            let selected = checkpoint.select(&mut fs.store, &mut queue, reclaim);
+            let selected =
+                checkpoint.select_with_mode(&mut fs.store, &mut queue, reclaim, shared_only);
             drop(staged);
             drop(queue);
+            let selected = match selected {
+                Ok(Some(publication)) => Ok(publication),
+                Ok(None) => {
+                    let operation = "shared checkpoint declined with a retained read";
+                    refusal = Some((libc::EAGAIN, operation));
+                    Err(FileSystemError::Store(
+                        tidefs_local_object_store::StoreError::Io {
+                            operation,
+                            path: fs.store.pool().raw_primary_store().root().to_path_buf(),
+                            source: io::Error::from_raw_os_error(libc::EAGAIN),
+                        },
+                    ))
+                }
+                Err(error) => Err(error),
+            };
             fs.complete_mounted_selection(&mut attempt, previous, selected)?;
             fs.finish_mounted_commit(
                 prepared.had_intent_log_entries,
@@ -853,7 +870,23 @@ fn mounted_reclaim_collects_while_deferred_read_is_held() {
 #[test]
 #[ignore = "requires /dev/fuse, a private mount namespace, and hold-reclaim-page.so"]
 fn mounted_reclaim_selects_with_a_disjoint_read_pin() {
-    mounted_checked_reclaim_page(false, ParkedExit::SelectWithRead);
+    mounted_checked_reclaim_page(
+        false,
+        ParkedExit::SelectWithRead {
+            decline_shared: false,
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, a private mount namespace, and hold-reclaim-page.so"]
+fn mounted_reclaim_declines_serial_fallback_with_a_disjoint_read_pin() {
+    mounted_checked_reclaim_page(
+        false,
+        ParkedExit::SelectWithRead {
+            decline_shared: true,
+        },
+    );
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -863,7 +896,7 @@ enum ParkedExit {
     LateInterrupt,
     InlineRead,
     DeferredRead,
-    SelectWithRead,
+    SelectWithRead { decline_shared: bool },
     Interrupt,
     Shutdown,
 }
@@ -969,7 +1002,12 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
     fs.set_auto_commit(false).unwrap();
     fs.enable_idle_reclaim();
     let keyspace = fs.object_keyspace();
-    let off_receiver = matches!(exit, ParkedExit::DeferredRead | ParkedExit::SelectWithRead);
+    let decline_shared = exit
+        == (ParkedExit::SelectWithRead {
+            decline_shared: true,
+        });
+    let try_shared = matches!(exit, ParkedExit::SelectWithRead { .. });
+    let off_receiver = exit == ParkedExit::DeferredRead || try_shared;
     let read_manifest = (exit == ParkedExit::InlineRead || off_receiver).then(|| {
         let inode = fs.stat("/read").unwrap();
         let key = keyspace.scope(content_object_key_for_version(
@@ -983,7 +1021,7 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
             .unwrap()
             .record_offset
     });
-    let read_keys = (exit == ParkedExit::SelectWithRead).then(|| {
+    let read_keys = try_shared.then(|| {
         let inode = fs.stat("/read").unwrap();
         let key = keyspace.scope(content_object_key_for_version(
             read_inode,
@@ -1176,7 +1214,7 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
         budget: budget.clone(),
         lane,
         deferred_read,
-        trial_selection_with_read: exit == ParkedExit::SelectWithRead,
+        trial_selection_with_read: try_shared,
         exact_read_credit,
         hold_collection: Some((delivered, proceed)),
         late_interrupt_cut: (exit == ParkedExit::LateInterrupt).then_some(LateInterruptCut {
@@ -1511,7 +1549,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
             | ParkedExit::LateInterrupt
             | ParkedExit::InlineRead
             | ParkedExit::DeferredRead
-            | ParkedExit::SelectWithRead
+            | ParkedExit::SelectWithRead { .. }
             | ParkedExit::ReadCredit { .. }
     );
     let expected_errno = if saturated {
@@ -1712,10 +1750,19 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
                 );
                 duplicate_task.join().unwrap();
             }
-            let (frontier, births) = {
-                let owner = fs.borrow();
+            let (frontier, births, writes) = {
+                let mut owner = fs.borrow();
+                if decline_shared {
+                    // Real shared-publisher refusal. The serial path would
+                    // accept this small watermark on the roomy fixture.
+                    owner.owner.store.pool_mut().set_low_watermark_bytes(1);
+                }
                 let pool = owner.store.pool();
-                (pool.raw_member_next_records(), read_births(pool))
+                (
+                    pool.raw_member_next_records(),
+                    read_births(pool),
+                    pool.stats().total_write_ops,
+                )
             };
             // Notification follows terminal delivery, not merely I/O completion.
             std::fs::write(area.join("release"), b"release").unwrap();
@@ -1726,7 +1773,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
                 direct_result.try_recv(),
                 Err(mpsc::TryRecvError::Empty)
             ));
-            if exit == ParkedExit::SelectWithRead {
+            if try_shared && !decline_shared {
                 reply
                     .recv_timeout(WAIT)
                     .expect("fsync must finish before releasing the read")
@@ -1750,12 +1797,21 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
                         .raw_os_error(),
                     Some(libc::EAGAIN)
                 );
+                let reason = if decline_shared {
+                    "shared checkpoint declined with a retained read"
+                } else {
+                    "collect filesystem sync with a retained read"
+                };
                 assert!(
-                    matches!(selected.recv_timeout(WAIT).unwrap(), Err(FileSystemError::Store(tidefs_local_object_store::StoreError::Io { source, .. })) if source.raw_os_error() == Some(libc::EAGAIN))
+                    matches!(selected.recv_timeout(WAIT).unwrap(), Err(FileSystemError::Store(tidefs_local_object_store::StoreError::Io { operation, source, .. })) if operation == reason && source.raw_os_error() == Some(libc::EAGAIN))
                 );
                 assert!(budget.try_reserve(1).is_some());
                 let owner = fs.borrow();
-                assert_eq!(owner.store.pool().raw_member_next_records(), frontier);
+                let pool = owner.store.pool();
+                assert!(pool.raw_singleton_read_pins_active());
+                assert_eq!(pool.raw_member_next_records(), frontier);
+                assert_eq!(pool.stats().total_write_ops, writes);
+                assert_eq!(read_births(pool), births);
                 assert!(owner.inode_has_pending_sync_work(sync_inode));
                 assert!(!owner.mutation_requires_reopen());
             } else {
@@ -1767,7 +1823,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
             }
             assert!(budget.try_reserve(usize::from(slots)).is_none());
             assert_custody(true);
-            if exit != ParkedExit::SelectWithRead {
+            if !try_shared || decline_shared {
                 assert_eq!(
                     fs.borrow().store.pool().raw_canonical_selection(),
                     Some(before)
@@ -1779,7 +1835,11 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
                 data[SPAN..]
             );
             read_task.join().unwrap();
-            if exit == ParkedExit::DeferredRead {
+            if decline_shared {
+                eprintln!(
+                    "shared publisher declined without fallback writes; read births stayed pinned"
+                );
+            } else if exit == ParkedExit::DeferredRead {
                 eprintln!("collected ready sync with EAGAIN while the direct read retained its slot and import claim");
             } else if exit == ParkedExit::InlineRead {
                 eprintln!(
@@ -1794,7 +1854,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
         assert_custody(false);
         root
     } else {
-        let (sync_task, reply) = if exit == ParkedExit::DeferredRead {
+        let (sync_task, reply) = if off_receiver {
             sync_task.join().unwrap();
             assert!(budget.try_reserve(usize::from(slots)).is_some());
             assert_custody(false);
