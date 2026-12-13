@@ -248,10 +248,17 @@ same alternating requests with the one-window owner and check the gap,
 reimport, the byte limit and the old single-window cost.
 
 At `tidefs/tidefs@740f3fe61` a refused window could miss for as long
-as a sibling held cold payloads. Keep the existing single refusal hint
-per mount, but distinguish a complete file from a window by page and
-length. Only the same refused copy at the same inode generation can ask
-for a transfer. For a window, skip cold victims larger than twice the
+as a sibling held cold payloads. At `tidefs/tidefs@5cfbe8435`, alternating
+refusals for two files erased each other's demand. Keep four inline
+refusal hints per mount, one per inode, newest first. Require the same
+generation, length and copy type, including the exact page for a window.
+Replace an inode's old hint when the range changes. An invalidation
+drops that inode's hint. The fifth distinct refusal drops the oldest.
+Any successful fill or cache clear ends the whole refusal sequence.
+These inline hints need no heap allocation or reserved credit. Hits
+skip the history.
+
+For a window, skip cold victims larger than twice the
 net growth, including table charges and local replacement credit. The
 owner still tries at most four mounts and eight entries per mount.
 A scan, a busy donor or a failed exchange leaves resident copies intact.

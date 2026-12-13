@@ -19314,10 +19314,13 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, preserve interleaved demand at the Pool limit.**
-Remember a bounded set of refused mounted reads so alternating files can
-qualify for existing sibling exchange. Verify exact identity, expiry,
-first refusals and retained charges against the single-refusal owner.
+**Alternating reads can reclaim cold sibling space under Pool pressure.**
+The [mounted pressure check](../validation/mounted-ram-admission/README.md)
+saw 36 further refusals for two files on `tidefs/tidefs@5cfbe8435`.
+With four refusal hints, the same reads produced 33 hits, two fills
+and one more refusal. The owner reclaimed two cold 96 KiB entries.
+Both windows still hit after a sibling unmounted. All three datasets
+reopened with the expected bytes.
 
 **Pool status shows payload bytes by eviction chance.** The
 [replacement check](../validation/mounted-ram-admission/README.md)

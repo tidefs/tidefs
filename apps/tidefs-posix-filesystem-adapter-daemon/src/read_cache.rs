@@ -56,7 +56,7 @@ pub struct ReadCache {
     max_bytes: usize,
     current_bytes: usize,
     pressure: Option<Weak<Mutex<dyn PoolVictims + Send>>>,
-    denied: Option<RefusedFill>,
+    denied: RefusalHistory,
     window_misses: [Option<WindowMiss>; WINDOW_HINTS],
     next_candidate: usize,
     budget: Option<ReadCacheBudget>,
@@ -187,6 +187,38 @@ struct RefusedFill {
     bytes: usize,
 }
 
+// A short sequence of failed admissions, not a reservation. One hint
+// per inode prevents two different ranges from qualifying each other.
+#[derive(Debug, Default)]
+struct RefusalHistory([Option<RefusedFill>; 4]);
+
+impl RefusalHistory {
+    fn index(&self, ino: u64) -> Option<usize> {
+        self.0.iter().position(|row| row.is_some_and(|fill| fill.ino == ino))
+    }
+
+    fn repeat(&mut self, key: RefusedFill) -> bool {
+        let index = self.index(key.ino).unwrap_or(self.0.len() - 1);
+        let same = self.0[index] == Some(key);
+        self.0.copy_within(..index, 1);
+        self.0[0] = Some(key);
+        same
+    }
+
+    fn forget(&mut self, ino: u64) {
+        if let Some(index) = self.index(ino) {
+            self.0[index..].rotate_left(1);
+            self.0[self.0.len() - 1] = None;
+        }
+    }
+
+    fn clear(&mut self) {
+        if self.0[0].is_some() {
+            self.0.fill(None);
+        }
+    }
+}
+
 /// The requesting mount has already priced its local replacements and tables.
 #[derive(Clone, Copy)]
 pub(crate) struct FundingRequest {
@@ -243,7 +275,7 @@ impl ReadCache {
             max_bytes,
             current_bytes: 0,
             pressure: None,
-            denied: None,
+            denied: RefusalHistory::default(),
             window_misses: [None; WINDOW_HINTS],
             next_candidate: 0,
             budget: None,
@@ -526,6 +558,7 @@ impl ReadCache {
         generation: u64,
     ) {
         if self.try_insert(ino, window, data, generation) {
+            self.denied.clear();
             self.stats.fills = self.stats.fills.saturating_add(1);
             self.stats.fill_bytes = self.stats.fill_bytes.saturating_add(data.len() as u64);
             if window.is_some() {
@@ -577,7 +610,6 @@ impl ReadCache {
         entry.page = body;
         entry.paired = true;
         self.current_bytes += len;
-        self.denied = None;
         Some(true)
     }
 
@@ -620,7 +652,7 @@ impl ReadCache {
                     // A header at page zero is not a whole file. Different
                     // ranges cannot combine their refusals to evict a sibling.
                     let key = RefusedFill { ino, generation, window, bytes: entry_len };
-                    if self.denied.replace(key) != Some(key) {
+                    if !self.denied.repeat(key) {
                         return false;
                     }
                     let Some(pool) = self.pressure.as_ref().and_then(Weak::upgrade) else {
@@ -641,7 +673,6 @@ impl ReadCache {
                 }
             }
         }
-        self.denied = None;
 
         let mut removed = 0;
         if let Some(bytes) = self.discard(ino) {
@@ -746,9 +777,7 @@ impl ReadCache {
             self.window_misses.copy_within(index + 1.., index);
             self.window_misses[WINDOW_HINTS - 1] = None;
         }
-        if self.denied.is_some_and(|fill| fill.ino == ino) {
-            self.denied = None;
-        }
+        self.denied.forget(ino);
         if let Some(bytes) = self.discard(ino) {
             self.stats.invalidations = self.stats.invalidations.saturating_add(1);
             let tables = if self.data.is_empty() {
@@ -773,7 +802,7 @@ impl ReadCache {
     /// replacement such as snapshot rollback.
     pub fn clear(&mut self) {
         self.stats.invalidations = self.stats.invalidations.saturating_add(self.data.len() as u64);
-        self.denied = None;
+        self.denied.clear();
         self.window_misses.fill(None);
         self.next_candidate = 0;
         let tables = self.release_tables();
@@ -831,6 +860,46 @@ mod tests {
         cache.clear();
         assert_eq!(cache.table_capacities(), (0, 0));
         assert_eq!(governor.partition_used(dataset, BudgetCategory::DataCache), 0);
+    }
+
+    #[test]
+    fn refusals_follow_the_latest_range_of_each_inode() {
+        let mut history = RefusalHistory::default();
+        let key = RefusedFill { ino: 1, generation: 1, window: None, bytes: 4096 };
+        for ino in 1..=4 {
+            assert!(!history.repeat(RefusedFill { ino, ..key }));
+        }
+        assert!(history.repeat(key));
+        assert!(!history.repeat(RefusedFill { ino: 5, ..key }));
+        assert!(!history.repeat(RefusedFill { ino: 2, ..key }));
+        assert!(history.repeat(key));
+        for other in [
+            RefusedFill { generation: 2, ..key },
+            RefusedFill { bytes: 1024, ..key },
+            RefusedFill { window: Some(0), ..key },
+            RefusedFill { window: Some(2), ..key },
+        ] {
+            assert!(!history.repeat(other));
+            assert!(!history.repeat(key));
+        }
+    }
+
+    #[test]
+    fn only_a_success_or_clear_forgets_all_pressure_hints() {
+        let mut cache = ReadCache::new(1);
+        let a = RefusedFill { ino: 1, generation: 3, window: Some(2), bytes: 4096 };
+        let b = RefusedFill { ino: 2, ..a };
+        assert!(!cache.denied.repeat(a));
+        assert!(!cache.denied.repeat(b));
+        cache.invalidate(a.ino);
+        assert!(cache.denied.repeat(b));
+        assert!(!cache.denied.repeat(a));
+        cache.insert(3, b"accepted", 3);
+        assert!(!cache.denied.repeat(a));
+        assert!(!cache.denied.repeat(b));
+        cache.clear();
+        assert!(!cache.denied.repeat(a));
+        assert!(!cache.denied.repeat(b));
     }
 
     #[test]

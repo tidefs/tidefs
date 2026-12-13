@@ -249,6 +249,14 @@ that reading one leaves the other's inode and payload counters and
 charges unchanged. Reimport the second Pool and check that the first
 still serves its header and keeps its earlier hit count.
 
+Use `--window-pressure alternate-control` with the single-refusal
+owner and `--window-pressure alternate` with four hints. Alternate
+80 KiB reads from two files under Pool pressure. Neither first refusal
+can move a charge. After 18 more rounds, the control must report 36
+more refusals. The new owner must retain both windows, reclaim two
+96 KiB entries and serve 33 hits. Check two more hits after unmounting
+a sibling and verify file contents after reimport.
+
 Use `--window-pressure control` before window exchange and
 `--window-pressure funded` with exchange enabled. Both fill the child
 caches first and read a larger file on the `noatime` root. Repeating a
