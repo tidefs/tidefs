@@ -35,6 +35,10 @@ pub(super) struct State {
     selected: BTreeMap<ObjectKey, DetachedBody>,
     pending: BTreeMap<ObjectKey, DetachedBody>,
     pins: Arc<AtomicU32>,
+    #[cfg(target_os = "linux")]
+    hosted_writer: Option<crate::host_manifest_read::AppendWriter>,
+    #[cfg(target_os = "linux")]
+    completed_write: Option<DetachedBody>,
 }
 
 /// A live position is admitted while holding the Pool owner. A slot enters
@@ -109,6 +113,19 @@ impl DetachedFileRead {
     }
 }
 
+/// A held physical write does not name a filesystem or allocation root.
+#[cfg(target_os = "linux")]
+#[must_use = "collect the detached body transfer before selecting it"]
+pub struct PendingDetachedFileWrite {
+    body: DetachedBody,
+    write: crate::store::raw_allocation_group::DetachedWrite,
+}
+
+#[cfg(target_os = "linux")]
+impl PendingDetachedFileWrite {
+    pub fn readiness(&self) -> std::os::fd::BorrowedFd<'_> { self.write.readiness() }
+}
+
 fn invalid() -> StoreError {
     StoreError::InvalidOptions { reason: "invalid detached filesystem body or owner" }
 }
@@ -145,6 +162,62 @@ impl Pool {
 
     pub fn trial_file_bodies(&self) -> impl Iterator<Item = DetachedBody> + '_ {
         self.detached_file.selected.values().chain(self.detached_file.pending.values()).copied()
+    }
+
+    fn occupied_detached_file_slots(&self) -> u32 {
+        self.trial_file_bodies().fold(self.detached_file.pins.load(Ordering::Acquire), |bits, row| bits | (1 << row.slot))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn trial_enable_hosted_detached_writer(&mut self, directory: PathBuf, import_fence: &Arc<fs::File>) -> Result<()> {
+        self.trial_check_detached_file_writer()?;
+        if !self.trial_detached_file_enabled() { return Err(invalid()); }
+        self.detached_file.hosted_writer = Some(crate::host_manifest_read::AppendWriter {
+            directory, import_fence: Arc::downgrade(import_fence),
+        });
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn trial_post_detached_file_write(&mut self, key: ObjectKey, bytes: &[u8]) -> Result<Option<PendingDetachedFileWrite>> {
+        if self.detached_file.hosted_writer.is_none() { return Ok(None); }
+        self.trial_check_detached_file_writer()?;
+        if bytes.is_empty() || bytes.len() > MAX_DETACHED_BODY || self.detached_file.completed_write.is_some()
+            || !self.raw_retirement_slots_empty(key) || self.trial_file_bodies().any(|body| body.key == key)
+        {
+            return Err(invalid());
+        }
+        let used = self.occupied_detached_file_slots();
+        let slot = (0_u8..32).find(|&slot| used & (1 << slot) == 0).ok_or(StoreError::NoSpace)?;
+        self.trial_verify_allocation_selectors()?;
+        let birth = self.allocate_placement_receipt_generation()?;
+        if birth == 0 || birth & DETACHED_FILE_BIRTH != 0 { return Err(invalid()); }
+        let body = DetachedBody { slot, birth, len: bytes.len() as u64, key,
+            sum: checksum64(bytes).get(), digest: *blake3::hash(bytes).as_bytes() };
+        let write = self.devices[0].store_mut().post_detached_body(
+            self.detached_file.hosted_writer.as_ref().unwrap(), body, bytes)?;
+        Ok(Some(PendingDetachedFileWrite { body, write }))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn trial_collect_detached_file_write(&mut self, mut pending: PendingDetachedFileWrite, keep: bool)
+        -> Result<Option<PendingDetachedFileWrite>>
+    {
+        self.trial_body_group()?.ok_or_else(invalid)?;
+        if self.canonical_root_selection_uncertain || self.detached_file.completed_write.is_some()
+            || self.occupied_detached_file_slots() & (1 << pending.body.slot) != 0
+            || pending.body.birth > self.reserved_placement_receipt_generation_through
+        { return Err(invalid()); }
+        if !self.devices[0].store_mut().collect_detached_body(&mut pending.write, pending.body)? {
+            return Ok(Some(pending));
+        }
+        if keep { self.detached_file.completed_write = Some(pending.body); }
+        Ok(None)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn trial_finish_detached_file_write(&mut self) -> bool {
+        self.detached_file.completed_write.take().is_none()
     }
 
     pub fn trial_prepare_file_read(&self, key: ObjectKey, expected: PrepublicationLeaf,
@@ -210,25 +283,34 @@ impl PoolStoreMut<'_> {
                 return Err(StoreError::ImmutableKeyOccupied { key: *key });
             }
         }
-        let used = pool.trial_file_bodies().fold(pool.detached_file.pins.load(Ordering::Acquire),
-            |bits, row| bits | (1 << row.slot));
-        let slots: Vec<_> = (0_u8..32).filter(|&slot| used & (1 << slot) == 0).take(rows.len()).collect();
-        if slots.len() != rows.len() {
-            return Err(StoreError::NoSpace);
-        }
-        pool.trial_verify_allocation_selectors()?;
+        #[cfg(target_os = "linux")]
+        let completed = pool.detached_file.completed_write;
+        #[cfg(not(target_os = "linux"))]
+        let completed: Option<DetachedBody> = None;
         let mut bodies = Vec::with_capacity(rows.len());
-        for ((key, bytes), slot) in rows.iter().copied().zip(slots) {
-            let (birth, sum) = pool.trial_write_body(slot, key, bytes)?;
-            if birth == 0 || birth & DETACHED_FILE_BIRTH != 0 {
+        if let Some(body) = completed {
+            let [(key, bytes)] = rows else { return Err(invalid()); };
+            if body.key != *key || body.len != bytes.len() as u64 || body.digest != *blake3::hash(bytes).as_bytes() {
                 return Err(invalid());
             }
-            bodies.push(DetachedBody { slot, birth, len: bytes.len() as u64, sum, key,
-                digest: *blake3::hash(bytes).as_bytes() });
+            bodies.push(body);
+        } else {
+            let used = pool.occupied_detached_file_slots();
+            let slots: Vec<_> = (0_u8..32).filter(|&slot| used & (1 << slot) == 0).take(rows.len()).collect();
+            if slots.len() != rows.len() { return Err(StoreError::NoSpace); }
+            pool.trial_verify_allocation_selectors()?;
+            for ((key, bytes), slot) in rows.iter().copied().zip(slots) {
+                let (birth, sum) = pool.trial_write_body(slot, key, bytes)?;
+                if birth == 0 || birth & DETACHED_FILE_BIRTH != 0 { return Err(invalid()); }
+                bodies.push(DetachedBody { slot, birth, len: bytes.len() as u64, sum, key,
+                    digest: *blake3::hash(bytes).as_bytes() });
+            }
         }
         let leaves: Vec<_> = bodies.iter().map(|body| body.file_leaf()).collect();
         let mut parents = pool.put_prepublication_batch_with_receipts(IoClass::Data, &[(parent, &encode(&leaves))])?;
         let (receipt, _) = parents.pop().ok_or_else(invalid)?;
+        #[cfg(target_os = "linux")]
+        { pool.detached_file.completed_write = None; }
         pool.detached_file.pending.extend(bodies.into_iter().map(|body| (body.key, body)));
         Ok(receipt)
     }

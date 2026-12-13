@@ -56,6 +56,46 @@ fn read_body(file: &File, path: &Path, at: ObjectLocation, digest: &[u8; 32]) ->
     Ok(record.payload)
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) struct DetachedWrite {
+    gate: Arc<RawMutationGate>,
+    install: InventoryInstall,
+    transfer: crate::host_manifest_read::PendingAppend,
+    verified: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl DetachedWrite {
+    pub(crate) fn readiness(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.transfer.readiness()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for DetachedWrite {
+    fn drop(&mut self) {
+        if !self.verified {
+            self.gate.fence_transition();
+        }
+        self.gate.0.fetch_and(!RawMutationGate::APPEND_RESERVED, Ordering::Release);
+    }
+}
+
+fn body_header(at: ObjectLocation) -> RecordHeader {
+    RecordHeader {
+        format_version: RECORD_FORMAT_VERSION,
+        raw_window_epoch: 0,
+        raw_receipt_parent: None,
+        raw_receipt_prepared: false,
+        kind: RecordKind::Put,
+        sequence: at.sequence,
+        key: at.key,
+        payload_len: at.payload_len,
+        payload_checksum: at.payload_checksum,
+        compression_algorithm: 0,
+    }
+}
+
 impl LocalObjectStore {
     pub(crate) fn trial_body_group(&self) -> Option<([u8; 16], Range<u64>)> {
         Some((self.raw_span?.identity().device_guid, self.raw_allocation_group.clone()?))
@@ -135,16 +175,59 @@ impl LocalObjectStore {
         self.ensure_pool_raw_mutation_allowed()?;
         let sum = checksum64(bytes);
         let at = self.trial_body_location(slot, birth, key, bytes.len() as u64, sum.get())?;
-        let record = RecordHeader {
-            format_version: RECORD_FORMAT_VERSION, raw_window_epoch: 0,
-            raw_receipt_parent: None, raw_receipt_prepared: false,
-            kind: RecordKind::Put, sequence: birth, key, payload_len: at.payload_len,
-            payload_checksum: sum, compression_algorithm: 0,
-        };
-        let installed = Self::write_inventory_only_put(&self.current_file, &self.root, at, record, bytes)?;
+        let installed = Self::write_inventory_only_put(&self.current_file, &self.root, at, body_header(at), bytes)?;
         self.sync_raw_records(&self.root, true, "sync detached allocation")?;
         installed.verify_readback(&self.current_file, &self.root, at.record_offset + SLOT_BYTES)?;
         Ok(sum.get())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn post_detached_body(
+        &mut self, writer: &crate::host_manifest_read::AppendWriter,
+        body: crate::pool::DetachedBody, bytes: &[u8],
+    ) -> Result<DetachedWrite> {
+        self.ensure_writable("reserve hosted detached body")?;
+        self.ensure_pool_raw_mutation_allowed()?;
+        let at = self.trial_body_location(body.slot, body.birth, body.key, body.len, body.sum)?;
+        if at.payload_len != bytes.len() as u64 { return Err(invalid()); }
+        let frame = encode_record_frame(body_header(at), bytes);
+        let mut wire = Vec::with_capacity(Self::checked_record_total_len_u64(at.payload_len) as usize);
+        frame.append_to(&mut wire);
+        if wire.len() > SLOT_BYTES as usize { return Err(invalid()); }
+        let install = InventoryInstall { destination: at, digest: frame.digest };
+        let gate = Arc::clone(self.pool_raw_mutation_allowed.as_ref().ok_or_else(invalid)?);
+        gate.0.compare_exchange(RawMutationGate::RECEIPT_ALLOWED,
+            RawMutationGate::RECEIPT_ALLOWED | RawMutationGate::APPEND_RESERVED,
+            Ordering::AcqRel, Ordering::Acquire).map_err(|_| invalid())?;
+        match writer.post(&self.current_file, at.record_offset, &wire) {
+            Ok(Some(transfer)) => Ok(DetachedWrite { gate, install, transfer, verified: false }),
+            outcome => {
+                if outcome.is_err() { self.fence_raw_checkpoint_predecessor(); }
+                gate.0.fetch_and(!RawMutationGate::APPEND_RESERVED, Ordering::Release);
+                Err(io_error("post hosted detached body", &self.root,
+                    outcome.err().unwrap_or_else(|| io::ErrorKind::WouldBlock.into())))
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn collect_detached_body(&mut self, pending: &mut DetachedWrite,
+                                       body: crate::pool::DetachedBody) -> Result<bool> {
+        let at = self.trial_body_location(body.slot, body.birth, body.key, body.len, body.sum)?;
+        if pending.verified || at != pending.install.destination || self.read_only
+            || self.raw_span_transition_uncertain
+            || self.pool_raw_mutation_allowed.as_ref().is_none_or(|gate| !Arc::ptr_eq(gate, &pending.gate))
+            || pending.gate.0.load(Ordering::Acquire) != (RawMutationGate::RECEIPT_ALLOWED | RawMutationGate::APPEND_RESERVED)
+        {
+            return Err(invalid());
+        }
+        if pending.transfer.poll().map_err(|error| io_error("collect hosted detached body", &self.root, error))?.is_none() {
+            return Ok(false);
+        }
+        self.sync_replacement_stage_once()?;
+        pending.install.verify_readback(&self.current_file, &self.root, at.record_offset + SLOT_BYTES)?;
+        pending.verified = true;
+        Ok(true)
     }
 
     pub(crate) fn trial_read_body(&self, slot: u8, birth: u64, key: ObjectKey,

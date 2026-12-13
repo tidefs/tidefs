@@ -2859,14 +2859,25 @@ pub struct PendingFsyncAppend {
     identity: FsyncManifestIdentity,
     image: DetachedFileImage,
     prepared: PreparedFileChunks,
-    pending: tidefs_local_object_store::pool::PendingDataAppend,
+    pending: FsyncBodyTransfer,
     deadline: Instant,
+}
+
+#[cfg(target_os = "linux")]
+enum FsyncBodyTransfer {
+    Append(tidefs_local_object_store::pool::PendingDataAppend),
+    #[cfg(feature = "root-bound-allocation-trial")]
+    Detached(tidefs_local_object_store::pool::PendingDetachedFileWrite),
 }
 
 #[cfg(target_os = "linux")]
 impl PendingFsyncAppend {
     pub fn readiness(&self) -> std::os::fd::BorrowedFd<'_> {
-        self.pending.readiness()
+        match &self.pending {
+            FsyncBodyTransfer::Append(write) => write.readiness(),
+            #[cfg(feature = "root-bound-allocation-trial")]
+            FsyncBodyTransfer::Detached(write) => write.readiness(),
+        }
     }
 
     pub fn remaining(&self) -> std::time::Duration {
@@ -3697,8 +3708,16 @@ impl SharedPoolDatasetOwner {
         }
         let leaf = owner.object_keyspace().scope(leaf);
         let identity = FsyncManifestIdentity { inode, dataset: self.dataset, mount: owner.dataset_mount_id() };
-        let pending = owner.owner.store.pool_mut().post_private_data_append(leaf, bytes)
-            .map_err(|error| vfs_engine_impl::map_errno(&error.into()))?;
+        let pool = owner.owner.store.pool_mut();
+        let map = |error| vfs_engine_impl::map_errno(&FileSystemError::from(error));
+        let append = |pool: &mut Pool| pool.post_private_data_append(leaf, bytes)
+            .map(|pending| pending.map(FsyncBodyTransfer::Append));
+        #[cfg(feature = "root-bound-allocation-trial")]
+        let pending = if pool.trial_detached_file_enabled() {
+            pool.trial_post_detached_file_write(leaf, bytes).map(|pending| pending.map(FsyncBodyTransfer::Detached))
+        } else { append(pool) }.map_err(map)?;
+        #[cfg(not(feature = "root-bound-allocation-trial"))]
+        let pending = append(pool).map_err(map)?;
         Ok(pending.map(|pending| PendingFsyncAppend {
             identity, image, prepared, pending, deadline: Instant::now() + std::time::Duration::from_secs(5),
         }))
@@ -3717,15 +3736,27 @@ impl SharedPoolDatasetOwner {
         let mut owner = self.lock_selected();
         if owner.dataset_mount_id() != identity.mount { return Err(Errno::EIO); }
         owner.store.ensure_external_mutation_authority("collect file sync append").map_err(|_| Errno::EIO)?;
-        match owner.store.pool_mut().collect_private_data_append(pending)
-            .map_err(|error| vfs_engine_impl::map_errno(&error.into()))? {
-            Err(pending) => Ok(Some(PendingFsyncAppend { identity, image, prepared, pending, deadline })),
-            Ok(_) if !materialize => Ok(None),
-            Ok(_) => self.scoped_file_change_locked(owner, Some(identity.inode), false, false, |owner| {
-                let prepared = owner.detached_file_image_is_current(identity.inode, &image).then_some(prepared);
-                owner.flush_write_buffer_with_prepared(identity.inode, prepared)
-            }).map(|_| None).map_err(|error| vfs_engine_impl::map_errno(&error)),
+        let map = |error| vfs_engine_impl::map_errno(&FileSystemError::from(error));
+        let current = materialize && owner.detached_file_image_is_current(identity.inode, &image);
+        let still_pending = match pending {
+            FsyncBodyTransfer::Append(write) => owner.store.pool_mut().collect_private_data_append(write)
+                .map_err(map)?.err().map(FsyncBodyTransfer::Append),
+            #[cfg(feature = "root-bound-allocation-trial")]
+            FsyncBodyTransfer::Detached(write) => owner.store.pool_mut().trial_collect_detached_file_write(write, current)
+                .map_err(map)?.map(FsyncBodyTransfer::Detached),
+        };
+        if let Some(pending) = still_pending {
+            return Ok(Some(PendingFsyncAppend { identity, image, prepared, pending, deadline }));
         }
+        if !materialize { return Ok(None); }
+        self.scoped_file_change_locked(owner, Some(identity.inode), false, false, |owner| {
+            let flushed = owner.flush_write_buffer_with_prepared(identity.inode, current.then_some(prepared));
+            #[cfg(feature = "root-bound-allocation-trial")]
+            if !owner.store.pool_mut().trial_finish_detached_file_write() && flushed.is_ok() {
+                return Err(FileSystemError::CorruptState { reason: "verified detached body was not adopted" });
+            }
+            flushed
+        }).map(|_| None).map_err(|error| vfs_engine_impl::map_errno(&error))
     }
 
     /// Submit only the bounded initial predecessor read of a qualified file flush.

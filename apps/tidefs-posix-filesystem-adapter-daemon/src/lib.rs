@@ -2124,9 +2124,19 @@ fn prepare_mount(
             let owner = import_owner.as_deref().ok_or("host append write needs a live import record")?;
             let fence = Arc::new(owner.retain_member_io()
                 .map_err(|error| format!("retain exact host write import record: {error}"))?);
-            shared_pool_owner.borrow_mut().pool_runtime_mut("configure host append writer")
-                .map_err(|error| format!("configure host append writer: {error}"))?
-                .pool_mut().enable_hosted_batch_writer(directory.into(), &fence)
+            let mut writer_owner = shared_pool_owner.borrow_mut();
+            let pool = writer_owner.pool_runtime_mut("configure host append writer")
+                .map_err(|error| format!("configure host append writer: {error}"))?.pool_mut();
+            #[cfg(feature = "root-bound-allocation-trial")]
+            if pool.trial_detached_file_enabled() {
+                pool.trial_enable_hosted_detached_writer(directory.into(), &fence)
+                    .map_err(|error| format!("configure hosted detached writer: {error}"))?;
+            } else {
+                pool.enable_hosted_batch_writer(directory.into(), &fence)
+                    .map_err(|error| format!("configure host append writer: {error}"))?;
+            }
+            #[cfg(not(feature = "root-bound-allocation-trial"))]
+            pool.enable_hosted_batch_writer(directory.into(), &fence)
                 .map_err(|error| format!("configure host append writer: {error}"))?;
             adapter = adapter.with_hosted_append(shared_pool_owner.clone());
             hosted_write_fence = Some(fence);
