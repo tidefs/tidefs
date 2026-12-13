@@ -7715,6 +7715,12 @@ not test independent physical nodes or an external fence for a dead,
 undrained owner. Guest b851 `m5-signed-alias-file-grants.efqEuj` evidence
 manifest: `8d7716e110ecffe7ba3f67132a2f9e1a095447b4031003431edc43fdb8eaea61`.
 
+**Taken — session b851, signed install of native unlink with an open writer.**
+Build the signed package from `tidefs/tidefs@d9e08a7ee`, install offline,
+and run the shipped alias-unlink fixture with the installed CLI, kernel and
+module. Verify the held write and cold recovery without substituting a
+candidate module. This is separate from the native performance gate.
+
 **Native alias unlink now keeps an admitted clean writer on the live inode.**
 The native unlink boundary uses the checked link count and the Linux
 write-access sample under one mount lock. It permits removal of an alias
