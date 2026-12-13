@@ -2187,7 +2187,9 @@ fn route_pool_property_devices<'a>(
     tidefs_pool_scan::SelectedLabels,
 ) {
     let Some(devs) = devices.filter(|devs| !devs.is_empty()) else {
-        super::live_owner::route_with_format_and_args("pool", operation, pool, json, live_args.clone());
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
+            "pool", operation, pool, json, live_args.clone(),
+        );
     };
 
     let (config, selected) = named_device_pool_config(devs, pool)
