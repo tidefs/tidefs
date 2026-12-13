@@ -111,7 +111,10 @@ def check_exported(expected_child, expected_root=None):
         if expected is None:
             assert result["scan_error"] and "source_transaction_id" not in result, result
         else:
-            assert dict(result, state_source="live-owner") == expected, result
+            assert result["scope"] == "retained-filesystem-snapshot", result
+            comparable = dict(result, state_source="live-owner")
+            del comparable["scope"]  # Only the exported scrub report names its scope.
+            assert comparable == expected, result
     missing = scrub(f"{child}@missing", expected=1, offline=True)
     assert "not found" in missing["scan_error"].lower(), missing
     assert media_hash() == before
