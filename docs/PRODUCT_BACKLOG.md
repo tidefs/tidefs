@@ -19905,6 +19905,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, preserve two hot windows when the third moves.**
+Reuse a funded three-window entry on compatible misses. Check exact bytes,
+replacement order, Pool credit and hit counts with two fixed offsets.
+
 **Pool status shows how many read windows share an entry.** Under
 `mounted_read_cache.residency`, `one_window_entries`, `two_window_entries`
 and `three_window_entries` count live eviction units. In the mounted
