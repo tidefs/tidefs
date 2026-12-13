@@ -42364,6 +42364,12 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
+**Taken — detach one partial-chunk predecessor for mirrored FUSE sync (snajpagent).**
+For a bounded, unchanged-EOF edit, verify the existing manifest and one
+materialized predecessor chunk outside the Pool owner. Test a held peer
+chunk read while an unrelated file syncs. Keep all other partial-write
+shapes, shared dispatch and ordered publication unchanged.
+
 **Whole-chunk mirrored FUSE sync prepares its inherited manifest off-lock.**
 On mounted Linux, the root file synced while a child fsync held the peer
 manifest read; the matched baseline waited. The plan applies only to
