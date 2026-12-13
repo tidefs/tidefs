@@ -29159,6 +29159,15 @@ named-volume and detached-body cut. The reserve was unchanged. Evidence
 archive SHA-256:
 `13542278919272db0afb00cfe00093ccb9d285edcfd0f6dd14998d5ff14c1400`.
 
+**Taken — session three, exact mapped file retirement with an unchanged
+named-volume sibling.** The private mapped filesystem publisher currently
+rejects atomic retirement as soon as the catalog has a second dataset.
+Test the exact unchanged local volume closure as an exclusion under the
+same Pool owner, keeping the fixed recovery floor. Re-run the mixed
+near-full fixture and verify original volume and file bytes after handoff.
+This does not claim the stock serial planner, concurrent volume mutation,
+mirror tuning or the native wire cutover.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
