@@ -14158,6 +14158,11 @@ same-mount stream matched the external control byte-for-byte, an attempt to
 reuse its name refused, and a read-only reopen recovered both the stream and
 its source file. Offline send and transport are unchanged.
 
+**Taken — snajpagent, caller-relative live snapshot output.**
+Resolve relative extract and send destinations from the calling CLI, not
+from the live owner's working directory. Check both directories and the
+no-clobber behavior; leave genuinely offline paths and stream formats alone.
+
 **Offline snapshot send creates a new output file.** The previous
 `snapshot send --devices` followed a hard link and truncated a disposable
 64 MiB source member to 1,068 bytes. Linux regression checks now reject the
