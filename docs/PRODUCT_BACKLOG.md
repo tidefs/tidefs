@@ -7382,6 +7382,13 @@ manifest SHA-256:
 The 71,843,289-byte transfer archive SHA-256 is
 `dda83af57db8096c5f14aa01013969a15a297fc6a81b417252696d0a7d650f9f`.
 
+**Taken — session b851, ordinary native hard-link creation.**
+Check the ordinary native `linkat(2)` refusal on the signed package. Add
+one regular-file alias and its link-count update in a single publication,
+without allocating a second inode. Check held inode identity, occupied-name
+refusal, old and new names across a selector cut, and FUSE readback. This
+slice does not claim general multiply linked mutations or a new format.
+
 **Native `generic/001` correctness restored after cross-directory rename.**
 The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the
 second copy chain with `EUCLEAN` writing `sub/m00.0`; its immediate
