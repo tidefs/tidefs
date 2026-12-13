@@ -167,6 +167,7 @@ with tempfile.TemporaryDirectory() as work:
             ('named-pack-admission', 'tidefs-pool-runtime/src/named_pack_admission.inc'),
             ('named-pack-retire-root', 'tidefs-local-object-store/src/pool/named_pack_retire_root.inc'),
             ('named-pack-retire-credit', 'tidefs-local-object-store/src/pool/named_pack_retire_credit.inc'),
+            ('named-pack-charge-raw-payload', 'tidefs-pool-runtime/src/named_pack_charge_raw_payload.inc'),
             ('named-pack-retained-slice', 'tidefs-pool-runtime/src/named_pack_retained_slice.inc'),
             ('named-pack-slice-identity', 'tidefs-pool-runtime/src/named_pack_slice_identity.inc'),
             ('named-pack-slice-fits', 'tidefs-pool-runtime/src/named_pack_slice_fits.inc'),

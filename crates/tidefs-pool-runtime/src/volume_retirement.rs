@@ -296,6 +296,9 @@ pub(super) fn named_pack_is_reachable(runtime: &PoolRuntime, key: ObjectKey) -> 
     drop(pins);
     let scan = || -> RetirementScanResult<bool> {
         let mut live = DatasetRetirementGraph::new(MOUNTED_RELEASE_SCAN_LIMIT);
+        // A decoded raw span never refers to the pack namespace. Charge
+        // retained metadata and pack ranges, not unrelated raw payload keys.
+        live.nominate_raw_payloads = false;
         live.add_roots(&runtime.pool, &runtime.root, false)?;
         // No new pin or advancement is possible under this owner. A
         // concurrent drop only makes this observation conservative.
@@ -334,6 +337,7 @@ type RetirementScanResult<T> = std::result::Result<T, VolumeRetirementScanError>
 
 struct DatasetRetirementGraph {
     key_limit: usize,
+    nominate_raw_payloads: bool,
     keys: BTreeSet<ObjectKey>,
     volume_roots: BTreeSet<ObjectKey>,
     seen: BTreeMap<ObjectKey, [u8; 32]>,
@@ -342,7 +346,10 @@ struct DatasetRetirementGraph {
 
 impl DatasetRetirementGraph {
     fn new(key_limit: usize) -> Self {
-        Self { key_limit, keys: BTreeSet::new(), volume_roots: BTreeSet::new(), seen: BTreeMap::new(), packs: BTreeSet::new() }
+        Self {
+            key_limit, nominate_raw_payloads: true, keys: BTreeSet::new(),
+            volume_roots: BTreeSet::new(), seen: BTreeMap::new(), packs: BTreeSet::new(),
+        }
     }
 
     fn nominate(&mut self, key: ObjectKey) -> RetirementScanResult<()> {
@@ -478,7 +485,7 @@ impl DatasetRetirementGraph {
                             return Err(VolumeRetirementScanError::Deferred);
                         }
                     }
-                } else {
+                } else if include!("named_pack_charge_raw_payload.inc") {
                     self.nominate(span.reference.object_key)?;
                 }
             }

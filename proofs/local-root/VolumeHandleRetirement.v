@@ -687,3 +687,30 @@ Redirect "named-pack-retarget-selected" Eval vm_compute in
   "span.pack_page.is_some() && candidates.contains(&span.reference.object_key)"%string.
 Print Assumptions coalescing_source_turn_bounded.
 Print Assumptions omitted_pack_span_keeps_key.
+
+(* The decoder and graph traversal supply every retained leaf, including
+   snapshots and reader pins. Only the tagged pack branch can add a range
+   to the separate custody namespace. Raw reclaim still charges all keys. *)
+Definition pack_graph_row {Key : Type} (charge_raw : bool) (row : Key * bool)
+  : option Key * option Key :=
+  let (key, packed) := row in
+  if packed then (None, Some key)
+  else (if charge_raw then Some key else None, None).
+
+Theorem named_pack_projection_preserves_ranges {Key : Type} (rows : list (Key * bool)) :
+  map (fun row => snd (pack_graph_row false row)) rows =
+  map (fun row => snd (pack_graph_row true row)) rows.
+Proof.
+  induction rows as [|[key packed] rest IH]; [reflexivity|].
+  cbn. now destruct packed; cbn; rewrite IH.
+Qed.
+
+Theorem named_pack_projection_omits_raw_key {Key : Type} (key : Key) :
+  pack_graph_row false (key, false) = (None, None) /\
+  pack_graph_row true (key, false) = (Some key, None).
+Proof. now split. Qed.
+
+Redirect "named-pack-charge-raw-payload" Eval vm_compute in
+  "self.nominate_raw_payloads"%string.
+Print Assumptions named_pack_projection_preserves_ranges.
+Print Assumptions named_pack_projection_omits_raw_key.
