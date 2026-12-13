@@ -319,16 +319,16 @@ pub(super) fn named_pack_is_reachable(runtime: &PoolRuntime, key: ObjectKey) -> 
     drop(pins);
     let scan = || -> RetirementScanResult<bool> {
         let mut live = DatasetRetirementGraph::new(MOUNTED_RELEASE_SCAN_LIMIT);
-        // A decoded raw span never refers to the pack namespace. Charge
-        // retained metadata and pack ranges, not unrelated raw payload keys.
-        live.nominate_raw_payloads = false;
+        // A single-key probe needs the authenticated metadata walk, not
+        // a list of unrelated raw keys or pack ranges to verify for reuse.
+        live.named_pack_target = Some(key);
         live.add_roots(&runtime.pool, &runtime.root, false)?;
         // No new pin or advancement is possible under this owner. A
         // concurrent drop only makes this observation conservative.
         for root in held {
             live.add_volume(&runtime.pool, root, false)?;
         }
-        Ok(live.packs.iter().any(|(selected, ..)| *selected == key))
+        Ok(live.named_pack_reachable)
     };
     match scan() {
         Ok(reachable) => Ok(reachable),
@@ -360,7 +360,8 @@ type RetirementScanResult<T> = std::result::Result<T, VolumeRetirementScanError>
 
 struct DatasetRetirementGraph {
     key_limit: usize,
-    nominate_raw_payloads: bool,
+    named_pack_target: Option<ObjectKey>,
+    named_pack_reachable: bool,
     keys: BTreeSet<ObjectKey>,
     volume_roots: BTreeSet<ObjectKey>,
     seen: BTreeMap<ObjectKey, [u8; 32]>,
@@ -370,7 +371,8 @@ struct DatasetRetirementGraph {
 impl DatasetRetirementGraph {
     fn new(key_limit: usize) -> Self {
         Self {
-            key_limit, nominate_raw_payloads: true, keys: BTreeSet::new(),
+            key_limit, named_pack_target: None, named_pack_reachable: false,
+            keys: BTreeSet::new(),
             volume_roots: BTreeSet::new(), seen: BTreeMap::new(), packs: BTreeSet::new(),
         }
     }
@@ -500,8 +502,15 @@ impl DatasetRetirementGraph {
             };
             for span in volume_ranges::decode(&leaf)? {
                 if let Some(page) = span.pack_page {
-                    // Collect exact ranges now; read their bytes at admission.
-                    if !historical && self.packs.insert((
+                    if historical {
+                        continue;
+                    }
+                    if let Some(target) = self.named_pack_target {
+                        self.named_pack_reachable |= include!("named_pack_target_matches.inc");
+                        continue;
+                    }
+                    // Raw reclaim collects the exact ranges it must verify.
+                    if self.packs.insert((
                         span.reference.object_key, page, span.object_blocks, span.reference.digest,
                     )) {
                         if self.packs.len() > self.key_limit.min(MOUNTED_RELEASE_SCAN_LIMIT) {

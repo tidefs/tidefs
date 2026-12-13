@@ -730,8 +730,29 @@ Theorem named_pack_projection_omits_raw_key {Key : Type} (key : Key) :
   pack_graph_row true (key, false) = (Some key, None).
 Proof. now split. Qed.
 
+(* A single-key retirement needs membership in tagged retained rows,
+   not their range inventory. Non-target rows cannot hide a later hit. *)
+Definition pack_target_matches target (row : nat * bool) :=
+  let (key, packed) := row in packed && (key =? target).
+
+Theorem named_pack_target_membership rows target :
+  existsb (pack_target_matches target) rows = true <->
+  In (target, true) rows.
+Proof.
+  rewrite existsb_exists. split.
+  - intros [[key packed] [Present Match]].
+    simpl in Match. apply andb_true_iff in Match. destruct Match as [-> Same].
+    apply Nat.eqb_eq in Same. now subst key.
+  - intro Present. exists (target, true). split; [exact Present|].
+    simpl. now rewrite Nat.eqb_refl.
+Qed.
+
+Print Assumptions named_pack_target_membership.
+
 Redirect "named-pack-charge-raw-payload" Eval vm_compute in
-  "self.nominate_raw_payloads"%string.
+  "self.named_pack_target.is_none()"%string.
+Redirect "named-pack-target-matches" Eval vm_compute in
+  "span.reference.object_key == target"%string.
 Print Assumptions named_pack_projection_preserves_ranges.
 Print Assumptions named_pack_projection_omits_raw_key.
 
