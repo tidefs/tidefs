@@ -6735,6 +6735,85 @@ fn explicit_dataset_commands_report_discovery_refusals_as_json() {
 }
 
 #[test]
+fn strict_exported_inspection_refuses_an_unused_opened_member() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "strict-exported-roster");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    success(
+        ctl()
+            .args([
+                "volume",
+                "create",
+                &format!("{}/vol", pool.name),
+                "--size",
+                "1MiB",
+                "--devices",
+            ])
+            .arg(&pool.member)
+            .output()
+            .unwrap(),
+    );
+    let blank = work.path().join("unused.img");
+    File::create(&blank).unwrap().set_len(64 << 20).unwrap();
+    let image_state = |path: &Path| {
+        let file = File::open(path).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        let digest = blake3::Hasher::new()
+            .update_reader(file)
+            .unwrap()
+            .finalize();
+        (digest, modified)
+    };
+    let before = [image_state(&pool.member), image_state(&blank)];
+    let request = |group: &str, operation: &str| {
+        let mut cmd = ctl();
+        cmd.args([group, operation]);
+        if group == "dataset" {
+            cmd.arg("--pool");
+        }
+        cmd.arg(&pool.name).arg("--devices");
+        cmd
+    };
+    let status = json(request("pool", "status").arg(&pool.member));
+    assert_eq!(status["state"], "EXPORTED");
+    let uuid = status["pool_uuid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let catalog = json(request("dataset", "list").arg(&pool.member));
+    assert_eq!(catalog["ok"], true);
+    assert!(catalog["items"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty()));
+
+    for (group, operation, forbidden) in
+        [("dataset", "list", "items"), ("pool", "status", "health")]
+    {
+        for paths in [[&pool.member, &blank], [&blank, &pool.member]] {
+            let result = request(group, operation)
+                .args(paths)
+                .arg("--json")
+                .output()
+                .unwrap();
+            assert_eq!(result.status.code(), Some(1), "unused path: {result:?}");
+            assert!(result.stderr.is_empty(), "{result:?}");
+            let refused: Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(refused["ok"], false, "{refused}");
+            assert!(refused.get(forbidden).is_none(), "{refused}");
+            assert!(
+                refused["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("every supplied device"),
+                "{refused}"
+            );
+            assert!(!claim.exists(), "inspection left an import claim");
+        }
+    }
+    assert_eq!(json(request("dataset", "list").arg(&pool.member)), catalog);
+    assert_eq!(json(request("pool", "status").arg(&pool.member)), status);
+    assert_eq!([image_state(&pool.member), image_state(&blank)], before);
+}
+
+#[test]
 fn explicit_pool_commands_report_early_refusals_as_json() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "discovery-refusal");
