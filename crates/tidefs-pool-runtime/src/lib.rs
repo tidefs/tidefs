@@ -4807,8 +4807,23 @@ impl<'a> ResolvedVolumeMapRead<'a> {
                     return Ok(None);
                 }
                 let [left, right] = path.leaves;
+                // Only a range contained in one ordinary span may pin a
+                // payload. Receipt selection still runs under the owner.
+                if first_len == self.len {
+                    if let Some((_, spans)) = &left {
+                        if let Ok(Some(read)) = PoolVolume::prepare_read_spans(
+                            spans, self.within, self.len, false, |keys| {
+                                let [(key, digest, len)] = keys else { return Ok(None); };
+                                pool.prepare_mirror_payload_read(*key, *digest, *len)
+                            },
+                        ) {
+                            return Ok(Some(LocalExportBlockRead::Detached(PreparedLocalVolumeRead {
+                                _volume: self.volume, deferred_range_receipt: false, edit: None, read,
+                            })));
+                        }
+                    }
+                }
                 let mut bytes = vec![0; self.len];
-                // Metadata verification does not authorize detached payload I/O.
                 let (prefix, suffix) = bytes.split_at_mut(first_len);
                 if let Some((_, spans)) = left {
                     read_volume_spans(pool, &spans, self.within, prefix)?;

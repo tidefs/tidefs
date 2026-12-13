@@ -1050,6 +1050,26 @@ Proof.
   tauto.
 Qed.
 
+(* The owner selects the preferred target from matching current receipt
+   copies. The pin protects its exact frame, not the right to return bytes. *)
+Definition mirror_payload_result {A : Type}
+    receipts_agree current bound pinned whole_valid (bytes : A) :=
+  if receipts_agree && current && bound && pinned && whole_valid
+  then Some bytes else None.
+
+Theorem mirror_payload_requires_selected_and_verified_frame {A : Type}
+    receipts current bound pinned whole_valid (bytes : A) :
+  mirror_payload_result receipts current bound pinned whole_valid bytes = Some bytes ->
+  receipts = true /\ current = true /\ bound = true /\ pinned = true /\ whole_valid = true.
+Proof.
+  now destruct receipts, current, bound, pinned, whole_valid.
+Qed.
+
+Theorem mirror_bad_whole_allocation_leaves_reply_to_fallback {A : Type}
+    receipts current bound pinned (bytes : A) :
+  mirror_payload_result receipts current bound pinned false bytes = None.
+Proof. unfold mirror_payload_result. now rewrite andb_false_r. Qed.
+
 (* A rejected observation is not permission to use even its healthy
    first path. The guarded split produces one complete reply or no bytes. *)
 Theorem mirror_read_stale_second_path_discards_both {Spans : Type}

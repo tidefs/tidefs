@@ -12880,6 +12880,49 @@ impl Pool {
         )
     }
 
+    /// Select one plain allocation on the first target of an agreed, current
+    /// mirror receipt. Any refusal must return to the ordinary Pool reader.
+    pub fn prepare_mirror_payload_read(
+        &self, key: ObjectKey, digest: [u8; 32], len: u64,
+    ) -> Result<Option<PreparedMemberReads>> {
+        if self.read_only || self.mutation_requires_reopen() || !(1..=64 * 1024).contains(&len) {
+            return Ok(None);
+        }
+        let Some(births) = self.raw_mirror_receipt_identities(IoClass::Data, key) else { return Ok(None); };
+        if births.iter().any(|birth| birth.receipt.payload_len > 4096
+            || birth.payload.payload_len != len)
+        {
+            return Ok(None);
+        }
+        let (Some(receipt), observed) = self.observe_current_placement_receipt_strict(&[0, 1], key, true)? else {
+            return Ok(None);
+        };
+        if observed != 0b11 || receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 2 })
+            || receipt.epoch != self.placement_epoch
+            || receipt.generation > self.reserved_placement_receipt_generation_through
+            || receipt.payload_len != len || receipt.payload_digest != digest
+            || !receipt.targets.iter().all(|target| self.resolve_receipt_target(target).is_some())
+        {
+            return Ok(None);
+        }
+        let Some(index) = self.resolve_receipt_target(&receipt.targets[0]) else { return Ok(None); };
+        let Device::Single(device) = &self.devices[index] else { return Ok(None); };
+        let member = device.store();
+        let Some(payload) = member.leased_raw_record(key) else { return Ok(None); };
+        let Some(copy) = member.leased_raw_record(placement_receipt_object_key(key)) else { return Ok(None); };
+        let birth = births[index];
+        if !payload.is_at(birth.payload) || !copy.is_at(birth.receipt) {
+            return Ok(None);
+        }
+        let Some(lease) = member.raw_read_source()?.and_then(|source| source.pin_shared()) else { return Ok(None); };
+        Ok(Some(PreparedMemberReads {
+            lease, accounting: device.read_accounting(),
+            plans: vec![PreparedMemberRead {
+                payload, copy, receipt: PreparedReadReceipt::Expected { receipt, confirm_after_payload: false },
+            }],
+        }))
+    }
+
     /// Select up to two published raw allocations whose immutable parents
     /// authenticate their digests and full lengths. No bytes are read during
     /// selection. The caller must use the strict path if the plan refuses.
