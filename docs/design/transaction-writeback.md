@@ -404,10 +404,19 @@ return `EIO` and fenced later syncs on both files. Recovery returned
 the two empty predecessors and the synced guard. Each case passed
 twice (tidefs/tidefs@4297c20f).
 
+On the mounted singleton, 2,048 retained 4 KiB files filled the
+per-filesystem permit limit. A cut at the limit recovered the empty
+predecessors. The next write drained the old group before accepting
+its bytes. A cut after that write recovered the prior group alone;
+clean export also persisted the new write. A barrier failure during
+the drain returned `EIO` to the new writer without accepting its bytes.
+Recovery then found the previously synced empty files and guard. Each
+case passed twice (tidefs/tidefs@e0bd46741).
+
 Keep the opt-in trial off `master`. Before proposing a supported
 option, specify who observes a failed group after the original handle
-closes. Test background and administrative errors, dirty-credit
-saturation, export under pressure, and mixed namespace operations.
+closes. Test background and administrative errors, byte and physical
+capacity limits, cross-dataset credit, and mixed namespace operations.
 
 ## Reserve a persistent intent log per dataset
 
