@@ -3532,6 +3532,12 @@ injection verified that both labels remained `ACTIVE` and a read-only reopen
 found the renamed volume and snapshot with their original identities and
 data. The old CLI left a stale import record after the same label failure.
 
+**Taken — snajpagent 841f, nonwriting offline mapped-tail shrink refusal.**
+Check the selected volume map on the read-only roster before starting
+writable recovery. Recheck on the writer and keep the existing diagnostic.
+Use the Linux mirror to confirm no member writes on refusal and a valid
+shrink once the mapped tail is discarded. Leave live resize unchanged.
+
 **An unchanged offline volume resize does not open a writer.** With explicit
 members, `volume resize` compares the requested capacity to the selected
 volume on the retained read-only roster. Linux monitoring detected no
