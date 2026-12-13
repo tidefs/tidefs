@@ -2,6 +2,7 @@
 """Measure fresh reclaim checks and actual drain turns on a disposable FUSE mount."""
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -85,15 +86,16 @@ def run(args, root):
             assert guard.write(guard_bytes) == len(guard_bytes)
             os.fsync(guard.fileno())
         path = mount / 'target'
-        with path.open('w+b', buffering=0) as f:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        cut = False
+        try:
             durations = []
             before = len(log.read_text())
             for i in range(args.count):
                 payload = hashlib.shake_256(f'overwrite-{i}'.encode()).digest(128 << 10)
                 now = time.monotonic()
-                f.seek(0)
-                assert f.write(payload) == len(payload)
-                os.fsync(f.fileno())
+                assert os.pwrite(fd, payload, 0) == len(payload)
+                os.fsync(fd)
                 durations.append(time.monotonic() - now)
                 if args.pause and i + 1 < args.count:
                     time.sleep(args.pause)
@@ -103,6 +105,13 @@ def run(args, root):
             print('quiet', json.dumps(summarize(log.read_text()[after:])), flush=True)
             # Keep the descriptor open through the cut so close cannot rescue a sync.
             kill_owner()
+            cut = True
+        finally:
+            try:
+                os.close(fd)
+            except OSError as error:
+                if not cut or error.errno != errno.ENOTCONN:
+                    raise
         for read_only in (True, False):
             start(read_only)
             assert path.read_bytes() == payload
