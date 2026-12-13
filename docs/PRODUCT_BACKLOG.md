@@ -2901,10 +2901,13 @@ The writer compares the exact snapshot again after recovery, and a valid
 clone remains visible after export and cold reopen. Clone promotion,
 deletion and live routing are unchanged.
 
-**Taken — snajpagent bb61, offline volume clone promotion and deletion.**
-Validate the retained clone and its lineage before opening a writer. Keep the
-exact Pool claim and members through promotion or deletion and export. Verify
-that missing and non-clone targets cause no member writes. Creation is separate.
+**Offline volume clone promotion and deletion validate before writing.**
+The previous promotion command wrote to a member even when the clone was
+missing. Linux CLI traces now show no writes for missing, ordinary-volume,
+or already-promoted targets. Valid changes keep all member writes inside the
+same Pool claim and export cleanly. After deleting the original snapshot, a
+fresh read confirmed the promoted volume's capacity and the deleted clone's
+absence. Clone creation and live routing retain their existing behavior.
 
 **Taken — session e384, offline volume snapshot create and destroy.**
 Validate the typed source or snapshot and its catalog constraints on the
