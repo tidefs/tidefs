@@ -83,6 +83,28 @@ extended election may still fail. Reject the change if the original file
 descriptor cannot sync through a prompt election, if one voter can confirm
 sync, or if the barrier repeats a mutation or changes grant return.
 
+### Overwrite after a filesystem leader disappears
+
+The FUSE writer needs a fresh inode size before it can tell whether a
+lost reply would leave the kernel with a stale EOF. At `8d19be61f`,
+stopping the leader just before `pwrite` caused the inode check to fail
+before the pair could elect a successor. No edit was submitted.
+
+Use the same bounded wait as the sync barrier for this zero-byte inode
+observation. Check the original inode, writer pin and selected root on
+each sweep. Accept only the final matching file result. Missing inodes,
+unresolved edits and invalid handles cannot start an overwrite. Perform
+the size comparison and submit the edit once, outside the wait. The
+existing exact-request rule still applies if the leader disappears
+*during* the edit. Do not retry an uncertain mutation as a new write.
+
+Ordinary reads, attribute lookups and resize keep their original wait.
+The healthy write still needs one observation and one edit. An election
+can delay other calls on this serial mount. Reject the change if the
+surviving journals do not contain exactly the original edit and the one
+new overwrite, if the retained descriptor changes identity or bytes, or
+if a lone voter admits a write.
+
 ### Diagnose a failed mounted write
 
 Two `pwrite` calls can leave identical published journals but different

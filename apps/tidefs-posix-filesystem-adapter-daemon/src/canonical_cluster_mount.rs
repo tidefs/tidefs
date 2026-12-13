@@ -22,6 +22,10 @@ use tidefs_types_vfs_core::{PosixAttrs, ROOT_INODE_ID};
 const ROOT: u64 = ROOT_INODE_ID.get();
 const TTL: Duration = Duration::ZERO;
 
+fn file_inode(node: u64) -> Option<Nz> {
+    Nz::new(node).filter(|n| n.get() != ROOT)
+}
+
 struct Adapter<'q, 'h> {
     queue: &'q mut FilesystemQueue<'h>,
     first_write_failure: &'q mut Option<String>,
@@ -69,9 +73,7 @@ impl Adapter<'_, '_> {
         offset: u64,
         size: u32,
     ) -> Result<(NamedFile, Vec<u8>), i32> {
-        let inode = Nz::new(node)
-            .filter(|n| n.get() != ROOT)
-            .ok_or(libc::ENOENT)?;
+        let inode = file_inode(node).ok_or(libc::ENOENT)?;
         let size = size.min(tidefs_canonical_frame::MAX_PAYLOAD as u32);
         match self.confirmed(Observe::Inode {
             inode,
@@ -309,21 +311,25 @@ impl Filesystem for Adapter<'_, '_> {
         else {
             return reply.error(libc::EFBIG);
         };
-        let (file, _) = match self.read_file(node, 0, 0) {
-            Ok(found) => found,
-            Err(e) => {
+        let Some(inode) = file_inode(node) else {
+            return reply.error(libc::ENOENT);
+        };
+        let size = match self
+            .runtime
+            .block_on(self.queue.size_before_overwrite(inode))
+        {
+            Ok(Some(size)) => size,
+            Ok(None) => return reply.error(libc::ENOENT),
+            Err(_) => {
                 // A previous unresolved request can also block this check.
-                if e == libc::EIO && !self.queue.pending() {
+                if !self.queue.pending() {
                     self.remember_write_failure("inode check; edit not submitted");
                 }
-                return reply.error(e);
+                return reply.error(libc::EIO);
             }
         };
-        let grew = end > u64::from(file.size);
-        match self
-            .runtime
-            .block_on(self.queue.overwrite(file.inode, at, data))
-        {
+        let grew = end > u64::from(size);
+        match self.runtime.block_on(self.queue.overwrite(inode, at, data)) {
             Ok(()) => {
                 self.writes_need_remount |= reply.try_written(data.len() as u32).is_err() && grew
             }

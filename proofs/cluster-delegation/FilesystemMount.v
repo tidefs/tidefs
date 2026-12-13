@@ -81,7 +81,7 @@ Proof.
   - rewrite andb_false_r. discriminate.
 Qed.
 
-(* Only the final observation can cross an election. An interrupted sweep
+(* Only a read-only observation can cross an election. An interrupted sweep
    is not a partial confirmation. Its pair of closed routes permits waiting
    but supplies no votes or edit decision to a later sweep. *)
 Inductive barrier_trace :=
@@ -118,6 +118,30 @@ Proof.
   intro H. pose proof (pending_directory_sync_requires_exact_quorum _ _ _ _ H) as E.
   apply directory_sync_requires_live_handle_and_fresh_barrier in H as [_ H].
   apply sync_recheck_bounded in H. tauto.
+Qed.
+
+(* The overwrite uses a zero-length inode observation before submission.
+   A failed sweep consumes no edit. Only the final checked inode can
+   supply the size used by the kernel-size fence. *)
+Definition overwrite_preflight s live wanted trace (reply : option (nat * nat)) :=
+  if may_start s && live && barrier_ok 3 trace then
+    match reply with
+    | Some (inode, size) => if Nat.eqb inode wanted then Some size else None
+    | None => None
+    end
+  else None.
+Theorem overwrite_requires_fresh_inode s live wanted trace reply size :
+  overwrite_preflight s live wanted trace reply = Some size ->
+  s = Idle /\ live = true /\ final_answer trace = true /\ sweeps trace <= 4 /\
+  reply = Some (wanted, size).
+Proof.
+  unfold overwrite_preflight. destruct s, live; cbn [may_start may_observe andb];
+    try discriminate.
+  destruct (barrier_ok 3 trace) eqn:B; try discriminate.
+  destruct reply as [[inode n]|]; try discriminate.
+  destruct (Nat.eqb inode wanted) eqn:E; try discriminate.
+  apply Nat.eqb_eq in E. apply sync_recheck_bounded in B.
+  intros [= <-]. subst inode. intuition.
 Qed.
 
 (* A forwarded SYNCFS has no handle. It runs the same queue barrier. A

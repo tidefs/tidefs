@@ -240,15 +240,37 @@ impl FilesystemQueue<'_> {
                 Err(e) => return Err(e),
             }
         }
-        // Repeat only the independent barrier, never resolution of an edit.
+        self.observe_through_election(FilesystemObservation::Barrier)
+            .await
+            .map(|_| ())
+    }
+
+    /// Check the current size before one overwrite. No operation ID or
+    /// pending edit is created while waiting for a verified inode.
+    pub async fn size_before_overwrite(&mut self, inode: Nz) -> io::Result<Option<u32>> {
+        let request = FilesystemObservation::Inode {
+            inode,
+            offset: 0,
+            size: 0,
+        };
+        match self.observe_through_election(request).await? {
+            FilesystemResult::File(file, _) => Ok(Some(file.size)),
+            FilesystemResult::Absent => Ok(None),
+            FilesystemResult::Directory(_) => Err(denied()),
+        }
+    }
+
+    async fn observe_through_election(
+        &mut self,
+        request: FilesystemObservation<'_>,
+    ) -> io::Result<FilesystemResult> {
         // Keep the first sweep's existing per-route timeouts. Additional
         // sweeps share one call budget starting before that first sweep.
         use tokio::time::{sleep_until, timeout_at, Instant};
         self.first_failed_route = None;
         let deadline = Instant::now() + LIMIT;
-        let barrier = FilesystemObservation::Barrier;
-        let mut failure = match self.observe_once(barrier, |_| ()).await {
-            Ok(()) => return Ok(()),
+        let mut failure = match self.observe_once(request, |result| result).await {
+            Ok(result) => return Ok(result),
             Err(failure) => failure,
         };
         for delay in [250, 500, 1000] {
@@ -260,8 +282,8 @@ impl FilesystemQueue<'_> {
             if Instant::now() >= deadline {
                 break;
             }
-            match timeout_at(deadline, self.observe_once(barrier, |_| ())).await {
-                Ok(Ok(())) if Instant::now() < deadline => return Ok(()),
+            match timeout_at(deadline, self.observe_once(request, |result| result)).await {
+                Ok(Ok(result)) if Instant::now() < deadline => return Ok(result),
                 Ok(Err(next)) => failure = next,
                 _ => return Err(io::ErrorKind::TimedOut.into()),
             }
