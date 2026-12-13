@@ -15495,10 +15495,11 @@ no output and leave the source member unchanged. Valid IDs reach the stream
 byte for byte; omitted IDs still default to zeros. No stream format or
 member-path routing change.
 
-**Taken — snajpagent 326b, reject VFSSEND2 header options on VFSSEND1.**
-Refuse `--pool-id` and `--dataset-id` when the selected stream cannot encode
-them. Check CLI refusal before discovery or live routing, and enforce the
-same rule at the live owner. Keep valid streams and omitted IDs unchanged.
+**VFSSEND1 refuses VFSSEND2 header options.** `snapshot send` now rejects
+`--pool-id` and `--dataset-id` before opening explicit devices or routing to
+the live owner when the selected format is VFSSEND1. The live owner enforces
+the same rule. Linux tests verified refusal without output and checked full
+and incremental streams in both formats, including exact VFSSEND2 IDs.
 
 **Snapshot send rejects unknown stream formats before export.** The old
 offline CLI accepted `vfssend3`, wrote VFSSEND1 bytes, and reported success.
