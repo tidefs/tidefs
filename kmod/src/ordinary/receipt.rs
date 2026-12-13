@@ -252,6 +252,12 @@ pub(crate) struct WriteCursor {
     pub(crate) records: usize,
 }
 
+impl WriteCursor {
+    pub(crate) fn requires_inventory(&self) -> bool {
+        self.window_epoch == 0 && self.span != raw_span_wire::Selector::GENESIS
+    }
+}
+
 #[inline(never)]
 pub(crate) fn read_selected_receipt(
     member: &Member,
@@ -358,10 +364,11 @@ fn admit<'a>(
         id,
         key,
         birth.sequence,
-        !write,
+        !write || (allow_prepared && copies == [Some(choice); 3]),
         Some(&mut index),
         None,
     )?;
+    let serial = !scan.sealed.is_empty();
     if write && !scan.settled {
         return Err(unsupported());
     }
@@ -576,10 +583,11 @@ fn admit<'a>(
         ));
     }
     let write = if write && pending.is_none() {
-        // An inventory window bounds ordinary replay. Before genesis hits
-        // its first Store seal threshold, roll to a self-contained inventory;
-        // never publish or repair a serial span from native custody.
-        let append_end = if scan.epoch == 0 {
+        // A selected serial span carries replay evidence, not append credit.
+        // Genesis must rotate before its first userspace seal threshold.
+        let append_end = if serial {
+            at
+        } else if scan.epoch == 0 {
             scan_limit.min(scan.start.saturating_add(raw_span_wire::TARGET - 1))
         } else {
             scan_limit

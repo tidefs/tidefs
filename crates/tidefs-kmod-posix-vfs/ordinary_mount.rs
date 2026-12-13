@@ -308,16 +308,49 @@ fn mutate(
     Ok((namespace, writer))
 }
 
+#[inline(never)]
+fn activate_serial<'a>(
+    held: ordinary::receipt::VerifiedPoolRoot<'a>,
+    pool: &str,
+    row: usize,
+    reference: ordinary::pool_root_wire::Dataset,
+    started: &mut bool,
+) -> Result<ordinary::receipt::VerifiedPoolRoot<'a>> {
+    let member = held.member;
+    let mut base = WriteBase::from_held(held, row, reference)?;
+    if member.clean_identity(pool)? != (base.id, base.placement_epoch, base.member_end) {
+        return Err(ordinary::dirty());
+    }
+    ordinary::rollover::rotate(member, &mut base, started, |_, _, _| Ok(None))?;
+    let after = admit_filesystem_writer(member, pool)?;
+    let cursor = after.write.as_ref().ok_or_else(ordinary::dirty)?;
+    if after.prepared.is_some()
+        || (after.id, after.epoch, after.end) != (base.id, base.placement_epoch, base.member_end)
+        || after.bytes.as_slice() != base.pool_root.as_slice()
+        || after.next != base.next
+        || after.reserved != base.reserved
+        || cursor.choice != base.choice
+        || cursor.span != base.span
+        || cursor.stop != base.stop
+        || cursor.records != base.records
+        || cursor.window_epoch != base.window_epoch
+        || cursor.space_end != base.space_end
+    {
+        return Err(ordinary::dirty());
+    }
+    Ok(after)
+}
+
 fn verify_root_once(
     member: &Member,
     target: &str,
     key: &[u8; 32],
     writable: bool,
     owned: bool,
-    fold: Option<(write::Checkpoint, &mut bool)>,
+    mut fold: Option<(write::Checkpoint, &mut bool)>,
 ) -> Result<Option<VerifiedMount>> {
     let (pool, name) = split_target(target)?;
-    let held = if writable {
+    let mut held = if writable {
         admit_filesystem_writer(member, pool)?
     } else {
         admit_pool_root(member, pool, false)?
@@ -344,6 +377,20 @@ fn verify_root_once(
     let state = envelope::verify(&objects, reference.id, &root, auth, None)?;
     let ranges =
         write::Ranges::read_selected(&objects, reference.id, &root, &state.namespace, head)?;
+    // Authenticate the named view before switching either raw span selector.
+    // Re-admission verifies the new inventory without changing the catalog,
+    // range head, or selected dataset that produced `state` and `ranges`.
+    if held
+        .write
+        .as_ref()
+        .is_some_and(|cursor| cursor.requires_inventory())
+    {
+        if !owned || !ranges.is_empty() {
+            return Err(ordinary::unsupported());
+        }
+        let (_, started) = fold.as_mut().ok_or_else(ordinary::unsupported)?;
+        held = activate_serial(held, pool, row, reference, started)?;
+    }
     if held.prepared.is_some() {
         let (_, started) = fold.ok_or_else(ordinary::unsupported)?;
         if ranges.is_empty() {

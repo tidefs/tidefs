@@ -38,7 +38,7 @@ pub(crate) fn select(
     id: BlockStoreIdentity,
     receipt_key: [u8; 32],
     selected_birth: u64,
-    allow_serial_read: bool,
+    allow_serial: bool,
     mut index: Option<&mut Index>,
     mut retained: Option<&mut KVVec<Row>>,
 ) -> Result<Scan> {
@@ -84,7 +84,7 @@ pub(crate) fn select(
             len,
             digest,
         } => (start, end, metadata_end, len, digest),
-        Step::Sealed { .. } if allow_serial_read && settled => {
+        Step::Sealed { .. } if allow_serial && settled => {
             return read_serial(chain, member, limit, span, offset, step);
         }
         Step::Sealed { .. } => {
@@ -163,7 +163,7 @@ pub(crate) fn select(
     })
 }
 
-// Only cold read admission uses this path. Its total address horizon includes
+// Only cold admission and a retaining rollover use this path. The horizon includes
 // descriptor gaps as well as record bytes, and never resets at a span boundary.
 #[inline(never)]
 fn read_serial(

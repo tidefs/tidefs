@@ -208,72 +208,84 @@ fn inventory(member: &Member, base: &WriteBase) -> Result<(KVVec<Row>, Range<u64
     let root = pool_keys_wire::canonical_root_key();
     let receipt = pool_keys_wire::placement_receipt_key(root);
     let selected = base.choice.receipt.ok_or_else(dirty)?;
+    let serial = base.window_epoch == 0 && base.span != Selector::GENESIS;
     let scan = checkpoint::select(
         member,
         base.member_end,
         base.id,
         receipt,
         selected.sequence,
-        false,
+        serial,
         None,
         Some(&mut rows),
     )?;
-    if !scan.settled || scan.selection != base.span || scan.epoch != base.window_epoch {
+    if !scan.settled
+        || scan.selection != base.span
+        || scan.epoch != base.window_epoch
+        || serial == scan.sealed.is_empty()
+        || !(scan.start..scan.end).contains(&base.stop)
+    {
         return Err(dirty());
     }
     let mut mutations = KVVec::new();
-    let (mut at, mut birth) = (scan.start, scan.next);
+    let mut birth = scan.next;
     let mut selected_row = scan.receipt;
     let mut root_row = None;
     let mut raw = [0; RECORD_HEADER_LEN];
     let mut footer = [0; RECORD_FOOTER_LEN];
     let mut count = rows.len();
-    while at < base.stop {
-        if count == base.records || count == MAX_RECORDS {
-            return Err(dirty());
-        }
-        member.read_exact(at, &mut raw)?;
-        let h = record_wire::decode_header(&raw, || Some(receipt)).map_err(|_| dirty())?;
-        if h.sequence != birth
-            || h.raw_window_epoch != scan.epoch
-            || h.format_version != RECORD_FORMAT_VERSION
-        {
-            return Err(dirty());
-        }
-        let range = record_wire::checked_record_range(h.format_version, h.payload_len, at)
-            .filter(|r| r.end_offset <= base.stop)
-            .ok_or_else(dirty)?;
-        member.read_exact(range.footer_offset, &mut footer)?;
-        record_wire::decode_footer(&footer, h).map_err(|_| dirty())?;
-        let row = Row {
-            key: h.key,
-            sequence: birth,
-            start: at,
-            end: range.end_offset,
-            len: h.payload_len,
-            checksum: h.payload_checksum,
-            kind: Kind::Historical,
-        };
-        if birth == selected.sequence {
-            read_selected_receipt(member, selected, receipt, h, range)?;
-            selected_row = Some(row);
-        }
-        if h.kind == RecordKind::Put {
-            rows.push(row, GFP_KERNEL)?;
-        } else {
-            if h.key == receipt || h.payload_len != 0 || h.compression_algorithm != 0 {
+    for run in Iterator::chain(scan.sealed.iter().cloned(), [scan.start..base.stop]) {
+        let mut at = run.start;
+        while at < run.end {
+            if count == base.records || count == MAX_RECORDS {
                 return Err(dirty());
             }
-            verify_record(member, h, &raw, range, &footer, &[])?;
+            member.read_exact(at, &mut raw)?;
+            let h = record_wire::decode_header(&raw, || Some(receipt)).map_err(|_| dirty())?;
+            if h.sequence != birth
+                || h.raw_window_epoch != scan.epoch
+                || h.format_version != RECORD_FORMAT_VERSION
+            {
+                return Err(dirty());
+            }
+            let range = record_wire::checked_record_range(h.format_version, h.payload_len, at)
+                .filter(|r| r.end_offset <= run.end)
+                .ok_or_else(dirty)?;
+            member.read_exact(range.footer_offset, &mut footer)?;
+            record_wire::decode_footer(&footer, h).map_err(|_| dirty())?;
+            let row = Row {
+                key: h.key,
+                sequence: birth,
+                start: at,
+                end: range.end_offset,
+                len: h.payload_len,
+                checksum: h.payload_checksum,
+                kind: Kind::Historical,
+            };
+            if birth == selected.sequence {
+                read_selected_receipt(member, selected, receipt, h, range)?;
+                selected_row = Some(row);
+            }
+            if h.kind == RecordKind::Put {
+                rows.push(row, GFP_KERNEL)?;
+            } else {
+                if h.key == receipt || h.payload_len != 0 || h.compression_algorithm != 0 {
+                    return Err(dirty());
+                }
+                verify_record(member, h, &raw, range, &footer, &[])?;
+            }
+            if h.key != receipt {
+                mutations.push((h.key, birth, h.kind), GFP_KERNEL)?;
+            }
+            at = range.end_offset;
+            count += 1;
+            birth = birth.checked_add(1).ok_or_else(dirty)?;
         }
-        if h.key != receipt {
-            mutations.push((h.key, birth, h.kind), GFP_KERNEL)?;
+        if at != run.end {
+            return Err(dirty());
         }
-        at = range.end_offset;
-        count += 1;
-        birth = birth.checked_add(1).ok_or_else(dirty)?;
     }
-    if selected_row.is_none() || at != base.stop || birth != base.next || count != base.records {
+    if selected_row.is_none() || birth != base.next || count != base.records {
         return Err(dirty());
     }
     zero_tail(member, base.stop)?;
@@ -329,11 +341,17 @@ fn inventory(member: &Member, base: &WriteBase) -> Result<(KVVec<Row>, Range<u64
         .stop
         .checked_add(RECORD_HEADER_LEN_U64)
         .ok_or_else(dirty)?;
-    Ok((
-        rows,
-        scan.start..stop,
-        scan.selection.tip.offset..scan.metadata_end,
-    ))
+    let protected = if serial {
+        DATA_START..stop
+    } else {
+        scan.start..stop
+    };
+    let metadata = if serial {
+        0..0
+    } else {
+        scan.selection.tip.offset..scan.metadata_end
+    };
+    Ok((rows, protected, metadata))
 }
 
 pub(crate) fn row_header(
@@ -494,6 +512,9 @@ pub(crate) fn rotate_quoted(
     verify_span(member, SPAN_SELECTOR + ALIGN, &prev)?;
     for slot in 0..raw_receipt_wire::OFFSETS.len() {
         verify_copy(member, slot, base.id, base.choice)?;
+    }
+    if base.window_epoch == 0 && base.span != Selector::GENESIS {
+        zero_tail(member, base.stop)?;
     }
     activate(member, next, base.id)?;
     base.span = next;

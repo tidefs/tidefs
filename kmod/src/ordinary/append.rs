@@ -29,6 +29,9 @@ pub(crate) struct RawAppend {
 impl RawAppend {
     pub(crate) fn from_held(held: &VerifiedPoolRoot<'_>) -> Result<Self> {
         let write = held.write.as_ref().ok_or(code::EROFS)?;
+        if write.requires_inventory() {
+            return Err(super::unsupported());
+        }
         Ok(Self {
             id: held.id,
             choice: write.choice,

@@ -9100,8 +9100,28 @@ reader, but its serial handoff has not been exercised. No integrated
 package was used for the candidate run. Guest b851
 `m3-native-serial-read-check.hKySB3` evidence:
 `60120b64ce2fddaf0fabba1688a113443e1d715251931e7845ea9f3de80ad36b`.
-Next: qualify the retaining conversion before giving a writable carrier
-append authority on serial media.
+The native VFS candidate can also claim the settled serial view for
+writing, but the claim gives no append credit. Writable mount checks the
+named filesystem and requires an empty pending range prefix, then selects
+a retaining inventory with the normal rollover protocol. The 128-file
+image kept exact Pool receipt copies and next birth 7,342 on conversion;
+the whole predecessor through its zero header stayed byte-identical.
+The first native rename began at that birth under the new span epoch,
+advanced the Pool choice once, and reopened through FUSE with the same
+inode, moved name, both sentinels, and all 128 payloads.
+
+A headless claim and a wrong-key mount left every byte unchanged. Injected
+write failures at the first and second span selectors left respectively
+`2/2` and `2/3` choices. Both failed mounts returned `EIO`. Cold native
+read-only and FUSE saw the unchanged filesystem in both cases. A fresh
+native writable claim refused `2/3` without changing the image. These are
+selector I/O faults in a Linux 7.3.8 VM, not a physical power cut. Both
+modules built, but only VFS ran the conversion, with the candidate module
+and the signed `tidefs/tidefs@149c5fa8f` CLI and kernel. Guest b851
+`m3-native-serial-write-check.rMjSjP` evidence:
+`815e9bff49c76444df0499227721e3c6010f299a7cb56debc59106183afea2c2`.
+Next: qualify native block activation using the same conversion and test
+crash/retry, insufficient staging space, and the integrated package.
 
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
