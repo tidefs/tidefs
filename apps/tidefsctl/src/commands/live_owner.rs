@@ -174,7 +174,7 @@ pub(crate) fn route_if_owner_exists_with_format_and_args(
 ) {
     let root = pool_runtime_root();
     if owner_interface_reachable_by_pool_at(&root, pool) {
-        route_with_format_and_args(command, operation, pool, json, args);
+        route_unique_reachable_owner_with_format_and_args(command, operation, pool, json, args);
     }
     if owner_record_cached_by_pool_at(&root, pool) {
         refuse_cached_without_owner(command, operation, pool, None, json);
