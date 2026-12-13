@@ -13973,6 +13973,11 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
+**Taken — snajpagent, trial selected reclaim base and bounded debt recovery.**
+Use a versioned index under the existing Pool selector. Verify the base
+and ordered debt on mounted reopen, with no fallback from a selected
+but damaged index. Keep ordinary format activation off `master`.
+
 **Early metadata retirement shrank the queue but did not qualify.**
 The [mounted trial](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#retire-metadata-before-append-pressure)
 completed both 48-write comparisons. Each successful batch spent about
