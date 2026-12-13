@@ -29,7 +29,7 @@ use tokio::{
 use tokio_rustls::{
     client::TlsStream,
     rustls::{
-        pki_types::{CertificateDer, PrivateKeyDer, ServerName},
+        pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime},
         RootCertStore,
     },
     TlsAcceptor, TlsConnector,
@@ -54,6 +54,7 @@ enum Lane {
 }
 struct IdleConnection {
     tls: TlsStream<TcpStream>,
+    not_after: Option<u64>,
     returned: Instant,
 }
 struct IdleConnections {
@@ -132,6 +133,7 @@ struct Inner {
     peers: [Peer; 3],
     accept: TlsAcceptor,
     connect: TlsConnector,
+    local_not_after: Option<u64>,
     service_probe: Option<TlsConnector>,
     round: AtomicU64,
     learner_admitted: OnceLock<LearnerGate>,
@@ -148,6 +150,24 @@ struct Inner {
 pub struct VoterNet(Arc<Inner>);
 fn denied() -> io::Error {
     io::ErrorKind::PermissionDenied.into()
+}
+
+fn not_after(leaf: &CertificateDer<'_>) -> io::Result<u64> {
+    use x509_parser::prelude::{FromDer, X509Certificate};
+    let (tail, cert) = X509Certificate::from_der(leaf.as_ref()).map_err(|_| denied())?;
+    if !tail.is_empty() { return Err(denied()); }
+    cert.validity().not_after.timestamp().try_into().map_err(|_| denied())
+}
+
+fn exchange_deadline(local: Option<u64>, authenticated_peer: &CertificateDer<'_>) -> io::Result<Option<u64>> {
+    local.map(|local| Ok(local.min(not_after(authenticated_peer)?))).transpose()
+}
+
+fn check_deadline(deadline: Option<u64>) -> io::Result<()> {
+    if deadline.is_some_and(|end| UnixTime::now().as_secs() > end) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "block consensus certificate expired"));
+    }
+    Ok(())
 }
 fn peer_index(id: u64) -> io::Result<usize> {
     if (1..=3).contains(&id) {
@@ -229,6 +249,7 @@ impl VoterNet {
             id: me,
             incarnation,
         };
+        let local_not_after = if roster.is_some() { Some(not_after(chain.first().ok_or_else(denied)?)?) } else { None };
         let accept = crate::tls::server(&[ALPN], roots.clone(), chain.clone(), key.clone_key())?;
         let service_probe = if roster.is_some() && me.id != LEARNER {
             Some(crate::tls::client(crate::block_replacement::SERVICE_PROBE, roots.clone(), chain.clone(), key.clone_key())?)
@@ -249,6 +270,7 @@ impl VoterNet {
             peers,
             accept,
             connect,
+            local_not_after,
             service_probe,
             round: AtomicU64::new(1),
             learner_admitted: OnceLock::new(),
@@ -303,11 +325,14 @@ impl VoterNet {
         if from.id == self.0.me.id {
             return Err(denied());
         }
+        let deadline = exchange_deadline(self.0.local_not_after, leaf)?;
         let d = &self.0.domain;
         let mut previous_round = 0;
         loop {
             timeout(CALL_LIMIT, async {
+                check_deadline(deadline)?;
                 let (stamp, body) = wire::read(&mut tls, d, &self.0.wire_root, from, None).await?;
+                check_deadline(deadline)?;
                 if stamp.round <= previous_round {
                     return Err(wire::bad());
                 }
@@ -336,6 +361,7 @@ impl VoterNet {
                     ),
                     _ => return Err(wire::bad()),
                 };
+                check_deadline(deadline)?;
                 wire::write(
                     &mut tls,
                     d,
@@ -479,6 +505,7 @@ impl Link {
     ) -> io::Result<T> {
         let (kind, term) = stamp;
         let n = &self.net.0;
+        check_deadline(n.local_not_after)?;
         if self.to == n.me.id || (n.me.id == LEARNER && !n.candidate_voting.get().is_some_and(|allows| allows())) {
             return Err(denied());
         }
@@ -506,8 +533,8 @@ impl Link {
             .map_err(|_| io::Error::other("RPC round exhausted"))?;
         let st = Stamp { kind, term, round };
         timeout(CALL_LIMIT.min(opt.hard_ttl()), async {
-            let mut tls = if let Some(idle) = idle {
-                idle.tls
+            let (mut tls, deadline) = if let Some(idle) = idle {
+                (idle.tls, idle.not_after)
             } else {
                 let tcp = TcpStream::connect(addr).await?;
                 tcp.set_nodelay(true)?;
@@ -522,8 +549,10 @@ impl Link {
                 {
                     return Err(denied());
                 }
-                tls
+                let deadline = exchange_deadline(n.local_not_after, actual)?;
+                (tls, deadline)
             };
+            check_deadline(deadline)?;
             wire::write(&mut tls, &n.domain, &n.wire_root, n.me, st, &body).await?;
             let (_, reply) = wire::read(
                 &mut tls,
@@ -536,10 +565,11 @@ impl Link {
                 Some(st),
             )
             .await?;
+            check_deadline(deadline)?;
             let leaf = tls.get_ref().1.peer_certificates().and_then(|c| c.first()).ok_or_else(denied)?;
             let result = decode(&reply, leaf)?;
             if let Some(idle) = n.idle.get(i) {
-                idle.put(lane, IdleConnection { tls, returned: Instant::now() });
+                idle.put(lane, IdleConnection { tls, not_after: deadline, returned: Instant::now() });
             }
             // Errors, deadline or cancellation drop the checked-out stream.
             // Do not replay a possibly submitted append inside the transport.

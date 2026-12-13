@@ -199,7 +199,7 @@ def stage(opts, report, tmp):
     learner = opts.block_learner or opts.block_replace
     operator = opts.maintenance_hold or opts.operator_expiry or opts.credential_preflight or learner
     expiring_leaf = ('w3' if opts.holder_expiry else 'o1' if opts.operator_expiry else
-                     'v3' if opts.consensus_expiry or opts.credential_preflight else 's3' if opts.service_expiry else
+                     'v3' if opts.consensus_expiry or opts.credential_preflight or opts.live_consensus_expiry else 's3' if opts.service_expiry else
                      'ls1' if opts.replacement_expiry else None)
     host_credentials = block_credentials(opts.cli, certs, reader_count, operator=operator,
                                          learners=2 if learner else 0, replacement=opts.block_replace,
@@ -276,6 +276,7 @@ def stage(opts, report, tmp):
                                       f'rxe_driver={opts.rxe_driver}\n'
                                       f'block_replace={int(opts.block_replace)}\n'
                                       f'replacement_expiry={int(opts.replacement_expiry)}\n'
+                                      f'live_consensus_expiry={int(opts.live_consensus_expiry)}\n'
                                       f'return_renewal={int(opts.return_renewal)}\n'
                                       f'second_source={SECOND_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'
@@ -440,6 +441,7 @@ class Lab:
             serial_input |= successor_probe or mode in (
                 'write-return-crash', 'recover-return', 'write-planned-recall', 'write-retire', 'write-maintenance', 'write-learner',
                 'write-zeroout')
+            serial_input |= self.opts.live_consensus_expiry and mode in ('create', 'probe', 'write-after-recovery')
             p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
         if p.stdin:
@@ -559,6 +561,7 @@ class Lab:
                           self.opts.planned_recall or self.opts.roster_drift or
                           self.opts.holder_retirement or self.opts.holder_expiry or self.opts.operator_expiry or
                           self.opts.consensus_expiry or self.opts.service_expiry or
+                          self.opts.live_consensus_expiry or
                           self.opts.member_rebuild or self.opts.maintenance_hold or self.opts.block_learner or self.opts.block_replace) else 8 if self.opts.issue_cut else 7
         if slot == successor and (dest <= 3 or (self.opts.block_replace and dest == 6)) and dst == 19202 and offers_alpn(payload, b'tidefs-write/1'):
             self.successor_write_calls.add((dest, src))
@@ -761,6 +764,7 @@ class Lab:
                                 self.opts.planned_recall or
                                 self.opts.roster_drift or self.opts.holder_retirement or self.opts.holder_expiry or self.opts.operator_expiry or
                                 self.opts.consensus_expiry or self.opts.service_expiry or
+                                self.opts.live_consensus_expiry or
                                 self.opts.member_rebuild or
                                 self.opts.maintenance_hold or self.opts.block_learner or self.opts.block_replace or
                                 self.opts.issue_cut or self.opts.handoff or self.opts.source_return or
@@ -1647,6 +1651,42 @@ def credential_expiry(lab, votes, leader):
     print(f'PASS: an expired {role} could not act and did not stop voter restart or exact successor I/O', flush=True)
 
 
+def live_consensus_expiry(lab, elected):
+    # Keep only a current voter and slot 3 connected, with the existing
+    # leader unchanged. Warm the streams with committed block I/O.
+    current = elected if elected in (1, 2) else 1
+    lab.isolated_voters.add(3 - current)
+    lab.spawn(4, 'write')
+    lab.wait('initial writer returned with slot 3 in the majority', lambda: 4 not in lab.vm, 120, holders=(4,))
+    require(lab.has(4, f'CUT-EXACT read {lab.opts.blocks} ') and lab.has(4, 'CUT-HOLDER-DONE write'),
+            'no exact initial write through the pair')
+    epoch = int((datetime.now(timezone.utc) + timedelta(days=2)).timestamp())
+
+    def clock(slot):
+        vm = lab.vm[slot]
+        vm.stdin.write(f'CLOCK {epoch}\n'.encode())
+        vm.stdin.flush()
+
+    for slot in (1, 2, 3):
+        clock(slot)
+    lab.wait('live voters passed the consensus certificate expiry',
+             lambda: all(lab.has(s, f'CUT-LIVE-CLOCK {epoch}') for s in (1, 2, 3)), 10)
+    lab.spawn(6, 'probe')
+    lab.wait('probe clock ready', lambda: lab.has(6, 'CUT-LIVE-CLOCK-READY'), 30, holders=(6,))
+    clock(6)
+    lab.wait('expired pair cannot grant a writer or confirm status', lambda: 6 not in lab.vm, 90, holders=(6,))
+    require(lab.has(6, f'CUT-LIVE-CLOCK {epoch}') and lab.has(6, 'CUT-LONE-REFUSED'),
+            'expired pair did not fail closed')
+    lab.isolated_voters.clear()
+    lab.isolated_voters.add(3)
+    lab.spawn(5, 'write-after-recovery')
+    lab.wait('successor clock ready', lambda: lab.has(5, 'CUT-LIVE-CLOCK-READY'), 30, holders=(5,))
+    clock(5)
+    lab.wait('two current voters recover exact I/O', lambda: 5 not in lab.vm, 120, holders=(5,))
+    check_successor(lab, 5, 'write-after-recovery', lab.opts.blocks)
+    print('PASS: cached voter streams did not count the expired credential; current majority served exact I/O', flush=True)
+
+
 def run(opts, tmp):
     with ExitStack() as stack:
         lab = Lab(opts, tmp, stack)
@@ -1675,6 +1715,9 @@ def run(opts, tmp):
         require(all(lab.has(s, 'CUT-SEED-INSTALLED') for s in votes),
                 'each voter must install and reopen its seed before enrollment')
         original_leader = leader()
+        if opts.live_consensus_expiry:
+            live_consensus_expiry(lab, original_leader)
+            return
         if opts.geometry_local:
             geometry_check(lab, votes, leader)
             return
@@ -2662,6 +2705,8 @@ def main():
                         help='restart all voters with the operator expired and verify maintenance refusal and exact I/O')
     parser.add_argument('--consensus-expiry', action='store_true',
                         help='recover with the original majority after the third consensus certificate expires')
+    parser.add_argument('--live-consensus-expiry', action='store_true',
+                        help='expire a consensus credential without restarting the pair holding a live TLS stream')
     parser.add_argument('--service-expiry', action='store_true',
                         help='recover with the original majority after the third holder-service certificate expires')
     parser.add_argument('--credential-preflight', action='store_true',
@@ -2910,7 +2955,7 @@ def main():
         require(not conflicting and not opts.rxe_root and opts.reader_host_ram == 'none',
                 '--seed-install-interrupt is a separate provisioning check')
     offline_check = next((name for name in ('return_recovery', 'return_renewal', 'roster_drift', 'holder_retirement', 'holder_expiry', 'operator_expiry',
-                                            'consensus_expiry', 'service_expiry', 'credential_preflight', 'member_rebuild',
+                                            'consensus_expiry', 'service_expiry', 'live_consensus_expiry', 'credential_preflight', 'member_rebuild',
                                             'maintenance_hold', 'block_learner', 'block_replace', 'linux_zeroout')
                           if getattr(opts, name)), None)
     if offline_check:
@@ -2930,7 +2975,7 @@ def main():
                 [key for key, value in vars(opts).items() if type(value) is bool and value] == ['geometry_local'],
                 'geometry requires an isolated two-block case and 192 MiB members')
     opts.guests = (3 if opts.credential_preflight else 7 if opts.geometry_local else 1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.writer_machine_cut or opts.maintenance_hold or opts.block_learner or opts.block_replace else
-                   6 if opts.holder_expiry or opts.operator_expiry or opts.consensus_expiry or opts.service_expiry else
+                   6 if opts.holder_expiry or opts.operator_expiry or opts.consensus_expiry or opts.service_expiry or opts.live_consensus_expiry else
                    5 if opts.minority_write or opts.writer_handoff or opts.planned_recall or offline_check else 8 if opts.issue_cut else
                    7 if opts.reader_host_ram == 'fuse-reader-loss' or opts.same_dataset_peer_ram or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.reader_host_refusal or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)
     require(',' not in str(opts.out), 'image paths cannot contain comma')

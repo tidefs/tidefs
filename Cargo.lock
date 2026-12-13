@@ -3542,6 +3542,7 @@ dependencies = [
  "tidefs-rdma-stage",
  "tokio",
  "tokio-rustls",
+ "x509-parser",
 ]
 
 [[package]]

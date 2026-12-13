@@ -70,3 +70,19 @@ Proof. auto. Qed.
 Theorem cached_stream_does_not_accept_old_reply pins leaf r c d :
  accept pins leaf r c -> round c <> round d -> ~accept pins leaf r d.
 Proof. intros A N B. apply N. now rewrite (reply_unique_context pins leaf r c d A B). Qed.
+
+(* A block voter authenticates both endpoints at the handshake and samples
+   its own clock again at dispatch or reply acceptance. Idle retention has no
+   effect on the earlier of the two negotiated leaf expiration times. *)
+Definition live_block_exchange now local remote := now <= Nat.min local remote.
+
+Theorem expired_endpoint_stops_block_exchange now local remote :
+ local < now \/ remote < now -> ~ live_block_exchange now local remote.
+Proof. unfold live_block_exchange. intros [H|H] B.
+ - exact ((proj2 (Nat.nle_gt _ _) H) (Nat.le_trans _ _ _ B (Nat.le_min_l _ _))).
+ - exact ((proj2 (Nat.nle_gt _ _) H) (Nat.le_trans _ _ _ B (Nat.le_min_r _ _))).
+Qed.
+
+Theorem block_exchange_ends_at_first_leaf local remote :
+ live_block_exchange (Nat.min local remote) local remote.
+Proof. apply Nat.le_refl. Qed.

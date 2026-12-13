@@ -112,6 +112,13 @@ later guest time, the same bundle must list slot 3's consensus certificate
 as expired when checking slot 1, but refuse preflight when checking slot 3
 itself. The runner does not start a voter.
 
+Run `--live-consensus-expiry --blocks 2 --member-mib 192` to check reused
+Raft connections. The runner isolates one current voter, writes through
+the remaining pair, and advances the running guests' clocks past the
+other voter's consensus expiry. Without restarting the voters, the holder
+must see unknown status and no device. Reconnecting the two current
+voters must restore exact read, write, and return through Linux ublk.
+
 ## Prepare the initial voter media
 
 Generate a distinct private key on each host for every role it runs. The

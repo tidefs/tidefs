@@ -76,6 +76,10 @@ certificate, keep its row and keys. That slot cannot start with the expired
 local credential. The other two original voters can reopen and confirm
 grants if their own credentials and connectivity are intact. An expired
 credential does not remove a voter or reduce the majority requirement.
+Block voters check both consensus certificates against their local clock
+on each exchange, including on an existing TLS connection. A Raft request
+already submitted before expiry can still commit; an unconfirmed result
+does not prove it was rolled back.
 If only one voter is available, restore a majority; do not reinitialize or
 replace a pin in the manifest. This is not a certificate renewal procedure.
 

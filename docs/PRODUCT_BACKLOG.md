@@ -540,11 +540,12 @@ insufficient on Linux 7.3.8 under nested KVM. Keep the original refusal
 and receipt checks; verify the guest clock on both restarted voters and
 the still-running operator before counting this path on that package.
 
-**Taken — session nine, clustered block Raft stream expiry:** verify that
-reusing an authenticated voter stream cannot count a voter after either
-endpoint's consensus certificate expires. Exercise a live rollover in
-the installed Linux block carrier without a clock change on the host.
-No change to the roster, grant return, or fencing policy.
+**Clustered block Raft streams enforce consensus certificate expiry.**
+The installed `--live-consensus-expiry` check advanced guest clocks without
+restarting the voters. The previous package confirmed status with an expired
+voter in its majority. The fix reported unknown status, refused writer attach,
+and served exact block I/O after reconnecting the two current voters. Roster,
+grant return, and fencing rules are unchanged.
 
 ### Shared storage implementation
 
