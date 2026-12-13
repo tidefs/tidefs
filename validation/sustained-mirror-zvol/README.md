@@ -493,6 +493,47 @@ readback. Neither supplies a proof that every overlapping request is
 causal. Missing, duplicate and lossy trace events were rejected on
 replay. Evidence manifest SHA-256: `bc495541880b1a1a0b63ec7c4e5c0acb43387c1231dc1b571750247e737def3e`.
 
+## Two ordered member writes
+
+A diagnostic probe tested whether two ordered durability stages alone
+consume the entire zvol budget. Each stage issued one aligned 4 KiB
+`O_DIRECT` write and `fdatasync` in parallel on the two members. The
+probe waited for both members before starting the next stage. It reused
+one worker thread and alternated two banks at 32 addresses. It did not
+run ublk, write TideFS records, verify writes inline, or fold a log.
+
+Three rounds rotated the order of the probe and the unmodified ublk and
+zvol arms. Each ran 12,288 operations on Linux `7.0.0-44-generic` in KVM
+with two fresh 256 MiB partitions per arm, QEMU `cache=none` and images
+on the same ext4 filesystem. The ublk CLI was a release build from
+`tidefs/tidefs@b5c202f32`, not an offline Nix install. OpenZFS used the
+Ubuntu `2.4.1-1ubuntu5.1` module and `2.2.2-0ubuntu9.5` tools.
+
+| Arm | Writes/s, three rounds | p95 ms, three rounds |
+| --- | --- | --- |
+| TideFS ublk | 126.256; 125.326; 179.926 | 8.928; 9.246; 6.318 |
+| Two ordered raw writes | 335.280; 425.221; 421.700 | 3.318; 2.656; 2.684 |
+| OpenZFS zvol | 264.472; 353.420; 333.189 | 4.256; 3.208; 3.513 |
+
+The probe left 0.799, 0.478 and 0.630 ms per operation, respectively,
+when subtracting its mean cycle time from the corresponding zvol mean
+cycle time. At least one metric in every arm varied more than 20% from
+its median. The experiment does not establish a hardware lower bound or
+predict a product p95. Measure verification, dispatch and repeated folds
+together in the actual publisher. Neither two waits nor a smaller record
+alone determines whether the publisher can reach parity.
+
+After SIGKILL of the whole write guest with descriptors still open,
+each independent cold boot verified all 16,384 volume pages (ublk and
+zvol) or all 256 latest bank pages (probe). Both TideFS members had
+inventory selector generation 17 in every round. The probe tests final
+bytes, not intermediate selection, reader pins, publication or physical
+power loss. No runtime or acknowledgement rule changed.
+
+CLI SHA-256: `3c87452fdce2e41df6c082acaeab460c67e4c618ed0ff45aa3cac6472da3f120`.
+Timing and cold result log SHA-256:
+`75a71dcbb423ce616c1b26106eb0aa00c153bdb0bb60468b99e95d919c1ff339`.
+
 <a id="offline-verified-0c350861"></a>
 
 ## Offline repeat after paired FLUSH and standalone read changes

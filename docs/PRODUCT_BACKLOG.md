@@ -582,11 +582,11 @@ evidence that it used combined file preparation.
     the [serial control](../validation/sustained-mirror-zvol/README.md)
     through repeated folds and measure drain and recovery. Do not count
     paired FLUSH results as evidence for this workload.
-  - **Taken — session 926a, serial mirror durability timing:** measure
-    the two ordered member waits on the same Linux virtual block carrier
-    as the zvol comparison. Price the residual budget before building
-    another publisher. Keep this separate from format design, runtime
-    edits, and parity acceptance.
+  - **Serial mirror budget:** the [two ordered raw writes](../validation/sustained-mirror-zvol/README.md#two-ordered-member-writes)
+    left 0.48–0.80 ms per operation on average against paired zvol runs.
+    These noisy diagnostic runs exclude verification and folding. Use the
+    budget to scope a real bounded publisher trial, not to claim parity
+    or to remove a recovery wait.
 - **Bound metadata per edit.** Follow [one rename through publication](design/bounded-metadata-publication.md).
   1. **Volume rename refuses invalid derived names before publication.**
      `tidefs/tidefs@6d0657f8` checks every destination before deleting any
