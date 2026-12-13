@@ -4288,10 +4288,13 @@ no member writes; the mounted volume kept its original name and identity.
 A valid move beneath a filesystem preserved the volume identity on both
 paths. Top-level moves and existing catalog entries are unchanged.
 
-**Taken — snajpagent deeb, encrypted member refusal for ordinary dataset commands.**
-Check the selected encryption flag before ordinary explicit-device dataset
-commands can open raw media or delegate to a live owner. Leave Pool
-provisioning, snapshot routing, and block carrier admission separate.
+**Ordinary explicit-device dataset commands refuse encrypted member labels.**
+On Linux, `dataset list` previously returned live inventory when a supplied
+member's selected label declared device-level encryption. Both `dataset list`
+and `volume create` now return a JSON refusal before live delegation or offline
+access. The regression checked unchanged live inventory and supplied labels,
+unchanged member bytes after offline refusal, and success with the ordinary
+member. Pool provisioning and block carrier admission are unchanged.
 
 **Explicit-device dataset commands refuse unsupported selected label features.**
 Linux reproduced both `dataset list` returning live inventory and `volume
