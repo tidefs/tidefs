@@ -2378,8 +2378,9 @@ impl ObservedMemberNode {
 
 impl PreparedMemberNodeWalk {
     pub const MAX_PATH_LEVEL: u8 = 5;
-    /// Interior slots for the existing FLUSH and mounted edit walks.
+    /// Interior slots for the mounted edit walk.
     pub const MAX_PATH_INTERIOR: usize = 6;
+    pub const MAX_FLUSH_DESCENDANTS: usize = 8;
     /// A clean standalone read can follow two disjoint interior paths.
     pub const MAX_READ_PATH_INTERIOR: usize = 2 * Self::MAX_PATH_LEVEL as usize;
     /// The detached edit path retains its existing bound.
@@ -2436,12 +2437,12 @@ impl PreparedMemberNodeWalk {
         self,
         level: u8,
         mut select: impl FnMut(&[u8], u8, u64, (ObjectKey, [u8; 32]))
-            -> Option<[Option<(u64, ObjectKey, [u8; 32])>; Self::MAX_PATH_INTERIOR]>,
-    ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; Self::MAX_PATH_INTERIOR])> {
-        if !(1..=Self::MAX_PATH_LEVEL).contains(&level) { return None; }
+            -> Option<[Option<(u64, ObjectKey, [u8; 32])>; Self::MAX_FLUSH_DESCENDANTS]>,
+    ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; Self::MAX_FLUSH_DESCENDANTS])> {
+        if level > Self::MAX_PATH_LEVEL { return None; }
         let (root, bytes) = self.read_node(self.root, self.digest).ok()??;
-        let mut pending = Vec::with_capacity(Self::MAX_PATH_INTERIOR);
-        let mut observations: [Option<ObservedMemberNode>; Self::MAX_PATH_INTERIOR] = std::array::from_fn(|_| None);
+        let mut pending = Vec::with_capacity(Self::MAX_FLUSH_DESCENDANTS);
+        let mut observations: [Option<ObservedMemberNode>; Self::MAX_FLUSH_DESCENDANTS] = std::array::from_fn(|_| None);
         let mut count = 0;
         let mut children = select(&bytes, level, 0, (self.root.payload.key, self.digest))?;
         let mut depth = level;
@@ -2479,16 +2480,6 @@ impl PreparedMemberNodeWalk {
             }
         }
         Some(children)
-    }
-
-    /// Read two paths under the fixed node budget. At each level,
-    /// select children only from each path's verified parent.
-    pub fn read_two_paths(
-        self,
-        level: u8,
-        select: impl FnMut(&[u8], u8, [bool; 2], (ObjectKey, [u8; 32])) -> Option<[Option<(ObjectKey, [u8; 32])>; 2]>,
-    ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; Self::MAX_PATH_INTERIOR], [Option<(ObservedMemberNode, Vec<u8>)>; 2])> {
-        self.read_two_paths_bounded(level, Self::MAX_PATH_INTERIOR, select)
     }
 
     /// Verify both paths of a clean standalone read under one pin.

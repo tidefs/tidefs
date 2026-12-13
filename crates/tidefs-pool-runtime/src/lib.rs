@@ -4873,7 +4873,7 @@ pub struct PinnedLocalFlushMap {
     key: ObjectKey,
     read: PreparedMemberNodeWalk,
     level: u8,
-    paths: [Option<u64>; PreparedMemberNodeWalk::MAX_PATH_INTERIOR],
+    paths: [Option<u64>; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS],
 }
 
 #[must_use]
@@ -4888,7 +4888,7 @@ struct PinnedFlushPredecessor {
     root: DatasetRootRef,
     key: ObjectKey,
     node: ObservedMemberNode,
-    children: [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_PATH_INTERIOR],
+    children: [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS],
 }
 
 impl PinnedFlushPredecessor {
@@ -4903,65 +4903,36 @@ impl PinnedFlushPredecessor {
 
 impl PinnedLocalFlushMap {
     pub fn read(self) -> Option<ReadLocalFlushMap> {
-        let [first, second, third, ..] = self.paths;
-        if third.is_some() {
-            let mut node = None;
-            let mut children = Vec::new();
-            let (root, observations) = self.read.read_map_descendants(self.level,
-                |bytes, level, prefix, (object_key, digest)| {
-                    let map = decode_volume_map_at_level(bytes, level).ok()?;
-                    let mut edges = [None; PreparedMemberNodeWalk::MAX_PATH_INTERIOR];
-                    if level != 0 {
-                        let parent_shift = 8 * (level + 1);
-                        let child_shift = 8 * level;
-                        let mut last = None;
-                        let mut slots = edges.iter_mut();
-                        for index in self.paths.into_iter().flatten().filter(|index| index >> parent_shift == prefix) {
-                            let child = index >> child_shift;
-                            if last == Some(child) { continue; }
-                            last = Some(child);
-                            if let Some(reference) = map.children.get(&(child as u8)) {
-                                *slots.next()? = Some((child, reference.object_key, reference.digest));
-                            }
-                        }
-                    }
-                    if level == self.level {
-                        node = Some(map);
-                    } else {
-                        children.push((ImmutableObjectRef { object_key, digest }, map));
-                    }
-                    Some(edges)
-                })?;
-            return Some(ReadLocalFlushMap {
-                predecessor: PinnedFlushPredecessor {
-                    owner: self.owner, root: self.root, key: self.key, node: root, children: observations,
-                },
-                node: node?, children,
-            });
-        }
         let mut node = None;
         let mut children = Vec::new();
-        let (observation, observations, _) = self.read.read_two_paths(self.level,
-            |bytes, level, active, (object_key, digest)| {
+        let (root, observations) = self.read.read_map_descendants(self.level,
+            |bytes, level, prefix, (object_key, digest)| {
                 let map = decode_volume_map_at_level(bytes, level).ok()?;
-                let digits: [Option<u8>; 2] = std::array::from_fn(|slot| {
-                    [first, second][slot].filter(|_| active[slot] && level != 0)
-                        .map(|index| volume_map_digit(index, level))
-                });
-                let selected = digits.map(|digit| digit.and_then(|digit| map.children.get(&digit).copied()));
-                if digits[0] != digits[1] && selected[0].is_some() && selected[0] == selected[1] {
-                    return None; // A captured node cannot be consumed by two distinct edits.
+                let mut edges = [None; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS];
+                if level != 0 {
+                    let parent_shift = 8 * (level + 1);
+                    let child_shift = 8 * level;
+                    let mut last = None;
+                    let mut slots = edges.iter_mut();
+                    for index in self.paths.into_iter().flatten().filter(|index| index >> parent_shift == prefix) {
+                        let child = index >> child_shift;
+                        if last == Some(child) { continue; }
+                        last = Some(child);
+                        if let Some(reference) = map.children.get(&(child as u8)) {
+                            *slots.next()? = Some((child, reference.object_key, reference.digest));
+                        }
+                    }
                 }
                 if level == self.level {
                     node = Some(map);
                 } else {
                     children.push((ImmutableObjectRef { object_key, digest }, map));
                 }
-                Some(selected.map(|entry| entry.map(|entry| (entry.object_key, entry.digest))))
+                Some(edges)
             })?;
         Some(ReadLocalFlushMap {
             predecessor: PinnedFlushPredecessor {
-                owner: self.owner, root: self.root, key: self.key, node: observation, children: observations,
+                owner: self.owner, root: self.root, key: self.key, node: root, children: observations,
             },
             node: node?, children,
         })
@@ -6363,7 +6334,8 @@ impl PoolVolume {
     // Each distinct ancestor prefix can require one node below the root,
     // whether authenticated from the predecessor or encoded for the successor.
     fn local_flush_map_fits(&self, level: u8) -> bool {
-        if level <= 1 { self.dirty_ranges.len() <= 8 } else { self.local_flush_map_fits_budget(level, 8) }
+        let budget = PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS;
+        if level <= 1 { self.dirty_ranges.len() <= budget } else { self.local_flush_map_fits_budget(level, budget) }
     }
 
     fn local_flush_map_fits_budget(&self, level: u8, budget: usize) -> bool {
@@ -6390,7 +6362,7 @@ impl PoolVolume {
         self.pin_flush_map(runtime, false)
     }
 
-    /// The standalone carrier can use all six slots for touched descendants.
+    /// Standalone can observe all descendants allowed by bounded capture.
     pub fn pin_standalone_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
         self.pin_flush_map(runtime, true)
     }
@@ -6400,7 +6372,7 @@ impl PoolVolume {
             return Ok(None);
         }
         let level = self.root.geometry.map_level();
-        let mut paths = [None; PreparedMemberNodeWalk::MAX_PATH_INTERIOR];
+        let mut paths = [None; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS];
         if level != 0 {
             if level > PreparedMemberNodeWalk::MAX_PATH_LEVEL || (!standalone && level > 4) {
                 return Ok(None);
@@ -6416,7 +6388,7 @@ impl PoolVolume {
                     last = Some(prefix);
                 }
             }
-            let budget = if standalone { PreparedMemberNodeWalk::MAX_PATH_INTERIOR } else { 4 };
+            let budget = if standalone { PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS } else { 4 };
             if !self.local_flush_map_fits_budget(level, budget) {
                 return Ok(None);
             }
@@ -12936,8 +12908,8 @@ mod tests {
     }
 
     #[test]
-    fn prepared_committed_shallower_standalone_flush_uses_the_full_walk_budget() {
-        for (level, split) in [(3, 2), (4, 1), (4, 2)] {
+    fn prepared_committed_standalone_flush_uses_the_full_walk_budget() {
+        for (level, split) in [(3, 2), (4, 1), (4, 2), (5, 2), (5, 3)] {
             check_flush_after_bottom_replacement(level, split, true);
         }
     }
@@ -13041,8 +13013,8 @@ mod tests {
         assert_eq!(*owner.dataset_root(id).unwrap(), root);
         assert_eq!(owner.pool().raw_member_next_records(), frontier);
         assert_eq!(volume.dirty_ranges.len(), 1);
-        volume.write_blocks(&owner, 256 * 256 * u64::from(BLOCKS), &[3; BLOCK]).unwrap();
-        assert!(volume.can_capture_local_flush_map());
+        volume.write_blocks(&owner, 256 * 256 * 256 * 256 * u64::from(BLOCKS), &[3; BLOCK]).unwrap();
+        assert!(!volume.can_capture_local_flush_map());
         assert!(volume.pin_standalone_flush_map(&owner).unwrap().is_none());
     }
 
@@ -13067,12 +13039,8 @@ mod tests {
             }
             assert!(volume.pin_local_flush_map(&owner).unwrap().is_none());
             let pin = volume.pin_standalone_flush_map(&owner).unwrap();
-            if level == 5 {
-                assert!(pin.is_none());
-                continue;
-            }
             let read = pin.unwrap().read().unwrap();
-            assert_eq!(read.children.len(), PreparedMemberNodeWalk::MAX_PATH_INTERIOR);
+            assert_eq!(read.children.len(), usize::from(level + 2));
             assert_eq!(read.children.iter().filter(|(_, node)| node.level == 0).count(), 3);
             read.prepare(&mut volume).unwrap().flush_standalone(&mut owner).unwrap();
             drop(volume);
@@ -13090,7 +13058,7 @@ mod tests {
         let mut owner = runtime(dir.path());
         let id = DatasetId::from_bytes([6; 16]);
         let branch = 256 * 256 * u64::from(BLOCKS);
-        owner.create_volume("vol", id, 4 * branch * BLOCK as u64, Vec::new(),
+        owner.create_volume("vol", id, 5 * branch * BLOCK as u64, Vec::new(),
                             DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
         let mut volume = owner.open_volume_export("vol").unwrap();
         assert_eq!(volume.root.geometry.map_level(), 2);
@@ -13115,6 +13083,8 @@ mod tests {
         assert_eq!(volume.dirty_ranges.len(), 3);
         volume.write_blocks(&owner, 3 * branch, &[3; BLOCK]).unwrap();
         assert!(volume.can_capture_local_flush_map());
+        assert!(volume.pin_standalone_flush_map(&owner).unwrap().is_some());
+        volume.write_blocks(&owner, 4 * branch, &[4; BLOCK]).unwrap();
         assert!(volume.pin_standalone_flush_map(&owner).unwrap().is_none());
     }
 
@@ -13125,20 +13095,20 @@ mod tests {
         let mut owner = runtime(dir.path());
         let id = DatasetId::from_bytes([6; 16]);
         let branch = 256 * u64::from(BLOCKS);
-        owner.create_volume("vol", id, (8 * branch + 1) * BLOCK as u64, Vec::new(),
+        owner.create_volume("vol", id, (9 * branch + 1) * BLOCK as u64, Vec::new(),
                             DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
         let mut volume = owner.open_volume_export("vol").unwrap();
-        for start in (0..6).map(|i| i * branch) {
+        for start in (0..8).map(|i| i * branch) {
             volume.write_blocks(&owner, start, &[1; BLOCK]).unwrap();
         }
         volume.flush(&mut owner).unwrap();
-        for start in (0..6).map(|i| i * branch) {
+        for start in (0..8).map(|i| i * branch) {
             volume.write_blocks(&owner, start, &[2; BLOCK]).unwrap();
         }
         assert!(volume.pin_local_flush_map(&owner).unwrap().is_none());
         let read = volume.pin_standalone_flush_map(&owner).unwrap().unwrap().read().unwrap();
-        assert_eq!(read.children.len(), 6);
-        let last = read.children[5].0.object_key;
+        assert_eq!(read.children.len(), 8);
+        let last = read.children[7].0.object_key;
         let prepared = read.prepare(&mut volume).unwrap();
         owner.pool_mut().put_with_receipt(DeviceIoClass::Data, last, b"other bytes").unwrap();
         let root = *owner.dataset_root(id).unwrap();
@@ -13146,8 +13116,8 @@ mod tests {
         assert!(matches!(prepared.flush_standalone(&mut owner), Err(PoolRuntimeError::CorruptRoot(_))));
         assert_eq!(*owner.dataset_root(id).unwrap(), root);
         assert_eq!(owner.pool().raw_member_next_records(), frontier);
-        assert_eq!(volume.dirty_ranges.len(), 6);
-        volume.write_blocks(&owner, 6 * branch, &[3; BLOCK]).unwrap();
+        assert_eq!(volume.dirty_ranges.len(), 8);
+        volume.write_blocks(&owner, 8 * branch, &[3; BLOCK]).unwrap();
         assert!(volume.pin_standalone_flush_map(&owner).unwrap().is_none());
     }
 
@@ -13167,7 +13137,7 @@ mod tests {
         volume.write_blocks(&owner, split - 1, &bytes).unwrap();
         assert!(volume.pin_local_flush_map(&owner).unwrap().is_none());
         let read = volume.pin_standalone_flush_map(&owner).unwrap().unwrap().read().unwrap();
-        assert_eq!(read.children.len(), PreparedMemberNodeWalk::MAX_PATH_INTERIOR);
+        assert_eq!(read.children.len(), 6);
         let mut bottoms = read.children.iter().filter(|(_, node)| node.level == 0);
         let right = bottoms.nth(1).expect("second bottom node").0.object_key;
         assert!(bottoms.next().is_none());

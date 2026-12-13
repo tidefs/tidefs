@@ -850,21 +850,21 @@ Proof.
 Qed.
 
 (* At root level five there are five interior nodes per path.
-   Distinct bottom nodes can fit only by sharing four ancestors. *)
+   Two bottom nodes fit the existing capture bound with two shared ancestors. *)
 Theorem deepest_two_path_flush_budget shared :
-  shared <= 4 -> (5 + (5 - shared) <= 6 <-> shared = 4).
+  shared <= 4 -> (5 + (5 - shared) <= 8 <-> 2 <= shared).
 Proof. lia. Qed.
 
-(* Standalone FLUSH shares the six-interior-node walker at every depth.
+(* Standalone FLUSH can detach the existing eight-descendant capture.
    The mounted path keeps its earlier four-node admission limit. *)
-Definition flush_walk_budget (standalone : bool) := if standalone then 6 else 4.
+Definition flush_walk_budget (standalone : bool) := if standalone then 8 else 4.
 
 Theorem standalone_shallower_flush_walk_fits level split :
   level <= 4 -> split <= 2 -> level + split <= flush_walk_budget true.
 Proof. simpl. lia. Qed.
 
 Theorem flush_walk_budget_stays_bounded standalone used :
-  used <= flush_walk_budget standalone -> used <= 6.
+  used <= flush_walk_budget standalone -> used <= 8.
 Proof. destruct standalone; simpl; lia. Qed.
 
 (* A two-level map selects three distinct root edges in one bounded
@@ -911,7 +911,7 @@ Qed.
 (* Three distinct bottom prefixes with a common ancestor at each higher
    level consume three slots at the bottom and one per higher level. *)
 Theorem shared_parent_flush_budget (level : nat) :
-  1 <= level -> (3 + (level - 1) <= 6 <-> level <= 4).
+  1 <= level -> (3 + (level - 1) <= 8 <-> level <= 6).
 Proof. lia. Qed.
 
 (* The two mask words describe only the borrowed payload, not a media view.
@@ -1273,4 +1273,19 @@ Proof.
   destruct standalone; simpl in Hbudget; try lia.
   repeat split; auto.
   intros birth Hin. apply in_app_or in Hin as [Hin|Hin]; auto.
+Qed.
+
+(* An over-budget map cannot use the detached result. A failed birth
+   check also leaves the guarded path responsible for any publication. *)
+Definition usable_flush_walk standalone used owner root births :=
+  (used <=? flush_walk_budget standalone) && owner && root && forallb (fun live => live) births.
+
+Theorem wider_flush_rechecks_all_observations standalone used owner root births :
+  6 < used -> usable_flush_walk standalone used owner root births = true ->
+  standalone = true /\ used <= 8 /\ owner = true /\ root = true /\
+  (forall birth, In birth births -> birth = true).
+Proof.
+  unfold usable_flush_walk. rewrite !andb_true_iff, Nat.leb_le, forallb_forall.
+  intros Hused [[[Hbudget Howner] Hroot] Hbirths].
+  destruct standalone; simpl in Hbudget; try lia. auto.
 Qed.
