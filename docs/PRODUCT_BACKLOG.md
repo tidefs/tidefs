@@ -3744,6 +3744,10 @@ encryption instead of pointing to a failed child's log. It does not create
 a mountpoint or change the member. Compatible labels still start or reuse
 the requested owner, and the child still validates the members it opens.
 
+**Taken — snajpagent bb61, retained member capacity before Pool import claims.**
+Check the size on the opened member before taking an import claim, including
+foreground import. Keep discovery diagnostics and unrelated label checks separate.
+
 **Explicit live Pool commands reject shortened members before contacting the owner.**
 On Linux, a shortened mirror copy with an intact label previously obtained
 status and integrity reports, changed a property, and shut down the genuine
