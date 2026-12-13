@@ -1196,6 +1196,39 @@ that was inlined on this path and was rejected by the parser.
 | Write console | `20e553b351bf88d8eb089c016ad478437223a7ac92038227d90823ee78df6a01` |
 | Cold recovery console | `5f319fabd65fd41f61160ee4cfe78b5f6e7f8cc126dd54ac7ce335d4bd71a46f` |
 
+
+#### Time inside the joined mirror preparation
+
+On the same signed `6c4eb1c3` install, use `--mounted-write-trace
+--mounted-prepare-phases` for the member frames. A second diagnostic paired
+all 12,289 volume syncs and verified an exact export and cold recovery.
+After the last file sync, 11,035 volume syncs took 70.007 s. All 10,962
+checkpoint preparations in that tail joined two off-owner member seals.
+
+| Phase inside checkpoint preparation | Wall seconds |
+| --- | ---: |
+| Before and after the joined pair | 2.020 |
+| Inside the pair, outside both seal frames | 2.153 |
+| In either member seal, counting overlap once | 30.775 |
+| **Total** | **34.948** |
+
+Within those seals, either member's barrier routine was active for 29.537 s
+and either member's prefix readback for 1.567 s. These two intervals can
+overlap across members; do not add them. The barrier routine also builds
+its witness. The trace does not separate device flush time from that work,
+predict the result of an optimization, or qualify timed performance.
+[`MirrorPrepareTrace.v`](../../proofs/local-root/MirrorPrepareTrace.v)
+checks the interval union and partition. The actual run checks both nested
+member frames and the ordered barrier and readback frames before reporting.
+
+| Joined preparation evidence | SHA-256 |
+| --- | --- |
+| Rocq check log | `93a35e276d2b7bf45df1571eca8595c741b333ec0eb94e8e03377e95e6cdb569` |
+| Parsed result | `62bce239cacc7823ae919b68c4c4005b693df7d19f9cefd11f62f7ec09093611` |
+| Compressed trace | `e79f4f91e08f71684218382ec68e150e14e62feccb67d6e550fb08bcc11cc74f` |
+| Write console | `3ad5420b9345f88c90105d41ac8e61c9a367486a00568aadc4b4294bdd381f34` |
+| Cold recovery console | `9216e14f71833f04d9b8a36f94498c286decfd2b099962ccedc51f39e8756390` |
+
 | Published install evidence | SHA-256 |
 | --- | --- |
 | Signed transfer manifest | `2718838ea91c06f03d91907ab57995bfa38286769ffd9248757c5b91d4574a6a` |

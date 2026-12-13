@@ -1183,6 +1183,11 @@ qualification programs. Extend the linked fixtures where a case is missing.
     Keep the post-barrier verification and the ordered receipt choices.
     This is separate from stand-alone ext4, combined file sync, and the
     rejected experiment that reused prepared receipt reads.
+    The [joined trace](../validation/sustained-mirror-zvol/README.md#time-inside-the-joined-mirror-preparation)
+    put 30.775 of 34.948 s inside at least one member seal. The barrier
+    and witness routine occupied 29.537 s of that interval, versus 2.153 s
+    inside the pair but outside the seal frames. Measure the actual member
+    sync boundary before changing the join or the prefix readback.
     **Shared checkpoint scheduling:** test [bounded groups before a due
     checkpoint](design/pool-writeback-and-reuse.md#let-writes-pass-a-due-checkpoint-without-starving-it).
     Charge both writers together. Bound how much preparation each edit
