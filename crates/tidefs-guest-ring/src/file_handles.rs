@@ -9,6 +9,8 @@ pub enum GuestOpenAbi {
     #[default]
     Strict,
     LinuxArm64,
+    /// Regular files only: accept O_LARGEFILE, not the ARM64 flag set.
+    LinuxX86_64,
 }
 impl GuestOpenAbi {
     pub(super) fn normalize(self, flags: u32, write: bool) -> u32 {

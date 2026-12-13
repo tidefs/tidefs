@@ -26,10 +26,30 @@ Theorem after_release_and_reply : sequence true true true=[Worker DropEvents;Wor
 Definition budget (deadline now:nat) := deadline-now.
 Theorem deadline_fixed end_ before after : before<=after -> budget end_ after<=budget end_ before.
 Proof. unfold budget;lia. Qed.
+(* The named attachment requires positive destruction on the last base
+   reply. Neither a missing DESTROY nor an optional control call can retain
+   the export or undo the reply. Model a successful send here. *)
+Inductive tail := Retired | Unclean | Done.
+Definition finish (ended required:bool) :=
+  if ended then Retired else if required then Unclean else Done.
+Theorem named_detach ended : finish ended true <> Unclean <-> ended=true.
+Proof. destruct ended; cbn; intuition discriminate. Qed.
+Theorem forgotten_destroy : sequence false true true =
+  [Worker DropEvents; Worker DropExport; Worker Reply] /\ finish false true = Unclean.
+Proof. auto. Qed.
 Open Scope string_scope.
 Definition act r := match r with More _=>"TerminalStep::Wait"|Rejected=>"TerminalStep::Reject"|Finished=>"TerminalStep::Done" end.
 Redirect "terminal-call" Eval vm_compute in ("match previous { None => "++act(call Neither High)++", Some(old) if old == index => "++act(call (Seen High) High)++", Some(_) => "++act(call (Seen High) Requests)++" }").
 Definition code a := match a with Worker e=>Stop.code e|RetiredControl=>"crate::file_control::retired_calls(socket)?;" end.
 Definition emit ended ask last := String.concat " " (List.map code (sequence ended ask last)).
 Set Printing Width 1000.
-Redirect "terminal-release" Eval vm_compute in ("if !answer { "++emit false false false++" } else if last { let ended = self.phase == SessionPhase::Destroyed; "++emit false true true++" if ended { "++code RetiredControl++" } return Ok(bases); } else { "++emit false true false++" }").
+Definition emit_tail t := match t with
+ | Retired => code RetiredControl
+ | Unclean => "return Err(invalid(""VMM stopped both queues without FUSE_DESTROY""));"
+ | Done => "" end.
+Redirect "terminal-release" Eval vm_compute in
+ ("if !answer { "++emit false false false++
+  " } else if last { let ended = self.destroyed(); let require_destroy = self.needs_clean_detach(); "++
+  emit false true true++" if ended { "++emit_tail (finish true true)++
+  " } else if require_destroy { "++emit_tail (finish false true)++
+  " } return Ok(bases); } else { "++emit false true false++" }").

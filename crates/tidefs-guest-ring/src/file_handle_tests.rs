@@ -19,6 +19,7 @@ pub(super) enum Op {
     },
     Release(u64, u32),
     ReleaseFlags(u64, u32),
+    SyncFs(u64),
     FsyncDir {
         fh: u64,
         flags: u32,
@@ -38,6 +39,10 @@ pub(super) enum Op {
 pub(super) fn post(g: &MmapRegion<()>, base: u16, node: u64, who: (u32, u32), op: Op) {
     let mut body = [0; 24];
     let (opcode, len) = match op {
+        Op::SyncFs(padding) => {
+            body[..8].copy_from_slice(&padding.to_le_bytes());
+            (50, 8)
+        }
         Op::Flush {
             fh,
             reserved,
@@ -393,27 +398,77 @@ fn fsync_and_fdatasync_complete_only_on_live_owned_file_handles() {
 }
 
 #[test]
-fn neither_sync_opcode_accepts_a_reply_body() {
+fn syncfs_checks_root_and_reports_a_failed_namespace_barrier() {
+    use std::{fs, os::unix::fs::FileExt};
+    use tidefs_local_member::{AttachedNamespace, MemberReader};
+
     let (t, node) = fixture();
-    for directory in [false, true] {
+    let mut f = open(&t);
+    check(&mut f, 1, OWNER, Op::SyncFs(0), Ok(0));
+    check(&mut f, 1, (0, 0), Op::SyncFs(0), Err(13));
+    check(&mut f, node, OWNER, Op::SyncFs(0), Err(22));
+    check(&mut f, 1, OWNER, Op::SyncFs(1 << 56), Err(22));
+    drop(f);
+
+    let path = t.path().join("member");
+    let root = MemberReader::open(&path, ID)
+        .unwrap()
+        .recover_root(0)
+        .unwrap()
+        .stamp;
+    let view = AttachedNamespace::writable_exact(&path, ID, FS, 0, root.digest).unwrap();
+    let (b, g) = pair();
+    let memory =
+        FileQueueMemory::new(b, GPA, layout(), hiprio(), FileQueueBases::default()).unwrap();
+    let mut f = Frontend {
+        export: FileExport::from_namespace(view, OWNER, FileGrants::WRITE, 1, memory),
+        guest: g,
+    };
+    post_init(&f.guest, 0, layout().slots, 7, 41);
+    assert_eq!(f.export.service_turn().unwrap().requests.unwrap(), 1);
+    check(&mut f, 1, OWNER, Op::SyncFs(0), Ok(0));
+    let before = fs::read(&path).unwrap();
+    let at = last_leaf_payload(&before, 5);
+    let raw = fs::OpenOptions::new().write(true).open(path).unwrap();
+    raw.write_all_at(&[before[at] ^ 1], at as u64).unwrap();
+    check(&mut f, 1, OWNER, Op::SyncFs(0), Err(5));
+}
+
+#[test]
+fn x86_largefile_does_not_admit_other_flags() {
+    let (t, node) = fixture();
+    let mut f = open(&t);
+    lookup(&mut f, 0, b"\xff", OWNER.0, 1, 0, node);
+    check(&mut f, node, OWNER, Op::Open(0x8000, 0), Err(95));
+    f.export = f
+        .export
+        .with_guest_open_abi(crate::GuestOpenAbi::LinuxX86_64);
+    check(&mut f, node, OWNER, Op::Open(0x8000, 0), Ok(1));
+    check(&mut f, node, OWNER, Op::ReleaseFlags(1, 0x8000), Ok(0));
+    for (flags, errno) in [(0x8002, 30), (0x8200, 30), (0x8400, 95), (0x20000, 95)] {
+        check(&mut f, node, OWNER, Op::Open(flags, 0), Err(errno));
+    }
+}
+
+#[test]
+fn sync_opcodes_refuse_a_reply_body() {
+    let (t, node) = fixture();
+    for op in [
+        Op::Fsync {
+            fh: 1,
+            flags: 0,
+            padding: 0,
+        },
+        Op::FsyncDir {
+            fh: 1,
+            flags: 0,
+            padding: 0,
+        },
+        Op::SyncFs(0),
+    ] {
         let mut f = open(&t);
         let g = &f.guest;
-        post(
-            g,
-            0,
-            node,
-            OWNER,
-            Op::Fsync {
-                fh: 1,
-                flags: 0,
-                padding: 0,
-            },
-        );
-        if directory {
-            g.as_volatile_slice()
-                .write_slice(&30u32.to_le_bytes(), HDR + 4)
-                .unwrap();
-        }
+        post(g, 0, node, OWNER, op);
         descriptor(g, 3, GPA + OUT as u64, 16, 3, 0);
         descriptor(g, 0, GPA + ENTRY as u64, 8, 2, 65535);
         let before = read::<4096>(g, 0);

@@ -691,6 +691,15 @@ fn ordinary(
                 Err(errno) => return permit.publish(|| include!("lookup-negative.inc")),
             }
         }
+        (50, 8, 0) => {
+            // SYNCFS names the root, not an open file or directory handle.
+            let mut raw = [0; 8];
+            mem.read_slice(&mut raw, input.start)
+                .map_err(io::Error::other)?;
+            let padding = u64::from_le_bytes(raw);
+            let errno = include!("syncfs-status.inc");
+            return permit.publish(|| include!("lookup-negative.inc"));
+        }
         (20 | 30, 16, 0) => {
             // Both paths check the handle kind. Only the immutable path may
             // acknowledge sync without consulting the storage backend.

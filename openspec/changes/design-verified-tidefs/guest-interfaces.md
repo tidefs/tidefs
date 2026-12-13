@@ -31,6 +31,24 @@ Candidate baseline: one writable attachment per dataset; no simultaneous host wr
 
 The Linux `tidefs-virtiofs-worker` takes one authorized QEMU connection and fixed guest RAM. It serves an `AttachedNamespace` opened read-only at the requested generation floor and optional supervisor-supplied root digest; there is no passthrough host directory or guest-specific on-disk namespace. The [mounted probe](../../../validation/guest-virtiofs/README.md) read two files, including 4,032 bytes with embedded NULs, checked `ENOENT` and read-only refusals, and verified the entire member image unchanged. An exclusive writer was refused while mounted and admitted after shutdown. The worker handoff is a trusted caller interface, not a general-purpose export manager. This result does not cover writable guest mounts, migration, DAX, or hardware durability.
 
+### Linux card attachment
+
+The first x86-64 kernel boot through the simulated PCI card delivered
+`OPEN` with `0x8002` and a `SYNCFS` on the root. The strict profile
+refused the open and the second request stopped the ordinary queue. Let
+the trusted caller select an x86-64 profile that recognizes only the
+`O_LARGEFILE` modifier on regular files. Do not select ARM64 because it
+happens to recognize that bit as `O_NOFOLLOW`. Preserve the access mode,
+grants and handle checks on every operation. Do not rewrite packets in
+the card or peer.
+
+For `SYNCFS` require the attachment owner, node 1, eight zero argument
+bytes and only the reply header. No file handle identifies the filesystem.
+Use the namespace barrier for the whole attachment, as for root directory
+sync. An error must reach the guest as `EIO`, not `ENOSYS` which Linux
+can treat as success. The ordinary publication gate still applies. Test
+damaged storage, bad arguments, denied flags and a mounted guest sync.
+
 ### Implemented guest unlink profile
 
 The supervisor may grant one worker permission to unlink regular files from the root of one canonical filesystem. It must supply the exact committed root digest. The worker checks that digest and the dataset type under the exclusive member lock before takeover; guest credentials and mount flags cannot upgrade a read-only export. The root is writable in this profile, but regular files are not. File creation, rename and data writes are not part of this grant.

@@ -363,7 +363,10 @@ flags must start at zero; this worker never suppresses kicks or negotiates
 external reset fencing or authenticate a VMM. These tests use a test frontend,
 not a mounted guest.
 
-The trusted caller selects `GuestOpenAbi::Strict` or `LinuxArm64`. For a regular
+The trusted caller chooses a guest ABI. `GuestOpenAbi::Strict` strips no
+flags. `LinuxX86_64` recognizes only `O_LARGEFILE` on regular files. Check
+that bit and the `SYNCFS` layout with `cc -fsyntax-only
+proofs/virtiofs-guest-open-flags/check-x86.c` on Linux x86-64. For a regular
 file, the ARM64 profile accepts `O_RDONLY` with any combination of
 `O_LARGEFILE`, `O_NONBLOCK`, and `O_NOFOLLOW`. The guest resolves the path;
 the worker receives a regular node, not a path to follow. These flags do not
@@ -374,6 +377,13 @@ bit does not make the request acceptable. The
 [flag model](../virtiofs-guest-open-flags/GuestFlags.v) checks the exact set
 of accepted words and preservation of the access mode and truncate bit. Do not select the guest ABI from the
 host architecture.
+
+[SYNCFS](../virtiofs-syncfs/SyncFs.v) takes no handle. The checker compares
+the emitted decision with `syncfs-status.inc`. For an owner request on the
+root with zero padding, success requires `view.barrier(None)` to succeed.
+A storage error returns `EIO`. The model assumes correct barrier semantics
+and a validated chain. The ring test checks a damaged writable member and
+rejects a reply body before publication.
 
 `FSYNC` accepts a full or data-only sync on an open regular file in the pinned read-only export. The caller must match the guest owner and the handle must still name that file; it remains valid after `FORGET`, but not after `RELEASE`. Neither sync changes the handle or flushes the backing store. This is not a durability guarantee for writable files or volumes. The [file sync model](../virtiofs-readonly-fsync/FileSync.v) checks the admission rule and its refusal on writable attachments.
 

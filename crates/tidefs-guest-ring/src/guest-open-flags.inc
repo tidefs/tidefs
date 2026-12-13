@@ -1,1 +1,1 @@
-{ let sync = flags & 1052672; let flags = if arm && write && matches!(sync, 4096 | 1052672) { flags & !1052672 } else { flags }; if arm && (flags & 165888) == flags { 0 } else { flags } }
+{ let sync = flags & 1052672; let flags = if arm && write && matches!(sync, 4096 | 1052672) { flags & !1052672 } else { flags }; let mask = match self { Self::Strict => 0, Self::LinuxArm64 => 165888, Self::LinuxX86_64 => 32768 }; if (flags & mask) == flags { 0 } else { flags } }
