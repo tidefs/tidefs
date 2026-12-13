@@ -15085,6 +15085,89 @@ mod tests {
         assert_eq!(owner.pool().raw_data_append_credit().unwrap(), Some(0));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires the gated member barrier in validation/mounted-successor-ingress"]
+    fn parked_checkpoint_transfers_slot_while_member_sync_waits() {
+        let dir = PathBuf::from(std::env::var_os("TIDEFS_PARK_DIR").expect("disposable case directory"));
+        let fail = match std::env::var("TIDEFS_PARK_RESULT").as_deref() {
+            Ok("ok") => false,
+            Ok("eio") => true,
+            _ => panic!("choose an explicit barrier outcome"),
+        };
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let mut owner = runtime(&dir);
+        owner.create_dataset_with_root(
+            "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local, 1, b"predecessor",
+        ).unwrap();
+        let update = DatasetRootUpdate {
+            dataset_id: ROOT_DATASET_ID, kind: DatasetRootKind::Filesystem,
+            semantic_generation: 2, bytes: b"checkpoint", unwritten_bytes: 0,
+        };
+        let key = ObjectKey::from_name(b"parked member barrier probe");
+        let mut body = vec![0x31; 8192];
+        let marker = b"tidefs-parked-checkpoint-member-sync";
+        body[..marker.len()].copy_from_slice(marker);
+        let transaction = [(key, body)];
+        let cost = owner.canonical_root_append_cost() + 8192;
+        let selected = owner.generation();
+        let (parked, slot) = owner.try_park_filesystem_checkpoint(&update, None, &transaction, cost)
+            .unwrap().expect("funded singleton");
+        let ledger = Arc::clone(&owner.pending_payload);
+        let held = ledger.total();
+        let (owner, successor) = std::thread::scope(|scope| {
+            let publishing = scope.spawn(move || {
+                let result = owner.publish_parked_filesystem_checkpoint(parked);
+                (owner, result)
+            });
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !dir.join("entered").exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // Evaluate while the producer cannot finish, but release it before
+            // asserting so a failing test does not strand the scoped join.
+            let entered = dir.join("entered").exists();
+            let finishing = publishing.is_finished();
+            let successor = slot.take(cost);
+            let during = ledger.total();
+            std::fs::write(dir.join("release"), b"release").unwrap();
+            let (owner, result) = publishing.join().unwrap();
+            assert!(entered && !finishing, "the actual member barrier must be waiting");
+            let successor = successor.expect("slot transfer during the member barrier");
+            assert_eq!(during, held, "neither closure nor file credit was released");
+            if fail {
+                assert!(matches!(result, Err(PoolRuntimeError::PublicationOutcomeUncertain(_))), "{result:?}");
+            } else {
+                assert!(result.unwrap());
+            }
+            (owner, successor)
+        });
+        assert_eq!(owner.publication_requires_reopen(), fail);
+        assert_eq!(owner.generation(), selected + u64::from(!fail));
+        if fail {
+            assert_eq!(ledger.total(), held);
+            assert!(successor.into_payload(&owner).is_none());
+            assert_eq!(ledger.total(), held - cost);
+        } else {
+            let claim = successor.into_payload(&owner).expect("settled turn hands off the original claim");
+            assert_eq!(ledger.total(), claim.reserved_bytes());
+        }
+        let config = owner.pool.config().clone();
+        drop(owner);
+        let expected = if fail { &b"predecessor"[..] } else { &b"checkpoint"[..] };
+        let readonly = Pool::open_read_only_existing(config.clone(), PoolProperties::default(), &StoreOptions::default())
+            .unwrap();
+        let readonly = PoolRuntime::open(readonly).unwrap();
+        assert_eq!(readonly.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), expected);
+        drop(readonly);
+        let reopened = PoolRuntime::open(Pool::open(config, PoolProperties::default(), &StoreOptions::default()).unwrap()).unwrap();
+        assert_eq!(reopened.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), expected);
+        if !fail {
+            assert_eq!(reopened.pool.get(DeviceIoClass::Data, key).unwrap().as_deref(), Some(transaction[0].1.as_slice()));
+        }
+    }
+
     #[test]
     fn parked_checkpoint_retains_one_slot_until_settlement() {
         let dir = tempfile::tempdir().unwrap();
