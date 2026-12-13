@@ -1212,6 +1212,15 @@ impl PoolRuntime {
             .ok_or(PoolRuntimeError::PhysicalNoSpace { requested_bytes: bytes, available_bytes: 0 })
     }
 
+    // A volume cannot convert a file grant. Preserve the same floor
+    // during admission, receipt refill and either publication path.
+    fn volume_write_file_floor(&self) -> Result<u64> {
+        let unwritten = self.root.file_reservations.total;
+        self.file_append_floor(unwritten)?
+            .checked_add(self.pool.file_conversion_workspace(unwritten))
+            .ok_or(PoolRuntimeError::Bounds)
+    }
+
     // A writer can only convert unwritten ranges in its own dataset. Other
     // datasets keep the greater of their selected and live grants until commit.
     fn other_file_reservations(
@@ -1269,7 +1278,7 @@ impl PoolRuntime {
         }
         match self
             .pool
-            .check_write_admission(DeviceIoClass::Data, other_claims + data_bytes)
+            .check_data_claim_admission(other_claims + data_bytes)
         {
             Ok(()) => Ok(()),
             Err(StoreError::NoSpace) => Err(no_space()),
@@ -1778,6 +1787,8 @@ impl PoolRuntime {
         let inventory_owns_mirror_predecessor = publication.inventory_retirement_active
             && self.root.replicated_volume.is_none()
             && self.external_mutation_deadline.is_none();
+        let protected = protected_data.checked_add(self.volume_write_file_floor()?)
+            .ok_or(PoolRuntimeError::Bounds)?;
         if publication.standalone
             && inventory_owns_mirror_predecessor
             && self.pool.checkpoint_needs_receipt_refill(dependencies.len())
@@ -1785,9 +1796,6 @@ impl PoolRuntime {
                 || self.pool.has_complete_raw_protection_mirror())
         {
             let mut uncertain = false;
-            let protected = protected_data
-                .checked_add(self.file_append_floor(self.root.file_reservations.total)?)
-                .ok_or(PoolRuntimeError::Bounds)?;
             match self.pool.refill_receipts_for_raw_checkpoint(
                 dependencies,
                 len,
@@ -1805,13 +1813,18 @@ impl PoolRuntime {
             &mut next,
             len,
             dependencies,
-            protected_data,
+            protected,
             inventory_owns_mirror_predecessor,
             before_unscoped,
         )? {
             return self.finish_root_publication(next, len, true);
         }
         before_unscoped();
+        if protected != 0 && self.can_protect_coupled_raw_root() {
+            // A declined shared prepare cannot license staging dependencies
+            // on their own: the same member must still fit the root and peers.
+            return self.publish_root_with_required_dependencies(next, dependencies, Some(protected));
+        }
         self.stage_immutable_dependencies(dependencies)?;
         self.publish_root(next)
     }
@@ -5653,13 +5666,9 @@ impl PoolVolume {
 
     fn reserve_volume_edit(&mut self, runtime: &PoolRuntime, next_bytes: u64, paths: u64, len: usize) -> Result<()> {
         let metadata = self.commit_bound(runtime, paths)?;
-        let unwritten = runtime.root.file_reservations.total;
-        let protected = runtime.file_append_floor(unwritten)?
-            .checked_add(runtime.pool.file_conversion_workspace(unwritten))
-            .ok_or(PoolRuntimeError::Bounds)?;
         self.claim.replace_protecting(
             runtime,
-            protected,
+            runtime.volume_write_file_floor()?,
             next_bytes
                 .checked_add(metadata)
                 .ok_or(PoolRuntimeError::Bounds)?,
@@ -5813,12 +5822,11 @@ impl PoolVolume {
             (right.reference.object_key, right.bytes.as_slice()),
         ]);
         let budget = self.claim.reserved_bytes() + other.claim.reserved_bytes();
-        let Ok(held) = runtime.held_administrative_payload_bytes() else {
-            return Ok(false);
-        };
-        let protected = held
+        let peers = runtime.pending_payload.total()
             .checked_sub(budget)
             .expect("checked participants own both claims");
+        let Ok(floor) = runtime.volume_write_file_floor() else { return Ok(false) };
+        let Some(protected) = peers.checked_add(floor) else { return Ok(false) };
         let cost = (|| {
             dependencies.iter().try_fold(
                 runtime.pool.data_object_append_cost(len as u64)?,

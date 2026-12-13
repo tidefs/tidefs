@@ -6472,6 +6472,18 @@ impl Pool {
             >= required)
     }
 
+    /// Claims cover one logical copy. The watermark counts live bytes on
+    /// all members; a mirrored claim consumes that allowance on each copy.
+    pub fn check_data_claim_admission(&self, claimed: u64) -> Result<()> {
+        let bytes = match self.redundancy_policy() {
+            PoolRedundancyPolicy::Replicated { copies } => claimed
+                .checked_mul(u64::from(copies))
+                .ok_or(StoreError::NoSpace)?,
+            PoolRedundancyPolicy::Erasure { .. } => claimed,
+        };
+        self.check_write_admission(IoClass::Data, bytes)
+    }
+
     /// Check whether a data write of `payload_len` bytes is admitted by the
     /// current topology and configured low-watermark policy.
     ///
@@ -10043,7 +10055,7 @@ impl Pool {
                 self.batch_member_credit(class, &authority_indices, count, publishing_root)?;
             let protected_data = if let Some(plan) = checkpoint {
                 self.reserve_root_append(plan, &authority_indices, &mut credit)?;
-                plan.protected_data
+                plan.protected_data.map(|bytes| (bytes, plan.len as u64))
             } else {
                 None
             };
@@ -10075,11 +10087,10 @@ impl Pool {
                 }
                 planned.push((key, payload, checksum, placement));
             }
-            if let Some(protected) = protected_data {
+            if let Some((protected, root_len)) = protected_data {
                 // Each member of a full replica needs the held logical bytes.
                 // The plan has already charged that member's exact costs, so
                 // spare capacity on one member cannot fund the other's copy.
-                let mut max_charged = 0;
                 for (idx, device) in self.devices.iter().enumerate() {
                     let (capacity, free) = device.store().pool_member_append_capacity()
                         .ok_or(StoreError::InvalidOptions {
@@ -10090,9 +10101,17 @@ impl Pool {
                     if charged > data_append_credit(capacity, free) {
                         return Err(StoreError::NoSpace);
                     }
-                    max_charged = max_charged.max(charged);
                 }
-                self.check_write_admission(class, max_charged)?;
+                // The live-byte limit is independent of tail space. Internal
+                // receipts, barrier records and seal gaps do not count there.
+                // Both supported rosters store one full copy per member.
+                if self.properties.low_watermark_bytes != 0 {
+                    let base = protected.checked_add(root_len).ok_or(StoreError::NoSpace)?;
+                    let claimed = planned.iter().try_fold(base, |sum, (_, _, _, placement)| {
+                        sum.checked_add(placement.payload_len).ok_or(StoreError::NoSpace)
+                    })?;
+                    self.check_data_claim_admission(claimed)?;
+                }
             }
             if let Some(protected) = protected_staging {
                 let store = self.devices[0].store();
@@ -11853,8 +11872,9 @@ impl Pool {
             Err(StoreError::NoSpace) => return Ok(false),
             Err(error) => return Err(error),
         }
-        if mirror {
-            let Some(predecessor) = root.predecessor.as_ref() else { return Ok(false) };
+        // The root can draw on the singleton commit reserve only if
+        // there is no outstanding Data promise to protect.
+        if mirror || protected_data != 0 {
             for &idx in indices {
                 let store = self.devices[idx].store();
                 let (capacity, free) = store.pool_member_append_capacity().expect("direct raw append capacity");
@@ -11868,6 +11888,9 @@ impl Pool {
                     return Ok(false);
                 }
             }
+        }
+        if mirror {
+            let Some(predecessor) = root.predecessor.as_ref() else { return Ok(false) };
             self.verify_mirror_checkpoint_predecessor(predecessor)?;
         } else if root.predecessor.is_none() && !self.has_unselected_canonical_genesis(IoClass::Data, key, indices) {
             return Ok(false);
