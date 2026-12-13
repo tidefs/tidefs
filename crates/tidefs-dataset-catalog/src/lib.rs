@@ -980,7 +980,8 @@ impl DatasetCatalog {
     /// - [`CatalogError::AlreadyExists`] if `new_path` already exists.
     /// - [`CatalogError::WouldCreateCycle`] if the rename would move a
     ///   dataset into its own subtree.
-    /// - [`CatalogError::InvalidPath`] if either path is malformed.
+    /// - [`CatalogError::InvalidPath`] or [`CatalogError::InvalidName`] if
+    ///   either argument or any derived destination is malformed.
     /// - [`CatalogError::ParentNotFound`] if the parent of `new_path`
     ///   does not exist.
     pub fn rename(&mut self, old_path: &str, new_path: &str) -> Result<(), CatalogError> {
@@ -1035,10 +1036,11 @@ impl DatasetCatalog {
             return Err(CatalogError::NotFound);
         }
 
-        // Refuse before mutation if any derived destination is already owned
-        // by an entry outside this atomic rename set.
+        // Reopening validates the full key, including any snapshot suffix
+        // or descendant path. Validate destinations before removing old keys.
         for (old_key, _) in &affected {
             let new_key = replace_prefix(old_key, old_path, new_path);
+            validate_path(&new_key)?;
             if self.tree.contains_key(&new_key)
                 && !affected
                     .iter()
