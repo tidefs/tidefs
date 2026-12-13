@@ -112,6 +112,38 @@ Proof. intros [] [] [] []; simpl; intuition discriminate. Qed.
 Print Assumptions hidden_source_rejects_the_unselected_birth.
 Print Assumptions restored_source_must_be_synced_before_receipts.
 
+(* The selected physical frame, parent and clear-versus-virgin distinction
+   come from raw Store authority. The successor is already tied to the
+   active replacement epoch, roster and exact earlier payload digest. *)
+Module SplitRootReceipt.
+Inductive Choice := Virgin | Old | ExtendsOld | FirstOnCandidate | Other.
+Inductive Write := NoWrite | ToSurvivor | ToCandidate.
+
+Definition finish source candidate exact_roster exact_roots :=
+  if exact_roster && exact_roots then
+    match source, candidate with
+    | ExtendsOld, Virgin => ToCandidate
+    | Old, FirstOnCandidate => ToSurvivor
+    | _, _ => NoWrite
+    end
+  else NoWrite.
+
+Theorem repairs_only_the_lagging_exact_copy : forall s c r p,
+  (finish s c r p = ToCandidate <->
+    s = ExtendsOld /\ c = Virgin /\ r = true /\ p = true) /\
+  (finish s c r p = ToSurvivor <->
+    s = Old /\ c = FirstOnCandidate /\ r = true /\ p = true).
+Proof. intros [] [] [] []; simpl; intuition discriminate. Qed.
+
+Theorem no_new_selection_from_two_unselected_copies : forall r p,
+  finish Old Virgin r p = NoWrite.
+Proof. intros [] []; reflexivity. Qed.
+
+Print Assumptions repairs_only_the_lagging_exact_copy.
+Print Assumptions no_new_selection_from_two_unselected_copies.
+End SplitRootReceipt.
+
+
 
 (* Completion is historical status, not an active handoff. A writer may use
    the normal full-pair checkpoint only on the committed successor roster. *)

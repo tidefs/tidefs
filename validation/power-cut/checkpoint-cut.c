@@ -1011,7 +1011,7 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
         int named_pack = access("/named-pack-selector", F_OK) == 0;
         const char *member = named_pack
             ? (access("/coalesce-selector", F_OK) == 0 ? "/dev/vda1" : "/dev/vdc")
-            : "/dev/vda";
+            : (!access("/cut-rebuild-candidate-selector", F_OK) ? "/dev/vdb" : "/dev/vda");
         if (stat(member, &target) ||
             fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
             _exit(34);
@@ -1026,6 +1026,9 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
             memcpy(&selector_generation, buf, sizeof(selector_generation));
             memcpy(&birth, (const char *)buf + 8, sizeof(birth));
             selector_generation = le64toh(selector_generation);
+            // A blank replacement initializes its zero choice before its first receipt.
+            if (!access("/cut-rebuild-candidate-selector", F_OK) && !selector_generation && !le64toh(birth))
+                return real(fd, buf, count, offset);
             if (!selector_generation || !le64toh(birth)) _exit(35);
             if (named_pack && selector_fd < 0) {
                 unsigned char peer[80], witness[80];
