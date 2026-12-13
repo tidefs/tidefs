@@ -19618,6 +19618,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, sample mounted admission pressure once.**
+Combine inode and global pressure under one governor lock. Drop the
+lock before pruning, then refresh pressure. Check rejection, recovery,
+and ordinary mounted cache hits.
+
 **FUSE skips the diagnostic clock when slow-request reports are off.**
 The [mounted trace](../validation/mounted-ram-admission/README.md#disabled-slow-request-timing)
 counted 1,024 fewer clock calls on 1,024 hits. The read histogram still
