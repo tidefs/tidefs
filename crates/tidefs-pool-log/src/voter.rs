@@ -213,12 +213,19 @@ impl Voter {
         applied: Machine,
         fresh: bool,
     ) -> io::Result<Self> {
+        // OpenRaft 0.9 samples once per engine and checks every 1.5
+        // heartbeats. After a split, keep repeat intervals apart on the
+        // fixed filesystem roster (QuorumCut.filesystem_repeat_gap).
+        let (heartbeat_interval, election_timeout_min) = match (domain.filesystem, node) {
+            (true, 2) => (138, 660),
+            (true, 3) => (150, 500),
+            _ => ([100, 120, 140, 140][node as usize - 1], 420),
+        };
         let config = Config {
-            // OpenRaft 0.9 also uses this interval as the deadline for a
-            // complete TLS AppendEntries, including the follower's durable sync.
-            heartbeat_interval: [100, 120, 140, 140][node as usize - 1],
+            // Also the deadline for a TLS AppendEntries and durable sync.
+            heartbeat_interval,
             enable_elect: node != block_learner::LEARNER || applied.candidate_can_lead(),
-            election_timeout_min: 420,
+            election_timeout_min,
             election_timeout_max: 720,
             max_payload_entries: crate::MAX_BATCH as u64,
             // This log retains every prefix; no snapshot is available to send.

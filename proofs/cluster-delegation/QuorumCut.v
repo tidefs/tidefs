@@ -1,11 +1,29 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List PeanoNat Bool.
+From Stdlib Require Import List PeanoNat Bool Lia.
 Require Import WriteHistory.
 Import ListNotations.
 (* A new round needs two distinct authenticated slots. No delayed response
    from an earlier round counts. Contact is an observation, not an election:
    connected slots need not reply, be up to date, or elect any leader. *)
 Inductive replica := One | Two | Three.
+
+(* OpenRaft 0.9.24, fixed filesystem roster. After a self-vote on a
+   tick, assume regular ticks, no intervening update and no delay for a
+   shorter log. These are intervals, not a bound on election completion. *)
+Definition repeat_campaign (slot : replica) (elapsed : nat) :=
+  let tick := match slot with One => 150 | Two => 207 | Three => 225 end in
+  let low := match slot with One => 420 | Two => 660 | Three => 500 end in
+  exists timeout k, low <= timeout < 720 /\ k * tick < timeout /\
+    timeout <= elapsed /\ elapsed = S k * tick.
+
+Theorem filesystem_repeat_gap a b x y :
+  a <> b -> repeat_campaign a x -> repeat_campaign b y ->
+  x + 72 <= y \/ y + 72 <= x.
+Proof.
+  intros D (u & i & A) (v & j & B).
+  destruct a, b; try congruence; lia.
+Qed.
+
 Definition reachable (cut origin responder:replica) := origin=cut <-> responder=cut.
 Definition fresh (cut origin:replica) (answers:replica->Prop) :=
  (forall r, answers r -> reachable cut origin r) /\

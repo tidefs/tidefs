@@ -115,6 +115,45 @@ surviving journals do not contain exactly the original edit and the one
 new overwrite, if the retained descriptor changes identity or bytes, or
 if a lone voter admits a write.
 
+### Separate repeated filesystem elections
+
+At `tidefs/tidefs@7a9d9abbf`, two survivors can keep voting for themselves
+until the holder runs out of observations. OpenRaft 0.9.24 draws a timeout
+once per engine, not once per term. It checks expiry on a tick every
+`heartbeat_interval * 3 / 2` ms. A committed vote adds a 720 ms lease.
+After a split, each candidate has just updated its vote on a tick. With
+equal logs and no intervening vote update, the next attempt falls on the
+first tick at or past its timeout. For example, voters 1 and 2 can repeat
+at 750 and 720 ms. A difference of 30 ms can disappear while a voter
+persists its vote and opens a new TLS connection.
+
+For filesystem voters only, separate the possible repeat intervals. Keep
+the common lease, the 720 ms exclusive upper bound and the holder's
+[observation budget](#sync-after-a-filesystem-leader-disappears). Leave
+control and block voters alone. Do not trigger an election from a client
+or extend the write deadline.
+
+| Slot | Heartbeat (ms) | Minimum timeout (ms) | Tick (ms) | Repeat after a split (ms) |
+| --- | ---: | ---: | ---: | --- |
+| 1 | 100 | 420 | 150 | 450, 600, 750 |
+| 2 | 138 | 660 | 207 | 828 |
+| 3 | 150 | 500 | 225 | 675, 900 |
+
+[QuorumCut.v](../../../proofs/cluster-delegation/QuorumCut.v) checks a
+minimum 72 ms gap between **intervals** for distinct slots under exact
+ticks. Initial phases, scheduling delays, slower storage and different
+log tips can still change the order or cause another split. No timer
+supplies a vote. Every read still needs a fresh applied majority.
+
+The tradeoff is a potentially later first vote and longer RPC timeouts
+on slots 2 and 3. OpenRaft also uses the heartbeat interval for replication
+and read probes, and the minimum timeout for vote requests. Compare the
+[first mounted write](../../../validation/clustered-filesystem/README.md#time-from-leader-loss-to-commit)
+with the old settings. Check the first sync separately. Reconsider the
+change if repeated splits still cost the first call, if later first votes
+replace those failures, or if a minority serves a request. Check the
+journal history, cold readback and grant return, not just election time.
+
 ### Diagnose a failed mounted write
 
 Two `pwrite` calls can leave identical published journals but different
