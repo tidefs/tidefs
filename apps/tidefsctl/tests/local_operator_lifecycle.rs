@@ -5416,6 +5416,65 @@ fn assert_mounted_raw_overwrite_recycling(member_mib: usize, guard_mib: u64, pag
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, fusectl, findmnt, timeout, mount permissions, and writable TideFS runtime directories"]
+fn mounted_snapshot_extract_can_publish_inside_its_own_mount() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "extract-on-mount");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let file = pool.mount.join("file");
+    let saved = b"snapshot predecessor, not the live file";
+    fs::write(&file, saved).unwrap();
+    File::open(&file).unwrap().sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    let target = format!("{}@saved", pool.name);
+    success(ctl().args(["snapshot", "create", &target]).output().unwrap());
+    fs::write(&file, b"live successor").unwrap();
+
+    // Capture only our mount's kernel connection before a regression can
+    // block lookup in it. Abort it on timeout so the fixture can unwind.
+    let mount = success(
+        Command::new("findmnt")
+            .args(["-nr", "-o", "MAJ:MIN,FSTYPE", "--mountpoint"])
+            .arg(&pool.mount)
+            .output()
+            .unwrap(),
+    );
+    let mount = String::from_utf8(mount).unwrap();
+    let (device, kind) = mount.trim().split_once(' ').unwrap();
+    assert!(kind == "fuse" || kind.starts_with("fuse."));
+    let minor: u32 = device.strip_prefix("0:").unwrap().parse().unwrap();
+    let output = pool.mount.join("extracted");
+    let extract = || {
+        let result = Command::new("timeout")
+            .args(["-k", "2", "12", env!("CARGO_BIN_EXE_tidefsctl")])
+            .args(["snapshot", "extract", &target, "file", "-o"])
+            .arg(&output)
+            .env(KEY, "42".repeat(32))
+            .output()
+            .unwrap();
+        if matches!(result.status.code(), Some(124 | 137)) {
+            fs::write(format!("/sys/fs/fuse/connections/{minor}/abort"), b"1").unwrap();
+            panic!("snapshot output blocked on its own FUSE engine: {result:?}");
+        }
+        result
+    };
+    success(extract());
+    assert_eq!(fs::read(&output).unwrap(), saved);
+    let existing = extract();
+    assert_eq!(existing.status.code(), Some(1), "{existing:?}");
+    assert!(String::from_utf8_lossy(&existing.stderr).contains("requires a new output file"));
+    assert_eq!(fs::read(&output).unwrap(), saved);
+    File::open(&file).unwrap().sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    pool.export();
+    pool.mount_again(&["--read-only"]);
+    assert_eq!(fs::read(file).unwrap(), b"live successor");
+    assert_eq!(fs::read(output).unwrap(), saved);
+    pool.export();
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn mounted_snapshot_extract_leaves_no_output_when_host_space_runs_out() {
     let work = tempfile::tempdir().unwrap();
