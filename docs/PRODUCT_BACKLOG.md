@@ -1398,6 +1398,11 @@ flush on the preceding write would have even less time once the journal
 writes arrive. See the [submission intervals](../validation/mirrored-block-xfstests/README.md#before-the-ordered-journal-commit).
 Keep the existing recovery and ordering rules; this was not a timing pass.
 
+**Taken — session 926a, refuse a corrupt root at the split replacement receipt.**
+After a real selector cut, test that a candidate with a corrupt canonical
+root cannot commit the replacement. Preserve the exact surviving graph and
+use an untouched copy from the same cut to check ordinary rebuild retry.
+
 **Coalescing counts the bytes it will actually pack.** Nine live ranges
 that share one 32 KiB slice now compact on the raw singleton ublk owner,
 even though their logical lengths sum to more than the 256 KiB output cap.
