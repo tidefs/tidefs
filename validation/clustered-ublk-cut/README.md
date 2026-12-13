@@ -1331,6 +1331,32 @@ gate remains open. Do not retry the first cold read to hide the failure.
 | Rejoin trial 2 log | `64278a2ada3980520f4d0facfe33205638fe366aff83dd30dd203dfd93a34a83` |
 | Rejoin trial 2 switch trace | `91f61f2618937af08c4b0a5a03f26bbcfb4be53b51a72b4c98fe2d141869818a` |
 
+### Held recall and split rejoin on 48691e80d
+
+The independently signed receiver for `tidefs/tidefs@48691e80d` passed
+installation against a clean receiver, including all 28 closure paths and
+the local recovery gates. These operator cases used the installed CLI and
+packaged Linux 7.3.8 with built-in ublk and RXE on December 13, 2026 UTC.
+
+| Arm | Observed result |
+| --- | --- |
+| Held source recall, no Raft cut | The first cold direct read verified exact bytes before recall release (0.170 s from hold to release). The switch counted 32 source-to-reader and 2 reader-to-source RXE packets. Both grants returned. |
+| Restore source Raft after warm recovery, trial 1 | The initial warm guard read failed **before** the minority cut. The source reported TLS EOF before sending the frame. The trial did not reach rejoin. |
+| Same sequence, trial 2 | The original descriptor refused the minority read, then recovered the exact warm data. The first cold read failed after the source Raft cut was lifted. The switch dropped no source Raft packet during that cold window. The source reported TLS EOF while establishing the read pair. No exact cold read or handback followed. |
+
+Do not treat the first trial as rejoin evidence or retry the first cold
+read to make the second trial pass. Neither failure identifies why the
+connection closed. Session nine owns the source authority and route check.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Signed install and local recovery log | `faef7d32e43d31770ff2b327e6ca1cd50e1ef92274848b989b8dfca2be5650b8` |
+| Held-recall run | `ee054ed05fff555a8e1fbe4ac9adc7be2a5174997c6619660d719aa330350fd0` |
+| Trial 1 log | `783f7ff480b9cf266d68570649749846dd417bab117c32a537b806c6d5230b9a` |
+| Trial 1 switch trace | `fb28cf87879887045633136287866be5b178516905f5ead1d12054ad2b44df96` |
+| Trial 2 log | `9dd0fc5ee8cea3d946f25e71c7fd508d21c597593996599a40e10d3f60c168b6` |
+| Trial 2 switch trace | `3a1fd72a6756b283563af8116f75ae7921d5da66e3c9fcfbdc5d85267c447cd1` |
+
 ### Check a mixed block with a zero head
 
 Run with `--blocks 2 --source-return --zero-blocks local --mixed-zero-head

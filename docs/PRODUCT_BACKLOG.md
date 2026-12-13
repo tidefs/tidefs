@@ -5052,6 +5052,13 @@ performance are not qualified by this check.
 
 ### Installed first cold read at the Raft rejoin boundary
 
+On [signed `tidefs/tidefs@48691e80d`](../validation/clustered-ublk-cut/README.md#held-recall-and-split-rejoin-on-48691e80d),
+held recall passed. One split-rejoin trial stopped even before the cut: the
+initial warm guard read failed. The other refused the minority read and
+recovered exact warm data on the same descriptor, but its first cold read
+failed after source Raft rejoined. Keep both boundaries in the verification;
+source-side TLS EOF does not identify which authority check failed.
+
 On [signed `91ba456da`](../validation/clustered-ublk-cut/README.md#held-recall-and-split-rejoin-on-91ba456da),
 the separate held-recall case recovered exact bytes and returned both grants.
 The rejoin replay still split: one exact cold read and handback, one failed
