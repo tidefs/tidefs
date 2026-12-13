@@ -289,6 +289,46 @@ justify skipping any verification or predict a throughput gain.
 | First trace log | `f7a5041748d210e77b9d445faa475a974bb0d1ac6a0a8b060c46dd15223e825d` |
 | Second trace log | `85efc015d16316516b3cf11f50a443a7295d9ff36fcd261cc927a1a123673cb6` |
 
+### Compare one vectored allocation read
+
+The experiment at `tidefs/tidefs@d081c475a` reads the indexed header and
+tail of a detached allocation together, without changing the verifier or
+the placement receipt read. The control was `tidefs/tidefs@4e6f46c64`.
+On Linux `7.0.0-44-generic`, the payload phase went from three scalar
+preads to one scalar pread and one vectored pread per request. Total bytes,
+four map preads and six record verification calls were unchanged.
+
+Both builds rejected live damage to the clone's record header, payload
+outside the reply, footer, trailer and placement receipt. A refused
+read left the caller's buffer unchanged and the base volume stayed
+readable. Restoring each byte recovered the clone on the same attachment;
+both working sets matched after reattach.
+
+Three trials rotated zvol, control and candidate, with each arm leading
+once. Both TideFS builds used the same named member. Each reader warmed
+its 512 KiB working set and checked 8,192 direct 4 KiB reads per trial. All 221,184 timed reads matched across the three arms.
+The guest had four vCPUs and 4 GiB RAM. OpenZFS used 2.2.2 userspace and
+the 2.4.1 kernel module. Median IOPS and p95:
+
+| Arm | One reader | Two readers |
+| --- | ---: | ---: |
+| Control | 1,730 / 0.846 ms | 3,195 / 0.917 ms |
+| Vectored read | 1,698 / 0.882 ms | 3,054 / 0.951 ms |
+| OpenZFS zvol | 4,536 / 0.358 ms | 9,277 / 0.359 ms |
+
+The largest deviation from a median was 29.3%, above the 5% gate. These
+timings do not establish a regression or gain. The runtime change remains
+on the experiment branch. It does not reduce bytes or digest work.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Control CLI | `8f1b9179ef0f1548ef085818ca8af82395dc0994e9f044d4c5fad7adad8adf44` |
+| Candidate CLI | `ca92c1397905ebf0419ea4abfcc1ad6669ed4fbe5b45aedf8879c5250843b71f` |
+| Control trace log | `52ba4f4750a5db28a00d136e3b816cb6425f4bed7e96918868d7f94756e0b85a` |
+| Candidate trace log | `a402ae625df94323c20a022f801e7a29051588489fc40b36af3580013eeb2315` |
+| Damage log | `2758bc8d05f099fb9a2658ab2ff124849fb2a9a6668a8cdf3159dc389dbb72de` |
+| Timed comparison log | `ab43389e11214b6acacbee91cb8106446915242cb6f8e4de63bc0fe33dc49f3a` |
+
 ## Compare populated and sparse regions
 
 Add `--sparse-control` to the comparison command to use one named TideFS

@@ -20270,10 +20270,12 @@ Two readers took the Pool mutex slow path on about 2.2% of acquisitions;
 one reader did not take it. Examine payload work before redesigning the
 lock for this workload. No runtime or verification policy changed.
 
-**Taken — Pool cache delivery:** test one vectored member read for an
-eligible detached named-volume payload. Keep full allocation, framing,
-and receipt verification, and leave the map, writer, and recovery paths
-unchanged. Check exact direct reads and corruption refusal on Linux ublk.
+**Not shipped — one vectored read for a detached named-volume allocation.**
+The [Linux ublk comparison](../validation/standalone-zvol-read/README.md#compare-one-vectored-allocation-read)
+removed one member syscall per request but read and verified the same
+whole allocation. Both builds refused live damage. The timed comparison
+exceeded the noise limit and showed no gain. Keep the existing read path;
+address whole-allocation work rather than combining its syscalls.
 
 The [mixed-carrier loss test](../validation/mounted-ram-admission/#verify-shared-admission-with-a-managed-block-reader)
 verified that a fresh ordinary FUSE import took the node RAM slot after a
