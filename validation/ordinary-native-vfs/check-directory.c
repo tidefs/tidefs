@@ -294,6 +294,20 @@ int main(int argc, char **argv)
     const char expected[] = "ordinary named filesystem\n";
     const char *child, *path;
 
+    if (argc == 3 && !strcmp(argv[1], "dirsync")) {
+        /* A fenced mount also fails getattr; don't mask the fsync result. */
+        if (strcmp(argv[2], "fenced"))
+            CHECK(fstat(8, &s) == 0 && S_ISDIR(s.st_mode));
+        int rc = fsync(8);
+        int error = rc < 0 ? errno : 0;
+        fprintf(stderr, "M3:dirsync rc=%d errno=%d (%s)\n", rc, error, strerror(error));
+        if (!strcmp(argv[2], "fenced"))
+            CHECK(rc == -1 && error == EIO);
+        else
+            CHECK(!strcmp(argv[2], "ready") && rc == 0);
+        return 0;
+    }
+
     CHECK(argc == 5);
     int fill = atoi(argv[4]);
     CHECK(fill == 0 || fill == 4 || fill == 5 || fill == 16 || fill == 20 || fill == 36);

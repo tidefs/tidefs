@@ -69,6 +69,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
               'growfault': 'M3:ordinary-growfault-cut',
               'growrepair': 'M3:ordinary-growrepair-cut',
               'dircreate': 'M3:ordinary-dircreate-cut',
+              'dirsync': 'M3:ordinary-dirsync-cut',
               'dirfault': 'M3:ordinary-dirfault-cut',
               'dirrepair': 'M3:ordinary-dirrepair-cut',
               'metasync': 'M3:ordinary-metasync-cut',
@@ -589,6 +590,11 @@ def native_growth(seed):
 
 
 def native_retained_frontier(seed):
+    synced = work / 'dirsync.raw'
+    shutil.copyfile(seed, synced)
+    boot(synced, 'inline', 'dirsync')
+    boot(synced, 'inline', 'frontiercold', 'dirsync-native-fuse')
+    synced.unlink()
     # Normal receipt selector and raw span selector are separate gates.
     # Neither a cold retry nor another publication may follow a mismatch.
     for tag, offset in [('receipt', 282624), ('span', 274432)]:

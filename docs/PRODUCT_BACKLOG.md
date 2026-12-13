@@ -7035,12 +7035,18 @@ The matched ext4 run was 19.01 s. The row still misses its 1.25× limit;
 authenticated incremental filesystem closure and repeated matched baselines
 remain open.
 
-**Taken — session b851, report directory sync on the ordinary native mount.**
-Exercise `fsync` on a directory descriptor after an ordinary native VFS
-namespace edit and after a publication fence. Require the exact acknowledged
-names after a guest cut and no extra member writes from a rejected sync.
-Cover `ordinary_mount` only, not canonical, FUSE, filesystem-wide sync or
-incremental manifest changes.
+**Ordinary native directory sync reports the live writer fence.**
+After a successful namespace edit, `fsync` on a directory descriptor now
+acknowledges the already-published root without writing again. It reports
+`EIO` on a fenced writer instead of acknowledging uncertainty. Read-only
+reopen can sync the admitted directory without writing.
+
+The Linux 7.3.8 test reproduced `EINVAL` before the fix. Seven focused boots
+then verified live and read-only success, `EIO` after each selector fault,
+unchanged member bytes after restoring the injected fault, and exact cold
+native and FUSE readback. The four `NativeDirSync` model checks closed.
+Evidence manifest: `31e9472863f2c63404db11f784bf8b53b389d3c26749fa1d639a51b319ef511d`.
+This does not cover `syncfs` or certify an installed release.
 
 **Native `generic/001` passes but misses the matched ext4 median limit.**
 The Linux 7.3.8 frontier-retention build (`ddb0e6d3e`) passed all six

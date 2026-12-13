@@ -219,11 +219,18 @@ preparebad)
     [ ! -e /sys/class/block/tidefs ]
     $bb sha256sum -c /before
     echo M3:ordinary-named-preparebad-verified;;
-frontier)
+frontier|dirsync)
+    phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb insmod /vfs.ko
     tidefsctl pool import "$p" --owner kernel --range-writes --no-mount --devices "$f"
     tidefsctl filesystem mount "$target" /native --owner kernel --range-writes
     $bb mkdir /native/frontier-first
+    exec 8</native
+    if [ "$phase" = dirsync ]; then
+        /bin/check-directory dirsync ready
+        echo M3:ordinary-dirsync-cut
+        while :; do $bb sleep 1; done
+    fi
     echo M3:frontier-ready
     read -r go
     [ "$go" = damaged ]
@@ -234,6 +241,8 @@ frontier)
     $bb grep -F 'Structure needs cleaning' /first-error
     if $bb mkdir /native/frontier-fenced 2>/second-error; then exit 32; fi
     $bb grep -F 'Input/output error' /second-error
+    /bin/check-directory dirsync fenced
+    exec 8<&-
     $bb umount /native
     echo M3:ordinary-named-frontier-verified;;
 frontiercold)
@@ -242,6 +251,9 @@ frontiercold)
     tidefsctl filesystem mount "$target" /native --owner kernel --read-only
     [ -d /native/frontier-first ]
     [ ! -e /native/frontier-refused ] && [ ! -e /native/frontier-fenced ]
+    exec 8</native
+    /bin/check-directory dirsync ready
+    exec 8<&-
     $bb umount /native
     tidefsctl pool export "$p" --owner kernel
     import

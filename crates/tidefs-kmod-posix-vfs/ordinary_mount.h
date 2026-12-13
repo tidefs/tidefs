@@ -332,7 +332,10 @@ static int tidefs_ordinary_fsync(struct file *file, loff_t start, loff_t end, in
 	if (sb_rdonly(sb))
 		return 0;
 	mutex_lock(&view->io);
-	if (inode->i_private)
+	/* Successful namespace edits already publish their durable root.
+	 * Directory sync checks the live fence, not unrelated file data.
+	 */
+	if (S_ISDIR(inode->i_mode) || inode->i_private)
 		rc = tidefs_ordinary_namespace_ready(view->state);
 	else
 		rc = tidefs_ordinary_fsync_file(view->state, inode->i_ino, datasync != 0);
@@ -537,6 +540,7 @@ static const struct file_operations ordinary_dir_fops = {
 	.llseek = generic_file_llseek,
 	.iterate_shared = tidefs_ordinary_list,
 	.read = generic_read_dir,
+	.fsync = tidefs_ordinary_fsync,
 };
 static const struct file_operations ordinary_file_fops = {
 	.owner = THIS_MODULE,
