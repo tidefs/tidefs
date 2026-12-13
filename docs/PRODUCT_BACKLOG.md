@@ -2866,10 +2866,14 @@ member custody and the exact import claim across `filesystem set --devices`,
 refuse a competing claim without changing bytes, and persist the property
 before clean export. Leave Pool, volume and live setter behavior separate.
 
-**Taken — snajpagent 841f, exact Pool identity during offline export.**
-Carry the UUID chosen by `tidefsctl pool export --devices` into the offline
-claim and opened-label admission. Refuse mismatched media before any export
-write, including with `--force`. Live-owner export stays unchanged.
+**Offline export keeps the selected Pool UUID.** `tidefsctl pool export
+--devices` takes the import claim for the UUID it already selected. It
+rechecks the opened roster against that UUID instead of letting a new scan
+choose a different Pool. The Linux export regression refused mismatched
+media without changing bytes or leaving a claim, with and without `--force`.
+The [loop-device check](../validation/loop-import-overlap/README.md) refused
+overlapping members and exported the adjacent pair. This does not change
+live-owner export or qualify concurrent privileged remapping.
 
 The table tracks evidence and remaining work for the four README modes. A
 result applies to the installed revision and carrier named in its evidence,
