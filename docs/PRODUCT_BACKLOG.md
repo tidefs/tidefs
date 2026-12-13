@@ -1862,6 +1862,12 @@ status reported the same attachment and turn with both former pack keys.
 The original descriptor reused the space. The result is informational and
 clears on a new attachment; it does not authorize retirement.
 
+**Taken — session 926a, anonymous Btrfs device identity in live ublk pack admission.**
+Try Btrfs on the serving volume, including a subvolume or bind alias.
+Check the held mount's actual backing devices before the Pool probes
+it; retain usable independent Btrfs and prior Linux backing checks.
+No on-disk change or general nested-filesystem safety claim.
+
 **Live ublk pack admission follows the loop backing device.**
 [Linux ublk](../validation/pack-power/README.md#refuse-a-loop-backed-pack-directory-on-the-serving-ublk-disk)
 refused ext4 on a loop whose backing file lived on the serving disk.
