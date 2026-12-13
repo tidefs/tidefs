@@ -534,6 +534,44 @@ any uncertain selection. Follow [retirement by physical birth](../proofs/local-r
 for the old targets. Report the new placement only after selection and
 verification; do not rewrite the original scrub result as clean.
 
+#### When can a whole Pool pass?
+
+**Do not combine the last successful command for each dataset.** Today
+[`pool scrub`](../crates/tidefs-local-filesystem/src/vfs_engine_impl.rs)
+checks mounted filesystem content. On a [shared owner with one damaged
+volume copy](../validation/mounted-repair-workers/README.md#one-bad-volume-copy-beside-a-clean-file),
+that check correctly passed while `volume scrub` failed. Keep both
+commands and their exit codes. Name the checked scope in both output
+formats. A future whole-Pool check needs its own explicit request.
+
+1. **Pin one view.** The Pool owner starts one job against a selected
+   catalog and roster. Enumerate the live roots, retained views, shared
+   metadata and recovery dependencies from that selection, including
+   datasets without a mount or attachment. Dispatch each logical walk to
+   its engine. If a parent cannot be walked or an engine only checks
+   logical reads, report incomplete physical coverage.
+2. **Track obligations, not reply counts.** Assign disjoint positions to
+   required checks. Bind replies to the job, view, batch and position.
+   Reuse a physical observation only for identical evidence as above.
+   Repeated success for one position cannot fill another. A terminal
+   failure stays visible regardless of completion order. Preserve known
+   failures even when some checks remain incomplete.
+3. **Bound the work.** Start inline. For a batch of `B` checks use `B`
+   seen bits and a failure flag alongside the work descriptors. Join all
+   workers and account for missing replies before reusing those slots.
+   Retain the batch result and bounded findings. Budget the walk stack,
+   pinned bytes, I/O and worker credits separately. If a remote batch
+   cannot finish, report incomplete rather than dropping a site.
+4. **Pass only after enumeration ends**, every required position has
+   returned and no check failed. A restart without proof of that exact
+   job's progress starts a new check. Neither a repair nor a new write
+   can change what passed on the pinned view.
+
+[PartialScrub.v](../proofs/local-root/PartialScrub.v) checks the pass rule
+(`WalkCoverage.full_walk`) and proves that combining completed disjoint
+batches preserves it (`retire_wave`). The model assumes correct routing
+and enumeration. It does not prove that the walks visit every dependency.
+
 ## Find targets without scanning the fleet
 
 The [planner](../crates/tidefs-placement-planner/src/lib.rs) currently builds

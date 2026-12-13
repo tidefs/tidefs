@@ -730,9 +730,12 @@ evidence that it used combined file preparation.
      volume check beside it, then repair and reopen. Check both formats,
      a late result for the old root and unknown coverage after restart.
      Compare status cost with and without retained observations.
-     **Taken — session six:** check the reverse case on one mounted
-     mirror: damage a named ublk payload and compare installed Pool and
-     volume scrubs. Specify the limit of a combined result. No runtime edits.
+     **Whole-Pool verification:** keep [the two scoped results](../validation/mounted-repair-workers/README.md#one-bad-volume-copy-beside-a-clean-file)
+     distinct. Test the [combined check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#when-can-a-whole-pool-pass)
+     with the named volume attached and detached. Duplicate a file result,
+     omit a volume result, then deliver it after slot reuse. Require no
+     false pass. Compare inline and parallel scans for findings, peak
+     pinned space and foreground file sync and volume FLUSH latency.
    - **Catalog and encoders:** replace the Pool data-policy override across
      create, write, receipt, scrub, repair and recovery. Extend [named
      identity](../validation/local-dataset-identity/README.md) with a copied

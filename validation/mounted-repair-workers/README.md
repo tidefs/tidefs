@@ -74,3 +74,31 @@ SHA-256 of installed CLI, no-request control log and status log:
 `a18dc97aceb4e08aec428165e88d896a3eb272feac384d9e827b4b3f580ef031`,
 `edf44d8ca7aa83d712b9e82831e787cfa7f52a1fdf9ba3de932b10ec5572f589`,
 `b10b3c9ef3ac9bbc24d895e78d668bdb91014c1b9a3aeab2f0010d437a51a30e`.
+
+## One bad volume copy beside a clean file
+
+On the same installed CLI, `pool scrub` exited **0** with three clean
+blocks while `volume scrub` exited **1** with a mirror target error.
+Both text and JSON agreed. `pool status` reported two present members
+and `Online`. This follows the [documented scopes](../../README.md):
+the mounted file check does not cover the attached volume.
+
+This separate diagnostic used the [named ublk setup](../local-volume-snapshot-identity/run.py)
+on Linux `7.0.0-44-generic`. To repeat on disposable images:
+
+1. Use two fresh 128 MiB file members with `replicated=2`. Sync a 256 KiB
+   file through FUSE and a distinct 4 KiB page at offset zero through
+   an 8 MiB named volume. Detach, export, import and reattach. Require
+   both scrubs to pass before injecting damage.
+2. Find the unique page on each image. Flip one bit at byte 611 on the
+   first member and sync. Run `pool scrub` then `volume scrub` with the
+   disk still attached. Repeat on fresh images with the second member
+   damaged and the commands reversed. Both times the damaged image hashes
+   stayed unchanged across the checks. Neither command attempted repair.
+3. Undo the injected byte change and verify both original image hashes.
+   Both scrubs passed again. After another export and import the file,
+   page and following zero page matched. This was not a repair test.
+
+Log SHA-256, first and second member faults respectively:
+`4703a0991cd6cdd9263c185c1d0c403fc73c634a6b9795e3563b168e6312adf5`,
+`544e39f88760db24860868688141c66481bb97431b7e5deccf2775cc79837453`.

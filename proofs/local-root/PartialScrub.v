@@ -65,3 +65,58 @@ Proof. reflexivity. Qed.
 
 Print Assumptions verified_enough.
 Print Assumptions possibly_enough.
+
+(* One pinned job. The owner maps each authenticated terminal reply to
+   its exact obligation, not just a dataset name. A wave can be retired
+   only after all its workers have joined. A failed reply stays failed. *)
+Module WalkCoverage.
+Definition reply := (nat * bool)%type.
+Definition seen (rs : list reply) k := existsb (Nat.eqb k) (map fst rs).
+Definition passes sealed need rs :=
+  sealed && forallb snd rs && forallb (seen rs) need.
+
+Lemma seen_exact rs k : seen rs k = true <-> In k (map fst rs).
+Proof.
+  unfold seen. rewrite existsb_exists. split.
+  - intros [j [J E]]. apply Nat.eqb_eq in E. now subst.
+  - intro H. exists k. split; [exact H|apply Nat.eqb_refl].
+Qed.
+
+Theorem full_walk sealed need rs : passes sealed need rs = true <->
+  sealed = true /\ (forall r, In r rs -> snd r = true) /\ incl need (map fst rs).
+Proof.
+  unfold passes, incl. rewrite !andb_true_iff, !forallb_forall.
+  setoid_rewrite seen_exact. tauto.
+Qed.
+
+(* With disjoint assignments and no cross-wave replies, the owner can
+   fold a joined wave to one pass bit without keeping its slot array. *)
+Theorem retire_wave left right a b :
+  (forall k, In k left -> ~ In k right) ->
+  incl (map fst a) left -> incl (map fst b) right ->
+  passes true (left ++ right) (a ++ b) = (passes true left a && passes true right b).
+Proof.
+  intros Apart A B. apply eq_true_iff_eq. rewrite andb_true_iff, !full_walk, map_app.
+  split.
+  - intros [_ [Clean All]]. split; split; try reflexivity; split.
+    + intros r R. apply Clean, in_or_app. now left.
+    + intros k K. specialize (All k (in_or_app _ _ _ (or_introl K))).
+      apply in_app_iff in All as [L|R]; [exact L|]. exfalso. now apply (Apart k K), B.
+    + intros r R. apply Clean, in_or_app. now right.
+    + intros k K. specialize (All k (in_or_app _ _ _ (or_intror K))).
+      apply in_app_iff in All as [L|R]; [|exact R]. exfalso. exact (Apart k (A k L) K).
+  - intros [[_ [X L]] [_ [Y R]]]. split; [reflexivity|]. split.
+    + intros r H. apply in_app_iff in H as [H|H]; auto.
+    + intros k H. apply in_or_app. apply in_app_iff in H as [H|H]; auto.
+Qed.
+
+Example file_alone_does_not_cover_volume :
+  passes true [0] [(0,true)] = true /\
+  passes true [0;1] [(0,true);(0,true)] = false /\
+  passes true [0;1] [(1,false);(0,true);(1,true)] = false /\
+  passes false [0;1] [(0,true);(1,true)] = false.
+Proof. repeat split; reflexivity. Qed.
+End WalkCoverage.
+
+Print Assumptions WalkCoverage.full_walk.
+Print Assumptions WalkCoverage.retire_wave.
