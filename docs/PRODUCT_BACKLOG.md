@@ -3607,9 +3607,12 @@ receipt. The command now reports both UUIDs and returns no receipt. Explicit
 devices still select either owner, and name-only import works after one
 owner exports.
 
-**Taken — snajpagent bb61, unique live owner for name-only Pool property commands.**
-Refuse `pool get`, `set`, and `list-props` when two reachable Pools share a
-name. Keep explicit-device property commands bound to the selected UUID.
+**Name-only Pool property commands require one reachable Pool UUID.**
+On Linux, `pool set` previously changed a property on one of two live Pools
+with the same name. `pool get`, `set`, and `list-props` now report both UUIDs
+without reading or changing either Pool's properties. Explicit devices
+still select either owner. Name-only property commands work again after
+one owner exports.
 
 **Background Pool import honors `--no-mount` when reusing an owner.**
 On Linux, this request previously returned success while the root was
