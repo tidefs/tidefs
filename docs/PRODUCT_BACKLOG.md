@@ -16349,9 +16349,15 @@ barrier cleared the target inode's markers but not the unrelated inode's.
 This does not park the production callback. Integrated Linux run log
 SHA-256: `b566bdf5eabc6fd6c65af4a64fa649f9681df976e3b376233654a92d8ea6da60`.
 
-**Taken — snajpagent, exercise adapter dirty ownership on mounted selector refusal.**
-Use the real synchronous FUSE callback and the existing Pool root-sync
-fault. Check the client error, preserved dirty cache, and reopen fence.
+**Mounted FUSE retains the dirty page after a Pool root-sync failure.**
+On a file-backed singleton, a write through a hard-link alias followed by
+`fsync` on the original handle reached the existing root-sync fault. The
+client received `EIO`, the mounted owner kept its prior committed pointer
+and required reopen, and the adapter kept the dirty page through retry and
+teardown. This checks live failure handling, not the result of a cold
+import after uncertain publication. All 19 mounted sync smoke tests passed.
+Linux run log SHA-256:
+`f4dfda9d77fd1c309aa38b04285addb5cceb60a56bccf909522700c4aadbd506`.
 
 **A clean `noatime` direct read can bypass the held Pool owner.**
 On a Linux file-backed singleton, the normal VFS engine returned all
