@@ -12988,28 +12988,23 @@ opening devices; mounted owners also refuse limits sent by older clients.
 The [installed live and offline checks](../validation/mounted-volume-preparation/README.md#pool-integrity-check-limits)
 passed without limits, and offline inspection left the member unchanged.
 
-**Taken — snajpagent deeb, recovery diagnostic disagrees with reopen.**
-Make the filesystem development recovery probe report the same canonical
-selection as the real reopen for a committed file followed by an unselected
-raw candidate. Keep damaged selected checkpoints fail-closed. Scope this to
-`crates/tidefs-local-filesystem` diagnostics and their affected regression;
-the installed `pool integrity-check` carrier and audit counters are separate.
-The
-`invalid_transaction_manifest_makes_newer_root_candidate_unselectable`
-fixture retains its committed file and excludes the unselected raw
-candidate on open, but the separate root-slot probe reports
-`ExplicitIntegrityOrMediaError`. The same assertion fails on the unmodified
-`d894885` baseline and the metadata-index candidate. Check the probe's raw
-slot versus canonical typed-root authority before changing the expectation;
-never authorize fallback past a damaged selected Pool checkpoint. The healthy
-`transaction_manifest_is_written_and_validated_without_repair` test also
-reports `EmptyStore` through the public audit on both `4718071` and `8d286ca`.
-Treat that as a diagnostic authority mismatch, not evidence that the actual
-mounted readback failed. Both diagnostics still reproduce on `146ce4aaa`
-(log SHA-256 `9bd676621f5417929fdeb600f4e25eea8f16966721445d36dd07b8f5b962cc06`).
-The installed live and offline `pool integrity-check` paths already use
-the selected canonical typed root, not these development diagnostics.
-Keep the development probe and crash-matrix mismatch open separately.
+**The cold filesystem recovery probe reports the selected canonical root.**
+It opens the development Pool read-only. In the Linux fixture, a newer
+unselected raw candidate with an invalid manifest or link count no longer
+masks the verified committed generation. A malformed selected manifest
+still refused the probe and reopen; the probe left the member unchanged.
+The [model](../proofs/local-root/CanonicalRecoveryProbe.v) checks that only a
+verified selection can authorize success. The installed live and offline
+`pool integrity-check` paths were not changed.
+
+**Open — recovery audit and crash-matrix diagnostics.** The healthy
+`transaction_manifest_is_written_and_validated_without_repair` test reported
+`EmptyStore` on `146ce4aaa` although mounted readback succeeded. The
+real-directory crash matrix and the raw-slots-only reopen assertion remain
+red on both the original and the cold-probe candidate. The matrix still
+stages raw slot boundaries that do not select a canonical Pool checkpoint.
+Move its cut points to the actual publication boundaries before using it as
+a release check. The mounted owner audit was not changed.
 
 For sequential closes, reuse the exact dataset/inode/version/size predecessor
 layout within one exclusive patch rewrite: planning, replacement accounting,
