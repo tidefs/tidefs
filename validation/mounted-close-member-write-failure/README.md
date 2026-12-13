@@ -49,3 +49,39 @@ was 5,762 bytes. Both cut modes returned `ECONNABORTED` to the caller.
 | Stock TideFS revision | `tidefs/tidefs@1fdea4732` |
 | Stock CLI SHA-256 | `f79d9b8cfa93e6e482c26264e0f32a036006777c006165559952dbceb074a1e5` |
 | Mounted SSD log SHA-256 | `6565d8775c88c42091aa91f2a2e615893102ced9159eb6c9d416fa7228099b5b` |
+
+
+## An ordinary close blocks the mount dispatcher
+
+A test on the stock Linux build held `fdatasync` at the ordinary dirty
+file's `FLUSH`. The probe required a successful append containing the
+exact target marker on the expected member descriptor. It did not
+replace a successful sync with a synthetic one. A preopened direct read
+and a preopened buffered write targeted two different files on the same
+mount. During the hold, both callers waited in `__fuse_simple_request`.
+The owner did not receive their `READ` and `WRITE` messages from
+`/dev/fuse` until release. A second Pool on another member completed its
+write, close, file sync and directory sync during the hold.
+
+| Ending | Observed twice |
+| --- | --- |
+| Release the barrier | Close and both same-mount requests completed. After explicit sync and owner kill, read-only reopens matched both new files, the guard, and the peer Pool's acknowledged file. |
+| Kill the owner before entering libc's `fdatasync` | Target close did not acknowledge. The guard stayed exact, the target and other file stayed empty, and the peer Pool recovered its acknowledged bytes. |
+
+Both Pools used ordinary FUSE with fresh preallocated 512 MiB file
+members on disposable ext4. Each read-only recovery check verified the
+exact names and bytes twice. This is a process-cut control. The two
+stock owners had separate dispatchers, not host-wide pools. The control
+establishes where the same-mount wait starts; it does not qualify a
+worker route, measure a speedup, or establish power-loss durability.
+The [private buffered-close trial](../source-tree-slice/README.md)
+used a different allocation path and cannot replace this stock control.
+
+| Input | Revision or SHA-256 |
+| --- | --- |
+| Stock source | `c65ae90da07d5e7b2bf4b72d3afb20d439870025` |
+| CLI | `41822eee300057f7cba16e151816550de5fcc058a588c537d3afa9398e8255fd` |
+| Guest kernel | `7.0.0-44-generic` |
+| Linux probe | `f1aa44361854562e5e81706770629ec720d3ffa0d131ca2eb48eaf069040b14b` |
+| First release/cut pair | `37d44e523080a6e04c94587314f1146db96336de683b6e9f6ac541e52045758e` |
+| Second release/cut pair | `9f302f51a96a84313274ede4aae252a929e546bf00f733fdaec47c8a67d523cf` |

@@ -388,6 +388,15 @@ Attribution run log SHA-256:
 
 ### Preserve the close failure boundary before moving the seal
 
+The [stock held-close control](../../validation/mounted-close-member-write-failure/README.md#an-ordinary-close-blocks-the-mount-dispatcher)
+found both an unrelated `READ` and a `WRITE` queued in the kernel while
+`FLUSH` waited at the member barrier. The same owner received both only
+after release. A separate Pool wrote and synced during the hold. A
+candidate must free the receive loop before waiting, as well as avoiding
+the engine and Pool owner locks across that wait. Cross-Pool progress
+alone is not evidence that the carrier shares workers or that one mount
+can use two lanes.
+
 On the SSD archive, 2,495 member sync calls came from sealing content
 and its manifest inside `FLUSH`. The explicit sync phase issued five.
 Ready-close grouping cannot remove the serial wait on this workload.
