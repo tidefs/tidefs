@@ -19,6 +19,8 @@ use tidefs_types_pool_label_core::{
     PoolState, POOL_LABEL_SIZE,
 };
 
+pub mod writer;
+
 type Result<T> = std::result::Result<T, ImportError>;
 
 fn refusal(msg: impl Into<String>) -> ImportError {

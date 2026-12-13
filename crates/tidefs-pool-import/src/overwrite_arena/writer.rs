@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! One admitted arena writer reserves whole grains and publication credit.
+//! A worker holds only the positioned operation and exact import custody.
+
+use super::{refusal, AdmittedMember, Birth, Locator, MappingKey, RecoveredState, Result};
+use std::{collections::BTreeSet, fs::File, io, os::unix::fs::FileExt, sync::Arc};
+use tidefs_canonical_frame::overwrite_arena::{Choice, ARENA_SLOTS, GRAIN_BYTES};
+
+const WRITE_PAGES: usize = 46;
+const CONTROL_FLOOR: usize = 20;
+const RETIREMENT_LIMIT: usize = 128;
+const OUTSTANDING: usize = 2;
+
+pub struct Writer {
+    member: AdmittedMember,
+    choice: Choice,
+    state: RecoveredState,
+    free: BTreeSet<u64>,
+    owner: Arc<()>,
+    next_sequence: u64,
+    pending: [Option<Reservation>; OUTSTANDING],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Grant {
+    mapping: MappingKey,
+    predecessor: Locator,
+    grain: u64,
+    birth: Birth,
+}
+
+struct Reservation {
+    grant: Grant,
+    state: PlacementState,
+}
+
+enum PlacementState {
+    Issued,
+    Placed([u8; 32]),
+}
+
+/// Move this into the host WRITE service. Neither this request nor its
+/// completion can allocate a new range or publish a root.
+#[must_use = "run or cancel this placement and return its terminal completion"]
+pub struct Placement {
+    member: File,
+    custody: File,
+    owner: Arc<()>,
+    grant: Grant,
+    offset: u64,
+    input: Box<[u8]>,
+}
+
+#[must_use = "the Pool owner must collect this terminal completion"]
+pub struct Completion {
+    _custody: File,
+    owner: Arc<()>,
+    grant: Grant,
+    outcome: io::Result<Option<[u8; 32]>>,
+}
+
+impl Placement {
+    pub fn run(self) -> Completion {
+        let written = self.member.write_all_at(&self.input, self.offset)
+            .map(|()| Some(*blake3::hash(&self.input).as_bytes()));
+        self.complete(written)
+    }
+
+    pub fn cancel(self) -> Completion {
+        self.complete(Ok(None))
+    }
+
+    fn complete(self, outcome: io::Result<Option<[u8; 32]>>) -> Completion {
+        Completion { _custody: self.custody, owner: self.owner, grant: self.grant, outcome }
+    }
+}
+
+impl Writer {
+    /// Enter a new epoch on an already admitted descriptor. In case of
+    /// failure the caller still owns the claim and must tear down admission.
+    pub fn start(member: &mut Option<AdmittedMember>, key: &[u8; 32]) -> Result<Self> {
+        let admitted = member.as_mut().ok_or_else(|| refusal("no arena import claim"))?;
+        let epoch = admitted.begin_writable_epoch(key)?;
+        let free = (0..admitted.geometry().grains())
+            .filter(|grain| !epoch.state.ranges.contains_key(grain)).collect();
+        Ok(Self {
+            member: member.take().expect("writable epoch has its import claim"),
+            choice: epoch.choice, state: epoch.state, free, owner: Arc::new(()),
+            next_sequence: 1, pending: [None, None],
+        })
+    }
+
+    pub fn state(&self) -> &RecoveredState { &self.state }
+
+    /// Accept only a supported edit with one grain, one completion slot,
+    /// a retirement row, and worst-case COW pages, excluding control floors.
+    pub fn reserve(&mut self, mapping: MappingKey, input: Box<[u8]>) -> Result<Option<Placement>> {
+        if input.len() as u64 != GRAIN_BYTES {
+            return Err(refusal("arena overwrite requires one full grain"));
+        }
+        let predecessor = *self.state.live.mappings.get(&mapping)
+            .ok_or_else(|| refusal("arena overwrite requires an allocated file grain"))?;
+        let Some(index) = self.pending.iter().position(Option::is_none) else { return Ok(None); };
+        let pending = self.pending.iter().flatten();
+        if pending.clone().any(|entry| entry.grant.mapping.0 == mapping.0) { return Ok(None); }
+        let reserved = pending.count();
+        if self.state.retired.len() + reserved >= RETIREMENT_LIMIT
+            || ARENA_SLOTS as usize - self.state.pages.len() < (reserved + 1) * WRITE_PAGES + CONTROL_FLOOR
+        { return Ok(None); }
+        let Some(&grain) = self.free.first() else { return Ok(None); };
+        if self.state.ranges.contains_key(&grain) {
+            return Err(refusal("arena free-space summary disagrees with the selected range map"));
+        }
+        let offset = self.member.geometry().data_offset(grain).expect("bounded free grain");
+        let custody = self.member.retain_member_io()?;
+        let member = self.member.member().try_clone().map_err(|error| refusal(format!("retain arena member: {error}")))?;
+        let birth = (self.choice.root.epoch, self.next_sequence);
+        self.next_sequence = self.next_sequence.checked_add(1).ok_or_else(|| refusal("arena birth sequence exhausted"))?;
+        let grant = Grant { mapping, predecessor, grain, birth };
+        self.free.remove(&grain);
+        self.pending[index] = Some(Reservation { grant, state: PlacementState::Issued });
+        Ok(Some(Placement { member, custody, owner: Arc::clone(&self.owner), grant, offset, input }))
+    }
+
+    /// Collect exactly one issued operation. Successful transfer is still
+    /// unselected and unsealed; `fsync` must publish before acknowledging it.
+    pub fn collect(&mut self, completion: Completion) -> Result<Option<Locator>> {
+        if !Arc::ptr_eq(&completion.owner, &self.owner) {
+            return Err(refusal("arena completion belongs to another import owner"));
+        }
+        let entry = self.pending.iter_mut().find(|entry| entry.as_ref().is_some_and(|entry|
+            entry.grant == completion.grant && matches!(entry.state, PlacementState::Issued)))
+            .ok_or_else(|| refusal("arena completion does not match an issued placement"))?;
+        let grant = completion.grant;
+        if let Ok(Some(digest)) = completion.outcome {
+            entry.as_mut().expect("issued placement").state = PlacementState::Placed(digest);
+            return Ok(Some(Locator { grain: grant.grain, birth: grant.birth, digest }));
+        }
+        // A cancelled or failed positioned operation is terminal. Its
+        // destination was free in every selected view and remains invisible.
+        *entry = None;
+        self.free.insert(grant.grain);
+        completion.outcome.map(|_| None).map_err(|error| refusal(format!("place arena grain: {error}")))
+    }
+
+    /// Abandon a completed but unpublished edit. Issued work retains its
+    /// claim until terminal collection, even if its caller already left.
+    pub fn discard(&mut self, mapping: MappingKey, placed: Locator) -> Result<()> {
+        let entry = self.pending.iter_mut().find(|entry| entry.as_ref().is_some_and(|entry|
+            entry.grant.mapping == mapping && entry.grant.birth == placed.birth && entry.grant.grain == placed.grain
+            && matches!(entry.state, PlacementState::Placed(digest) if digest == placed.digest)))
+            .ok_or_else(|| refusal("arena discard does not match a completed placement"))?;
+        *entry = None;
+        self.free.insert(placed.grain);
+        Ok(())
+    }
+
+    pub fn export(self) -> Result<()> { self.member.export() }
+}
