@@ -19577,6 +19577,10 @@ also kept an earlier dirty write on the same inode through refusal and
 reopen, and admitted the extension after deleting the snapshot. No new cache
 admission policy or performance claim.
 
+**Taken — Pool cache delivery:** measure whether a bounded retained-root allocation
+cache can check current and snapshot content capacity without rebuilding a tree
+on a hit. Match exact refusals and reopen bytes through Linux FUSE against `master`.
+
 **Experimental — account for retained-root allocation summaries in mounted inode RAM.**
 `tidefs/tidefs@e3dc6e5f9` on `experiment/retained-root-allocation-ram`
 charges the snapshot root list and allocation rows to the mounted dataset.
