@@ -608,7 +608,7 @@ impl<'a> Request<'a> {
                 let target: u64 = x.unique().into();
                 let _signalled = se.signal_abort(target);
                 #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
-                if se.test_interrupt_fsync && _signalled {
+                if se.test_interrupt_parked_io && _signalled {
                     return Ok(None);
                 }
                 return Err(Errno::EAGAIN);
@@ -736,6 +736,10 @@ impl<'a> Request<'a> {
                 );
             }
             ll::Operation::Write(x) => {
+                #[cfg(not(all(target_os = "linux", feature = "test-receive-gate")))]
+                let reply = self.reply();
+                #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
+                let reply = self.test_interruptible_reply(se);
                 se.filesystem.write(
                     self,
                     self.request.nodeid().into(),
@@ -745,7 +749,7 @@ impl<'a> Request<'a> {
                     x.write_flags(),
                     x.flags(),
                     x.lock_owner().map(|l| l.into()),
-                    self.reply(),
+                    reply,
                 );
             }
             ll::Operation::Flush(x) => {
@@ -772,16 +776,7 @@ impl<'a> Request<'a> {
                 #[cfg(not(all(target_os = "linux", feature = "test-receive-gate")))]
                 let reply = self.reply();
                 #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
-                let reply = if se.test_interrupt_fsync {
-                    let unique = self.unique();
-                    self.attach_abort(se.register_abort(unique));
-                    Reply::new(
-                        unique,
-                        AbortClearingReplySender::new(self.ch.clone(), se.abort_registry(), unique),
-                    )
-                } else {
-                    self.reply()
-                };
+                let reply = self.test_interruptible_reply(se);
                 se.filesystem.fsync(
                     self,
                     self.request.nodeid().into(),
@@ -1103,6 +1098,16 @@ impl<'a> Request<'a> {
 
     /// Create a reply object for this request that can be passed to the filesystem
     /// implementation and makes sure that a request is replied exactly once
+    #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
+    fn test_interruptible_reply<T: Reply + From<ReplyBuilder>>(&self, se: &mut DispatchState<impl Filesystem>) -> T {
+        if !se.test_interrupt_parked_io {
+            return self.reply();
+        }
+        let unique = self.unique();
+        self.attach_abort(se.register_abort(unique));
+        Reply::new(unique, AbortClearingReplySender::new(self.ch.clone(), se.abort_registry(), unique))
+    }
+
     fn reply<T: From<ReplyBuilder>>(&self) -> T {
         ReplyBuilder::from_request(self.request.unique(), self.ch.clone()).into()
     }
