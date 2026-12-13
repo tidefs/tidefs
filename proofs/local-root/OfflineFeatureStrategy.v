@@ -27,3 +27,21 @@ Theorem no_strategy_edits_cannot_activate_a_writer claim :
 Proof. reflexivity. Qed.
 
 Print Assumptions no_strategy_edits_cannot_activate_a_writer.
+
+(* On an already mounted owner, a rejected plan must retain the previous
+   visible values as well as avoiding publication. This does not model an
+   I/O error after an accepted plan reaches persistence. *)
+Definition install_staged_flags {Flags : Type} (previous proposed : Flags)
+    (accepted_steps : list bool) :=
+  if forallb (fun step => step) accepted_steps then proposed else previous.
+
+Theorem rejected_live_strategy_keeps_visible_flags {Flags : Type}
+    (previous proposed : Flags) steps :
+  In false steps -> install_staged_flags previous proposed steps = previous.
+Proof.
+  intros rejected. unfold install_staged_flags.
+  pose proof (rejected_step_refuses_the_whole_strategy true steps rejected) as refusal.
+  cbn in refusal. rewrite refusal. reflexivity.
+Qed.
+
+Print Assumptions rejected_live_strategy_keeps_visible_flags.

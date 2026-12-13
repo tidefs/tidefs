@@ -2174,7 +2174,9 @@ impl VfsLocalFileSystem {
             Err(err) => return live_admin_error(1, err),
         };
 
-        let mut changed = false;
+        // A later rejection must not leave the live owner's flags partially
+        // changed. Only install the candidate after every edit succeeds.
+        let mut candidate = fs.feature_flags().clone();
         let mut out = Vec::new();
 
         for feature_str in enable.iter().map(String::as_str).map(str::trim) {
@@ -2197,21 +2199,11 @@ impl VfsLocalFileSystem {
                     ),
                 );
             }
-            let enable_result = match fs.feature_flags_mut() {
-                Ok(flags) => flags.enable_feature_with_prereqs(feature, feature_class),
-                Err(err) => {
-                    return live_admin_error(
-                        1,
-                        format!("filesystem set-strategy: mutation requires reopen: {err}"),
-                    )
-                }
-            };
-            match enable_result {
+            match candidate.enable_feature_with_prereqs(feature, feature_class) {
                 Ok(()) => {
                     out.push(format!(
                         "enabled feature '{feature_str}' (class: {feature_class})"
                     ));
-                    changed = true;
                 }
                 Err(err) => {
                     return live_admin_error(
@@ -2234,19 +2226,9 @@ impl VfsLocalFileSystem {
                     ),
                 );
             };
-            let disable_result = match fs.feature_flags_mut() {
-                Ok(flags) => flags.disable_feature(&feature),
-                Err(err) => {
-                    return live_admin_error(
-                        1,
-                        format!("filesystem set-strategy: mutation requires reopen: {err}"),
-                    )
-                }
-            };
-            match disable_result {
+            match candidate.disable_feature(&feature) {
                 Ok(()) => {
                     out.push(format!("disabled feature '{feature_str}'"));
-                    changed = true;
                 }
                 Err(err) => {
                     return live_admin_error(
@@ -2259,7 +2241,14 @@ impl VfsLocalFileSystem {
             }
         }
 
-        if changed {
+        if !out.is_empty() {
+            match fs.feature_flags_mut() {
+                Ok(flags) => *flags = candidate,
+                Err(err) => return live_admin_error(
+                    1,
+                    format!("filesystem set-strategy: mutation requires reopen: {err}"),
+                ),
+            }
             if let Err(err) = fs.persist_feature_flags() {
                 return live_admin_error(
                     1,
