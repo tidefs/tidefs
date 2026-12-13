@@ -956,12 +956,51 @@ Keep large name values out of the hot ID leaves too. Check the [two indexes](bou
 under the same selected parent. Never let a cached name page supply the
 policy for a different dataset incarnation.
 
-Compare the two encodings on the same recent mix of syncs and catalog
-edits. Charge each distinct dirty page and its path once per publication,
-including placement, receipts, splits and retirement. Compare the saving
-with the cost of [conversion](#switch-without-splitting-authority) over a
-bounded interval. Require a sustained margin to switch for cost. If the
-next edit cannot fit, fund the split before admission or refuse the edit.
+#### Count shared pages once per publication
+
+Consider a two-level tree with no split or merge. Publishing edits to two
+different leaves together writes three pages. Publishing one generation
+per sync writes four: each generation has its own parent. Summing both
+paths overprices the first case. Taking their union across a measurement
+window underprices the second. Preserve the actual publication boundaries
+when comparing inline and paged costs. Do not infer them from sync counts.
+
+For each tree in one proposed successor, use the [ordered cursor](bounded-metadata-publication.md#publish-the-changed-paths):
+
+1. Plan splits and redistribution first. Use the **output** key intervals.
+   Visit every changed leaf in order, including siblings rebuilt without
+   a caller edit. Carry one key per visited leaf and its path of dirty
+   pages. Charge removals, empty trees and any output outside those paths
+   separately. Discard the count if the parent or plan changes.
+2. Walk the path from leaf to root. Charge a page when the next key is
+   at or beyond its exclusive upper bound. On the final path charge all
+   remaining pages. Use the page's actual encoded length and protection
+   on each target. Start afresh for each index and publication. A worker
+   boundary is not the end of the stream: pass the next key across it or
+   merge the ordered runs before counting.
+3. Check the order and ranges before using the quote. For keys 0 and 1
+   in separate leaves, processing 1 then 0 skips the leaf for key 1
+   because 0 is below its upper bound. Sort unordered edits within the work
+   budget, preserving same-key order. If exact coverage is unknown, keep
+   the legal incumbent or reserve a checked worst case for a required
+   change. Reject invalid tree structure.
+
+For `k` ordered paths of height at most `h`, allow `O(k × h)` boundary
+comparisons and `O(h)` cursor slots. No set of all changed pages is
+needed. [PathCost.emit_exact](../../proofs/local-root/CatalogDelta.v)
+proves that this emits the same pages as keeping the last occurrence of
+each page across the paths. It assumes each path visits a page exactly
+once if its interval covers that key and never otherwise. It does not
+prove the planner found every changed page. An independent check matched
+a set per publication in all 450,036 cases: zero to four visits over five
+keys, every split into publications and 81 three-level layouts. Each gap
+separated leaves, separated parents too, or stayed in the same leaf.
+
+Include placement receipts, [conversion](#switch-without-splitting-authority)
+and retirement in the comparison. Charge aborted attempts separately.
+Use the [shared switching rule](#control-the-total-cost-not-one-counter):
+fewer root bytes alone cannot justify a change. If the next edit cannot
+fit, fund the split before admission or refuse the edit.
 Repeat with short names, large properties, renames and concurrent policy
 changes. Reject a paged plan that still rewrites the idle names on data
 sync or moves the same work to a full scan on each read. Compare both

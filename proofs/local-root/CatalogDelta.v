@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith List Lia.
+From Stdlib Require Import Arith List Lia Sorting.Sorted.
 Import ListNotations.
 
 (* One-to-one catalog bindings, NOT filesystem hard links. A key denotes
@@ -103,3 +103,72 @@ Proof. unfold fits, summary, join. cbn [fst snd fold_right]. lia. Qed.
 Print Assumptions check_exact.
 Print Assumptions summary_exact.
 Print Assumptions combine_children.
+
+Module PathCost.
+(* One proposed tree in one publication. Keys are order ranks, not hashes.
+   A path lists dirty output pages leaf first. Page identities are local
+   to this plan. Only the next key and upper fences are needed at run time. *)
+Section Plan.
+Variable path : nat -> list nat.
+Variable lo hi : nat -> nat.
+Definition valid k := NoDup (path k) /\
+  forall p, In p (path k) <-> lo p <= k < hi p.
+
+Definition closes (rest : list nat) p :=
+  match rest with [] => true | j :: _ => hi p <=? j end.
+Fixpoint emit (keys : list nat) :=
+  match keys with
+  | [] => []
+  | k :: rest => filter (closes rest) (path k) ++ emit rest
+  end.
+
+Lemma last_visit k rest p : StronglySorted le (k :: rest) ->
+  Forall valid (k :: rest) -> In p (path k) ->
+  (closes rest p = true <-> ~ In p (flat_map path rest)).
+Proof.
+  intros S V P. destruct rest as [|j rest]; [simpl; tauto|].
+  rewrite Forall_forall in V. destruct (V k (or_introl eq_refl)) as [_ K].
+  apply K in P. destruct (StronglySorted_inv S) as [T H].
+  destruct (StronglySorted_inv T) as [_ R].
+  unfold closes. rewrite Nat.leb_le, in_flat_map. split.
+  - intros B [i [I A]]. destruct (V i (or_intror I)) as [_ D]. apply D in A.
+    destruct I as [<-|I]; [lia|]. apply (proj1 (Forall_forall _ _) R) in I. lia.
+  - intro N. assert (k <= j) by (inversion H; auto).
+    destruct (V j (or_intror (or_introl eq_refl))) as [_ J].
+    apply Nat.nlt_ge. intro L. apply N. exists j. split; [now left|apply J; lia].
+Qed.
+
+Lemma finish row tail keep : NoDup row ->
+  (forall p, In p row -> (keep p = true <-> ~ In p tail)) ->
+  filter keep row ++ nodup Nat.eq_dec tail = nodup Nat.eq_dec (row ++ tail).
+Proof.
+  intro D. induction D as [|p row A D IH]; intro K; [reflexivity|].
+  specialize (IH (fun q I => K q (or_intror I))).
+  specialize (K p (or_introl eq_refl)). cbn [filter app nodup].
+  destruct (in_dec Nat.eq_dec p (row ++ tail)) as [I|I]; rewrite in_app_iff in I.
+  - destruct (keep p); [tauto|exact IH].
+  - rewrite (proj2 K ltac:(tauto)). cbn [app]. now rewrite IH.
+Qed.
+
+Theorem emit_exact keys : StronglySorted le keys -> Forall valid keys ->
+  emit keys = nodup Nat.eq_dec (flat_map path keys).
+Proof.
+  induction keys as [|k rest IH]; intros S V; [reflexivity|].
+  destruct (StronglySorted_inv S) as [T _].
+  inversion V as [|? ? [D _] R]; subst. cbn [emit flat_map].
+  rewrite (IH T R). apply finish; [exact D|]. intros p. apply last_visit; assumption.
+Qed.
+End Plan.
+
+(* Both keys touch parent 2. A new publication must close it again. *)
+Definition pages (k : nat) := [k; 2].
+Definition fence p := if p =? 0 then 1 else 2.
+Example shared_parent : emit pages fence [0;1] = [0;1;2].
+Proof. reflexivity. Qed.
+Example separate_syncs : emit pages fence [0] ++ emit pages fence [1] = [0;2;1;2].
+Proof. reflexivity. Qed.
+Example unordered_loses_a_page : emit pages fence [1;0] = [0;2].
+Proof. reflexivity. Qed.
+End PathCost.
+
+Print Assumptions PathCost.emit_exact.
