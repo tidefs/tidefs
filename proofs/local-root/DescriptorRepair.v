@@ -41,3 +41,20 @@ Theorem final_check_not_a_copy n k :
  observe n (repeat CheckedCopy k) false = Incomplete (n+k) /\
  observe n (repeat CheckedCopy k) true = Receipt (n+k).
 Proof. revert n;induction k;intro n;cbn;[now rewrite PeanoNat.Nat.add_0_r|];rewrite PeanoNat.Nat.add_succ_r;apply IHk. Qed.
+
+(* Neither an admission refusal nor an incomplete repair has a final receipt. *)
+Inductive repair_report := RepairReceipt (copies : nat) | JsonRefusal | TextRefusal.
+Definition report_repair (json : bool) result :=
+  match result with
+  | Some (Receipt copies) => RepairReceipt copies
+  | None | Some (Incomplete _) => if json then JsonRefusal else TextRefusal
+  end.
+
+Theorem json_repair_failure_has_no_receipt result :
+  (forall copies, result <> Some (Receipt copies)) -> report_repair true result = JsonRefusal.
+Proof.
+  destruct result as [[confirmed|confirmed]|]; try reflexivity.
+  intros H; exfalso; now apply (H confirmed).
+Qed.
+
+Print Assumptions json_repair_failure_has_no_receipt.

@@ -634,7 +634,14 @@ pub fn handle_pool(cmd: PoolCommand) {
                 ),
             };
             if let Err(e) = result {
-                eprintln!("tidefsctl pool repair: {e}");
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::json!({"ok": false, "command": "pool repair", "error": e})
+                    );
+                } else {
+                    eprintln!("tidefsctl pool repair: {e}");
+                }
                 process::exit(1);
             }
         }
