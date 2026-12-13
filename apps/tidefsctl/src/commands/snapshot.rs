@@ -3406,6 +3406,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn offline_prune_refuses_a_replacement_before_deleting_any_snapshot() {
+        use tidefs_pool_import::create::{PoolCreateConfig, PoolCreator, RedundancyPolicy};
+
+        let work = tempfile::tempdir().unwrap();
+        let members = [work.path().join("member.img")];
+        std::fs::File::create(&members[0]).unwrap().set_len(64 << 20).unwrap();
+        let name = "prune-recreated-target";
+        PoolCreator::create_pool(&members, &PoolCreateConfig {
+            pool_name: name.into(), pool_guid: None, redundancy: RedundancyPolicy::replicated(1),
+            encryption_key: None, clustered: false,
+        }).unwrap();
+        let open = |policy| LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            work.path(), &members, name, PoolRedundancyPolicy::replicated(1),
+            StoreOptions::default(), RootAuthenticationKey::from_bytes32([0x42; 32]), policy,
+        ).unwrap();
+        let admit = |fs: &LocalFileSystem| match fs
+            .inspect_offline_snapshot_prune(SnapshotRetentionPolicy::retain_latest(1)).unwrap() {
+                ControlFlow::Continue(admission) => admission,
+                ControlFlow::Break(_) => panic!("expected a nonempty prune selection"),
+            };
+        let mut fs = open(RecoveryPolicy::default());
+        for target in ["first", "replace", "latest"] {
+            fs.create_snapshot(target).unwrap();
+        }
+        fs.close_mounted().unwrap();
+        drop(fs);
+        let fs = open(RecoveryPolicy::ReadOnly);
+        let admitted = admit(&fs);
+        let old = retained_snapshot_reference(fs.pool_runtime(), "root@replace").unwrap();
+        drop(fs);
+
+        // Keep the ordered deletion names but change the second exact target.
+        let mut fs = open(RecoveryPolicy::default());
+        fs.delete_snapshot("replace").unwrap();
+        fs.delete_snapshot("latest").unwrap();
+        fs.create_snapshot("replace").unwrap();
+        fs.create_snapshot("latest").unwrap();
+        assert_ne!(retained_snapshot_reference(fs.pool_runtime(), "root@replace").unwrap(), old);
+        let generation = fs.pool_runtime().generation();
+        let rows = fs.list_snapshots_checked().unwrap();
+        let error = fs.prune_admitted_snapshots(admitted).unwrap_err();
+        assert!(error.to_string().contains("deletion set changed during writable recovery"), "{error}");
+        fs.close_mounted().unwrap();
+        drop(fs);
+
+        let fs = open(RecoveryPolicy::ReadOnly);
+        assert_eq!(fs.pool_runtime().generation(), generation);
+        assert_eq!(fs.list_snapshots_checked().unwrap(), rows);
+        let admitted = admit(&fs);
+        drop(fs);
+        let mut fs = open(RecoveryPolicy::default());
+        let report = fs.prune_admitted_snapshots(admitted).unwrap();
+        assert_eq!(report.pruned_snapshots.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["first", "replace"]);
+        fs.close_mounted().unwrap();
+        drop(fs);
+        let fs = open(RecoveryPolicy::ReadOnly);
+        assert_eq!(fs.list_snapshots_checked().unwrap(), report.retained_snapshots);
+        assert_eq!(report.retained_snapshots[0].name, "latest");
+    }
+
+    #[test]
     fn offline_hold_changes_refuse_a_recreated_snapshot_at_the_admitted_name() {
         use SnapshotHoldChange::{Hold, Release};
         use tidefs_pool_import::create::{PoolCreateConfig, PoolCreator, RedundancyPolicy};
