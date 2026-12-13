@@ -1010,26 +1010,54 @@ Theorem mirror_mounted_edit_read_bound depth :
   depth <= 5 -> 2 * (1 + 2 * depth + 2) <= 26.
 Proof. lia. Qed.
 
-(* Only a current clean single-leaf observation can select mirror spans.
+(* Only a current bounded clean observation can select mirror spans.
    The guarded payload reader is not replaced by the metadata pins. *)
 Definition mirror_read_spans {Spans : Type}
-    clean one_leaf current nodes (spans : Spans) :=
-  if clean && one_leaf && current && mirror_walk_current nodes
+    clean bounded current nodes (spans : Spans) :=
+  if clean && bounded && current && mirror_walk_current nodes
   then Some spans else None.
 
 Theorem mirror_read_reuse_needs_exact_leaf_and_peer {Spans : Type}
-    clean one_leaf current nodes (spans : Spans) left right :
-  mirror_read_spans clean one_leaf current nodes spans = Some spans ->
+    clean bounded current nodes (spans : Spans) left right :
+  mirror_read_spans clean bounded current nodes spans = Some spans ->
   In (left, right) nodes ->
-  clean = true /\ one_leaf = true /\ current = true /\ left = true /\ right = true.
+  clean = true /\ bounded = true /\ current = true /\ left = true /\ right = true.
 Proof.
   unfold mirror_read_spans.
-  destruct (clean && one_leaf && current && mirror_walk_current nodes) eqn:E; [|discriminate].
+  destruct (clean && bounded && current && mirror_walk_current nodes) eqn:E; [|discriminate].
   intros _ membership. apply andb_true_iff in E as [E N].
   apply andb_true_iff in E as [E C]. apply andb_true_iff in E as [A B].
   repeat split; try assumption;
   destruct (mirror_map_reuse_checks_every_descendant nodes left right N membership); assumption.
 Qed.
+
+(* A rejected observation is not permission to use even its healthy
+   first path. The guarded split produces one complete reply or no bytes. *)
+Theorem mirror_read_stale_second_path_discards_both {Spans : Type}
+    clean bounded current prefix suffix (spans : Spans) left :
+  mirror_read_spans clean bounded current (prefix ++ (left, false) :: suffix) spans = None.
+Proof.
+  destruct (mirror_read_spans clean bounded current
+    (prefix ++ (left, false) :: suffix) spans) as [selected|] eqn:E; [|reflexivity].
+  assert (selected = spans) by (unfold mirror_read_spans in E;
+    destruct (clean && bounded && current && mirror_walk_current (prefix ++ (left, false) :: suffix)); congruence).
+  subst selected.
+  assert (I : In (left, false) (prefix ++ (left, false) :: suffix))
+    by (apply in_or_app; right; simpl; auto).
+  destruct (mirror_read_reuse_needs_exact_leaf_and_peer clean bounded current _ spans left false E I)
+    as [_ [_ [_ [_ F]]]]. discriminate.
+Qed.
+
+Definition guarded_mirror_split {Block : Type} (left right : option (list Block)) :=
+  match left, right with
+  | Some l, Some r => Some (l ++ r)
+  | _, _ => None
+  end.
+
+Theorem mirror_split_never_replies_with_only_the_first_leaf {Block : Type}
+    (left : option (list Block)) :
+  guarded_mirror_split left None = None.
+Proof. now destruct left. Qed.
 
 (* When every requested block has an admitted edit, the old image is
    irrelevant. A zero is an edit just like a nonzero replacement. *)

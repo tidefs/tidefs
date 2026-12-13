@@ -4781,6 +4781,7 @@ impl<'a> ResolvedVolumeMapRead<'a> {
         if pool.mutation_requires_reopen() {
             return Ok(None);
         }
+        let first_len = self.len.min(VOLUME_CHUNK_SIZE - self.within);
         let [left, right] = match self.path {
             ResolvedVolumePath::Singleton(path) => {
                 if !path.is_current(|node| node.is_current(pool)) {
@@ -4795,14 +4796,19 @@ impl<'a> ResolvedVolumeMapRead<'a> {
                 {
                     return Ok(None);
                 }
-                let spans = path.leaves[0].as_ref().map_or(&[][..], |(_, spans)| spans.as_slice());
+                let [left, right] = path.leaves;
                 let mut bytes = vec![0; self.len];
                 // Metadata verification does not authorize detached payload I/O.
-                read_volume_spans(pool, spans, self.within, &mut bytes)?;
+                let (prefix, suffix) = bytes.split_at_mut(first_len);
+                if let Some((_, spans)) = left {
+                    read_volume_spans(pool, &spans, self.within, prefix)?;
+                }
+                if let Some((_, spans)) = right {
+                    read_volume_spans(pool, &spans, 0, suffix)?;
+                }
                 return Ok(Some(LocalExportBlockRead::Complete(bytes)));
             }
         };
-        let first_len = self.len.min(VOLUME_CHUNK_SIZE - self.within);
         let large = self.len > volume_ranges::PAYLOAD_BLOCKS * volume_ranges::BLOCK;
         if first_len != self.len {
             let right_len = self.len - first_len;
@@ -5582,7 +5588,7 @@ impl PoolVolume {
             return Ok(None);
         }
         let Some(map) = self.root.map_root else { return Ok(None); };
-        let read = if standalone && second_chunk.is_none() && len <= PAYLOAD_BLOCKS * BLOCK
+        let read = if standalone && len <= PAYLOAD_BLOCKS * BLOCK
             && !runtime.publication_requires_reopen() && pool.has_complete_raw_protection_mirror()
             && runtime.dataset_root(self.dataset_id) == Some(&self.committed_reference)
         {
