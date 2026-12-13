@@ -934,6 +934,14 @@ Use the corresponding `block-read-pending-cross-{serial,overlap,partial,plain}`
 modes for an overwrite at the end of one leaf and a tombstone at the start
 of the next. The partial control includes a committed block in the second leaf.
 
+Run `block-read-mapless-empty-serial` and `block-read-mapless-staged-serial`
+on the baseline, and the corresponding `-overlap` modes on the candidate.
+Each reads 64 KiB across a leaf boundary during a held FUSE member barrier.
+The empty case returns zeros; the staged case returns one block from each
+leaf with zeros around them. `block-read-mapless-mapped-serial` commits a
+map with data outside the requested range and must still wait. All modes
+check exact FUSE and ublk bytes after reopen.
+
 Run the hash-gated fixture with `cross-serial` on the baseline and
 `cross-overlap` on the candidate. A 64 KiB write straddles the 1 MiB leaf
 boundary; FUSE must sync while block preparation is held on the candidate.
