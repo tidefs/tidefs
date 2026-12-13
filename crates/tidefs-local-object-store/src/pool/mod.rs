@@ -33750,6 +33750,66 @@ mod tests {
     }
 
     #[test]
+    fn data_batch_funds_the_whole_watermark_before_refilling_receipts() {
+        for copies in [1, 2] {
+            let root = tempfile::tempdir().unwrap();
+            let config = if copies == 1 {
+                regular_file_pool_config(root.path(), "batch-floor", 4 << 20)
+            } else {
+                let config = two_regular_file_pool_config(root.path());
+                create_regular_file_device_with_size(&config.devices[1].path, 4 << 20);
+                config
+            };
+            let properties = PoolProperties {
+                redundancy_policy: PoolRedundancyPolicy::replicated(copies),
+                ..Default::default()
+            };
+            let options = StoreOptions::default();
+            let guard = ObjectKey::from_name(b"already synced");
+            let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();
+            let prior = pool.put_prepublication_data_batch(&[(guard, vec![7; 4096])]).unwrap();
+            pool.sync_all().unwrap();
+            drop(pool);
+
+            // A cold writer must advance the ceiling on every member. A later
+            // refusal must leave even that first write unissued.
+            let mut pool = Pool::open(config.clone(), properties.clone(), &options).unwrap();
+            let generation = pool.next_placement_receipt_generation;
+            assert!(generation > pool.reserved_placement_receipt_generation_through);
+            let entries = [
+                (ObjectKey::from_name(b"first fresh chunk"), vec![3; 4096]),
+                (guard, vec![7; 4096]),
+                (ObjectKey::from_name(b"second fresh chunk"), vec![4; 8192]),
+            ];
+            let available = pool.pool_stats().available_bytes;
+            let images = || config.devices.iter()
+                .map(|member| std::fs::read(&member.path).unwrap()).collect::<Vec<_>>();
+            let before = images();
+            pool.set_low_watermark_bytes(available - 8192);
+            assert!(matches!(pool.put_prepublication_data_batch(&entries), Err(StoreError::NoSpace)));
+            assert_eq!(pool.next_placement_receipt_generation, generation);
+            assert!(images() == before);
+            assert!(!pool.mutation_requires_reopen());
+
+            let growth = u64::from(copies) * (4096 + 8192);
+            pool.set_low_watermark_bytes(available - growth + 1);
+            assert!(matches!(pool.put_prepublication_data_batch(&entries), Err(StoreError::NoSpace)));
+            assert!(images() == before);
+            pool.set_low_watermark_bytes(available - growth);
+            let published = pool.put_prepublication_data_batch(&entries).unwrap();
+            assert_eq!(published[1], prior[0]);
+            assert_eq!(pool.next_placement_receipt_generation, generation + 2);
+            assert_eq!(pool.pool_stats().available_bytes, available - growth);
+            pool.sync_all().unwrap();
+            drop(pool);
+            let cold = Pool::open_read_only_existing(config, properties, &options).unwrap();
+            for ((key, bytes), receipt) in entries.into_iter().zip(published) {
+                assert_eq!(cold.get_with_current_receipt(IoClass::Data, key).unwrap(), Some((bytes, receipt)));
+            }
+        }
+    }
+
+    #[test]
     fn full_raw_member_refuses_entire_data_batch_before_appending() {
         let root = tempfile::tempdir().unwrap();
         let config = two_regular_file_pool_config(root.path());
