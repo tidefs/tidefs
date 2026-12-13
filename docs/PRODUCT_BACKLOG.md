@@ -16521,6 +16521,10 @@ observed an interrupt before collection. Retry and both cold imports
 verified the overwrite; the ordinary `EINTR` and shutdown cases passed.
 Production dispatch is unchanged.
 
+**Taken — snajpagent, arbitrate a ready reclaim result and ready FUSE input.**
+Exercise a real interrupt already readable when the worker result is
+ready. Service bounded input before selection without starving collection.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
