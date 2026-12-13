@@ -1,0 +1,80 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+
+write_coalescing() {
+    attach_pack_fixture
+    # Two distinct packed allocations in the same leaf. After overwriting
+    # their first 12 blocks each, the retained spans have nonzero offsets.
+    for first in 2097152 2228224; do
+        head -c 65536 /dev/urandom >/tmp/larger
+        fd-check write "$first" /tmp/larger
+        dd if=/tmp/larger of="/tmp/tail.$first" bs=4096 skip=12
+        packs move 2 --instance "$inst" | tee /tmp/moved
+        grep -q '"moved":[[:space:]]*true' /tmp/moved
+    done
+    for first in 2097152 2228224; do
+        head -c 49152 /dev/urandom >"/tmp/head.$first"
+        fd-check write "$first" "/tmp/head.$first"
+    done
+    ls /backing/packs/.selected | grep -Fxv "$snapshot_pack" >/tmp/victims
+    [ "$(wc -l </tmp/victims)" = 2 ]
+    for victim in $(cat /tmp/victims); do
+        if packs retire "$victim" --instance "$inst" >/tmp/refused 2>&1; then exit 41; fi
+        grep -q 'retained by a selected root or open reader' /tmp/refused
+    done
+    packs coalesce 2 --instance "$inst" | tee /tmp/coalesced
+    for victim in $(cat /tmp/victims); do grep -q "$victim" /tmp/coalesced; done
+    [ "$(ls /backing/packs/.selected | wc -l)" = 4 ]
+    packs coalesce 2 --instance "$inst" | grep -q '"retirement_candidates":[[:space:]]*\[\]'
+    for first in 2097152 2228224; do
+        fd-check read "$first" "/tmp/head.$first"
+        fd-check read "$((first+49152))" "/tmp/tail.$first"
+    done
+    dd if=/dev/zero of=/tmp/hole bs=4096 count=1
+    fd-check read 2162688 /tmp/hole
+    head -c 65536 /dev/urandom >/tmp/new
+    fd-check write 3145728 /tmp/new
+    touch /backing/live.sha /backing/old.instance
+    fill_backing
+    if packs move 3 --instance "$inst" >/tmp/refused 2>&1; then exit 42; fi
+    cat /tmp/refused; grep -q 'No space left on device' /tmp/refused
+    [ "$(ls /backing/packs/.selected | wc -l)" = 4 ]
+    for victim in $(cat /tmp/victims); do
+        packs retire "$victim" --instance "$inst" | grep -q '"retired":[[:space:]]*true'
+    done
+    freed=$(stat -f -c %f /backing)
+    [ "$freed" -ge $((before+32)) ]
+    packs move 3 --instance "$inst" | grep -q '"moved":[[:space:]]*true'
+    after=$(stat -f -c %f /backing)
+    [ "$after" -le $((freed-16)) ]
+    echo "PACK-COALESCE before=$before freed=$freed after=$after"
+    fd-check read 3145728 /tmp/new
+    # Leave filler fixed and repeat on the same live chunk and descriptor.
+    # Each iteration compacts a 64 KiB pack with one retained page, then
+    # replaces that page with a full new allocation and removes the now-dead
+    # compacted pack. Nothing closes or expands the backing filesystem.
+    for cycle in 1 2 3; do
+        cp /tmp/new /tmp/prior
+        head -c 61440 /dev/urandom >/tmp/partial
+        fd-check write 3145728 /tmp/partial
+        ls /backing/packs/.selected >/tmp/before-compact
+        packs coalesce 3 --instance "$inst" | tee /tmp/coalesced
+        victim=$(grep -oE '[a-f0-9]{64}' /tmp/coalesced)
+        [ "${#victim}" = 64 ]
+        dd if=/tmp/prior of=/tmp/tail bs=4096 skip=15
+        fd-check read 3207168 /tmp/tail
+        packs retire "$victim" --instance "$inst" | grep -q '"retired":[[:space:]]*true'
+        compacted=$(ls /backing/packs/.selected | grep -Fxv -f /tmp/before-compact)
+        [ "${#compacted}" = 64 ]
+        head -c 65536 /dev/urandom >/tmp/new
+        fd-check write 3145728 /tmp/new
+        packs move 3 --instance "$inst" | grep -q '"moved":[[:space:]]*true'
+        packs retire "$compacted" --instance "$inst" | grep -q '"retired":[[:space:]]*true'
+        [ "$(ls /backing/packs/.selected | wc -l)" = 3 ]
+        fd-check read 3145728 /tmp/new
+        [ "$(cat /sys/block/ublkb0/diskseq)" = "$seq1" ]
+        echo "PACK-COALESCE-CHURN cycle=$cycle free=$(stat -f -c %f /backing)"
+    done
+    sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
+    printf '%s\n' "$inst" >/backing/old.instance
+}

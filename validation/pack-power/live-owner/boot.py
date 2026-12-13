@@ -32,6 +32,9 @@ try:
             assert not pack_case.endswith('-cut') and 'PACK-LIVE-EXIT' not in log
             if pack_case == 'retirement':
                 assert re.search(r'PACK-REUSE before=\d+ freed=\d+ after=\d+', log)
+            if pack_case == 'coalesce':
+                assert re.search(r'PACK-COALESCE before=\d+ freed=\d+ after=\d+', log)
+                assert len(re.findall(r'PACK-COALESCE-CHURN cycle=\d+', log)) == 3
             vm.kill()
             assert vm.wait(10) == -9
             print(f'Killed guest with original descriptor open at diskseq {m[1]}', flush=True)
@@ -47,7 +50,9 @@ try:
     rc = vm.wait(90)
     log = file.read_text(errors='replace').splitlines()
     assert rc == 0 and log.count('PACK-LIVE-COLD-OK') == 1 and log.count('PACK-LIVE-EXIT 0') == 1, '\n'.join(log[-60:])
-    if pack_case != 'placement':
+    if pack_case == 'coalesce':
+        assert 'PACK-COALESCE-COLD-OK' in log
+    elif pack_case != 'placement':
         assert any(line.startswith(f'PACK-RETIRE-RECOVERED {pack_case} ') for line in log)
     print('Exact cold live and snapshot images; retired instance refused', flush=True)
 finally:

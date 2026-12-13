@@ -21,6 +21,7 @@ for word in $(cat /proc/cmdline); do
     case "$word" in mode=*) mode=${word#*=};; pack_case=*) pack_case=${word#*=};; esac
 done
 . /retirement
+. /coalescing
 
 pool=packtest
 target=$pool/data
@@ -46,7 +47,7 @@ write)
     ctl pool create "$pool" --no-mount --devices /dev/vda1
     ctl volume create "$target" --size 67108864 --devices /dev/vda1
     if [ "$pack_case" != placement ]; then
-        write_retirement
+        if [ "$pack_case" = coalesce ]; then write_coalescing; else write_retirement; fi
         sync
         echo "PACK-LIVE-CUT diskseq=$seq1"
         while :; do sleep 60; done
@@ -99,6 +100,9 @@ cold)
     grep -q 'stale attachment instance' /tmp/refused
     if [ "$pack_case" = placement ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
+    elif [ "$pack_case" = coalesce ]; then
+        [ "$(ls /backing/packs/.selected | wc -l)" = 3 ]
+        echo PACK-COALESCE-COLD-OK
     else
         prepare_retirement_oracle
     fi

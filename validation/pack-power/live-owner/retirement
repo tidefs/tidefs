@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 
-write_retirement() {
+attach_pack_fixture() {
     attach
     exec 3<>/dev/ublkb0
     head -c 65536 /dev/urandom >/tmp/first
@@ -28,6 +28,25 @@ write_retirement() {
     if packs retire "$snapshot_pack" --instance "$inst" >/tmp/refused 2>&1; then exit 35; fi
     grep -q 'retained by a selected root or open reader' /tmp/refused
     test -f "/backing/packs/.selected/$snapshot_pack"
+}
+
+fill_backing() {
+    free=$(stat -f -c %f /backing)
+    [ "$free" -gt 100 ]
+    if ! dd if=/dev/zero of=/backing/fill bs=4096 count="$free" conv=fsync 2>/tmp/fill.log; then
+        grep -q 'No space left on device' /tmp/fill.log
+    fi
+    sync
+    size=$(stat -c %s /backing/fill)
+    truncate -s "$((size-32768))" /backing/fill
+    sync
+    before=$(stat -f -c %f /backing)
+    echo "PACK-REUSE starting_free=$free constrained_free=$before"
+    [ "$before" -le 1024 ]
+}
+
+write_retirement() {
+    attach_pack_fixture
     head -c 65536 /dev/urandom >/tmp/old
     fd-check write 2097152 /tmp/old
     packs move 2 --instance "$inst" | tee /tmp/moved
@@ -42,18 +61,7 @@ write_retirement() {
     printf '%s\n' "$inst" >/backing/old.instance
     printf '%s\n' "$retired" >/backing/victim
     printf '%s\n' "$snapshot_pack" >/backing/snapshot.pack
-    free=$(stat -f -c %f /backing)
-    [ "$free" -gt 100 ]
-    if ! dd if=/dev/zero of=/backing/fill bs=4096 count="$free" conv=fsync 2>/tmp/fill.log; then
-        grep -q 'No space left on device' /tmp/fill.log
-    fi
-    sync
-    size=$(stat -c %s /backing/fill)
-    truncate -s "$((size-32768))" /backing/fill
-    sync
-    before=$(stat -f -c %f /backing)
-    echo "PACK-REUSE starting_free=$free constrained_free=$before"
-    [ "$before" -le 1024 ]
+    fill_backing
     if packs move 2 --instance "$inst" >/tmp/refused 2>&1; then exit 37; fi
     cat /tmp/refused; grep -q 'No space left on device' /tmp/refused
     [ "$(ls /backing/packs/.selected | wc -l)" = 2 ]
