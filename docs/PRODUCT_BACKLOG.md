@@ -3756,6 +3756,10 @@ encryption instead of pointing to a failed child's log. It does not create
 a mountpoint or change the member. Compatible labels still start or reuse
 the requested owner, and the child still validates the members it opens.
 
+**Taken — snajpagent bb61, transaction-group disagreement before fresh background Pool import.**
+Report divergent selected labels to the caller before starting an owner.
+Keep the child's checks on the devices it opens.
+
 **Pool import checks the opened member's size before acquiring a claim.**
 On Linux, foreground import used to publish a claim for a shortened member,
 then remove it after the Store rejected the size. Both writable and read-only
