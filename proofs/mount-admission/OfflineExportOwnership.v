@@ -32,7 +32,8 @@ Print Assumptions stale_record_is_not_live_authority.
    by the held labels, with supported features and usable layout records on
    every selected copy. The name on every held copy must still match the
    operator's request, and every opened backing must cover its selected
-   label's declared capacity. An absent optional layout is usable. *)
+   label's declared capacity. A present layout must contain the selected
+   label's nonempty committed-root extent. An absent optional layout is usable. *)
 Definition admits_offline_export (claim : owner) (supplied admitted declared : nat)
     (supported layout_valid name_matches capacity_fits : bool) :=
   match claim with
@@ -66,6 +67,16 @@ Theorem offline_export_refuses_invalid_layout claim supplied admitted declared s
   admits_offline_export claim supplied admitted declared supported false name_matches capacity_fits = false.
 Proof. destruct claim; simpl; try reflexivity; now rewrite andb_false_r. Qed.
 
+Definition export_layout_usable present layout_valid root_in_system :=
+  negb present || (layout_valid && root_in_system).
+
+Theorem offline_export_refuses_root_outside_system
+    claim supplied admitted declared supported layout_valid name_matches capacity_fits :
+  admits_offline_export claim supplied admitted declared supported
+    (export_layout_usable true layout_valid false) name_matches capacity_fits = false.
+Proof. unfold export_layout_usable; simpl. rewrite andb_false_r.
+  apply offline_export_refuses_invalid_layout. Qed.
+
 Theorem offline_export_refuses_changed_name claim supplied admitted declared supported layout_valid capacity_fits :
   admits_offline_export claim supplied admitted declared supported layout_valid false capacity_fits = false.
 Proof. destruct claim; simpl; try reflexivity; now rewrite andb_false_r. Qed.
@@ -77,6 +88,7 @@ Proof. destruct claim; simpl; try reflexivity; apply andb_false_r. Qed.
 Print Assumptions offline_export_refuses_a_missing_member.
 Print Assumptions offline_export_refuses_unsupported_features.
 Print Assumptions offline_export_refuses_invalid_layout.
+Print Assumptions offline_export_refuses_root_outside_system.
 Print Assumptions offline_export_refuses_changed_name.
 Print Assumptions offline_export_refuses_shortened_member.
 

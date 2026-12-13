@@ -1551,7 +1551,15 @@ pub fn pool_export(
                 });
             }
             verify_admin_label_features(&member.label, path, offset)?;
-            verify_admin_label_layout(&member.bytes, member.label.device_capacity_bytes, path, offset)?;
+            if let Some(layout) = verify_admin_label_layout(
+                &member.bytes, member.label.device_capacity_bytes, path, offset,
+            )? {
+                layout.validate_committed_root_extent(
+                    member.label.system_area_pointer, member.label.system_area_size,
+                ).map_err(|error| ImportError::Assembly {
+                    msg: format!("discovery label on {} at offset {offset}: {error}", path.display()),
+                })?;
+            }
             let size = member.handle.redundant_label_copy_offsets()?.member_size;
             verify_admin_member_capacity(&member.handle, size, member.label.device_capacity_bytes)?;
         }
@@ -1706,16 +1714,13 @@ fn verify_admin_label_layout(
     capacity: u64,
     path: &Path,
     offset: u64,
-) -> Result<(), ImportError> {
+) -> Result<Option<DeviceLayoutV1>, ImportError> {
     let layout_error = |error| ImportError::Assembly {
         msg: format!("discovery label on {} at offset {offset}: {error}", path.display()),
     };
     let layout = tidefs_types_pool_label_core::decode_device_layout_v1_bytes(raw)
         .map_err(|error| layout_error(error.to_string()))?;
-    if let Some(layout) = layout {
-        validate_label_layout(&layout, capacity).map_err(layout_error)?;
-    }
-    Ok(())
+    layout.map(|bytes| validate_label_layout(&bytes, capacity).map_err(layout_error)).transpose()
 }
 
 fn verify_admin_member_capacity(
