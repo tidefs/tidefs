@@ -541,6 +541,40 @@ raise a limit or change the on-disk format.
 | Five integrated cases | `131583c90e7a1e6fbea25930193a393ad89b506f4dd5febd3601ac3c39c1d066` |
 | Rocq check and generated rule comparison | `389f5e500612e61821329d2a75b26439ba724bac3c9d99620f2f4546437fb870` |
 
+## Shrink a pack when the first fitting source cannot shrink
+
+Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL coalesce-single-fit`.
+The fixture keeps one complete 33-page pack next to a 64-page pack with
+only 36 retained pages. Their 69 retained pages do not fit in a single
+64-page output. `tidefs/tidefs@90ac18a0b` chose the complete pack and
+reported no candidates; a new 256 KiB pack still could not fit.
+
+`tidefs/tidefs@690e3f110` left the complete pack in place and wrote an
+exact 144 KiB pack for the retained pages of the second source. It
+returned only the old 256 KiB key as a retirement candidate. Free 4 KiB
+backing blocks went from 711 before coalescing to 672 after it and 738
+following retirement. The previously refused 256 KiB allocation then
+succeeded, leaving 672 free blocks. The original ublk descriptor (disk
+sequence 12) read the moved bytes and accepted another synced write.
+After a whole-VM kill, the cold boot matched the entire 64 MiB live
+volume and snapshot and refused the stale attachment. The complete and
+snapshot packs remained in custody. Five existing output-limit and
+selector-cut cases also passed on Linux `7.0.0-44-generic` in KVM.
+
+The cleaner still uses one four-source window. It tries other fitting
+singletons only if the initial attempt picked one source and could not
+shrink it. The [checked bound](../../proofs/local-root/VolumeHandleRetirement.v)
+applies to the first attempt and its continuation together. Each attempted
+source and its selected ranges are authenticated, and the original output
+cap, publisher, and retirement checks still apply.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock write console | `d49d196eba3765d6645f2075846d2c51cb3308c83769989f57eb570a1a683d48` |
+| Published release CLI | `9ce54985f684000286d041226254ad02c89977dec43066c8ecc4149cd5e9abe1` |
+| Six published carrier cases | `6e61ef121e071a220cb62b371b36f22ef45638dcb1136ba16f18a7c855a2f168` |
+| Published Rocq and generated rule checks | `39f252c937dc7570d0d7dbf9194f9f7f0e8e29764b0c902aa693a9f473380482` |
+
 ## Move retained raw slices into a local pack
 
 Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL sparse-move`.

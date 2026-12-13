@@ -1697,10 +1697,12 @@ status reported the same attachment and turn with both former pack keys.
 The original descriptor reused the space. The result is informational and
 clears on a new attachment; it does not authorize retirement.
 
-**Taken — session 926a, live coalescing past a full singleton candidate.**
-Check whether a complete pack shadows a different, shrinkable pack when
-no pair fits. Keep the existing source and output ceilings. Demonstrate
-reuse with the original ublk descriptor and independent cold readback.
+**Live coalescing can skip an unchanged sole candidate.**
+When no pair fits, a complete pack no longer prevents a shrinkable pack
+in the same four-source window from being cleaned. The
+[ublk live and cold test](../validation/pack-power/README.md#shrink-a-pack-when-the-first-fitting-source-cannot-shrink)
+reused the freed space for a 256 KiB allocation on the original
+attachment and recovered both full images.
 
 **Live local pack moves copy only the retained raw slices.**
 A mostly discarded 64 KiB allocation now fits in an 8 KiB pack on the
