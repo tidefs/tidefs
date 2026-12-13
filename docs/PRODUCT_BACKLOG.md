@@ -40874,11 +40874,12 @@ replied early. Both carriers reopened byte-for-byte, also after guarded
 fallback on a short peer read. A ten-descendant mirror still waited. The
 mounted preparation credit, publisher and refill policy are unchanged.
 
-**Taken — session 926a, matched sustained serial FLUSH after off-lock reads.**
-Backvalidate the ordinary named ublk path on the unchanged sustained
-OpenZFS fixture, including the existing whole-VM cuts and exact cold
-checks. Keep this separate from the held-map progress test and mounted
-mirror work.
+**The serial off-lock FLUSH build still misses the sustained gate.**
+The [matched Linux ublk run](../validation/sustained-mirror-zvol/README.md#serial-flush-after-detached-mirror-map-reads)
+recovered the exact image after every whole-VM cut. TideFS reached 45.3%
+of OpenZFS median throughput at 2.27× p95 latency. OpenZFS exceeded the
+noise limit; this run cannot establish the isolated change's performance
+impact and does not qualify timed xfstests.
 
 **Standalone serial mirror FLUSH verifies bounded predecessor maps outside the Pool lock.**
 On Linux, a sibling write synced during the held second bottom-node read

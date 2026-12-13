@@ -1417,3 +1417,40 @@ scan improvement does not close the sustained foreground gap.
 | Comparator runtime dependency manifest | `22213cb9907efd2a00286e82a7634df4b7785a7a559aa1978a6280ba947e9d0f` |
 | Six matched runs | `579306b410afc42ba6ba5188c8e2da8373935661486e05d6bd904d57b6370c14` |
 | Write and cold recovery console manifest | `12951fabe3684c59c1f2aeb37db34b38f0ea0ad562b2980b95eb0930f1dff3ca` |
+
+## Serial FLUSH after detached mirror map reads
+
+**Cold recovery passed. The sustained performance gate did not.** Exact
+`tidefs/tidefs@370f7a6e8` includes the serial map read change. The pinned
+source built with `cargo build --locked --release -p tidefsctl --features
+block-volume` (Rust 1.88.0), not the signed offline install. Use the default
+sustained command above without tracing. Both arms used KVM with Linux
+`7.0.0-44-generic` and QEMU 8.2.2. The OpenZFS arm used kernel module
+`2.4.1-1ubuntu5.1` and userspace `2.2.2-0ubuntu9.5`.
+
+Each trial synced 12,288 direct 4 KiB writes, one at a time. After each
+whole-VM cut, a new guest checked all 16,384 volume pages, including
+holes and guards. Both TideFS members agreed on selector generation 17
+in all three TideFS trials.
+
+| Carrier | Trial 1 writes/s / p95 ms | Trial 2 | Trial 3 | Median | Max. deviation: rate / p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TideFS ublk | 158.807 / 7.575 | 159.395 / 7.336 | 162.518 / 7.379 | 159.395 / 7.379 | 1.96% / 2.66% |
+| OpenZFS zvol | 322.563 / 3.659 | 352.211 / 3.249 | 353.082 / 3.226 | 352.211 / 3.249 | 8.42% / 12.62% |
+
+TideFS reached 45.3% of the OpenZFS median throughput at 2.27× p95
+latency. OpenZFS exceeded the 5% noise limit, and even its slowest
+trial was nearly twice as fast as the fastest TideFS trial. This is
+not a paired comparison against the parent build. It does not
+establish an isolated regression, qualify timed xfstests, or test
+physical power loss or single-survivor recovery. The separate
+[held-map progress test](../standalone-volume-read-progress/README.md)
+checks sibling overlap and fallback, not serial throughput.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Exact release CLI | `8e531510d975b2789f4bc288527621479f8d6b0bee95402eaaf30009ed78df83` |
+| Guest kernel | `b9bf9d1463a63a53512e473f3589e66097eb6d40981d6059af231b6ef251a3b9` |
+| Six runs and input digests | `302b0abba57eb9ccdca57b44d87bf9f807307f0d2d097897c204403f6c32bec2` |
+| All 18 guest consoles and host CPU sample | `d64cc902813cba6ed9ac7782a4454a615cb503dc0407f89d047707348a89c107` |
+| Unchanged `DirtyVolumeMap.v` Rocq recheck | `b3bf9f64be4f8d254383781fbee7f46c40c49c68b6217b28ba1d92d4bb7a9b41` |
