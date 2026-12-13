@@ -19931,6 +19931,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, remember demand for displaced windows.**
+Use bounded offset history to avoid fetching the same chunk twice when
+a displaced third range returns. Check generation fencing, member reads,
+scan behavior and the Pool charge.
+
 **A moving third window can reuse its storage.** On a mounted workload
 with [two fixed pages](../validation/mounted-ram-admission/README.md#moving-one-of-three-windows),
 the owner kept both pages and cut misses from 1,732 to 1,152 in 2,880
