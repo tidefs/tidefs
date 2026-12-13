@@ -218,7 +218,7 @@ def sparse_read_image(staged, uncovered=False):
     return bytes(half - BLOCK) + DIRTY_BLOCK + middle + PREFIX + bytes(half - 2 * BLOCK)
 
 
-def actor(kind, path):
+def actor(kind, path, branch_offset=RADIX_BOUNDARY):
     if kind in ('read-mapless', 'read-mapless-staged', 'read-captured', 'read-captured-partial'):
         staged = kind != 'read-mapless'
         fd = os.open(path, (os.O_RDWR if staged else os.O_RDONLY) | os.O_DIRECT)
@@ -394,7 +394,7 @@ def actor(kind, path):
             fcntl.ioctl(fd, BLKDISCARD, struct.pack('=QQ', 0, BLOCK))
             block_io(fd, 2 * BOUNDARY, PAYLOAD, write=True)
             if kind != 'flush-map-branch':
-                block_io(fd, RADIX_BOUNDARY + BLOCK, PREFIX, write=True)
+                block_io(fd, branch_offset + BLOCK, PREFIX, write=True)
             if kind == 'flush-map-three-branches':
                 block_io(fd, 2 * RADIX_BOUNDARY + BLOCK, PREFIX, write=True)
         elif kind == 'flush-map-flat-rewrite':
@@ -523,6 +523,10 @@ def scenario(cli, work, mode):
             branch_actor = 'flush-map-' + branch_actor.removeprefix(prefix)
             break
     branch_hold = branch_actor in ('flush-map-branch', 'flush-map-two-branches', 'flush-map-three-branches')
+    branch_offset = OUTER_RADIX_BOUNDARY if branch_actor == 'flush-map-outer-branches' else RADIX_BOUNDARY
+    if branch_actor == 'flush-map-outer-branches':
+        branch_actor = 'flush-map-two-branches'
+        branch_hold = True
     branch_split = branch_actor in ('flush-map-two-branches', 'flush-map-three-branches')
     third_branch = mode == 'flush-map-three-branches-serial'
     map_wait = branch_hold or edit_leaf_hold or mode.startswith('flush-map-flat-rewrite-read-')
@@ -708,8 +712,8 @@ def scenario(cli, work, mode):
                 time.sleep(.025)
             assert owner.wait(timeout=15) == 0 and not os.path.ismount(mnt)
 
-        def start(kind, path):
-            proc = sp.Popen([sys.executable, __file__, 'actor', kind, path],
+        def start(kind, path, *args):
+            proc = sp.Popen([sys.executable, __file__, 'actor', kind, path, *args],
                             stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0)
             if not select([proc.stdout], [], [], 10)[0] or proc.stdout.readline() != b'ready\n':
                 proc.kill()
@@ -1171,7 +1175,7 @@ def scenario(cli, work, mode):
                             else FIFTH_LEVEL_BOUNDARY + BOUNDARY if five_level_edit
                             else wide_start + 32 * BLOCK + BOUNDARY)
                 if branch_hold:
-                    size = max(branch_map_floor, (2 if third_branch else 1) * RADIX_BOUNDARY) + 3 * BLOCK
+                    size = max(branch_map_floor, (2 if third_branch else 1) * branch_offset) + 3 * BLOCK
                 if two_level_rewrite or three_level_rewrite or four_level_map:
                     parents = 256 if mode.endswith('-deeper') else 4 if prefix_rewrite else 2
                     size = parents * rewrite_boundary + 2 * BLOCK
@@ -1287,7 +1291,7 @@ def scenario(cli, work, mode):
                     if flat_rewrite or branch_hold:
                         block_io(fd, BOUNDARY, SECOND_PAYLOAD[:BLOCK], write=True)
                     if branch_hold:
-                        block_io(fd, RADIX_BOUNDARY, DIRTY_BLOCK, write=True)
+                        block_io(fd, branch_offset, DIRTY_BLOCK, write=True)
                     if two_level_rewrite or three_level_rewrite or (four_level_map and not first_map):
                         block_io(fd, 2 * rewrite_boundary, DIRTY_BLOCK, write=True)
                     if four_level_map and not first_map:
@@ -1386,7 +1390,7 @@ def scenario(cli, work, mode):
             elif two_level_map:
                 block = start('flush-map-two', disks['volume'])
             elif branch_hold:
-                block = start(branch_actor, disks['volume'])
+                block = start(branch_actor, disks['volume'], str(branch_offset))
             elif flat_rewrite:
                 block = start('flush-map-flat-rewrite', disks['volume'])
             elif first_map:
@@ -1601,7 +1605,7 @@ def scenario(cli, work, mode):
                         block_io(fd, 0, bytes(2 * BLOCK))
                         block_io(fd, BOUNDARY - BLOCK, bytes(BLOCK) + SECOND_PAYLOAD[:BLOCK] + bytes(BLOCK))
                         block_io(fd, 2 * BOUNDARY - BLOCK, bytes(BLOCK) + PAYLOAD + bytes(BLOCK))
-                        block_io(fd, RADIX_BOUNDARY - BLOCK, bytes(BLOCK) + DIRTY_BLOCK
+                        block_io(fd, branch_offset - BLOCK, bytes(BLOCK) + DIRTY_BLOCK
                                  + (PREFIX if branch_split else bytes(BLOCK)) + bytes(BLOCK))
                         if third_branch:
                             block_io(fd, 2 * RADIX_BOUNDARY, bytes(BLOCK) + PREFIX + bytes(BLOCK))
@@ -1656,7 +1660,7 @@ def scenario(cli, work, mode):
 
 if __name__ == '__main__':
     if len(sys.argv) > 1 and sys.argv[1] == 'actor':
-        actor(sys.argv[2], sys.argv[3])
+        actor(sys.argv[2], sys.argv[3], *map(int, sys.argv[4:]))
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument('cli', type=Path)
@@ -1698,6 +1702,8 @@ if __name__ == '__main__':
                                              'flush-map-six-level-branch-serial',
                                              'flush-map-six-level-branch-overlap',
                                              'flush-map-six-level-two-branches-serial',
+                                             'flush-map-six-level-two-branches-overlap',
+                                             'flush-map-six-level-outer-branches-serial',
                                              'full-serial', 'full-overlap',
                                              'cold-serial', 'cold-overlap', 'cold-fallback',
                                              'cold-clean-serial', 'cold-clean-overlap',
