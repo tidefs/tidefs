@@ -664,6 +664,24 @@ fn offline_volume_rename_selector_failure_releases_the_claim_without_export() {
 #[test]
 #[ignore = "requires a C compiler and writable TideFS runtime directories"]
 fn offline_dataset_create_export_label_failure_releases_the_claim_after_commit() {
+    check_faulted_dataset_create(
+        "TIDEFS_TEST_EXPORT_LABEL_MEMBER",
+        "injected mirrored export label EIO",
+        "dataset creation committed but Pool export failed",
+    );
+}
+
+#[test]
+#[ignore = "requires a C compiler and writable TideFS runtime directories"]
+fn offline_dataset_create_selector_failure_releases_the_claim_without_export() {
+    check_faulted_dataset_create(
+        "TIDEFS_TEST_ROLLBACK_MEMBER",
+        "injected mirrored rollback selector EIO",
+        "Pool not cleanly exported; reopen",
+    );
+}
+
+fn check_faulted_dataset_create(fault_env: &str, marker: &str, diagnostic: &str) {
     use tidefs_dataset_lifecycle::DatasetType;
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
@@ -692,14 +710,14 @@ fn offline_dataset_create_export_label_failure_releases_the_claim_after_commit()
         }
         let failure = command.arg("--devices").args(&members)
             .env("LD_PRELOAD", &fault)
-            .env("TIDEFS_TEST_EXPORT_LABEL_MEMBER", &members[1])
+            .env(fault_env, &members[1])
             .output().unwrap();
         assert_eq!(failure.status.code(), Some(1), "{failure:?}");
         let report: Value = serde_json::from_slice(&failure.stdout).unwrap();
         assert_eq!(report["ok"], false, "{report}");
         assert_eq!(report["command"], format!("{kind} create"), "{report}");
-        assert!(report["error"].as_str().unwrap().contains("dataset creation committed but Pool export failed"), "{report}");
-        assert!(String::from_utf8_lossy(&failure.stderr).contains("injected mirrored export label EIO"), "{failure:?}");
+        assert!(report["error"].as_str().unwrap().contains(diagnostic), "{report}");
+        assert!(String::from_utf8_lossy(&failure.stderr).contains(marker), "{failure:?}");
         let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
         let probe = std::fs::symlink_metadata(Path::new("/run/tidefs/import").join(uuid));
         assert!(matches!(&probe, Err(error) if error.kind() == std::io::ErrorKind::NotFound),
