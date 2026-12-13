@@ -1577,7 +1577,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             assert select([second.stdout], [], [], 10)[0], "no boundary write during held leaf"
             boundary = second.stdout.readline()
             assert boundary == b"boundary\n", boundary
-            wake_pin = expired_turn in ('wake-wait', 'wake-overlap')
+            drain_flush = expired_turn in ('drain-resume', 'drain-timeout')
+            wake_pin = expired_turn in ('wake-wait', 'wake-overlap', 'drain-resume')
             expect_refusal = zeroout in ('early-refusal', 'timeout') and expired_turn != 'wake-wait'
             if zeroout != 'early-refusal':
                 assert not select([second.stdout], [], [], .10)[0], 'boundary request returned while pinned'
@@ -1587,7 +1588,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     time.sleep(.005)
                 assert (row / 'turn-waiting').exists(), 'no reserved checkpoint turn'
                 during = raw_selector(image)
-                if late_clean_flush:
+                if late_clean_flush == 'admit':
                     blocker = start_actor('guard', devices['guard'], 1, mode='flush-clean')
                     start(blocker)
                     assert select([blocker.stdout], [], [], .25)[0], 'clean FLUSH waited with the read pin held'
@@ -1607,6 +1608,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     assert first.stdout.readline() == b'verified\n' and first.wait(timeout=5) == 0
                 print('read completed during checkpoint drain' if overlap else 'read waited for checkpoint admission', flush=True)
                 if late_clean_flush:
+                    if late_clean_flush == 'defer':
+                        blocker = start_actor('guard', devices['guard'], 1, mode='flush-clean')
                     sync_arm.touch(exist_ok=False)
                     start(blocker)
                     deadline = time.monotonic() + .23
@@ -1629,7 +1632,32 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 os.write(extra_sync_gate, b'g')
                 os.close(extra_sync_gate)
                 extra_sync_gate = None
-            if expired_turn:
+            if drain_flush:
+                deadline = time.monotonic() + .5
+                while not (row / 'turn-waiting').exists() and time.monotonic() < deadline:
+                    time.sleep(.005)
+                assert (row / 'turn-waiting').exists(), 'no reserved checkpoint turn'
+                unchanged = raw_selector(image)
+                sync_arm.touch(exist_ok=False)
+                start(blocker)
+                assert not select([blocker.stdout, second.stdout], [], [], .20)[0], 'reply while pinned'
+                assert not sync_held.exists(), 'clean FLUSH entered the member barrier during drain'
+                assert raw_selector(image) == unchanged
+                if wake_pin:
+                    # Do not gate the older checkpoint's own sync.
+                    sync_arm.unlink()
+                    os.write(gate, b'g')
+                else:
+                    assert select([second.stdout], [], [], 3)[0], 'writer did not time out while pinned'
+                    deadline = time.monotonic() + .5
+                    while not sync_held.exists() and time.monotonic() < deadline:
+                        time.sleep(.005)
+                    assert sync_held.exists(), 'clean FLUSH did not resume after withdrawal'
+                    assert raw_selector(image) == unchanged
+                    os.write(extra_sync_gate, b'g')
+                print('clean FLUSH waited during checkpoint drain', flush=True)
+                synced(blocker)
+            elif expired_turn:
                 deadline = time.monotonic() + .5
                 while not (row / 'turn-waiting').exists() and time.monotonic() < deadline:
                     time.sleep(.005)
@@ -1743,8 +1771,10 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 shrink = ctl('volume', 'resize', targets['sibling'], '--json', '--size', str(BLOCK), '--devices', member)
                 report = json.loads(shrink.stdout)
                 assert shrink.returncode == 1 and not report['ok'] and 'mapped tail' in report['error'], report
-                if wake_pin:
+                if expired_turn == 'wake-wait':
                     print('BLKZEROOUT applied after its deadline; exact successor reopened', flush=True)
+                elif expired_turn == 'drain-resume':
+                    print('BLKZEROOUT synced after pin release; exact reopen and mapped-tail refusal', flush=True)
                 else:
                     print(f'BLKZEROOUT synced {elapsed * 1000:.1f} ms after release; exact reopen and mapped-tail refusal', flush=True)
             else:
@@ -2123,8 +2153,8 @@ if __name__ == "__main__":
                             help='stage a second primary edit on a distinct bottom path')
         parser.add_argument('--packed-pair-owner', choices=('relock', 'keep', 'late-pack'),
                             help='check early packing and owner handoff for a ready FLUSH pair')
-        parser.add_argument('--expired-turn', choices=('wait', 'overlap', 'wake-wait', 'wake-overlap'),
-                            help='hold a clean member sync through the standalone checkpoint timeout')
+        parser.add_argument('--expired-turn', choices=('wait', 'overlap', 'wake-wait', 'wake-overlap', 'drain-resume', 'drain-timeout'),
+                            help='check clean FLUSH ordering during the standalone checkpoint drain')
         parser.add_argument('--first-follower-during-sync', action='store_true',
                             help='hold the empty-map follower with flush-pack-follower instrumentation')
         args = parser.parse_args()
@@ -2253,9 +2283,11 @@ if __name__ == "__main__":
             parser.error('--packed-pair-owner needs a FLUSH pair without other packing holds')
         if args.packed_pair_owner == 'late-pack' and (args.pair_mirror or args.first_flush_pair):
             parser.error('late packing is the populated singleton control')
-        if args.expired_turn and (args.zeroout != 'timeout' or not args.hold_volume_leaf
-                                  or args.hold_edit_decode or args.hold_read_decode or args.hold_payload_assembly):
-            parser.error('--expired-turn needs a leaf hold and --zeroout timeout without another hold')
+        if args.expired_turn:
+            zeroout = 'resume' if args.expired_turn == 'drain-resume' else 'timeout'
+            if (args.zeroout != zeroout or not args.hold_volume_leaf or args.hold_edit_decode
+                    or args.hold_read_decode or args.hold_payload_assembly):
+                parser.error(f'--expired-turn needs a leaf hold and --zeroout {zeroout} without another hold')
         if args.zeroout and args.resume_at < 1:
             parser.error('--zeroout requires at least one synced write before --resume-at')
         if args.resume_at != -1 and (not args.exhaust_while_pinned or not 0 <= args.resume_at < 512):
