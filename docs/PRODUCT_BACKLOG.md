@@ -1621,6 +1621,9 @@ evidence that it used combined file preparation.
      keeping votes reachable. Refuse service, restore the route, verify the
      last synced bytes and make a successor edit. Compare cached decisions
      with a full walk before and after a topology change.
+     **Taken — session six:** specify the site-loss check for the
+     decision group during block voter replacement. Cover the joint
+     configuration in the placement contract and voter model only.
    - **Replay admission:** [price interruptions across the full suffix](design/pool-writeback-and-reuse.md#reserve-space-for-repeated-cuts-during-replay).
      The [small voter case](../validation/clustered-filesystem/README.md#follower-replay-capacity)
      checks admission before commit at exact fit and one frame short. Fresh
