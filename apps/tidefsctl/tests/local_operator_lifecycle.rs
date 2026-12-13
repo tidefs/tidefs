@@ -225,6 +225,156 @@ fn background_import_refuses_a_same_name_pool_substituted_at_launch() {
     pool.export();
 }
 
+#[cfg(feature = "block-volume")]
+#[test]
+#[ignore = "requires strace and writable TideFS runtime directories"]
+fn block_guest_reserves_its_socket_before_writable_pool_activation() {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::time::UNIX_EPOCH;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "guest-socket");
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
+    let target = format!("{}/guest", pool.name);
+    success(
+        ctl()
+            .args(["volume", "create", &target, "--size", "8MiB", "--devices"])
+            .arg(&pool.member)
+            .output()
+            .unwrap(),
+    );
+
+    File::options()
+        .write(true)
+        .open(&pool.member)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(86_400))
+        .unwrap();
+    let state = || {
+        let file = File::open(&pool.member).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        let digest = blake3::Hasher::new()
+            .update_reader(file)
+            .unwrap()
+            .finalize();
+        (digest, modified)
+    };
+    let before = state();
+    let sockets = work.path().join("sockets");
+    fs::create_dir(&sockets).unwrap();
+    fs::set_permissions(&sockets, fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = sockets.join("guest.sock");
+    let trace = work.path().join("guest.trace");
+    let mut child = Command::new("strace")
+        .args([
+            "--kill-on-exit",
+            "-f",
+            "-e",
+            "trace=flock,bind",
+            "-e",
+            "inject=flock:delay_enter=3s:when=1",
+            "-o",
+        ])
+        .arg(&trace)
+        .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["block", "guest", &target, "--devices"])
+        .arg(&pool.member)
+        .arg("--socket")
+        .arg(&socket)
+        .env(KEY, "42".repeat(32))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_secs(1));
+    if let Some(status) = child.try_wait().unwrap() {
+        let mut stdout = String::new();
+        let mut stderr = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut stdout)
+            .unwrap();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        let trace = fs::read_to_string(&trace).unwrap_or_default();
+        panic!("guest exited before the delayed claim: {status}; stdout={stdout:?}; stderr={stderr:?}; trace={trace:?}");
+    }
+    let collision = UnixListener::bind(&socket).unwrap();
+    let output = child.wait_with_output().unwrap();
+    drop(collision);
+    assert!(
+        !output.status.success(),
+        "late socket collision did not refuse"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Address already in use"),
+        "unexpected guest refusal: {output:?}"
+    );
+    let trace = fs::read_to_string(trace).unwrap();
+    assert!(
+        trace.contains("flock("),
+        "claim injection did not run: {trace}"
+    );
+    assert!(
+        trace.contains("bind(") && trace.contains("EADDRINUSE"),
+        "guest did not reach its final socket bind: {trace}"
+    );
+    assert_eq!(
+        state(),
+        before,
+        "late socket refusal changed the Pool member"
+    );
+    assert!(socket.exists(), "refusal removed the other listener's name");
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    assert!(!claim.exists(), "refusal retained the import claim");
+
+    fs::remove_file(&socket).unwrap();
+    pool.child = Some(
+        ctl()
+            .args(["block", "guest", &target, "--devices"])
+            .arg(&pool.member)
+            .arg("--socket")
+            .arg(&socket)
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut peer = loop {
+        match UnixStream::connect(&socket) {
+            Ok(peer) => break peer,
+            Err(error) if Instant::now() < deadline => {
+                assert!(
+                    pool.child.as_mut().unwrap().try_wait().unwrap().is_none(),
+                    "guest exited while waiting for its socket: {error}"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("guest socket did not come up: {error}"),
+        }
+    };
+    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    // GET_FEATURES on the control connection is only answered by the ready backend.
+    let request = [1u32, 1, 0].map(u32::to_le_bytes).concat();
+    peer.write_all(&request).unwrap();
+    let mut reply = [0; 20];
+    peer.read_exact(&mut reply).unwrap();
+    assert_eq!(reply[..12], [1u32, 5, 8].map(u32::to_le_bytes).concat());
+    drop(peer);
+    assert!(pool.child.as_mut().unwrap().wait().unwrap().success());
+    assert!(!socket.exists());
+    assert!(!claim.exists());
+}
+
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn background_import_waits_for_provider_custody_after_owner_loss() {
