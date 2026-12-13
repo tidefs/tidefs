@@ -4617,9 +4617,12 @@ pass from one arbitrary owner. Both commands now refuse and list both UUIDs
 without changing either claim. Explicit-device status still identifies each
 Pool, and name-only status and scrub work when only one owner matches.
 
-**Taken — snajpagent 065d, truthful guidance for ambiguous live Pool names.**
-Distinguish multiple reachable candidates from a missing owner in text and
-JSON. Do not select an owner or recommend restarting a healthy service.
+**Ambiguous live Pool requests distinguish multiple owners from a missing owner.**
+On Linux, two reachable same-name Pools previously triggered restart advice.
+Text now explains how to select a Pool without restarting it, and JSON returns
+`ambiguous_live_owner` with sorted `candidate_pool_uuids` and no selected owner.
+The requests still refuse without changing either claim; the missing-owner
+diagnostic is unchanged.
 
 **Name-only volume clone commands refuse two reachable Pools with the same name.**
 On Linux, clone create, delete, and promote previously changed one arbitrary
