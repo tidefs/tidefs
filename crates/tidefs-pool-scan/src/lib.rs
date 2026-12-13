@@ -1346,15 +1346,12 @@ fn select_scanned_labels(
             .map(|selected| prefer_matching_tombstone(selected, &copies).clone());
             if let Some(copy) = &copy {
                 offsets.insert(info.device_path.clone(), copy.label_offset);
+            } else if !copies.is_empty() {
+                let mut entry = PoolLabelReader::empty_scan_entry(&info);
+                entry.label_status = "TideFS label excluded from selected Pool topology".into();
+                return entry;
             }
-            // Report a bad checksum only when no copy verified. A valid
-            // copy excluded by topology selection is not a damaged label.
-            let checksum_mismatch = if copies.is_empty() {
-                labels.first_checksum_mismatch
-            } else {
-                None
-            };
-            PoolLabelReader::scan_device_with_copy(&info, copy, checksum_mismatch)
+            PoolLabelReader::scan_device_with_copy(&info, copy, labels.first_checksum_mismatch)
         })
         .collect();
     Ok(SelectedLabels { entries, offsets })

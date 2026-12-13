@@ -62,19 +62,26 @@ Section LabelReport.
   Inductive report :=
   | NoLabel
   | ChecksumMismatch
+  | ExcludedFromTopology
   | VerifiedLabel (selected : copy).
 
-  Definition label_report (selected : option copy) (bad_checksum : bool) :=
+  Definition label_report (selected : option copy) (readable bad_checksum : bool) :=
     match selected with
     | Some c => VerifiedLabel c
-    | None => if bad_checksum then ChecksumMismatch else NoLabel
+    | None => if readable then ExcludedFromTopology
+              else if bad_checksum then ChecksumMismatch else NoLabel
     end.
 
   Theorem checksum_mismatch_does_not_report_blank :
-    label_report None true = ChecksumMismatch.
+    label_report None false true = ChecksumMismatch.
   Proof. reflexivity. Qed.
 
-  Theorem checksum_mismatch_cannot_change_verified_identity selected bad_checksum :
-    label_report (Some selected) bad_checksum = VerifiedLabel selected.
+  Theorem checksum_mismatch_cannot_change_verified_identity selected readable bad_checksum :
+    label_report (Some selected) readable bad_checksum = VerifiedLabel selected.
   Proof. reflexivity. Qed.
+
+  Theorem excluded_member_reports_neither_blank_nor_selected_identity bad_checksum :
+    label_report None true bad_checksum = ExcludedFromTopology /\
+    views (fun c : copy => c) (fun c => c) None = (None, None).
+  Proof. split; reflexivity. Qed.
 End LabelReport.
