@@ -317,7 +317,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
              offset, status_mode, sibling_writer, observe_capacity, second_child, append_writer,
              directory_sync, file_sync, expect_wait, catalog_mode, punch_mode, second_file, placement, sparse,
              short_read, second_handle, primary_reader, writer_manifest, reader_manifest, overwrite_admission,
-             old_manifest_reads):
+             old_manifest_reads, view_policy):
     clean_env = dict(os.environ)
     zero_reader = punch_mode in ("zero-reader", "zero-refuse")
     zero_refused = punch_mode == "zero-refuse"
@@ -613,6 +613,17 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             other_reader = start("read-second", other_dir / "readable")
             assert select([other_reader.stdout], [], [], 5)[0]
             assert other_reader.stdout.readline() == b"open\n"
+        if view_policy:
+            result = ctl("pool", "status", name, "--json")
+            assert result.returncode == 0, (result.stderr, result.stdout)
+            status = json.loads(result.stdout)
+            expected = "reserved" if view_policy == "admit" else "bypassed"
+            assert status["mounted_cache_host_admission"] == expected, status
+            cache = status["mounted_inode_cache"]
+            if view_policy == "deny":
+                assert cache["limit_bytes"] == cache["retained_bytes"] == 0, cache
+                assert cache["datasets"] == [], cache
+            print(f"mounted inode policy: {expected}, retained={cache['retained_bytes']}", flush=True)
         if directory_sync == "clean":
             fd = os.open(read_dir, os.O_RDONLY | os.O_DIRECTORY)
             try:
@@ -964,7 +975,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert file_completed == want_overlap, "wrong admission for the second file"
             print(f"second file: read {'completed during stall' if file_completed else 'blocked until release'}")
         if expect_wait:
-            assert not completed, "baseline cold read did not wait for the barrier"
+            assert not completed, "cold read did not wait for the barrier"
         if replace_child and (not offset or sparse or short_read or sibling_writer or other_reader or second_handle):
             assert not completed, "a rewritten reader must not use its withdrawn view"
         if directory_sync == "dirty":
@@ -973,7 +984,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             assert not completed, "an edited or refused reader must not use its withdrawn view"
         verify_reader = (directory_sync or file_sync or replace_child or catalog_mode or punch_mode
                          or second_file or sparse or short_read or second_handle or primary_reader or writer_manifest
-                         or reader_manifest or overwrite_admission)
+                         or reader_manifest or overwrite_admission or view_policy)
         if placement or append_writer or verify_reader:
             owner = mount("verify-reopen", env)
             wait_ready(owner)
@@ -1156,6 +1167,8 @@ if __name__ == "__main__":
         parser.add_argument("--zero-reader", choices=("reserve", "enospc"),
                             help="zero the opened reader's range, or refuse a reservation that cannot fit")
         parser.add_argument("--expect-wait", action="store_true", help="require the baseline cold read to wait")
+        parser.add_argument("--view-policy", choices=("admit", "deny"),
+                            help="verify the host RAM policy and its effect on child read overlap")
         parser.add_argument("--old-manifest-reads", type=int, choices=(2, 3),
                             help="require this many reads at the old manifest's exact member offset")
         parser.add_argument("--placement", choices=("serialized", "overlap"),
@@ -1269,12 +1282,14 @@ if __name__ == "__main__":
             parser.error("--primary-reader --read-first requires one writable direct handle without sparse or worker-limit options")
         if args.expect_wait and (not (args.file_sync or args.punch or args.sparse or args.short_read
                                      or args.second_handle or args.primary_reader or args.writer_manifest
-                                     or args.reader_manifest or args.overwrite_admission)
+                                     or args.reader_manifest or args.overwrite_admission or args.view_policy == "deny")
                                  or args.require_overlap):
             parser.error("--expect-wait needs a refusal control and cannot be combined with --require-overlap")
         if args.replace_child_before_write and (args.mode != "child" or args.read_first
                                                or (args.require_overlap and not args.second_child)):
             parser.error("--replace-child-before-write requires child write-first; --require-overlap then requires --second-child")
+        if args.view_policy and (args.mode != "child" or args.read_first or args.primary_reader):
+            parser.error("--view-policy requires an attached child read during a held writer")
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
                  args.require_overlap, args.read_first, args.replace_child_before_write,
                  args.active_worker_limit,
@@ -1285,4 +1300,4 @@ if __name__ == "__main__":
                  {"reserve": "zero-reader", "enospc": "zero-refuse"}.get(args.zero_reader, args.punch),
                  args.second_file, args.placement, args.sparse,
                  args.short_read, args.second_handle, args.primary_reader, args.writer_manifest,
-                 args.reader_manifest, args.overwrite_admission, args.old_manifest_reads)
+                 args.reader_manifest, args.overwrite_admission, args.old_manifest_reads, args.view_policy)

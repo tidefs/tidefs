@@ -2537,8 +2537,24 @@ impl DerefMut for PoolDatasetOwner {
 pub type LocalFileSystem = PoolDatasetOwner;
 
 struct OpenFileRead {
-    record: InodeRecord,
+    file: FileContentIdentity,
     source: Arc<tidefs_local_object_store::pool::DetachedMemberSource>,
+    _charge: OpenFileReadCharge,
+}
+
+struct OpenFileReadCharge {
+    governor: tidefs_cache_core::Governor,
+    credit: tidefs_cache_core::AdmissionTicket,
+}
+
+impl Drop for OpenFileReadCharge {
+    fn drop(&mut self) {
+        self.governor.release_for_partition(
+            self.credit.partition.expect("open read credit is dataset-scoped"),
+            self.credit.category,
+            self.credit.size,
+        );
+    }
 }
 
 #[derive(Clone)]
@@ -2968,7 +2984,7 @@ impl SharedPoolDatasetOwner {
             let mut views = self.open_file_reads.lock().unwrap();
             let slots = &mut views[self.open_read_slots()];
             if let Some(view) = slots.iter_mut().flatten().find(|view| {
-                view.dataset == self.dataset && view.read.record.inode_id == inode
+                view.dataset == self.dataset && view.read.file.inode == inode
             }) {
                 if !view.bindings.iter().flatten().any(|&(id, _)| id == handle) {
                     if let Some(binding) = view.bindings.iter_mut().find(|binding| binding.is_none()) {
@@ -2982,16 +2998,24 @@ impl SharedPoolDatasetOwner {
                 return;
             }
         }
-        let Ok(Some(record)) = Self::member_read_record(&owner, inode) else { return; };
         // A later file sync can fold pending work for other inodes. Park
         // only a clean view; subsequent ingress withdraws it before editing.
-        if record.size < MemberReadPlan::MIN_DETACHED_BYTES as u64
-            || owner.has_buffered_file_state(inode)
-            || owner.inode_has_pending_sync_work(inode)
-        {
+        if owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode) {
             return;
         }
+        let Ok(Some(file)) = owner.with_stored_inode(inode, |record| {
+            (record.size >= MemberReadPlan::MIN_DETACHED_BYTES as u64
+                && Self::plain_member_file(&owner, record)).then(|| FileContentIdentity::from(record))
+        }) else { return; };
         let Ok(Some(source)) = owner.store.pool().detached_member_source() else { return; };
+        // Charge the view, source and file allocations and the owned pathname.
+        // The fixed slot table and shared owner index are not duplicated.
+        let weight = (std::mem::size_of::<OpenFileRead>() + std::mem::size_of_val(&source)
+            + std::mem::size_of::<std::fs::File>() + 6 * std::mem::size_of::<usize>()) as u64;
+        let weight = weight.saturating_add(source.path_capacity() as u64);
+        let (governor, dataset) = self.read_cache_budget();
+        let Ok(credit) = governor.admit_for_partition(dataset, tidefs_cache_core::BudgetCategory::InodeState, weight)
+            else { return; };
         // The Pool owner excludes another publisher; releases can only free slots.
         let mut views = self.open_file_reads.lock().unwrap();
         let slot = views[self.open_read_slots()].iter_mut()
@@ -2999,7 +3023,9 @@ impl SharedPoolDatasetOwner {
         *slot = Some(OpenReadView {
             dataset: self.dataset,
             bindings: [Some((handle, generation)), None],
-            read: Arc::new(OpenFileRead { record, source: Arc::new(source) }),
+            read: Arc::new(OpenFileRead {
+                file, source: Arc::new(source), _charge: OpenFileReadCharge { governor, credit },
+            }),
         });
     }
 
@@ -3033,7 +3059,7 @@ impl SharedPoolDatasetOwner {
         let (view, reader) = {
             let views = self.open_file_reads.lock().unwrap();
             let Some(view) = views[self.open_read_slots()].iter().flatten().find(|view| {
-                view.dataset == self.dataset && view.read.record.inode_id == inode
+                view.dataset == self.dataset && view.read.file.inode == inode
                     && view.bindings.contains(&Some((handle, generation)))
             }) else {
                 return Ok(None);
@@ -3043,10 +3069,12 @@ impl SharedPoolDatasetOwner {
             (Arc::clone(&view.read), reader)
         };
         let keyspace = FilesystemObjectKeyspace::new(DatasetId::from_bytes(self.dataset));
-        let Some(plan) = MemberReadPlan::prepare_detached(reader, keyspace, inode, &view.record, offset, len)? else {
+        let Some(plan) = MemberReadPlan::prepare_detached(reader, keyspace, view.file, offset, len)? else {
             return Ok(None);
         };
-        self.read_admitted_member_plan(plan)
+        let bytes = self.read_admitted_member_plan(plan);
+        drop(view);
+        bytes
     }
 
     // Broader typed operations withdraw the selected dataset. File ingress,
@@ -3077,7 +3105,7 @@ impl SharedPoolDatasetOwner {
             for slot in views[self.open_read_slots()].iter_mut().filter(|view| {
                 view.as_ref().is_some_and(|view| {
                     view.dataset == self.dataset
-                        && inode.is_none_or(|inode| view.read.record.inode_id == inode)
+                        && inode.is_none_or(|inode| view.read.file.inode == inode)
                 })
             }) {
                 *slot = None;
@@ -22485,6 +22513,20 @@ mod orphan_index_integration_tests {
         child.publish_open_read(edited, 4, 1);
         assert_eq!(read(edited, 4).as_deref(), Some(replacement.as_slice()));
         assert_eq!(&child.borrow().read_file("/edited").unwrap()[span..], replacement);
+
+        // A read admitted before the last handle closes still owns the
+        // view's allocation; the next read cannot acquire that same view.
+        let held = child.open_file_reads.lock().unwrap().iter().flatten()
+            .find(|view| view.read.file.inode == edited).unwrap().read.clone();
+        let (budget, dataset) = child.read_cache_budget();
+        let used = || budget.partition_used(dataset, tidefs_cache_core::BudgetCategory::InodeState);
+        let before = used();
+        let weight = held._charge.credit.size;
+        child.discard_open_read(4);
+        assert!(read(edited, 4).is_none());
+        assert_eq!(used(), before);
+        drop(held);
+        assert_eq!(used(), before - weight);
     }
 
     #[test]

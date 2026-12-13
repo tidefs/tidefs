@@ -75,10 +75,12 @@ live daemon cache has been consolidated onto cache-core.
    `tidefsctl pool status` reports activity and charges per Pool, plus
    charges per dataset. The 40 MiB Pool governor separates the 32 MiB
    payload and 8 MiB inode reservations. An inode lookup or directory
-   reply does not require retention. Inode ARC charges include record
-   weights, resident tables and history buffers. They exclude the live
-   namespace, transient replies, kernel pages and dirty bytes. They do
-   not measure process RSS.
+   reply does not require retention. The inode budget charges ARC records,
+   tables, history buffers, and detached open-file read views. A detached
+   view retains the file identity and member source, not a second inode
+   record. The charge stays with the view until its final reference drops.
+   These charges exclude the live namespace, transient replies, kernel
+   pages and dirty bytes. They do not measure process RSS.
 
    Ordinary Linux FUSE owners can share a host reservation policy. Each
    admitted Pool reserves its full 40 MiB envelope for the lifetime of the

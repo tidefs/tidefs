@@ -121,3 +121,47 @@ Print Assumptions selector_and_fault_close_admission.
 Print Assumptions reopening_does_not_restore_stale_slots.
 Print Assumptions new_view_requires_install_and_unfenced_owner.
 Print Assumptions closing_admission_cannot_release_an_active_pin.
+
+(* One charge belongs to the view, not to its handles. A reader admitted
+   before withdrawal may still hold the view; withdrawal only closes entry. *)
+Inductive Residence := Parked (readers : nat) | Withdrawn (other_readers : nat) | Gone.
+Definition charge weight state := match state with Gone => 0 | _ => weight end.
+Definition reserve_view used cap weight :=
+  if Nat.leb (used + weight) cap then Parked 0 else Gone.
+Definition join_read state :=
+  match state with Parked readers => Some (Parked (S readers)) | _ => None end.
+Definition withdraw state :=
+  match state with Parked 0 => Gone | Parked (S n) => Withdrawn n | _ => state end.
+Definition finish_read state :=
+  match state with
+  | Parked (S n) => Parked n
+  | Withdrawn 0 => Gone
+  | Withdrawn (S n) => Withdrawn n
+  | _ => state
+  end.
+
+Theorem reserve_keeps_ceiling used cap weight :
+  used <= cap -> used + charge weight (reserve_view used cap weight) <= cap.
+Proof.
+  intro Held. unfold reserve_view. destruct (Nat.leb _ _) eqn:E; simpl.
+  - now apply Nat.leb_le in E.
+  - now rewrite Nat.add_0_r.
+Qed.
+
+Theorem refusal_has_no_view used cap weight :
+  cap < used + weight -> join_read (reserve_view used cap weight) = None.
+Proof. intro Full. apply Nat.leb_gt in Full. now unfold reserve_view; rewrite Full. Qed.
+
+Theorem withdrawal_preserves_read_charge weight n :
+  join_read (withdraw (Parked (S n))) = None /\
+  charge weight (withdraw (Parked (S n))) = weight.
+Proof. split; reflexivity. Qed.
+
+Theorem last_reader_releases_withdrawn_view weight :
+  charge weight (finish_read (withdraw (Parked 1))) = 0.
+Proof. reflexivity. Qed.
+
+Print Assumptions reserve_keeps_ceiling.
+Print Assumptions refusal_has_no_view.
+Print Assumptions withdrawal_preserves_read_charge.
+Print Assumptions last_reader_releases_withdrawn_view.
