@@ -418,10 +418,10 @@ doesn't add another entry. In contrast, `activity.refused_fills` counts
 failed attempts since import, including scan bypasses.
 
 Compare `refusal_groups` with `refusal_capacity` to see how many of the
-four groups per mount are in use. Eight neighboring files can share a
-group. Each window needs its own group, even at offset zero. A full table
-can forget earlier refusals. The owner doesn't reserve space or schedule
-retries for these requests.
+four groups per mount are in use. For example, eight matching windows
+on neighboring files can count as eight `refused_windows` but just one
+`refusal_groups` entry. A full table can forget earlier refusals. The
+owner doesn't reserve space or schedule retries for these requests.
 
 Each active mount contributes its own counts. A dataset with a payload
 charge shows its history under `datasets[].mount_history`. For a dataset
@@ -649,12 +649,17 @@ Each mount keeps four groups of refusals. Whole files from the same
 cache generation can share a group. One group can track up to 32
 neighboring inode numbers at a common length, or up to 15 at different
 lengths. The second layout requires exact multiples of 512 bytes from
-512 to 130,560 bytes. A window needs its own group. Each file must repeat
-its own refused read. A new range replaces that file's old hint, and
-invalidation removes it. When a sibling funds a copy, the owner removes
-only that file's hint. Two windows from different files can both get
-space on the same pass. The owner checks each donor and charges each
-copy separately. A fill from local credit clears all four groups.
+512 to 130,560 bytes. Windows from the same generation can share a
+separate group when they have the same starting page and length and
+fall in the same aligned block of 32 inode numbers. A window at offset
+zero cannot qualify a whole file for a grant.
+
+Each file must repeat its own refused read. A new range replaces that
+file's old hint, and invalidation removes it. When a sibling funds a
+copy, the owner removes only that file's hint. Two windows from
+different files can both get space on the same pass. The owner checks
+each donor and charges each copy separately. A fill from local credit
+clears all four groups.
 The read still returns the verified data even when no copy fits.
 
 `mounted_inode_cache.activity` reports inode lookups across the Pool's

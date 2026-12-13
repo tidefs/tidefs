@@ -1211,9 +1211,23 @@ refusals for two files erased each other's demand. At
 refusal before it could repeat. Keep four inline groups per mount,
 most recently used first.
 Whole files with the same generation and length share a bitmap over
-one aligned block of 32 inode numbers. A window uses a slot of its own
-with the exact inode, page, generation and length. A header on page zero
-cannot match a whole file.
+one aligned block of 32 inode numbers.
+
+At `tidefs/tidefs@21f98d97c`, a refused window occupied a group by
+itself. Five such windows could evict each other before the first retry.
+Group windows with the same generation, first page and exact length
+using the same 32-inode alignment. Keep separate bitmaps for whole
+files and windows, even at page zero. Store the page, length and bits
+in three 32-bit words. FUSE only offers a window for a full reply to a
+32-bit request. If a length cannot fit, forget the old hint for that
+inode without recording a narrower length. Keep whole-file lengths at
+full width. Count live window bits, not groups, in `refused_windows`.
+
+Compare eight matching windows on separate files at the Pool limit.
+The first partial reads and first refusals must leave both donors intact.
+Check the exact bytes, per-file grants and donor losses, then unmount a
+donor and reimport. Test page, length, generation and block mismatches
+and removal of one member without disturbing the rest.
 
 At `tidefs/tidefs@c2c48a34b`, five different lengths could displace all
 four groups on each pass. Give a singleton bitmap a second layout for

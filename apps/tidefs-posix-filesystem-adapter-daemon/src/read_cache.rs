@@ -587,7 +587,7 @@ fn size_code(bytes: usize) -> Option<u8> {
 enum RefusedRange {
     Files { bits: u32, bytes: usize },
     Sizes([u8; SIZE_CELLS]),
-    Window { page: u32, bytes: usize },
+    Windows { bits: u32, page: u32, bytes: u32 },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -598,18 +598,29 @@ struct RefusalGroup {
 }
 
 impl RefusalGroup {
-    fn new(key: RefusedFill) -> Self {
+    fn new(key: RefusedFill) -> Option<Self> {
         let RefusedFill { ino, generation, window, bytes } = key;
-        let (first, range) = match window {
-            Some(page) => (ino, RefusedRange::Window { page, bytes }),
-            None => (ino - ino % 32, RefusedRange::Files { bits: 1 << (ino % 32), bytes }),
+        let bits = 1 << (ino % 32);
+        let range = match window {
+            // FUSE windows match a full u32 request. Never round a larger
+            // length into evidence for a different request.
+            Some(page) => RefusedRange::Windows { bits, page, bytes: u32::try_from(bytes).ok()? },
+            None => RefusedRange::Files { bits, bytes },
         };
-        Self { first, generation, range }
+        Some(Self { first: ino - ino % 32, generation, range })
     }
 
     fn include(&mut self, key: RefusedFill) -> bool {
-        if self.generation != key.generation || key.window.is_some() {
+        if self.generation != key.generation {
             return false;
+        }
+        if let Some(page) = key.window {
+            let RefusedRange::Windows { bits, page: start, bytes } = &mut self.range else { return false };
+            if *start != page || *bytes as usize != key.bytes || self.first != key.ino - key.ino % 32 {
+                return false;
+            }
+            *bits |= 1 << (key.ino % 32);
+            return true;
         }
         if let RefusedRange::Files { bits, bytes } = &mut self.range {
             if *bytes == key.bytes {
@@ -647,7 +658,9 @@ impl RefusalGroup {
     fn get(&self, ino: u64) -> Option<RefusedFill> {
         let index = ino.checked_sub(self.first)?;
         let (window, bytes) = match self.range {
-            RefusedRange::Window { page, bytes } if index == 0 => (Some(page), bytes),
+            RefusedRange::Windows { bits, page, bytes } if index < 32 && bits & (1 << index) != 0 => {
+                (Some(page), bytes as usize)
+            }
             RefusedRange::Files { bits, bytes } if index < 32 && bits & (1 << index) != 0 => (None, bytes),
             RefusedRange::Sizes(sizes) if index < SIZE_CELLS as u64 && sizes[index as usize] != 0 => {
                 (None, usize::from(sizes[index as usize]) * SIZE_UNIT)
@@ -683,8 +696,9 @@ impl RefusalHistory {
         if let Some(index) = self.0.iter_mut().flatten().position(|group| group.include(key)) {
             self.0[..=index].rotate_right(1);
         } else {
+            let Some(group) = RefusalGroup::new(key) else { return false };
             self.0.rotate_right(1);
-            self.0[0] = Some(RefusalGroup::new(key));
+            self.0[0] = Some(group);
         }
         false
     }
@@ -699,8 +713,7 @@ impl RefusalHistory {
         let group = self.0[index].as_mut().expect("found refusal");
         let offset = ino - group.first;
         let empty = match &mut group.range {
-            RefusedRange::Window { .. } => true,
-            RefusedRange::Files { bits, .. } => {
+            RefusedRange::Windows { bits, .. } | RefusedRange::Files { bits, .. } => {
                 *bits &= !(1 << offset);
                 *bits == 0
             }
@@ -1414,7 +1427,7 @@ impl ReadCache {
                 RefusedRange::Sizes(sizes) => {
                     history.refused_files += sizes.iter().filter(|&&size| size != 0).count() as u64;
                 }
-                RefusedRange::Window { .. } => history.refused_windows += 1,
+                RefusedRange::Windows { bits, .. } => history.refused_windows += u64::from(bits.count_ones()),
             }
         }
         for summary in self.summaries.iter().flatten() {
@@ -2356,6 +2369,51 @@ mod tests {
         assert!(!history.repeat(file(96)));
         assert!(!history.repeat(file(64)));
         assert!(history.repeat(file(32)));
+    }
+
+    #[test]
+    fn refused_windows_share_only_exact_requests_and_keep_independent_counts() {
+        let mut cache = ReadCache::new(1);
+        let window = |ino| RefusedFill { ino, generation: 1, window: Some(0), bytes: 81920 };
+        for ino in (0..32).chain(u64::MAX - 31..=u64::MAX) {
+            assert!(!cache.denied.repeat(window(ino)));
+        }
+        let history = cache.sample().history;
+        assert_eq!((history.refused_windows, history.refused_files, history.refusal_groups), (64, 0, 2));
+        assert!(cache.denied.repeat(window(0)));
+        cache.denied.after_fill(0, FillFunding::Sibling);
+        cache.invalidate(u64::MAX);
+        assert_eq!(cache.sample().history, ReadCacheHistory { refused_windows: 62, ..history });
+        assert!(!cache.denied.repeat(window(0)));
+        assert!(!cache.denied.repeat(window(u64::MAX)));
+        for changed in [
+            RefusedFill { generation: 2, ..window(1) },
+            RefusedFill { bytes: u32::MAX as usize, ..window(1) },
+            RefusedFill { window: Some(u32::MAX), ..window(1) },
+            RefusedFill { window: None, ..window(1) },
+        ] {
+            assert!(!cache.denied.repeat(changed));
+            assert!(cache.denied.repeat(changed));
+            assert!(cache.denied.repeat(window(31)));
+            assert!(!cache.denied.repeat(window(1)));
+            assert_eq!(cache.sample().history, history);
+        }
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn oversized_window_cannot_leave_truncated_refusal_evidence() {
+        let mut history = RefusalHistory::default();
+        let small = RefusedFill { ino: 1, generation: 1, window: Some(9), bytes: 4096 };
+        let large = RefusedFill { bytes: (1usize << 32) + small.bytes, ..small };
+        for ino in [1, 33, 65, 97] {
+            assert!(!history.repeat(RefusedFill { ino, ..small }));
+        }
+        assert!(!history.repeat(RefusedFill { ino: 129, ..large }));
+        assert!(history.repeat(small));
+        assert!(!history.repeat(large));
+        assert!(!history.repeat(large));
+        assert!(!history.repeat(small));
     }
 
     #[test]

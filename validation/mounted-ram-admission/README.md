@@ -1742,6 +1742,33 @@ and reopening the last file added one more. A write 8 KiB beyond the
 gap up to the request boundary and the new tail at the write offset.
 The entire file matched after a read-only reimport.
 
+### Rotate windows at the Pool limit
+
+Run `--window-pressure rotate-before` with `tidefs/tidefs@ea5758837`
+and `--window-pressure rotate` with grouped windows. Fill both child
+datasets with cold 96 KiB entries. On the root, read the middle 92 KiB
+of eight files in order. Discard Linux pages before each read and check
+the bytes against that file's pattern.
+
+The first pass records partial reads. The second tries to retain them.
+Neither pass should displace a donor. Compare `refused_windows` and
+`refusal_groups` in text and JSON for the Pool and the root dataset.
+Count hits over the next eight passes and then over 16 warm passes.
+
+| Owner | Windows / groups after pass 2 | Refusals through pass 26 | Hits on passes 3–10 | Hits on passes 11–26 |
+|---|---:|---:|---:|---:|
+| `rotate-before` | 4 / 4 | 200 | 0 / 64 | 0 / 128 |
+| `rotate` | 8 / 1 | 8 | 56 / 64 | 128 / 128 |
+
+The first owner kept forgetting each window before its next read.
+With grouped windows, eight grants on pass 3 transferred 754,400 bytes
+for 753,664 bytes of payload and 736 bytes of tables. The children gave
+up eight cold 96 KiB entries in total. After one child unmounted, all
+eight windows hit again. All eight files matched after read-only
+reimport. The 128 warm reads took 324 ms and 48 ms in one pair of
+debug runs with concurrent builds. Use the hit counts to assess the
+admission change, not the timings to predict throughput.
+
 ### See refused reads before a dataset receives space
 
 Run `--file-pressure history` on the child and `--window-pressure history`
@@ -1753,7 +1780,8 @@ in both cases and compare it with the same dataset in text status.
 
 The child reported eight files in one refusal group. The root showed
 history but no refusals after its first two partial reads. The next two
-reads left two refused windows in two groups. Check `refused_windows`
+reads left two refused windows. A single group can hold both when the
+inode numbers fall in the same block of 32. Check `refused_windows`
 after each retry, before reading either file again:
 
 | `--window-pressure` | After first retry | After second retry | Grants on that pass |

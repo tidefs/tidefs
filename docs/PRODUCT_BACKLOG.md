@@ -25112,10 +25112,12 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
-**Taken — session 1550, group refused windows on nearby files.**
-Fit matching windows from eight files into the mounted owner's fixed
-refusal history. Check exact retries, per-Pool and dataset counts,
-and donor charges against the single-window groups at the Pool limit.
+**Matching windows on nearby files share a refusal group.**
+[Eight rotating windows](../validation/mounted-ram-admission/README.md#rotate-windows-at-the-pool-limit)
+went from zero to 128 hits in 128 warm reads. The owner kept eight
+refusals in one group and reclaimed eight cold sibling entries on the
+retry pass. Different starting pages or lengths still need separate
+groups. The four groups use 128 bytes on the 64-bit owner.
 
 **A sibling grant consumes only the funded file's refusal.**
 [Two alternating windows](../validation/mounted-ram-admission/README.md#see-refused-reads-before-a-dataset-receives-space)
@@ -25125,8 +25127,8 @@ entries. A local fill still clears all four groups.
 
 **Pool status shows remembered refusals before the first payload charge.**
 [Mounted checks](../validation/mounted-ram-admission/README.md#see-refused-reads-before-a-dataset-receives-space)
-showed eight whole files in one group on the child and two windows in
-two groups on the root. The requester moved from `uncharged_history` to
+showed eight whole files in one group on the child and two windows
+on the root. The requester moved from `uncharged_history` to
 `datasets` on its first grant. These counts describe the live history,
 not how many reads a full table has forgotten.
 

@@ -1472,7 +1472,10 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
     print('fixture:', pool.row, flush=True)
     full, waiting = pool.mnt / 'full', pool.mnt / 'waiting'
     full_target, waiting_target = pool.name + '/full', pool.name + '/waiting'
-    history = rotation == 'history' or window in ('history', 'alternate-before')
+    window_rotation = window in ('rotate-before', 'rotate')
+    if window_rotation:
+        rotation = 'control' if window == 'rotate-before' else 'rotate'
+    history = window_rotation or rotation == 'history' or window in ('history', 'alternate-before')
     if rotation == 'history':
         rotation = 'child'
     if window == 'history':
@@ -1497,7 +1500,10 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
     if rotation:
         for i in range(1, 8):
             length = request + (i * 512 if mixed else 0)
-            neighbors.append((reader / f'neighbor-{i}', bytes([i]) * length))
+            data = bytes([i]) * length
+            if window_rotation:
+                data = bytes([i + 8]) * request + data + bytes([i + 16]) * request
+            neighbors.append((reader / f'neighbor-{i}', data))
     if window:
         waiting_data += b'x' * request + b'y' * request
 
@@ -1641,15 +1647,28 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
                 # page-aligned file hit. The others refilled on every pass.
                 warm_hits = 1 if child_before else copies
 
+                offset = request if window_rotation else 0
+                if window_rotation:
+                    files = [(f, data[request:2*request]) for f, data in files]
+                    for f, _ in files:
+                        os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
+
                 def rotate():
                     for f, data in files:
-                        os.posix_fadvise(f.fileno(), 0, len(data), os.POSIX_FADV_DONTNEED)
-                        assert os.pread(f.fileno(), len(data), 0) == data
+                        os.posix_fadvise(f.fileno(), offset, len(data), os.POSIX_FADV_DONTNEED)
+                        assert os.pread(f.fileno(), len(data), offset) == data
 
+                if window_rotation:
+                    rotate()  # A first partial read records demand without requesting space.
+                    pool.activity(hits=0, window_fills=0, refused_fills=0, sibling_evictions=0)
+                    assert retained(charges) == before
                 rotate()
                 pool.activity(hits=0, refused_fills=copies, **pressure_counts(deferred=copies))
                 assert retained(charges) == before
-                if history:
+                if window_rotation:
+                    groups = len({ino // 32 for ino in inos})
+                    check_history(0, 4 if control else copies, 4 if control else groups, charged=False)
+                elif history:
                     check_history(copies, 0, 1, charged=False)
                 # The control forgets files before they repeat. The reset
                 # policy forgets the other seven after the first grant.
@@ -1679,6 +1698,10 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
                     refused += 16 * copies
                     pool.activity(hits=0, refused_fills=refused, sibling_evictions=0, **pressure_counts(deferred=refused))
                     assert retained(charges) == before
+                    if window_rotation:
+                        pool.activity(window_refused_fills=refused, window_fills=0, window_hits=0)
+                        check_history(0, 4, 4, charged=False)
+                        print(f'control: {refused} window refusals and no grants', flush=True)
                     return
                 initial_hits += 16 * warm_hits
             elif alternating:
@@ -1707,9 +1730,10 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
                     assert retained(charges) == before
                     print('control: 36 further alternating refusals, no displacement', flush=True)
                     return
-                if history:
-                    check_history(0, 2, 2, charged=False)
                 reset = window == 'alternate-before'
+                if history:
+                    groups = {os.fstat(f.fileno()).st_ino // 32 for f in (pending, second)}
+                    check_history(0, 2, 2 if reset else len(groups), charged=False)
                 probe(request)
                 pool.activity(hits=0, window_refused_fills=2, window_fills=1, sibling_evictions=1)
                 if history:
@@ -2990,7 +3014,7 @@ if __name__ == '__main__':
     mode.add_argument('--pool-payload', action='store_true',
                       help='verify the aggregate payload ceiling across three mounted datasets')
     mode.add_argument('--window-pressure', choices=('control', 'funded', 'alternate', 'alternate-control',
-                                                   'alternate-before', 'history'),
+                                                   'alternate-before', 'history', 'rotate-before', 'rotate'),
                       help='check repeated partial reads at the mounted Pool payload limit')
     mode.add_argument('--refused-refill', action='store_true',
                       help='keep an occupied working set when a refill would exceed the Pool ceiling')

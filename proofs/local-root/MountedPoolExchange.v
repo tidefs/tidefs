@@ -67,13 +67,12 @@ Proof.
 Qed.
 Print Assumptions only_same_refused_window_reclaims.
 
-(* The four slots hold groups, not individual whole-file requests.
-   For bitmaps, group identity includes generation, length and copy type.
-   A window is a singleton with an exact inode and page. *)
+(* Whole files and windows use separate bitmaps. Window identities
+   include the exact page, including page zero. *)
 Record refusal := Refusal { failed : window; partial : bool }.
 Definition group_key r :=
   let w := failed r in
-  (version w, span w, if partial r then (ino w, Some (page w)) else (ino w / 32, None)).
+  (version w, span w, ino w / 32, if partial r then Some (page w) else None).
 Definition slot_bit i := i mod 32.
 Definition member base mask i := (base =? i / 32) && Nat.testbit mask (slot_bit i).
 Theorem refusal_bit_fits i : slot_bit i < 32.
@@ -85,11 +84,10 @@ Theorem refusal_identity_exact a b :
   (partial a = true -> page (failed a) = page (failed b)).
 Proof.
   destruct a as [x []], b as [y []]; unfold group_key, slot_bit; cbn [partial failed];
-    intros Key Bit; inversion Key; subst; try discriminate.
-  - intuition congruence.
-  - assert (ino x / 32 = ino y / 32) by assumption.
-    pose proof (Nat.div_mod (ino x) 32 ltac:(lia)).
-    pose proof (Nat.div_mod (ino y) 32 ltac:(lia)). repeat split; try discriminate; lia.
+    intros Key Bit; inversion Key; subst; try discriminate;
+    assert (ino x / 32 = ino y / 32) by assumption;
+    pose proof (Nat.div_mod (ino x) 32 ltac:(lia));
+    pose proof (Nat.div_mod (ino y) 32 ltac:(lia)); repeat split; try discriminate; lia.
 Qed.
 Theorem refusal_exact_update base mask i j : base = i / 32 ->
   member base (Nat.setbit mask (slot_bit i)) j = ((i =? j) || member base mask j) /\
