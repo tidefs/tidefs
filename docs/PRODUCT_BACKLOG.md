@@ -38559,6 +38559,11 @@ hold establishes sibling progress, not an uncontended speedup or a power cut.
 | Low-space completion | `5a6f000e1eb68342b93a07d832ed257761187ba841703f3a01bf9b5a6abde480` |
 | Low-space refusal | `0df9815ffb7dcede67f9a2fe363247b77264434e2194dba9268ffcb29de8e253` |
 
+**Taken — use the existing eight-node capture budget for standalone ublk FLUSH (snajpagent).**
+Hold the last predecessor node of an eight-node walk and test sibling
+sync, damage refusal without selection, retry and exact reopen. Keep
+mounted admission and the guarded path above the bound.
+
 **Standalone FLUSH counts touched map nodes at every depth.**
 On Linux, a sibling write synced while the third bottom node of a five-level
 map was held. Shared ancestors counted once, so the walk fit six descendant
