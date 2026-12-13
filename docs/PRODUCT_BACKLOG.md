@@ -1657,6 +1657,11 @@ qualification programs. Extend the linked fixtures where a case is missing.
     rollback. The 2 GiB boots reached the first verified read sooner than
     the 1 GiB boots on that export. This does not explain the failed import
     or clear readiness and mixed throughput. Keep the original deadline.
+    The [next signed run](../validation/sustained-mirror-zvol/README.md#cold-mount-timed-out-again-on-signed-91ba456da)
+    hit the same readiness limit with no guest member I/O errors printed.
+    TideFS acknowledged the writes and exported at 45.826 writes/s versus
+    359.339 for the first OpenZFS arm; the missing TideFS cold verification
+    stopped the comparison before a complete pair.
     [Interrupted import diagnostics](../validation/sustained-mirror-zvol/README.md#where-the-interrupted-import-spent-its-time)
     found 1,759 MiB of guest reads before the first block attachment and
     no further device reads through both attachments.

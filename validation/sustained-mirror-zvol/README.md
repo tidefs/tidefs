@@ -1539,3 +1539,31 @@ stable cold readiness or complete the three-pair performance gate.
 | Preserved exported member A | `36263f7fca64aeb8d4381d905950e6f8f92df23dd274ca127d1f947c22c3cbf9` |
 | Preserved exported member B | `6be4914f6f0ca8d035937553481e96e0fdf3aad2e3487a88de8390e63740b654` |
 | Four same-image cold boots | `8b754f4f6ce7eb5f93894d28c0d7b6ebdc3e35ec69434a852a6e84f762e34c66` |
+
+## Cold mount timed out again on signed 91ba456da
+
+The [signed `tidefs/tidefs@91ba456da` receiver](../offline-transfer/README.md#signed-receiver-after-restoring-the-frame-peer-sources)
+ran the same mixed comparison on stock Linux `7.0.0-44-generic`, with
+1 GiB and two vCPUs in each guest. On December 13, 2026 UTC, the first
+OpenZFS arm verified both mounts and snapshot rollback at 359.339
+acknowledged writes/s through export. TideFS acknowledged the same 12,289
+volume and 1,536 file writes and exported at 45.826 writes/s. Its p95 was
+114.256 ms for volume and 178.284 ms for file writes, versus 3.634 ms and
+3.281 ms on OpenZFS. The 11,604 volume replies after the last file sync
+spanned 103.138 seconds; 80.242 seconds were spent in sync calls.
+
+The TideFS cold guest found both `EXPORTED` members and acquired the
+import claim. It reached the original 500-poll limit waiting for FUSE
+while the owner was opening the block-backed Pool. No guest member I/O
+error was printed, including at shutdown. The same readiness failure can
+therefore occur without the shutdown errors printed on the earlier
+[`887aa49cd` run](#mixed-cold-readiness-on-signed-887aa49cd). This does not
+identify the remaining work inside import. The run did not verify cold
+TideFS bytes or rollback; its write figures describe the first attempt,
+not a completed paired performance result. Neither gate passes.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Matched run, stopped on first TideFS cold boot | `22007ea68d843a300e05b9119fd0735e8bdade90bb703f6ecd61adb811ac4216` |
+| TideFS writer and export console | `3c1940b86023020b746621a80ecb6264b2504e67ff33663819e6f9c6f0e01183` |
+| TideFS cold guest console | `9e486876510a7a244c805e3d62b9e2ad89722d9dcd755cc0e26dc5039dd882c7` |
