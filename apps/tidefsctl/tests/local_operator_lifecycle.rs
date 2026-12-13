@@ -965,6 +965,67 @@ fn offline_snapshot_hold_and_release_require_exclusive_admission() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn offline_filesystem_property_reads_honor_the_import_claim() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "fs-property-claim");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let child = format!("{}/child", pool.name);
+    json(ctl().args(["filesystem", "create", &child, "--no-mount"]));
+    let property = "access.readonly";
+    let get = || {
+        let mut command = ctl();
+        command
+            .args(["filesystem", "get", &child, property, "--devices"])
+            .arg(&pool.member);
+        command
+    };
+    let list = || {
+        let mut command = ctl();
+        command
+            .args(["filesystem", "list-props", &child, "--devices"])
+            .arg(&pool.member);
+        command
+    };
+    let bad_key = "43".repeat(32);
+    assert_eq!(json(get().env(KEY, &bad_key))["value"], false);
+    let live_rows = String::from_utf8(success(list().env(KEY, &bad_key).output().unwrap())).unwrap();
+    assert!(live_rows.contains(property), "{live_rows}");
+    pool.export();
+
+    let members = std::slice::from_ref(&pool.member);
+    let entries = tidefs_pool_scan::scan_labels(members).unwrap();
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
+    let digest = || {
+        blake3::Hasher::new()
+            .update_reader(File::open(&pool.member).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let before = digest();
+    assert_eq!(json(&mut get())["value"], false);
+    let offline_rows = String::from_utf8(success(list().output().unwrap())).unwrap();
+    assert!(offline_rows.contains(property), "{offline_rows}");
+    assert_eq!(get().env(KEY, &bad_key).output().unwrap().status.code(), Some(1));
+
+    tidefs_pool_import::with_exported_pool_inspection(
+        members,
+        Path::new("/run/tidefs/import"),
+        config.pool_uuid,
+        |_| {
+            for output in [get().output().unwrap(), list().output().unwrap()] {
+                assert_eq!(output.status.code(), Some(1), "{output:?}");
+                assert!(output.stdout.is_empty(), "{output:?}");
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(json(&mut get())["value"], false);
+    assert_eq!(digest(), before);
+}
+
+#[test]
 fn invalid_offline_pool_assignments_leave_the_member_unchanged() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "property-refusal");
