@@ -281,10 +281,9 @@ level; budget a new root if the split reaches the old root. If another edit
 could increase the height while a grant is live, reserve against the admitted
 height limit, or forbid that growth until existing grants settle. Use the same
 worst-case rule for the free transition and its metadata. Price selector slots
-and terminal provider resources separately from this tree budget. Before
-coding, pin page sizes, maximum footprints and the exact recovery and drain
-floors to the actual carrier encoding; this proposal does not claim that
-those numeric bounds are already qualified.
+and terminal provider resources separately from this tree budget. The
+[singleton sizing contract](#size-the-first-supported-closure) sets the
+first limits; validate that the real codecs and carrier fit them.
 
 Remove the drain floor from available capacity before pricing foreground
 requests. For each member, track outstanding data, checkpoint and retirement
@@ -298,6 +297,162 @@ when the configured service can support it. If all reclaim candidates are
 still protected, refuse new dirty bytes before exhausting the floor instead
 of assuming that a snapshot or read pin will release on time. Folding that
 does not make an allocation eligible earns no free-space credit.
+
+#### Give the selector a direct route to the selected root
+
+At source pin `877c4b94b`, the [raw selector wire](../../crates/tidefs-local-object-store/src/store/raw_receipt_wire.rs)
+stores an 80-byte choice in three 4 KiB strides. The two normal copies are
+at byte offsets 282624 and 286720, and the witness is at 290816. The choice
+names a receipt by sequence and digest. [Raw Store open](../../crates/tidefs-local-object-store/src/store.rs)
+first selects a choice, then builds an inventory from the span checkpoint
+and append history to resolve that receipt. The choice does not carry a
+physical address. A detached payload with a better locator does not remove
+that recovery dependency for the rest of the selected root.
+
+For the proposed singleton format, keep the current
+[prepare and activation order](../../crates/tidefs-local-object-store/src/store/raw_receipt_selection.rs)
+and its one-successor rule. Use a new format identity and give each choice
+an exact physical root reference: arena slot, writer epoch, allocation
+sequence, and digest. Bind it to the Pool and member identities, publication
+generation, and the exact predecessor choice. Use one 4 KiB frame per copy.
+Advance the writer epoch through a selected root before submitting any work
+as the new owner. Use a checked sequence within the epoch and refuse overflow;
+a restart cannot issue the same birth. The root fits in one arena page and names the catalog, logical mapping,
+range map, retained views, and retirement index. Open those roots by direct
+positioned reads; the new path never starts the old Store inventory scan.
+Use slots at the existing strides only on newly initialized media that
+select the new layout. No old reader may interpret the new copies.
+
+Use the existing two-barrier pattern: seal candidate pages with the witness
+before issuing either normal copy, then sync and reread the normal copies
+and witness. Two matching normals select their choice. A surviving normal
+or two adjacent normals follow the existing selection order; check that a
+newer choice names the exact older one when both are present. The witness
+cannot override a valid normal but can supply the candidate if neither
+normal authenticates. Validate the selected closure after choosing it. This
+covers the specified activation cuts, not arbitrary loss of all current
+selector evidence. A valid choice with an unreadable root or mismatched dependency refuses;
+recovery must not switch to a different generation to make progress.
+Read-only open never repairs. Writable recovery verifies the selected
+closure, excludes old providers, and repairs and verifies the copies before
+freeing anything that a surviving older choice could still name. If an
+activation error leaves selection uncertain, preserve both closures and
+fence the live owner; do not retry an allocation or publish around it.
+
+#### Allocate control pages without using the data allocator
+
+Give control metadata its own bounded arena. Its free set is the complement
+of pages reachable from the verified selected roots and retained views,
+minus live reservations, read pins and provider custody. Do not write a
+second free tree for the arena. On open, reconstruct the free set and
+reference counts by walking reachable arena pages. Check their digest,
+identity, expected level and child bounds; deduplicate visits by exact
+slot and birth. A slot reached at incompatible births, a cycle, an out-of-
+arena child or an over-limit traversal refuses recovery. Do not scan unused
+arena slots or file bodies to determine availability. Validate selected
+data locators against the range map; authenticate their payloads on read
+and during scrub. A cold read cannot substitute for the mount-time checks
+required by the existing product integrity contract.
+
+During normal operation, maintain those counts from exact root and changed
+page edges. A page retired by a selection stays unavailable until no
+selectable older choice, retained root, reader or provider can reach it.
+Dropping a root can release many pages. Walk its descendants in bounded
+maintenance turns, without charging them as free before their exact edges
+clear. Charge the frontier of unfinished walks; when it fills, stop
+admitting new root drops rather than silently losing release obligations.
+After a crash there are no live reader pins in the new owner; exclude old
+providers before reissuing any abandoned slot. Reconstruct release state
+from the selected and retained roots, not from stale page contents. This
+trades a bounded reachable-metadata walk on cold open for no recursive
+allocator, no hot full-arena bitmap rewrite, and no permanent alternating
+metadata banks. Reject the design if the measured arena cost or reopen
+bound negates that tradeoff.
+
+#### Size the first supported closure
+
+Use a fixed 128 KiB grain grid for the first data arena. Each allocation
+changes one range entry from free to live; retiring a predecessor changes
+one other entry. Do not split or coalesce data extents in this scope. The
+range map records each live or retired birth's introduction generation
+and, once superseded, its death generation. A retained read-only snapshot
+protects the old birth when its generation lies in that half-open interval.
+This test is valid only for the first unshared, linear filesystem history:
+no clone, deduplication, or aliased data placement. A live read pin protects
+its exact birth separately. Compare the retirement entry against the range
+map and the current protection set under the publication owner immediately
+before selecting free. On restart derive the same eligibility from the
+selected roots, after resolving selector copies and fencing providers.
+
+The following are proposed hard limits for the first disposable singleton.
+They are not limits inferred from the current append path. Keep the existing
+[4 KiB canonical metadata frame](../../crates/tidefs-canonical-frame/src/wire.rs)
+and its 64-byte header where its key and verification rules fit. Its 4032
+payload bytes cover a 64-byte page header plus 32 slots of at most 120 bytes,
+leaving 128 bytes. Count alignment padding in the physical block. Constrain
+the range, mapping and retirement trees to a maximum of four levels and
+32 slots per page. Split or redistribute by occupancy. A tree at its height
+limit can accept a non-growing edit, not an unbudgeted new root. These are
+encoding limits; the codecs must still prove slot layouts and overflow
+checks before accepting media. Root and selector frames have separate field
+sets from the tree pages.
+
+Use one aligned 128 KiB uncompressed data grain for the first write scope.
+Allocate that exact contiguous range and store its authenticated birth,
+length and payload digest in the selected mapping. Do not put an embedded
+header in each 4 KiB of payload or use an append receipt as another lookup.
+The only mutable ranges in this scope are whole already-allocated grains.
+Supply file catalog, namespace and retained snapshot roots at initialization;
+unsupported mutation kinds refuse before admission. Do not place a legacy
+Store inside the new geometry to make those cases appear supported.
+
+| Maximum charge for this scope | Bound |
+| --- | ---: |
+| One point edit, including a split sibling or a merge/redistribution sibling per level and a possible new root | `2 × 4 + 1 = 9` arena pages |
+| One overwrite: one file-range edge, one inode record, two physical range entries and one retirement entry, plus one selected root page | `5 × 9 + 1 = 46` arena pages; one 128 KiB data grain |
+| Two outstanding overwrites, without relying on shared-path savings | `2 × 46 = 92` arena pages; two data grains |
+| One free transition: one retirement deletion and one range update, plus one selected root | `2 × 9 + 1 = 19` arena pages |
+| One epoch handoff root; rebuild the arena's volatile free set without allocating pages | 1 arena page; three fixed selector slots reserved separately |
+| Two overwrite grants from a fresh checkpoint, including the control floor | `92 + 19 + 1 = 112` free arena pages, or 448 KiB, in addition to the preallocated selector slots |
+
+Charge each of the two requests separately when it arrives. The 112-page
+figure is the conservative cost of granting both at once, not a second
+threshold on top of admitted grants. Snapshot creation/drop, data transforms,
+variable-framed receipts, additional mapping edits and data relocation do
+not fit this bound. A path that needs any of them needs a separate quote and
+must leave the 20-page drain and epoch floor intact. That floor funds one
+attempt at each control operation; it is not evidence that every free
+transition replenishes its own pages. Keep the epoch page out of drain.
+Do not issue a second drain or admit another foreground grant after a drain
+until exact edge releases restore enough control credit. Track net control
+page recovery as well as data-grain recovery in the reuse gate. If clean,
+unpinned steady churn exhausts this floor, reject the arena sizing or drain
+rule rather than borrowing recovery pages. Include provider completion
+slots, held root references and replay/verification work as
+separate limits; none is paid by spare page credit. Give initial disposable
+media a 64 MiB arena. Its 16384 page slots bound the number of unique arena
+page reads on recovery; count selector and all other reads separately. Measure
+actual used bytes, arena utilization and latency before choosing a product
+size. Exclude the whole arena and its selector area from allocatable data.
+Do not set the format or capacity on an existing Pool.
+
+#### Reject the design at the relevant cut
+
+| Cut or conflict | Required outcome |
+| --- | --- |
+| Before a grant or with one fewer metadata page, completion slot, or data grain than quoted | Refuse or park before accepting dirty bytes. Selected state and held peer grants do not change. |
+| A provider holds A's range; independent B is ready | B can seal and publish; A and its dependent sync cannot acknowledge. Neither completion can spend the other grant. Repeat with a retained snapshot and with an unrelated read. |
+| Body written, or successor pages staged before the witness barrier | Normal selectors recover the predecessor. No recovery scan adopts the staged bytes. Old provider custody prevents reuse until terminal or fenced. |
+| Prepare sealed; one normal write torn or both normal writes incomplete | Apply the selector rule to the exact surviving choices. Verify the one selected closure. If neither normal survives, a valid witness may select the already sealed closure. No mixed generation is accepted. |
+| Acknowledged sync, then cold loss or corrupt selected dependency | Recover acknowledged bytes and births when intact. With selected damage, refuse that view at the applicable integrity boundary; do not return older acknowledged data. |
+| Cut while retiring; same address still pinned by a snapshot, selector or reader | A new grant cannot reuse the exact birth. After the last pin and a selected free transition, use the range under a new birth; stale completion cannot validate or release it. |
+| Owner exits while a worker still has member custody | No new owner can reissue the worker's range on timeout alone. A fenced takeover repeats the cold selection and rebuilds control space before admitting writes. |
+
+Keep these cuts in the same ordinary mounted carrier and two-Pool execution
+route described below. An isolated selector test cannot qualify data reuse.
+Incremental implementation must deliver the whole mounted overwrite,
+selection, recovery and reuse loop on disposable media before expanding
+coverage or making any runtime change to the production format.
 
 #### Bind execution and integrity to the transaction
 
