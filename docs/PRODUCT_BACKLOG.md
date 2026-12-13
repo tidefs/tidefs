@@ -773,6 +773,9 @@ evidence that it used combined file preparation.
      conflict on the last member, outside the current copy set. Change
      its site before publication and require a fresh decision. Measure
      scratch, roster visits and clone latency with many shared roots.
+     **Taken — session six:** specify how a roster change keeps existing
+     shares safe during repair. Check the new-target case in the placement
+     contract and `CloneProtection` model. No runtime edits.
    - **Scrub and repair:** implement [per-target coverage](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#report-what-scrub-actually-checked)
      below both walks. Extend [mounted repair](../validation/mounted-repair-workers/README.md)
      and [retained snapshot scrub](../validation/snapshot-scrub/README.md)
