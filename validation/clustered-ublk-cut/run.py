@@ -233,6 +233,7 @@ def stage(opts, report, tmp):
         [f'192.0.2.{i}:19201' for i in range(1, 4)], [f'192.0.2.{i}:19202' for i in range(1, 4)],
         WRITERS, READERS[:reader_count] if opts.rxe_root else (), operator=operator,
         peer_cache_slots=opts.peer_cache_slots)
+    status_reader = 7 if opts.replacement_reader else 6
     for slot in range(1, opts.guests + 1):
         role = tmp / f'role-{slot}'
         (role / 'cert').mkdir(parents=True)
@@ -281,7 +282,7 @@ def stage(opts, report, tmp):
         else:
             stage_key(f'w{slot - 3}', role / 'cert/writer.key')
         if operator and (slot == 4 or (opts.operator_expiry and slot == 6) or
-                         (opts.peer_cache_status and slot == (7 if opts.replacement_reader else 6))):
+                         (opts.peer_cache_status and slot == status_reader)):
             stage_key('o1', role / 'cert/operator.key')
             if slot == 6:
                 for name in ('operator-current', 'operator-other-key', 'operator-other-role'):
@@ -318,7 +319,7 @@ def stage(opts, report, tmp):
                                       f'recall_cache={opts.recall_cache or "none"}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n' + readers)
         with (role / 'role.env').open('a') as role_env:
-            if opts.peer_cache_status and slot == 6:
+            if opts.peer_cache_status and slot == status_reader:
                 role_env.write('peer_cache_status=1\ncache_return_check=1\n')
             if opts.zero_blocks:
                 role_env.write(f'zero_blocks={opts.zero_blocks}\n')
@@ -1380,13 +1381,49 @@ def replacement_reader(lab):
     lab.wait('exact cold ublk read with promoted voter', lambda: lab.has(7, 'CUT-REPLACEMENT-COLD'), 90)
     require(lab.roce[1, 7] and lab.roce[7, 1] and lab.traffic[6, 7],
             'missing cross-kernel RXE or promoted voter traffic')
-    before, traffic = lab.roce.copy(), lab.traffic.copy()
-    with lab.vm[7].stdin as commands:
-        commands.write(b'READ-WARM\n')
-    lab.wait('exact warm ublk read and draining grant', lambda: 7 not in lab.vm, 90, holders=(7,))
-    require(lab.has(7, 'CUT-REPLACEMENT-WARM') and lab.roce == before and
-            any(lab.traffic[s, 7] > traffic[s, 7] for s in (1, 6)),
-            'warm read fetched payload or never contacted the successor quorum')
+    status = lab.opts.peer_cache_status
+    def status_ready(phase):
+        return lab.has(7, f'CUT-PEER-STATUS {phase} operator ')
+
+    def send(action):
+        lab.vm[7].stdin.write(action + b'\n')
+        lab.vm[7].stdin.flush()
+
+    def repeat(action, phase):
+        before, traffic = lab.roce.copy(), lab.traffic.copy()
+        send(action)
+        lab.wait(f'exact successor read {phase}', lambda: lab.has(7, f'CUT-REPLACEMENT-{phase}'), 90)
+        forward = lab.roce[1, 7] - before[1, 7]
+        reverse = lab.roce[7, 1] - before[7, 1]
+        expect_hit = lab.opts.peer_cache_slots != 0
+        require((lab.roce == before) if expect_hit else (forward > 0 and reverse > 0),
+                f'{phase} repeat had the wrong RXE route for its allowance')
+        require(any(lab.traffic[s, 7] > traffic[s, 7] for s in (1, 6)),
+                f'{phase} repeat never contacted the successor quorum')
+        print(f'Successor read {phase}: {forward}/{reverse} RXE datagrams', flush=True)
+
+    if status:
+        lab.wait('charge confirmed by the successor majority', lambda: status_ready('open'), 90)
+    repeat(b'READ-WARM', 'WARM')
+    if status:
+        journal, = [line for line in lab.lines[6] if line.startswith('cluster learner 4: journal ID ')]
+        lab.take_down(6, cut=True)
+        before = lab.roce.copy()
+        send(b'READ-MINORITY')
+        lab.wait('successor minority rejected status and direct read', lambda: status_ready('minority'), 90)
+        require(lab.has(7, 'CUT-REPLACEMENT-MINORITY') and lab.roce == before,
+                'a lone surviving voter did not block the read before transport')
+        prior = len(lab.lines[1])
+        lab.spawn(6, 'learner-final', log_label='peer-cache-reopened')
+        lab.wait('promoted voter reopened with a fresh successor majority',
+                 lambda: lab.has(6, 'holder service on') and (
+                     lab.has(6, 'confirmed a fresh majority') or any(
+                         'confirmed a fresh majority' in line for line in lab.lines[1][prior:])), 90)
+        require(journal in lab.lines[6], 'promoted voter restarted with a different journal')
+        repeat(b'RETURN-AFTER-MAJORITY', 'RESTORED')
+    lab.wait('replacement reader drained and returned', lambda: 7 not in lab.vm, 90, holders=(7,))
+    if status:
+        check_peer_cache_status(lab.lines[7], lab.opts.peer_cache_slots, voters={1, 4})
     require(lab.has(7, 'CUT-READER-CACHE-DRAINED') and lab.has(7, 'CUT-REPLACEMENT-RETURNED'),
             'no exact reader return')
     with lab.vm[1].stdin as commands:
@@ -1394,7 +1431,7 @@ def replacement_reader(lab):
     lab.wait('source committed return', lambda: 1 not in lab.vm, 90, holders=(1,))
     require(lab.has(1, 'CUT-SOURCE-DONE') and lab.has(1, 'cluster frame source: grant returned at committed index'),
             'no exact source return')
-    print('PASS: the successor majority served cold and retained Linux ublk reads', flush=True)
+    print('PASS: exact cold and repeated Linux ublk reads through the successor majority', flush=True)
 
 
 def maintenance_hold(lab, votes, elected):
@@ -1967,7 +2004,7 @@ def client_service_expiry(lab, expiry_window):
     print('PASS: a fresh holder skipped an expired TLS service route and the current majority served exact I/O', flush=True)
 
 
-def check_peer_cache_status(lines, slots):
+def check_peer_cache_status(lines, slots, voters=(1, 2, 3)):
     views = {}
     for line in lines:
         if line.startswith('CUT-PEER-STATUS '):
@@ -1978,10 +2015,13 @@ def check_peer_cache_status(lines, slots):
         unknown = views['minority', role]
         require(unknown['status'] == 'unknown' and 'peer_cache' not in unknown and 'grants' not in unknown,
                 'minority published cache accounting')
-        previous = None
+        previous, index = None, 0
         for phase in ('open', 'restored', 'returned'):
             view = views[phase, role]
             require(view['status'] == 'confirmed' and view['source'] == 'quorum', 'unconfirmed cache accounting')
+            require(view['voter_slot'] in voters and view['applied_index'] >= index,
+                    'cache accounting came from a retired voter or moved backward')
+            index = view['applied_index']
             rows = {r['holder']: r for r in view['grants']}
             live = phase != 'returned'
             require(set(rows) == set(READERS[:(2 if live else 1)]), 'wrong exact grants in cache status')
@@ -3268,9 +3308,9 @@ def main():
                                            not (opts.rxe_cut or opts.leader_cut or opts.handoff or opts.failed_drain)),
             '--warm-minority-read requires RXE and an allowed block count with no other fault or handoff option')
     if opts.peer_cache_status:
-        require(opts.warm_minority_read and opts.reader_cache_frames == 2 and opts.reader_host_ram == 'free',
-                '--peer-cache-status requires the direct two-frame warm/minority fixture and a free host slot')
-    if opts.peer_cache_slots is not None:
+        require(opts.replacement_reader or (opts.warm_minority_read and opts.reader_cache_frames == 2 and
+                opts.reader_host_ram == 'free'), '--peer-cache-status requires a direct warm/minority fixture')
+    if opts.peer_cache_slots is not None and not (opts.replacement_reader and opts.peer_cache_status):
         require(opts.warm_minority_read and opts.reader_cache_frames == 2 and
                 opts.reader_host_ram == 'free' and not opts.reader_control_cut and
                 not opts.read_probe_cut and opts.blocks >= 2,
@@ -3359,7 +3399,7 @@ def main():
         selected = offline_check
         allowed = {selected, 'rebuild_promoted_member', 'replacement_reader', 'replacement_expiry',
                    'check_promoted_service', 'check_promoted_consensus', 'saved_successor_route',
-                   'live_block_promotion'} if selected == 'block_replace' else {selected}
+                   'live_block_promotion', 'peer_cache_status'} if selected == 'block_replace' else {selected}
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name not in allowed}
         require(opts.blocks == 2 and not conflicting and bool(opts.rxe_root) == opts.replacement_reader and

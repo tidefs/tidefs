@@ -566,6 +566,17 @@ a separate Linux ublk guest reads exact bytes, first over RXE and then
 from RAM. The warm read still contacts a voter. The reader drains its
 cache and returns its grant before the source returns.
 
+On the experimental peer RAM branch, add `--peer-cache-status` and run
+with `--peer-cache-slots 1` and `--peer-cache-slots 0`. Keep the reader
+attached while stopping the promoted voter. In minority, both status
+roles return `unknown` without accounting fields and a direct read
+returns EIO without changing its buffer. Reopen the promoted voter on
+the same journal. Status must confirm the same exact grants: 128 KiB
+charged with one slot and no charge with zero. Repeated reads must use
+RAM with one slot and RXE with zero slots. The charge must be zero after
+the exact reader return. The membership change itself still requires
+all prior grants to drain.
+
 ## Rebuild a stopped voter's member disk
 
 Keep the original exported seed, its verification report, and each slot's
