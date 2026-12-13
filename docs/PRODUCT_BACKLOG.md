@@ -20585,6 +20585,10 @@ continued to return exact member data, and a fresh attachment used the
 configured group. This checks publication, not administrative changes after
 publication or cluster-wide accounting.
 
+**Taken — Pool cache delivery:** isolate the child remount residency
+assertion. Check exact warm and cold cache state and the unchanged sibling
+charge without changing runtime policy or overlapping dataset status work.
+
 **Shipped — return root FUSE cache credit after the carrier joins.**
 On Linux, the old owner kept about 35 KiB of inode state and 64 KiB of
 payload charged after closing the root mount. The fix drops the root's
