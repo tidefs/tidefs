@@ -10138,6 +10138,12 @@ fn block_attach_refuses_invalid_selected_labels_before_contacting_the_owner() {
     encode_device_layout_v1(&larger, &mut mismatched);
     write_label(label.clone(), &mismatched);
     refuse("DeviceLayoutV1 device size mismatch");
+    let mut displaced = decode_device_layout_v1(&layout).unwrap();
+    displaced.data_journal_offset += 4096;
+    let mut noncanonical = layout;
+    encode_device_layout_v1(&displaced, &mut noncanonical);
+    write_label(label.clone(), &noncanonical);
+    refuse("DeviceLayoutV1 record does not match layout policy");
     write_label(label.clone(), &layout);
     // Leave the valid primary intact on the copy, but remove backing bytes.
     let full_size = file.metadata().unwrap().len();
@@ -10155,6 +10161,8 @@ fn block_attach_refuses_invalid_selected_labels_before_contacting_the_owner() {
     pool.export();
     refuse(&capacity_error);
     file.set_len(full_size).unwrap();
+    write_label(label.clone(), &noncanonical);
+    refuse("DeviceLayoutV1 record does not match layout policy");
     write_label(label, &mismatched);
     refuse("DeviceLayoutV1 device size mismatch");
     write_label(encrypted, &layout);
