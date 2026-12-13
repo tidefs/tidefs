@@ -1125,7 +1125,48 @@ impl LocalFileSystem {
 // Hold operations
 // ---------------------------------------------------------------------------
 
+/// A change to a snapshot or clone's reference-counted hold.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnapshotHoldChange {
+    Hold,
+    Release,
+}
+
 impl LocalFileSystem {
+    /// Validate a hold change on the selected root without starting a mutation.
+    pub fn check_snapshot_hold_change(&self, name: &str, change: SnapshotHoldChange) -> Result<()> {
+        self.snapshot_hold_change(name, change).map(|_| ())
+    }
+
+    fn snapshot_hold_change(
+        &self,
+        name: &str,
+        change: SnapshotHoldChange,
+    ) -> Result<(Vec<u8>, &SnapshotRecord, u32)> {
+        let name_bytes = snapshot_name_bytes(name)?;
+        let record = self.state.snapshots.get(&name_bytes).ok_or_else(|| {
+            FileSystemError::SnapshotNotFound { name: name.to_string() }
+        })?;
+        if record.kind == SnapshotKind::Bookmark {
+            return Err(FileSystemError::HoldOnBookmark { name: name.to_string() });
+        }
+        let count = match change {
+            SnapshotHoldChange::Hold => record.hold_count.checked_add(1).ok_or(
+                FileSystemError::Unsupported {
+                    operation: "hold snapshot",
+                    reason: "maximum active hold count reached",
+                },
+            )?,
+            SnapshotHoldChange::Release => record.hold_count.checked_sub(1).ok_or(
+                FileSystemError::Unsupported {
+                    operation: "release hold",
+                    reason: "no active holds to release",
+                },
+            )?,
+        };
+        Ok((name_bytes, record, count))
+    }
+
     /// Place a temporary hold on a snapshot or clone, preventing its deletion.
     ///
     /// Holds are reference-counted. Each `hold_snapshot` call increments the
@@ -1145,31 +1186,9 @@ impl LocalFileSystem {
     ) -> Result<HoldInfo> {
         self.ensure_mutation_allowed("hold mounted filesystem snapshot")?;
         let name = name.as_ref();
-        let name_bytes = snapshot_name_bytes(name)?;
-        let record = self
-            .state
-            .snapshots
-            .get(&name_bytes)
-            .cloned()
-            .ok_or_else(|| FileSystemError::SnapshotNotFound {
-                name: name.to_string(),
-            })?;
-
-        if record.kind == SnapshotKind::Bookmark {
-            return Err(FileSystemError::HoldOnBookmark {
-                name: name.to_string(),
-            });
-        }
-
-        let mut updated = record;
-        updated.hold_count =
-            updated
-                .hold_count
-                .checked_add(1)
-                .ok_or(FileSystemError::Unsupported {
-                    operation: "hold snapshot",
-                    reason: "maximum active hold count reached",
-                })?;
+        let (name_bytes, record, count) = self.snapshot_hold_change(name, SnapshotHoldChange::Hold)?;
+        let mut updated = record.clone();
+        updated.hold_count = count;
         self.begin_mutation("hold snapshot")?;
         self.bump_generation();
         if tag.is_some() {
@@ -1203,34 +1222,13 @@ impl LocalFileSystem {
     pub fn release_snapshot(&mut self, name: impl AsRef<str>) -> Result<HoldInfo> {
         self.ensure_mutation_allowed("release mounted filesystem snapshot hold")?;
         let name = name.as_ref();
-        let name_bytes = snapshot_name_bytes(name)?;
-        let record = self
-            .state
-            .snapshots
-            .get(&name_bytes)
-            .cloned()
-            .ok_or_else(|| FileSystemError::SnapshotNotFound {
-                name: name.to_string(),
-            })?;
-
-        if record.kind == SnapshotKind::Bookmark {
-            return Err(FileSystemError::HoldOnBookmark {
-                name: name.to_string(),
-            });
-        }
-
-        if record.hold_count == 0 {
-            return Err(FileSystemError::Unsupported {
-                operation: "release hold",
-                reason: "no active holds to release",
-            });
-        }
+        let (name_bytes, record, count) = self.snapshot_hold_change(name, SnapshotHoldChange::Release)?;
+        let mut updated = record.clone();
 
         self.begin_mutation("release snapshot hold")?;
         self.bump_generation();
 
-        let mut updated = record;
-        updated.hold_count -= 1;
+        updated.hold_count = count;
         // Clear the tag when all holds are released
         if updated.hold_count == 0 {
             updated.hold_tag = None;

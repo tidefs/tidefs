@@ -14,7 +14,7 @@ use std::process;
 use clap::{Args, Subcommand};
 use tidefs_local_filesystem::{
     HoldInfo, LocalFileSystem, LocalFileSystemOpenConfig, LocalStorageAllocatorPolicy,
-    RecoveryPolicy, RootAuthenticationKey, SnapshotDescriptor, SnapshotKind,
+    RecoveryPolicy, RootAuthenticationKey, SnapshotDescriptor, SnapshotHoldChange, SnapshotKind,
     SnapshotRetentionPolicy, SnapshotRetentionReport,
     SnapshotSummary,
 };
@@ -2429,7 +2429,7 @@ fn handle_bookmark_create(args: SnapshotBookmarkCreateArgs) {
         let pool = pool
             .as_deref()
             .expect("explicit devices require a Pool name");
-        change_exported_snapshot_root(pool, devices, "bookmark create", live_args, create)
+        change_exported_snapshot_root(pool, devices, "bookmark create", live_args, |_| Ok(()), create)
     } else {
         let mut fs = open_filesystem_with_live_args(
             args.backing_dir.as_ref(),
@@ -2474,7 +2474,7 @@ fn handle_bookmark_delete(args: SnapshotBookmarkDeleteArgs) {
         let pool = pool
             .as_deref()
             .expect("explicit devices require a Pool name");
-        change_exported_snapshot_root(pool, devices, "bookmark delete", live_args, delete)
+        change_exported_snapshot_root(pool, devices, "bookmark delete", live_args, |_| Ok(()), delete)
     } else {
         let mut fs = open_filesystem_with_live_args(
             args.backing_dir.as_ref(),
@@ -2500,46 +2500,53 @@ fn handle_bookmark_delete(args: SnapshotBookmarkDeleteArgs) {
 fn handle_hold(args: SnapshotHoldArgs) {
     let _guard = super::authz::require_local_only("snapshot hold");
     change_snapshot_hold(
-        "hold",
-        "held",
+        SnapshotHoldChange::Hold,
         args.backing_dir.as_ref(),
         args.devices.as_deref(),
         &args.operands,
-        |fs, name| fs.hold_snapshot(name),
     );
 }
 
 fn handle_release(args: SnapshotReleaseArgs) {
     let _guard = super::authz::require_local_only("snapshot release");
     change_snapshot_hold(
-        "release",
-        "released",
+        SnapshotHoldChange::Release,
         args.backing_dir.as_ref(),
         args.devices.as_deref(),
         &args.operands,
-        |fs, name| fs.release_snapshot(name),
     );
 }
 
 fn change_snapshot_hold(
-    operation: &str,
-    reply: &str,
+    adjustment: SnapshotHoldChange,
     backing_dir: Option<&PathBuf>,
     devices: Option<&[PathBuf]>,
     operands: &[String],
-    change: impl FnOnce(&mut LocalFileSystem, &str) -> tidefs_local_filesystem::Result<HoldInfo>,
 ) {
+    let (operation, reply) = match adjustment {
+        SnapshotHoldChange::Hold => ("hold", "held"),
+        SnapshotHoldChange::Release => ("release", "released"),
+    };
     let (pool, name) = parse_named_snapshot_operands(operation, backing_dir, operands);
     let live_args =
         super::live_owner::live_admin_args([("name", LivePoolAdminArg::String(name.clone()))]);
     let mutate = |fs: &mut LocalFileSystem| {
-        change(fs, &name).map_err(|error| format!("failed to {operation} '{name}': {error}"))
+        let changed = match adjustment {
+            SnapshotHoldChange::Hold => fs.hold_snapshot(&name),
+            SnapshotHoldChange::Release => fs.release_snapshot(&name),
+        };
+        changed.map_err(|error| format!("failed to {operation} '{name}': {error}"))
     };
     let result = if let Some(devices) = devices.filter(|devices| !devices.is_empty()) {
         let pool = pool
             .as_deref()
             .expect("explicit devices require a Pool name");
-        change_exported_snapshot_root(pool, devices, operation, live_args, mutate)
+        change_exported_snapshot_root(
+            pool, devices, operation, live_args,
+            |fs| fs.check_snapshot_hold_change(&name, adjustment)
+                .map_err(|error| format!("failed to {operation} '{name}': {error}")),
+            mutate,
+        )
     } else {
         let mut fs = open_filesystem_with_live_args(
             backing_dir,
@@ -2560,6 +2567,7 @@ fn change_exported_snapshot_root<T>(
     devices: &[PathBuf],
     operation: &str,
     live_args: LivePoolAdminArgs,
+    validate: impl FnOnce(&LocalFileSystem) -> Result<(), String>,
     change: impl FnOnce(&mut LocalFileSystem) -> Result<T, String>,
 ) -> Result<T, String> {
     let config = scan_device_pool_config(pool, devices, operation);
@@ -2594,8 +2602,9 @@ fn change_exported_snapshot_root<T>(
             return Err("opened member name no longer matches the requested Pool".into());
         }
         let key = super::required_root_authentication_key(&format!("snapshot {operation}"))?;
-        LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), key)
+        let fs = LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), key)
             .map_err(|error| format!("read-only filesystem preflight failed: {error}"))?;
+        validate(&fs)?;
         Ok(key)
     })();
     let key = match preflight {
@@ -2771,7 +2780,7 @@ fn handle_prune(args: SnapshotPruneArgs) {
     };
     let report = if let Some(devices) = args.devices.as_deref().filter(|devices| !devices.is_empty()) {
         let pool = args.pool.as_deref().expect("explicit devices require a Pool name");
-        change_exported_snapshot_root(pool, devices, "prune", live_args, prune)
+        change_exported_snapshot_root(pool, devices, "prune", live_args, |_| Ok(()), prune)
     } else {
         let mut fs = open_filesystem_with_live_args(
             args.backing_dir.as_ref(),
