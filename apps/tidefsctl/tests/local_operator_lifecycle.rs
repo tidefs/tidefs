@@ -560,6 +560,57 @@ fn offline_snapshot_list_reads_exported_members_without_activation() {
 }
 
 #[test]
+fn offline_pool_property_reads_honor_the_import_claim() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "property-read-claim");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    success(ctl()
+        .args(["pool", "set", &pool.name, "perf.write-workers=2", "--devices"])
+        .arg(&pool.member)
+        .output()
+        .unwrap());
+    let members = std::slice::from_ref(&pool.member);
+    let entries = tidefs_pool_scan::scan_labels(members).unwrap();
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
+    let digest = || {
+        blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize()
+    };
+    let before = digest();
+    let get = || {
+        let mut command = ctl();
+        command.args(["pool", "get", &pool.name, "perf.write-workers", "--devices"])
+            .arg(&pool.member);
+        command
+    };
+    let list = || {
+        let mut command = ctl();
+        command.args(["pool", "list-props", &pool.name, "--devices"]).arg(&pool.member);
+        command
+    };
+    assert_eq!(json(&mut get())["value"], 2);
+    let rows = String::from_utf8(success(list().output().unwrap())).unwrap();
+    assert!(rows.contains("perf.write-workers"), "{rows}");
+    let rejected_key = get().env(KEY, "43".repeat(32)).output().unwrap();
+    assert_eq!(rejected_key.status.code(), Some(1), "{rejected_key:?}");
+    assert!(rejected_key.stdout.is_empty(), "{rejected_key:?}");
+    assert_eq!(digest(), before);
+
+    tidefs_pool_import::with_exported_pool_inspection(
+        members,
+        Path::new("/run/tidefs/import"),
+        config.pool_uuid,
+        |_| {
+            for output in [get().output().unwrap(), list().output().unwrap()] {
+                assert_eq!(output.status.code(), Some(1), "{output:?}");
+                assert!(output.stdout.is_empty(), "{output:?}");
+            }
+        },
+    ).unwrap();
+    assert_eq!(digest(), before);
+    assert_eq!(json(&mut get())["value"], 2);
+}
+
+#[test]
 fn invalid_offline_pool_assignments_leave_the_member_unchanged() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "property-refusal");
