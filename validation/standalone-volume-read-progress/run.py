@@ -500,7 +500,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             direct_write(devices['primary'], payload('primary-right'), pair_boundary)
             primary_seed += payload('primary-right')
         for volume in volumes:
-            if (volume == 'primary' and unseeded_primary) or (first_pair and volume != 'guard'):
+            if (volume == 'primary' and (unseeded_primary or pending_read == 'empty')) or (first_pair and volume != 'guard'):
                 direct_check(devices[volume], bytes(ALLOCATION))
                 continue
             if volume == 'primary' and pair_boundary:
@@ -531,8 +531,12 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             if wide_pending:
                 max_kb = Path('/sys/class/block') / devices['primary'].name / 'queue/max_sectors_kb'
                 assert int(max_kb.read_text()) >= 128, 'carrier cannot submit a 128 KiB read'
-            blocks, at = (32, BLOCK) if wide_pending else (8, OFFSET)
-            first = start_actor('primary', devices['primary'], blocks, at, 'pending-' + pending_read)
+            empty_probe = pending_read in ('empty', 'mapped-hole')
+            if empty_probe:
+                first = start_actor('primary', devices['primary'], 8, ALLOCATION)
+            else:
+                blocks, at = (32, BLOCK) if wide_pending else (8, OFFSET)
+                first = start_actor('primary', devices['primary'], blocks, at, 'pending-' + pending_read)
             blocker = start_actor('sibling', devices['sibling'], 1, mode='flush-clean')
             arm.touch(exist_ok=False)
             start(blocker)
@@ -551,21 +555,28 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 assert select([first.stdout], [], [], 15)[0]
                 assert first.stdout.readline() == b'verified\n'
             assert first.wait(timeout=15) == 0
-            first = start_actor('primary', devices['primary'], 1, mode='flush-clean')
-            start(first)
-            synced(first)
+            if not empty_probe:
+                first = start_actor('primary', devices['primary'], 1, mode='flush-clean')
+                start(first)
+                synced(first)
             stop(devices)
             devices = attach(env, 'reopen')
-            partial = pending_read.endswith('partial')
-            staged = (blocks - int(partial)) * BLOCK
             expected = bytearray(payload('primary'))
-            if wide_pending:
-                expected += payload('primary-tail') + payload('primary-tail')
-            expected[at:at + staged] = pending_bytes('primary', blocks * BLOCK, partial)[:staged]
+            if empty_probe:
+                if pending_read == 'empty':
+                    expected = bytes(ALLOCATION)
+                direct_check(devices['primary'], bytes(8 * BLOCK), ALLOCATION)
+            else:
+                partial = pending_read.endswith('partial')
+                staged = (blocks - int(partial)) * BLOCK
+                if wide_pending:
+                    expected += payload('primary-tail') + payload('primary-tail')
+                expected[at:at + staged] = pending_bytes('primary', blocks * BLOCK, partial)[:staged]
             direct_check(devices['primary'], expected)
             direct_check(devices['sibling'], payload('sibling'))
             stop(devices)
-            print('staged read ' + ('overlapped the held sibling sync' if overlap else 'waited'), flush=True)
+            source = pending_read if empty_probe else 'staged'
+            print(f'{source} read ' + ('overlapped the held sibling sync' if overlap else 'waited'), flush=True)
             print('exact direct bytes after clean reopen', flush=True)
             assert overlap == require_overlap
             return
@@ -1398,7 +1409,7 @@ if __name__ == "__main__":
                             help='hold the second leaf of a six-level edit across 256 MiB or 64 GiB')
         parser.add_argument('--flush-pair-boundary', choices=PAIR_BOUNDARIES,
                             help='hold the second bottom map of a FLUSH across 256 MiB or 64 GiB')
-        parser.add_argument('--pending-read', choices=('full', 'partial', 'wide-full', 'wide-partial'),
+        parser.add_argument('--pending-read', choices=('full', 'partial', 'wide-full', 'wide-partial', 'empty', 'mapped-hole'),
                             help='read staged primary blocks while holding a sibling member sync')
         parser.add_argument('--unseeded-primary', action='store_true',
                             help='start with no volume map; hold first FLUSH encoding or probe receipt failure')
