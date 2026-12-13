@@ -989,3 +989,22 @@ Proof.
   intros H. inversion H; subst. exists bytes. repeat split.
   rewrite !app_length, !repeat_length. lia.
 Qed.
+
+(* Assemble a sparse reply only after both whole allocations verify. *)
+Definition padded_volume_pair {Block : Type} (zero : Block) before gap after
+    (left right : option (list Block)) :=
+  match left, right with
+  | Some l, Some r => Some (repeat zero before ++ l ++ repeat zero gap ++ r ++ repeat zero after)
+  | _, _ => None
+  end.
+
+Theorem padded_volume_pair_requires_both_slices {Block : Type} (zero : Block)
+    before gap after left right result :
+  padded_volume_pair zero before gap after left right = Some result ->
+  exists l r, left = Some l /\ right = Some r /\
+    length result = before + length l + gap + length r + after.
+Proof.
+  destruct left as [l|], right as [r|]; cbn [padded_volume_pair]; try discriminate.
+  intros H. inversion H; subst. exists l, r. repeat split.
+  rewrite !app_length, !repeat_length. lia.
+Qed.
