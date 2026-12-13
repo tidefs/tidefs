@@ -3350,6 +3350,10 @@ live owner's receipt. Fresh import and live reuse now apply the same
 encrypted-media check. Reuse returns a JSON refusal, leaves both label
 copies unchanged, and keeps the existing owner and its synced data available.
 
+**Taken — snajpagent bb61, device layout before background Pool import reuse.**
+Apply the existing device-layout validation to the selected member copies
+before returning a live owner receipt. Offline export is separate.
+
 **Background Pool import honors `--no-mount` when reusing an owner.**
 On Linux, this request previously returned success while the root was
 mounted. The CLI now preserves the option by name and with explicit devices.
