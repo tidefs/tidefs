@@ -36336,10 +36336,11 @@ zero-range operation still retried after pin release and returned `ENOSPC`
 when the pin stayed held. Reopen verified exact bytes in both cases.
 Clustered staging and publication order are unchanged.
 
-**Taken — read an empty standalone ublk export without the Pool lock (snajpagent).**
-Use the authenticated empty map only while the live export has no staged
-edits. Compare an actual held sibling sync against a hole in a mapped
-volume, and verify exact bytes after reopen.
+**A clean empty standalone ublk export serves bounded reads without the Pool lock.**
+On Linux, a nonzero-offset read returned exact zeros during a held sibling
+member sync; the baseline waited. A hole in a mapped volume still waited.
+Both volumes reopened byte-for-byte. The shortcut requires an authenticated
+empty root, no staged edits, and a request of at most 128 KiB.
 
 **Standalone ublk reads up to 128 KiB entirely from staged edits.** On
 Linux, a fully staged read at a nonzero offset completed during the held

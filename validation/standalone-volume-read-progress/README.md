@@ -82,6 +82,11 @@ Use `--pending-read wide-full` for a 128 KiB read at a nonzero offset.
 Add `--require-overlap` for the candidate. With `--pending-read
 wide-partial`, the final block is not staged and the read must wait.
 
+Use `--pending-read empty` to read zeros from an untouched primary export
+during the sibling sync. Add `--require-overlap` for the candidate. Use
+`--pending-read mapped-hole` to read the same zero range from a populated
+volume; that read must wait for the Pool owner.
+
 ## Hold the private copy after write admission
 
 Run `validation/mounted-volume-preparation/instrument.py SOURCE copy` in
