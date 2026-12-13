@@ -933,3 +933,19 @@ Proof.
   apply deferred_range_requires_a_whole_verified_allocation in H.
   destruct H as (A & B & C & D & E & F & G & ->). now repeat split.
 Qed.
+
+(* One pin protects two published allocations. No pair reply is assembled
+   unless both exact receipts and whole bodies pass the existing verifier. *)
+Definition deferred_receipt_pair pinned left_published left_receipt left_digest left_body
+    right_published right_receipt right_digest right_body :=
+  deferred_receipt_read left_published pinned left_receipt left_digest left_body &&
+  deferred_receipt_read right_published pinned right_receipt right_digest right_body.
+
+Theorem deferred_pair_checks_both_allocations pinned lp lr ld lb rp rr rd rb :
+  deferred_receipt_pair pinned lp lr ld lb rp rr rd rb = true ->
+  pinned = true /\ (lp = true /\ lr = true /\ ld = true /\ lb = true) /\
+  (rp = true /\ rr = true /\ rd = true /\ rb = true).
+Proof.
+  unfold deferred_receipt_pair. rewrite andb_true_iff.
+  intros [L R]. apply deferred_read_requires_exact_receipt_and_payload in L, R. tauto.
+Qed.

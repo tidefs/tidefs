@@ -4970,7 +4970,7 @@ impl PoolVolume {
         if let Some(read) = Self::prepare_read_spans(spans, within, len, true, |keys| {
             if defer_receipt {
                 if let &[(key, digest, len)] = keys {
-                    if let Some(plan) = pool.prepare_published_member_read_by_digest(key, digest, len)? {
+                    if let Some(plan) = pool.prepare_published_member_reads_by_digest(&[(key, digest, len)])? {
                         return Ok(Some(plan));
                     }
                 }
@@ -5155,7 +5155,7 @@ impl PoolVolume {
                     let read = Self::prepare_read_spans(&dirty.base, start, read_len, false, |keys| {
                         if defer_receipt {
                             if let &[(key, digest, len)] = keys {
-                                if let Some(plan) = pool.prepare_published_member_read_by_digest(key, digest, len)? {
+                                if let Some(plan) = pool.prepare_published_member_reads_by_digest(&[(key, digest, len)])? {
                                     deferred_range_receipt = true;
                                     return Ok(Some(plan));
                                 }
@@ -5237,7 +5237,7 @@ impl PoolVolume {
             let read = Self::prepare_read_spans(&spans, within, len, true, |keys| {
                 if defer_receipt && !self.dirty_ranges.contains_key(&chunk) {
                     if let &[(key, digest, len)] = keys {
-                        if let Some(plan) = pool.prepare_published_member_read_by_digest(key, digest, len)? {
+                        if let Some(plan) = pool.prepare_published_member_reads_by_digest(&[(key, digest, len)])? {
                             deferred_range_receipt = true;
                             return Ok(Some(plan));
                         }
@@ -5299,14 +5299,25 @@ impl PoolVolume {
         else {
             return Ok(None);
         };
-        let Some(plan) = pool.prepare_member_reads_by_digest(&[left_key, right_key])? else {
-            return Ok(None);
+        let keys = [left_key, right_key];
+        let deferred = if defer_receipt {
+            pool.prepare_published_member_reads_by_digest(&keys)?
+        } else {
+            None
+        };
+        let deferred_range_receipt = deferred.is_some();
+        let plan = match deferred {
+            Some(plan) => plan,
+            None => {
+                let Some(plan) = pool.prepare_member_reads_by_digest(&keys)? else { return Ok(None); };
+                plan
+            }
         };
         let first = usize::from(left.offset) * BLOCK + within - usize::from(left.start) * BLOCK;
         let second = usize::from(right.offset) * BLOCK;
         Ok(Some(PreparedLocalVolumeRead {
             _volume: self,
-            deferred_range_receipt: false,
+            deferred_range_receipt,
             edit,
             read: VolumeReadPlan {
                 plan,
