@@ -137,6 +137,41 @@ device reads. Equal offsets do not imply equal contents or permission to
 reuse a prior validation. These measurements locate the main delay before
 attachment and establish repeated I/O, not its cost per function.
 
+#### Three receipt scans dominate owner open
+
+Two diagnostic boots used `1fcd0f3c5` with elapsed time, process CPU and
+receipt counts added to the owner log. One used another copy of the
+interrupted pair. The other used a copy exported by the range-trace boot
+above, before rollback. Both verified live and saved data and exported.
+Neither is the original clean trial. Both kept the longer diagnostic wait.
+
+| Interval (wall seconds) | `ACTIVE` retry | Re-exported copy |
+| --- | ---: | ---: |
+| Access probe: open member stores | 2.050 | 2.094 |
+| Access probe: check receipt ceiling and inventory | 6.040 | 4.715 |
+| Writable preflight: open member stores | 1.651 | 1.592 |
+| Writable preflight: check receipt ceiling and inventory | 4.530 | 4.238 |
+| Writable open: open member stores | 1.541 | 1.573 |
+| Writable open: check receipt ceiling and inventory | 4.312 | 4.153 |
+| **Entire owner open**, from access probe start through `open_owner` return | **20.615** | **18.814** |
+
+Each of the three passes through `Pool::open_with_mode`'s receipt check
+collected **73,822 candidates per member**. Across the three passes,
+`Device::placement_receipt_candidates` on the first member took 11.964
+and 10.088 s, respectively, versus 1.300 and 1.355 s on the second.
+This includes finding keys and fetching frames, not just device service.
+The three receipt checks together took 14.883 and 13.106 wall seconds
+(7.08 and 6.68 process CPU seconds from `/proc/self/stat`). Both calls
+to `PoolRuntime::open` combined took 2.949 and 1.885 **milliseconds**.
+The table omits small stages from its breakdown, not from its total.
+
+The measurements point to the Pool receipt reader, not the dataset root
+decoder. They do not explain the asymmetry or establish a speedup. CLI
+SHA-256 `f07474f0bdc0f5719d2756f476e133eb228ee8a2bbf132e408abb05cf44fea88`;
+console SHA-256 in table order:
+`95ee0f744218c0541b6febc7c38b79efc3d8b6fc38215b0cdf1b0a9095e827ae`,
+`3eaf35dbe0419006996e6fb8d6a6a182f0caafdd43b231a38c831ce2baab27d2`.
+
 ## Same-kernel recovery smoke on Linux 7.3.8
 
 Both arms booted the same x86-64 Linux 7.3.8 image with built-in ublk.

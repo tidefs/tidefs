@@ -814,14 +814,15 @@ qualification programs. Extend the linked fixtures where a case is missing.
     [Interrupted import diagnostics](../validation/sustained-mirror-zvol/README.md#where-the-interrupted-import-spent-its-time)
     found 1,759 MiB of guest reads before the first block attachment and
     no further device reads through both attachments.
-    Instrument the read-only probe and writable open separately. If they
-    repeat expensive immutable checks, [reuse verification within one import](design/adaptive-storage.md#reuse-verification-within-one-import).
+    [Three receipt scans](../validation/sustained-mirror-zvol/README.md#three-receipt-scans-dominate-owner-open)
+    took 13.106 of 18.814 seconds opening a re-exported copy. Target the
+    receipt inventory, not decoded dataset roots, when evaluating
+    [reuse within one import](design/adaptive-storage.md#reuse-verification-within-one-import).
     Bind the work to admitted member handles. Compare with retention off,
     including a replaced member and a partial label activation. Never skip
     current access, selector or media checks to meet the deadline.
-    **Taken — session six:** separate the probe, preflight and owner costs
-    on the interrupted two-writer mirror. Update the design and task from
-    those measurements, without changing production code.
+    **Taken — session six:** specify bounded mirror receipt reads and
+    error ordering from these measurements. No production change.
 - **Clustered:** extend [mounted recovery](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
   and [block recovery](../validation/clustered-ublk-cut/README.md) with the
   same data, policy, transition and fault oracle, plus minority refusal,
