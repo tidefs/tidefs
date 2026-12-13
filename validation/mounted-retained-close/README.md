@@ -1,0 +1,51 @@
+# Retained dirty close trial
+
+This trial changes the error boundary for eligible mounted closes. The
+ordinary path stays in force unless the disposable mount owner has
+`TIDEFS_QA_RETAIN_DIRTY_CLOSE=1`. Do not deploy the trial.
+
+The trial retains the already-admitted file image and its existing Pool
+space claim across FUSE `FLUSH` and `RELEASE`. It does not allocate new
+credit, create a durable receipt, or select a root. It targets complete
+single-chunk writes to empty, linked files on the root filesystem of a
+healthy local raw singleton. Explicit sync still runs the ordinary
+preflush and commit. Other operations can trigger materialization before
+explicit sync; a close reply does not say whether that has happened.
+
+On disposable SSD-backed Linux, the live reader saw the new bytes after
+close. A cut before explicit sync recovered the previously synced empty
+file. A cut after file and directory sync recovered the exact new bytes.
+In both cases the independently synced guard survived. With the injected
+member barrier failure, ordinary close returned `EIO`. Retained close
+succeeded, then file sync, its retry, and directory sync returned `EIO`.
+The fresh mount recovered the empty target and guard. A first version
+that changed only `FLUSH` let the last-handle `RELEASE` issue the failed
+barrier after close returned; the final build covers both callbacks.
+
+| Pair | Ordinary through explicit sync | Retained close through explicit sync | Guest flushes, ordinary / retained |
+| --- | ---: | ---: | ---: |
+| 1 | 11.077 s | 7.237 s | 2,514 / 134 |
+| 2 | 10.405 s | 7.062 s | 2,514 / 134 |
+| 3 | 10.450 s | 6.879 s | 2,515 / 134 |
+
+All six read-only imports after owner loss verified 2,483 files twice,
+including names and attributes. These pairs used the same executable
+with the trial off and on. They are not an equal-close-contract speedup,
+matched OpenZFS or Ceph comparisons, or power-loss evidence. The trial
+has not qualified saturated multi-dataset credit, background error
+reporting, mixed namespace mutations, or shutdown under pressure.
+
+To reproduce, build the trial CLI and the member-error interposer in
+`validation/mounted-close-member-write-failure/fail.c`. Use the usual
+private mount namespace and dedicated ext4 scratch: run `run.py` with
+`CLI SCRATCH FAIL_SO stock-error before-sync after-sync sync-error`.
+For the archive use `../source-tree-slice/compare.py` with the trial CLI
+as the stock executable and `--retained-close-pairs --owner-cuts`.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Runtime source | `tidefs/tidefs@bfa0e4b77` |
+| Trial CLI | `94d2a5fc6d5eb991b7786728ee981e0d506b208d1f0d145bad5af368c993755e` |
+| Focused Linux owner cuts and error cases | `b01beaeb455e46e3518a411daea7d1bdc92546a0f79abde08699c040eec90dad` |
+| Paired archive runs and recovery | `2e86849e6a0f9f7db02a2b756cfee09a4c91c8715aefda0a47aaa9dbf1ab7daa` |
+| Rocq assumptions | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |

@@ -53,7 +53,7 @@ def compare(args, arm, pair, cut=False):
         env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
         env.update(TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='42' * 32,
                    TIDEFS_CONTENT_CHUNK_SIZE=str(128 << 10))
-        cli = args.stock if arm == 'stock' else args.candidate
+        cli = args.stock if arm in ('stock', 'retained-close') else args.candidate
         owner = writer = None
         zfs_created = False
         zfs = arm == 'zfs'
@@ -65,7 +65,9 @@ def compare(args, arm, pair, cut=False):
             nonlocal owner
             flags = ['--read-only'] if readonly else []
             options = env.copy()
-            if arm not in ('stock', 'zfs') and not readonly:
+            if arm == 'retained-close' and not readonly:
+                options['TIDEFS_QA_RETAIN_DIRTY_CLOSE'] = '1'
+            if arm in ('inline', 'hosted') and not readonly:
                 options.update(TIDEFS_QA_DETACHED_FILE_ROOT='1', TIDEFS_QA_DETACHED_FILE_SLOTS='4096')
                 if arm == 'hosted':
                     options['TIDEFS_EXPERIMENT_HOST_APPEND_WRITE'] = str(root / 'lane')
@@ -177,6 +179,8 @@ def main():
     parser.add_argument('--member-mib', type=int, default=2048)
     parser.add_argument('--pairs', type=int, choices=range(1, 4), default=3)
     parser.add_argument('--owner-cuts', action='store_true', help='also kill the stock and hosted TideFS owners after sync')
+    parser.add_argument('--retained-close-pairs', action='store_true',
+                        help='compare close policy off/on with the same experimental stock binary')
     args = parser.parse_args()
     if (os.geteuid() != 0 or os.readlink('/proc/self/ns/mnt') == os.readlink('/proc/1/ns/mnt')
             or not args.scratch.is_mount() or command('findmnt', '-rn', '-M', args.scratch, '-o', 'FSTYPE') != 'ext4'
@@ -187,6 +191,12 @@ def main():
         parser.error('TideFS runtime directory is not empty')
     if any(p.is_relative_to(args.scratch) for p in (args.archive, args.oracle, args.stock, args.candidate, args.writer)):
         parser.error('inputs and binaries must be outside scratch')
+    if args.retained_close_pairs:
+        for pair in range(1, args.pairs + 1):
+            arms = ('stock', 'retained-close')
+            for arm in (arms if pair % 2 else reversed(arms)):
+                compare(args, arm, pair, cut=args.owner_cuts)
+        return 0
     failures = 0
     tests = [(pair, arm, False) for pair, order in enumerate(ORDERS[:args.pairs], 1) for arm in order]
     if args.owner_cuts:

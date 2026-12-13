@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Check the experimental close contract on a disposable Linux FUSE mount."""
+
+import argparse
+import errno
+import hashlib
+import os
+from pathlib import Path
+import secrets
+import subprocess as sp
+import tempfile
+import time
+
+MARKER = b's8-raw-member-fail-this-one-append-only'
+DATA = MARKER + hashlib.shake_256(b'new').digest(4096 - len(MARKER))
+GUARD = hashlib.shake_256(b'committed').digest(4096)
+
+
+def sync(path, *, directory=False):
+    fd = os.open(path, os.O_RDONLY | (os.O_DIRECTORY if directory else 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def expect_eio(action):
+    try:
+        action()
+    except OSError as error:
+        assert error.errno == errno.EIO, error
+    else:
+        raise AssertionError('operation did not report its member failure')
+
+
+def run(args, mode):
+    name = 'qaclose' + secrets.token_hex(5)
+    with tempfile.TemporaryDirectory(prefix=name + '-', dir=args.scratch) as root:
+        base = Path(root)
+        point = base / 'mount'
+        point.mkdir()
+        member = base / 'member'
+        with member.open('xb') as f:
+            os.posix_fallocate(f.fileno(), 0, 256 << 20)
+            os.fsync(f.fileno())
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith('TIDEFS_') and key != 'LD_PRELOAD'}
+        env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '43' * 32
+        guard, target = point / 'guard', point / 'target'
+        owner = None
+        live = []
+
+        def ctl(*argv):
+            return sp.run([args.cli, 'pool', *argv], env=env, check=True,
+                          stdin=sp.DEVNULL, capture_output=True, timeout=30)
+
+        def mount(phase, *, retain=False, fault=False, readonly=False):
+            nonlocal owner
+            flags = ['--read-only'] if readonly else []
+            options = env.copy()
+            if retain:
+                options['TIDEFS_QA_RETAIN_DIRTY_CLOSE'] = '1'
+            if fault:
+                options.update(LD_PRELOAD=str(args.fault), S8_FAULT_STAGE='barrier', S8_FAULT_MEMBER=str(member))
+            with (base / (phase + '.log')).open('xb') as log:
+                owner = sp.Popen([args.cli, 'pool', 'import', name, '--foreground', '--mountpoint',
+                                  point, '-o', 'noatime', *flags, '--devices', member], env=options,
+                                 stdout=log, stderr=log, stdin=sp.DEVNULL)
+            until = time.monotonic() + 15
+            while not point.is_mount():
+                assert owner.poll() is None and time.monotonic() < until
+                time.sleep(.025)
+            ctl('status', name)
+
+        def export():
+            nonlocal owner
+            ctl('export', name)
+            assert owner.wait(timeout=15) == 0
+            owner = None
+
+        def cut():
+            nonlocal owner
+            owner.kill()
+            assert owner.wait(timeout=15) == -9
+            owner = None
+            sp.run(['umount', '--lazy', '--no-canonicalize', point], timeout=10, check=True)
+
+        def verify(expected):
+            for _ in range(2):
+                assert {p.name for p in point.iterdir()} == {'guard', 'target'}
+                assert guard.read_bytes() == GUARD and target.read_bytes() == expected
+
+        try:
+            ctl('create', name, '--file-devices', '--no-mount', '--devices', member)
+            mount('seed')
+            guard.write_bytes(GUARD)
+            target.touch(exist_ok=False)
+            sync(guard)
+            sync(target)
+            sync(point, directory=True)
+            export()
+            mount('live', retain=mode != 'stock-error', fault=mode.endswith('error'))
+            fd = os.open(target, os.O_WRONLY)
+            assert os.write(fd, DATA) == len(DATA)
+            if mode == 'stock-error':
+                expect_eio(lambda: os.close(fd))
+            else:
+                os.close(fd)
+                assert 'S8_INJECTED_' not in (base / 'live.log').read_text(), 'fault before close completed'
+                # Keep the new read handle open. Its close would otherwise use
+                # the ordinary path and could materialize this dirty inode.
+                rd = os.open(target, os.O_RDONLY)
+                live.append(rd)
+                assert 'S8_INJECTED_' not in (base / 'live.log').read_text(), 'fault while opening reader'
+                if mode != 'sync-error':
+                    assert os.pread(rd, len(DATA), 0) == DATA
+                if mode == 'after-sync':
+                    os.fsync(rd)
+                    sync(point, directory=True)
+                elif mode == 'sync-error':
+                    expect_eio(lambda: os.fsync(rd))
+                    expect_eio(lambda: os.fsync(rd))
+                    expect_eio(lambda: sync(point, directory=True))
+            cut()
+            errors = (base / 'live.log').read_text().count('S8_INJECTED_MEMBER_BARRIER')
+            assert errors == int(mode.endswith('error'))
+            mount('reopen', readonly=True)
+            verify(DATA if mode == 'after-sync' else b'')
+            export()
+            print('PASS', mode, 'barrier faults', errors, flush=True)
+        except BaseException:
+            for log in sorted(base.glob('*.log')):
+                print(log.name, log.read_text()[-4000:], flush=True)
+            raise
+        finally:
+            if owner is not None and owner.poll() is None:
+                owner.kill()
+                owner.wait(timeout=10)
+            for fd in live:
+                try:
+                    os.close(fd)
+                except OSError as error:
+                    if error.errno not in (errno.ENOTCONN, errno.ECONNABORTED, errno.EIO):
+                        raise
+            if point.is_mount():
+                sp.run(['umount', '--lazy', '--no-canonicalize', point], timeout=10, check=True)
+
+
+parser = argparse.ArgumentParser(description=__doc__)
+for name in ('cli', 'scratch', 'fault'):
+    parser.add_argument(name, type=lambda s: Path(s).resolve(strict=True))
+parser.add_argument('modes', nargs='+', choices=('before-sync', 'after-sync', 'stock-error', 'sync-error'))
+args = parser.parse_args()
+if (os.geteuid() != 0 or os.readlink('/proc/self/ns/mnt') == os.readlink('/proc/1/ns/mnt')
+        or not args.scratch.is_mount() or any(Path('/run/tidefs').iterdir())
+        or any(Path('/sys/fs/fuse/connections').iterdir())):
+    parser.error('run in a private mount namespace with dedicated scratch and no other TideFS or FUSE mounts')
+for mode in args.modes:
+    run(args, mode)
