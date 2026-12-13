@@ -25,7 +25,7 @@ def until(predicate, witness, timeout=5):
         time.sleep(.01)
 
 
-def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed_out, interrupt, read_provider_bin, read_width):
+def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed_out, interrupt, read_provider_bin, read_width, detached):
     assert os.geteuid() == 0 and os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
     env['TIDEFS_ROOT_AUTHENTICATION_KEY_HEX'] = '42' * 32
@@ -54,8 +54,15 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
             assert result.returncode == 0, (args, result.stderr)
 
         def mount(index, stage, hosted=False, readonly=False):
-            config = dict(env, TIDEFS_EXPERIMENT_HOST_APPEND_WRITE=str(sockets)) if hosted else env
+            config = dict(env)
+            if hosted:
+                config['TIDEFS_EXPERIMENT_HOST_APPEND_WRITE'] = str(sockets)
+            if detached:
+                config['TIDEFS_QA_DETACHED_FILE_ROOT'] = '1'
+                config['TIDEFS_CONTENT_CHUNK_SIZE'] = str(len(PAYLOAD))
             opts = ['--read-only'] if readonly else []
+            if detached and not read_provider_bin:
+                opts.extend(['-o', 'noatime'])
             if hosted and read_provider_bin:
                 config['TIDEFS_EXPERIMENT_HOST_FILE_READ'] = str(sockets)
                 opts.extend(['-o', 'noatime'])
@@ -103,7 +110,7 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
                     os.fsync(file.fileno())
                 unmount(i, owner)
             active = [mount(i, 'active', hosted=True) for i in range(2)]
-            if read_progress:
+            if read_progress and not detached:
                 # Writable import skips the previous receipt ceiling. Let a
                 # native append fund its new ceiling before testing a parked
                 # write, which does not renew authority while in flight.
@@ -130,7 +137,7 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
             # the fixture's fusectl paths before it starts either writer.
             waiting = [Path(f'/sys/fs/fuse/connections/{os.minor(point.stat().st_dev)}/waiting')
                        for point in points]
-            mutation = request(0, 'rename') if read_progress and not owner_loss else None
+            mutation = request(0, 'rename') if read_progress and not owner_loss and not detached else None
             a = request(0, 'deadline' if timed_out else 'owner-loss' if owner_loss else 'interrupt' if interrupt else 'sync')
             b = request(1, 'sync')
             for process in (a, b):
@@ -142,6 +149,17 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
             begun = time.monotonic()
             start(a)
             until(held.is_file, a)
+            if detached:
+                # Locate the reserved slot relative to its already selected
+                # guard, not relative to the member's checkpoint metadata.
+                until(lambda: held.stat().st_size != 0, a)
+                offset = int(held.read_text())
+                for member in members:
+                    with member.open('rb') as image:
+                        frame = os.pread(image.fileno(), 140 + len(GUARD), offset - 132 * 1024)
+                        assert frame[:8] == b'VLOSREC1' and frame[96:104] == b'VFSCHNK1', offset
+                        assert frame[140:] == GUARD, offset
+                        assert os.pread(image.fileno(), 8, offset) == bytes(8)
             if mutation:
                 start(mutation)
             if guard:
@@ -267,6 +285,13 @@ def scenario(cli, provider_bin, scratch, width, owner_loss, read_progress, timed
             else:
                 os.write(gate, b'g')
             assert a.wait(timeout=5) == 0 and b.wait(timeout=5) == 0 and peer.exists()
+            if detached:
+                for member in members:
+                    # Production frame, then content header and exact logical bytes.
+                    with member.open('rb') as image:
+                        frame = os.pread(image.fileno(), 96 + 44 + len(PAYLOAD), offset)
+                    assert frame[:8] == b'VLOSREC1' and frame[96:104] == b'VFSCHNK1'
+                    assert frame[140:] == PAYLOAD
             if not read_progress:
                 expect(guard, b'exact\n')
             assert guard.wait(timeout=5) == 0
@@ -382,11 +407,14 @@ if __name__ == '__main__':
     parser.add_argument('width', type=int, choices=(1, 2))
     parser.add_argument('--owner-loss', action='store_true')
     parser.add_argument('--read-progress', action='store_true')
+    parser.add_argument('--detached', action='store_true')
     parser.add_argument('--deadline', action='store_true')
     parser.add_argument('--interrupt', action='store_true')
     parser.add_argument('--host-read-provider', type=Path)
     parser.add_argument('--read-width', type=int, default=2, choices=(1, 2))
     args = parser.parse_args()
+    if args.detached and (args.owner_loss or args.deadline or args.interrupt):
+        parser.error('--detached here covers the width controls only')
     if args.host_read_provider and not args.read_progress:
         parser.error('the hosted read needs --read-progress')
     if args.interrupt and (not args.read_progress or args.owner_loss or args.width != 2):
@@ -397,4 +425,4 @@ if __name__ == '__main__':
         parser.error('the owner-loss row needs B to sync before A is released')
     scenario(args.cli.resolve(strict=True), args.provider.resolve(strict=True),
              args.scratch.resolve(strict=True), args.width, args.owner_loss, args.read_progress, args.deadline, args.interrupt,
-             args.host_read_provider.resolve(strict=True) if args.host_read_provider else None, args.read_width)
+             args.host_read_provider.resolve(strict=True) if args.host_read_provider else None, args.read_width, args.detached)

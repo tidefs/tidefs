@@ -201,3 +201,21 @@ already-open handle.
 | Instrumented WRITE provider | `ae8090fbc66dd5399331a519ec98961ce946d8c427c2b6acc261cba9300ed13d` |
 | Linux runner | `0d67ddaa9bddb98c74842fb1418d13019d6666145bc90fef488f80a163301f31` |
 | Linux mounted log | `f674960234ae1fb89d49639f944be078e171a65a4bb7a468aa81801abe90ed7c` |
+
+### Two Pool owners share WRITE capacity
+
+Run `validation/local-read-progress/host-append-width.py` with the CLI, the
+instrumented WRITE provider, a scratch directory, and worker width `1` or `2`.
+Pass `--detached --read-progress`. Each mount has its own Pool owner and
+member; both use the same WRITE socket. The runner checks the actual slot
+against the neighbouring guard frame on each member.
+
+At width one, Pool B's `fsync` waited until Pool A's worker was released.
+At width two, Pool B synced before A was released. An already-open direct
+read on A completed before release in both runs. Both Pools reopened with
+exact payload and guard bytes.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Cross-Pool WRITE runner | `f47cd2b055069ee9cb2ebad246b57fd435724d4880765c351c232b340313ef96` |
+| Linux mounted WRITE width run | `d02f8b70140973bf22fc7dccaa01ace1ee7841beffda75ad5878577ea56b0690` |
