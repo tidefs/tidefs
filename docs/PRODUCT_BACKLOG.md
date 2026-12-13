@@ -600,6 +600,12 @@ evidence that it used combined file preparation.
     do not pursue another shrinking of the same two-stage graph as the
     parity fix. Standalone durability, recovery from either member and
     timed xfstests remain open for a faster publisher.
+  - **Taken — session 926a, standalone mirrored sync waits:** identify which
+    prepare, selection and fallback barriers the current serial 4 KiB ublk
+    workload actually pays, including inventory and span transitions.
+    Bracket their wall time and check cold bytes on the same pair; remove
+    a wait only if the existing durability and recovery contract permits it.
+    No mounted or mixed-workload changes, kernel ABI or format changes.
 - **Bound metadata per edit.** Follow [one rename through publication](design/bounded-metadata-publication.md).
   1. **Volume rename refuses invalid derived names before publication.**
      `tidefs/tidefs@6d0657f8` checks every destination before deleting any
