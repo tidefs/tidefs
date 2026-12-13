@@ -19983,6 +19983,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, recognize cold loops of four to eight pages.**
+Teach the mounted read cache to retain repeated starts without an initial
+three-page warmup. Compare cold loops and one-pass scans with the same
+Pool limits and check that displacement counters exclude cold demand.
+
 **Returning pages can grow a read entry to eight windows.** In the
 [mounted comparison](../validation/mounted-ram-admission/README.md#retaining-returning-pages),
 the owner missed 30 times instead of 586 in 2,880 reads. It retained
