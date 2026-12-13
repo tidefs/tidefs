@@ -111,7 +111,7 @@ product-grade.
 | `filesystem destroy` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | destroy filesystems through owner authority or explicit devices |
 | `filesystem rename` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | rename filesystems through owner authority or explicit devices |
 | `filesystem set-strategy` | `public-operator` | `live-owner-or-offline-input` | `local-only-when-mutating` | `visible` | set filesystem feature strategy through owner authority or explicit devices |
-| `filesystem seal-key` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | seal filesystem keys through owner authority or explicit devices |
+| `filesystem seal-key` | `public-operator` | `live-owner` | `local-only` | `visible` | seal filesystem keys through the imported Pool owner; explicit devices only identify the owner |
 | `filesystem upgrade` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | enable supported filesystem features through owner authority or explicit devices |
 | `filesystem get` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | read filesystem properties through owner authority or explicit devices |
 | `filesystem set` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | set filesystem properties through owner authority or explicit devices |
@@ -123,7 +123,7 @@ product-grade.
 | `volume resize` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | resize block volumes through owner authority or explicit devices |
 | `volume destroy` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | destroy block volumes through owner authority or explicit devices |
 | `volume rename` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | rename block volumes through owner authority or explicit devices |
-| `volume seal-key` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | seal volume keys through owner authority or explicit devices |
+| `volume seal-key` | `public-operator` | `live-owner` | `local-only` | `visible` | seal volume keys through the imported Pool owner; explicit devices only identify the owner |
 | `volume get` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | read volume properties through owner authority or explicit devices |
 | `volume set` | `public-operator` | `live-owner-or-offline-input` | `local-only` | `visible` | set volume properties through owner authority or explicit devices |
 | `volume list-props` | `public-operator` | `live-owner-or-offline-input` | `unguarded` | `visible` | list volume property definitions and effective values |

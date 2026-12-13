@@ -487,7 +487,7 @@ pub struct DatasetSealKeyArgs {
     #[arg(value_name = "DATASET")]
     pub target: String,
 
-    /// Block devices for offline/not-yet-imported key access
+    /// Identify the live Pool owner from its member devices
     #[arg(short = 'd', long = "devices", num_args = 1..)]
     pub devices: Option<Vec<PathBuf>>,
 
@@ -2776,14 +2776,10 @@ fn handle_seal_key(args: DatasetSealKeyArgs, object_type: DatasetTypeArg) {
     let target = parse_target_or_exit(&args.target, command, false, object_type);
     let _guard = super::authz::require_local_only(command);
 
-    use tidefs_encryption::key_hierarchy::{DatasetDEK, PoolWrappingKey};
-    use tidefs_encryption::key_manager::{KeyManager, KeyStore};
-    use tidefs_local_object_store::StoreOptions;
-
     let live_args = super::live_owner::live_admin_args([
         (
             "name",
-            tidefs_vfs_engine::LivePoolAdminArg::String(target.dataset.clone()),
+            tidefs_vfs_engine::LivePoolAdminArg::String(target.dataset),
         ),
         (
             "type",
@@ -2791,68 +2787,24 @@ fn handle_seal_key(args: DatasetSealKeyArgs, object_type: DatasetTypeArg) {
         ),
         (
             "passphrase",
-            tidefs_vfs_engine::LivePoolAdminArg::String(args.passphrase.clone()),
+            tidefs_vfs_engine::LivePoolAdminArg::String(args.passphrase),
         ),
     ]);
-    let devices_ref = args.devices.as_deref();
-    let pool_path = resolve_pool_path_with_live_args(
+    // Explicit members may identify a live owner. If unavailable, there is
+    // no admitted offline Pool keystore to publish to.
+    route_dataset_devices(
         &target.pool,
-        devices_ref,
+        args.devices.as_deref(),
         "seal-key",
         command,
+        false,
         live_args,
-        Some((&target.dataset, object_type)),
     );
-
-    // Generate a random salt for the wrapping key derivation.
-    let salt = PoolWrappingKey::generate_salt();
-
-    // Derive the pool wrapping key from the passphrase + salt.
-    let wk = match PoolWrappingKey::derive(&args.passphrase, &salt) {
-        Ok(key) => key,
-        Err(e) => {
-            eprintln!("tidefsctl {command}: failed to derive wrapping key: {e}");
-            process::exit(1);
-        }
-    };
-
-    // Generate a fresh per-dataset DEK.
-    let dek = DatasetDEK::generate();
-
-    // Seal the DEK under the wrapping key.
-    let sealed = match KeyManager::seal_dek(&dek, &wk, &target.dataset, 1) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("tidefsctl {command}: failed to seal DEK: {e}");
-            process::exit(1);
-        }
-    };
-
-    let mut keystore = match KeyStore::open_with_options(&pool_path, StoreOptions::default(), salt)
-    {
-        Ok(ks) => ks,
-        Err(e) => {
-            eprintln!(
-                "tidefsctl {command}: failed to open keystore at {}: {e}",
-                pool_path.display()
-            );
-            process::exit(1);
-        }
-    };
-
-    if let Err(e) = keystore.store_sealed_dek(&sealed) {
-        eprintln!("tidefsctl {command}: failed to store sealed DEK: {e}");
-        process::exit(1);
-    }
-
-    let salt_hex: String = salt.iter().map(|b| format!("{b:02x}")).collect();
-    println!(
-        "{} '{}' encryption key sealed (kek_generation=1)",
-        object_type.label(),
-        target.dataset,
+    exit_dataset_error(
+        command,
+        "offline key sealing is unavailable; use an imported Pool owner that supports key sealing",
+        false,
     );
-    println!("  salt: {salt_hex}");
-    println!("  save this salt; it is required for key rotation");
 }
 
 // ── rotate-key handler ───────────────────────────────────────────────
@@ -2885,7 +2837,6 @@ pub fn handle_pool_rotate_key(args: PoolRotateKeyArgs) {
         "rotate-key",
         "pool rotate-key",
         live_args,
-        None,
     );
 
     // Decode the old salt from hex.
@@ -2967,7 +2918,6 @@ fn resolve_pool_path_with_live_args(
     operation: &str,
     surface: &str,
     live_args: LivePoolAdminArgs,
-    expected_object: Option<(&str, DatasetTypeArg)>,
 ) -> PathBuf {
     if let Some(devs) = devices.filter(|devs| !devs.is_empty()) {
         let config = scan_device_pool_config(pool, devs, surface);
@@ -2980,20 +2930,7 @@ fn resolve_pool_path_with_live_args(
             live_args,
         );
 
-        let metadata_dir =
-            super::offline_pool::metadata_dir("dataset", operation, &config.pool_uuid);
-        if let Some((name, object_type)) = expected_object {
-            let runtime = open_offline_pool_runtime(
-                &metadata_dir,
-                devs,
-                pool,
-                PoolRedundancyPolicy::from_label_policy(config.redundancy_policy),
-            )
-            .unwrap_or_else(|error| exit_dataset_error(surface, error, false));
-            require_catalog_object_type(runtime.dataset_catalog(), name, object_type)
-                .unwrap_or_else(|error| exit_dataset_error(surface, error, false));
-        }
-        return metadata_dir;
+        return super::offline_pool::metadata_dir("dataset", operation, &config.pool_uuid);
     }
 
     super::live_owner::route_with_args("dataset", operation, pool, live_args)
