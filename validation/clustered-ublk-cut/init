@@ -59,13 +59,34 @@ mount -t sysfs sysfs /sys || fail sysfs
 mode=
 source=0
 successor_probe=0
+test_expiry=
 for word in $(cat /proc/cmdline); do
     case "$word" in
         tfs_mode=*) mode=${word#*=};;
+        tfs_test_expiry=*) test_expiry=${word#*=};;
         tfs_source=*) source=${word#*=};;
         tfs_successor_probe=*) successor_probe=${word#*=};;
     esac
 done
+set_test_expiry_clock() {
+    local bounds="$1" after before target now
+    after=${bounds%:*}
+    before=${bounds#*:}
+    case "$bounds" in
+        *[!0-9:]*|:*|*:|*:*:*|0*:*|*:0*) fail 'invalid expiry clock window';;
+        *:*) ;;
+        *) fail 'invalid expiry clock window';;
+    esac
+    [ "$after" -lt "$before" ] && [ "$((before - after))" -gt 1 ] || fail 'empty expiry clock window'
+    target=$((after + (before - after) / 2))
+    busybox date -u -s "@$target" >/dev/null || fail 'set guest expiry clock'
+    now=$(busybox date -u +%s) || fail 'read guest expiry clock'
+    [ "$now" -gt "$after" ] && [ "$now" -lt "$before" ] || fail 'guest is outside expiry clock window'
+    printf 'CUT-EXPIRY-CLOCK %s %s %s\n' "$now" "$after" "$before"
+}
+if [ -n "$test_expiry" ]; then
+    set_test_expiry_clock "$test_expiry"
+fi
 . /role.env
 live_clock() {
     echo CUT-LIVE-CLOCK-READY
@@ -1754,10 +1775,9 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             [ "$rc" = 2 ] || fail 'old majority resumed acquisition'
             echo 'CUT-REPLACEMENT-OLD-MAJORITY-REFUSED'
             if [ "$replacement_expiry" = 1 ]; then
-                read -r cmd expiry_time </dev/ttyS0 || fail 'missing replacement expiry command'
+                read -r cmd expiry_window </dev/ttyS0 || fail 'missing replacement expiry command'
                 [ "$cmd" = REPLACEMENT-EXPIRED ] || fail 'missing REPLACEMENT-EXPIRED command'
-                case "$expiry_time" in ''|*[!0-9]*) fail 'missing guest clock time';; esac
-                busybox date -u -s "@$expiry_time" || fail 'move operator guest clock past certificate expiry'
+                set_test_expiry_clock "$expiry_window"
                 replace 3 >/expired-retry 2>&1 && [ "$receipt" = "$(intent_index /expired-retry)" ] || {
                     cat /expired-retry; fail 'exact replacement receipt unavailable after expiry';
                 }

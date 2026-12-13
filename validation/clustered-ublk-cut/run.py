@@ -119,6 +119,14 @@ def volume_deployment(cli, out, report, certs, consensus, services, writers, rea
     return out / 'deployment.toml'
 
 
+def certificate_end(path):
+    report = sp.check_output(['openssl', 'x509', '-inform', 'DER', '-in', path,
+                              '-noout', '-enddate'], text=True, env={**os.environ, 'LC_ALL': 'C'}).strip()
+    name, end = report.split('=', 1)
+    require(name == 'notAfter', 'missing certificate expiry')
+    return int(datetime.strptime(end, '%b %d %H:%M:%S %Y GMT').replace(tzinfo=timezone.utc).timestamp())
+
+
 def stage(opts, report, tmp):
     pool, dataset = (report[k] for k in ('pool_id', 'dataset_id'))
     base, certs = tmp / 'base', tmp / 'certs'
@@ -300,6 +308,14 @@ def stage(opts, report, tmp):
                 with p.open('rb') as src:
                     shutil.copyfileobj(src, f)
 
+    if expiring_leaf is None:
+        return None
+    target = certs / f'{expiring_leaf}.der'
+    after = certificate_end(target)
+    before = min(certificate_end(path) for path in certs.glob('*.der') if path != target)
+    require(0 < after < before - 1, 'no interval after the target expiry and before the others')
+    return after, before
+
 
 def end(proc, abrupt=False):
     if proc.poll() is None:
@@ -405,7 +421,7 @@ class Lab:
         self.source_raft_drops = 0
         self.dropped_isolated = Counter()
         self.disks = {p: p.stat().st_ino for p in opts.out.glob('*.raw')}
-        self.rtc = None
+        self.guest_expiry_window = None
 
     def spawn(self, slot, mode, source=0, journal='', *, log_label=None):
         require(slot not in self.vm, 'a disk already has a running VM')
@@ -420,11 +436,11 @@ class Lab:
                     '-serial', 'stdio', '-no-reboot', '-kernel', str(self.opts.kernel),
                     '-initrd', str(self.tmp / f'boot-{slot}.gz'), '-append',
                     f'console=ttyS0 rdinit=/init loglevel=4 panic=-1 net.ifnames=0 tfs_mode={mode} '
-                    f'tfs_source={source} tfs_successor_probe={int(successor_probe)} tfs_journal={journal}',
+                    f'tfs_source={source} tfs_successor_probe={int(successor_probe)} tfs_journal={journal}'
+                    + (f' tfs_test_expiry={self.guest_expiry_window[0]}:{self.guest_expiry_window[1]}'
+                       if self.guest_expiry_window is not None else ''),
                     '-netdev', f'socket,id=n,fd={guest.fileno()}',
                     '-device', f'virtio-net-pci,netdev=n,mac={self.mac[slot].hex(":")}' ]
-            if self.rtc is not None:
-                args += ['-rtc', f'base={self.rtc}']
             for i, path in enumerate([self.opts.out / f'state-{slot}.raw'] +
                                      ([self.opts.out / f'pool-{slot}.raw'] if slot <= 3 or ((self.opts.block_learner or self.opts.block_replace) and slot == 6) else [])):
                 require(path.stat().st_ino == self.disks[path], 'test disk replaced')
@@ -1007,7 +1023,7 @@ def holder_retirement(lab, votes, elected):
     print('PASS: retired exact holder remained denied across voter restart; other holder recovered exact blocks', flush=True)
 
 
-def block_learner(lab, votes, elected):
+def block_learner(lab, votes, elected, expiry_window):
     lab.spawn(4, 'write-learner')
     lab.wait('initial writer wrote and returned', lambda: lab.has(4, 'CUT-LEARNER-WRITTEN'),
              120, holders=(4,))
@@ -1114,8 +1130,8 @@ def block_learner(lab, votes, elected):
         if lab.opts.replacement_expiry:
             for slot in (*votes, 6):
                 lab.take_down(slot, cut=True)
-            after = datetime.now(timezone.utc) + timedelta(days=2)
-            lab.rtc = after.strftime('%Y-%m-%dT%H:%M:%S')
+                lab.lines[slot] = []
+            lab.guest_expiry_window = expiry_window
             for slot in votes[:2]:
                 lab.spawn(slot, 'reopen', log_label='reopen-after-replacement-expiry')
             lab.wait('two incumbent journals recovered the successor quorum',
@@ -1123,7 +1139,8 @@ def block_learner(lab, votes, elected):
             lab.spawn(6, 'probe-expired-replacement-service')
             lab.wait('expired replacement holder-service rejected', lambda: 6 not in lab.vm, 90, holders=(6,))
             require(lab.has(6, 'CUT-EXPIRED-REPLACEMENT-SERVICE-REFUSED'), 'expired endpoint did not refuse startup')
-            command(f'REPLACEMENT-EXPIRED {int(after.timestamp())}', 'CUT-REPLACEMENT-EXPIRED-RECEIPT')
+            after, before = expiry_window
+            command(f'REPLACEMENT-EXPIRED {after}:{before}', 'CUT-REPLACEMENT-EXPIRED-RECEIPT')
             command('REPLACEMENT-RESUME', 'CUT-REPLACEMENT-RESUMED')
             lab.wait('operator node stopped', lambda: 4 not in lab.vm, 30, holders=(4,))
             lab.spawn(5, 'write-after-recovery')
@@ -1597,7 +1614,7 @@ def geometry_check(lab, votes, leader):
     print('PASS: offline local resize, snapshot and rollback refused; same three voters, 64 MiB Linux capacity, exact data, later writer and grant return', flush=True)
 
 
-def credential_expiry(lab, votes, leader):
+def credential_expiry(lab, votes, leader, expiry_window):
     operator = lab.opts.operator_expiry
     endpoint = lab.opts.consensus_expiry or lab.opts.service_expiry
     role = ('consensus' if lab.opts.consensus_expiry else 'service' if lab.opts.service_expiry else
@@ -1616,10 +1633,9 @@ def credential_expiry(lab, votes, leader):
     for slot in votes:
         lab.take_down(slot, cut=True)
         lab.lines[slot] = []
-    # Do not change the host clock or the sealed deployment. Only one leaf expires
-    # at guest t+2 days; the other leaves and CA still cover the new time.
-    lab.rtc = (datetime.now(timezone.utc) + timedelta(days=2)).strftime('%Y-%m-%dT%H:%M:%S')
-    print(f'HOST: restarting every kernel after {role} expiry (guest UTC {lab.rtc})', flush=True)
+    # Each new kernel checks its own wall clock before starting TideFS.
+    lab.guest_expiry_window = expiry_window
+    print(f'HOST: restarting every kernel after {role} expiry (window {expiry_window})', flush=True)
     healthy = votes[:2] if endpoint else votes
     for slot in healthy:
         lab.spawn(slot, 'reopen')
@@ -1687,14 +1703,14 @@ def live_consensus_expiry(lab, elected):
     print('PASS: cached voter streams did not count the expired credential; current majority served exact I/O', flush=True)
 
 
-def run(opts, tmp):
+def run(opts, tmp, expiry_window):
     with ExitStack() as stack:
         lab = Lab(opts, tmp, stack)
         if opts.credential_preflight:
             for slot, mode in ((1, 'credential-check'), (1, 'credential-check-expired'),
                                (3, 'credential-check-local-expired')):
                 if mode == 'credential-check-expired':
-                    lab.rtc = (datetime.now(timezone.utc) + timedelta(days=2)).strftime('%Y-%m-%dT%H:%M:%S')
+                    lab.guest_expiry_window = expiry_window
                 lab.spawn(slot, mode)
                 lab.wait(mode, lambda: slot not in lab.vm, 90, holders=(slot,))
                 require(lab.has(slot, f'CUT-PREFLIGHT {mode}'), f'{mode} did not finish')
@@ -1722,7 +1738,7 @@ def run(opts, tmp):
             geometry_check(lab, votes, leader)
             return
         if opts.block_learner or opts.block_replace:
-            block_learner(lab, votes, original_leader)
+            block_learner(lab, votes, original_leader, expiry_window)
             return
         if opts.maintenance_hold:
             maintenance_hold(lab, votes, original_leader)
@@ -1734,7 +1750,7 @@ def run(opts, tmp):
             holder_retirement(lab, votes, original_leader)
             return
         if opts.holder_expiry or opts.operator_expiry or opts.consensus_expiry or opts.service_expiry:
-            credential_expiry(lab, votes, leader)
+            credential_expiry(lab, votes, leader, expiry_window)
             return
         if opts.roster_drift:
             roster_drift(lab, votes)
@@ -3036,7 +3052,7 @@ def main():
                 with pool_disk.open('xb') as f:
                     f.truncate(opts.member_mib << 20)
         (opts.out / 'domain').write_text(f'{pool}/{dataset} {genesis}\n')
-        stage(opts, report, tmp)
+        expiry_window = stage(opts, report, tmp)
         with (opts.out / 'sha256.txt').open('x') as out:
             if opts.rxe_root:
                 print(f'rxe: {opts.rxe_driver}', file=out)
@@ -3046,7 +3062,7 @@ def main():
                     continue
                 with p.open('rb') as f:
                     print(hashlib.file_digest(f, 'sha256').hexdigest(), p.name, file=out)
-        run(opts, tmp)
+        run(opts, tmp, expiry_window)
 
 
 if __name__ == '__main__':

@@ -112,6 +112,14 @@ later guest time, the same bundle must list slot 3's consensus certificate
 as expired when checking slot 1, but refuse preflight when checking slot 3
 itself. The runner does not start a voter.
 
+For these expiry checks and the replacement retry, the runner reads the
+issued leaves' end dates with
+OpenSSL. Each affected guest sets and verifies its own Linux wall clock
+before running TideFS, strictly after the target expiry and before the
+first other expiry. `CUT-EXPIRY-CLOCK` records the observed epoch and the
+two bounds. The host clock, certificates and sealed deployment do not
+change between boots.
+
 Run `--live-consensus-expiry --blocks 2 --member-mib 192` to check reused
 Raft connections. The runner isolates one current voter, writes through
 the remaining pair, and advances the running guests' clocks past the
@@ -484,8 +492,9 @@ promotion.
 `--block-replace --replacement-expiry --blocks 2 --member-mib 192` cuts
 all participants after replacement is committed, then reopens only the
 two surviving original voters with the guest clocks advanced past the
-promoted service certificate's expiry. The promoted service refuses to
-start. The exact saved request must return the old receipt; a changed
+promoted service certificate's expiry. The still-running operator guest
+sets and checks its clock against the same certificate window. The
+promoted service refuses to start. The exact saved request must return the old receipt; a changed
 request must not. Live maintenance status must still confirm the hold
 before resume. A new writer then verifies the old data, syncs and verifies
 another block, and returns its grant through the surviving quorum.
