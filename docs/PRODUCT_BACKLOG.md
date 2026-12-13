@@ -674,6 +674,14 @@ software RXE and returned both reader grants. See the
 Consensus, promoted services and CA replacement still require separate
 work. No live reload or physical RDMA qualification.
 
+**Taken — session nine, restart original block voters with same-key consensus reissues:**
+Keep the original journal, roster and membership. Accept only current direct
+consensus credentials for the sealed original key, identity and name in
+both Raft directions and the corresponding promoted service probe. Test
+post-expiry reopen, minority refusal, exact ublk I/O and unchanged
+replacement behavior on the installed Linux carrier. Not transport timing,
+retry tuning, learner credential rotation, key replacement or CA rollover.
+
 ### Shared storage implementation
 
 Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
