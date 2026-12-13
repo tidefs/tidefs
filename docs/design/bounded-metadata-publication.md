@@ -295,6 +295,32 @@ gate: the unchanged three-pair row must drop from 112.56 s to at most
 staged memory or raw credit cannot be reserved; at scale,
 the exclusive owner and raw publication still serialize progress.
 
+For the vacant-destination regular-file case, [the move accounting model]
+shows which changes require proof. The old authenticated path must bind the
+source name to the requested inode identity, including its birth. The
+other path must prove absence, not merely fail to find a page. On a
+namespace that cold admission has proved has unique names, removing the
+source decreases its parent's entry count by one, and adding the name
+increases the destination parent's count by one. The multiset of inode
+identities is unchanged, so every file's link count stays the same, even
+when unrelated parents hold other links to the moved inode. This does not
+change either directory's POSIX link count. The model's lists describe the
+cold reference; a warm implementation must prove that its bounded path
+edit agrees with them and must check counter arithmetic before writing.
+
+This result does not authenticate a page, prove its absence, or authorize
+reclamation. It also does not cover replacement, moving a directory, or
+changes to placement, timestamps or the acknowledgement floor. Keep the
+atomic selection and exact prepared-recovery checks from the current
+[namespace model]. The next check is a two-path edit against the same
+shared commitment that userspace reads, with changed-path cost measured as
+the unrelated live set grows. The signed `generic/001` run at
+`tidefs/tidefs@149c5fa8f` also counted 13,338 median device flush completions
+and 380.0 MiB written. Measure publication, rollover and final drain as
+well as lookup and hashing; a path-copy proof alone cannot clear the row.
+
+[the move accounting model]: ../../proofs/local-namespace/NativeMoveAccounting.v
+[namespace model]: ../../proofs/local-namespace/NativeCrossRename.v
 [userspace page writer]: ../../crates/tidefs-local-filesystem/src/persistence/manifest_pages.rs
 [admission]: ../../crates/tidefs-kmod-posix-vfs/ordinary_mount/envelope.rs
 

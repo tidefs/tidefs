@@ -8596,12 +8596,17 @@ commitment when its layout is agreed with the userspace manifest owner.
 Do not fork the format or replace the singleton Pool publication protocol.
 Test changed-path cost, cold verification, and the unchanged matched row.
 
-**Taken — session b851, check bounded native move accounting at the shared manifest boundary.**
-Prove local source removal and vacant-destination insertion refine the same
-full namespace move, with exact parent-count deltas and unchanged global
-file link multiplicities. Model refusal for stale source and occupied
-location. Do not select a shared page format, implement native wire changes,
-or claim a mounted speedup from the model.
+**Checked the local accounting for an authenticated native file move.**
+`NativeMoveAccounting.v` proves that removing the exact source and
+inserting at a vacant destination changes just the two parent entry
+counts and preserves every file's link multiplicity, including links in
+unrelated parents. A stale source, occupied destination or identical
+parents cannot stage this edit. The proof assumes unique names in the
+admitted predecessor; it does not supply the shared page authentication.
+Coq 8.20.1 checked the namespace suite (174 closed theorems and matching
+production expressions). Guest b851 `m3-bounded-move-proof.IyagOU` log
+SHA-256 `819b6bd814fb96d6e8c87e6bd68e12a6d88d6380af74a24f64caea5f633c94d8`.
+No product code, media format or performance result changed.
 
 
 **Native `generic/001` passes but misses the matched ext4 median limit.**
