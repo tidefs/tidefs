@@ -3536,11 +3536,12 @@ states or different lifecycle records could obtain live reports and change a
 property. Both input orders now refuse with the property, member images and
 import claim unchanged. Matching explicit and name-only requests still work.
 
-**Taken — snajpagent 1c37, unique live owner for device commands.**
-Check ordinary `device` commands when two reachable Pools have the same name.
-Refuse before sending a query or mutation to either owner. Preserve exact
-member selectors, unique-owner behavior, and the existing no-owner refusals.
-Pool status, properties, and integrity are separate.
+**Device commands refuse ambiguous live Pool names.** Linux testing reproduced
+`device status` and `device get` selecting one of two same-name live Pools,
+and `device offline` offlining a member. Status, get, replace, rebuild, offline
+and online now refuse before sending either owner a request, joining the
+existing removal check. Unique-owner requests and no-owner refusals still
+work. The regression checks both import claims and all member images.
 
 **Live dataset listing refuses overlapping explicit member ranges.** On Linux,
 ordinary dataset, filesystem and volume listing previously returned success
