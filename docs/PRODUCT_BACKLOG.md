@@ -3830,10 +3830,11 @@ and modification times stayed unchanged. Setting a local value equal to
 the default still published the override, and clearing it still published.
 Authentication, the import claim, and the fresh-Pool bootstrap still apply.
 
-**Taken — snajpagent 065d, final export after offline Pool property updates.**
-If a committed `pool set --devices` cannot export the labels after closing
-its carrier, report the export failure and release its exact ordinary claim
-for recovery.
+**Offline Pool property updates release the claim if final export fails.**
+A Linux test failed the second mirror member's final label write after
+`pool set --devices` committed. The command returned an error, left both
+labels `ACTIVE` for recovery, and released the ordinary claim. A fresh
+read-only open found the committed property and both unchanged named roots.
 
 **Offline Pool property reads respect the import claim.** The previous
 `pool get --devices` could return a value while another process held the
