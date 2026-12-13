@@ -209,6 +209,30 @@ entries are hot. Compare the plan and the queue for mixed sizes, verify
 that old protection expires under continued pressure, and test a mounted
 scan of the full queue with one frequently reused file.
 
+### Reuse a 4 KiB header with a larger body read
+
+At `tidefs/tidefs@5cbc3b46a`, switching read sizes clears the miss
+hint. Alternating a 4 KiB header with one 64 KiB range on writable
+reopens can't build evidence for either window.
+
+Keep one header observation independent of a larger body size. Limit
+this exception to a full first page and a disjoint power-of-two body
+from 8 through 128 KiB. Keep evidence within one inode and generation.
+A different length at offset zero must still miss on first observation.
+Keep the rule that a single scan admits no data.
+
+Store the two windows in file order in one entry. Use a distinct layout
+with the known 4 KiB split and the body's file page. The second fill
+needs fresh credit and can't evict the first on refusal. Only join bytes
+when the file offsets meet. Neither range proves EOF. Count both windows
+in Pool status, but only the body in the large-window gauges. Keep the
+current layout if a 4 KiB header would displace multiple large windows.
+
+Check both fill orders, gaps, exact credit, generation changes and a
+write to the body. Compare open, header read, body read and close on
+both builds and OpenZFS. Include warmup. Reject a slower total, stale
+hits or a new allocation in resident or miss metadata.
+
 ### Identify larger resident windows in Pool status
 
 At `tidefs/tidefs@0d3e32a1e`, `window_bytes` and `windows` showed only

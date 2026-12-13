@@ -51,20 +51,27 @@ fn shift_span(base: u32, mask: u128, page: u32) -> (u32, u128) {
 
 // Keep only demand evidence. Body page zero means no body miss yet.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HeaderMiss {
+    None,
+    Page,
+    SameWidth,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct WindowMiss {
     ino: u64,
     body: u32,
     previous_body: u32,
     // Relative to previous_body. Zero means no older compatible miss.
     older_delta: i16,
-    // Bit i records a 4 KiB miss at seen_base + i.
+    // Bit i records a miss at window index seen_base + i.
     seen_base: u32,
     seen: [u8; WIDE_BITMAP_BYTES],
     // Newest first. Only the occupied prefix can include the header.
     displaced: [u32; DISPLACED_PAGES],
     displaced_len: u8,
     cycle: bool,
-    header: bool,
+    header: HeaderMiss,
     size: NonZeroU32,
     generation: u64,
 }
@@ -370,6 +377,8 @@ enum CopyLayout {
     // Encode the preferred half in the layout byte, not a larger slot.
     PairPreferLower,
     PairPreferHigher,
+    // One 4 KiB header, then one larger window at a nonzero file page.
+    PageAndBody,
     // The last two distinct hit positions, newest first. The remaining
     // position is cold. All six orders fit in the existing layout byte.
     LowMiddle,
@@ -441,8 +450,8 @@ fn pair_distance(a: u32, b: u32, len: u64) -> Option<u16> {
 struct ReadCacheEntry {
     bytes: Box<[u8]>,
     generation: u64,
-    // A pair stores [lower | higher] in equal halves. Keep the higher
-    // page and the distance back to the lower one in the original slot.
+    // Pairs store [lower | higher] in file order. Keep the higher page
+    // and the distance back to the lower one in the original slot.
     page: u32,
     back_pages: u16,
     layout: CopyLayout,
@@ -873,7 +882,7 @@ impl ReadCache {
                     residency.one_window_entries += 1;
                     1
                 }
-                CopyLayout::PairPreferLower | CopyLayout::PairPreferHigher => {
+                CopyLayout::PairPreferLower | CopyLayout::PairPreferHigher | CopyLayout::PageAndBody => {
                     residency.two_window_entries += 1;
                     2
                 }
@@ -891,12 +900,15 @@ impl ReadCache {
                     3
                 }
             };
-            // Every window in an entry has the same length. Exclude the
-            // bitmap before comparing, even when it pushes a page over 4 KiB.
+            // Only a mixed pair has unequal lengths. Exclude its header
+            // and any bitmap storage from the large-window gauges.
             if windows != 0 {
                 residency.windows += windows;
                 residency.window_bytes += bytes;
-                if bytes > windows * WINDOW_UNIT {
+                if entry.layout == CopyLayout::PageAndBody {
+                    residency.large_windows += 1;
+                    residency.large_window_bytes += bytes - WINDOW_UNIT;
+                } else if bytes > windows * WINDOW_UNIT {
                     residency.large_windows += windows;
                     residency.large_window_bytes += bytes;
                 }
@@ -1024,8 +1036,9 @@ impl ReadCache {
             // Both halves share a generation. Join them for coverage only
             // when the lower range ends at the higher file offset.
             let lower_half = offset < base;
-            let (base, source, slot) = if entry.layout.paired() {
-                let (lower, higher) = entry.bytes.split_at(entry.bytes.len() / 2);
+            let (base, source, slot) = if entry.layout.paired() || entry.layout == CopyLayout::PageAndBody {
+                let split = if entry.layout == CopyLayout::PageAndBody { PAGE_BYTES } else { entry.bytes.len() / 2 };
+                let (lower, higher) = entry.bytes.split_at(split);
                 if lower_half {
                     let start = u64::from(entry.lower_page()?) * WINDOW_UNIT;
                     let contiguous = start.checked_add(lower.len() as u64) == Some(base);
@@ -1058,7 +1071,7 @@ impl ReadCache {
                     if slot != usize::from(hot) {
                         entry.back_pages = u16::from_be_bytes([slot as u8, hot]);
                     }
-                } else if !matches!(entry.layout, CopyLayout::Window | CopyLayout::Complete) {
+                } else if !matches!(entry.layout, CopyLayout::Window | CopyLayout::Complete | CopyLayout::PageAndBody) {
                     entry.layout = entry.layout.promote(slot);
                 }
                 entry.record_hit();
@@ -1108,20 +1121,28 @@ impl ReadCache {
         }
         let size = NonZeroU32::new(size)?;
         let index = self.window_hint(ino).unwrap_or(WINDOW_HINTS - 1);
-        let mut miss = self.window_misses[index]
-            .filter(|m| m.ino == ino && m.generation == generation && m.size == size)
+        let prior = self.window_misses[index].filter(|m| m.ino == ino && m.generation == generation);
+        // A one-page header has a fixed length, independent of the body.
+        // A different body width still starts with no interior history.
+        let first_page = page == 0 && size.get() as usize == PAGE_BYTES;
+        let keep_header = page != 0 && packed_stride(size.get() as usize).is_some()
+            && prior.is_some_and(|m| m.header == HeaderMiss::Page);
+        let mut miss = prior
+            .filter(|m| m.size == size || (first_page && packed_stride(m.size.get() as usize).is_some()))
             .unwrap_or(WindowMiss {
-                ino, generation, size, header: false, body: 0, previous_body: 0,
+                ino, generation, size, body: 0, previous_body: 0,
+                header: if keep_header { HeaderMiss::Page } else { HeaderMiss::None },
                 older_delta: 0, cycle: false, seen_base: 0, seen: [0; WIDE_BITMAP_BYTES],
                 displaced: [0; DISPLACED_PAGES], displaced_len: 0,
             });
         miss.cycle = false;
-        let history = miss.displaced_index(page).is_some();
+        let history = miss.size == size && miss.displaced_index(page).is_some();
         if history {
             self.stats.window_history_misses = self.stats.window_history_misses.saturating_add(1);
         }
         let repeat = if page == 0 {
-            std::mem::replace(&mut miss.header, true) || history
+            let kind = if first_page { HeaderMiss::Page } else { HeaderMiss::SameWidth };
+            std::mem::replace(&mut miss.header, kind) == kind || history
         } else if page == miss.body {
             true
         } else {
@@ -1181,8 +1202,47 @@ impl ReadCache {
         if entry.generation != generation || entry.layout == CopyLayout::Complete {
             return None;
         }
+        if entry.layout == CopyLayout::PageAndBody {
+            // A concurrent fill can return a window already present. A
+            // different large body can reuse the paid space at that width.
+            if page == 0 && len == PAGE_BYTES {
+                entry.bytes[..PAGE_BYTES].copy_from_slice(data);
+            } else if page != 0 && len == entry.bytes.len() - PAGE_BYTES {
+                entry.bytes[PAGE_BYTES..].copy_from_slice(data);
+                if page != entry.page {
+                    self.stats.window_displacements = self.stats.window_displacements.saturating_add(1);
+                    entry.page = page;
+                }
+            } else {
+                return None;
+            }
+            return Some(true);
+        }
+        if page == 0 && len == PAGE_BYTES && entry.layout != CopyLayout::Window {
+            // Don't replace a whole group of larger body windows for a header.
+            let large = match entry.layout {
+                CopyLayout::Cluster => entry.cluster_width(entry.cluster_mask()) > PAGE_BYTES,
+                layout if layout.paired() => entry.bytes.len() > 2 * PAGE_BYTES,
+                _ => entry.bytes.len() > 3 * PAGE_BYTES,
+            };
+            if large {
+                return Some(false);
+            }
+        }
         let paired = entry.layout.paired();
-        let (highest, back_pages, at, layout) = if paired {
+        let (highest, back_pages, at, layout) = if entry.layout == CopyLayout::Window && entry.bytes.len() != len {
+            let (header, body, at) = if page == 0 && entry.page != 0 {
+                (len, entry.bytes.len(), 0)
+            } else if entry.page == 0 && page != 0 {
+                (entry.bytes.len(), len, entry.bytes.len())
+            } else {
+                return None;
+            };
+            if header != PAGE_BYTES || packed_stride(body).is_none() {
+                return None;
+            }
+            (page.max(entry.page), 0, at, CopyLayout::PageAndBody)
+        } else if paired {
             let cycle = self.window_misses.iter().flatten().any(|hint| {
                 hint.cycle && hint.ino == ino && hint.generation == generation
                     && hint.body == page && hint.size.get() as usize == len
@@ -1211,7 +1271,7 @@ impl ReadCache {
                 if let Some(row) = hint.as_mut() {
                     let returning = row.displaced_index(page);
                     let cold_cycle = row.cycle && row.body == page && u128::from_le_bytes(row.seen) != 0;
-                    if returning.is_some() || cold_cycle || (page == 0 && row.header) {
+                    if returning.is_some() || cold_cycle || (page == 0 && row.header != HeaderMiss::None) {
                         let room = self.max_bytes.saturating_sub(self.current_bytes + tables);
                         if let Some(growth) = entry.grow_cluster(page, data, room, self.budget.as_ref()) {
                             self.current_bytes += growth;
@@ -1242,9 +1302,6 @@ impl ReadCache {
                     }
                 }
                 return Some(true);
-            }
-            if entry.bytes.len() != len {
-                return None;
             }
             let distance = pair_distance(page, entry.page, len as u64)?;
             let lower = page < entry.page;
@@ -2097,6 +2154,83 @@ mod tests {
             cache.invalidate(1);
             assert_eq!(governor.total_used(), 0);
         }
+    }
+
+    #[test]
+    fn mixed_header_pair_uses_exact_credit_and_only_joins_adjacent_bytes() {
+        use tidefs_cache_core::GovernorConfig;
+        let table = ReadCache::new(1).prepare_tables(1).unwrap().bytes as u64;
+        for (page, width) in [(1_u32, 8192_usize), (32, 65536), (u32::MAX, 131072)] {
+            let charge = table + WINDOW_UNIT + width as u64;
+            for (head_first, full) in [(true, true), (true, false), (false, true), (false, false)] {
+                let limit = charge - u64::from(!full);
+                let governor = Governor::new(GovernorConfig {
+                    total_budget_bytes: 2 * limit,
+                    data_cache_fraction: 1.0,
+                    meta_cache_fraction: 0.0,
+                    dirty_bytes_fraction: 0.0,
+                    inode_state_fraction: 0.0,
+                    cluster_queues_fraction: 0.0,
+                    misc_fraction: 0.0,
+                    auto_tune: false,
+                }).unwrap();
+                let mut cache = ReadCache::new(1);
+                assert!(cache.set_budget(governor.clone(), [1; 16].into()));
+                let start = u64::from(page) * WINDOW_UNIT;
+                let mut reads = [(0, PAGE_BYTES, 1_u8), (start, width, 2)];
+                if !head_first {
+                    reads.reverse();
+                }
+                for pass in 0..2 {
+                    for &(offset, size, byte) in &reads {
+                        let window = cache.repeated_window(1, offset, size as u32, 9);
+                        assert_eq!(window, (pass == 1).then_some((offset / WINDOW_UNIT) as u32));
+                        if window.is_some() {
+                            cache.fill(1, window, &vec![byte; size], 9);
+                        }
+                    }
+                }
+                let held = cache.sample().residency;
+                let large = u64::from(full || !head_first);
+                assert_eq!((held.windows, held.two_window_entries), (1 + u64::from(full), u64::from(full)));
+                assert_eq!((held.large_windows, held.large_window_bytes), (large, large * width as u64));
+                assert_eq!(governor.total_used(), if full { charge } else { table + reads[0].1 as u64 });
+                assert_eq!(cache.stats.window_refused_fills, u64::from(!full));
+                for (index, &(offset, size, byte)) in reads.iter().enumerate() {
+                    assert_eq!(cache.get_through_eof(1, offset, size as u32, 9),
+                               (full || index == 0).then(|| vec![byte; size]));
+                    assert_eq!(cache.get_through_eof(1, offset, 1, 10), None);
+                }
+                assert_eq!(cache.get_through_eof(1, WINDOW_UNIT - 1, 2, 9),
+                           (full && page == 1).then_some(vec![1, 2]));
+                assert_eq!(cache.get_through_eof(1, start + width as u64 - 1, 2, 9), None);
+                cache.invalidate(1);
+                assert_eq!(governor.total_used(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_header_demand_never_crosses_generation_or_displaces_a_large_cluster() {
+        let mut cache = ReadCache::new(1);
+        assert_eq!(cache.repeated_window(1, 0, 4096, 8), None);
+        assert_eq!(cache.repeated_window(1, 8192, 8192, 9), None);
+        assert_eq!(cache.repeated_window(1, 0, 4096, 9), None);
+        assert_eq!(cache.repeated_window(1, 0, 8192, 9), None);
+        assert_eq!(cache.repeated_window(1, 0, 4096, 9), None);
+        cache.invalidate(1);
+        for _ in 0..2 {
+            for page in [2, 4, 6, 8] {
+                let demand = cache.repeated_window(1, page * WINDOW_UNIT, 8192, 9);
+                if demand.is_some() {
+                    cache.fill(1, demand, &[2; 8192], 9);
+                }
+            }
+        }
+        cache.fill(1, Some(0), &[1; PAGE_BYTES], 9);
+        assert_eq!(cache.sample().residency.large_windows, 4);
+        assert_eq!(cache.stats.window_refused_fills, 1);
+        assert_eq!(cache.get_through_eof(1, 8192, 32768, 9), Some(vec![2; 32768]));
     }
 
     #[test]

@@ -873,6 +873,33 @@ pages and the first and last files again. Page 123 misses on the new
 build and hits on the old one. Both builds return the correct bytes
 after reimport. This case checks the replacement decision, not latency.
 
+### A small header and a larger read
+
+The owner served all 2,048 warm reads from the cache, up from zero.
+Median throughput rose from 681.5 to 2,164 open–read–close cycles/s.
+Including warmup, the two runs took 501 ms instead of 1,528 ms.
+OpenZFS took 86 ms alongside the new build.
+
+Repeat the [reopen comparison](#larger-reads-across-opens) using
+`--cycle batch-mixed-before` at `tidefs/tidefs@5cbc3b46a` and
+`--cycle batch-mixed` on the new build. Read a 4 KiB header and 64 KiB
+at offset 128 KiB on each open. Time two warmup cycles and four batches
+of 128 cycles. Repeat in reverse build order.
+
+The first pass retained nothing. The second pass on the new build
+retained two windows and 69,632 payload bytes. Only one window and
+65,536 bytes counted toward the large-window gauges. Overwrite three
+bytes starting at the last byte of the larger window. Check invalidation,
+truncate and reimport as in the other reopen runs. `--cycle batch-reverse`
+checks the same operations with the larger read first.
+
+| Build | Filesystem | Total ms | Warmup cycles ms | Median cycles/s | Median p95 µs | Batch ms, runs 1–8 | Cycles/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---|---:|---:|---|---|---|
+| Before | TideFS FUSE | 1528.082 | 8.116, 10.544, 5.701, 5.169 | 681.5 | 1649.0880 | 198.278, 172.366, 184.404, 179.305, 192.724, 191.240, 200.316, 179.918 | 646, 743, 694, 714, 664, 669, 639, 711 | 1902.846, 1417.977, 1712.173, 1564.339, 1847.467, 1589.114, 1709.062, 1486.747 |
+| Before | OpenZFS | 82.737 | 9.859, 0.160, 5.228, 0.076 | 15277.0 | 84.5185 | 8.352, 7.781, 8.924, 7.791, 9.194, 8.406, 9.175, 7.792 | 15326, 16450, 14344, 16430, 13922, 15228, 13950, 16428 | 85.816, 80.571, 90.613, 83.968, 93.081, 82.125, 85.069, 79.498 |
+| After | TideFS FUSE | 500.610 | 5.884, 3.693, 4.988, 5.764 | 2164.0 | 494.8465 | 59.320, 58.642, 68.613, 55.731, 58.994, 61.867, 57.426, 59.687 | 2158, 2183, 1866, 2297, 2170, 2069, 2229, 2145 | 494.339, 505.917, 634.306, 492.368, 464.969, 575.410, 469.605, 495.354 |
+| After | OpenZFS | 86.444 | 3.774, 0.073, 6.130, 0.106 | 14514.5 | 90.2165 | 8.988, 8.264, 8.892, 8.115, 16.125, 9.571, 8.747, 7.660 | 14241, 15488, 14395, 15774, 7938, 13374, 14634, 16711 | 92.399, 85.606, 96.067, 83.268, 220.418, 110.877, 88.034, 76.316 |
+
 ### Counting larger read windows
 
 Run `run.py --separate-pools` to compare a 64 KiB window with a whole

@@ -397,8 +397,9 @@ On a local buffered `noatime` mount with writeback caching off, the daemon
 can retain a window instead of a whole file. A read-only handle must
 repeat a miss at the same offset, length and generation. For up to four
 files per mount, the daemon remembers misses on the header and up to
-three interior ranges of the same length. A fifth file can displace the
-oldest hint without evicting any payload.
+three interior ranges of the same length. It can remember a 4 KiB header
+alongside a larger body read. A fifth file can displace the oldest hint
+without evicting any payload.
 
 For aligned power-of-two reads from 4 KiB through 128 KiB, each hint
 can track 128 positions. Each position covers one request of that size.
@@ -407,8 +408,13 @@ pass the daemon can retain the bytes. The span moves to include new
 misses and drops offsets that no longer fit. These misses count as
 `window_history_misses` only if the owner remembers displacing the page.
 
-Two disjoint ranges of equal length can share one entry. For two
-interior ranges, their start offsets must be at most 65,535 pages
+Two disjoint ranges can share one entry if they have equal lengths or
+if the first is a 4 KiB header and the second has a power-of-two length
+from 8 KiB through 128 KiB. Only the second range of a mixed pair counts
+toward `large_windows`. A new body of the same length can replace it
+without evicting the header.
+
+For two interior ranges, the start offsets must be at most 65,535 pages
 apart (4 KiB per page). This distance limit doesn't apply if one range
 starts at zero. The second range needs room in the dataset and Pool budgets.
 If it doesn't fit, the first range stays. The two ranges count as two

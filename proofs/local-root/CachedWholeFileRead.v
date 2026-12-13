@@ -1198,3 +1198,49 @@ Proof. unfold large_window_sample. destruct (_ && _); lia. Qed.
 Print Assumptions large_window_width_exact.
 Print Assumptions large_window_excludes_whole.
 Print Assumptions large_window_subset.
+
+(* One-page prefix and larger body. Evidence cannot cross generations. *)
+Definition page_observed old_version version observed :=
+  (old_version =? version) && observed.
+Theorem retained_header_current old_version version observed :
+  page_observed old_version version observed = true <->
+    old_version = version /\ observed = true.
+Proof. unfold page_observed. now rewrite andb_true_iff, Nat.eqb_eq. Qed.
+
+Definition mixed_reply live prefix body width current offset size :=
+  let '(base, span) := if offset <? body then
+    (0, if prefix =? body then prefix + width else prefix)
+    else (body, width) in
+  window_reply (File (generation live) (range (bytes live) base span))
+    current base offset size.
+Theorem mixed_hit_exact live prefix body width current offset size result :
+  mixed_reply live prefix body width current offset size = Some result ->
+  current <= generation live /\ length result = size /\
+  result = range (bytes live) offset size /\
+  (offset + size <= prefix \/ (body <= offset /\ offset + size <= body + width) \/
+     (prefix = body /\ offset + size <= prefix + width)).
+Proof.
+  unfold mixed_reply. destruct (offset <? body); intro Hit;
+  pose proof (current_window_is_exact _ _ _ _ _ _ _ Hit) as Exact;
+  unfold window_reply, range in Hit; simpl in Hit;
+  destruct (_ && _) eqn:ok; try discriminate;
+  repeat rewrite andb_true_iff in ok; repeat rewrite Nat.leb_le in ok;
+  rewrite length_firstn in ok.
+  - destruct (prefix =? body) eqn:E; [apply Nat.eqb_eq in E|]; intuition lia.
+  - intuition lia.
+Qed.
+Theorem mixed_split_exact (head tail : list nat) prefix : length head = prefix ->
+  firstn prefix (head ++ tail) = head /\ skipn prefix (head ++ tail) = tail.
+Proof.
+  intros <-. rewrite firstn_app, skipn_app, Nat.sub_diag, firstn_all, skipn_all.
+  simpl. now rewrite app_nil_r.
+Qed.
+Theorem mixed_large_sample prefix width : prefix < width ->
+  large_window_sample prefix 1 (prefix + width - prefix) = (1, width).
+Proof. intro W. replace (prefix + width - prefix) with width by lia.
+  unfold large_window_sample. rewrite Nat.mul_1_r. apply Nat.ltb_lt in W. now rewrite W.
+Qed.
+Print Assumptions retained_header_current.
+Print Assumptions mixed_hit_exact.
+Print Assumptions mixed_split_exact.
+Print Assumptions mixed_large_sample.

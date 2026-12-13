@@ -20323,9 +20323,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, reuse mixed read sizes on one file.**
-Check a 4 KiB header and a disjoint larger range on writable reopens.
-Keep both within one generation and the existing credit limits.
+**A 4 KiB header can share an entry with a larger window.** In the
+[mixed reopen comparison](../validation/mounted-ram-admission/README.md#a-small-header-and-a-larger-read),
+the owner served all 2,048 warm reads from the cache, up from zero.
+Both windows need credit. Only the body counts as a large window.
 
 **Pool status counts windows larger than 4 KiB.** The
 [two-Pool check](../validation/mounted-ram-admission/README.md#counting-larger-read-windows)
