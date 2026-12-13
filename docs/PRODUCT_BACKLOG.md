@@ -3707,10 +3707,15 @@ on the same binary passed all 12 cases at 0.06% guest CPU steal.
 and 1.289×; `generic/057` passed at 0.921×. Do not retry the unchanged
 path as the performance fix.
 
-**Taken — session 926a, attribute the mirrored ext4 `generic/047` gap.**
-Compare the unchanged upstream row on ublk and zvol, including upper
-block request mix and both members' flush waits. Keep trace timings
-out of acceptance and leave durability unchanged.
+**Measured — `generic/047` spends the extra time in file sync.** In
+[two traced pairs](../validation/mirrored-block-xfstests/README.md#where-generic047-spends-its-time),
+ext4 spent 4.53–5.30 more seconds in its 999 file syncs on ublk than on
+zvol. Under 0.40 seconds of that difference overlapped extra backing
+loop request issue-to-completion time. A separate ublk trace recorded two
+backend barriers per file sync, with 1,985 of 1,998 crossing both stages
+of mirrored publication. Recovery passed; neither trace qualifies timing.
+Keep both filesystem durability edges. Trace the rest of the serial
+publisher before choosing a change or re-running the timed comparison.
 
 **Measured — member I/O during mirrored `fdatasync`.** Three
 [matched guest smoke pairs](../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-member-io)

@@ -125,3 +125,48 @@ The earlier single-row diagnostic did not predict the full result.
 
 Complete measured log SHA-256:
 `3548979f2232294a74d8c5977f4f8d3cbf5cdcf0a76c1dd8491e474306e85799`.
+
+
+## Where `generic/047` spends its time
+
+Two pairs with kernel tracing ran the unchanged `generic/047` on the same
+`159e8bde3` executable, pinned xfstests, kernel and loop setup as above.
+The order was zvol then ublk in round 1 and the reverse in round 2. All
+four matched the pinned expected output and passed teardown.
+
+| Arm | Time in 999 ext4 file syncs (s) | Journal commit overlap (s) | Member request overlap (s) | Member flush overlap (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Round 1 zvol | 1.823 | 1.438 | 0.533 | 0.129 |
+| Round 1 ublk | 7.119 | 6.608 | 0.917 | 0.318 |
+| Round 2 zvol | 1.311 | 1.053 | 0.388 | 0.098 |
+| Round 2 ublk | 5.844 | 5.466 | 0.785 | 0.278 |
+
+Both carriers saw 999 32 KiB data writes and 999 4 KiB metadata writes
+with both preflush and force unit access in that phase. Each TideFS loop
+member issued 4,418 flush requests across the row and drain versus
+2,149–2,152 on zvol. The parser matched all reported loop requests from
+issue to completion, then intersected their union across both members
+with the 999 nonoverlapping ext4 sync windows. The journal and block
+intervals can overlap. These are elapsed times on tmpfs-backed devices,
+not physical media times. Work waiting to issue is not counted as a
+member request, and the rest of the interval is not necessarily CPU time.
+
+A separate run traced the unmodified ELF with entry and return probes.
+Each of the 999 file syncs enclosed two adapter barrier calls. In 987
+file syncs both calls entered the ordinary mirrored prepare and select;
+11 entered it once and one did not. The 1,998 adapter calls covered
+4.766 of 5.642 seconds in ext4 file sync. Prepare and select accounted
+for 1.571 and 0.959 seconds of that time. A heavier follow-up captured
+both adapter calls again for each file sync but was too slow to compare
+as a timing sample. Its nested checks for predecessor, successor and
+root composition did not account for the rest of the publisher time.
+Keep the durability edges and distinguish the remaining shared publisher
+work from the two measured stages before proposing a change. These
+traces did not change writes or acknowledgements, run `generic/057`, or
+qualify the timed gate.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Four-arm kernel trace analysis | `06d2d11a80130e1b1b82e50c7b94fb4008c78ed982e81cb4b7e2eb8b53f9d166` |
+| Publisher trace analysis | `57999bcfb70f9acb00307f3a321a1c3603d1714fb3adb3ab7cd94f528e3cda85` |
+| Follow-up run and nested trace analysis | `a4e809f952daca07d4f35586f2e22fdddf0d60be70d9282d57f4cc990236b1ba` |
