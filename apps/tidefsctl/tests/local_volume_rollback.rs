@@ -32,7 +32,7 @@ fn assert_no_member_writes(members: &[PathBuf], run: impl FnOnce()) {
     let mut events = inotify::Reader::new(&fd, &mut buffer);
     match events.next() {
         Err(rustix::io::Errno::WOULDBLOCK) => {}
-        Ok(_) => panic!("a refused rollback modified a member"),
+        Ok(_) => panic!("a read-only or refused snapshot operation modified a member"),
         Err(error) => panic!("member write watch: {error}"),
     }
 }
@@ -41,6 +41,143 @@ fn assert_no_member_writes(members: &[PathBuf], run: impl FnOnce()) {
 #[ignore = "requires writable TideFS runtime directories"]
 fn offline_volume_rollback_restores_an_exported_mirror() {
     check_offline_mirror_rollback(None, false);
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
+fn offline_snapshot_properties_use_the_captured_roots_without_writing_members() {
+    use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
+    use tidefs_local_filesystem::{
+        LocalFileSystem, LocalStorageAllocatorPolicy, RecoveryPolicy, RootAuthenticationKey,
+    };
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = format!(
+        "cli-{}-snap-props",
+        work.path().file_name().unwrap().to_string_lossy()
+    );
+    let members = [work.path().join("left.img"), work.path().join("right.img")];
+    for member in &members {
+        File::create(member).unwrap().set_len(64 << 20).unwrap();
+    }
+    let created = json(
+        ctl()
+            .args(["pool", "create", &pool, "--file-devices", "--no-mount"])
+            .args(["--redundancy", "replicated=2", "--devices"])
+            .args(&members),
+    );
+    assert_eq!(created["state"], "EXPORTED");
+    let options = StoreOptions::default();
+    let policy = PoolRedundancyPolicy::Replicated { copies: 2 };
+    let mut runtime =
+        PoolRuntime::open_block_devices(work.path(), &members, &pool, policy, &options).unwrap();
+    runtime
+        .create_volume(
+            "data",
+            DatasetId::from_bytes([13; 16]),
+            4 << 20,
+            Vec::new(),
+            DatasetFlags::NONE,
+            SyncGuarantee::Local,
+        )
+        .unwrap();
+    runtime.create_volume_snapshot("data@saved").unwrap();
+    runtime.resize_volume("data", 8 << 20).unwrap();
+    let mut fs = LocalFileSystem::open_mounted_on_pool(
+        runtime.into_pool(),
+        "root",
+        options,
+        LocalStorageAllocatorPolicy::default(),
+        RootAuthenticationKey::from_bytes32([0x42; 32]),
+        RecoveryPolicy::default(),
+    )
+    .unwrap();
+    fs.create_file("/payload", 0o600).unwrap();
+    fs.create_snapshot("saved").unwrap();
+    fs.close_mounted().unwrap();
+    drop(fs);
+
+    let get = |target: &str, property: &str| {
+        let mut command = ctl();
+        command
+            .args(["snapshot", "get", target, property, "--devices"])
+            .args(&members);
+        command
+    };
+    let filesystem = format!("{pool}@saved");
+    let volume = format!("{pool}/data@saved");
+    let refused = |command: &mut Command, diagnostic: &str| {
+        let output = command.arg("--json").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let error: Value =
+            serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
+        assert_eq!(error["ok"], false, "{error}");
+        assert!(
+            error["error"].as_str().unwrap().contains(diagnostic),
+            "{error}"
+        );
+    };
+    assert_no_member_writes(&members, || {
+        let capacity =
+            json(get(&volume, "space.capacity").env_remove("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX"));
+        assert_eq!(capacity["value"], 4 << 20);
+        assert_eq!(capacity["readonly"], true);
+        assert_eq!(capacity["source"], "committed-snapshot");
+        assert_eq!(
+            json(&mut get(&filesystem, "snapshot.source_type"))["value"],
+            "filesystem"
+        );
+        let rows = json(&mut get(&filesystem, "all"));
+        assert_eq!(rows["name"], "root@saved");
+        assert!(
+            rows["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["property"] != "space.capacity")
+        );
+        refused(
+            get(&filesystem, "all").env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "43".repeat(32)),
+            "root authentication",
+        );
+        refused(
+            &mut get(&format!("{pool}/data@missing"), "all"),
+            "not found",
+        );
+        refused(
+            &mut get("other/data@saved", "all"),
+            "devices belong to pool",
+        );
+
+        let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+        let guid =
+            std::array::from_fn(|i| u8::from_str_radix(&uuid[2 * i..2 * i + 2], 16).unwrap());
+        let locks = Path::new("/run/tidefs/import");
+        tidefs_pool_import::with_exported_pool_inspection(&members, locks, guid, |_| {
+            let claim = locks.join(&uuid);
+            let record = std::fs::read(&claim).unwrap();
+            let output = get(&volume, "all").output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr)
+                    .contains("no reachable live owner interface"),
+                "{output:?}"
+            );
+            assert_eq!(std::fs::read(&claim).unwrap(), record);
+        })
+        .unwrap();
+        let reopened = json(ctl().args(["pool", "scan", "--devices"]).args(&members));
+        assert!(
+            reopened["devices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|member| member["pool_state"] == "EXPORTED")
+        );
+    });
 }
 
 #[test]
