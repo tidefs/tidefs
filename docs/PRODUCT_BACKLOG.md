@@ -38523,6 +38523,11 @@ kept the lock through selection; the baseline dropped and reacquired it.
 Both published one generation per member on success and reopened the exact
 predecessor after selector refusal. Singleton map pins are unchanged.
 
+**Taken — keep one owner acquisition for a fully packed first singleton FLUSH pair (snajpagent).**
+After the existing handoff, avoid an unlock/relock when both sides already
+encoded their empty-map successors. Check one selection, fenced selector
+failure, exact reopen and the populated singleton read hold.
+
 **The first singleton FLUSH follower packs before owner admission.**
 On Linux, follower packing overlapped a held member sync; the baseline
 waited. Neither request replied or selected early. The successful pair
