@@ -23548,6 +23548,12 @@ without any member writes. A fresh import returned the newer live bytes.
 The export no longer creates a persistent snapshot hold. Live-owner routing
 and other snapshot commands are unchanged.
 
+**Taken — snajpagent 326b, snapshot export destination creation.** Verify
+that `snapshot export --store` authenticates and opens the retained snapshot
+before it creates a missing mount directory. A missing snapshot or wrong key
+must leave no destination and no live claim. Successful export still accepts
+a missing mount directory. Other mount commands are unchanged.
+
 **Linux ublk can verify hard inode ceilings for auxiliary packs.**
 `--pack-quota-max-inodes PROJECT_INODES:GROUP_INODES` extends the existing
 block ceiling checks. The [ext4 carrier test](../validation/auxiliary-project-quota/README.md#require-enforced-hard-inode-limits)
