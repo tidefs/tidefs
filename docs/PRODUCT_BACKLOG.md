@@ -13155,6 +13155,12 @@ pair. The timing spread does not isolate a syscall cost. Keep the existing
 reader and prioritize the larger extract-through-fsync gap. No full-archive
 or OpenZFS result follows from these runs.
 
+**Taken — snajpagent deeb, read-only offline snapshot send.** Hold the
+exact exported roster and import claim through stream encoding. Use the
+already-selected root without flushing or recovering it writable. Verify
+full and incremental local output, no member writes, and held-claim refusal.
+Live sender, receiver, and network transport semantics stay unchanged.
+
 **Incremental snapshot send now uses the open Pool.** Installed
 `4c37c22ac8168f8228eafe6b91cc181d6275d349` refused a base the live FUSE
 snapshot list still showed. Both send callers now resolve the exact root
