@@ -1040,6 +1040,23 @@ exercises an all-protected batch, successful handoff on the next batch,
 and refusal of that handoff when its selected queue page is missing.
 Neither the model nor the regression establishes a throughput gain.
 
+**Offline and native recovery on `master`.** The signed install of the
+exact published `tidefs/tidefs@6c4eb1c3` passed the disconnected receiver
+checks. It refused six invalid bundles before importing them, and two
+correctly signed bundles with mismatched closure or modules before
+publishing a profile. Its Linux `7.3.8` native guests recovered the
+acknowledged FUSE rename and ublk flush after a cut and a torn selection,
+refused corrupted file and volume data, and passed the native FUSE hard
+link and block map-height recovery checks. These are local gates, not
+performance or clustered acceptance.
+
+| Published install evidence | SHA-256 |
+| --- | --- |
+| Signed transfer manifest | `2718838ea91c06f03d91907ab57995bfa38286769ffd9248757c5b91d4574a6a` |
+| Installed CLI | `76c1d845871b5b54afae99e9655b6c67275ef191ea8b650f35bee6d36079cf44` |
+| Receiver runtime manifest | `c9dd20395da82e54dbc42be2b4486c462964bc9086d4f86ba4eae2ce8c08dd3b` |
+| Receiver and local gate log | `4bb12e40e304a5fa965b749761197329ebc6a8b2ed5277c385f63af85bf4e8e5` |
+
 | Evidence | SHA-256 |
 | --- | --- |
 | Signed offline transfer manifest | `12d5cbde136f9d539c832d2132d2c1477588e1b5f379cb1dd277625ff87a1a3c` |
