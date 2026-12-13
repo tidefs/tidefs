@@ -3001,9 +3001,10 @@ held the import claim. The fixed command returns an error with no health
 result, releases the claim, and leaves the original member unchanged.
 Regular-file and file-backed loop device controls passed.
 
-**Taken — snajpagent bb61, nonblocking import label-agreement reopen.**
-Refuse a non-member substituted between label selection and the read-only
-agreement probe, before mount startup or a Pool claim.
+**Import agreement probes refuse non-member paths.** In the Linux test,
+foreground import previously blocked on a FIFO substituted after label
+selection. It now refuses before claiming the Pool and leaves the original
+member unchanged. Restoring the member allows normal import and export.
 
 **Background Pool import reports discovery refusals as JSON when requested.**
 Linux CLI checks cover missing devices, blank members, and members of another
