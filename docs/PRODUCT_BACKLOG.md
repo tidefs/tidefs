@@ -918,6 +918,10 @@ evidence that it used combined file preparation.
      settings. At cutover keep the roster fixed and exchange the file and
      volume policies. Require each selected payload receipt and its actual
      targets to follow the bound dataset, not the Pool or the root width.
+     **Taken — session six:** specify the binding check from the funded
+     file or volume plan to its receipt, including retries to the same
+     targets. Check it in `TargetDispatch.v` and the placement contract.
+     No changes to the runtime or receipt format.
      **Lost create reply:** [identify the winning request](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#which-create-won)
      in the selected catalog. Abandon A, then select an identical B at
      the same candidate generation. Only B may confirm success. Exchange
