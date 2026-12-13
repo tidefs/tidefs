@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! READ work owns one exact physical pin until the Pool collects it.
+
+use super::{refusal, Locator, MappingKey, Result, Writer};
+use std::{fs::File, io, ops::Range, os::unix::fs::FileExt, sync::{Arc, atomic::{AtomicBool, Ordering}}};
+use tidefs_canonical_frame::overwrite_arena::GRAIN_BYTES;
+
+pub(super) const READ_LIMIT: usize = 2;
+pub(super) type ReadCredits = Arc<[AtomicBool; READ_LIMIT]>;
+
+// A delivered reply still owns the worker's buffer. Releasing its physical
+// pin must not let a slow sink pile up uncharged buffers behind the owner.
+struct Credit {
+    slots: ReadCredits,
+    slot: usize,
+}
+
+impl Drop for Credit {
+    fn drop(&mut self) {
+        self.slots[self.slot].store(false, Ordering::Release);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ReadView {
+    Live,
+    Retained(u64),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Pin {
+    ticket: u64,
+    view: ReadView,
+    mapping: MappingKey,
+    pub(super) locator: Locator,
+}
+
+pub enum ReadAdmission {
+    Ready(ReadWork),
+    /// A request or its completion still holds capacity, or the file grain
+    /// has an unselected overwrite. The carrier parks or retries outside the owner.
+    Wait,
+}
+
+#[must_use = "run or cancel this read and return its terminal completion"]
+pub struct ReadWork {
+    member: File,
+    custody: File,
+    owner: Arc<()>,
+    ticket: u64,
+    offset: u64,
+    digest: [u8; 32],
+    clip: Range<usize>,
+    credit: Credit,
+}
+
+#[must_use = "the Pool owner must collect this read before releasing its pin"]
+pub struct ReadCompletion {
+    _custody: File,
+    owner: Arc<()>,
+    ticket: u64,
+    outcome: io::Result<Option<Box<[u8]>>>,
+    clip: Range<usize>,
+    credit: Credit,
+}
+
+pub struct ReadBuffer {
+    body: Box<[u8]>,
+    clip: Range<usize>,
+    _credit: Credit,
+}
+
+impl ReadBuffer {
+    pub fn bytes(&self) -> &[u8] { &self.body[self.clip.clone()] }
+}
+
+pub enum ReadReply {
+    Bytes(ReadBuffer),
+    /// The caller must resolve the mapping again; no old bytes are returned.
+    Retry,
+    Cancelled,
+}
+
+impl ReadWork {
+    pub fn run(self) -> ReadCompletion {
+        let mut body = vec![0; GRAIN_BYTES as usize].into_boxed_slice();
+        let outcome = self.member.read_exact_at(&mut body, self.offset).and_then(|()| {
+            if blake3::hash(&body).as_bytes() != &self.digest {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "arena grain digest differs"));
+            }
+            Ok(Some(body))
+        });
+        self.complete(outcome)
+    }
+
+    pub fn cancel(self) -> ReadCompletion { self.complete(Ok(None)) }
+
+    fn complete(self, outcome: io::Result<Option<Box<[u8]>>>) -> ReadCompletion {
+        ReadCompletion { _custody: self.custody, owner: self.owner, ticket: self.ticket, outcome,
+            clip: self.clip, credit: self.credit,
+        }
+    }
+}
+
+impl Writer {
+    fn current_locator(&self, view: ReadView, mapping: MappingKey) -> Option<Locator> {
+        match view {
+            ReadView::Live => self.state.live.mappings.get(&mapping),
+            ReadView::Retained(id) => self.state.retained.as_ref().filter(|view| view.id == id)?
+                .files.mappings.get(&mapping),
+        }.copied()
+    }
+
+    fn pending_live_read(&self, view: ReadView, mapping: MappingKey) -> bool {
+        view == ReadView::Live && self.pending.iter().flatten().any(|entry| entry.grant.mapping == mapping)
+    }
+
+    fn check_read_authority(&self) -> Result<()> {
+        self.member.publisher.as_ref().expect("arena writer owns its publisher").head()
+            .map_err(|error| refusal(format!("arena publication fenced: {error:?}")))?;
+        Ok(())
+    }
+
+    /// The carrier supplies an already resolved inode incarnation and byte
+    /// range within one grain. Charge the full grain and one completion slot.
+    pub fn reserve_read(&mut self, view: ReadView, mapping: MappingKey, clip: Range<usize>) -> Result<ReadAdmission> {
+        self.check_read_authority()?;
+        if clip.start >= clip.end || clip.end > GRAIN_BYTES as usize {
+            return Err(refusal("arena read requires a nonempty clip within one grain"));
+        }
+        if self.pending_live_read(view, mapping) { return Ok(ReadAdmission::Wait); }
+        let Some(slot) = self.reads.iter().zip(self.read_credits.iter())
+            .position(|(pin, credit)| pin.is_none() && !credit.load(Ordering::Acquire))
+        else { return Ok(ReadAdmission::Wait); };
+        let locator = self.current_locator(view, mapping).ok_or_else(|| refusal("arena read mapping is not selected"))?;
+        let generation = match view {
+            ReadView::Live => self.choice.generation,
+            ReadView::Retained(_) => self.state.retained.as_ref().expect("selected retained view").generation,
+        };
+        if !self.state.ranges.get(&locator.grain).is_some_and(|range| range.birth == locator.birth && range.covers(generation)) {
+            return Err(refusal("arena read mapping is not covered by its physical birth"));
+        }
+        let offset = self.member.geometry().data_offset(locator.grain).ok_or_else(|| refusal("arena read grain out of bounds"))?;
+        let custody = self.member.retain_member_io()?;
+        let member = self.member.member().try_clone().map_err(|error| refusal(format!("retain arena member: {error}")))?;
+        let ticket = self.next_read;
+        self.next_read = ticket.checked_add(1).ok_or_else(|| refusal("arena read tickets exhausted"))?;
+        self.reads[slot] = Some(Pin { ticket, view, mapping, locator });
+        self.read_credits[slot].store(true, Ordering::Relaxed);
+        let credit = Credit { slots: Arc::clone(&self.read_credits), slot };
+        Ok(ReadAdmission::Ready(ReadWork { member, custody, owner: Arc::clone(&self.owner), ticket,
+            offset, digest: locator.digest, clip, credit,
+        }))
+    }
+
+    /// Linearize the reply against the current mapping. No bytes escape a
+    /// displaced view or an outstanding write to the same grain.
+    pub fn collect_read(&mut self, completion: ReadCompletion) -> Result<ReadReply> {
+        if !Arc::ptr_eq(&completion.owner, &self.owner) {
+            return Err(refusal("arena read completion belongs to another import owner"));
+        }
+        let slot = self.reads.iter_mut().find(|pin| pin.is_some_and(|p| p.ticket == completion.ticket))
+            .ok_or_else(|| refusal("arena read completion does not match an issued ticket"))?;
+        let pin = slot.take().expect("matched read ticket");
+        if matches!(completion.outcome, Ok(None)) { return Ok(ReadReply::Cancelled); }
+        self.check_read_authority()?;
+        if self.pending_live_read(pin.view, pin.mapping) || self.current_locator(pin.view, pin.mapping) != Some(pin.locator) {
+            return Ok(ReadReply::Retry);
+        }
+        completion.outcome.map(|bytes| ReadReply::Bytes(ReadBuffer {
+            body: bytes.expect("noncancelled read"), clip: completion.clip, _credit: completion.credit,
+        }))
+            .map_err(|error| refusal(format!("read arena grain: {error}")))
+    }
+}

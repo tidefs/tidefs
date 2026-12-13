@@ -206,11 +206,12 @@ impl Writer {
     }
 
     /// Select one free transition before returning its exact grain to the
-    /// allocator. The first carrier has no delegated READ path yet.
+    /// allocator. A live READ ticket protects the same birth until collection.
     pub fn select_retirement(&mut self) -> Result<Option<u64>> {
         let Some((grain, retired)) = self.state.retired.iter().find_map(|&grain| {
             let range = self.state.ranges.get(&grain)?;
-            (!self.state.retained.as_ref().is_some_and(|view| range.covers(view.generation)))
+            (!self.state.retained.as_ref().is_some_and(|view| range.covers(view.generation))
+                && !self.reads.iter().flatten().any(|pin| pin.locator.grain == grain && pin.locator.birth == range.birth))
                 .then_some((grain, *range))
         }) else { return Ok(None); };
         let outstanding = self.pending.iter().flatten().count();

@@ -3,6 +3,8 @@
 //! A worker holds only the positioned operation and exact import custody.
 
 mod edit;
+mod read;
+pub use read::{ReadAdmission, ReadBuffer, ReadCompletion, ReadReply, ReadView, ReadWork};
 mod selection;
 
 use super::{refusal, AdmittedMember, Birth, Locator, MappingKey, RecoveredState, Result};
@@ -22,6 +24,9 @@ pub struct Writer {
     owner: Arc<()>,
     next_sequence: u64,
     pending: [Option<Reservation>; OUTSTANDING],
+    reads: [Option<read::Pin>; read::READ_LIMIT],
+    read_credits: read::ReadCredits,
+    next_read: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -90,6 +95,7 @@ impl Writer {
             member: member.take().expect("writable epoch has its import claim"),
             choice: epoch.choice, state: epoch.state, free, owner: Arc::new(()),
             next_sequence: 1, pending: [None, None],
+            reads: [None; read::READ_LIMIT], read_credits: Arc::default(), next_read: 1,
         })
     }
 
