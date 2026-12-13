@@ -20227,6 +20227,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, grow packed spans beyond 64 pages.**
+Keep the short bitmap and exact Pool charges. Avoid rebuilding the
+whole buffer on each append. Compare a 65-page loop and pressure cases.
+
 **The owner can keep page zero in a packed read span.** The
 [64-page prefix comparison](../validation/mounted-ram-admission/README.md#a-span-starting-at-byte-zero)
 went from 24 to 3,072 warm hits. A prefix still cannot establish EOF.
