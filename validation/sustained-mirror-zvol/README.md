@@ -373,6 +373,42 @@ SHA-256 of diagnostic CLI, 2 GiB console and 1 GiB console, respectively:
 `6c485a3461845eb0dfdb1ee6b723352e7defb3a506906316ea33be49144868dd`,
 `83b91c2fe7b8c6c32f0f1c4e1025cda06014d5e4a1328524a5c4459ecac4f11a`.
 
+
+#### Compact receipt ceiling on the same cold mirror
+
+The installed trial `024971ed1` replaced only the receipt-generation ceiling
+check for an eligible direct pair. The exact no-patch parent was `fae0195b0`.
+Both signed offline installs passed their local crash, corruption and native
+handoff checks. Each cold test booted Linux `7.0.0-44-generic` from a fresh
+copy of the same clean exported mirror after 1,536 file and 12,289 volume
+writes with sync. It checked the live data, saved file, clone, rollback and
+export, without extending readiness waits. The owner high-water mark was
+sampled at mount and status readiness, before attaching the first volume.
+
+The first 1 GiB trial reached an exact first file read on both builds.
+The candidate then timed out waiting for FUSE after rollback; the parent
+completed. In a separate alternating repeat, all three arms per build and
+RAM size completed. These medians exclude the initial pair, not the failure
+from the result:
+
+| Guest RAM | First verified read, parent / trial | Peak owner RAM, parent / trial |
+| --- | ---: | ---: |
+| 1 GiB | 22.562 / 21.362 s | 413.516 / 318.121 MiB |
+| 2 GiB | 11.029 / 9.519 s | 413.676 / 318.105 MiB |
+
+The repeat confirms the memory reduction. It does not explain the initial
+remount timeout or establish a better 1 GiB tail. This is not a matched
+OpenZFS comparison. `MirrorReceiptErrorOrder.v` checks that the minimum
+error rank preserves the old member and slot ordering; the model does not
+predict allocation cost, mount latency, or kernel reclaim.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| First failed candidate console | `76d038b1da7459cf44078e9ca33b0bc663acf05a66986216abb63f9a8112be37` |
+| Alternating repeat log | `8c1808a1bcec32e6b64beb927509eae5a2af0beeaa393b49f6da2fda222a534e` |
+| Twelve cold consoles | `c05e638384b5196b0477ef6500ad37d12f3b6354a9b07c125f80a4968ee21a91` |
+| Formal check log | `98947528583cd9e6683763c7dc5d2b29c5013773295e5beeba36d772305d59b7` |
+
 #### Generation density on the exported mirror
 
 The [same current slots](#receipt-locality-on-the-exported-mirror) held
