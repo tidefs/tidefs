@@ -7557,6 +7557,13 @@ and evidence. Archive (72,213,001 bytes) SHA-256:
 Evidence manifest SHA-256:
 `d6900703cdbf99197f3954b7cc13f17eba7c368d0c2d266d2b56b066afcf8b82`.
 
+**Taken — session b851, M2 recovery and correspondence on the alias package.**
+Reinstall `tidefs/tidefs@2076d7804` offline and exercise its mounted file and
+volume recovery, corrupt receipt refusal, and both interrupted mirror
+rebuilds. Check the rotation proof and frame/receipt correspondence from
+that same locked source. Keep the two-cut media and exact inputs; do not
+count VM loss or circuit simulation as a physical run.
+
 **Native `generic/001` correctness restored after cross-directory rename.**
 The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the
 second copy chain with `EUCLEAN` writing `sub/m00.0`; its immediate
