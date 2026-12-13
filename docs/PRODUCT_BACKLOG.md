@@ -24790,6 +24790,11 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
+**Taken — session 1550, show remembered read refusals in Pool status.**
+Report whole files and windows the mounted owner still remembers after
+refusing a fill. Check text and JSON by Pool and dataset, including a
+requester with no payload charge, before and after a sibling grant.
+
 **Attached child filesystems use the local daemon cache through EOF.**
 [Mixed-length reads on a child](../validation/mounted-ram-admission/README.md#read-the-last-partial-page-on-a-child-mount)
 went from 16 to 128 hits in 128 warm reads with the same Pool charge.
