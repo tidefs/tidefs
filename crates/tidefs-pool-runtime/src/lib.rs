@@ -13030,7 +13030,7 @@ mod tests {
     #[test]
     fn prepared_committed_mounted_deep_flush_caps_descendants() {
         use volume_ranges::{BLOCK, BLOCKS};
-        for level in [4, 5] {
+        for level in [4_u8, 5] {
             let dir = tempfile::tempdir().unwrap();
             let mut owner = runtime(dir.path());
             let id = DatasetId::from_bytes([6; 16]);
