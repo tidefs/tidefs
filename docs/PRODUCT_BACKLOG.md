@@ -23681,6 +23681,12 @@ a clustered ublk reader bypass the substituted slot and fetch exact data
 over RXE; it still refused reads in minority. This does not coordinate
 separate policies across mount namespaces.
 
+**Taken — Pool cache delivery:** test a count-only host RAM policy update.
+Use the existing policy lock exclusively; fail before changing the count
+while any managed carrier owns a reservation. Validate the existing slot
+roster, publish the count atomically and preserve every slot inode. This
+is not live resize, policy creation, or protection against manual edits.
+
 Configured host RAM admission also refuses the entire `cache-ram`
 directory when it is mounted separately beneath `/run/tidefs`. On Linux
 FUSE, the old build reserved a slot in the replacement policy while the
