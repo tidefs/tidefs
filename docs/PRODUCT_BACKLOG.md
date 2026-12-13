@@ -3115,6 +3115,11 @@ now refuses the unrepresentable path without an owner receipt. The exact
 valid path still reuses the owner, and the mounted file survives export
 and reimport.
 
+**Taken — snajpagent ba0690, exact mountpoints in foreground Pool import.**
+Apply the existing background mountpoint encoding check before foreground
+import scans or activates members. Verify the refusal on Linux and keep
+an exact UTF-8 mount and owner reuse working.
+
 **Userspace Pool import refuses unsupported options before owner reuse.**
 Previously, a running owner reported success despite a custom lock directory
 or encryption envelope it did not use. Linux checks now verify JSON refusal
