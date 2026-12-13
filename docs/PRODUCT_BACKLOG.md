@@ -493,7 +493,12 @@ begins. Check fencing and exact acknowledged data after recovery, not
 survival of unsynced writes. The separate mirror file path is a control, not
 evidence that it used combined file preparation.
 
-- **Pool roster admission:** extend the [removal ambiguity check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#bind-every-selected-key-to-one-physical-member)
+- **Pool roster admission:** **Taken — snajpagent 1c37, writable import.**
+  Reject ambiguous replay keys across the durable local roster before writable
+  mounted or standalone Pool import can change a member. Verify both orders,
+  exact read-only identity where admissible, and a valid control. Creation,
+  add, and replacement are outside this claim.
+  Extend the [removal ambiguity check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#bind-every-selected-key-to-one-physical-member)
   to creation, writable import, add and replacement before mutation. Use
   two different device GUIDs with equal first eight bytes. Try a one-copy
   write with only one affordable tail, then reverse candidate order. Require
