@@ -6962,6 +6962,11 @@ This run did not time `generic/001`.
 | Twenty guest console hashes | `f5fd09aef8d470916c7e172e7f096763deafad906e0e0c1606b2203c0a9af8e7` |
 | Rocq log | `82b5d3cea354dc8ea845351259d26cf73686daf60973f5721e5478a96ef6ecd9` |
 
+The unchanged ordinary native VFS runner then completed all 258 guest
+boots, including those 20. The broader run used the same installed CLI,
+kernel and both native modules. Its evidence manifest SHA-256 is
+`f46d1f310b967694aad76bba5fddbc15fd5300b537eba61e5da622bd3939a063`.
+
 **M3 native named filesystems recover raw admission credit.**
 After the first four `generic/001` iterations, create and regular unlink
 used to fail with `ENOSPC`. The retained 2 GiB image still had 4,541,417
