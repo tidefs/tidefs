@@ -582,6 +582,9 @@ evidence that it used combined file preparation.
      [named identity checks](../validation/local-dataset-identity/README.md),
      collision refusal and unrelated native opens after cold reopen. The
      catalog guard and passing both installed boundary cases remain open.
+     **Taken — session four:** check every destination in the catalog before
+     mutation. Verify mounted and offline refusal and that the Pool still
+     opens, including the offline reversal of an already affected copy.
      [Offline reversal on copies](../validation/local-volume-snapshot-identity/README.md#recovery-on-copies-after-a-failed-import)
      restored access to the affected test images on `1fcd0f3c5`. Recheck
      with the preventive fix installed. Require collision refusal if the
