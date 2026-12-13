@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 
+from phases import phases
 from run import COPIES, DATA, FRAME, GRAIN, KEY, pread, until, word
 
 STEPS = 192
@@ -117,7 +118,7 @@ def split_barriers(path, window):
     return totals
 
 
-def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None):
+def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, measure_phases=False):
     target, member = root / "mount", root / "member"
     target.mkdir()
     suffix = secrets.token_hex(4)
@@ -131,7 +132,8 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None):
     workers = []
     owner = None
     zfs_created = False
-    log = (root / "owner.log").open("w+b")
+    # Keep tracing off the comparison device. The guest supplies private /run.
+    log = tempfile.TemporaryFile(dir="/run" if measure_phases else root)
 
     barrier_log = root / "barriers.bin"
 
@@ -145,7 +147,9 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None):
     def attach(trace_owner=False):
         nonlocal owner
         if kind == "arena":
-            options = dict(env, LD_PRELOAD=str(trace), TIDEFS_ARENA_BARRIER_LOG=str(barrier_log)) if trace_owner else env
+            options = dict(env, LD_PRELOAD=str(trace), TIDEFS_ARENA_BARRIER_LOG=str(barrier_log)) if trace is not None and trace_owner else env
+            if measure_phases and trace_owner:
+                options = dict(options, TIDEFS_ARENA_WRITE_PHASES="1")
             owner = launch(binaries / "tidefs-arena-mount", member, target, locks, sockets, name, *ids, data=KEY, proc_env=options)
         else:
             owner = launch(stock, "pool", "import", name, "--foreground", "--mountpoint", target,
@@ -179,9 +183,10 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None):
         assert stat.st_size == SIZE and stat.st_blocks * 512 >= SIZE
         if kind == "arena":
             for lane in ("read", "write"):
-                workers.append(launch(binaries / "tidefs-arena-host", lane, sockets, locks, "3", "2"))
+                options = dict(env, TIDEFS_ARENA_WRITE_PHASES="1") if measure_phases and lane == "write" else env
+                workers.append(launch(binaries / "tidefs-arena-host", lane, sockets, locks, "3", "2", proc_env=options))
                 until((sockets / f"arena-{lane}.sock").is_socket, f"{lane} socket")
-            attach(trace_owner=trace is not None)
+            attach(trace_owner=trace is not None or measure_phases)
         elif kind == "stock":
             command(stock, "pool", "create", name, "--file-devices", "--no-mount", "--devices", member, env=env)
             attach()
@@ -219,6 +224,8 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None):
         if trace is not None:
             row["barriers"] = split_barriers(barrier_log, window)
             assert row["barriers"]["overwrite"]["count"] == clients * STEPS
+        if measure_phases:
+            row["phase_us_median_p95"] = phases(log, window, STEPS)
         assert member.stat().st_size == SIZE
         detach()
         begin = time.monotonic_ns()
@@ -287,7 +294,10 @@ def main():
     parser.add_argument("--stock", required=True, type=pathlib.Path)
     parser.add_argument("--trace-barriers", type=pathlib.Path,
                         help="run only the diagnostic Arena arms with this interposer")
+    parser.add_argument("--single-client-phases", action="store_true", help="trace only single-client Arena arms")
     args = parser.parse_args()
+    if args.single_client_phases and args.trace_barriers:
+        parser.error("choose phase tracing or barrier interposition, not both")
     scratch = args.scratch.resolve(strict=True)
     if (os.geteuid() != 0 or os.uname().nodename != args.disposable_host or not mounted(scratch)
             or os.readlink("/proc/self/ns/mnt") == os.readlink("/proc/1/ns/mnt")):
@@ -300,13 +310,14 @@ def main():
           kernel=os.uname().release, cpus=len(os.sched_getaffinity(0)),
           binaries={p.name: command("sha256sum", p).decode().split()[0]
                     for p in (args.stock, *(args.bin_dir / f"tidefs-arena-{name}" for name in ("host", "mount", "seed")))})
-    arms = ("arena",) if args.trace_barriers else ARMS
-    for clients in (1, 2):
+    arms = ("arena",) if args.trace_barriers or args.single_client_phases else ARMS
+    for clients in ((1,) if args.single_client_phases else (1, 2)):
         rows = {kind: [] for kind in arms}
         for idx in range(3):
             for kind in arms[idx:] + arms[:idx]:
                 with tempfile.TemporaryDirectory(prefix="overwrite-", dir=scratch) as root:
-                    result = run_arm(pathlib.Path(root), args.bin_dir, args.stock, kind, clients, idx + 1, disk, trace=args.trace_barriers)
+                    result = run_arm(pathlib.Path(root), args.bin_dir, args.stock, kind, clients, idx + 1, disk, trace=args.trace_barriers,
+                                     measure_phases=args.single_client_phases)
                     if result is not None:
                         rows[kind].append(result)
         for kind, samples in rows.items():
