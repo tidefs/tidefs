@@ -345,8 +345,14 @@ Look for `PASSED identical terminal write retries on both MACs`.
   attempts a direct write and compares all 128 KiB. The read-only session
   must leave the generation, member digest and modification time unchanged.
 - Filesystem exports `cardfs/parent/home` as `tidefs`. Linux creates a directory
-  and file, writes 8,193 bytes, renames the open file, adds and removes a
-  hard link and deletes a second inode to exercise the priority queue.
+  and file, writes 128 KiB and overwrites 8,193 bytes at offset 4,093.
+  It shrinks the file to 122,997 bytes and regrows it. Linux checks the
+  surviving prefix and zero-filled suffix before and after each remount.
+  The MAC must see a 131,152-byte FUSE write request and a 131,088-byte
+  read reply. Both need 257 sectors. The owner must report exactly two
+  successful writes despite the lost acknowledgment. Linux also renames
+  the open file, adds and removes a hard link and deletes a second inode
+  to exercise the priority queue.
   The test requires successful file, directory and filesystem sync replies.
 
 The guest also submits an asynchronous direct write to sector 32. The

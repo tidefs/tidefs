@@ -430,6 +430,22 @@ file traffic cannot change the block extent. Compare the area with the
 block path and measure the extra staging delay. These checks do not
 establish durability, remote service progress or physical DDR timing.
 
+### Exercise the last file page through a mounted guest
+
+Require the named worker to accept a 128 KiB write and return a 128 KiB
+read. Check the packed FUSE lengths at the MAC: the header forces the
+257th sector in each direction. A single Linux system call can split
+into smaller requests and doesn't by itself establish either result.
+Keep the lost terminal write reply and check that the owner dispatches
+only the intended writes.
+
+Follow the full write with an unaligned overwrite spanning three pages.
+Shrink inside a later page and regrow to the original size. The byte
+oracle follows [AuthenticatedMappingResize](../../../proofs/local-root/AuthenticatedMappingResize.v):
+keep the overwritten prefix and return zeroes after the cut, including
+on cold reopen. Check both endpoints of the discarded range before the
+shrink so that an already empty suffix won't satisfy this test.
+
 ### Admit filesystem packets independently of descriptor boundaries
 
 At `92de6ca86` the queue requires a separate 40-byte request header

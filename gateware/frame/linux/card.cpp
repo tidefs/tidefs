@@ -72,6 +72,30 @@ struct Mac {
         require(drained() && retried && lost.empty(), "missing MAC retry or unfinished handback");
         require(write(manager, "D", 1) == 1, "lost handback");
     }
+    // Guest syscalls can split. Measure the actual FUSE frames on the
+    // ordinary lane, which has only one operation in flight at a time.
+    bool reading = false, full_write = false, full_read = false;
+    void check_file(const vector<uint8_t> &request, const vector<uint8_t> &reply) {
+        if (request[20] != 'F' || request[60] || request[61]) return;
+        constexpr unsigned payload = 128 * 1024;
+        uint32_t length, code;
+        const auto &packet = request[62] ? request : reply;
+        require(packet.size() == 672, "missing file sector");
+        memcpy(&length, packet.data()+128, 4);
+        memcpy(&code, packet.data()+132, 4);
+        if (request[62]) {
+            reading = code == 15; // FUSE_READ
+            if (code == 16) { // FUSE_WRITE
+                cerr << "FUSE write request bytes " << length << endl;
+                full_write |= length == payload + 80;
+            }
+        } else if (reading && !code) {
+            cerr << "FUSE read reply bytes " << length << endl;
+            full_read |= length == payload + 16;
+        } else if (code == uint32_t(-EROFS)) {
+            ++refusals;
+        }
+    }
     // Check the requests on the first attachment, independently of the
     // dispatch counts that the worker returns after exporting the Pool.
     unsigned writes = 0;
@@ -107,12 +131,7 @@ struct Mac {
         auto request = move(sent.front());
         sent.pop_front();
         require(!memcmp(reply.data()+64, request.data()+request.size()-32, 32), "reply order");
-        // Observe FUSE errors in the first reply sector, not upload ACKs.
-        if (files && !request[62] && !request[60] && !request[61] && n == 672) {
-            int32_t error;
-            memcpy(&error, reply.data()+132, sizeof error);
-            if (error == -EROFS) ++refusals;
-        }
+        if (files) check_file(request, reply);
         uint64_t sector;
         memcpy(&sector, request.data()+48, sizeof sector);
         // Count only part zero and don't count a withheld reply's retry.
@@ -520,6 +539,7 @@ struct Board {
         }
         require(session[1] == 3 && session[0] == 2, "missing driver replacement");
         require(file.refusals >= 3, "missing inherited EROFS replies");
+        require(file.full_write && file.full_read, "missing full-size FUSE transfer");
         require(resetting_file && c.file_fenced, "file session not retired on shutdown");
         require(block.interrupts && fs.interrupts && net.packets && file.packets,
                 "missing interrupt or storage traffic");

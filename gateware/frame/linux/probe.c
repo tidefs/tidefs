@@ -99,14 +99,24 @@ int main(int argc, char **argv) {
     struct stat st;
     umask(0);
     CHECK(stat(tmp, &st) == -1 && errno == ENOENT);
-    static unsigned char payload[8193];
-    static unsigned char actual[sizeof payload];
-    for (unsigned i = 0; i < sizeof payload; ++i) payload[i] = i * 17 + (i >> 8) + 3;
+    enum { length = 128 * 1024, offset = 4093, cut = 30 * 4096 + 117 };
+    static unsigned char payload[length] __attribute__((aligned(4096)));
+    static unsigned char actual[length] __attribute__((aligned(4096)));
+    static unsigned char patch[8193];
+    for (unsigned i = 0; i < length; ++i) payload[i] = 1 + (i * 17 + (i >> 8)) % 255;
+    for (unsigned i = 0; i < sizeof patch; ++i) patch[i] = payload[offset + i] ^ 0xff;
     if (!readback) {
         CHECK(mkdir("/mnt/work", 0750) == 0);
         int fd = open(tmp, O_CREAT | O_EXCL | O_RDWR, 0640);
         CHECK(fd >= 0);
         CHECK(write(fd, payload, sizeof payload) == sizeof payload);
+        CHECK(pread(fd, actual, length - cut, cut) == length - cut);
+        CHECK(memcmp(actual, payload + cut, length - cut) == 0);
+        CHECK(pwrite(fd, patch, sizeof patch, offset) == sizeof patch);
+        CHECK(ftruncate(fd, cut) == 0);
+        CHECK(fstat(fd, &st) == 0 && st.st_size == cut);
+        CHECK(pread(fd, actual, 1, cut) == 0);
+        CHECK(ftruncate(fd, length) == 0);
         silent_volume(disk, fd, page);
         CHECK(rename(tmp, path) == 0);
         CHECK(close(fd) == 0);
@@ -126,14 +136,19 @@ int main(int argc, char **argv) {
         CHECK(stat(tmp, &st) == -1 && errno == ENOENT);
         printf("Linux: %s read-only filesystem refused truncate, create and unlink\n", argv[1]);
     }
+    memcpy(payload + offset, patch, sizeof patch);
+    memset(payload + cut, 0, length - cut);
+    memset(actual, 0xa5, sizeof actual);
     CHECK(stat(path, &st) == 0 && st.st_nlink == 1 && (st.st_mode & 0777) == 0640);
     CHECK(st.st_size == sizeof payload);
     int fd = open(path, O_RDONLY);
     CHECK(fd >= 0 && read(fd, actual, sizeof actual) == sizeof actual);
     CHECK(memcmp(payload, actual, sizeof payload) == 0);
+    CHECK(read(fd, actual, 1) == 0);
     CHECK(close(fd) == 0);
     CHECK(close(disk) == 0);
+    puts("Linux: verified all 128 KiB including unaligned overwrite and zeroes after regrowth");
     if (readback) puts("Linux: both named datasets survived independent driver and owner replacement");
-    else puts("Linux: mkdir, create, 8193-byte write, rename, hard link, unlink, file and directory sync");
+    else puts("Linux: mkdir, create, write, truncate, rename, hard link, unlink, file and directory sync");
     return 0;
 }

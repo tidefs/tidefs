@@ -177,7 +177,7 @@ def manage(peer, cli, directory, kind):
             print(f'{kind} worker {child.pid}: session {session} generation {opened} -> {closed}, '
                   f'writes {writes}', file=sys.stderr)
     if files:
-        require(counts[0] == 1 and all(counts), 'wrong write/barrier/forget counts')
+        require(counts[0] == 2 and all(counts), 'wrong write/barrier/forget counts')
     else:
         require(counts[0] and counts[1] == 4 and counts[2], 'wrong read/write/flush counts')
     print(f'PASSED Linux named Pool {kind} reopen, dispatches {counts}', file=sys.stderr)

@@ -49895,13 +49895,20 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: carry full-size guest file I/O across the card.**
-The named Linux path has only exercised an 8,193-byte file. In `gateware/frame`
-check a 128 KiB payload through virtio-fs, including its FUSE headers beyond
-the last payload page. Exercise an unaligned overwrite and shrink/regrow
-through the same mounted owner. Fix any card limits and verify the bytes and
-zero-filled tail on reopen. Distinguish an individual wire request from a
-Linux call split across smaller messages.
+**Taken — FPGA gateware maintainer: recognize offline volume growth on block rebind.**
+The card locks the disk capacity until cold reset, even after the block
+owner returns the Pool. In `gateware/frame`, accept a larger capacity only
+with a fresh grant after retirement. Keep the disk identity and filesystem
+session intact. Refuse shrink and any change under a live driver. Test
+`tidefsctl volume resize`, reprobe, old data and newly addressable sectors
+from Linux. No online resize or software guest command changes.
+
+The [Linux card test](../gateware/frame/README.md#boot-linux-against-the-litex-card)
+now checks a single 128 KiB FUSE write and read at the MAC. Each crossed
+into the 33rd page. An unaligned overwrite and the zero tail after shrink
+and regrowth survived two owner replacements. The worker dispatched two
+writes despite the retry. This exercises the existing LiteX path, not
+physical DDR or a throughput target.
 
 The [named filesystem worker](../gateware/frame/peer/src/named.rs) can now
 restrict a mount to read-only. Linux mounted `rw` and got `EROFS` on
