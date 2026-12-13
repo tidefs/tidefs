@@ -9,7 +9,6 @@ mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
-mount -t ext4 /dev/vdb /backing
 [ "$(cat /sys/block/vda/serial)" = tidefs-pack-live ]
 [ "$(cat /sys/block/vdb/serial)" = tidefs-pack-verity ]
 [ -b /dev/vda1 ] && [ "$(cat /sys/block/vda/vda1/size)" = 524288 ]
@@ -20,6 +19,21 @@ pack_case=placement
 for word in $(cat /proc/cmdline); do
     case "$word" in mode=*) mode=${word#*=};; pack_case=*) pack_case=${word#*=};; esac
 done
+dm_linear() {
+    dmsetup --noudevsync --noudevrules create "$1" --table "0 $3 linear $2 0"
+}
+dm_path() {
+    number=$(dmsetup info -c --noheadings --separator : -o major,minor "$1" | tr -d ' ')
+    node=$(readlink -f "/sys/dev/block/$number")
+    [ -b "/dev/${node##*/}" ]
+    printf '/dev/%s\n' "${node##*/}"
+}
+if [ "$pack_case" = stacked-backing ]; then
+    dm_linear independent /dev/vdb "$(cat /sys/block/vdb/size)"
+    mount -t ext4 "$(dm_path independent)" /backing
+else
+    mount -t ext4 /dev/vdb /backing
+fi
 . /retirement
 . /coalescing
 
@@ -43,12 +57,18 @@ attach() {
 }
 detach() { ctl pool export "$pool"; wait "$owner"; [ ! -e /dev/ublkb0 ]; }
 instance() { sed -n 's/.*"instance":[[:space:]]*"\([0-9a-f]*\)".*/\1/p'; }
+volume_image_digest() (
+    set -o pipefail
+    # The dm mount writes through another block-device mapping. A cached
+    # read of the bottom disk can report a stale alias, so hash direct I/O.
+    dd if=/dev/ublkb0 iflag=direct bs=1048576 | sha256sum | cut -d' ' -f1
+)
 case "$mode" in
 write)
     mkdir -m 700 /backing/packs
     ctl pool create "$pool" --no-mount --devices /dev/vda1
     ctl volume create "$target" --size 67108864 --devices /dev/vda1
-    if [ "$pack_case" != placement ] && [ "$pack_case" != self-backing ]; then
+    if [ "$pack_case" != placement ] && [ "$pack_case" != self-backing ] && [ "$pack_case" != stacked-backing ]; then
         case "$pack_case" in
             coalesce-single-fit) write_single_fit;;
             coalesce*) write_coalescing;;
@@ -68,7 +88,7 @@ write)
     exec 3<>/dev/ublkb0
     head -c 65536 /dev/urandom >/tmp/first
     fd-check write 1048576 /tmp/first
-    sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/snapshot.sha
+    volume_image_digest >/backing/snapshot.sha
     exec 3>&-
     detach
     # Seed the snapshot before the continuously attached operation begins.
@@ -85,13 +105,22 @@ write)
     if ctl block local-packs "$pool/other" status >/tmp/refused 2>&1; then exit 32; fi
     grep -q 'original attachment only' /tmp/refused
     move_chunk=2
-    if [ "$pack_case" = self-backing ]; then
+    if [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ]; then
         move_chunk=20
         # Put a writable verity-enabled ext4 on this exact attachment, not
         # on the virtio backing device. Keep the original descriptor open.
         dd if=/self.raw of=/dev/ublkb0 bs=1048576 seek=0 conv=fsync
         mkdir /self
-        mount -t ext4 /dev/ublkb0 /self
+        self_disk=/dev/ublkb0
+        if [ "$pack_case" = stacked-backing ]; then
+            sectors=$(cat /sys/block/ublkb0/size)
+            dm_linear inner "$self_disk" "$sectors"
+            dm_linear outer "$(dm_path inner)" "$sectors"
+            self_disk=$(dm_path outer)
+            [ "$(stat -c %t:%T "$self_disk")" != "$(stat -c %t:%T /dev/ublkb0)" ]
+            echo PACK-STACKED-MOUNT
+        fi
+        mount -t ext4 "$self_disk" /self
         [ "$(stat -c %d /self/packs)" = "$(stat -c %d /self)" ]
         mkdir /alias
         mount -o bind /self/packs /alias
@@ -119,28 +148,32 @@ write)
     grep -q '"moved":[[:space:]]*false' /tmp/noop
     [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
     fd-check read "$((move_chunk*1048576))" /tmp/second
-    if [ "$pack_case" != self-backing ]; then
+    if [ "$move_chunk" = 2 ]; then
         fd-check read 1048576 /tmp/first
     fi
     head -c 4096 /dev/urandom >/tmp/third
     fd-check write "$(((move_chunk+1)*1048576))" /tmp/third
-    if [ "$pack_case" = self-backing ]; then
+    if [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ]; then
         umount /alias
         umount /self
+        if [ "$pack_case" = stacked-backing ]; then
+            dmsetup --noudevsync --noudevrules remove outer
+            dmsetup --noudevsync --noudevrules remove inner
+        fi
     fi
     [ "$(cat /sys/block/ublkb0/diskseq)" = "$seq1" ]
-    sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
+    volume_image_digest >/backing/live.sha
     printf '%s\n' "$inst" >/backing/old.instance
     sync
     echo "PACK-LIVE-CUT diskseq=$seq1"
     while :; do sleep 60; done;;
 cold)
     attach
-    [ "$(sha256sum /dev/ublkb0 | cut -d' ' -f1)" = "$(cat /backing/live.sha)" ]
+    [ "$(volume_image_digest)" = "$(cat /backing/live.sha)" ]
     inst=$(packs status | instance); [ "${#inst}" = 32 ]; [ "$inst" != "$(cat /backing/old.instance)" ]
     if packs move 2 --instance "$(cat /backing/old.instance)" >/tmp/refused 2>&1; then exit 33; fi
     grep -q 'stale attachment instance' /tmp/refused
-    if [ "$pack_case" = placement ] || [ "$pack_case" = self-backing ]; then
+    if [ "$pack_case" = placement ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
     elif [ "$pack_case" = seal-before-name ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 3 ]
@@ -199,7 +232,7 @@ cold)
     # Independent cold snapshot oracle, not the live move/reuse mechanism.
     ctl snapshot rollback "$target@saved" --devices /dev/vda1
     attach
-    [ "$(sha256sum /dev/ublkb0 | cut -d' ' -f1)" = "$(cat /backing/snapshot.sha)" ]
+    [ "$(volume_image_digest)" = "$(cat /backing/snapshot.sha)" ]
     detach
     echo PACK-LIVE-COLD-OK;;
 *) exit 12;;
