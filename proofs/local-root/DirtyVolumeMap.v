@@ -304,6 +304,20 @@ Theorem reuse_requires_clean_refusal_and_live_serial_credit finish verified curr
   finish = PairDeclined /\ verified = true /\ current = true /\ funded = true.
 Proof. destruct finish; simpl; try discriminate. rewrite !andb_true_iff. intuition. Qed.
 
+(* The returned follower carries private bytes, not a live reservation.
+   A change while the queue waits invalidates reuse even if the pair saw
+   the predecessor as current. *)
+Definition reuse_returned_follower finish verified at_decline at_serial funded :=
+  at_decline && reuse_refused_leader finish verified at_serial funded.
+
+Theorem follower_handoff_rechecks_live_serial_authority finish verified at_decline at_serial funded :
+  reuse_returned_follower finish verified at_decline at_serial funded = true ->
+  finish = PairDeclined /\ verified = true /\ at_decline = true /\ at_serial = true /\ funded = true.
+Proof.
+  unfold reuse_returned_follower. rewrite andb_true_iff. intros [Hold H].
+  apply reuse_requires_clean_refusal_and_live_serial_credit in H. intuition.
+Qed.
+
 (* A zero/discard keeps a tombstone only when committed data exists at that
    block. Cancelling an edit over a hole removes it instead. *)
 Definition planned_zero (in_base : bool) : option (option nat) :=

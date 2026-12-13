@@ -4832,6 +4832,18 @@ pub struct PreparedLocalVolumeFlush<'a> {
 pub struct ParkedLocalVolumeFlush {
     volume: PoolVolume,
     packed: Option<PreparedVolumeObjects>,
+    returned: Option<Box<ReturnedFollowerPack>>,
+}
+
+struct ReturnedFollowerPack {
+    prepared: PreparedVolumeObjects,
+    map_predecessor: Option<PinnedFlushPredecessor>,
+}
+
+#[must_use]
+pub struct PreparedPairFollower<'a> {
+    flush: PreparedLocalVolumeFlush<'a>,
+    returned: &'a mut Option<Box<ReturnedFollowerPack>>,
 }
 
 impl ParkedLocalVolumeFlush {
@@ -4845,6 +4857,7 @@ impl ParkedLocalVolumeFlush {
 
     pub fn guarded_volume(&mut self) -> &mut PoolVolume {
         self.packed = None;
+        self.returned = None;
         &mut self.volume
     }
 
@@ -4852,16 +4865,23 @@ impl ParkedLocalVolumeFlush {
         self.packed.is_some()
     }
 
-    pub fn prepare(&mut self, map: Option<ReadLocalFlushMap>) -> Option<PreparedLocalVolumeFlush<'_>> {
-        if let Some(prepared) = self.packed.take() {
-            return Some(PreparedLocalVolumeFlush {
-                volume: &mut self.volume, prepared, map_predecessor: None,
-            });
-        }
-        match map {
-            Some(map) => map.prepare(&mut self.volume).ok(),
-            None => self.volume.prepare_local_flush(),
-        }
+    pub fn prepare(&mut self, map: Option<ReadLocalFlushMap>) -> Option<PreparedPairFollower<'_>> {
+        let flush = if let Some(prepared) = self.packed.take() {
+            PreparedLocalVolumeFlush { volume: &mut self.volume, prepared, map_predecessor: None }
+        } else {
+            match map {
+                Some(map) => map.prepare(&mut self.volume).ok()?,
+                None => self.volume.prepare_local_flush()?,
+            }
+        };
+        Some(PreparedPairFollower { flush, returned: &mut self.returned })
+    }
+
+    /// Return the exclusive export to its queue before attempting serial I/O.
+    pub fn restore(self, slot: &mut Option<PoolVolume>) -> Option<PreparedLocalVolumeFlush<'_>> {
+        let volume = slot.insert(self.volume);
+        let ReturnedFollowerPack { prepared, map_predecessor } = *self.returned?;
+        Some(PreparedLocalVolumeFlush { volume, prepared, map_predecessor })
     }
 }
 
@@ -5024,21 +5044,24 @@ impl<'a> PreparedLocalVolumeFlush<'a> {
     /// successor assembled from a stale or guarded map during the attempt.
     pub fn try_flush_standalone_pair(
         self,
-        other: PreparedLocalVolumeFlush<'_>,
+        follower: PreparedPairFollower<'_>,
         runtime: &mut PoolRuntime,
     ) -> Result<PreparedStandalonePair<'a>> {
+        let PreparedPairFollower { flush: other, returned } = follower;
         let left_current = self.is_current_for_pair(runtime);
         let right_current = other.is_current_for_pair(runtime);
         let reusable = left_current && matches!(self.prepared.successor, PreparedVolumeSuccessor::Ready(_));
+        let return_follower = right_current && matches!(other.prepared.successor, PreparedVolumeSuccessor::Ready(_));
         let Self { volume, prepared, map_predecessor } = self;
         let mut left = left_current.then_some(prepared);
-        if volume.try_flush_standalone_pair_with(
-            other.volume,
-            runtime,
-            &mut left,
-            right_current.then_some(other.prepared),
-        )? {
+        let mut right = right_current.then_some(other.prepared);
+        if volume.try_flush_standalone_pair_with(other.volume, runtime, &mut left, &mut right)? {
             return Ok(PreparedStandalonePair::Published);
+        }
+        if return_follower {
+            *returned = right.map(|prepared| Box::new(ReturnedFollowerPack {
+                prepared, map_predecessor: other.map_predecessor,
+            }));
         }
         Ok(PreparedStandalonePair::Declined(if reusable {
             left.map(|prepared| Self { volume, prepared, map_predecessor })
@@ -6207,7 +6230,7 @@ impl PoolVolume {
         other: &mut Self,
         runtime: &mut PoolRuntime,
     ) -> Result<bool> {
-        self.try_flush_standalone_pair_with(other, runtime, &mut None, None)
+        self.try_flush_standalone_pair_with(other, runtime, &mut None, &mut None)
     }
 
     fn try_flush_standalone_pair_with(
@@ -6215,7 +6238,7 @@ impl PoolVolume {
         other: &mut Self,
         runtime: &mut PoolRuntime,
         left_pack: &mut Option<PreparedVolumeObjects>,
-        right: Option<PreparedVolumeObjects>,
+        right_pack: &mut Option<PreparedVolumeObjects>,
     ) -> Result<bool> {
         if !self.can_prepare_local_flush_pair(other)
             || runtime.root.replicated_volume.is_some()
@@ -6233,32 +6256,28 @@ impl PoolVolume {
                 return Ok(false);
             }
         }
-        if !matches!(left_pack, Some(PreparedVolumeObjects { successor: PreparedVolumeSuccessor::Ready(_), .. })) {
-            let Ok((encoded, objects)) = self.prepare_dirty_successor(runtime, left_pack.take()) else {
-                return Ok(false);
-            };
-            *left_pack = Some(PreparedVolumeObjects { successor: PreparedVolumeSuccessor::Ready(encoded), objects });
+        for (volume, pack) in [(&*self, &mut *left_pack), (&*other, &mut *right_pack)] {
+            if !matches!(pack, Some(PreparedVolumeObjects { successor: PreparedVolumeSuccessor::Ready(_), .. })) {
+                let Ok((encoded, objects)) = volume.prepare_dirty_successor(runtime, pack.take()) else {
+                    return Ok(false);
+                };
+                *pack = Some(PreparedVolumeObjects { successor: PreparedVolumeSuccessor::Ready(encoded), objects });
+            }
         }
-        let Some(PreparedVolumeObjects { successor: PreparedVolumeSuccessor::Ready(left), objects: left_objects }) = left_pack.as_ref() else {
-            unreachable!("ready leader successor");
-        };
-        let plan = (|| {
-            let (right, right_objects) = other.prepare_dirty_successor(runtime, right)?;
-            let mut next = runtime.next_dataset_root(left.reference)?;
-            next.dataset_roots
-                .insert(right.reference.dataset_id, right.reference);
-            runtime.validate_root_publication(&next)?;
-            Ok::<_, PoolRuntimeError>((right, right_objects, next))
-        })();
-        let Ok((right, right_objects, mut next)) = plan else {
+        let (Some(PreparedVolumeObjects { successor: PreparedVolumeSuccessor::Ready(left), objects: left_objects }),
+             Some(PreparedVolumeObjects { successor: PreparedVolumeSuccessor::Ready(right), objects: right_objects })) =
+            (left_pack.as_ref(), right_pack.as_ref()) else { unreachable!("ready pair successors"); };
+        let Ok(mut next) = runtime.next_dataset_root(left.reference) else { return Ok(false); };
+        next.dataset_roots.insert(right.reference.dataset_id, right.reference);
+        if runtime.validate_root_publication(&next).is_err() {
             return Ok(false);
-        };
+        }
         let len = runtime.quote_dataset_root_replacement(&mut next);
         let mut dependencies = Vec::with_capacity(left_objects.len() + right_objects.len() + 2);
         dependencies.extend(
             left_objects
                 .iter()
-                .chain(&right_objects)
+                .chain(right_objects)
                 .map(|(key, bytes)| (*key, bytes.as_slice())),
         );
         dependencies.extend([
@@ -6303,11 +6322,12 @@ impl PoolVolume {
             Err(error @ PoolRuntimeError::PublicationOutcomeUncertain(_)) => return Err(error),
             Ok(false) | Err(_) => return Ok(false), // No member write started.
         }
-        let Some(PreparedVolumeObjects { successor: PreparedVolumeSuccessor::Ready(left), .. }) = left_pack.take() else {
-            unreachable!("selected leader successor");
-        };
-        self.accept_dirty_successor(left.root, left.reference);
-        other.accept_dirty_successor(right.root, right.reference);
+        for (volume, pack) in [(self, left_pack), (other, right_pack)] {
+            let Some(PreparedVolumeObjects { successor: PreparedVolumeSuccessor::Ready(encoded), .. }) = pack.take() else {
+                unreachable!("selected pair successor");
+            };
+            volume.accept_dirty_successor(encoded.root, encoded.reference);
+        }
         Ok(true)
     }
 
@@ -6494,7 +6514,7 @@ impl PoolVolume {
 
     pub fn park_standalone_flush(self, pack: bool) -> ParkedLocalVolumeFlush {
         let packed = if pack { self.pack_local_flush() } else { None };
-        ParkedLocalVolumeFlush { volume: self, packed }
+        ParkedLocalVolumeFlush { volume: self, packed, returned: None }
     }
 
     fn pack_local_flush(&self) -> Option<PreparedVolumeObjects> {
@@ -12897,7 +12917,8 @@ mod tests {
         let key = right_read.children.iter().rev().find(|(_, node)| node.level == 0)
             .map_or(right_read.predecessor.key, |(reference, _)| reference.object_key);
         let first = left_read.prepare(&mut left).unwrap();
-        let second = right_read.prepare(&mut right).unwrap();
+        let mut right = right.park_standalone_flush(false);
+        let second = right.prepare(Some(right_read)).unwrap();
         owner.pool_mut().put_with_receipt(DeviceIoClass::Data, key, b"other bytes").unwrap();
         let roots = ids.map(|id| *owner.dataset_root(id).unwrap());
         let frontier = owner.pool().raw_member_next_records();
@@ -12907,9 +12928,48 @@ mod tests {
         assert_eq!(ids.map(|id| *owner.dataset_root(id).unwrap()), roots);
         assert_eq!(owner.pool().raw_member_next_records(), frontier);
         assert_eq!(first.volume.dirty_ranges.len(), 1);
-        assert_eq!(right.dirty_ranges.len(), 1 + usize::from(split.is_some()));
+        assert_eq!(right.volume().dirty_ranges.len(), 1 + usize::from(split.is_some()));
+        assert!(right.returned.is_none());
         first.flush_standalone(&mut owner).unwrap();
         assert_eq!(left.read_blocks(&owner, 0, 1).unwrap(), [2; BLOCK]);
+    }
+
+    #[test]
+    fn prepared_pair_returned_follower_rechecks_its_birth() {
+        use volume_ranges::BLOCK;
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let left_id = create_volume(&mut owner, "left", 5);
+        let right_id = create_volume(&mut owner, "right", 6);
+        let mut left = owner.open_volume_export("left").unwrap();
+        let mut right = owner.open_volume_export("right").unwrap();
+        for volume in [&mut left, &mut right] {
+            volume.write_blocks(&owner, 0, &[1; BLOCK]).unwrap();
+            volume.flush(&mut owner).unwrap();
+            volume.write_blocks(&owner, 0, &[2; BLOCK]).unwrap();
+        }
+        let left_read = left.pin_standalone_flush_map(&owner).unwrap().unwrap().read().unwrap();
+        let right_read = right.pin_standalone_flush_map(&owner).unwrap().unwrap().read().unwrap();
+        let left_key = left_read.predecessor.key;
+        let right_key = right_read.predecessor.key;
+        let first = left_read.prepare(&mut left).unwrap();
+        let mut parked = right.park_standalone_flush(false);
+        let second = parked.prepare(Some(right_read)).unwrap();
+        owner.pool_mut().put_with_receipt(DeviceIoClass::Data, left_key, b"other bytes").unwrap();
+        let roots = [left_id, right_id].map(|id| *owner.dataset_root(id).unwrap());
+        let frontier = owner.pool().raw_member_next_records();
+        assert!(matches!(first.try_flush_standalone_pair(second, &mut owner).unwrap(),
+                         PreparedStandalonePair::Declined(None)));
+        assert_eq!([left_id, right_id].map(|id| *owner.dataset_root(id).unwrap()), roots);
+        assert_eq!(owner.pool().raw_member_next_records(), frontier);
+        let mut slot = None;
+        let follower = parked.restore(&mut slot).expect("current follower pack");
+        owner.pool_mut().put_with_receipt(DeviceIoClass::Data, right_key, b"other bytes").unwrap();
+        let frontier = owner.pool().raw_member_next_records();
+        assert!(matches!(follower.flush_standalone(&mut owner), Err(PoolRuntimeError::CorruptRoot(_))));
+        assert_eq!(*owner.dataset_root(right_id).unwrap(), roots[1]);
+        assert_eq!(owner.pool().raw_member_next_records(), frontier);
+        assert_eq!(slot.unwrap().dirty_ranges.len(), 1);
     }
 
     #[test]

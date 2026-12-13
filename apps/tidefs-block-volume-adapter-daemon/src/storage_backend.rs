@@ -510,7 +510,7 @@ enum VolumeFlushHandoff {
     Offered(ParkedLocalVolumeFlush),
     Publishing,
     Abandoned,
-    Returned(PoolVolume, Option<Result<(), BackendError>>),
+    Returned(ParkedLocalVolumeFlush, Option<Result<(), BackendError>>),
 }
 
 #[derive(Default)]
@@ -520,12 +520,12 @@ struct VolumeFlushReply {
 }
 
 impl VolumeFlushReply {
-    fn complete(&self, volume: PoolVolume, result: Option<Result<(), BackendError>>) {
+    fn complete(&self, volume: ParkedLocalVolumeFlush, result: Option<Result<(), BackendError>>) {
         *self.state.lock().unwrap() = VolumeFlushHandoff::Returned(volume, result);
         self.ready.notify_one();
     }
 
-    fn take(&self) -> (PoolVolume, Option<Result<(), BackendError>>) {
+    fn take(&self) -> (ParkedLocalVolumeFlush, Option<Result<(), BackendError>>) {
         let mut state = self.ready.wait_while(self.state.lock().unwrap(), |state| {
             !matches!(state, VolumeFlushHandoff::Returned(..))
         }).unwrap();
@@ -576,20 +576,20 @@ impl WaitingVolumeFlush {
     }
 
     fn complete(mut self, result: Option<Result<(), BackendError>>) {
-        self.reply.complete(self.volume.take().expect("waiting export").into_volume(), result);
+        self.reply.complete(self.volume.take().expect("waiting export"), result);
     }
 }
 
 impl Drop for WaitingVolumeFlush {
     fn drop(&mut self) {
         if let Some(volume) = self.volume.take() {
-            self.reply.complete(volume.into_volume(), Some(Err(poisoned_pool_owner())));
+            self.reply.complete(volume, Some(Err(poisoned_pool_owner())));
             return;
         }
         let mut state = self.reply.state.lock().unwrap();
         if matches!(*state, VolumeFlushHandoff::Packing | VolumeFlushHandoff::Offered(_)) {
             if let VolumeFlushHandoff::Offered(volume) = std::mem::replace(&mut *state, VolumeFlushHandoff::Abandoned) {
-                *state = VolumeFlushHandoff::Returned(volume.into_volume(), Some(Err(poisoned_pool_owner())));
+                *state = VolumeFlushHandoff::Returned(volume, Some(Err(poisoned_pool_owner())));
                 self.reply.ready.notify_one();
             }
         }
@@ -1433,12 +1433,18 @@ fn flush_ready_volume(
                 reply.ready.notify_one();
             }
             drop(packing);
-            let (volume, result) = reply.take();
-            let volume = slot.insert(volume);
-            return match result {
-                Some(result) => result,
-                None => flush_standalone_volume(runtime, volume, lock_pool_runtime(runtime)?),
-            };
+            let (parked, result) = reply.take();
+            let prepared = parked.restore(slot);
+            if let Some(result) = result {
+                return result;
+            }
+            let mut guard = lock_pool_runtime(runtime)?;
+            if let Some(prepared) = prepared {
+                if !guard.standalone_checkpoint_closed() && guard.can_protect_coupled_raw_root() {
+                    return prepared.flush_standalone(&mut guard).map_err(map_pool_runtime_error);
+                }
+            }
+            return flush_standalone_volume(runtime, slot.as_mut().expect("returned export"), guard);
         }
         ReadyVolumeFlush::Idle => *ready = ReadyVolumeFlush::Open,
     }
