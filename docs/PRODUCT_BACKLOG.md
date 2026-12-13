@@ -38510,10 +38510,12 @@ both a singleton and a complete raw mirror; the singleton baseline waited.
 The guarded map read still blocked the sibling. Reopen verified the edits,
 neighboring data, and adjacent holes. Joint FLUSH and pin limits are unchanged.
 
-**Taken — enforce the standalone serial packing permit after a declined map read (snajpagent).**
-After a short predecessor read discards the pin, test both a free and a
-held packing permit. Keep exact retry and reopen, and do not change the
-successful pin or ready-pair paths.
+**A declined standalone map read cannot bypass the serial packing permit.**
+On Linux, a one-shot short map read sent the FLUSH back to guarded packing
+while another FLUSH held the permit. A sibling write waited; on the baseline
+it synced during packing. With the permit free, the sibling still synced
+during packing. The guarded reread and exact reopen passed, as did the
+successful-pin and damaged-map retry controls. Ready-pair admission is unchanged.
 
 **Serial singleton FLUSHes keep bounded packing off-lock after a declined
 map read.** After a one-shot short read, a sibling write synced during
