@@ -997,3 +997,17 @@ Proof.
   apply bounded_volume_walk_checks_all_observed_births in H.
   destruct H as (A & B & C & LR). apply andb_true_iff in LR. tauto.
 Qed.
+
+(* Padding is supplied only by a checked absent edge, never a failed
+   read. A verified allocation retains its position in the reply. *)
+Definition absent_leaf_payload_reply current absent payload_ok (hole_first : bool) blocks (payload : list nat) :=
+  if current && absent && payload_ok then
+    let zeros := repeat 0 blocks in
+    Some (if hole_first then zeros ++ payload else payload ++ zeros)
+  else None.
+
+Theorem absent_leaf_payload_reply_requires_checked_absence current absent payload_ok hole_first blocks payload reply :
+  absent_leaf_payload_reply current absent payload_ok hole_first blocks payload = Some reply ->
+  current = true /\ absent = true /\ payload_ok = true /\
+  reply = (if hole_first then repeat 0 blocks ++ payload else payload ++ repeat 0 blocks).
+Proof. destruct current, absent, payload_ok; simpl; intros H; inversion H; auto. Qed.

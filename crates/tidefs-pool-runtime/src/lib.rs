@@ -4463,10 +4463,20 @@ impl<'a> ResolvedVolumeMapRead<'a> {
         let [left, right] = self.leaves;
         let first_len = self.len.min(VOLUME_CHUNK_SIZE - self.within);
         if first_len != self.len {
-            let (Some((_, left)), Some((_, right))) = (left, right) else { return Ok(None); };
-            return self.volume.prepare_two_leaf_payload(
-                pool, self.within, self.len - first_len, [&left, &right], [None, None], defer_pair_receipt,
-            ).map(|plan| plan.map(LocalExportBlockRead::Detached));
+            let right_len = self.len - first_len;
+            let read = match (left, right) {
+                (Some((_, left)), Some((_, right))) => self.volume.prepare_two_leaf_payload(
+                    pool, self.within, right_len, [&left, &right], [None, None], defer_pair_receipt,
+                )?,
+                (Some((_, left)), None) => self.volume.prepare_payload_next_to_absent_leaf(
+                    pool, &left, self.within, first_len, ReadPadding::Suffix(right_len),
+                )?,
+                (None, Some((_, right))) => self.volume.prepare_payload_next_to_absent_leaf(
+                    pool, &right, 0, right_len, ReadPadding::Prefix(first_len),
+                )?,
+                (None, None) => return Ok(None),
+            };
+            return Ok(read.map(LocalExportBlockRead::Detached));
         }
         let Some((_, spans)) = left else {
             return Ok(Some(LocalExportBlockRead::Complete(vec![0; self.len])));
@@ -4523,6 +4533,12 @@ struct VolumeReadPlan {
     plan: PreparedMemberReads,
     first: std::ops::Range<usize>,
     second: Option<(usize, std::ops::Range<usize>)>,
+    padding: Option<ReadPadding>,
+}
+
+enum ReadPadding {
+    Prefix(usize),
+    Suffix(usize),
 }
 
 fn volume_span_read_binding(span: &volume_ranges::Span) -> Option<(ObjectKey, [u8; 32], u64)> {
@@ -4616,6 +4632,16 @@ impl VolumeReadPlan {
             ))?;
             payload.resize(payload.len() + gap, 0);
             payload.extend_from_slice(bytes);
+        }
+        match self.padding {
+            Some(ReadPadding::Prefix(len)) => {
+                let size = payload.len();
+                payload.resize(size + len, 0);
+                payload.copy_within(..size, len);
+                payload[..len].fill(0);
+            }
+            Some(ReadPadding::Suffix(len)) => payload.resize(payload.len() + len, 0),
+            None => {}
         }
         Ok(Some(payload))
     }
@@ -5391,7 +5417,25 @@ impl PoolVolume {
                 plan,
                 first: first..first + left_end - within,
                 second: Some((gap, second..second + right_len - right_start)),
+                padding: None,
             },
+        }))
+    }
+
+    fn prepare_payload_next_to_absent_leaf(
+        &self,
+        pool: &Pool,
+        spans: &[volume_ranges::Span],
+        within: usize,
+        len: usize,
+        padding: ReadPadding,
+    ) -> Result<Option<PreparedLocalVolumeRead<'_>>> {
+        let Some(mut read) = Self::prepare_read_spans(spans, within, len, false, |keys| {
+            pool.prepare_published_member_reads_by_digest(keys)
+        })? else { return Ok(None); };
+        read.padding = Some(padding);
+        Ok(Some(PreparedLocalVolumeRead {
+            _volume: self, deferred_range_receipt: true, edit: None, read,
         }))
     }
 
@@ -5466,7 +5510,7 @@ impl PoolVolume {
         let Some(plan) = prepare(&keys[..count])? else {
             return Ok(None);
         };
-        Ok(Some(VolumeReadPlan { plan, first, second }))
+        Ok(Some(VolumeReadPlan { plan, first, second, padding: None }))
     }
 
     fn read_bounds(&self, start_block: u64, block_count: u64) -> Result<(usize, usize)> {
@@ -11459,7 +11503,7 @@ mod tests {
         volume.flush(&mut pool).unwrap();
         assert_eq!(volume.root.geometry.map_level(), PreparedMemberNodeWalk::MAX_PATH_LEVEL);
         assert!(volume.prepare_volume_map_read(&pool, 3, 1, false).unwrap().is_none());
-        // A missing second leaf needs the guarded cross-leaf path, not a hole reply.
+        // No allocation covers the end of the first leaf. Keep this shape guarded.
         let missing = volume.prepare_volume_map_read(&pool, u64::from(BLOCKS) - 1, 2, true)
             .unwrap().unwrap().read().unwrap();
         assert!(missing.finish(&pool, true).unwrap().is_none());
@@ -11477,6 +11521,31 @@ mod tests {
         assert_eq!(bytes, vec![0; BLOCK]);
         volume.write_blocks(&pool, 3, &[3; BLOCK]).unwrap();
         assert!(volume.prepare_volume_map_read(&pool, 3, 1, true).unwrap().is_none());
+    }
+
+    #[test]
+    fn prepared_volume_read_pads_only_the_checked_absent_neighbor() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let blocks = u64::from(BLOCKS);
+        volume.write_blocks(&pool, blocks - 1, &[2; BLOCK]).unwrap();
+        volume.write_blocks(&pool, 2 * blocks, &[3; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        for (start, expected) in [(blocks - 1, [[2; BLOCK], [0; BLOCK]]),
+                                  (2 * blocks - 1, [[0; BLOCK], [3; BLOCK]])] {
+            let map = volume.prepare_volume_map_read(&pool, start, 2, true)
+                .unwrap().unwrap().read().unwrap();
+            let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+                panic!("expected a pinned data read and checked hole");
+            };
+            assert!(read.defers_range_receipt());
+            assert_eq!(read.read().unwrap().unwrap(), expected.concat());
+        }
+        volume.write_blocks(&pool, blocks, &[4; BLOCK]).unwrap();
+        assert!(volume.prepare_volume_map_read(&pool, blocks - 1, 2, true).unwrap().is_none());
     }
 
     #[test]
