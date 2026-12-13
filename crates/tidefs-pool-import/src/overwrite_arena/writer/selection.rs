@@ -109,6 +109,7 @@ fn fresh_retirement(member: &File, dataset: DatasetId, root: TreeRoot, expected:
 
 impl Writer {
     fn prepare_plan(&mut self, pages: usize) -> Result<(Choice, Plan<'_>)> {
+        self.check_transport()?;
         let old = self.member.publisher.as_ref().ok_or_else(|| refusal("no arena publisher"))?.head()
             .map_err(|error| refusal(format!("arena publication fenced: {error:?}")))?;
         if old.choice() != self.choice { return Err(refusal("arena selector differs from its owner")); }

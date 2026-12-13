@@ -19,6 +19,8 @@ use tidefs_types_pool_label_core::{
     PoolState, POOL_LABEL_SIZE,
 };
 
+#[cfg(target_os = "linux")]
+pub mod host;
 pub mod writer;
 
 type Result<T> = std::result::Result<T, ImportError>;
@@ -315,10 +317,14 @@ mod tests {
     const CAPACITY: u64 = DATA_START + 4 * GRAIN_BYTES + POOL_LABEL_SIZE as u64;
 
     fn fixture(directory: &Path) -> (std::path::PathBuf, File) {
+        fixture_as(directory, ID)
+    }
+
+    fn fixture_as(directory: &Path, identity: Identity) -> (std::path::PathBuf, File) {
         let path = directory.join("member");
         let file = std::fs::OpenOptions::new().create_new(true).read(true).write(true).open(&path).unwrap();
         file.set_len(CAPACITY).unwrap();
-        let mut label = PoolLabelV1::new(ID.pool, ID.member, "arena-test");
+        let mut label = PoolLabelV1::new(identity.pool, identity.member, "arena-test");
         label.pool_state = PoolState::Exported;
         label.features_incompat = POOL_LABEL_V1 | OVERWRITE_ARENA_INCOMPAT;
         label.device_capacity_bytes = CAPACITY;

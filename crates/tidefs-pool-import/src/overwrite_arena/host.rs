@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+//! One host listener per lane. A request delegates a single data grain,
+//! never control pages, the publisher, or the choice of placement.
+
+mod io_grain;
+mod service;
+
+#[cfg(test)]
+pub(super) fn serve_test_lane(directory: &Path, locks: &Path, stalled: [u8; 16], gate: &Path) -> io::Result<()> {
+    service::serve_with(directory, locks, Lane::Write, 2, 1, |lane, ticket, member, body, bytes| {
+        if ticket.identity.pool == stalled {
+            File::create(gate.join("started"))?;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+            while !gate.join("release").exists() {
+                if std::time::Instant::now() >= deadline { return Err(io::Error::other("test transfer barrier timed out")); }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        io_grain::execute(lane, ticket, member, body, bytes)
+    })
+}
+
+pub use service::serve;
+pub(super) use io_grain::{buffer, read_only, read_result};
+
+use rustix::net::{connect, recvmsg, sendmsg, socket_with, sockopt::socket_peercred, AddressFamily,
+    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SendAncillaryBuffer,
+    SendAncillaryMessage, SendFlags, SocketAddrUnix, SocketFlags, SocketType};
+use std::{fs::File, io::{self, IoSlice, IoSliceMut}, mem::MaybeUninit,
+    os::{fd::{AsFd, BorrowedFd, OwnedFd}, unix::fs::MetadataExt}, path::Path};
+use tidefs_canonical_frame::overwrite_arena::Identity;
+
+const REQUEST: usize = 112;
+const RESPONSE: usize = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Lane { Read, Write }
+
+impl Lane {
+    fn name(self) -> &'static str { match self { Self::Read => "arena-read.sock", Self::Write => "arena-write.sock" } }
+    fn tag(self) -> u8 { match self { Self::Read => 1, Self::Write => 2 } }
+}
+
+/// Supplied only by the owner after charging work and verifying the mapping.
+#[derive(Clone, Copy)]
+pub(super) struct Ticket {
+    pub identity: Identity,
+    pub serial: u64,
+    pub birth: (u64, u64),
+    pub grain: u64,
+    pub digest: [u8; 32],
+}
+
+impl Ticket {
+    fn encode(self, lane: Lane) -> [u8; REQUEST] {
+        let mut bytes = [0; REQUEST];
+        bytes[..8].copy_from_slice(b"TIDARWK1");
+        bytes[8] = lane.tag();
+        bytes[16..32].copy_from_slice(&self.identity.pool);
+        bytes[32..48].copy_from_slice(&self.identity.member);
+        bytes[48..56].copy_from_slice(&self.serial.to_le_bytes());
+        bytes[56..64].copy_from_slice(&self.grain.to_le_bytes());
+        bytes[64..72].copy_from_slice(&self.birth.0.to_le_bytes());
+        bytes[72..80].copy_from_slice(&self.birth.1.to_le_bytes());
+        bytes[80..].copy_from_slice(&self.digest);
+        bytes
+    }
+
+    fn decode(lane: Lane, bytes: &[u8; REQUEST]) -> io::Result<Self> {
+        if &bytes[..8] != b"TIDARWK1" || bytes[8] != lane.tag() || bytes[9..16] != [0; 7] {
+            return Err(invalid("arena lane request header"));
+        }
+        let ticket = Self { identity: Identity {
+            pool: bytes[16..32].try_into().unwrap(), member: bytes[32..48].try_into().unwrap(),
+        }, serial: u64::from_le_bytes(bytes[48..56].try_into().unwrap()),
+            grain: u64::from_le_bytes(bytes[56..64].try_into().unwrap()),
+            birth: (u64::from_le_bytes(bytes[64..72].try_into().unwrap()),
+                u64::from_le_bytes(bytes[72..80].try_into().unwrap())),
+            digest: bytes[80..].try_into().unwrap(),
+        };
+        if ticket.identity.pool == [0; 16] || ticket.identity.member == [0; 16] || ticket.serial == 0 || ticket.birth.0 == 0 || ticket.birth.1 == 0 {
+            return Err(invalid("arena lane request ticket"));
+        }
+        Ok(ticket)
+    }
+}
+
+pub enum Status { Done, Busy, Failed(io::Error) }
+
+/// Sending a packet and polling its terminal outcome are separate actions.
+/// EOF or a malformed reply is uncertain, not a terminal result.
+#[must_use = "keep the grant until a terminal reply or a fenced reimport"]
+pub struct Pending(OwnedFd);
+
+impl Pending {
+    pub fn readiness(&self) -> BorrowedFd<'_> { self.0.as_fd() }
+
+    pub fn poll(&self) -> io::Result<Option<Status>> {
+        let mut bytes = [0; RESPONSE];
+        let msg = match recvmsg(&self.0, &mut [IoSliceMut::new(&mut bytes)], &mut RecvAncillaryBuffer::default(), RecvFlags::DONTWAIT) {
+            Ok(msg) => msg,
+            Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        if msg.bytes != RESPONSE || msg.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) || bytes[1..4] != [0; 3] {
+            return Err(invalid("missing exact arena worker result"));
+        }
+        let errno = i32::from_le_bytes(bytes[4..].try_into().unwrap());
+        Ok(Some(match (bytes[0], errno) {
+            (1, 0) => Status::Done,
+            (2, 0) => Status::Busy,
+            (3, 1..=4095) => Status::Failed(io::Error::from_raw_os_error(errno)),
+            _ => return Err(invalid("invalid arena worker result")),
+        }))
+    }
+}
+
+/// The kernel holds all three descriptors from packet submission until
+/// receipt or socket destruction. The client also retains its original claim.
+pub(super) fn submit(directory: &Path, lane: Lane, ticket: Ticket, member: &File, custody: &File, body: &File) -> io::Result<Pending> {
+    private_directory(directory)?;
+    let socket = socket_with(AddressFamily::UNIX, SocketType::SEQPACKET, flags(), None)?;
+    connect(&socket, &SocketAddrUnix::new(directory.join(lane.name()))?)?;
+    if socket_peercred(&socket)?.uid.as_raw() != 0 { return Err(invalid("arena host endpoint is not root")); }
+    let fds = [member.as_fd(), custody.as_fd(), body.as_fd()];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    if !control.push(SendAncillaryMessage::ScmRights(&fds)) { return Err(invalid("arena worker descriptors do not fit")); }
+    let sent = sendmsg(&socket, &[IoSlice::new(&ticket.encode(lane))], &mut control, SendFlags::NOSIGNAL)?;
+    if sent != REQUEST { return Err(invalid("arena worker packet was not sent atomically")); }
+    Ok(Pending(socket))
+}
+
+fn receive(socket: &OwnedFd, lane: Lane) -> io::Result<(Ticket, [File; 3])> {
+    let mut bytes = [0; REQUEST];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(3))];
+    let mut control = RecvAncillaryBuffer::new(&mut space);
+    let msg = recvmsg(socket, &mut [IoSliceMut::new(&mut bytes)], &mut control, RecvFlags::CMSG_CLOEXEC | RecvFlags::DONTWAIT)?;
+    let fds: Vec<_> = control.drain().flat_map(|message| match message {
+        RecvAncillaryMessage::ScmRights(fds) => Some(fds), _ => None,
+    }).flatten().map(File::from).collect();
+    if msg.bytes != REQUEST || msg.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) {
+        return Err(invalid("incomplete arena worker packet"));
+    }
+    Ok((Ticket::decode(lane, &bytes)?, fds.try_into().map_err(|_| invalid("expected three arena descriptors"))?))
+}
+
+fn flags() -> SocketFlags { SocketFlags::CLOEXEC | SocketFlags::NONBLOCK }
+fn invalid(reason: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, reason) }
+
+fn private_directory(path: &Path) -> io::Result<()> {
+    let meta = path.symlink_metadata()?;
+    if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o077 != 0 {
+        return Err(invalid("arena worker directory must be private and root-owned"));
+    }
+    Ok(())
+}

@@ -6,10 +6,20 @@ mod edit;
 mod read;
 pub use read::{ReadAdmission, ReadBuffer, ReadCompletion, ReadReply, ReadView, ReadWork};
 mod selection;
+#[cfg(target_os = "linux")]
+mod remote;
+#[cfg(target_os = "linux")]
+pub use remote::{Dispatch, HostOutcome, PendingPlacement};
+#[cfg(target_os = "linux")]
+pub use read::PendingRead;
 
 use super::{refusal, AdmittedMember, Birth, Locator, MappingKey, RecoveredState, Result};
-use std::{collections::BTreeSet, fs::File, io, os::unix::fs::FileExt, sync::Arc};
+use std::{collections::BTreeSet, fs::File, io, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 use tidefs_canonical_frame::overwrite_arena::{Choice, ARENA_SLOTS, GRAIN_BYTES};
+#[cfg(target_os = "linux")]
+use tidefs_canonical_frame::overwrite_arena::Identity;
+#[cfg(test)]
+use std::os::unix::fs::FileExt;
 
 const WRITE_PAGES: usize = 46;
 const CONTROL_FLOOR: usize = 20;
@@ -21,7 +31,7 @@ pub struct Writer {
     choice: Choice,
     state: RecoveredState,
     free: BTreeSet<u64>,
-    owner: Arc<()>,
+    owner: Arc<AtomicBool>,
     next_sequence: u64,
     pending: [Option<Reservation>; OUTSTANDING],
     reads: [Option<read::Pin>; read::READ_LIMIT],
@@ -51,24 +61,30 @@ enum PlacementState {
 /// completion can allocate a new range or publish a root.
 #[must_use = "run or cancel this placement and return its terminal completion"]
 pub struct Placement {
+    #[cfg(any(test, target_os = "linux"))]
     member: File,
     custody: File,
-    owner: Arc<()>,
+    owner: Arc<AtomicBool>,
     grant: Grant,
+    #[cfg(target_os = "linux")]
+    identity: Identity,
+    #[cfg(test)]
     offset: u64,
+    #[cfg(any(test, target_os = "linux"))]
     input: Box<[u8]>,
 }
 
 #[must_use = "the Pool owner must collect this terminal completion"]
 pub struct Completion {
     _custody: File,
-    owner: Arc<()>,
+    owner: Arc<AtomicBool>,
     grant: Grant,
     outcome: io::Result<Option<[u8; 32]>>,
 }
 
 impl Placement {
-    pub fn run(self) -> Completion {
+    #[cfg(test)]
+    pub(in crate::overwrite_arena) fn run(self) -> Completion {
         let written = self.member.write_all_at(&self.input, self.offset)
             .map(|()| Some(*blake3::hash(&self.input).as_bytes()));
         self.complete(written)
@@ -93,7 +109,7 @@ impl Writer {
             .filter(|grain| !epoch.state.ranges.contains_key(grain)).collect();
         Ok(Self {
             member: member.take().expect("writable epoch has its import claim"),
-            choice: epoch.choice, state: epoch.state, free, owner: Arc::new(()),
+            choice: epoch.choice, state: epoch.state, free, owner: Arc::new(AtomicBool::new(false)),
             next_sequence: 1, pending: [None, None],
             reads: [None; read::READ_LIMIT], read_credits: Arc::default(), next_read: 1,
         })
@@ -101,9 +117,17 @@ impl Writer {
 
     pub fn state(&self) -> &RecoveredState { &self.state }
 
+    fn check_transport(&self) -> Result<()> {
+        if self.owner.load(Ordering::Acquire) {
+            return Err(refusal("arena host outcome uncertain; reopen under a new import claim"));
+        }
+        Ok(())
+    }
+
     /// Accept only a supported edit with one grain, one completion slot,
     /// a retirement row, and worst-case COW pages, excluding control floors.
     pub fn reserve(&mut self, mapping: MappingKey, input: Box<[u8]>) -> Result<Option<Placement>> {
+        self.check_transport()?;
         self.member.publisher.as_ref().expect("arena writer owns its publisher").head()
             .map_err(|error| refusal(format!("arena publication fenced: {error:?}")))?;
         if input.len() as u64 != GRAIN_BYTES {
@@ -122,15 +146,21 @@ impl Writer {
         if self.state.ranges.contains_key(&grain) {
             return Err(refusal("arena free-space summary disagrees with the selected range map"));
         }
+        #[cfg(test)]
         let offset = self.member.geometry().data_offset(grain).expect("bounded free grain");
         let custody = self.member.retain_member_io()?;
+        #[cfg(any(test, target_os = "linux"))]
         let member = self.member.member().try_clone().map_err(|error| refusal(format!("retain arena member: {error}")))?;
         let birth = (self.choice.root.epoch, self.next_sequence);
         self.next_sequence = self.next_sequence.checked_add(1).ok_or_else(|| refusal("arena birth sequence exhausted"))?;
         let grant = Grant { mapping, predecessor, grain, birth };
         self.free.remove(&grain);
         self.pending[index] = Some(Reservation { grant, state: PlacementState::Issued });
-        Ok(Some(Placement { member, custody, owner: Arc::clone(&self.owner), grant, offset, input }))
+        Ok(Some(Placement { custody, owner: Arc::clone(&self.owner), grant,
+            #[cfg(any(test, target_os = "linux"))] member,
+            #[cfg(target_os = "linux")] identity: self.member.identity(),
+            #[cfg(test)] offset,
+            #[cfg(any(test, target_os = "linux"))] input, }))
     }
 
     /// Collect exactly one issued operation. Successful transfer is still
