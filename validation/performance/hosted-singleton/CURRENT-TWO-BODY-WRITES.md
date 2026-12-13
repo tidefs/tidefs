@@ -382,8 +382,9 @@ takeover until the worker released custody. A separate cut after the
 parent barrier and a damage injection before readback each recovered only
 the second writer's synced bytes and the guard.
 
-This test does not qualify overwrites, multi-chunk requests, or the
-throughput of short writes against OpenZFS. Keep the runtime off `master`.
+The fault tests do not qualify overwrites or multi-chunk requests. The
+[matched short-write runs](#short-writes-missed-the-openzfs-target) did
+not justify promoting the runtime to `master`.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -391,6 +392,54 @@ throughput of short writes against OpenZFS. Keep the runtime off `master`.
 | Mounted fixture and fault shim | `d45324d38ab1dc0a0215016420317a2cd381ae29` |
 | Linux CLI | `9b95b3c96b1bb4811a7d1ffc7e71cc6316ebfc7de698488a03d23f26cb61e52a` |
 | Mounted controls and faults | `6eb8896bf1ac6383e58162955680d1e55f5dbf467c976a31775304a133bd8797` |
+
+## Short writes missed the OpenZFS target
+
+The shared write path did not beat ordinary TideFS consistently. The
+four modes used fresh, preallocated 128 MiB file-backed members on the
+same disposable ext4 volume. Each run wrote 16 precreated empty files,
+synced each file, and synced the directory before stopping the timer.
+Each mode ran four times at each size and client count, with run order
+rotated. All 64 runs verified exact bytes on read-only reopen.
+
+The three TideFS modes used the same binary and 128 KiB chunks. The
+OpenZFS control used 128 KiB records, BLAKE3, standard sync, and device
+cache flushes. Both systems ran without compression, deduplication, or
+atime updates. The VM ran Linux `7.0.0-44-generic` and the OpenZFS
+`2.4.1-1ubuntu5.1` kernel module. This comparison covers buffered fresh
+file writes with explicit sync on file-backed members, not raw devices.
+
+| File size | Clients | Ordinary TideFS | Detached, no worker | Detached, shared workers | OpenZFS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4 KiB | 1 | 0.547 | 0.412 | 0.468 | 2.339 |
+| 4 KiB | 2 | 0.632 | 0.495 | 0.636 | 3.773 |
+| 64 KiB | 1 | 7.738 | 6.095 | 6.597 | 28.161 |
+| 64 KiB | 2 | 11.383 | 8.963 | 10.506 | 46.612 |
+
+Values are median MiB/s. The four paired 4 KiB runs at two clients
+ranged from 0.73× to 1.13× ordinary TideFS; one hosted run recorded
+10.5% guest CPU steal. At 64 KiB, ordinary TideFS beat the shared path
+in every pair. OpenZFS led in every pair at both sizes.
+
+Six separate traced runs at two clients confirmed that the shared
+workers transferred all 16 frames at each size. The owner still
+issued 48 successful member `fdatasync` calls, versus 64 for detached
+placement without workers and 40 for ordinary TideFS. All three modes
+issued 16 selector writes. The counts do not measure where each run
+spent its time. They show that sharing the transfer does not remove
+ordered publication or bring its barrier count below the ordinary
+path. Prioritize that boundary before increasing worker width.
+
+Run `detached_compare.py` with `--write-only --preallocate --bytes 4096`
+or `--bytes 65536`. Use `--trace` on separate TideFS runs to check
+member operations, not for OpenZFS timing.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Benchmark fixture | `aa516e9027b61f2cbb53f135822970787dd11c8c` |
+| Worker binary | `62cc4c314f13de201aed27dc91ef4e95b5f85fd1a2eae85794dc3d364e32212c` |
+| 64 matched runs | `be038a0253535efbe2077a30a29406b93723052845e5345bc2d19eceb5c51794` |
+| Six diagnostic runs | `50cd2faf06f66e80f38afb025d137a3fc0b443caf4cb48b1b03ba212cb79a547` |
 
 ## Buffered misses use the shared READ service
 
