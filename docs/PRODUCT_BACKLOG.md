@@ -818,6 +818,10 @@ evidence that it used combined file preparation.
      Cap two-copy credit at the sum outside the largest eligible member
      as well as half the total. Repeat `--uneven-mirror` through reopen.
      Preserve the quota distinction and check a balanced roster too.
+     **Taken — session six:** check whether the uneven mirror grants
+     an impossible preallocation on mounted FUSE. Compare with an equal
+     total on balanced members through fsync and reopen. Specify the
+     admission outcome in the placement contract. No runtime edits.
      **Existing scrub reports name their scope.** The [offline install of
      `29a174f2f`](../validation/power-cut/README.md#installed-scrub-scope-on-29a174f2f)
      passed with the named volume attached and detached. A passing root
