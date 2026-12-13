@@ -57,3 +57,12 @@ Definition restore_directory read_only present :=
 Theorem read_only_restore_does_not_create_directory present :
   restore_directory true present <> CreateMissing.
 Proof. destruct present; discriminate. Qed.
+
+Definition restored_edge present synced := if present : bool then true else synced.
+Definition writable_restore_ready ancestor leaf ancestor_synced leaf_synced :=
+  restored_edge ancestor ancestor_synced && restored_edge leaf leaf_synced.
+
+Theorem writable_restore_requires_barrier_for_each_created_edge ancestor leaf ancestor_synced leaf_synced :
+  writable_restore_ready ancestor leaf ancestor_synced leaf_synced = true ->
+  (ancestor = false -> ancestor_synced = true) /\ (leaf = false -> leaf_synced = true).
+Proof. destruct ancestor, leaf, ancestor_synced, leaf_synced; cbn; intuition discriminate. Qed.

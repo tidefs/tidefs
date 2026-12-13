@@ -626,8 +626,8 @@ fn prepare_namespace_mount_dir(
     path: &Path,
     require_empty: bool,
     purpose: AutomaticMountPurpose,
-) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
+) -> Result<bool, String> {
+    let created = match fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             if matches!(purpose, AutomaticMountPurpose::RestoreReadOnly) {
                 return Err(format!(
@@ -637,11 +637,13 @@ fn prepare_namespace_mount_dir(
                 ));
             }
             fs::create_dir(path).map_err(|e| format!("create mount directory {}: {e}", path.display()))?;
+            true
         }
         Err(error) => return Err(format!("inspect mount directory {}: {error}", path.display())),
-        Ok(_) => (),
-    }
-    inspect_mount_directory(path, require_empty)
+        Ok(_) => false,
+    };
+    inspect_mount_directory(path, require_empty)?;
+    Ok(created)
 }
 
 #[cfg(target_os = "linux")]
@@ -980,20 +982,24 @@ impl SecondaryFilesystemMounts {
             return Err(format!("parent filesystem '{parent}' is no longer mounted"));
         }
         let mut directory = parent_mount.path.clone();
-        if parent == "root" && dataset.contains('/') {
+        let synthetic_root = parent == "root" && dataset.contains('/');
+        let created_ancestor = if synthetic_root {
             // Explicit root/child and direct child are distinct catalog paths.
             directory.push("root");
-            prepare_namespace_mount_dir(&directory, false, purpose)?;
-        }
+            prepare_namespace_mount_dir(&directory, false, purpose)?
+        } else {
+            false
+        };
         let path = directory.join(leaf);
-        prepare_namespace_mount_dir(&path, true, purpose)?;
-        if matches!(purpose, AutomaticMountPurpose::Create) {
-            // The new catalog entry must not outlive the path that a
-            // read-only reimport needs in order to mount it.
+        let created_leaf = prepare_namespace_mount_dir(&path, true, purpose)?;
+        let live_create = matches!(purpose, AutomaticMountPurpose::Create);
+        // A catalog entry must not outlive the path needed for read-only
+        // reimport. Writable import also persists each edge it repairs.
+        if live_create || created_leaf {
             sync_mount_parent(&directory)?;
-            if directory != parent_mount.path {
-                sync_mount_parent(&parent_mount.path)?;
-            }
+        }
+        if (live_create && synthetic_root) || created_ancestor {
+            sync_mount_parent(&parent_mount.path)?;
         }
         Ok(Some(path))
     }
