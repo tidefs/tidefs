@@ -65,9 +65,10 @@ Proof. intros P H. split.
 
 (* A private result has no pending residency change. It may skip the cache
    guard, but it takes the same holder gate as a result that installs a fill. *)
-Definition publish_private h grant selected staged destination checked :=
+Definition publish_private {A : Type} h grant selected staged (destination checked : A) :=
   if publishable h grant selected staged then checked else destination.
 
-Theorem no_fill_recall_preserves_destination h grant selected staged events destination checked :
+Theorem no_fill_recall_preserves_destination (A : Type) h grant selected staged events
+  (destination checked : A) :
   publish_private (run events (recall h grant)) grant selected staged destination checked = destination.
 Proof. unfold publish_private. now rewrite recalled_fill_cannot_publish by lia. Qed.
