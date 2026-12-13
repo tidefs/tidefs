@@ -123,6 +123,9 @@ Use `--hold-volume-leaf --mapped-hole --primary-blocks 256 --write-sibling
 absent one. Both builds allow the sibling sync during the hold. The leaf
 read count distinguishes the baseline (two) from the fixed build (one).
 The probe also checks damage refusal and exact zeros after reopen.
+Use the same command with `--primary-blocks 128` for a 512 KiB hole
+entirely inside the mapped leaf. The baseline also reads that leaf twice;
+the fixed build reads it once.
 
 Three rotated timing orders checked 4,096 warm direct reads per size
 and arm on Linux `7.0.0-44-generic`, using the same workload and OpenZFS
