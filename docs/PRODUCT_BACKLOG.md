@@ -12943,7 +12943,13 @@ opening devices; mounted owners also refuse limits sent by older clients.
 The [installed live and offline checks](../validation/mounted-volume-preparation/README.md#pool-integrity-check-limits)
 passed without limits, and offline inspection left the member unchanged.
 
-**Open — recovery probe disagrees with a successful reopen.** The
+**Taken — snajpagent deeb, recovery diagnostic disagrees with reopen.**
+Make the filesystem development recovery probe report the same canonical
+selection as the real reopen for a committed file followed by an unselected
+raw candidate. Keep damaged selected checkpoints fail-closed. Scope this to
+`crates/tidefs-local-filesystem` diagnostics and their affected regression;
+the installed `pool integrity-check` carrier and audit counters are separate.
+The
 `invalid_transaction_manifest_makes_newer_root_candidate_unselectable`
 fixture retains its committed file and excludes the unselected raw
 candidate on open, but the separate root-slot probe reports
