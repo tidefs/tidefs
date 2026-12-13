@@ -1374,3 +1374,46 @@ selector-only change that leaves the two ordered waits in place.
 | Stock CLI | `f5120b0a54e91cb924a89c4abcd388e712a965a5c6eda96043f665bfa36d82da` |
 | Trial CLI | `c6c49fca14f36f1e07240c3c5e73ad01e19399e031667bcd75215b0c8d27d88b` |
 | Comparison log | `754db2c6f902a8ca85d7a3e891c2196e7405cf2c344e25e493342881fa5342fd` |
+
+## Exact mixed recovery after the compact mirror change
+
+The signed default `tidefs/tidefs@9ea3b7418` recovered the expected state
+in all three mixed FUSE/ublk runs, but it did not meet the OpenZFS-class
+performance target. Each arm checked the live volume (including the
+extra allocation and guards), clone and saved file after a clean export
+and cold reopen, then checked rollback. The fixture did not cut power.
+
+The comparison reused the untraced `tidefs/tidefs@6c4eb1c3` runner and
+its unchanged two-writer schedule on stock Linux `7.0.0-44-generic` in
+KVM. The OpenZFS control used the same `2.4.1` kernel module and `2.2.2`
+userspace as the earlier runs. Both arms used fresh equivalent mirrors;
+each writer ran at queue depth one and synced every 4 KiB write (12,289
+volume operations and 1,536 file operations). The run order was OpenZFS
+then TideFS, TideFS then OpenZFS, and OpenZFS then TideFS.
+
+| Arm and trial | File writes/s | File p95 (ms) | Block writes/s | Block p95 (ms) | Writes/s through export | Final drain (s) | Import through exact file read (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| TideFS 1 | 8.661 | 149.751 | 48.364 | 124.450 | 54.240 | 0.791 | 24.554 |
+| TideFS 2 | 7.326 | 203.281 | 42.595 | 142.441 | 47.802 | 0.703 | 10.549 |
+| TideFS 3 | 7.495 | 190.231 | 41.665 | 143.566 | 46.756 | 0.743 | 19.302 |
+| **TideFS median** | **7.495** | **190.231** | **42.595** | **142.441** | **47.802** | **0.743** | **19.302** |
+| OpenZFS 1 | 322.405 | 3.560 | 327.695 | 3.667 | 367.614 | 0.106 | 6.329 |
+| OpenZFS 2 | 351.085 | 3.186 | 330.709 | 3.601 | 370.868 | 0.118 | 6.485 |
+| OpenZFS 3 | 287.643 | 4.206 | 241.879 | 7.731 | 271.462 | 0.122 | 6.375 |
+| **OpenZFS median** | **322.405** | **3.560** | **327.695** | **3.667** | **367.614** | **0.118** | **6.375** |
+
+Through export TideFS reached 13.0% of the control median. The spread
+in that metric exceeded the 5% bound on both sides (13.5% and 26.2%
+maximum deviations from their medians). Keep the slow OpenZFS trial; even
+it was five times faster than the fastest TideFS trial. This bracket
+cannot rank small changes against earlier builds. The separate receipt
+scan improvement does not close the sustained foreground gap.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Signed transfer manifest | `c93b27215ae9059ae1226597f394ab49eca2ca22a8edd7600cc6bf9907c72ed9` |
+| Receiver runtime manifest | `350e137471c3aa6d013077e0c46a1a59298b2fa6894a7c1ad5c7bb26d1291583` |
+| Comparator manifest | `385c3dd766217659f569f192826a4a0d978b269654521990afe28752b3596b92` |
+| Comparator runtime dependency manifest | `22213cb9907efd2a00286e82a7634df4b7785a7a559aa1978a6280ba947e9d0f` |
+| Six matched runs | `579306b410afc42ba6ba5188c8e2da8373935661486e05d6bd904d57b6370c14` |
+| Write and cold recovery console manifest | `12951fabe3684c59c1f2aeb37db34b38f0ea0ad562b2980b95eb0930f1dff3ca` |
