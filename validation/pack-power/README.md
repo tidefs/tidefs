@@ -250,6 +250,25 @@ Rocq checked the root equality predicate used by the installed command and
 the two namespace barriers under the model's durability assumptions. It
 does not model ext4 allocation or the carrier's worker scheduling.
 
+## Retire a named pack with a large selected root
+
+Run `live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL large-root` to
+exercise retirement on a raw singleton whose selected catalog exceeds
+64 KiB. The harness grows the catalog with ordinary snapshots before
+attaching the live writer. It first fills the local pack filesystem and
+checks that the replacement allocation fails with `ENOSPC`. Retirement
+must then free backing blocks and allow the same allocation to succeed
+without changing the attachment or its open descriptor. A separate boot
+checks the exact live volume and saved snapshot.
+
+The 64 KiB fast replacement limit does not govern pack retirement.
+Retirement still checks the exact selected graph and read pins, and
+charges the selector, receipt, root and generation marker against its
+existing eight-read, 128 KiB framed budget before verifying them. Run
+`retirement-over-budget` to check that a larger selected root leaves both
+names of the unused pack intact and the saved snapshot readable. This is
+not a claim that arbitrary catalog sizes permit live retirement.
+
 ## Retire a pack left before custody
 
 The `unbound` mode of `live-owner/run.sh` reports `EIO` after the staging
