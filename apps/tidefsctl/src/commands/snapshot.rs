@@ -2387,7 +2387,7 @@ fn handle_clone_create(args: SnapshotCloneCreateArgs) {
             &pool, devices, "clone-create", live_args,
             |runtime| runtime.check_volume_clone_creation(&clone_name, &source_name)
                 .map_err(|error| error.to_string()),
-            |runtime, snapshot| runtime.create_volume_clone_from_admitted_snapshot(&clone_name, &source_name, snapshot)
+            |runtime, admitted| runtime.create_admitted_volume_clone(&clone_name, &source_name, admitted)
                 .map_err(|error| error.to_string()),
         )
         .unwrap_or_else(|error| volume_snapshot_exit("clone-create", error, false))

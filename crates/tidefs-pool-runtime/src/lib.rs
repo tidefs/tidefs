@@ -2794,20 +2794,20 @@ impl PoolRuntime {
         self.publish_volume_clone(clone_path, snapshot_path, None)
     }
 
-    /// Check the entire clone admission without writing, and return the exact
-    /// source snapshot selected by the Pool.
+    /// Check the entire clone admission without writing, returning the selected
+    /// source snapshot and the identity of the destination parent, if any.
     pub fn check_volume_clone_creation(
         &self, clone_path: &str, snapshot_path: &str,
-    ) -> Result<DatasetRootRef> {
-        Ok(self.prepare_volume_clone(clone_path, snapshot_path)?.snapshot_reference)
+    ) -> Result<VolumeCloneAdmission> {
+        Ok(self.prepare_volume_clone(clone_path, snapshot_path)?.admission)
     }
 
-    /// Publish only if the snapshot admitted under retained offline custody
-    /// is still selected after writable recovery.
-    pub fn create_volume_clone_from_admitted_snapshot(
-        &mut self, clone_path: &str, snapshot_path: &str, expected_snapshot: DatasetRootRef,
+    /// Publish only if the admitted snapshot and destination parent are still
+    /// selected after writable recovery under the same Pool claim.
+    pub fn create_admitted_volume_clone(
+        &mut self, clone_path: &str, snapshot_path: &str, admitted: VolumeCloneAdmission,
     ) -> Result<VolumeCloneSummary> {
-        self.publish_volume_clone(clone_path, snapshot_path, Some(expected_snapshot))
+        self.publish_volume_clone(clone_path, snapshot_path, Some(admitted))
     }
 
     fn prepare_volume_clone(
@@ -2824,14 +2824,16 @@ impl PoolRuntime {
             ));
         }
 
-        if let Some((parent, _)) = clone_path.rsplit_once('/') {
+        let parent = if let Some((parent, _)) = clone_path.rsplit_once('/') {
             match self.root.catalog.dataset_type(parent) {
-                Ok(DatasetType::Filesystem) => {}
+                Ok(DatasetType::Filesystem) => Some(self.root.catalog.lookup(parent)?),
                 Ok(_) => return Err(CatalogError::ParentNotFilesystem.into()),
                 Err(CatalogError::NotFound) => return Err(CatalogError::ParentNotFound.into()),
                 Err(error) => return Err(error.into()),
             }
-        }
+        } else {
+            None
+        };
 
         let (snapshot_id, snapshot_reference, snapshot_root) =
             self.open_volume_snapshot(snapshot_path)?;
@@ -2885,11 +2887,12 @@ impl PoolRuntime {
             geometry: captured_root.geometry,
             promoted: false,
         };
-        Ok(PreparedVolumeClone { next, snapshot_reference, clone_reference, clone_bytes, summary })
+        let admission = VolumeCloneAdmission { snapshot_reference, parent };
+        Ok(PreparedVolumeClone { next, admission, clone_reference, clone_bytes, summary })
     }
 
     fn publish_volume_clone(
-        &mut self, clone_path: &str, snapshot_path: &str, expected_snapshot: Option<DatasetRootRef>,
+        &mut self, clone_path: &str, snapshot_path: &str, admitted: Option<VolumeCloneAdmission>,
     ) -> Result<VolumeCloneSummary> {
         self.ensure_publishable()?;
         if self.pending_metadata.is_some() {
@@ -2897,12 +2900,19 @@ impl PoolRuntime {
                 "pending metadata must publish before volume clone creation",
             ));
         }
-        let PreparedVolumeClone { next, snapshot_reference, clone_reference, clone_bytes, summary } =
+        let PreparedVolumeClone { next, admission, clone_reference, clone_bytes, summary } =
             self.prepare_volume_clone(clone_path, snapshot_path)?;
-        if expected_snapshot.is_some_and(|expected| expected != snapshot_reference) {
-            return Err(PoolRuntimeError::InvalidSnapshot(
-                "clone source changed during writable recovery",
-            ));
+        if let Some(admitted) = admitted {
+            if admitted.snapshot_reference != admission.snapshot_reference {
+                return Err(PoolRuntimeError::InvalidSnapshot(
+                    "clone source changed during writable recovery",
+                ));
+            }
+            if admitted.parent != admission.parent {
+                return Err(PoolRuntimeError::InvalidVolume(
+                    "clone destination parent identity changed during writable recovery",
+                ));
+            }
         }
         if let Some(protected) = self.protected_coupled_raw_root_bytes()? {
             self.validate_root_publication(&next)?;
@@ -4196,9 +4206,15 @@ pub struct VolumeSnapshotRestoreResult {
     pub snapshot_generation: u64,
 }
 
+/// Catalog identities admitted by read-only preparation of an offline clone.
+pub struct VolumeCloneAdmission {
+    snapshot_reference: DatasetRootRef,
+    parent: Option<DatasetId>,
+}
+
 struct PreparedVolumeClone {
     next: CanonicalPoolRoot,
-    snapshot_reference: DatasetRootRef,
+    admission: VolumeCloneAdmission,
     clone_reference: DatasetRootRef,
     clone_bytes: Vec<u8>,
     summary: VolumeCloneSummary,
