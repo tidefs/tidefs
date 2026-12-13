@@ -77,6 +77,25 @@ Section FallbackRoster.
   Proof. reflexivity. Qed.
 End FallbackRoster.
 
+(* Assembly uses one name only if every selected member of the Pool agrees.
+   Selection of the copies precedes this check. *)
+Section AssemblyName.
+  Context {name : Type}.
+  Variable same_name : name -> name -> bool.
+
+  Definition assembled_name (first : name) (others : list name) : option name :=
+    if forallb (same_name first) others then Some first else None.
+
+  Theorem conflicting_selected_name_refuses_assembly first others other :
+    In other others -> same_name first other = false ->
+    assembled_name first others = None.
+  Proof.
+    intros Present Different. unfold assembled_name.
+    destruct (forallb (same_name first) others) eqn:Agrees; [|reflexivity].
+    apply forallb_forall with (x := other) in Agrees; congruence.
+  Qed.
+End AssemblyName.
+
 (* A member is unlabeled only after every applicable copy was inspected.
    A location beyond the measured member length is not an applicable read. *)
 Section ReadEvidence.

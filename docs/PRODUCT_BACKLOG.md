@@ -3145,10 +3145,12 @@ and unchanged member bytes. A complete predecessor still wins over one
 staged copy; complete and consistent degraded status still pass. This does
 not change the selection rule for a complete family.
 
-**Taken — snajpagent ba0690, exact member names in Pool assembly.**
-Refuse to assemble selected members of one Pool UUID under conflicting
-names, in either input order. Preserve selection of a complete predecessor
-and raw scan inventory.
+**Pool assembly refuses conflicting member names.** On Linux, offline status
+previously reported the first member's name and `ONLINE` for the same Pool
+UUID in either input order. Assembly now refuses that disagreement and
+names both members and their labels. Raw scan still reports both names for
+diagnosis. A complete predecessor remains selectable, and these checks leave
+the images unchanged and no import claim behind.
 
 **Ordinary Pool scan locates invalid label extensions.** The previous
 Linux CLI gave a lifecycle checksum error without the member or copy

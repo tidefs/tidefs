@@ -2612,6 +2612,13 @@ pub enum AssemblyError {
         /// UUID that was looked up.
         pool_uuid: [u8; 16],
     },
+    /// Selected members of one Pool UUID carry different names.
+    PoolNameMismatch {
+        /// First selected member and its name.
+        first: (PathBuf, Option<String>),
+        /// Conflicting selected member and its name.
+        conflicting: (PathBuf, Option<String>),
+    },
     /// Devices in the same pool have mismatched topology generation.
     TopologyMismatch {
         /// The device path.
@@ -2701,6 +2708,19 @@ impl std::fmt::Display for AssemblyError {
             Self::PoolNotFound { pool_uuid } => {
                 write!(f, "pool {pool_uuid:02x?} not found among provided devices")
             }
+            Self::PoolNameMismatch { first, conflicting } => {
+                let display_name = |name: &Option<String>| {
+                    name.as_ref().map_or_else(|| "<absent>".into(), |name| format!("{name:?}"))
+                };
+                write!(
+                    f,
+                    "Pool member names disagree: {} on {:?}, {} on {:?}",
+                    display_name(&first.1),
+                    first.0,
+                    display_name(&conflicting.1),
+                    conflicting.0,
+                )
+            }
             Self::TopologyMismatch {
                 device_path,
                 expected,
@@ -2787,7 +2807,7 @@ impl std::error::Error for AssemblyError {}
 
 /// Assembles a coherent pool view from a set of labeled devices.
 ///
-/// Verifies that all devices for a pool agree on UUID, topology generation,
+/// Verifies that all devices for a pool agree on UUID, name, topology generation,
 /// and member count; detects missing devices; and builds a [`PoolConfig`]
 /// with a reconstructed device tree.
 pub struct PoolAssembler;
@@ -2894,6 +2914,12 @@ impl PoolAssembler {
             let index = entry.device_index.unwrap_or(0);
 
             // Verify topology consistency.
+            if entry.pool_name != first.pool_name {
+                return Err(AssemblyError::PoolNameMismatch {
+                    first: (first.device_path.clone(), first.pool_name.clone()),
+                    conflicting: (entry.device_path.clone(), entry.pool_name.clone()),
+                });
+            }
             if entry.topology_generation.unwrap_or(0) != ref_gen {
                 return Err(AssemblyError::TopologyMismatch {
                     device_path: entry.device_path.clone(),

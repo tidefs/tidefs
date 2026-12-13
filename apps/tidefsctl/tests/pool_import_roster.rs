@@ -391,6 +391,66 @@ fn discovery_refuses_disagreeing_fallback_rosters() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_status_refuses_conflicting_selected_pool_names() {
+    let work = tempfile::tempdir().unwrap();
+    let (members, roster) = fixture(work.path(), false);
+    let uuid = POOL.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let backup = CAPACITY - POOL_LABEL_SIZE as u64;
+    let file = File::options().read(true).write(true).open(&members[1]).unwrap();
+    let mut original = vec![0; POOL_LABEL_SIZE];
+    file.read_exact_at(&mut original, 0).unwrap();
+    let layout = decode_device_layout_v1_bytes(&original).unwrap().unwrap();
+    let mut label = decode_label(&original).unwrap();
+    let other = "replay-other";
+    label.pool_name.fill(0);
+    label.pool_name[..other.len()].copy_from_slice(other.as_bytes());
+    label.pool_name_len = other.len() as u16;
+    let sealed = seal_label_with_all_extensions(label, Some(&layout), Some(&roster), None).unwrap();
+    let mut raw = vec![0; POOL_LABEL_SIZE];
+    encode_label_with_all_extensions(&sealed, Some(&layout), Some(&roster), None, &mut raw).unwrap();
+
+    let status = |name, paths: [&PathBuf; 2]| {
+        Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["pool", "status", name, "--json", "--devices"])
+            .args(paths).output().unwrap()
+    };
+    file.write_all_at(&raw, backup).unwrap();
+    file.sync_all().unwrap();
+    let predecessor = status(NAME, members.each_ref());
+    assert!(predecessor.status.success(), "{predecessor:?}");
+    let report: serde_json::Value = serde_json::from_slice(&predecessor.stdout).unwrap();
+    assert_eq!(report["pool_name"], NAME, "{report}");
+    assert_eq!(report["health"], "ONLINE", "{report}");
+
+    file.write_all_at(&raw, 0).unwrap();
+    file.sync_all().unwrap();
+    let before = members.each_ref().map(|path| digest(path));
+    let outcomes = [status(NAME, members.each_ref()), status(other, [&members[1], &members[0]])];
+    assert!(outcomes.iter().all(|output| output.status.code() == Some(1)), "{outcomes:?}");
+    for output in outcomes {
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert!(report.get("health").is_none(), "{report}");
+        let error = report["error"].as_str().unwrap();
+        assert!(error.contains("Pool member names disagree"), "{report}");
+        assert!(error.contains(NAME) && error.contains(other), "{report}");
+        assert!(members.iter().all(|path| error.contains(path.to_str().unwrap())), "{report}");
+    }
+    let inventory = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(["pool", "scan", "--json", "--devices"])
+        .args(&members).output().unwrap();
+    assert!(inventory.status.success(), "{inventory:?}");
+    let report: serde_json::Value = serde_json::from_slice(&inventory.stdout).unwrap();
+    assert_eq!(report["devices"][0]["pool_name"], NAME, "{report}");
+    assert_eq!(report["devices"][1]["pool_name"], other, "{report}");
+    assert_eq!(members.each_ref().map(|path| digest(path)), before);
+    assert!(!claim.exists(), "{}", claim.display());
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_export_requires_the_complete_roster() {
     let work = tempfile::tempdir().unwrap();
     let members = ["first", "second"].map(|name| {
