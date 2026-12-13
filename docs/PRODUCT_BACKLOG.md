@@ -40585,6 +40585,11 @@ three final journal cuts and the 0, 24 and 96 missed-write controls
 completed. The controlled leader loss below reproduces an early barrier
 failure, but does not establish the cause of the failure at write 61.
 
+**Taken — session 6952, clustered FUSE return replies.** In
+`validation/clustered-filesystem`, stop the leader after committed
+recall and separately after committed release, before the writer gets
+the reply. Check custody, committed history and a second mount.
+
 **Clustered FUSE grant return during an election.** An idle writer now
 [retries its exact return](../openspec/changes/design-verified-tidefs/cluster-protocol.md#return-a-filesystem-grant-during-an-election)
 after unmount. In [three mounted trials](../validation/clustered-filesystem/README.md#unmount-during-a-leader-election),
