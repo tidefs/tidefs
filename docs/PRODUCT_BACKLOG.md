@@ -15431,6 +15431,10 @@ barriers and tens of thousands of member reads during the batch.
 [Identify those reads before changing the acknowledgment path](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md).
 The mounted performance gate is still closed.
 
+**Taken — snajpagent, locate repeated member reads in FUSE file sync.**
+Attribute them to commit phases, and repeat with more unrelated retained
+data. Do not change the selector, acknowledgment, or recovery contract.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
