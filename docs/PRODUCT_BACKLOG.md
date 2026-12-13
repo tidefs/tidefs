@@ -29750,6 +29750,17 @@ repeat with both treatments on the same live owner before attributing
 the gain to the retry. Evidence:
 `809f652e0fbb0a1c38cf47e888688b7be8ab4f27a734ebaac7a3e0a14e0a6e9d`.
 
+The matched Writeback run confirmed the cause: disabling the retry
+left the whole member unchanged after `ENOSPC`; enabling it on the
+same live attachment selected a 247,625-byte checkpoint and admitted
+the identical write. After `fsync` and owner loss, the read-only
+filesystem import left the member unchanged, and new shared and
+standalone ublk attachments verified the whole volume. A paced Strict
+run reached a different frontier where the requested retirement made
+no progress; two other Strict controls raced idle maintenance. They
+do not qualify as matched retry successes. Evidence:
+`0e829f1b101868e651da7756beef1570f3fbad0777a19eb6dc2b9742fd5785da`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
