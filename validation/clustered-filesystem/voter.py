@@ -23,7 +23,7 @@ from threading import Event
 from machine import (BLOCK, LABEL_AREA, allocator_frontier, applied_position,
                      committed_edits, filesystem_decisions, journal_commands, journal_edits,
                      root_generation, root_slots, windows)
-from reply_cut import RETURN_REPLIES, ObservationStreams, QueueReply, ReturnReply, relays
+from reply_cut import EDIT, RETURN_REPLIES, HeldReply, ObservationStreams, QueueReply, relays
 from seed import DATA, FS, POOL, Lab, durable, fingerprint, require
 
 SLOTS = (1, 2, 3)
@@ -128,8 +128,8 @@ def main():
     p.add_argument('--mount-refused', action='store_true',
                    help='require release of an unused grant after the kernel refuses FUSE setup')
     p.add_argument("--mounted", action="store_true", help="exercise real quorum FUSE I/O and clean handback")
-    p.add_argument('--reply-cut', choices=('retry', 'syncfs', 'abandon', 'reopen'),
-                   help='drop encrypted mutation replies; recover by fsync or syncfs, or abandon')
+    p.add_argument('--reply-cut', choices=('retry', 'syncfs', 'abandon', 'reopen', 'refill'),
+                   help='withhold an edit reply; refill times out the write after O_TRUNC with --resize')
     election = p.add_mutually_exclusive_group()
     election.add_argument('--sync-election', action='store_true',
                           help='sync an acknowledged overwrite immediately after leader loss')
@@ -197,6 +197,9 @@ def main():
                    or args.reply_cut or args.observe_stream or args.shared_directories or args.exhaust_overwrite
                    or args.measure_overwrite or args.reclaim_follower):
         p.error('queued writer tests require a separate run')
+    refill = args.reply_cut == 'refill'
+    if refill and (not args.resize or args.mount_refused or args.observe_stream):
+        p.error('--reply-cut refill needs its own --mounted --resize run')
     reopen = args.reply_cut == 'reopen'
     if reopen and not args.truncate_open:
         p.error('--reply-cut reopen requires --truncate-open')
@@ -774,7 +777,9 @@ def main():
     cutting = Event()
     dropped = Queue()
     streams = ObservationStreams() if args.observe_stream else None
-    hold = ReturnReply(args.return_cut) if args.return_cut in RETURN_REPLIES else None
+    hold = HeldReply(RETURN_REPLIES[args.return_cut]) if args.return_cut in RETURN_REPLIES else None
+    if refill:
+        hold = HeldReply(EDIT)
     if args.issue_cut or args.lost_ticket:
         hold = QueueReply()
     relay = (args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry
@@ -1845,8 +1850,16 @@ def main():
                     # The gap write, shrink and first O_TRUNC changed the file.
                     require(max(len(filesystem_decisions(journal(s), committed_only=True)) for s in SLOTS) == 3,
                             'empty O_TRUNC submitted an edit')
-                    require(truncated.write(DATA) == len(DATA), 'short write after O_TRUNC')
-                require(os.pread(fd, len(DATA), 0) == DATA, 'open inode missed rewritten bytes')
+                    if refill:
+                        # Keep the new open description and the original FD.
+                        # Distinguish the recovered bytes from the seed.
+                        refill_fd = os.dup(truncated.fileno())
+                        files.callback(os.close, refill_fd)
+                        expected = b'after truncation:' + DATA
+                    else:
+                        require(truncated.write(DATA) == len(DATA), 'short write after O_TRUNC')
+                if not refill:
+                    require(os.pread(fd, len(DATA), 0) == DATA, 'open inode missed rewritten bytes')
                 os.fsync(fd)
                 base = max(boundary(i)['committed']['index'] for i in SLOTS)
                 wait_for(lambda: all(boundary(i)['committed']['index'] == base for i in SLOTS),
@@ -1856,6 +1869,8 @@ def main():
                     require(os.pwrite(opened.fileno(), b'QUORUM', 7) == 6, 'short clustered overwrite')
                 elif args.truncate_open:
                     os.close(os.open(mount / 'source', os.O_WRONLY | os.O_TRUNC))
+                elif refill:
+                    os.write(refill_fd, expected)
                 elif args.resize:
                     os.ftruncate(opened.fileno(), len(expected))
                 else:
@@ -1868,6 +1883,8 @@ def main():
                 cutting.set()
                 fail_with(errno.EIO, mutate, 'a dropped mutation reply reached FUSE')
                 cutting.clear()
+                if refill:
+                    hold.resume.set()
                 # The holder is still pending. Observe neither local bytes
                 # nor a fresh mutation, even though its network is restored.
                 if not reopen:
@@ -1893,6 +1910,13 @@ def main():
                 fail_with(errno.EIO, other_mutation, 'pending holder admitted different operands')
                 wait_for(lambda: all(boundary(i)['committed']['index'] == previous + 1 for i in SLOTS),
                          'the dropped mutation did not commit exactly one log entry')
+                if refill:
+                    edits = committed_edits(journal(SLOTS[0]), 4)
+                    require(edits[-1][0] == previous + 1 and edits[-1][1].startswith(b'TFSWRIT1')
+                            and all(committed_edits(journal(s), 4) == edits for s in SLOTS),
+                            'expected the same committed refill on all three voters')
+                    wait_for(lambda: all(applied(s, 4, previous + 1) for s in SLOTS),
+                             'not all voters published both root copies for the refill')
                 if args.truncate_open:
                     edits = committed_edits(journal(SLOTS[0]), 1)
                     require(edits[0][0] == previous + 1 and edits[0][1].startswith(b'TFSSIZE1')
@@ -2122,8 +2146,8 @@ def main():
             start('mounted-cold', i)
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no majority after mounted cold restart')
         require((mount / dest).read_bytes() == expected, 'cold mounted content mismatch')
-        if args.truncate_open:
-            require(all(committed_edits(journal(s), 1) == edits for s in SLOTS),
+        if args.truncate_open or refill:
+            require(all(committed_edits(journal(s), len(edits)) == edits for s in SLOTS),
                     'cold restart changed the truncating open history')
         if args.rename_preflight:
             check_reuse(mount, expected)
@@ -2162,14 +2186,18 @@ def main():
         sp.run(['umount', mount], timeout=10, check=True)
         require(client.wait(timeout=15) == 0, f'authenticated handback failed: {log.read_text()}')
         require('outcome unresolved' not in log.read_text(), 'clean handback reported a pending edit')
+        if refill:
+            failures = [line for line in log.read_text().splitlines() if 'first write EIO' in line]
+            require(len(failures) == 1 and 'during edit; outcome pending at failure' in failures[0]
+                    and failures[0].endswith('(TimedOut)'), f'expected refill timeout: {failures}')
         check_size_warning(log, 'kernel file size may be stale; writes were blocked until remount'
                            if args.resize and args.reply_cut else None)
         mount2, client2, log2 = start_mount(2)
         mounted.append((mount2, client2, log2))
         require((mount2 / dest).read_bytes() == expected, 'returned grant did not hand off selected namespace')
-        if args.truncate_open:
+        if args.truncate_open or refill:
             st = (mount2 / dest).stat()
-            require(st.st_ino == ino and st.st_size == 0, 'replacement lost the truncated inode')
+            require(st.st_ino == ino and st.st_size == len(expected), 'replacement lost the truncated inode')
         for name, contents in siblings.items():
             require((mount2 / name).read_bytes() == contents, f'handback changed {name}')
         if args.rename_preflight:

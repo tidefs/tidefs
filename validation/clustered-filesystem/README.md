@@ -257,6 +257,22 @@ return the grant. The size warning is separate from the first write error.
   that the attempted growth failed for lack of space. The holder reports
   the first write error without a stale-size warning.
 
+<a id="write-timeout-after-truncation"></a>
+**Write timeout after truncation.** In one `--resize` run the first
+write after `O_TRUNC` returned `EIO` before the planned reply cut. All
+three journals contained the same four committed edits. Both root copies
+on each member agreed, with the fourth edit at index 7. The holder
+reported a voter timeout. This does not identify what delayed the reply.
+
+Run `--mounted --resize --reply-cut refill` to hold the encrypted reply
+to that write past the holder's deadline. The test writes bytes distinct
+from the seed through the truncating open and calls `fsync` on the
+descriptor opened before truncation. On Linux `6.8.0-147-generic`, sync
+recovered the bytes without another journal entry or member publication.
+The mount still refused `RWF_APPEND` because Linux could have missed the
+new file size. After all voters restarted and the holder returned its
+grant, a second holder verified the inode, length and contents.
+
 <a id="lose-the-truncating-open-reply"></a>
 **Lose the truncating open reply.** If `open` with `O_TRUNC` returns
 `EIO`, the voters may already have truncated the file. Keep the original

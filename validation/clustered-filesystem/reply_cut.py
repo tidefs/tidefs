@@ -12,9 +12,9 @@ OBSERVE = b'tidefs-filesystem-observe/2'
 RETURN_REPLIES = {'recall': b'tidefs-self-close/1', 'release': b'tidefs-return/1'}
 
 
-class ReturnReply:
-    def __init__(self, step):
-        self.protocol = RETURN_REPLIES[step]
+class HeldReply:
+    def __init__(self, protocol):
+        self.protocol = protocol
         self.resume = Event()
 
 
