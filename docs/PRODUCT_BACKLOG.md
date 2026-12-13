@@ -583,6 +583,9 @@ evidence that it used combined file preparation.
      collision refusal and unrelated native opens after cold reopen. The
      catalog guard and passing both installed boundary cases remain open.
      Do not treat prevention as recovery of an already affected Pool.
+     **Taken — session six:** test offline reversal on disposable copies
+     after a failed import and specify recovery checks for existing images.
+     The preventive catalog change is separate and available.
   2. **Runtime:** replace the repeated linear ID scan in
      `validate_catalog_root_types` with one complete join. Check duplicate,
      stale, missing and wrong-kind bindings. Compare incremental verification
