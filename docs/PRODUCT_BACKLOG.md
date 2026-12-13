@@ -23607,6 +23607,13 @@ needs its matched performance gate and named virtiofs remains open.
 
 ### M5: refuse replacement after an abrupt clustered ublk writer loss
 
+**Taken — session b851, signed host ublk writer loss and drained return.**
+Use the unchanged `tidefs/tidefs@67e854024` package on separate Linux
+7.3.8 KVM guests. Distinguish a writer killed while its disk and grant are
+held from a holder that saved a drain checkpoint before losing the return
+or its reply. Run the existing packaged carrier cases without inventing
+fence evidence or changing grant admission.
+
 The installed default package from `tidefs/tidefs@a5f0cdfc1` flushed two
 4 KiB blocks and read them back directly through Linux ublk. The fixture
 kept the writer process, managed socket and a Linux block descriptor live
