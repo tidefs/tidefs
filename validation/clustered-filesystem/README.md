@@ -313,11 +313,11 @@ return must still work. Add `--exhaust-reply-cut` to drop the protected
 reply for a refused extension and resolve the exact result through
 `fsync`. The file size must stay unchanged, and the next write on the
 same descriptor must get a fresh `ENOSPC` decision rather than `EIO`.
-Admission checks the leader's current space and the append limits recorded
+Admission checks the leader's current space and the replay limits recorded
 at bootstrap. For fresh append-only voters those limits exclude the
 [two-cut reserve](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits).
 Reopening an earlier journal does not add a reserve. To test against a
-prior build that offers gross capacity, pass `--prior-bootstrap-cli PATH`.
+prior build lacking one or both checks, pass `--prior-bootstrap-cli PATH`.
 The runner checks that mixed startup fails in both directions before any
 journal changes, then bootstraps the same members with the current build.
 
@@ -370,6 +370,21 @@ Add `--one-short` to give the small voter 107 frames instead. The large
 pair must refuse the seventh overwrite, leaving the first six readable.
 With `--exhaust-reply-cut`, the election follows the sixth sync instead
 of the seventh. Neither the election nor a retry can renew credit.
+
+Run `voter.py --mounted --reclaim-peak short` with an 18-frame arena
+on voter 2. A single empty file keeps the seed graph at seven frames.
+With that voter offline, sync a six-frame write and require `ENOSPC` on
+a second write without changing any member bytes. The remaining five
+frames must pay for a rename. Check both edits after voter 2 returns,
+after the leader stops and after a cold mount.
+
+Use `--reclaim-peak fit` instead to give all three voters 19 frames each.
+The second overwrite needs three holes and the last three append slots.
+Run 96 synced writes, including 70 with voter 2 stopped. Check inode and
+bytes across catch-up, leader loss and a cold mount. The
+[member test](../../crates/tidefs-local-member/tests/filesystem_voter.rs)
+also restores the pre-selection roots of the second write without moving
+the seals. Takeover and retry must work with no free append slots.
 
 `voter.py --mounted --reclaim-follower` uses a smaller reclaimable member
 for voter 2. A fixed-size overwrite workload fills that voter's append

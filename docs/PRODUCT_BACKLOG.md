@@ -38415,13 +38415,20 @@ seven overwrites (108). Each recovered after two interruptions before
 selection and another between root copies. These were VM stops, not
 physical power losses. Existing journals retain their recorded limits.
 
-**Taken — session 6952, bound the reclaimable filesystem voter's peak.**
-Check the smallest reusable voter against both retained views, takeover
-and edit scratch. Prevent a fresh quorum from promising more than a
-returning member can replay. Scope: `tidefs-local-member` filesystem
-binding, `tidefs-pool-log` bootstrap, cluster proofs and protocol, mounted
-and VM clustered filesystem tests. No credit renewal or general allocator
-changes.
+**Clustered FUSE replay on reclaimable voters.** On `25cc60af0`, a
+returning 18-frame voter failed cold replay with `NoSpace` after its peers
+synced three writes. A 19-frame leader refused its second write despite
+having three reusable slots and three append slots. Fresh voters now
+check the space for both retained graphs, takeover and the next batch.
+The leader can combine both kinds of slots. No journal format changed.
+
+In the [mounted cases](../validation/clustered-filesystem/README.md#follower-replay-capacity),
+the 18-frame voter missed a write, a refused overwrite and a rename. It
+caught up and served the synced data after leader loss. At 19 frames all
+three voters reused space through 96 synced writes, 70 with one voter
+offline. The 64-frame control passed too. A separate raw VM run recovered
+an interrupted batch of six reused slots and repaired a cut between root
+copies. These tests cover the current flat filesystem and edit set only.
 
 **Taken — session four, independent packaged append-only replay.**
 Check the two cuts on separate overwrites and the exact missing-selector
@@ -38432,9 +38439,10 @@ allocator work.
 
 **Open — clustered FUSE follower replay capacity.** The
 [reserve](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)
-is not renewed after a cut. Prove a peak live-space bound on reclaimable
-members, including both retained views. Before renewing any limit, bind
-its replacement to the verified prefix and cover all outstanding edits.
+is not renewed after a cut. Before renewing any limit, bind its replacement
+to the verified prefix and cover all outstanding edits. Existing journals
+retain their recorded limits. Recheck the peak before admitting any edit
+that grows the live graph.
 
 **Clustered FUSE mount-wide sync.** The mount now requests `FUSE_HAS_SYNCFS`
 when Linux offers it. On `7.4.0-070400rc6-generic`, `76467a9a9` returned

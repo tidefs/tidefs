@@ -308,3 +308,75 @@ fn two_interrupted_attempts_leave_exact_fit_or_one_frame_short() {
         }
     }
 }
+
+#[test]
+fn mixed_batch_cut_leaves_one_prefix_allocator_and_room_to_retry() {
+    use tidefs_local_member::FileEdit;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("voter");
+    let bytes = 2 * LABEL_AREA_BYTES + 19 * FRAME_BYTES as u64;
+    let mut local = LocalPool::create_reclaimable(&path, ID, bytes).unwrap();
+    local.create_filesystem(FS).unwrap();
+    local.create_file(FS, b"source", b"0").unwrap();
+    drop(local);
+    let seed = verified(&path);
+    let binding = FilesystemBinding {
+        dataset: FS,
+        slot: 1,
+        seed,
+        journal: JOURNAL,
+    };
+    LocalPool::bind_filesystem(&path, ID, FS, 1, seed, || Ok(((), JOURNAL))).unwrap();
+    let open = |cursor| FilesystemVoterMember::open(&path, ID, binding, |_| Ok(cursor)).unwrap();
+    let mut voter = open(FilesystemApplyCursor::from_seed(seed));
+    assert_eq!(voter.enrollment_limit().unwrap().1, None);
+    let inode = voter.lookup(b"source").unwrap().unwrap().inode;
+    for i in 1..=3 {
+        let edit = FileEdit::Write {
+            offset: 0,
+            bytes: &[i],
+        };
+        let cursor = voter.cursor();
+        let (after, demand) = voter.plan_committed_file_edit(inode, edit).unwrap();
+        let stamp = FilesystemRenameStamp {
+            index: u64::from(i),
+            term: 1,
+            entry: [i; 32],
+            before: cursor.root(),
+            after,
+        };
+        voter.check_edit_space(demand).unwrap();
+        let before = fs::read(&path).unwrap();
+        let published = voter.apply_committed_file_edit(stamp, inode, edit).unwrap();
+        if i == 2 {
+            // Three prefix holes plus the final three append positions.
+            // Cut just before selection. The seal remains at the end, so
+            // takeover must use a hole below the previous frontier.
+            drop(voter);
+            let end = bytes - LABEL_AREA_BYTES;
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap();
+            let sector = (1 + published.generation.get() % 2) * FRAME_BYTES as u64;
+            for base in [0, end] {
+                let mut limit = [0; 8];
+                file.read_exact_at(&mut limit, base + 3 * FRAME_BYTES as u64 + 40)
+                    .unwrap();
+                assert_eq!(u64::from_le_bytes(limit), end);
+                let at = (base + sector) as usize;
+                file.write_all_at(&before[at..at + FRAME_BYTES], at as u64)
+                    .unwrap();
+            }
+            file.sync_all().unwrap();
+            drop(file);
+            voter = open(cursor);
+            voter.check_edit_space(demand).unwrap();
+            voter.apply_committed_file_edit(stamp, inode, edit).unwrap();
+        }
+        assert_eq!(voter.cursor(), cursor.advance(stamp).unwrap());
+        assert_eq!(voter.read(b"source").unwrap(), [i]);
+    }
+}

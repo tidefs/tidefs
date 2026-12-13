@@ -69,12 +69,18 @@ def main():
     p.add_argument('--one-short', action='store_true',
                    help='leave the small follower one frame short of seven protected overwrites')
     p.add_argument('--prior-bootstrap-cli', type=lambda path: Path(path).resolve(strict=True),
-                   help='also check refusal of gross-limit bootstrap in both directions')
+                   help='also check rejection of prior bootstrap requests in both directions')
     p.add_argument('--cold-takeover', choices=('overwrite', 'rename', 'torn', 'suffix-short', 'suffix-fit'),
                    help='check restart credit, damaged seals or a full replay suffix on follower 2')
     p.add_argument('--reclaim-follower', action='store_true',
                    help='run overwrite, cold catch-up and failover on a smaller reclaimable voter')
+    p.add_argument('--reclaim-peak', choices=('short', 'fit'),
+                   help='exercise the two-view peak on an 18- or 19-frame reclaimable arena')
     args = p.parse_args()
+    if args.reclaim_peak:
+        if args.reclaim_follower or args.mount_refused or args.interrupt_waiter:
+            p.error('--reclaim-peak needs its own --mounted scenario')
+        args.reclaim_follower = True
     if args.one_short and not args.small_follower:
         p.error('--one-short requires --small-follower')
     if args.cold_takeover and (not args.mounted or args.mount_refused or args.interrupt_waiter
@@ -148,15 +154,16 @@ def main():
             lab.run('pool', 'create', POOL, *common, '--file-devices',
                     '--member-bytes', str(2 * LABEL_AREA + blocks * BLOCK))
             lab.run('filesystem', 'create', f'{POOL}/{FS}', *common)
-        elif args.reclaim_follower and i == 2:
+        elif args.reclaim_follower and (i == 2 or args.reclaim_peak == 'fit'):
+            blocks = {'fit': 19, 'short': 18, None: 64}[args.reclaim_peak]
             _, common = lab.member(i)
             lab.run('pool', 'create', POOL, *common, '--file-devices', '--reclaimable',
-                    '--member-bytes', str((2 << 20) + (64 << 12)))
+                    '--member-bytes', str(2 * LABEL_AREA + blocks * BLOCK))
             lab.run('filesystem', 'create', f'{POOL}/{FS}', *common)
         else:
             lab.init(i)
         with lab.mounted(i) as mount:
-            durable(mount / 'source', DATA)
+            durable(mount / 'source', b'' if args.reclaim_peak else DATA)
             if args.rename_preflight:
                 os.link(mount / 'source', mount / 'alias')
                 durable(mount / 'occupied', b'independent inode')
@@ -660,31 +667,54 @@ def main():
 
             with (mount / 'source').open('r+b', buffering=0) as opened:
                 held = os.fstat(opened.fileno()).st_ino
-                expected = DATA
-                for i in range(1, 97):
-                    if i == 11:
-                        # Give the voter a committed suffix larger than its
-                        # entire append arena before starting cold catch-up.
-                        wait_for(lambda: mirrored_small(base + i), 'small member did not finish its first reuse')
-                        kill(2)
-                    if i == 81:
-                        start('reclaim-catchup', 2)
-                        wait_for(lambda: ready(0) and mirrored_small(base + i + 1),
-                                 'small voter did not replay the committed suffix', seconds=22)
-                        term = boundary(large_peer)['committed']['leader_id']
-                        kill(leader)
-                        wait_for(lambda: ready(term, (2, large_peer)),
-                                 'returned small follower did not form a new majority', seconds=22)
-                        require(os.pread(opened.fileno(), len(expected)+1, 0) == expected,
-                                'majority lost fsynced bytes after leader cut')
-                        print('remaining large and small voters recovered the fsynced bytes after the leader cut', flush=True)
-                    patch = i.to_bytes(4, 'little') + b'QA'
-                    require(os.pwrite(opened.fileno(), patch, 7) == len(patch), 'short sustained overwrite')
-                    os.fsync(opened.fileno())
-                    expected = DATA[:7] + patch + DATA[13:]
-                require(os.pread(opened.fileno(), len(expected)+1, 0) == expected, 'wrong final overwrite data')
-                require(os.fstat(opened.fileno()).st_ino == held, 'reclaimed overwrite changed the inode')
-                wait_for(lambda: mirrored_small(base + 98), 'small voter did not mirror the final edit')
+                if args.reclaim_peak == 'short':
+                    # No local takeover between these two edits on voter 2.
+                    # Its first replay needs six frames. Only five remain
+                    # while the original and new views are both retained.
+                    kill(2)
+                    fd = opened.fileno()
+                    require(os.pwrite(fd, b'first', 0) == 5, 'first write refused')
+                    os.fsync(fd)
+                    images = [fingerprint(seeded[i][1][0]) for i in SLOTS]
+                    fail_with(errno.ENOSPC, lambda: os.pwrite(fd, b'other', 0),
+                              'second overwrite exceeded the offline voter peak')
+                    require(images == [fingerprint(seeded[i][1][0]) for i in SLOTS],
+                            'peak refusal changed a member')
+                    (mount / 'source').rename(mount / 'renamed')
+                    os.fsync(fd)
+                    start('peak-catchup', 2)
+                    wait_for(lambda: ready(0) and mirrored_small(base + 3), 'exact rename failed to replay')
+                    term = boundary(large_peer)['committed']['leader_id']
+                    kill(leader)
+                    wait_for(lambda: ready(term, (2, large_peer)), 'small member could not restore quorum')
+                    require(os.pread(fd, 6, 0) == b'first' and (mount / 'renamed').read_bytes() == b'first',
+                            'short peak lost the first write or the rename')
+                else:
+                    expected = DATA
+                    for i in range(1, 97):
+                        if i == 11:
+                            # Give the voter a committed suffix larger than its
+                            # entire append arena before starting cold catch-up.
+                            wait_for(lambda: mirrored_small(base + i), 'small member did not finish its first reuse')
+                            kill(2)
+                        if i == 81:
+                            start('reclaim-catchup', 2)
+                            wait_for(lambda: ready(0) and mirrored_small(base + i + 1),
+                                     'small voter did not replay the committed suffix', seconds=22)
+                            term = boundary(large_peer)['committed']['leader_id']
+                            kill(leader)
+                            wait_for(lambda: ready(term, (2, large_peer)),
+                                     'returned small follower did not form a new majority', seconds=22)
+                            require(os.pread(opened.fileno(), len(expected)+1, 0) == expected,
+                                    'majority lost fsynced bytes after leader cut')
+                            print('remaining pair recovered the fsynced bytes after the leader cut', flush=True)
+                        patch = i.to_bytes(4, 'little') + b'QA'
+                        require(os.pwrite(opened.fileno(), patch, 7) == len(patch), 'short sustained overwrite')
+                        os.fsync(opened.fileno())
+                        expected = bytes(7) + patch if args.reclaim_peak else DATA[:7] + patch + DATA[13:]
+                    require(os.pread(opened.fileno(), len(expected)+1, 0) == expected, 'wrong final overwrite data')
+                    require(os.fstat(opened.fileno()).st_ino == held, 'reclaimed overwrite changed the inode')
+                    wait_for(lambda: mirrored_small(base + 98), 'small voter did not mirror the final edit')
             sp.run(['umount', mount], timeout=10, check=True)
             require(client.wait(timeout=15) == 0, f'writer did not return after degraded writes: {log.read_text()}')
             stop()
@@ -693,10 +723,16 @@ def main():
             wait_for(lambda: ready(0), 'no fresh majority after reclaim and failover')
             replacement, owner, log = start_mount(2)
             mounted.append((replacement, owner, log))
-            require((replacement / 'source').read_bytes() == expected, 'cold replacement lost reclaimed bytes')
+            if args.reclaim_peak == 'short':
+                require((replacement / 'renamed').read_bytes() == b'first', 'cold replacement lost rename')
+            else:
+                require((replacement / 'source').read_bytes() == expected, 'cold replacement lost reclaimed bytes')
             sp.run(['umount', replacement], timeout=10, check=True)
             require(owner.wait(timeout=15) == 0, f'cold replacement did not return: {log.read_text()}')
-            print('96 fsynced overwrites; smaller voter reused its slots, caught up and served through failover', flush=True)
+            if args.reclaim_peak == 'short':
+                print('18 frames: refused a second overwrite, replayed write and rename through leader loss', flush=True)
+            else:
+                print('96 fsynced overwrites; voter 2 reused its slots, caught up and served through failover', flush=True)
             return
 
         if args.exhaust_overwrite:
