@@ -2525,11 +2525,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
-**Taken — snajpagent deeb, `pool set` assignment admission.** Reject
-malformed, unknown, and locally invalid assignments before `tidefsctl pool
-set --devices` opens writable authority. Verify that refusals cannot publish
-the initial filesystem or change fresh exported member bytes. Preserve live
-owner and valid property semantics; offline ownership changes are separate.
+**Offline `pool set` rejects invalid assignments before opening writable.**
+On a fresh exported Linux file member, the previous command reported a syntax
+error but changed the member. The corrected CLI rejected invalid syntax,
+empty and unknown names, wrong types, and out-of-range values without changing
+the member hash. A valid worker setting survived a separate offline reopen.
+Checks against the current property set and the live owner are unchanged.
 
 **Local Pool discovery distinguishes unreadable labels from blank media.**
 On Linux `6.8.0-147-generic`, the previous `pool scan --devices` printed
