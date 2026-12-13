@@ -12,7 +12,7 @@ use std::process;
 
 use clap::{Args, Subcommand};
 use tidefs_dataset_lifecycle::{
-    DatasetCatalog, DatasetFlags, DatasetId, DatasetType, SyncGuarantee,
+    CatalogError, DatasetCatalog, DatasetFlags, DatasetId, DatasetType, SyncGuarantee,
 };
 use tidefs_dataset_properties::{self, PropertyKey, PropertySet, PropertyValue};
 #[cfg(test)]
@@ -1388,10 +1388,15 @@ fn require_create_admission(
     path: &str,
     parent: &str,
 ) -> Result<(), String> {
-    if path.contains('/') && !catalog.contains(parent) {
-        return Err(format!(
-            "parent object '{parent}' does not exist in the catalog"
-        ));
+    if path.contains('/') {
+        match catalog.dataset_type(parent) {
+            Ok(DatasetType::Filesystem) => {}
+            Ok(_) => return Err(format!("parent object '{parent}' is not a filesystem in the catalog")),
+            Err(CatalogError::NotFound) => {
+                return Err(format!("parent object '{parent}' does not exist in the catalog"));
+            }
+            Err(error) => return Err(format!("cannot inspect parent object '{parent}': {error}")),
+        }
     }
     if catalog.contains(path) {
         return Err(format!("object '{path}' already exists in the catalog"));

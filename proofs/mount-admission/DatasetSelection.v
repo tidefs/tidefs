@@ -70,3 +70,22 @@ Theorem export_refuses {F V} (r:option(row F V)) p :
 Proof. destruct r as [[b x|v]|]; destruct p; cbn; split; intros H;
  repeat match goal with H:_\/_ |- _ => destruct H | H:exists _,_ |- _=>destruct H | H:_/\_ |- _=>destruct H end;
  try congruence; eauto 8. Qed.
+
+(* The ordinary create path checks the immediate parent of a nested name.
+   A top-level name has no parent lookup, even on a Pool without root. *)
+Inductive create_parent_kind := ParentFilesystem | ParentOther.
+Definition create_parent_allowed (nested : bool) (parent : option create_parent_kind) :=
+  if nested then
+    match parent with Some ParentFilesystem => true | _ => false end
+  else true.
+
+Theorem nested_create_requires_filesystem_parent parent :
+  create_parent_allowed true parent = true <-> parent = Some ParentFilesystem.
+Proof. destruct parent as [[]|]; simpl; intuition discriminate. Qed.
+
+Theorem top_level_create_does_not_require_a_parent :
+  create_parent_allowed false None = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions nested_create_requires_filesystem_parent.
+Print Assumptions top_level_create_does_not_require_a_parent.
