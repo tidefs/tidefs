@@ -298,8 +298,10 @@ To free backing space, pass the pack's 64-digit hexadecimal custody filename
 to `tidefsctl block local-packs tank/data retire "$key" --instance "$instance"`.
 The Pool refuses while any volume, snapshot, or open reader can name the pack,
 or if the graph is too large to check in one turn. Retry the same key after
-releasing references. `retired: false` means no custody entry remained. Do not
-remove files by hand. The Pool cannot yet change the selected directory,
+releasing references. If a failed move left a sealed staging file, pass its
+64-digit filename to the same command. The Pool requires that the key match
+its exact contents and that this be the inode's only name. `retired: false`
+means neither name remained. Do not remove files by hand. The Pool cannot yet change the selected directory,
 coalesce across chunks, or schedule cleaning automatically.
 These commands do not apply to FUSE, native, mirror, S3, or cluster owners.
 

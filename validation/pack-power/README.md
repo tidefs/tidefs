@@ -250,6 +250,38 @@ Rocq checked the root equality predicate used by the installed command and
 the two namespace barriers under the model's durability assumptions. It
 does not model ext4 allocation or the carrier's worker scheduling.
 
+## Retire a pack left before custody
+
+The `unbound` mode of `live-owner/run.sh` reports `EIO` after the staging
+directory sync and before the move binds its custody name. On the old
+`5b4b6274…` CLI, the unchanged instance reported `retired: false` and left
+the sealed inode in place, while a different move failed with `ENOSPC`.
+The old write console SHA-256 was
+`eebdf6a28cc9f541d7b7264e534ef308e134ac2fccc1cbe8bf7602520bd4f2b4`.
+
+On Linux `7.0.0-44-generic`, the fixed release refused a different key, an
+extra hard link, and the pack retained by the snapshot. Retiring the exact
+staged pack freed 18 filesystem blocks (663 to 681). The previously
+refused 64 KiB move succeeded on the original descriptor (diskseq 12),
+using those blocks. Retrying the retired key returned `false`. A separate
+boot after a whole-guest `SIGKILL` checked both 64 MiB image hashes, the
+retired name's absence, and refusal of the previous instance.
+Placement, retirement, both retirement directory cuts, coalescing, and
+both coalescing selector cuts also passed.
+
+| Tested evidence | Revision or SHA-256 |
+| --- | --- |
+| Source | `d98a8ec95577779b29e8611b18c5e42275ae42a9` |
+| Release CLI | `260bdd8e4468ac803e1fadca49543e3eafa453b94718c4f335cffdcb4e460488` |
+| Live console | `5c887af3af9b3fdb73cba217d80f45ea68b63149e256b7f74b16a91fe2723762` |
+| Cold console | `b15095d6c4a89bf4f7aa9d9ad81ece33bab7759a29c8254d68a1247ece176a35` |
+
+`VolumeHandleRetirement.v` checks the existing exact-root requirement and
+the new sole-link guard. The refinement assumes the locked private pack
+directory has no external writer and that the backing filesystem honors
+directory sync. The test does not qualify physical power loss, automatic
+candidate discovery, or removal of unsealed files.
+
 ## Coalesce sparse ranges and reclaim backing space on ublk
 
 Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL coalesce`.
