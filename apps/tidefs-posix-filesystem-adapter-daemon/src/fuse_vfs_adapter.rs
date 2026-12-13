@@ -3348,6 +3348,24 @@ struct HostedReadReply {
     deadline: std::time::Instant,
 }
 
+#[cfg(target_os = "linux")]
+struct HostedCloseLane {
+    owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
+    directory: std::path::PathBuf,
+    fence: std::fs::File,
+    pending: Option<HostedCloseReply>,
+}
+
+#[cfg(target_os = "linux")]
+struct HostedCloseReply {
+    io: tidefs_local_filesystem::PendingHostedClose,
+    reply: ReplyEmpty,
+    ino: u64,
+    lock_owner: u64,
+    request: RequestCtx,
+    started: std::time::Instant,
+}
+
 /// FUSE filesystem adapter backed by a `VfsEngine`.
 pub struct FuseVfsAdapter {
     pub(crate) engine: Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>,
@@ -3406,6 +3424,8 @@ pub struct FuseVfsAdapter {
     request_demand: Option<Arc<AtomicBool>>,
     #[cfg(target_os = "linux")]
     hosted_read: Option<HostedReadLane>,
+    #[cfg(target_os = "linux")]
+    hosted_close: Option<HostedCloseLane>,
 
     /// When true, the kernel writeback cache is active. FUSE_WRITE_CACHE
     /// flagged writes are accepted and routed through the dirty-page tracker.
@@ -3529,6 +3549,8 @@ impl FuseVfsAdapter {
             request_demand: None,
             #[cfg(target_os = "linux")]
             hosted_read: None,
+            #[cfg(target_os = "linux")]
+            hosted_close: None,
             guest_transport: false,
             read_only: false,
             writeback_cache_enabled: false,
@@ -3982,6 +4004,41 @@ impl FuseVfsAdapter {
     pub fn with_dataset_id(mut self, dataset_id: tidefs_dataset_catalog::DatasetId) -> Self {
         self.dataset_id = Some(dataset_id);
         self
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_hosted_file_close(mut self, owner: tidefs_local_filesystem::SharedPoolDatasetOwner,
+        directory: std::path::PathBuf, fence: std::fs::File,
+    ) -> Self {
+        self.hosted_close = Some(HostedCloseLane { owner, directory, fence, pending: None });
+        self
+    }
+
+    #[cfg(target_os = "linux")]
+    fn complete_hosted_close(&mut self, ready: bool) {
+        let Some(lane) = self.hosted_close.as_mut() else { return; };
+        let Some(pending) = lane.pending.take() else { return; };
+        let HostedCloseReply { io, reply, ino, lock_owner, request, started } = pending;
+        let result = if started.elapsed() >= std::time::Duration::from_secs(5) {
+            Err(Errno::EIO)
+        } else if ready {
+            match lane.owner.collect_hosted_close(io) {
+                Ok(Some(io)) => {
+                    lane.pending = Some(HostedCloseReply { io, reply, ino, lock_owner, request, started });
+                    return;
+                }
+                Ok(None) => self.finish_dispatch_flush(&request, ino, lock_owner, tidefs_vfs_engine::FlushEffect::ChangedOrUnknown),
+                Err(error) => Err(error),
+            }
+        } else {
+            lane.pending = Some(HostedCloseReply { io, reply, ino, lock_owner, request, started });
+            return;
+        };
+        crate::observability::HIST_FLUSH.record(started.elapsed());
+        match result {
+            Ok(()) => reply.ok(),
+            Err(error) => reply.reply_errno(error),
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -7537,6 +7594,13 @@ impl FuseVfsAdapter {
         };
         let effect = flush_result?;
         release_result?;
+        drop(write_cache_reconciliation_guard);
+        self.finish_dispatch_flush(ctx, ino, lock_owner, effect)
+    }
+
+    fn finish_dispatch_flush(&self, ctx: &RequestCtx, ino: u64, lock_owner: u64,
+        effect: tidefs_vfs_engine::FlushEffect,
+    ) -> Result<(), Errno> {
         if effect == tidefs_vfs_engine::FlushEffect::ChangedOrUnknown {
             self.invalidate_inode_metadata_after_engine_write(ino);
         }
@@ -7545,7 +7609,6 @@ impl FuseVfsAdapter {
         // worker, shared-tracker, page-cache, or reclaim dirty ownership.
         self.reconcile_writeback_inode_cache(ino);
         self.writeback_cache_stats.lock().unwrap().record_flush();
-        drop(write_cache_reconciliation_guard);
 
         // Release POSIX locks owned by this lock_owner after flush
         // completes.  Per FUSE protocol, close() releases locks; flush()
@@ -10011,17 +10074,21 @@ impl Filesystem for FuseVfsAdapter {
     fn completion_sources(&self) -> fuser::CompletionSources<'_> {
         fuser::CompletionSources {
             read: self.hosted_read.as_ref().and_then(|lane| lane.pending.as_ref()).map(|read| read.io.readiness()),
-            write: None,
+            write: self.hosted_close.as_ref().and_then(|lane| lane.pending.as_ref()).map(|close| close.io.readiness()),
         }
     }
 
     #[cfg(target_os = "linux")]
     fn completion_deadline(&self) -> Option<std::time::Instant> {
-        self.hosted_read.as_ref()?.pending.as_ref().map(|request| request.deadline)
+        let read = self.hosted_read.as_ref().and_then(|lane| lane.pending.as_ref()).map(|read| read.deadline);
+        let close = self.hosted_close.as_ref().and_then(|lane| lane.pending.as_ref())
+            .map(|close| close.started + std::time::Duration::from_secs(5));
+        read.into_iter().chain(close).min()
     }
 
     #[cfg(target_os = "linux")]
-    fn complete_ready(&mut self, _: fuser::CompletionReady) -> std::io::Result<()> {
+    fn complete_ready(&mut self, ready: fuser::CompletionReady) -> std::io::Result<()> {
+        self.complete_hosted_close(ready.write);
         let Some(mut pending) = self.hosted_read.as_mut().and_then(|lane| lane.pending.take())
             else { return Ok(()); };
         let valid = self.resolve_file_handle(pending.node, pending.kernel_handle, pending.lock_owner).as_ref() == Ok(&pending.handle)
@@ -10055,6 +10122,10 @@ impl Filesystem for FuseVfsAdapter {
         #[cfg(target_os = "linux")]
         if let Some(pending) = self.hosted_read.as_mut().and_then(|lane| lane.pending.take()) {
             pending.reply.reply_errno(Errno::EINTR);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(pending) = self.hosted_close.as_mut().and_then(|lane| lane.pending.take()) {
+            pending.reply.reply_errno(Errno::EIO);
         }
         // Step 1: stop deferred advisory-lock waits before tearing down the
         // carrier. Reset wakes registered waiters; the shutdown flag makes
@@ -10608,6 +10679,21 @@ impl Filesystem for FuseVfsAdapter {
             Self::classify_fuse_flush(req.unique(), ino, fh, req.uid(), req.gid(), req.pid());
         let _start = std::time::Instant::now();
         let ctx = Self::ctx_from_req(req);
+        #[cfg(target_os = "linux")]
+        if self.hosted_close.is_some() && self.resolve_file_handle(ino, fh, lock_owner).is_ok_and(|handle| {
+            open_flags_allow_write(handle.open_flags).unwrap_or(false)
+        }) {
+            let lane = self.hosted_close.as_mut().expect("configured hosted close");
+            if lane.pending.is_some() { reply.reply_errno(Errno::EAGAIN); return; }
+            match lane.owner.post_hosted_close(InodeId::new(ino), &lane.directory, &lane.fence) {
+                Ok(Some(io)) => {
+                    lane.pending = Some(HostedCloseReply { io, reply, ino, lock_owner, request: ctx, started: _start });
+                    return;
+                }
+                Err(error) => { reply.reply_errno(error); return; }
+                Ok(None) => {}
+            }
+        }
         match self.dispatch_flush(&ctx, ino, fh, lock_owner) {
             Ok(()) => {
                 crate::observability::HIST_FLUSH.record(_start.elapsed());

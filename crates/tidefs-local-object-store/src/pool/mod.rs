@@ -15,6 +15,10 @@
 //!   pool-wide redundancy placement
 
 pub mod commit_group;
+#[cfg(target_os = "linux")]
+mod private_append;
+#[cfg(target_os = "linux")]
+pub use private_append::PendingFileSeal;
 pub mod transform_pipeline;
 #[cfg(target_os = "linux")]
 mod sealed_pack;
@@ -6249,6 +6253,11 @@ impl Pool {
         &self.config
     }
 
+    /// One member write outside the Pool owner holds the append frontier.
+    pub fn private_append_pending(&self) -> bool {
+        self.raw_store_mutation_allowed.append_pending()
+    }
+
     fn ensure_writable(&self, operation: &'static str) -> Result<()> {
         if self.canonical_root_selection_uncertain {
             return Err(StoreError::InvalidOptions {
@@ -6259,6 +6268,10 @@ impl Pool {
             return Err(StoreError::InvalidOptions {
                 reason: "raw member transition requires reopening the Pool",
             });
+        }
+        if self.private_append_pending() {
+            return Err(crate::store::io_error(operation, &self.config.root_path,
+                std::io::ErrorKind::WouldBlock.into()));
         }
         if self.read_only && !self.missing_member_rebuild_active {
             Err(StoreError::ReadOnly { operation })
@@ -7277,7 +7290,8 @@ impl Pool {
                 && !self.locked
                 && self.receipt_generation_authority_state
                     == ReceiptGenerationAuthorityState::Converged
-                && !self.raw_store_mutation_allowed.allows_mutation())
+                && !self.raw_store_mutation_allowed.allows_mutation()
+                && !self.private_append_pending())
     }
 
     fn ensure_receipt_generation_authority_converged(&self) -> Result<()> {

@@ -2163,6 +2163,15 @@ fn prepare_mount(
         if std::env::var_os("TIDEFS_EXPERIMENT_HOST_READ_TRACE").is_some() { eprintln!("hosted-read configured"); }
         adapter = adapter.with_hosted_file_read(shared_pool_owner.clone(), directory.into(), fence);
     }
+    #[cfg(target_os = "linux")]
+    if let Some(directory) = std::env::var_os("TIDEFS_EXPERIMENT_HOST_FILE_CLOSE")
+        .filter(|_| managed_root && !snapshot_export && !effective_mode.read_only
+            && !effective_mode.writeback_cache && !config.mount_authority.is_cluster_authorized())
+    {
+        let owner = import_owner.as_deref().ok_or("host close needs an exact import record")?;
+        let fence = owner.retain_member_io().map_err(|error| format!("retain host close import record: {error}"))?;
+        adapter = adapter.with_hosted_file_close(shared_pool_owner.clone(), directory.into(), fence);
+    }
     Ok(PreparedMount {
         adapter,
         effective_mode,

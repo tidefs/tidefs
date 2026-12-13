@@ -3924,6 +3924,27 @@ impl PreparedSmallFile {
         Ok(Self { record, chunk })
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn post_seal(&self, pool: &mut Pool, space: FilesystemObjectKeyspace,
+        directory: &std::path::Path, fence: &std::fs::File,
+    ) -> Result<Option<(tidefs_local_object_store::pool::PendingFileSeal, ContentManifestObject)>> {
+        let Some(chunk) = &self.chunk else { return Ok(None); };
+        let keys = [space.scope(chunk.key), space.scope(content_object_key_for_version(self.record.inode_id, self.record.data_version))];
+        let mut manifest = None;
+        let pending = pool.post_private_file_seal(keys, &chunk.encoded, |leaf| {
+            let value = sparse_manifest_with_placement(content_chunk_size(), &self.record, BTreeMap::new(), self.chunk.as_slice(), &[leaf]);
+            let bytes = encode_content_manifest_sparse(&value);
+            manifest = Some(value);
+            bytes
+        }, directory, fence)?;
+        Ok(pending.map(|pending| (pending, manifest.expect("posted seal has a manifest"))))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn sealed_outcome(manifest: ContentManifestObject, receipt: PlacementReceipt) -> ContentWriteOutcome {
+        ContentWriteOutcome::chunked(manifest, receipt)
+    }
+
     pub(crate) fn has_chunk(&self) -> bool {
         self.chunk.is_some()
     }

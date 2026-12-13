@@ -20,6 +20,10 @@ use rustix::pipe::{pipe_with, splice, PipeFlags, SpliceFlags};
 const MANIFEST_MAGIC: [u8; 4] = *b"TMR1";
 const FILE_MAGIC: [u8; 4] = *b"TFR1";
 const READ_LANE: &str = "file-read";
+const WRITE_LANE: &str = "append-write";
+const APPEND_MAGIC: [u8; 4] = *b"TAW2";
+const APPEND_REQUEST_BYTES: usize = 16;
+pub(crate) const MAX_APPEND: usize = 512 * 1024;
 const MAX_SMALL_FRAME: usize = 9 * 1024;
 const MAX_FILE_FRAME: usize = 132 * 1024;
 const REQUEST_BYTES: usize = 4 + 2 * 12;
@@ -229,6 +233,43 @@ pub fn run(directory: &Path, workers: usize) -> io::Result<()> {
     run_lane(directory, READ_LANE, workers, serve_request)
 }
 
+/// Run a separate WRITE service for exact reserved member prefixes.
+pub fn run_write(directory: &Path, workers: usize) -> io::Result<()> {
+    run_lane(directory, WRITE_LANE, workers, serve_append)
+}
+
+/// One submitted prefix. A complete success status follows the member
+/// barrier and retirement of the service's descriptors.
+pub(crate) struct PendingAppend(HostStatus);
+
+impl PendingAppend {
+    pub(crate) fn readiness(&self) -> BorrowedFd<'_> { self.0.stream.as_fd() }
+    pub(crate) fn poll(&mut self) -> io::Result<bool> { self.0.poll().map(|status| status.is_some()) }
+}
+
+pub(crate) fn post_append(directory: &Path, member: &File, fence: &File, offset: u64, bytes: &[u8])
+    -> io::Result<Option<PendingAppend>>
+{
+    if !(1..=MAX_APPEND).contains(&bytes.len()) || offset.checked_add(bytes.len() as u64).is_none() {
+        return Err(invalid("invalid host append bounds"));
+    }
+    let stream = match connect_lane(directory, WRITE_LANE) {
+        Ok(stream) => stream,
+        Err(_) => return Ok(None), // no descriptor left the owner
+    };
+    let input: File = memfd_create("tidefs-close-input", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING)?.into();
+    input.write_all_at(bytes, 0)?;
+    fcntl_add_seals(&input, immutable_seals())?;
+    let mut request = [0; APPEND_REQUEST_BYTES];
+    request[..4].copy_from_slice(&APPEND_MAGIC);
+    request[4..12].copy_from_slice(&offset.to_le_bytes());
+    request[12..].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+    if send_request(&stream, &request, [member.as_fd(), fence.as_fd(), input.as_fd()])? != request.len() {
+        return Err(invalid("partial host append request"));
+    }
+    Ok(Some(PendingAppend(HostStatus::new(stream))))
+}
+
 fn run_lane(directory: &Path, lane: &str, workers: usize,
             serve: fn(&mut UnixStream) -> io::Result<()>) -> io::Result<()> {
     private_directory(directory)?;
@@ -284,4 +325,35 @@ fn send_request(stream: &UnixStream, request: &[u8], files: [BorrowedFd<'_>; 3])
         return Err(invalid("host I/O descriptors do not fit"));
     }
     Ok(sendmsg(stream, &[IoSlice::new(request)], &mut ancillary, SendFlags::NOSIGNAL)?)
+}
+
+fn serve_append(stream: &mut UnixStream) -> io::Result<()> {
+    let (request, [member, _fence, input]) = receive_request::<APPEND_REQUEST_BYTES>(stream)?;
+    let mut offset = u64::from_le_bytes(request[4..12].try_into().unwrap());
+    let mut remaining = u32::from_le_bytes(request[12..].try_into().unwrap()) as usize;
+    let meta = member.metadata()?;
+    let flags = fcntl_getfl(&member)?;
+    if request[..4] != APPEND_MAGIC || !(1..=MAX_APPEND).contains(&remaining)
+        || !meta.is_file() || offset.checked_add(remaining as u64).is_none_or(|end| end > meta.len())
+        || !flags.intersects(OFlags::WRONLY | OFlags::RDWR)
+        || flags.intersects(OFlags::APPEND | OFlags::PATH | OFlags::DIRECT)
+        || !fcntl_get_seals(&input)?.contains(immutable_seals()) || input.metadata()?.len() != remaining as u64
+    {
+        return Err(invalid("host append requires a bounded sealed input and plain file member"));
+    }
+    let (pipe_in, pipe_out) = pipe_with(PipeFlags::CLOEXEC)?;
+    let mut from = 0;
+    while remaining > 0 {
+        let count = splice(&input, Some(&mut from), &pipe_out, None, remaining, SpliceFlags::empty())?;
+        if count == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        if splice(&pipe_in, None, &member, Some(&mut offset), count, SpliceFlags::empty())? != count {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        remaining -= count;
+    }
+    // This is the close dependency barrier. Only the owner can verify
+    // and install the prefix or select a root.
+    member.sync_data()
 }

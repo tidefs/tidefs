@@ -319,6 +319,8 @@ mod raw_receipt_wire;
 pub(crate) use raw_receipt_wire::{
     LEN as RAW_RECEIPT_SELECTOR_LEN, OFFSETS as RAW_RECEIPT_SELECTOR_OFFSETS,
 };
+#[cfg(target_os = "linux")]
+pub(crate) mod private_append;
 mod raw_span;
 mod raw_span_wire;
 pub(crate) use raw_span_wire::TARGET as RAW_RELOCATION_COPY_LIMIT;
@@ -395,6 +397,16 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock};
 pub(crate) struct RawMutationGate(AtomicU8);
 
 impl RawMutationGate {
+    #[cfg(target_os = "linux")]
+    const APPEND_RESERVED: u8 = 4;
+
+    pub(crate) fn append_pending(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.0.load(Ordering::Acquire) & Self::APPEND_RESERVED != 0;
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
     const RECEIPT_ALLOWED: u8 = 1;
     const TRANSITION_FENCED: u8 = 2;
 

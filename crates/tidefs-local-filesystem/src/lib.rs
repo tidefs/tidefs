@@ -2635,6 +2635,21 @@ impl PendingHostedFileRead {
     }
 }
 
+/// A held ordinary FLUSH; the dirty overlay remains with its original owner.
+#[cfg(target_os = "linux")]
+pub struct PendingHostedClose {
+    mount: u64,
+    file: PreparedSmallFile,
+    base: InodeRecord,
+    manifest: encoding::ContentManifestObject,
+    pending: tidefs_local_object_store::pool::PendingFileSeal,
+}
+
+#[cfg(target_os = "linux")]
+impl PendingHostedClose {
+    pub fn readiness(&self) -> std::os::fd::BorrowedFd<'_> { self.pending.readiness() }
+}
+
 const ATTACHED_READ_VIEWS: usize = 3;
 const OPEN_READ_VIEWS_PER_DATASET: usize = 2;
 const OPEN_READ_VIEWS: usize = ATTACHED_READ_VIEWS + OPEN_READ_VIEWS_PER_DATASET;
@@ -3124,6 +3139,81 @@ impl SharedPoolDatasetOwner {
                 }
             }
         }
+    }
+
+    /// Reserve a plain new file's ordinary leaf and manifest together.
+    #[cfg(target_os = "linux")]
+    pub fn post_hosted_close(&self, inode: InodeId, directory: &std::path::Path, fence: &std::fs::File)
+        -> std::result::Result<Option<PendingHostedClose>, tidefs_types_vfs_core::Errno>
+    {
+        self.post_hosted_close_inner(inode, directory, fence).map_err(|error| vfs_engine_impl::map_errno(&error))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn post_hosted_close_inner(&self, inode: InodeId, directory: &std::path::Path, fence: &std::fs::File)
+        -> Result<Option<PendingHostedClose>>
+    {
+        if self.attached || self.dataset != ROOT_DATASET_ID || cfg!(feature = "policy-observation") { return Ok(None); }
+        let mut owner = self.lock_selected();
+        owner.ensure_mutation_allowed("close hosted file")?;
+        if !owner.allows_detached_file_encoding() || owner.filesystem.allocator_policy.content_capacity_bytes != u64::MAX
+            || owner.filesystem.content_compression_policy.algorithm != ContentCompressionAlgorithm::None
+        { return Ok(None); }
+        let fs = &owner.filesystem;
+        let (Some(base), Some(record), Some(buffer)) = (fs.buffered_write_base_records.get(&inode),
+            fs.state.inodes.get(&inode), fs.write_buffers.get(&inode)) else { return Ok(None); };
+        if base.size != 0 || !Self::plain_member_file(&owner, record) || base.data_version == record.data_version
+            || !(1..=u64::from(content_chunk_size()).min(128 * 1024)).contains(&record.size)
+        { return Ok(None); }
+        let mut segments = buffer.segments();
+        let Some((0, data)) = segments.next() else { return Ok(None); };
+        if segments.next().is_some() || data.len() as u64 != record.size { return Ok(None); }
+        let old = owner.mounted_content_reader().read_patch_predecessor(inode, base)?;
+        if !matches!(old.layout(), ContentLayout::Chunked(manifest) if manifest.chunks.is_empty() && manifest.chunk_size == content_chunk_size()) {
+            return Ok(None);
+        }
+        let file = PreparedSmallFile::new(record.clone(), data, &fs.content_compression_policy)?;
+        let base = base.clone();
+        let space = owner.object_keyspace();
+        let mount = owner.dataset_mount_id();
+        let pending = file.post_seal(owner.store.pool_mut(), space, directory, fence)?;
+        Ok(pending.map(|(pending, manifest)| PendingHostedClose { mount, file, base, manifest, pending }))
+    }
+
+    /// Only the Pool owner may attach a verified seal to the dirty inode.
+    #[cfg(target_os = "linux")]
+    pub fn collect_hosted_close(&self, close: PendingHostedClose)
+        -> std::result::Result<Option<PendingHostedClose>, tidefs_types_vfs_core::Errno>
+    {
+        use tidefs_types_vfs_core::Errno;
+        let PendingHostedClose { mount, file, base, manifest, pending } = close;
+        let inode = file.record.inode_id;
+        let mut owner = self.lock_selected();
+        if owner.dataset_mount_id() != mount || owner.mutation_requires_reopen()
+            || owner.filesystem.state.inodes.get(&inode).map(FileContentIdentity::from) != Some(FileContentIdentity::from(&file.record))
+            || owner.filesystem.buffered_write_base_records.get(&inode).map(FileContentIdentity::from) != Some(FileContentIdentity::from(&base))
+        { return Err(Errno::EIO); }
+        let pending = match owner.store.pool_mut().collect_private_file_seal(pending)
+            .map_err(|error| vfs_engine_impl::map_errno(&error.into()))?
+        {
+            Err(pending) => return Ok(Some(PendingHostedClose { mount, file, base, manifest, pending })),
+            Ok(receipt) => PreparedSmallFile::sealed_outcome(manifest, receipt),
+        };
+        self.scoped_file_change_locked(owner, Some(inode), false, false, |owner| {
+            let old = owner.mounted_content_reader().read_patch_predecessor(inode, &base)?;
+            let (trim, entries) = owner.rewrite_side_state_after_content_write(inode, old.layout(), old.is_implicit_empty(), &file.record, &pending)?;
+            owner.snapshot_write_buffers_for_rollback();
+            owner.filesystem.mutation_recorded_commit_group_write = true;
+            owner.filesystem.dedup_index.borrow_mut().record_chunk_written();
+            owner.filesystem.inode_cache.borrow_mut().invalidate(inode);
+            owner.filesystem.buffered_write_base_records.remove(&inode);
+            if let Some(entries) = entries { owner.filesystem.authenticated_content_allocation_cache.record_live_entries(&file.record, entries); }
+            owner.apply_rewrite_trim_plan(trim);
+            let buffer = owner.filesystem.write_buffers.remove(&inode).ok_or(FileSystemError::CorruptState { reason: "hosted close lost its buffer" })?;
+            owner.finalize_write_buffer(inode, &buffer);
+            owner.commit_mutation(())
+        }).map_err(|error| vfs_engine_impl::map_errno(&error))?;
+        Ok(None)
     }
 
     /// Submit the manifest phase without reading from media on the dispatcher.
@@ -19435,6 +19525,10 @@ impl PoolDatasetOwner {
     pub fn ensure_mutation_allowed(&self, operation: &'static str) -> Result<()> {
         if self.mutation_requires_reopen() {
             return Err(FileSystemError::MutationRequiresReopen { operation });
+        }
+        if self.store.pool().private_append_pending() {
+            return Err(StoreError::Io { operation, path: self.store.pool().config().root_path.clone(),
+                source: std::io::ErrorKind::WouldBlock.into() }.into());
         }
         if self.filesystem.replicated_repair_retry_only
             && operation != "repair mounted pool replica"
