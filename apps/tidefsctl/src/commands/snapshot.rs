@@ -1320,39 +1320,25 @@ fn retention_report_lines(report: &SnapshotRetentionReport) -> Vec<String> {
 }
 
 #[cfg(feature = "replication-io")]
-fn hex_to_bytes(hex_str: &str) -> Result<Vec<u8>, String> {
+fn decode_send_hex<const N: usize>(hex_str: &str) -> Result<[u8; N], String> {
     let hex = hex_str.strip_prefix("0x").unwrap_or(hex_str);
-    if hex.len() % 2 != 0 {
+    if hex.len() != N * 2 {
         return Err(format!(
-            "hex string must have even length, got {}",
-            hex.len()
-        ));
-    }
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| {
-            let pair = std::str::from_utf8(&hex.as_bytes()[i..i + 2])
-                .map_err(|e| format!("invalid hex at position {i}: {e}"))?;
-            u8::from_str_radix(pair, 16).map_err(|e| format!("invalid hex at position {i}: {e}"))
-        })
-        .collect()
-}
-
-#[cfg(feature = "replication-io")]
-fn parse_hex_128(hex_str: &str) -> Result<[u8; 16], String> {
-    let hex = hex_str.strip_prefix("0x").unwrap_or(hex_str);
-    if hex.len() != 32 {
-        return Err(format!(
-            "expected 32 hex chars (16 bytes), got {} hex chars",
+            "expected {} hex chars ({N} bytes), got {} hex chars",
+            N * 2,
             hex.len()
         ));
     }
     if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("expected only hexadecimal digits".into());
     }
-    hex_to_bytes(hex_str)?
-        .try_into()
-        .map_err(|_| "expected 16 decoded bytes".into())
+    let mut decoded = [0; N];
+    for (i, byte) in decoded.iter_mut().enumerate() {
+        // After the ASCII check each pair is a complete UTF-8 slice.
+        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(decoded)
 }
 
 #[cfg(feature = "replication-io")]
@@ -1365,7 +1351,7 @@ struct SnapshotSendHeaderIds {
 impl SnapshotSendHeaderIds {
     fn parse(args: &SnapshotSendArgs) -> Result<Self, String> {
         let parse = |arg: Option<&str>, flag: &str| {
-            arg.map(parse_hex_128)
+            arg.map(decode_send_hex::<16>)
                 .transpose()
                 .map(Option::unwrap_or_default)
                 .map_err(|error| format!("invalid {flag}: {error}"))
@@ -1378,20 +1364,10 @@ impl SnapshotSendHeaderIds {
 }
 
 #[cfg(feature = "replication-io")]
-fn parse_incremental_from_root(
-    hex_key: &Option<String>,
+fn resolve_incremental_from_root(
+    key_bytes: [u8; 24],
     fs: &mut LocalFileSystem,
 ) -> Result<tidefs_local_filesystem::CommittedRootSummary, String> {
-    let hex = hex_key
-        .as_deref()
-        .ok_or("--from-root required for incremental send")?;
-    let key_bytes = hex_to_bytes(hex)?;
-    if key_bytes.len() != 24 {
-        return Err(format!(
-            "--from-root must be 24 bytes (48 hex chars), got {}",
-            key_bytes.len()
-        ));
-    }
     let tid = u64::from_le_bytes(key_bytes[0..8].try_into().unwrap());
     let gen = u64::from_le_bytes(key_bytes[8..16].try_into().unwrap());
     let csum = u64::from_le_bytes(key_bytes[16..24].try_into().unwrap());
@@ -3180,9 +3156,19 @@ fn handle_send(args: SnapshotSendArgs) {
         .unwrap_or_else(|error| volume_snapshot_exit("send", error.into(), false));
     let header_ids = SnapshotSendHeaderIds::parse(&args)
         .unwrap_or_else(|error| volume_snapshot_exit("send", error, false));
+    let base_key = if args.incremental {
+        let value = args.from_root.as_deref().unwrap_or_else(|| {
+            volume_snapshot_exit("send", "--from-root required for incremental send".into(), false)
+        });
+        Some(decode_send_hex::<24>(value).unwrap_or_else(|error| {
+            volume_snapshot_exit("send", format!("invalid --from-root: {error}"), false)
+        }))
+    } else {
+        None
+    };
 
     let encoded = if let (Some(pool), Some(devices)) = (args.pool.as_deref(), args.devices.as_deref()) {
-        encode_exported_pool_send(&args, &header_ids, pool, devices)
+        encode_exported_pool_send(&args, &header_ids, base_key, pool, devices)
     } else {
         let live_args = snapshot_send_live_args(&args)
             .unwrap_or_else(|error| volume_snapshot_exit("send", error, false));
@@ -3194,7 +3180,7 @@ fn handle_send(args: SnapshotSendArgs) {
             RecoveryPolicy::default(),
             live_args,
         );
-        encode_snapshot_send(&args, &header_ids, &mut fs, false)
+        encode_snapshot_send(args.format, &header_ids, base_key, &mut fs, false)
     }.unwrap_or_else(|error| volume_snapshot_exit("send", error, false));
 
     let output = match destination {
@@ -3275,6 +3261,7 @@ fn push_snapshot_send(
 fn encode_exported_pool_send(
     args: &SnapshotSendArgs,
     header_ids: &SnapshotSendHeaderIds,
+    base_key: Option<[u8; 24]>,
     pool: &str,
     devices: &[PathBuf],
 ) -> Result<Vec<u8>, String> {
@@ -3304,7 +3291,7 @@ fn encode_exported_pool_send(
             }
             let mut fs = LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), key)
                 .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
-            encode_snapshot_send(args, header_ids, &mut fs, true)
+            encode_snapshot_send(args.format, header_ids, base_key, &mut fs, true)
         },
     );
     match inspected {
@@ -3320,13 +3307,13 @@ fn encode_exported_pool_send(
 
 #[cfg(feature = "replication-io")]
 fn encode_snapshot_send(
-    args: &SnapshotSendArgs,
+    format: SnapshotSendFormat,
     header_ids: &SnapshotSendHeaderIds,
+    base_key: Option<[u8; 24]>,
     fs: &mut LocalFileSystem,
     inspected: bool,
 ) -> Result<Vec<u8>, String> {
-    let from_root = args.incremental.then(|| parse_incremental_from_root(&args.from_root, fs))
-        .transpose()?;
+    let from_root = base_key.map(|key| resolve_incremental_from_root(key, fs)).transpose()?;
     let export = if inspected {
         fs.export_inspected_changed_records(from_root.as_ref())
     } else if let Some(from_root) = &from_root {
@@ -3337,9 +3324,9 @@ fn encode_snapshot_send(
     use tidefs_local_filesystem::vfssend2_bridge::{
         export_incremental_vfssend2_from_changed_records, export_vfssend2_from_changed_records,
     };
-    match args.format {
+    match format {
         SnapshotSendFormat::Vfssend1 => Ok(export.encode()),
-        SnapshotSendFormat::Vfssend2 if args.incremental => {
+        SnapshotSendFormat::Vfssend2 if from_root.is_some() => {
             export_incremental_vfssend2_from_changed_records(&export, header_ids.pool, header_ids.dataset)
                 .map_err(|error| format!("VFSSEND2 export failed: {error}"))
         }

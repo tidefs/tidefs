@@ -64,3 +64,22 @@ End Admission.
 Print Assumptions stream_requires_exact_authorized_base.
 Print Assumptions missing_or_ambiguous_never_exports.
 Print Assumptions failed_verification_never_substitutes_a_root.
+
+(* CLI syntax admission precedes source discovery; the codec supplies
+   a key only after checking its exact length and hexadecimal digits. *)
+Definition admit_send_mode (incremental : bool) (decoded : option identity)
+    : option (option identity) :=
+  if incremental then option_map Some decoded else Some None.
+
+Definition discover_send_source {result : Type} (incremental : bool)
+    (decoded : option identity) (discover : option identity -> result) :=
+  option_map discover (admit_send_mode incremental decoded).
+
+Theorem missing_or_invalid_key_never_discovers_source {result : Type}
+    (discover : option identity -> result) :
+  discover_send_source true None discover = None.
+Proof. reflexivity. Qed.
+
+Theorem syntax_admission_preserves_exact_key key :
+  admit_send_mode true (Some key) = Some (Some key).
+Proof. reflexivity. Qed.
