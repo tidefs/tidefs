@@ -25652,9 +25652,11 @@ dataset identity; never read the same-named root snapshot on a miss. Preserve
 same-mount output writes and the bare `POOL@SNAP` route. No changes to offline
 extraction or routing of other commands.
 
-**Taken — session e384, unique live owner for name-only snapshot holds.**
-Refuse `snapshot hold`, `release`, and `holds` when two reachable Pools
-share a name. Keep explicit-member and legacy backing paths unchanged.
+**Name-only snapshot holds require a unique live Pool.** Linux reproduced
+`snapshot holds` listing one of two same-name Pools. Listing, placing, and
+releasing holds now refuse that ambiguity without changing either count.
+Explicit members still select their Pool. When one owner remains, name-only
+operations work again and do not change the exported Pool.
 
 **Recover one file from an exported filesystem snapshot without mounting.**
 With `snapshot extract POOL/FILESYSTEM@SNAP PATH --devices MEMBER...`, Linux
