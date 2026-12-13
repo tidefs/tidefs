@@ -9919,6 +9919,20 @@ fn explicit_dataset_commands_refuse_disagreeing_labels_before_owner_routing() {
     let fingerprints = || copies.each_ref().map(|path| {
         blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize()
     });
+    #[cfg(feature = "block-volume")]
+    let attach = |paths: [&Path; 2]| {
+        // A missing volume cannot publish a disk even on a ublk-capable host.
+        ctl().args(["block", "attach", &format!("{}/missing", pool.name), "--devices"])
+            .args(paths).output().unwrap()
+    };
+    #[cfg(feature = "block-volume")]
+    let refuse_attach = |reason: &str, paths: [&Path; 2]| {
+        let output = attach(paths);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(reason) && !error.contains("live owner for imported pool"), "block attach: {reason}: {output:?}");
+    };
     let refuse = |reason: &str, paths: [&Path; 2]| {
         let hashes = fingerprints();
         for output in [
@@ -9931,6 +9945,8 @@ fn explicit_dataset_commands_refuse_disagreeing_labels_before_owner_routing() {
             assert_eq!(report["ok"], false, "{report}");
             assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
         }
+        #[cfg(feature = "block-volume")]
+        refuse_attach(reason, paths);
         assert_eq!(json(&mut list())["items"], before);
         assert_eq!(fs::read(&claim).unwrap(), held);
         assert_eq!(fingerprints(), hashes);
@@ -9973,7 +9989,20 @@ fn explicit_dataset_commands_refuse_disagreeing_labels_before_owner_routing() {
     json(create().args(["--devices"]).args(members));
     let exact = json(list().args(["--devices"]).args(members));
     assert!(exact["items"].as_array().unwrap().iter().any(|row| row["name"] == volume));
+    #[cfg(feature = "block-volume")]
+    {
+        let valid = attach(members);
+        assert_eq!(valid.status.code(), Some(1), "{valid:?}");
+        assert!(String::from_utf8_lossy(&valid.stderr).contains("live owner for imported pool"), "{valid:?}");
+    }
     pool.export();
+    #[cfg(feature = "block-volume")]
+    {
+        let hashes = fingerprints();
+        refuse_attach("pool_lifecycle_v1", copied);
+        assert_eq!(fingerprints(), hashes);
+        assert!(!claim.exists());
+    }
 }
 
 #[test]
