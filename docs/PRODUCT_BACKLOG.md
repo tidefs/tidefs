@@ -12140,6 +12140,17 @@ not authenticate maps or reserve capacity.
 
 ### Local filesystem: repeat the source-tree gate
 
+**Linux 7.3.8 default FUSE extraction.** The
+[full-archive diagnosis](../validation/source-tree-slice/linux-7.3.8-close-profile.md)
+measured 446 s for all 102,395 paths and verified the complete live tree
+twice. A separate trace spent 152 s in about 96,000 member sync calls
+inside ordinary close. On a 32,768-file prefix, 15 writes took 8.94 s
+between them. Dispatcher stacks put work in the admission-triggered
+checkpoint for prior mutations. The bounded manifest-update work owns
+that cost; it does not remove the per-close wait. The reported missing
+directory did not reproduce on the fresh Pool. Export refused after
+detach, so this is not a recovery or OpenZFS result.
+
 **Taken — session three, wide directory and multi-GiB mounted scale:** use
 ordinary Linux FUSE on a fresh raw loop member. Measure 200,000 entries in
 one directory plus at least 2 GiB of exact file data against same-host
