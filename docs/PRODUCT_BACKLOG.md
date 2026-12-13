@@ -29882,9 +29882,16 @@ On stock `2e8ed2e8c`, both 256 MiB first fills accepted 257,556,480
 bytes and 61 complete files. Each profile completed two overlapping named
 flushes, then the third direct write refused with `ENOSPC`. The second
 FUSE copy completed only 33 files: 182,845,440 bytes in Strict and
-179,306,496 in Writeback. The committed files, metadata, guard, and whole
-volume matched after owner loss. This is safe refusal, not usable refill.
-Matched fixture/source/log archive SHA-256: `7472dd0a08009420254f27cfef1ef0c6ec5562ad155d4e608ecdc015afd82dfb`.
+179,306,496 in Writeback. The first runner stopped without a cold check
+when its overlapping writer refused. A separate repeat on the same CLI
+killed the owner after syncing the files each copy accepted. Both profiles
+again stopped at the third block write. The refills completed 36 files in
+Strict and 31 in Writeback; all acknowledged bytes matched after owner
+loss, including the whole volume on a fresh block attachment and the files,
+metadata, and guard through read-only FUSE. Read-only FUSE left the member
+unchanged. This is safe refusal, not usable refill.
+Original fixture/source/log SHA-256: `7472dd0a08009420254f27cfef1ef0c6ec5562ad155d4e608ecdc015afd82dfb`.
+Repeat with cold verification: `0cf066a1379fc082cf2e55797387f8cfba8e90b36ad9420815fd7ab4e69cb2fb`.
 
 The private placement trial used detached bodies for the joined refill
 but still priced and wrote full Store frames for the separate first-fill
