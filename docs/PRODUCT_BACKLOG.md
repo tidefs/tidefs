@@ -14448,9 +14448,11 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
-**Taken — snajpagent, trial one admitted mounted overwrite with selected debt.**
-Use a private writable singleton and hold row credit through ordinary
-file sync. Refuse other mutators and test exact recovery after owner cuts.
+**One private mounted overwrite held debt credit through `fsync`.**
+A [Linux FUSE trial](design/foreground-storage-redesign.md#trial-one-mounted-overwrite-with-selected-debt)
+recovered exact file bytes and debt on both sides of selection. A full
+batch refused the write before accepting data, and damage refused `fsync`.
+The runtime remains off master; sustained admission and performance are open.
 
 **One private checkpoint selected filesystem metadata and reclaim debt together.**
 The [coupled checkpoint trial](design/foreground-storage-redesign.md#trial-coupled-filesystem-metadata-and-debt)

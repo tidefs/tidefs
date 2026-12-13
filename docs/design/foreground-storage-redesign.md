@@ -689,6 +689,45 @@ trial Pool. Test process cuts, live damage refusal and writable reopen.
 | Mounted and focused reclaim checks | `18e41427d0cd8a504e154ab5956f7436fce3cb9f452e8daf94eae5a5b0941a8b` |
 | Rocq fold and admission checks | `fc446b26fbe56184e9f3f8d249de2aba2eae41ba67740f9025bd8d85b83c85b9` |
 
+#### Trial one mounted overwrite with selected debt
+
+On a disposable raw singleton, an ordinary Linux FUSE `pwrite` replaced
+an existing 8 KiB file. The trial reserved room in the active batch before
+accepting dirty bytes. It counted objects in the authenticated predecessor
+manifest, its bootstrap objects, and the typed filesystem root. The
+writer held that row quote until `fsync`. The existing buffered write path
+still managed data capacity, and the Pool priced the selecting checkpoint.
+
+| Test | Result |
+| --- | --- |
+| Kill the owner after `pwrite` and before `fsync` | Original bytes and zero active rows on cold reopen |
+| Kill the owner after `fsync` | Replacement bytes and seven active rows from one Pool selection |
+| Write with 64 active rows | `ENOSPC`, unchanged live bytes and member image |
+| Damage a selected base page after accepting the write | `fsync` returned `EIO` without changing the member image; restoring the page let `fsync` select the replacement and seven rows |
+
+Read-only FUSE served the exact bytes after each cut. The fixture compared
+recovered debt keys, families, and deltas against the authenticated
+predecessor and successor, and checked the selected Pool generation.
+A second uncommitted write and unlink also refused. Ordinary writable
+import without the trial opt-in stayed fenced.
+
+The trial restricts admission to one outstanding whole-file overwrite of
+one allocated chunk. It skips derivative commit work and maintenance, and
+it does not establish a physical-space guarantee for the whole operation.
+It checks the selected reclaim graph on the foreground path. Before
+promoting the design, bound that validation work, fund the physical
+checkpoint and maintenance turns, and prove repeated overwrites can make
+progress without spending another writer's grant. The owner cuts are not
+power-loss tests. No matched performance result is claimed.
+
+| Input | Revision or SHA-256 |
+| --- | --- |
+| Experiment and runner | `93a9c346f510bb1fb11af1c242f9d61334b773f2` |
+| Linux CLI | `1a836de8afb1e6eafb699f03bc0af843cf01eba05a05a46ce522f1864fefa1de` |
+| Linux fixture | `4bf2130d06077b46b5cff372d1289b8bc92570931e51bb1f08b803b320e42aee` |
+| Mounted and focused reclaim checks | `49bcc798fff99fbf564ca88ed7b476519c6b7312cec0d9e0371733226815753b` |
+| Rocq row and selection model | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
+
 #### Preserve file-sync damage refusal
 
 Keep the current foreground check. In the [mounted damage trial](../PRODUCT_BACKLOG.md#reclaim-page-damage-trial),
