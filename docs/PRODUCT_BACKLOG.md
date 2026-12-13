@@ -21021,6 +21021,11 @@ Warm reads sent no RoCE payload, and losing the majority still refused
 reads. The sink-only trace stays on `experiment/peer-miss-sink-phases`
 at `tidefs/tidefs@6b511d161`. No runtime or cache-budget change landed.
 
+**Taken — Pool cache delivery:** retest the experimental per-dataset peer
+RAM cap against the current Linux ublk carrier. Keep the existing fresh
+read checks and exact committed grant return. Do not change source or
+voter transport. Keep the cap experimental unless competitive gates pass.
+
 **Not qualified — current managed ublk cache against kernel RBD.** Three
 alternating pairs completed on the same nested Linux host with the same
 4 KiB QD1 direct-read consumer and equal 2 GiB member/OSD images. In
