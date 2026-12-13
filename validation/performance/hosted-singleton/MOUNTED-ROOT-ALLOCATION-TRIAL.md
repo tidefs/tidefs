@@ -296,3 +296,25 @@ and matched OpenZFS performance remain unverified for this path.
 | Linux CLI | `0f6caee6cd6a3d1483f25e68f36b19d937a88f802a40542362084721f8e924f9` |
 | Instrumented WRITE provider | `0db9afdb835bc74f49ad49d3eee0469978f6978d8d67be1b74a4df4dc718ff72` |
 | Linux runner | `052978ab59f1313db4e0b43cdd3c78d7c05806fa4ad69bd62c7acdaa55f5b2cf` |
+
+#### Timeout and interruption at write ingress
+
+Run `--write-ingress timeout` and `--write-ingress interrupt`. Both cases
+first completed B's `fsync` while the worker still held A. A timed-out
+`write` returned `EIO` without changing B's selected root. After owner
+loss, import still refused until A's worker released custody. In the
+interrupt case, the worker returned its result and A's write returned
+`EINTR` without selection. Read-only reopen verified B and the guard, and
+A remained empty in both cases.
+
+Same-inode namespace and metadata changes remain unqualified. The separate
+`chmod` and `rename` probes returned `EIO` while A was held, rather than
+completing the metadata change and then rejecting A's stale body. Keep
+that race outside the passing matrix.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Ingress runner with timeout and interrupt | `d77ea2848c472c107d6ac667e3e8a6b69da15adf60b253107c78d778ce050e1a` |
+| Linux ingress regression log | `f1eff2ef7b9e36834b0bacbefd703cab7cd6deeda7426aced01ab08c4940e57a` |
+| Linux `chmod` probe log | `325a37c178db5169b50e3914ab37fdf6b5e848d0efca1737a6b97d0a2700a7cc` |
+| Linux rename probe log | `45afebb588b5e7e18a32618a4a7745af80929b01c96868c9c80d7253b9147e99` |

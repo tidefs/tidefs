@@ -64,17 +64,37 @@ if len(sys.argv) == 3 and sys.argv[1] == '--write-actor':
         print('synced', flush=True)
     sys.exit(0)
 
-if len(sys.argv) == 4 and sys.argv[1] == '--ingress-actor':
+if len(sys.argv) == 5 and sys.argv[1] == '--ingress-actor':
+    import ctypes
+    mode = sys.argv[4]
+    disconnected = (errno.ENOTCONN, errno.ECONNABORTED, errno.EIO)
+    if mode == 'interrupt':
+        import signal
+        signal.signal(signal.SIGUSR1, lambda *_: None)
+        signal.siginterrupt(signal.SIGUSR1, True)
     fd = os.open(sys.argv[2], os.O_RDWR)
     try:
         data = hashlib.shake_256(sys.argv[3].encode()).digest(128 << 10)
         print('issued', flush=True)
-        assert os.write(fd, data) == len(data)
+        write = ctypes.CDLL(None, use_errno=True).write
+        write.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t]
+        write.restype = ctypes.c_ssize_t
+        count = write(fd, data, len(data))
+        if count == -1:
+            error = ctypes.get_errno()
+            expected = {'owner-loss': disconnected, 'timeout': (errno.EIO,), 'interrupt': (errno.EINTR,)}
+            assert error in expected.get(mode, ()), (mode, error)
+            print(f'error {errno.errorcode[error]}', flush=True)
+            sys.exit(1)
+        assert count == len(data), count
         print('written', flush=True)
         os.fsync(fd)
         print('synced', flush=True)
     finally:
-        os.close(fd)
+        try:
+            os.close(fd)
+        except OSError as error:
+            assert mode in ('timeout', 'owner-loss') and error.errno in disconnected, error
     sys.exit(0)
 
 parser = argparse.ArgumentParser(description="Exercise exact slot turnover on disposable FUSE media.")
@@ -86,7 +106,7 @@ cases.add_argument('--scrub', action='store_true')
 cases.add_argument('--held-read', choices=['stale', 'timeout'])
 cases.add_argument('--read-width', type=int, choices=[1, 2])
 cases.add_argument('--held-write', choices=['success', 'owner-loss', 'timeout'])
-cases.add_argument('--write-ingress', choices=['width-one', 'success', 'owner-loss'])
+cases.add_argument('--write-ingress', choices=['width-one', 'success', 'owner-loss', 'timeout', 'interrupt'])
 parser.add_argument('--provider', type=Path)
 parser.add_argument('--shim', type=Path)
 args = parser.parse_args()
@@ -296,13 +316,13 @@ def hosted_ingress(first, A, B, C):
             assert process.poll() is None and time.monotonic() < deadline, 'provider rendezvous timed out'
             time.sleep(.005)
 
-    def line(process, expected):
-        assert select([process.stdout], [], [], 3)[0], expected
+    def line(process, expected, timeout=3):
+        assert select([process.stdout], [], [], timeout)[0], expected
         line = process.stdout.readline().strip()
         assert line == expected, (expected, line, process.poll())
 
-    def actor(path, tag):
-        return sp.Popen([sys.executable, __file__, '--ingress-actor', path, tag], stdout=sp.PIPE, bufsize=0)
+    def actor(path, tag, mode='success'):
+        return sp.Popen([sys.executable, __file__, '--ingress-actor', path, tag, mode], stdout=sp.PIPE, bufsize=0)
 
     def selectors():
         with member.open('rb') as f:
@@ -323,7 +343,7 @@ def hosted_ingress(first, A, B, C):
         mount('hosted-ingress')
         baseline = selectors()
         waiting = Path(f'/sys/fs/fuse/connections/{os.minor(point.stat().st_dev)}/waiting')
-        a = actor(point / 'target', 'b')
+        a = actor(point / 'target', 'b', args.write_ingress)
         line(a, b'issued')
         until(lambda: held.is_file() and held.stat().st_size != 0, a)
         assert int(held.read_text()) == a_offset and locations(B) == [] and selectors() == baseline
@@ -346,12 +366,17 @@ def hosted_ingress(first, A, B, C):
             print('width=2: B fsync selected its own slot before A write replied', a_offset, b_offset, flush=True)
         else:
             print('width=1: B waited at the shared worker queue until A was released', flush=True)
-        if args.write_ingress == 'owner-loss':
+        if args.write_ingress in ('owner-loss', 'timeout'):
             selected_b = selectors()
+            if args.write_ingress == 'timeout':
+                line(a, b'error EIO', timeout=7)
+                assert a.wait(timeout=5) == 1 and locations(B) == [] and selectors() == selected_b
+                print('ingress WRITE timed out; B selection unchanged', flush=True)
             owner.kill()
             assert owner.wait(timeout=5) == -9
             owner = None
-            assert a.wait(timeout=5) != 0 and b'written' not in a.stdout.read()
+            if args.write_ingress == 'owner-loss':
+                assert a.wait(timeout=5) == 1 and a.stdout.read().startswith(b'error ')
             if mounted():
                 sp.run(['umount', '--lazy', '--no-canonicalize', point], timeout=10, check=True)
             takeover = sp.run([cli, 'pool', 'import', name, '--foreground', '--no-mount',
@@ -360,6 +385,16 @@ def hosted_ingress(first, A, B, C):
             os.write(gate, b'g')
             until(lambda: bool(locations(B)), worker)
             assert selectors() == selected_b
+        elif args.write_ingress == 'interrupt':
+            import signal
+            a.send_signal(signal.SIGUSR1)
+            time.sleep(.2)
+            os.write(gate, b'g')
+            line(a, b'error EINTR')
+            assert a.wait(timeout=5) == 1 and locations(B)[0][0] == a_offset
+            assert (point / 'target').read_bytes() == b''
+            print('interrupted ingress returned EINTR; the transferred body remained unselected', flush=True)
+            export()
         else:
             if width == '2':
                 os.write(gate, b'g')
@@ -371,7 +406,7 @@ def hosted_ingress(first, A, B, C):
         del env['TIDEFS_EXPERIMENT_HOST_APPEND_WRITE'], env['TIDEFS_QA_DETACHED_WRITE_INGRESS']
         mount('ingress-reopen', '--read-only')
         assert (point / 'file').read_bytes() == A
-        assert (point / 'target').read_bytes() == (b'' if args.write_ingress == 'owner-loss' else B)
+        assert (point / 'target').read_bytes() == (b'' if args.write_ingress in ('owner-loss', 'timeout', 'interrupt') else B)
         assert (point / 'other').read_bytes() == C
         export()
         print('exact cold root and payloads:', args.write_ingress, flush=True)
