@@ -3079,9 +3079,12 @@ Linux CLI checks cover missing devices, blank members, and members of another
 Pool. The command exits nonzero without reporting a ready owner or changing
 the media. Text diagnostics, headless import, and owner-loss recovery still work.
 
-**Taken — snajpagent bb61, exact mountpoint paths before Pool import reuse.**
-Refuse a mountpoint that cannot be sent unchanged to the live owner. Verify
-that it cannot be confused with a path containing the replacement character.
+**Pool import checks the exact mountpoint before reusing a live owner.**
+On Linux, a path containing invalid UTF-8 bytes used to match a different
+directory whose name contained the Unicode replacement character. Import
+now refuses the unrepresentable path without an owner receipt. The exact
+valid path still reuses the owner, and the mounted file survives export
+and reimport.
 
 **Userspace Pool import refuses unsupported options before owner reuse.**
 Previously, a running owner reported success despite a custom lock directory
