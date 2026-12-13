@@ -4051,10 +4051,13 @@ rows regardless of input order, released the claim, and left each image
 unchanged. Retrying with the exact roster returned the same inventory. The
 receipt policy, writable admission and mounted routing are unchanged.
 
-**Taken — snajpagent deeb, overlapping member ranges before ordinary dataset operations.**
-Check the explicit members before routing filesystem and volume mutation
-or property requests through the shared dataset route. Keep dataset listing,
-snapshot commands, and Pool property commands in their separate slices.
+**Ordinary dataset operations refuse overlapping explicit member ranges.**
+On Linux, `filesystem get` and `volume create` previously reached the live
+owner through either order of overlapping loop windows. They now refuse
+both orders without changing the catalog, claim, synced file, or overlapping
+input image. Name-only and disjoint property reads still agree, and creation
+on the exact roster survives export. This checks stable Linux loop ranges,
+not concurrent privileged remapping.
 
 **Ordinary snapshot commands refuse unused paths before owner routing.**
 On Linux, `snapshot list` previously returned the mounted inventory despite
