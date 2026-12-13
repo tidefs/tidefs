@@ -2493,6 +2493,12 @@ The tested code and fixture are unchanged in the landing series ending at
 
 ## Operator acceptance
 
+**Taken — snajpagent deeb, `pool set` assignment admission.** Reject
+malformed, unknown, and locally invalid assignments before `tidefsctl pool
+set --devices` opens writable authority. Verify that refusals cannot publish
+the initial filesystem or change fresh exported member bytes. Preserve live
+owner and valid property semantics; offline ownership changes are separate.
+
 **Local Pool discovery distinguishes unreadable labels from blank media.**
 On Linux `6.8.0-147-generic`, the previous `pool scan --devices` printed
 `no label` and exited successfully after an injected read error. The fixed
