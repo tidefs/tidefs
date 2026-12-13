@@ -1506,10 +1506,13 @@ fn offline_filesystem_upgrade_targets_a_named_only_pool() {
         assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
     };
     refused(list("root"), "existing canonical filesystem root");
-    let digest = || {
-        blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize()
+    let member_state = || {
+        let file = File::open(&pool.member).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        let digest = blake3::Hasher::new().update_reader(file).unwrap().finalize();
+        (digest, modified)
     };
-    let before = digest();
+    let before = member_state();
     refused(upgrade().env(KEY, "43".repeat(32)).output().unwrap(), "authentication");
     let members = std::slice::from_ref(&pool.member);
     let entries = tidefs_pool_scan::scan_labels(members).unwrap();
@@ -1518,10 +1521,11 @@ fn offline_filesystem_upgrade_targets_a_named_only_pool() {
         members, Path::new("/run/tidefs/import"), config.pool_uuid,
         |_| refused(upgrade().output().unwrap(), "no reachable live owner interface"),
     ).unwrap();
-    assert_eq!(digest(), before);
+    assert_eq!(member_state(), before);
     assert_eq!(success(list("selected")), selected);
     let reopened = success(upgrade().output().unwrap());
     assert!(String::from_utf8_lossy(&reopened).contains("are already enabled"), "{reopened:?}");
+    assert_eq!(member_state(), before, "repeat upgrade must not write the member");
     assert_eq!(json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member))["state"],
         "EXPORTED");
 }
