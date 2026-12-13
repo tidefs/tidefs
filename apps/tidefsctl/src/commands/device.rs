@@ -11,9 +11,10 @@
 //! object-store evacuation arguments fail closed instead of acting as operator
 //! pool media.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
+use tidefs_vfs_engine::LivePoolAdminArg;
 
 /// Device management subcommands.
 #[derive(Subcommand, Debug)]
@@ -164,15 +165,11 @@ pub fn handle_device(cmd: DeviceCommand) {
                 super::live_owner::live_admin_args([
                     (
                         "old_device_path",
-                        tidefs_vfs_engine::LivePoolAdminArg::String(
-                            old_device_path.display().to_string(),
-                        ),
+                        device_path_arg_or_exit(&old_device_path, "replace", &pool_name, json),
                     ),
                     (
                         "new_device_path",
-                        tidefs_vfs_engine::LivePoolAdminArg::String(
-                            new_device_path.display().to_string(),
-                        ),
+                        device_path_arg_or_exit(&new_device_path, "replace", &pool_name, json),
                     ),
                 ]),
             );
@@ -237,14 +234,34 @@ pub fn handle_device(cmd: DeviceCommand) {
                     ),
                     (
                         "new_device_path",
-                        tidefs_vfs_engine::LivePoolAdminArg::String(
-                            new_device_path.display().to_string(),
-                        ),
+                        device_path_arg_or_exit(&new_device_path, "rebuild", &pool_name, json),
                     ),
                 ]),
             );
         }
     }
+}
+
+// Owner requests carry paths as strings. Never route a different path by
+// substituting bytes that the protocol cannot represent.
+fn device_path_arg(path: &Path) -> Result<LivePoolAdminArg, String> {
+    path.to_str()
+        .map(|exact| LivePoolAdminArg::String(exact.to_owned()))
+        .ok_or_else(|| format!("non-UTF-8 device path {path:?} cannot be sent to a live owner"))
+}
+
+fn device_path_arg_or_exit(path: &Path, operation: &str, pool: &str, json: bool) -> LivePoolAdminArg {
+    device_path_arg(path).unwrap_or_else(|error| {
+        if json {
+            println!("{}", serde_json::json!({
+                "ok": false, "command": "device", "operation": operation,
+                "pool_name": pool, "error": error,
+            }));
+        } else {
+            eprintln!("tidefsctl device {operation}: {error}");
+        }
+        std::process::exit(1);
+    })
 }
 
 fn route_administrative_state(
@@ -297,10 +314,7 @@ fn handle_remove(
         pool_name,
         false,
         super::live_owner::live_admin_args([
-            (
-                "device_path",
-                tidefs_vfs_engine::LivePoolAdminArg::String(device_path.display().to_string()),
-            ),
+            ("device_path", device_path_arg(device_path)?),
             ("force", tidefs_vfs_engine::LivePoolAdminArg::Bool(false)),
         ]),
     );

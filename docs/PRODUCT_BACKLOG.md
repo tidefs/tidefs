@@ -2934,10 +2934,13 @@ copies produced no inventory rows or media changes. Repair, selection,
 and the base-label fallback rules are unchanged; these checks used
 synthetic checksum damage on development files.
 
-**Taken — snajpagent ba0690, exact device mutation path arguments.**
-Refuse non-UTF-8 member paths in `device remove`, `device replace`, and
-`device rebuild` before live owner routing. Verify that the CLI never
-substitutes path bytes and that exact UTF-8 paths can still be routed.
+**Device mutations reject paths the live-owner protocol cannot represent.**
+On Linux, `device remove` previously substituted an invalid byte before
+looking up the owner. Remove, both replace operands, and rebuild now reject
+non-UTF-8 paths before owner lookup, leaving the two distinct test files
+unchanged. Live remove, replace, and rebuild still pass. The replace test
+reopened the Pool using an exact UTF-8 path containing the literal replacement
+character. The protocol is unchanged and does not carry arbitrary path bytes.
 
 **Local Pool discovery reports malformed base label fields.** The previous
 Linux CLI reported `no label` when both V1 copies had an invalid Pool state.

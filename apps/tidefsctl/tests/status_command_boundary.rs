@@ -438,6 +438,51 @@ fn no_owner_status_json_is_a_machine_refusal() {
 }
 
 #[test]
+fn device_mutation_refuses_unrepresentable_paths_before_owner_lookup() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let original = fixture.path().join(OsStr::from_bytes(b"member-\xff.img"));
+    let collision = fixture.path().join("member-\u{fffd}.img");
+    fs::write(&original, b"original").unwrap();
+    fs::write(&collision, b"distinct file").unwrap();
+    let pool = format!("exact-device-path-{}", std::process::id());
+    let guid = OsStr::new("00000000000000000000000000000001");
+    for (operation, paths) in [
+        ("remove", vec![original.as_os_str()]),
+        ("replace", vec![original.as_os_str(), collision.as_os_str()]),
+        ("replace", vec![collision.as_os_str(), original.as_os_str()]),
+        ("rebuild", vec![guid, original.as_os_str()]),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command.args(["device", operation, &pool]).args(paths);
+        if operation != "remove" {
+            command.arg("--json");
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let error = if operation == "remove" {
+            assert!(output.stdout.is_empty(), "{output:?}");
+            String::from_utf8(output.stderr).unwrap()
+        } else {
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert_eq!(report["command"], "device", "{report}");
+            assert_eq!(report["operation"], operation, "{report}");
+            assert_eq!(report["pool_name"], pool, "{report}");
+            assert!(report.get("source:status").is_none(), "{report}");
+            report["error"].as_str().unwrap().to_owned()
+        };
+        assert!(error.contains("non-UTF-8 device path"), "{error}");
+        assert!(error.to_lowercase().contains(r"member-\xff.img"), "{error}");
+    }
+    assert_eq!(fs::read(&original).unwrap(), b"original");
+    assert_eq!(fs::read(&collision).unwrap(), b"distinct file");
+}
+
+#[test]
 fn no_owner_device_replace_json_refuses_without_touching_paths() {
     let pool_name = format!(
         "replace-no-owner-{}-{}",
@@ -1125,7 +1170,7 @@ fn live_device_replace_cli_rebuilds_and_reimports() {
         fixture.path().join("member-0.img"),
         fixture.path().join("member-1.img"),
     ];
-    let replacement = fixture.path().join("replacement.img");
+    let replacement = fixture.path().join("replacement-\u{fffd}.img");
     fs::create_dir_all(&metadata_dir).expect("create Pool metadata directory");
     for device in devices.iter().chain(std::iter::once(&replacement)) {
         File::create(device)
