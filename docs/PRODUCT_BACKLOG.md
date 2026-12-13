@@ -2628,6 +2628,11 @@ roster. A Linux CLI check verified the configured value before and after the
 claim, refusal without partial output while it was held, and unchanged member
 bytes. Filesystem authentication, live routing, and the setter are unchanged.
 
+**Taken — snajpagent 065d, offline filesystem property reads.** Keep
+`filesystem get` and `filesystem list-props` under the exact exported
+read-only roster and import claim. Verify live routing and refusal with no
+owner endpoint; leave volume properties and all setters outside this slice.
+
 **Taken — snajpagent 841f, exact Pool identity during offline export.**
 Carry the UUID chosen by `tidefsctl pool export --devices` into the offline
 claim and opened-label admission. Refuse mismatched media before any export
