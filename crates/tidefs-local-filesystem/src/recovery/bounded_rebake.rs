@@ -269,6 +269,30 @@ impl PreparedChunkMove {
         self.credit.reads
     }
 
+    /// Nominations only, from the checked inline predecessor. Selection and
+    /// ordinary reachability checks must still precede any retirement.
+    pub(crate) fn displaced_objects(&self) -> Result<BTreeMap<ObjectKey, crate::ReclaimQueueFamily>> {
+        use crate::ReclaimQueueFamily::{Extent, FilesystemMetadata};
+        if !self.checked_predecessor {
+            return Err(refuse("retirement nominations require a checked predecessor graph"));
+        }
+        let prior = &self.predecessor;
+        let keyspace = FilesystemObjectKeyspace::new(self.source.dataset_id);
+        let tx = prior.root.transaction_id;
+        let mut keys = BTreeMap::from([
+            (self.old_key, Extent),
+            (prior.entries[prior.file_span.start].object_key, Extent),
+            (prior.entries[prior.file_span.end - 1].object_key, FilesystemMetadata),
+            (keyspace.transaction_superblock(tx), FilesystemMetadata),
+            (keyspace.transaction_manifest(tx), FilesystemMetadata),
+            (self.source.object_key, FilesystemMetadata),
+        ]);
+        keys.extend(prior.snapshots.iter().map(|(pos, _, _)| {
+            (prior.entries[*pos].object_key, FilesystemMetadata)
+        }));
+        Ok(keys)
+    }
+
     /// Admit the first write on the retained exported singleton. A present
     /// replay head requires ordinary recovery, even if its entries might
     /// already be covered. Then price the exact successor encodings.

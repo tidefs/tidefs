@@ -370,6 +370,21 @@ The loop case and file-backed signed suite ran at
 19 cases; the injected staging-barrier case was not run. Log SHA-256:
 `06321ca8c445e7ae8f45c8e1923d86c902f06dfbd57fc284f6579943677b9819`.
 
+## Identify the objects displaced by a move
+
+On a fresh 64 MiB Linux loop member, the funded exported move nominated
+the old chunk, layout and replaced metadata from its checked predecessor
+without extra member operations. The test read both authenticated graphs
+independently, with the successor read after cold reopen. Their exact
+key difference matched the nominations, including object families. The
+inherited chunk stayed in both graphs. The snapshot root and sparse file
+were unchanged. This test did not select reclaim debt or retire objects.
+
+The loop case and file-backed signed suite ran at
+`tidefs/tidefs@90f80c911` with the test changes applied. The suite passed
+19 cases; the injected staging-barrier case was not run. Log SHA-256:
+`00c1655b56209fb554447260a0116339077c0620102d882bfe87bdba41fd4df8`.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.

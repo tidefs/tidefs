@@ -343,26 +343,36 @@ identical existing obligation once and refuse a conflicting row. The
 delta supplies candidates, never permission to delete.
 
 Keep preparation bounded by the changed keys and queue depth, not the
-number of outstanding obligations. The present flat index rows contain
+number of outstanding obligations. This bounds queue updates, not the
+read coverage of an acknowledgment. The present flat index rows contain
 counts and digests, but no key bounds. An index digest alone cannot route
 an insertion. Replace that index in place with a copy-on-write keyed page
 tree; keep its single per-dataset reference in the Pool root. Share the
 reader and writer with ordinary reclaim. Authenticate internal child
 references and leaf ranges so insertion can read and replace only paths
-for changed keys, preserving all other subtrees by reference. Route by
-fixed prefixes of the existing 32-byte object key. Keep small queues in
-one leaf, split full leaves, and compress unary paths to avoid page chains
-for keys with a long common prefix. Reject overlapping child ranges or
-inconsistent prefixes. Bound depth, node sizes, splits, total reads and
-writes, and bytes before issue. Unchanged subtree references keep their
-prior authority; a bounded update does not scrub their descendants or
-repair preexisting damage.
+for changed keys, preserving all other subtrees by reference. Use packed
+ordered leaves split by occupancy over the full 32-byte key, with bounded
+internal separator pages. Do not assign a leaf to every occupied prefix:
+the [idle turnover trial](foreground-storage-redesign.md#trial-idle-debt-turnover-on-a-mounted-singleton)
+needed 91–92 pages for 113 rows. Reject overlapping ranges and verify
+the visited child's bounds against its parent. Bound depth, node sizes,
+splits, total reads and writes, and bytes before issue.
 Use the same routing and page rules for insertion and acknowledgement;
 do not add a second rebake queue, a whole-queue clone, or a full scan under
 exclusive release admission. An absent queue starts empty only if there
 is no active inline queue. If an inline queue is still the selected
 authority, convert it through ordinary reclaim under its own bound before
 admitting the move; never select a tree that drops inline debt.
+
+A checked path or unchanged birth does not show that an unread page is
+healthy. Keep the [fresh damage check](foreground-storage-redesign.md#preserve-file-sync-damage-refusal)
+for mounted `fsync`: a candidate that skipped inherited pages acknowledged
+a write and then refused both reopen modes. Require the exported selector
+to preserve that fail-closed behavior too. Until an equivalent check is
+demonstrated, validate every selected queue page the successor depends on
+within an explicit grant before the marker, and refuse if that coverage
+does not fit. Do not count this separate validation as bounded path work
+or move it behind acknowledgment.
 
 Bind the candidate update to the exact captured Pool root, prior queue
 reference, and checked path receipts. A changed capture refuses without
@@ -414,9 +424,11 @@ pairs. A short queue-path credit or a stale receipt must not reserve
 generations. Verify prior and new rows exactly, reject retirement while
 retained, release the snapshot and verify ordinary retirement with current
 bytes intact. Compare narrow and wide queues with the same changed paths,
-and exercise an additional split. Reject the design if reads or writes
-grow with untouched queue width, if cuts lose debt, or if reclaim can
-free anything still reachable. Qualification also
+and exercise an additional split. Report mandatory validation separately
+from path update reads and writes. Flip a byte in an inherited page and
+require refusal before the marker. Reject the design if path work grows
+with untouched queue width, if cuts lose debt, or if reclaim can free
+anything still reachable. Qualification also
 requires demonstrating cleanup of abandoned staging and measuring
 exclusive downtime separately from steady-state retirement cost. No
 operator or mounted path is enabled by this design.

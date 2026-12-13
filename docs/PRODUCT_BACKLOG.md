@@ -23407,10 +23407,11 @@ uses keyed paths in the existing queue and one Pool selection for the
 new filesystem root and debt. Implement and test the paired cold-cut
 behavior before enabling an operator caller.
 
-**Taken — snajpagent, verify the displaced-object set for exported rebake.**
-Compare the edge delta from the one-chunk encoder with the authenticated
-graphs observed before and after the exported Linux fixture. Do not change
-queue selection, retirement, or the mounted file-sync damage contract.
+**The exported rebake fixture identifies its displaced objects.**
+On a Linux loop member, nominations from the checked predecessor matched
+the exact difference between the authenticated roots across cold reopen.
+No queue entry was selected and no object was retired. The queue design
+now requires packed full-key pages and retains fresh damage checks.
 
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only

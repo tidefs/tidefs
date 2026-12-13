@@ -2813,6 +2813,31 @@ mod prior_manifest_tests {
             let labels = label_copies(&devices[0]);
             let held = dir.path().join("retained.img");
             let file_backed = std::env::var_os("TIDEFS_TEST_SIGNED_REBAKE_MEMBER").is_none();
+            // Independent oracle: rebuild the edges from the strict reader,
+            // not the encoder's list of changed rows.
+            let selected_edges = |runtime: &PoolRuntime| {
+                use crate::ReclaimQueueFamily::{Extent, FilesystemMetadata};
+                use TransactionManifestObjectRole::{VersionedContent, VersionedContentChunk};
+                let reference = runtime.dataset_root(id).unwrap();
+                let root = decode_root_commit(&runtime.load_dataset_root(id, DatasetRootKind::Filesystem).unwrap()).unwrap();
+                let (_, manifest, pages) = crate::recovery::read_pool_authenticated_transaction_manifest(
+                    runtime.pool(), &root, auth, keyspace,
+                ).unwrap();
+                let mut keys = BTreeMap::from([
+                    (reference.object_key, FilesystemMetadata),
+                    (keyspace.transaction_manifest(root.transaction_id), FilesystemMetadata),
+                ]);
+                keys.extend(pages.into_iter().map(|key| (key, FilesystemMetadata)));
+                keys.extend(manifest.entries.into_iter().map(|row| {
+                    let family = match row.role {
+                        VersionedContent | VersionedContentChunk => Extent,
+                        _ => FilesystemMetadata,
+                    };
+                    (row.object_key, family)
+                }));
+                keys
+            };
+            let mut retirement_check = None;
             let result = with_exported_singleton_rebake(&devices[0], &locks, pool_guid, dir.path(), &options, |pool| {
                 assert!(pool.is_offline_rebake());
                 assert!(pool.export().is_err(), "offline rebake must not rewrite labels");
@@ -2897,6 +2922,14 @@ mod prior_manifest_tests {
                     return old_reference;
                 }
                 let prepared = prepared.unwrap();
+                if case == RebakeCase::ColdQuote {
+                    let before = runtime.pool().stats();
+                    let nominated = prepared.displaced_objects().unwrap();
+                    let after = runtime.pool().stats();
+                    assert_eq!(after.total_read_ops, before.total_read_ops);
+                    assert_eq!(after.total_write_ops, before.total_write_ops);
+                    retirement_check = Some((selected_edges(&runtime), nominated));
+                }
                 let mut marker = ReplacementCommitCredit {
                     read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
                     writes: 1, write_bytes: 4096, data_barriers: 1,
@@ -2956,6 +2989,16 @@ mod prior_manifest_tests {
 
             let fs = open_child_read_only().unwrap();
             assert_eq!(fs.pool_runtime().dataset_root(id), Some(&successor));
+            if let Some((mut prior, nominated)) = retirement_check {
+                use crate::ReclaimQueueFamily::Extent;
+                let next = selected_edges(fs.pool_runtime());
+                let retained_chunk = keyspace.content_chunk(inode, old_inode.data_version, 2);
+                assert_eq!(prior.get(&retained_chunk), Some(&Extent));
+                assert_eq!(next.get(&retained_chunk), Some(&Extent));
+                prior.retain(|key, _| !next.contains_key(key));
+                assert_eq!(nominated, prior);
+                assert_eq!(nominated.values().filter(|&&family| family == Extent).count(), 2);
+            }
             if case == RebakeCase::CoveredIntentHead {
                 assert_eq!(successor, old_reference);
                 let log = IntentLog::load_for_dataset(fs.pool_runtime().pool().raw_primary_store(), id).unwrap();
