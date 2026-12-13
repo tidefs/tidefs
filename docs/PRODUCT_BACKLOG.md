@@ -2953,10 +2953,12 @@ Linux checks verified unchanged member bytes for fresh, initialized, and
 claimed Pools. Empty and whitespace-only edits stay quiet on an initialized
 root; a missing root or competing import claim refuses.
 
-**Taken — snajpagent deeb, feature-root retention authority.** Use the
-Pool-selected feature pointer when building the filesystem retention set.
-Verify that a pointer recoverable from a peer still protects its selected
-feature trees when the primary member lacks a copy.
+**Filesystem retention follows the Pool-selected feature pointer.**
+Previously the retention plan omitted the selected feature trees when the
+raw primary member lacked its pointer copy, even though Pool reads recovered
+it from the peer. The Linux mirror regression now preserves both selected
+trees in the retention set without repairing the missing copy. This verifies
+the inventory boundary, not a full compaction or failed-member rebuild.
 
 **Feature-tree staging no longer overwrites the selected flag set.**
 Explicit feature changes stage trees in two reusable slots per dataset and
