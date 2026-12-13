@@ -24753,6 +24753,10 @@ receipt, and active suffix. It accepted a zero stop ending exactly at
 the guard but refused a one-byte stop overrun of the active window.
 It also refused split selectors and serial spans without changing media.
 
+**Taken — snajpagent, define the guarded creation publication fence.**
+Model the cuts between durable raw identity, guard, genesis, and labels;
+specify the backing qualification and refusal rules without enabling a writer.
+
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only
 activation cut or a state change at the original offset. Neither refusal
