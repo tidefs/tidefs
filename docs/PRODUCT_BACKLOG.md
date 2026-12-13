@@ -8899,11 +8899,15 @@ Coq 8.20.1 checked the namespace suite (185 closed theorems and matching
 production expressions). Guest b851 `m3-bounded-move-paths.peywBI` log
 SHA-256 `8643bc87758c67843715984b30f0c5d1253f8da5e30f069f15dadd30fb451064`.
 
-**Taken — session b851, check bounded native manifest split accounting.**
-Check that propagating one changed child or split up a selected path
-preserves the logical order of untouched children, with a staged page
-bound through root promotion. Use a layout-independent cost model; do not
-pick a shared wire format, page size, or publication protocol.
+**Checked the staging allowance for a native manifest path split.**
+`NativeManifestSplit.v` preserves exact untouched references and cold row
+order when a fixed-slot leaf insertion propagates a split. The allowance
+is at most `2h + 1` new pages for height `h`, including a promoted root.
+The model does not cover encoded byte costs, removal and rebalancing, or
+atomic integration of the two edits. It adds no media format or runtime path.
+Coq 8.20.1 checked the namespace suite (194 closed theorems and matching
+production expressions). Guest b851 `m3-manifest-split-accounting.8sdXFr`
+log SHA-256 `d4f9b29bdc94a729be7c8334cb02cfd97d92e66c151db2222ec8e2c55623f397`.
 
 
 

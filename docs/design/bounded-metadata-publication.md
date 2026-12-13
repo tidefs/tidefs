@@ -339,6 +339,20 @@ scanning, copying, or publication. It assumes the shared reader checks the
 exact page reference and that cold admission has proved the partition.
 The model does not prescribe a page encoding or a balance rule.
 
+For one leaf insertion with at most one extra slot, the [split model]
+checks a fixed-slot design. Each level stages at most two pages, preserving
+exact untouched references in order. A split at the top adds one root,
+so a height-`h` path costs at most `2h + 1` new pages including the leaf.
+A full leaf and full root at height two require five pages; charging only
+one page per level underfunds the update. The sum of two such allowances
+covers staging two independent insert-or-replace paths, not their atomic
+join or the removal side of a move. A format with variable-length slots
+must derive the equivalent bound from encoded bytes. Also charge changed
+summaries, retained-reference accounting, and raw publication records
+before the first write. This is a staging bound, not a balance, placement,
+or runtime guarantee.
+
+[split model]: ../../proofs/local-namespace/NativeManifestSplit.v
 [the move accounting model]: ../../proofs/local-namespace/NativeMoveAccounting.v
 [name path model]: ../../proofs/local-namespace/NativeMovePaths.v
 [namespace model]: ../../proofs/local-namespace/NativeCrossRename.v
