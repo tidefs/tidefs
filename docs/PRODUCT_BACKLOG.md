@@ -2843,6 +2843,12 @@ without rows under another claim or a wrong key, and the exact persisted
 `posix_acl` row after release. Both member images and their modification times
 stayed unchanged. The live listing test also passed; strategy writes are unchanged.
 
+**Taken — snajpagent 1c37, explicit-device dataset key sealing.** Check
+whether `filesystem seal-key` and `volume seal-key` can acknowledge a key
+written outside the selected Pool. Verify the claim and cold key readback (or
+refusal where unsupported). Leave live sealing, Pool creation envelopes, and
+key rotation separate.
+
 **Offline snapshot rollback validates before writing.** With explicit devices,
 the command resolves the exact rollback target using the admitted member handles
 and holds the same import claim through writable recovery and export. The old
