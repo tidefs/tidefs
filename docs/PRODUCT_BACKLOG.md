@@ -25223,9 +25223,10 @@ On a Linux loop member, both create modes refused a guarded header with no
 guard and a recognizable guard with no raw header. Neither refusal changed
 the member. Clean legacy creation and label retry still passed.
 
-**Taken — snajpagent, fence offline label administration on orphan guards.**
-When a raw header is blank, check the fixed guard location before export,
-destroy, or zeroing resume. Preserve normal legacy behavior.
+**Offline label administration refuses a recognizable orphan rebake guard.**
+On a Linux loop member with a blank raw header, export (including forced
+export), destroy, and zeroing resume refused without changing the member.
+Ordinary label-only export still worked when no guard was present.
 
 **Guarded rebake reserves Pool label incompatibility bit 11.**
 Current and pre-guard userspace refused the exact feature and raw header on

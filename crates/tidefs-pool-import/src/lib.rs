@@ -6972,6 +6972,33 @@ mod tests {
             "guarded raw member does not permit legacy label administration", before);
         expect_refusal(pool_destroy(paths, &locks, pool, name, true),
             "guarded raw member header checksum mismatch", before);
+
+        // A surviving guard cannot be authenticated without the raw header.
+        // It must still fence ordinary labels and label-less zeroing resume.
+        disk.write_all_at(&[0; 80], 270_336).unwrap();
+        disk.write_all_at(&[guard[4095] ^ 1], guard_at + 4095).unwrap();
+        let orphan = "rebake guard magic survives without a raw Store header";
+        labels(PoolState::Active);
+        let before = image();
+        for force in [false, true] {
+            expect_refusal(pool_export(paths, &locks, pool, name, force), orphan, before);
+        }
+        labels(PoolState::Exported);
+        let before = image();
+        for zero in [false, true] {
+            expect_refusal(pool_destroy(paths, &locks, pool, name, zero), orphan, before);
+        }
+        for offset in [0, backup] {
+            disk.write_all_at(&blank_label, offset).unwrap();
+        }
+        disk.sync_all().unwrap();
+        expect_refusal(pool_destroy(paths, &locks, pool, name, true), orphan, image());
+
+        // Ordinary label-only export still works when neither format nor
+        // guard claims the member.
+        disk.write_all_at(&[0; 4096], guard_at).unwrap();
+        labels(PoolState::Active);
+        pool_export(paths, &locks, pool, name, false).unwrap();
     }
 
     #[test]

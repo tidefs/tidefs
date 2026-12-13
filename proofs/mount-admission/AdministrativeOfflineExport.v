@@ -18,6 +18,17 @@ Proof. destruct label_authority; reflexivity. Qed.
 
 Print Assumptions guarded_raw_identity_overrides_label_authority.
 
+(* A recognizable orphan guard is refusal evidence, not an authenticated
+   guard or a legacy format identity. *)
+Definition raw_permits_label_mutation guarded header_blank orphan_guard :=
+  (negb guarded && negb (header_blank && orphan_guard))%bool.
+
+Theorem orphan_guard_overrides_legacy_label_authority guarded label_authority :
+  may_mutate_legacy_labels label_authority (raw_permits_label_mutation guarded true true) = false.
+Proof. destruct guarded, label_authority; reflexivity. Qed.
+
+Print Assumptions orphan_guard_overrides_legacy_label_authority.
+
 Definition select_close (underwidth quiet : bool) : close_path :=
   if quiet then if underwidth then SyncRetainingReclaim else SyncOnly
   else FullCommit.

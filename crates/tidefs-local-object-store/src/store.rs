@@ -2328,24 +2328,45 @@ impl LocalObjectStore {
         Ok(())
     }
 
-    /// Fence legacy label-only mutation of a guarded raw member. Inspect
-    /// only the format magic on the retained handle: even a damaged guarded
-    /// header or guard does not authorize label administration.
+    /// Fence legacy label-only mutation of a guarded raw member. Recognize
+    /// guarded magic even when its checksum is damaged. A blank raw header
+    /// cannot authorize label mutation if the guard signature survives.
     pub fn reject_guarded_label_admin(
         file: &File,
         device_path: &Path,
         backup_label_offset: Option<u64>,
     ) -> Result<()> {
         // Small legacy label fixtures may have no independent raw header.
-        if backup_label_offset.is_none_or(|end| end < BLOCK_DEVICE_DATA_REGION_OFFSET + 8) {
+        let Some(data_end) = backup_label_offset.filter(|&end| end >= BLOCK_DEVICE_DATA_REGION_OFFSET + 8) else {
             return Ok(());
-        }
-        let mut magic = [0; 8];
-        file.read_exact_at(&mut magic, BLOCK_DEVICE_DATA_REGION_OFFSET)
+        };
+        let mut header = [0; BLOCK_DATA_FORMAT_HEADER_SIZE as usize];
+        let len = (data_end - BLOCK_DEVICE_DATA_REGION_OFFSET).min(BLOCK_DATA_FORMAT_HEADER_SIZE) as usize;
+        file.read_exact_at(&mut header[..len], BLOCK_DEVICE_DATA_REGION_OFFSET)
             .map_err(|source| io_error("read raw format for label administration", device_path, source))?;
-        if guarded_member_header::recognizes_magic(&magic) {
+        if guarded_member_header::recognizes(&header) {
             return Err(StoreError::InvalidOptions {
                 reason: "guarded raw member does not permit legacy label administration",
+            });
+        }
+        if len == header.len() && header == [0; BLOCK_DATA_FORMAT_HEADER_SIZE as usize] {
+            Self::reject_orphan_rebake_guard(file, device_path, data_end)?;
+        }
+        Ok(())
+    }
+
+    fn reject_orphan_rebake_guard(file: &File, path: &Path, data_end: u64) -> Result<()> {
+        let capacity = data_end.checked_add(POOL_LABEL_SIZE as u64)
+            .ok_or(StoreError::InvalidOptions { reason: "member capacity overflows" })?;
+        let Ok(guard) = guarded_member_header::guard_range(capacity) else {
+            return Ok(());
+        };
+        let mut magic = [0; 8];
+        file.read_exact_at(&mut magic, guard.start)
+            .map_err(|source| io_error("read possible orphan rebake guard", path, source))?;
+        if rebake_guard::recognizes_magic(&magic) {
+            return Err(StoreError::InvalidOptions {
+                reason: "rebake guard magic survives without a raw Store header",
             });
         }
         Ok(())
@@ -2362,7 +2383,10 @@ impl LocalObjectStore {
             return Ok(None);
         }
         let identity = match Self::read_block_format_header(file, BLOCK_DEVICE_DATA_REGION_OFFSET)? {
-            BlockFormatHeaderState::Blank => return Ok(None),
+            BlockFormatHeaderState::Blank => {
+                Self::reject_orphan_rebake_guard(file, device_path, backup_label_offset)?;
+                return Ok(None);
+            }
             BlockFormatHeaderState::Current(header) => header.identity,
         };
         let mut witness = [0; 32];
@@ -2530,19 +2554,7 @@ impl LocalObjectStore {
                 )?,
             }),
             BlockFormatHeaderState::Blank => {
-                // A missing header cannot authenticate a surviving guard.
-                // Its magic is enough to prevent creation from erasing it.
-                if let Ok(guard) = guarded_member_header::guard_range(capacity) {
-                    let mut magic = [0; 8];
-                    file.read_exact_at(&mut magic, guard.start).map_err(|source| {
-                        io_error("read possible orphan rebake guard", device_path, source)
-                    })?;
-                    if rebake_guard::recognizes_magic(&magic) {
-                        return Err(StoreError::InvalidOptions {
-                            reason: "rebake guard magic survives without a raw Store header",
-                        });
-                    }
-                }
+                Self::reject_orphan_rebake_guard(file, device_path, data_end)?;
                 if scan_unused_tail
                     && !Self::block_bootstrap_tail_is_blank(
                         file,

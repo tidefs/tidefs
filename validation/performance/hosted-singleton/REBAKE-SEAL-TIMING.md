@@ -612,6 +612,19 @@ applied. Rocq checked the prerequisites for both positive observations.
 The run did not exercise a guarded writer or a power cut. Log SHA-256:
 `fa8591be3a5d6a47092f5434d0e7caa0bcad26581f19cd7bc7b5130af588635c`.
 
+## Refuse offline label administration when an orphan guard survives
+
+On a regular file and a 64 MiB Linux loop device, offline export and
+destroy refused when the raw header was blank and the guard magic survived
+with a damaged checksum. Forced export, zeroing destroy, and zeroing
+resume without labels also refused. In every refusal the whole-member
+hash stayed unchanged. Label-only export succeeded with the guard absent.
+
+Nine focused checks passed at `tidefs/tidefs@404822a21` with this change
+applied. Rocq checked that legacy label authority cannot override this
+fence. The run did not exercise a physical power cut. Log SHA-256:
+`d3f323431c219f91144263dbf1db2f6887d3c8816d54c51271b801bcb7ca18b2`.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.
