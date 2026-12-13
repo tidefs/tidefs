@@ -5117,8 +5117,10 @@ with OpenZFS or Ceph.
 
 Treat a selected rebake replacement, a retired predecessor, and a reusable
 range as separate outcomes. An obsolete-root row or a queued delete names
-work; it is not free space. Release only the exact old member, range, and
-birth. If a surviving root still needs the old record, the checkpoint can
+work; it is not free space. The [bounded reclaim handoff](deferred-service-budget.md#select-retirement-debt-with-the-move)
+design calls for selecting new obligations with the replacement, not in a
+follow-up write. Release only the exact old member, range, and birth. If a
+surviving root still needs the old record, the checkpoint can
 free its address only by durably selecting a verified copy that preserves
 the record identity. That is relocation, not retirement. Resolve uncertain
 selection first. Check the current and retained roots, snapshots, and

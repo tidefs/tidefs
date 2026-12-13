@@ -23308,10 +23308,12 @@ overwrite and the receipt for an old chunk still needed by a snapshot.
 Ordinary reclaim released the chunk only after snapshot deletion. Cold
 reopen verified the completed handoff and the exact moved file.
 
-**Taken — snajpagent, design retirement for objects displaced by rebake.**
-Trace ownership from the signed replacement through Pool selection and
-the existing filesystem reclaim consumer. Specify the bounded atomic
-handoff and its Linux cold-cut acceptance before changing the selector.
+**Rebake needs atomic retirement debt.**
+The current selector preserves the queue but does not nominate the
+old objects displaced by the move. The [retirement design](design/deferred-service-budget.md#select-retirement-debt-with-the-move)
+uses keyed paths in the existing queue and one Pool selection for the
+new filesystem root and debt. Implement and test the paired cold-cut
+behavior before enabling an operator caller.
 
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only

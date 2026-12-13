@@ -190,3 +190,48 @@ Proof.
 Qed.
 
 Print Assumptions matching_staged_records_are_exact.
+
+(* The durable selector denotes a filesystem root and its reclaim queue
+   together. A torn/unverified selector is not a third recovered state.
+   This abstracts media verification; it is not a model of raw framing. *)
+Record move_selection := MoveSelection {
+  filesystem_root : nat;
+  reclaim_rows : list nat;
+}.
+
+Definition with_move_debt old successor delta :=
+  MoveSelection successor (reclaim_rows old ++ delta).
+
+Definition recover_move old successor delta selector_verified :=
+  if selector_verified : bool then with_move_debt old successor delta else old.
+
+Theorem recovered_move_keeps_the_selected_root_and_queue_paired old successor delta (cut : bool) :
+  if cut then
+    filesystem_root (recover_move old successor delta cut) = successor /\
+    (forall key, In key (reclaim_rows (recover_move old successor delta cut)) <->
+      In key (reclaim_rows old) \/ In key delta)
+  else recover_move old successor delta cut = old.
+Proof.
+  destruct cut; [|reflexivity]. split; [reflexivity |].
+  intro key. unfold recover_move, with_move_debt. cbn. apply in_app_iff.
+Qed.
+
+(* Reachability is checked at service against current, retained and pinned
+   roots, not merely against the move's new root. A queue row alone never
+   permits retirement; the live receipt must be verified separately. *)
+Definition may_retire_move_key selected key reachable exact_receipt :=
+  existsb (Nat.eqb key) (reclaim_rows selected) &&
+  negb reachable && exact_receipt.
+
+Theorem move_debt_never_retires_a_reachable_or_unverified_key selected key reachable receipt :
+  may_retire_move_key selected key reachable receipt = true ->
+  In key (reclaim_rows selected) /\ reachable = false /\ receipt = true.
+Proof.
+  unfold may_retire_move_key.
+  rewrite !andb_true_iff, negb_true_iff, existsb_exists.
+  intros [[[k [Row Same]] Unreachable] Verified].
+  apply Nat.eqb_eq in Same. subst k. now split.
+Qed.
+
+Print Assumptions recovered_move_keeps_the_selected_root_and_queue_paired.
+Print Assumptions move_debt_never_retires_a_reachable_or_unverified_key.

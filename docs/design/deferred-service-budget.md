@@ -317,12 +317,114 @@ allocator state and leave the separate floor record and receipt untouched.
 On writable reopen, ordinary recovery takes the higher of the signed
 counter and that floor. Do not refuse solely because the record exists.
 
-Keep the selected reclaim index and its existing pages when replacing the
-filesystem root. The move neither services those obligations nor uses
-them as retirement authority. Ordinary writable reclaim still checks
-snapshot reachability before deleting an object. This checks continuity
-for a healthy selected queue, not recovery of a damaged queue or
-retirement of objects superseded by rebake itself.
+The current fixture preserves the selected reclaim index and all its
+entries. It does not record new debt for the objects it displaces. This
+checks continuity for a healthy queue, not retirement of a moved object's
+predecessor. `PoolRuntime::next_dataset_root` selects the new filesystem
+reference without changing the queue. The Pool's historical retirement
+walk deliberately skips historical filesystem roots and descendants;
+its ability to retire superseded reclaim-index pages does not make
+receipted file and transaction objects free.
+
+### Select retirement debt with the move
+
+Use the existing per-filesystem reclaim queue as the only selected
+retirement input. Select its immutable successor reference and the new
+filesystem root in the **same canonical Pool root**. Keep the queue's
+existing entries and add only keys used by the authenticated predecessor
+but not by the successor. For this single-chunk move, that delta can be
+emitted as the encoder replaces rows: old chunk and layout as extent
+debt; replaced inode, superblock, snapshot catalog rows, transaction
+manifest, and old typed filesystem root as metadata debt. Do not nominate
+inherited chunks, unchanged pages, or the snapshot roots themselves.
+If the shape widens, derive the delta from the exact predecessor and
+successor edges rather than expanding that list by assumption. Keep an
+identical existing obligation once and refuse a conflicting row. The
+delta supplies candidates, never permission to delete.
+
+Keep preparation bounded by the changed keys and queue depth, not the
+number of outstanding obligations. The present flat index rows contain
+counts and digests, but no key bounds. An index digest alone cannot route
+an insertion. Replace that index in place with a copy-on-write keyed page
+tree; keep its single per-dataset reference in the Pool root. Share the
+reader and writer with ordinary reclaim. Authenticate internal child
+references and leaf ranges so insertion can read and replace only paths
+for changed keys, preserving all other subtrees by reference. Route by
+fixed prefixes of the existing 32-byte object key. Keep small queues in
+one leaf, split full leaves, and compress unary paths to avoid page chains
+for keys with a long common prefix. Reject overlapping child ranges or
+inconsistent prefixes. Bound depth, node sizes, splits, total reads and
+writes, and bytes before issue. Unchanged subtree references keep their
+prior authority; a bounded update does not scrub their descendants or
+repair preexisting damage.
+Use the same routing and page rules for insertion and acknowledgement;
+do not add a second rebake queue, a whole-queue clone, or a full scan under
+exclusive release admission. An absent queue starts empty only if there
+is no active inline queue. If an inline queue is still the selected
+authority, convert it through ordinary reclaim under its own bound before
+admitting the move; never select a tree that drops inline debt.
+
+Bind the candidate update to the exact captured Pool root, prior queue
+reference, and checked path receipts. A changed capture refuses without
+restaging from a different predecessor. Before the marker, price the
+changed queue pages, both seals, the canonical encoding (including first
+queue-row insertion), rereads, and retained overlap. Seal queue pages
+with the successor transaction objects. A cut before selection leaves
+the old root and old queue; unselected appends remain charged and must
+have their own inventory cleanup. A staged object with a valid receipt
+is not an unreceipted orphan. Track staged extents by exact attempt and
+receipt birth until their selected or abandoned disposition is known;
+do not infer abandonment from age or loss of the worker. Before enabling
+a caller, establish how cold recovery finds that inventory when the
+attempt never reaches the selector. A cut after selection leaves the
+new root and all the new obligations. No second checkpoint is needed to
+make those obligations durable. Keep uncertain writes fenced and recover
+the two references together. A selected move does not itself retire
+objects or return space.
+
+Ordinary reclaim consumes these rows with current reachability and exact
+receipt evidence. Protect retained snapshots and clones, the current
+filesystem graph, and any admitted readers that still pin old storage.
+Do not delete or acknowledge a protected key. After unreachability is
+proved, complete the durable Pool handoff before forgetting the queue
+row; retry an already absent pair without freeing the wrong incarnation.
+Report selected debt, logical retirement, and independently verified
+reusable bytes as separate outcomes.
+
+**Is this good enough?** A separate post-selection append leaks debt at
+the most important crash cut. Copying all queue entries in the move makes
+latency and memory depend on snapshot age and backlog; it is a poor
+choice for a small CPU and for many checkpointing clients. Shared keyed
+paths spend more metadata for a sparse insertion, but batch adjacent
+updates and reuse unchanged pages without an extra device or a second
+durability barrier. At scale, shard by filesystem and batch moves against
+one freshness check and selector per Pool, rather than serialize a Pool
+publication for every cold chunk. A single Pool selector remains a
+contention point, not a basis for a throughput claim. Give ordinary
+reclaim a reserved service share; stop admitting optional moves when
+unretired overlap or failed staging exhausts the bound. Otherwise any
+claim of beating equal-guarantee systems would depend on hiding that
+backlog or charging it to applications later.
+
+For acceptance, use the retained Linux loop-member route with preexisting
+queue rows, a retained snapshot, and untouched inherited data. Cut after
+the queue objects become durable and at canonical selector issue and
+verification. On cold reopen accept only the two complete root/queue
+pairs. A short queue-path credit or a stale receipt must not reserve
+generations. Verify prior and new rows exactly, reject retirement while
+retained, release the snapshot and verify ordinary retirement with current
+bytes intact. Compare narrow and wide queues with the same changed paths,
+and exercise an additional split. Reject the design if reads or writes
+grow with untouched queue width, if cuts lose debt, or if reclaim can
+free anything still reachable. Qualification also
+requires demonstrating cleanup of abandoned staging and measuring
+exclusive downtime separately from steady-state retirement cost. No
+operator or mounted path is enabled by this design.
+
+`RebakeSelection.v` models the paired selection and the independent
+retirement check. It assumes verified in-order media recovery and exact
+reachability at retirement; it does not prove the page codec or either
+assumption on a real member.
 
 Test this path through the real import owner on a disposable Linux
 member. Try it while another owner holds the Pool, and replace the
