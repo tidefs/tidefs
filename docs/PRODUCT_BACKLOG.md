@@ -5053,6 +5053,11 @@ now passes the exact bytes to the existing storage path. The regression
 checks `readlink`, the link size, and traversal before and after directory
 sync, export, and read-only reopen. Directory entry naming is unchanged.
 
+**Taken — snajpagent, Linux mounted symlink mode.**
+Match ordinary Linux symlink mode without applying a file-creation umask.
+Check `lstat` before and after read-only reopen without changing file or
+directory mode handling, symlink ownership, or existing links.
+
 **Batch short symlink targets and manifests on complete local mirrors.**
 The [mounted trial](../validation/source-tree-slice/README.md#batch-the-target-and-manifest-on-a-local-mirror)
 cut median create latency from 9.12 ms to 2.74 ms without moving the
