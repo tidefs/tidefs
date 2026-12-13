@@ -2242,17 +2242,15 @@ impl VfsLocalFileSystem {
         }
 
         if !out.is_empty() {
-            match fs.feature_flags_mut() {
-                Ok(flags) => *flags = candidate,
-                Err(err) => return live_admin_error(
-                    1,
-                    format!("filesystem set-strategy: mutation requires reopen: {err}"),
-                ),
-            }
-            if let Err(err) = fs.persist_feature_flags() {
+            if let Err(err) = fs.replace_live_feature_flags(candidate) {
+                let recovery = if fs.mutation_requires_reopen() {
+                    "; reopen to establish the durable feature flags"
+                } else {
+                    ""
+                };
                 return live_admin_error(
                     1,
-                    format!("filesystem set-strategy: failed to persist feature flags: {err}"),
+                    format!("filesystem set-strategy: failed to persist feature flags: {err}{recovery}"),
                 );
             }
             #[cfg(feature = "data-policy")]

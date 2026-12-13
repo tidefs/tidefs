@@ -45,3 +45,21 @@ Proof.
 Qed.
 
 Print Assumptions rejected_live_strategy_keeps_visible_flags.
+
+(* Persistence can fail after modifying one of several storage objects. Model
+   only the live view and fence; no atomic cold recovery is assumed. *)
+Inductive FeaturePersistence := BeforeWriteRefusal | Confirmed | Uncertain.
+Definition complete_live_edit {Flags : Type} (previous proposed : Flags)
+    (outcome : FeaturePersistence) : Flags * bool :=
+  match outcome with
+  | BeforeWriteRefusal => (previous, false)
+  | Confirmed => (proposed, false)
+  | Uncertain => (previous, true)
+  end.
+
+Theorem uncertain_feature_persistence_retains_live_view_and_fences
+    {Flags : Type} (previous proposed : Flags) :
+  complete_live_edit previous proposed Uncertain = (previous, true).
+Proof. reflexivity. Qed.
+
+Print Assumptions uncertain_feature_persistence_retains_live_view_and_fences.

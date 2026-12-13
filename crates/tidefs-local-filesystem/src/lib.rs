@@ -5463,29 +5463,58 @@ impl PoolDatasetOwner {
     ///
     /// Callers that mutate feature flags via [`feature_flags_mut`] must call
     /// this before returning to ensure crash recovery can reload the feature
-    /// flag state. This writes the per-class B-trees and the roots pointer
-    /// object in a single durable batch.
+    /// flag state. This writes the per-class B-trees, the roots pointer,
+    /// and then synchronizes the Pool.
     pub fn persist_feature_flags(&mut self) -> Result<()> {
         self.ensure_mutation_allowed("persist dataset feature flags")?;
+        Self::validate_feature_flags_for_persistence(&self.filesystem.feature_flags)?;
+        let roots_key = self.object_keyspace().feature_flags_roots();
+        Self::write_feature_flags(
+            self.store.pool_mut(),
+            self.filesystem.mounted_dataset_id,
+            roots_key,
+            &self.filesystem.feature_flags,
+        )
+    }
+
+    /// Publish an admitted edit before replacing the live view. A failure
+    /// after writing starts may have changed a feature tree or its pointer;
+    /// keep the last confirmed view and require recovery before more writes.
+    fn replace_live_feature_flags(&mut self, candidate: FeatureFlags) -> Result<()> {
+        const OPERATION: &str = "persist dataset feature flags";
+        self.ensure_mutation_allowed(OPERATION)?;
+        if self.store.pool().is_read_only() {
+            return Err(StoreError::ReadOnly { operation: OPERATION }.into());
+        }
+        Self::validate_feature_flags_for_persistence(&candidate)?;
+        let roots_key = self.object_keyspace().feature_flags_roots();
+        if let Err(error) = Self::write_feature_flags(
+            self.store.pool_mut(), self.filesystem.mounted_dataset_id, roots_key, &candidate,
+        ) {
+            self.filesystem.mutation_requires_reopen = true;
+            return Err(error);
+        }
+        self.filesystem.feature_flags = candidate;
+        Ok(())
+    }
+
+    fn validate_feature_flags_for_persistence(_flags: &FeatureFlags) -> Result<()> {
         #[cfg(not(feature = "data-policy"))]
-        if feature_flags_select_data_policy(&self.filesystem.feature_flags) {
+        if feature_flags_select_data_policy(_flags) {
             return Err(FileSystemError::Unsupported {
                 operation: "persist mounted data-policy feature flags",
                 reason: "compression and dedup feature flags require the data-policy feature",
             });
         }
-        // Write per-class feature B-trees into the pool store.
-        let roots = self
-            .filesystem
-            .feature_flags
-            .persist_for_dataset(self.store.pool_mut(), self.filesystem.mounted_dataset_id)?;
-        // Write the roots pointer object so remount can locate the B-trees.
-        let buf = roots.encode();
-        let feature_flags_roots_key = self.object_keyspace().feature_flags_roots();
-        self.store
-            .pool_mut()
-            .put(DeviceIoClass::Data, feature_flags_roots_key, &buf)?;
-        self.store.pool_mut().sync_all()?;
+        Ok(())
+    }
+
+    fn write_feature_flags(
+        pool: &mut Pool, dataset_id: [u8; 16], roots_key: ObjectKey, flags: &FeatureFlags,
+    ) -> Result<()> {
+        let roots = flags.persist_for_dataset(pool, dataset_id)?;
+        pool.put(DeviceIoClass::Data, roots_key, &roots.encode())?;
+        pool.sync_all()?;
         Ok(())
     }
 
