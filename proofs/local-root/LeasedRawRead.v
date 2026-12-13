@@ -843,6 +843,19 @@ Proof.
   rewrite !andb_true_iff, !Nat.ltb_lt, Nat.leb_le. lia.
 Qed.
 
+(* One suffix beginning at committed EOF may borrow the old stored tail.
+   The same exact seed and dirty image checks still apply at installation. *)
+Definition mirror_sync_tail_growth (used grain len : nat) at_eof stored :=
+  at_eof && stored && (0 <? used) && (0 <? len) && (used + len <=? grain).
+
+Theorem mirror_sync_tail_growth_stays_in_old_chunk used grain len at_eof stored :
+  mirror_sync_tail_growth used grain len at_eof stored = true ->
+  at_eof = true /\ stored = true /\ 0 < used /\ 0 < len /\ used + len <= grain.
+Proof.
+  unfold mirror_sync_tail_growth.
+  rewrite !andb_true_iff, !Nat.ltb_lt, Nat.leb_le. tauto.
+Qed.
+
 (* An inherited layout can accompany a whole-chunk replacement only.
    Revalidate the dirty image and manifest independently. A prepared
    encoding is not the selected checkpoint or an fsync acknowledgement. *)

@@ -12503,7 +12503,7 @@ impl PoolDatasetOwner {
         base: &InodeRecord, record: &InodeRecord, buffer: &WriteBuffer,
     ) -> Option<(u64, Option<u64>)> {
         let grain = content_chunk_size();
-        if grain > 128 * 1024 || buffer.segments().len() != 1 || base.size != record.size {
+        if grain > 128 * 1024 || buffer.segments().len() != 1 {
             return None;
         }
         let (start, bytes) = buffer.segments().next()?;
@@ -12514,6 +12514,12 @@ impl PoolDatasetOwner {
         }
         let first = start / u64::from(grain);
         let last = (end - 1) / u64::from(grain);
+        if record.size != base.size {
+            // Exactly one suffix in the old short tail; do not capture
+            // another chunk or lend a hole as the seed of this plan.
+            return (start == base.size && start % u64::from(grain) != 0
+                && end == record.size && first == last).then_some((first, None));
+        }
         if first == last {
             return partial_existing_chunk(grain, base.size, record.size, [(start, len)].into_iter())
                 .map(|(index, _)| (index, None));
@@ -12536,11 +12542,13 @@ impl PoolDatasetOwner {
         let base = &self.filesystem.buffered_write_base_records[&inode];
         let record = &self.filesystem.state.inodes[&inode];
         let buffer = &self.filesystem.write_buffers[&inode];
-        if base.size != record.size || self.filesystem.content_compression_policy.algorithm != ContentCompressionAlgorithm::None
-            || (detached_replacement_bytes(content_chunk_size(), base.size, record.size,
-                buffer.segments().map(|(start, bytes)| (start, bytes.len()))).is_none()
-                && Self::mirror_sync_partial_chunks(base, record, buffer).is_none())
-        {
+        if self.filesystem.content_compression_policy.algorithm != ContentCompressionAlgorithm::None {
+            return Ok(None);
+        }
+        let whole_replacement = base.size == record.size
+            && detached_replacement_bytes(content_chunk_size(), base.size, record.size,
+                buffer.segments().map(|(start, bytes)| (start, bytes.len()))).is_some();
+        if !whole_replacement && Self::mirror_sync_partial_chunks(base, record, buffer).is_none() {
             return Ok(None);
         }
         self.ensure_mutation_allowed("flush inode write buffer")?;
