@@ -8291,11 +8291,12 @@ Combined gate log SHA-256:
 Control console SHA-256:
 `66e6a27b373963e99bc914971ee28a87c51bbf30003091f52a2ff87abbcb0659`.
 
-**Taken — snajpagent 841f, typed offline snapshot scrub reports.**
-In JSON, retain the selected filesystem or volume scope when verification
-fails after catalog lookup. Do not assign scope before a source is selected
-or report verified counters on failure. Leave live scrub, repair, and the
-other sessions’ erasure and degraded-mirror verification rules unchanged.
+**Offline snapshot scrub reports the selected scope on verification failure.**
+On Linux, JSON identified the retained volume when a mirror copy was damaged
+and the retained filesystem when its authentication key was wrong. Failed
+checks reported no verified counters; a missing snapshot reported no scope.
+Successful checks still reported verification evidence. Neither test detected
+member writes. Live scrub and the underlying verification rules are unchanged.
 
 **Installed mirrored volume scrub detects one damaged copy.** The default
 Nix package from `e9a9f95811a76977d8d3f6f1aec8813cc55b67dc` passed
