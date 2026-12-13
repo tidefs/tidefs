@@ -373,6 +373,10 @@ Once the last tracked pin drops, a new clean local standalone FLUSH
 also waits without the owner until the reserved turn reopens. A FLUSH
 admitted earlier can finish its real barrier and receipt checks. The
 writer still uses the same deadline and can withdraw the reservation.
+A Store-classified transfer error may trigger one fresh checkpoint plan
+before that deadline, only if the owner remains unfenced. The original
+unstaged edit gets one admission after checkpoint success, not after a
+transfer failure.
 
 In Linux ublk, hold a real predecessor read after the pair has formed.
 A third export must complete a clean FLUSH before that read returns. Both

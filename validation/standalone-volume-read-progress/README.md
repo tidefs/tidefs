@@ -516,6 +516,18 @@ a mapped leaf and the first block of an absent leaf. Use a baseline that
 already has the single-leaf optimization. Linux tracing must show one
 8 KiB read rather than two requests that could finish separately.
 
+## Retry an unfenced transfer within a reserved checkpoint
+
+With the `terminal-hole` instrumentation, run `--hold-volume-leaf
+--exhaust-while-pinned --resume-at 222 --mapped-hole --terminal-hole overlap`.
+Add `--reserved-history-fault refuse` for the baseline and
+`--reserved-history-fault resume` for the candidate. After the reader
+replies but before the reserved writer retakes the owner, arm one EIO
+on a historical receipt header of the exact member. The original
+candidate write must sync without a caller retry. Use `exhaust` on the
+candidate to fail both attempts: the write must return EIO without
+selecting an inventory, and reopen must show the exact predecessor.
+
 ## Preserve a ready checkpoint against a late clean FLUSH
 
 Use the `terminal-hole` instrumentation and run with `--hold-volume-leaf
