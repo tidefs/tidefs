@@ -15650,9 +15650,14 @@ fixture; the mounted sync route and its cancellation are unchanged.
 Run log SHA-256:
 `567b84890ef07075e75c2ff84c118dc3624a7d5c192c79a22bf36040cd1dca83`.
 
-**Taken — snajpagent, locate the reclaim handoff in ordinary FUSE file sync.**
-Bind it to the sealed commit and the adapter's dirty boundary, not a
-read-ahead check before `do_commit`. Design only; no mounted dispatch.
+**Park ordinary file sync at the sealed reclaim check.**
+The [handoff design](design/foreground-storage-redesign.md#park-file-sync-at-the-sealed-reclaim-check)
+identifies where the current FUSE adapter and Pool must both return from
+dispatch. A read-ahead check before `do_commit` cannot stand in for the
+selected checkpoint. Match the exact reply, dirty boundary, dependencies
+and predecessor at collection. `MountedFinalSync.v` checks stale and
+cancelled results, damage refusal, and dirty cleanup after the barrier.
+No mounted dispatch or new timing result.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed

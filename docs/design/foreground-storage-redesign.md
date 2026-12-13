@@ -530,6 +530,71 @@ import lock to test both refusals and export after collection.
 models custody and exact-attempt acceptance. The fixture does not yet
 wire FUSE cancellation, so it does not qualify mounted shutdown.
 
+#### Park file sync at the sealed reclaim check
+
+The current FUSE adapter holds the inode's write-cache reconciliation
+guard through the engine barrier, then retires the captured dirty ranges
+only on success. The callback also waits for the engine before replying.
+Releasing just the Pool owner would leave both constraints in place.
+Do not put the reclaim worker behind `sync_open_handle` and join it there.
+Reserve a slot on a shared host completion path before returning the
+pending reply to it. Do not retain the adapter guard, engine mutex, Pool
+owner, or queue mutex. The current callback does not have this handoff;
+if the trial cannot return to dispatch, keep the current path.
+
+Start with one ordinary local raw-singleton `fsync` using the combined
+filesystem checkpoint. Keep the clean-file shortcut, `fdatasync`, snapshot
+installation or rewrite, and other ineligible cases on their ordinary
+paths. A retained read-only snapshot still protects its original births.
+Capture the continuation inside checkpoint preparation, after the
+successor manifest and tentative queue are known. Park where
+`pending_checkpoint` would verify the predecessor, before
+`try_publish_combined_filesystem_checkpoint`.
+Keep the tentative queue off the live owner. Do not park an attempt that
+already changed the selector, left an uncertain append, or cannot release
+its temporary state without undoing unrelated work. Admit no second
+publication for the same attempt. An optional check started before
+`do_commit` is not a substitute: write-buffer drain and intent replay may
+change the inputs or fail before the current reclaim check would run.
+
+The continuation owns the pending reply, exact live open-handle incarnation,
+inode and explicit sync boundary, and the versions of the adapter dirty
+ranges it will complete. It also owns the sealed transaction's dependency
+set, selected Pool root, index and quoted physical births, and admission
+for scratch and completion. Use a logical conflict for overlapping inode
+changes, not a held lock. Let disjoint work enter; if it changes a dependency
+or selects another root, the sealed result is stale. If the caller is still
+waiting, recapture through ordinary admission, not a retry loop or a second
+check on the same captured publication. Bound collision retries; leave the
+ordinary path available after a clean refusal to park before publication.
+
+In the owner turn that consumes a ready result, revalidate the captured
+identities and use the exact readback in place of that call's strict page
+walk. Do not save it in the runtime as reusable read authority. Reject a
+current failed check with the existing error class; stale work cannot report
+damage on behalf of a different root. Neither case cleans adapter dirty
+state. Keep the original selectors, final scoped sync, and uncertain-write
+fence. Only after that same explicit barrier succeeds, finish the exact
+captured dirty ranges under the adapter guard; never clear a later version
+or an unrelated dirty range. Cancellation before selection discards the
+result but retains import custody until collection. Cancellation after
+publication starts cannot make a posted selector or final barrier unissued;
+settle it or require reopen. Suppress only the cancelled reply.
+
+[MountedFinalSync.v](../../proofs/local-root/MountedFinalSync.v) checks
+the distinct stale, failed and cancelled outcomes and protects later dirty
+versions under these assumptions. It does not model dispatch or durable media.
+In a private mounted trial, hold one actual page read: an unrelated direct
+read must reach the same mount and return exact bytes before release. Check
+an overlapping write, replacement of the selected root, damage `EIO`, and
+cancel/export while the read and then its completed result are held. Check
+dirty-state cleanup and both cold reopen modes at cuts around selection.
+On a serial client, this change only removes owner occupancy, not the page
+reads or selector barriers. Compare untraced mixed and serial runs including
+retries, pinned bytes and drain time. Reject it if the worker adds a second
+scan or if a cheap singleton gains no independent progress or loses tail
+latency. Do not infer wide-Pool or HPC progress from this one mount.
+
 **Is this good enough?** It provides a way to bound work under pressure,
 not an OpenZFS or Ceph advantage. A serial client still pays for every
 selected page on each sync, and earlier joined and parallel reads did

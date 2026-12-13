@@ -60,3 +60,44 @@ Proof. split; reflexivity. Qed.
 Print Assumptions reuse_requires_fresh_local_exact_clean_verified.
 Print Assumptions dirty_store_keeps_the_original_barrier.
 Print Assumptions uncertain_recheck_fences_the_owner.
+
+(* Exact includes the pending request, sealed dependency set, root and
+   physical births. This result is consumed once by the caller. *)
+Inductive reclaim_decision := IgnoreCancelled | Stale | Damage | Advance.
+
+Definition collect_reclaim_check (cancelled exact verified : bool) :=
+  if cancelled then IgnoreCancelled else
+  if exact then if verified then Advance else Damage else Stale.
+
+Definition clear_dirty_range decision (final_sync : state) (version_matches : bool) :=
+  match decision, final_sync with
+  | Advance, Clean => version_matches
+  | _, _ => false
+  end.
+
+Theorem cancelled_reclaim_does_not_authorize_publication exact verified :
+  collect_reclaim_check true exact verified = IgnoreCancelled.
+Proof. reflexivity. Qed.
+
+Theorem stale_damage_does_not_report_against_the_current_root :
+  collect_reclaim_check false false false = Stale.
+Proof. reflexivity. Qed.
+
+Theorem current_reclaim_damage_is_not_a_stale_refusal :
+  collect_reclaim_check false true false = Damage.
+Proof. reflexivity. Qed.
+
+Theorem reclaim_clears_only_the_exact_barriered_dirty_range cancelled exact verified succeeded version_matches :
+  clear_dirty_range (collect_reclaim_check cancelled exact verified)
+    (finish (commit Dirty) succeeded) version_matches = true ->
+  cancelled = false /\ exact = true /\ verified = true /\
+  succeeded = true /\ version_matches = true.
+Proof.
+  destruct cancelled, exact, verified, succeeded, version_matches;
+    simpl; intros H; try discriminate; repeat split; reflexivity.
+Qed.
+
+Print Assumptions cancelled_reclaim_does_not_authorize_publication.
+Print Assumptions stale_damage_does_not_report_against_the_current_root.
+Print Assumptions current_reclaim_damage_is_not_a_stale_refusal.
+Print Assumptions reclaim_clears_only_the_exact_barriered_dirty_range.
