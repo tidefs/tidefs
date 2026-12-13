@@ -3222,6 +3222,59 @@ fn missing_mirror_rebuild_preserves_mounted_files_and_retained_snapshot() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mounted_noatime_applies_explicit_atime_without_changing_mtime() {
+    use rustix::fs::{futimens, utimensat, AtFlags, Timespec, Timestamps, CWD, UTIME_OMIT};
+    use std::os::unix::fs::MetadataExt as _;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "explicit-atime");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let path = pool.mount.join("file");
+    fs::write(&path, b"unchanged payload").unwrap();
+    let open = File::open(&path).unwrap();
+    let original = Timestamps {
+        last_access: Timespec { tv_sec: 1_100_000_000, tv_nsec: 100 },
+        last_modification: Timespec { tv_sec: 1_100_000_002, tv_nsec: 200 },
+    };
+    utimensat(CWD, &path, &original, AtFlags::empty()).unwrap();
+    let mut explicit = Timestamps {
+        last_access: Timespec { tv_sec: 1_200_000_000, tv_nsec: 1234 },
+        last_modification: Timespec { tv_sec: 0, tv_nsec: UTIME_OMIT },
+    };
+    let check = |atime_nsec| {
+        let attr = fs::metadata(&path).unwrap();
+        assert_eq!(
+            (attr.atime(), attr.atime_nsec()),
+            (1_200_000_000, atime_nsec),
+            "explicit atime did not take effect"
+        );
+        assert_eq!((attr.mtime(), attr.mtime_nsec()), (1_100_000_002, 200));
+    };
+    utimensat(CWD, &path, &explicit, AtFlags::empty()).unwrap();
+    check(1234);
+    explicit.last_access.tv_nsec = 5678;
+    futimens(&open, &explicit).unwrap();
+    check(5678);
+    assert_eq!(fs::read(&path).unwrap(), b"unchanged payload");
+    check(5678);
+    open.sync_all().unwrap();
+    drop(open);
+    pool.export();
+
+    pool.mount_again(&["--read-only"]);
+    check(5678);
+    explicit.last_access.tv_nsec = 9999;
+    assert_eq!(
+        utimensat(CWD, &path, &explicit, AtFlags::empty()),
+        Err(rustix::io::Errno::ROFS)
+    );
+    check(5678);
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn mounted_symlink_mode_ignores_umask() {
     use std::os::unix::fs::PermissionsExt as _;
 
