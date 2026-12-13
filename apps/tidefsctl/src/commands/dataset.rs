@@ -2057,7 +2057,6 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
     let target = parse_target_or_exit(&args.target, command, false, object_type);
     let _guard = super::authz::require_local_only_when_mutating(command, mutates);
 
-    let devices_ref = args.devices.as_deref();
     let live_args = super::live_owner::live_admin_args([
         ("name", LivePoolAdminArg::String(target.dataset.clone())),
         (
@@ -2090,190 +2089,114 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
             super::live_owner::live_admin_optional_string(Some(args.class.clone())),
         ),
     ]);
+    let require_target = |fs: &LocalFileSystem| -> Result<DatasetId, String> {
+        let id = require_catalog_object_type(fs.dataset_catalog(), &target.dataset, object_type)?;
+        if *id.as_bytes() != fs.mounted_dataset_id() {
+            return Err("named filesystem feature flags require that filesystem's mounted owner; refusing to mutate the root filesystem".into());
+        }
+        Ok(id)
+    };
     if args.list {
-        let report =
-            list_exported_feature_flags(&target, devices_ref, object_type, command, live_args);
+        let report = list_exported_feature_flags(
+            &target, args.devices.as_deref(), object_type, command, live_args,
+        );
         println!("{report}");
         return;
     }
-    let mut fs = open_filesystem_with_live_args(
+    if mutates {
+        let output = with_offline_filesystem_mutation(
+            &target.pool,
+            args.devices.as_deref(),
+            "set-strategy",
+            false,
+            live_args,
+            |fs| {
+                let id = require_target(fs)?;
+                plan_filesystem_strategy(fs, &args)?;
+                Ok(id)
+            },
+            |fs, id| {
+                if require_target(fs)? != id {
+                    return Err("filesystem identity changed during writable recovery".into());
+                }
+                let (flags, output) = plan_filesystem_strategy(fs, &args)?;
+                if !output.is_empty() {
+                    *fs.feature_flags_mut().map_err(|error| error.to_string())? = flags;
+                    fs.persist_feature_flags()
+                        .map_err(|error| format!("failed to persist feature flags: {error}"))?;
+                    #[cfg(feature = "data-policy")]
+                    fs.refresh_policies_from_features()
+                        .map_err(|error| format!("failed to refresh mounted policies: {error}"))?;
+                }
+                Ok(output)
+            },
+        ).unwrap_or_else(|error| exit_dataset_error(command, error, false));
+        for line in output {
+            println!("{line}");
+        }
+        return;
+    }
+
+    let fs = open_filesystem_with_live_args(
         &target.pool,
-        devices_ref,
+        args.devices.as_deref(),
         "set-strategy",
         command,
         RecoveryPolicy::default(),
         false,
         live_args,
     );
+    require_target(&fs).unwrap_or_else(|error| exit_dataset_error(command, error, false));
+    strategy_feature_class(&args).unwrap_or_else(|error| exit_dataset_error(command, error, false));
+}
 
-    require_catalog_object_type(fs.dataset_catalog(), &target.dataset, object_type).unwrap_or_else(
-        |error| {
-            eprintln!("tidefsctl {command}: {error}");
-            process::exit(1);
-        },
-    );
-
-    let target_id = fs
-        .dataset_catalog()
-        .lookup(&target.dataset)
-        .expect("existing dataset retains identity");
-    if *target_id.as_bytes() != fs.mounted_dataset_id() {
-        eprintln!(
-            "tidefsctl {command}: named filesystem feature flags require that filesystem's mounted owner; refusing to mutate the root filesystem"
-        );
-        process::exit(1);
-    }
-
-    // Resolve feature class: explicit --class overrides, otherwise the
-    // canonical registry determines the class for each feature.  The
-    // resolved class applies to all --enable entries in this invocation.
-    let feature_class = {
-        let explicit_class = match args.class.as_str() {
-            "compat" => Some(FeatureClass::Compat),
-            "ro_compat" | "ro-compat" => Some(FeatureClass::RoCompat),
-            "incompat" => Some(FeatureClass::Incompat),
-            "auto" => None,
-            other => {
-                eprintln!(
-                    "tidefsctl {command}: unknown feature class '{other}'; expected auto, compat, ro_compat, or incompat"
-                );
-                process::exit(1);
-            }
-        };
-
-        // When --class is "auto", resolve per-feature from the registry.
-        // Unknown (vendor-extension) features require an explicit --class.
-        if let Some(explicit) = explicit_class {
-            explicit
-        } else if args.enable.is_empty() {
-            // No features being enabled; class is irrelevant; use Compat as dummy.
-            FeatureClass::Compat
-        } else {
-            // Resolve from the first enable entry — all entries in one
-            // invocation share the same class for simplicity.
+fn strategy_feature_class(args: &DatasetSetStrategyArgs) -> Result<FeatureClass, String> {
+    match args.class.as_str() {
+        "compat" => Ok(FeatureClass::Compat),
+        "ro_compat" | "ro-compat" => Ok(FeatureClass::RoCompat),
+        "incompat" => Ok(FeatureClass::Incompat),
+        "auto" if args.enable.is_empty() => Ok(FeatureClass::Compat),
+        "auto" => {
+            // As before, auto chooses the class from the first enable entry.
             let first = args.enable[0].trim();
-            match FeatureName::from_str(first) {
-                Some(name) => match get_feature_class(&name) {
-                    Some(class) => class,
-                    None => {
-                        eprintln!(
-                            "tidefsctl {command}: cannot auto-resolve class for '{first}' (unknown feature); specify --class explicitly"
-                        );
-                        process::exit(1);
-                    }
-                },
-                None => {
-                    eprintln!("tidefsctl {command}: invalid feature name '{first}'");
-                    process::exit(1);
-                }
-            }
+            let name = FeatureName::from_str(first)
+                .ok_or_else(|| format!("invalid feature name '{first}'"))?;
+            get_feature_class(&name).ok_or_else(|| format!(
+                "cannot auto-resolve class for '{first}' (unknown feature); specify --class explicitly"
+            ))
         }
-    };
-
-    let mut changed = false;
-
-    // Enable features
-    for feature_str in &args.enable {
-        let feature_str = feature_str.trim();
-        if feature_str.is_empty() {
-            continue;
-        }
-        match FeatureName::from_str(feature_str) {
-            Some(name) => {
-                if !feature_available_in_current_build(&name) {
-                    eprintln!(
-                        "tidefsctl {command}: feature '{feature_str}' requires a data-policy build"
-                    );
-                    process::exit(1);
-                }
-                let flags = match fs.feature_flags_mut() {
-                    Ok(flags) => flags,
-                    Err(err) => {
-                        eprintln!(
-                            "tidefsctl {command}: filesystem mutation requires reopen: {err}"
-                        );
-                        process::exit(1);
-                    }
-                };
-                match flags.enable_feature_with_prereqs(name.clone(), feature_class) {
-                    Ok(()) => {
-                        println!("enabled feature '{feature_str}' (class: {feature_class})");
-                        changed = true;
-                    }
-                    Err(e) => {
-                        eprintln!("tidefsctl {command}: failed to enable '{feature_str}': {e}");
-                        process::exit(1);
-                    }
-                }
-            }
-            None => {
-                eprintln!(
-                    "tidefsctl {command}: invalid feature name '{feature_str}'; expected format org.tidefs:<name>"
-                );
-                process::exit(1);
-            }
-        }
+        other => Err(format!(
+            "unknown feature class '{other}'; expected auto, compat, ro_compat, or incompat"
+        )),
     }
+}
 
-    // Disable features
-    for feature_str in &args.disable {
-        let feature_str = feature_str.trim();
-        if feature_str.is_empty() {
-            continue;
+fn plan_filesystem_strategy(
+    fs: &LocalFileSystem,
+    args: &DatasetSetStrategyArgs,
+) -> Result<(tidefs_dataset_feature_flags::FeatureFlags, Vec<String>), String> {
+    let feature_class = strategy_feature_class(args)?;
+    let mut flags = fs.feature_flags().clone();
+    let mut output = Vec::new();
+    let feature_name = |text| FeatureName::from_str(text).ok_or_else(|| {
+        format!("invalid feature name '{text}'; expected format org.tidefs:<name>")
+    });
+    for feature in args.enable.iter().map(|name| name.trim()).filter(|name| !name.is_empty()) {
+        let name = feature_name(feature)?;
+        if !feature_available_in_current_build(&name) {
+            return Err(format!("feature '{feature}' requires a data-policy build"));
         }
-        match FeatureName::from_str(feature_str) {
-            Some(name) => {
-                let flags = match fs.feature_flags_mut() {
-                    Ok(flags) => flags,
-                    Err(err) => {
-                        eprintln!(
-                            "tidefsctl {command}: filesystem mutation requires reopen: {err}"
-                        );
-                        process::exit(1);
-                    }
-                };
-                match flags.disable_feature(&name) {
-                    Ok(()) => {
-                        println!("disabled feature '{feature_str}'");
-                        changed = true;
-                    }
-                    Err(e) => {
-                        eprintln!("tidefsctl {command}: failed to disable '{feature_str}': {e}");
-                        process::exit(1);
-                    }
-                }
-            }
-            None => {
-                eprintln!(
-                    "tidefsctl {command}: invalid feature name '{feature_str}'; expected format org.tidefs:<name>"
-                );
-                process::exit(1);
-            }
-        }
+        flags.enable_feature_with_prereqs(name, feature_class)
+            .map_err(|error| format!("failed to enable '{feature}': {error}"))?;
+        output.push(format!("enabled feature '{feature}' (class: {feature_class})"));
     }
-
-    // Persist feature flags if any changes were made
-    if changed {
-        match fs.persist_feature_flags() {
-            Ok(()) => {
-                eprintln!(
-                    "feature flags persisted for filesystem '{}'",
-                    target.dataset
-                );
-                // Refresh runtime policies so new writes use the updated
-                // compression/dedup settings immediately, without remount.
-                #[cfg(feature = "data-policy")]
-                if let Err(e) = fs.refresh_policies_from_features() {
-                    eprintln!("tidefsctl {command}: failed to refresh mounted policies: {e}");
-                    process::exit(1);
-                }
-            }
-            Err(e) => {
-                eprintln!("tidefsctl {command}: failed to persist feature flags: {e}");
-                process::exit(1);
-            }
-        }
+    for feature in args.disable.iter().map(|name| name.trim()).filter(|name| !name.is_empty()) {
+        let name = feature_name(feature)?;
+        flags.disable_feature(&name)
+            .map_err(|error| format!("failed to disable '{feature}': {error}"))?;
+        output.push(format!("disabled feature '{feature}'"));
     }
+    Ok((flags, output))
 }
 
 /// Enable all supported features that are not yet enabled on the filesystem.
