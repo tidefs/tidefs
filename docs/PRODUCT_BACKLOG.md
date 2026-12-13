@@ -15460,9 +15460,10 @@ publishing the output. The same-mount extract and no-clobber retry finish,
 and both the retained output and the changed live file survive read-only
 reopen after sync and export. Snapshot send and offline export are unchanged.
 
-**Taken — snajpagent, snapshot extract occupied output preflight.**
-Refuse an occupied file destination before calling the live owner. Keep
-stdout extraction and no-replace publication unchanged.
+**Snapshot extract refuses occupied output before contacting the live owner.**
+Linux tests verify that an existing file or dangling symlink is refused even
+when the Pool is exported. Stdout extraction and fresh same-mount output
+still work, and the final publisher still refuses replacement.
 
 **Live snapshot send can write a stream into the same mounted Pool.** On
 Linux the same-mount send timed out on the old build after an external send
