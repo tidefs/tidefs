@@ -1686,10 +1686,13 @@ status reported the same attachment and turn with both former pack keys.
 The original descriptor reused the space. The result is informational and
 clears on a new attachment; it does not authorize retirement.
 
-**Taken — session 926a, sparse raw move into a local named pack.**
-Check whether a mostly discarded raw allocation can move to a pack when
-its full former allocation no longer fits. Keep authenticated full-source
-reads bounded and verify live and cold bytes through ordinary ublk.
+**Live local pack moves copy only the retained raw slices.**
+A mostly discarded 64 KiB allocation now fits in an 8 KiB pack on the
+same ublk attachment where a full copy returned `ENOSPC`. The
+[Linux live and cold tests](../validation/pack-power/README.md#move-retained-raw-slices-into-a-local-pack)
+verified the exact pages, holes, and snapshot, including cuts on each side
+of the first selector sync. The full-source authentication budget is
+unchanged.
 
 **Live retirement beside 1,088 retained pack ranges.**
 The raw singleton ublk owner searches for the requested pack key without

@@ -541,6 +541,38 @@ raise a limit or change the on-disk format.
 | Five integrated cases | `131583c90e7a1e6fbea25930193a393ad89b506f4dd5febd3601ac3c39c1d066` |
 | Rocq check and generated rule comparison | `389f5e500612e61821329d2a75b26439ba724bac3c9d99620f2f4546437fb870` |
 
+## Move retained raw slices into a local pack
+
+Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL sparse-move`.
+The fixture discards all but two nonadjacent 4 KiB pages from a 64 KiB raw
+allocation. On `tidefs/tidefs@05e389aa0`, the live move failed with
+`ENOSPC` because the full allocation did not fit the constrained backing.
+On `tidefs/tidefs@90ac18a0b`, it wrote an exact 8 KiB pack. Free backing
+space went from 663 to 659 4 KiB blocks, including the pack's verity and
+allocation overhead. The original ublk descriptor, at disk sequence 12,
+read the exact pages and holes and accepted another synced write. The
+separate cold boot verified the full 64 MiB live volume and snapshot.
+
+The `sparse-before` and `sparse-after` cases kill the whole guest before
+writing the first selector and just after its first sync, respectively.
+Both fresh boots verify the full live and snapshot volumes and reject the
+old attachment instance. Before selection, the new pack can be retired;
+after selection, the live volume protects it. Ordinary placement, shared
+slice coalescing, bounded output selection, and retirement beside 1,088
+pack ranges were also checked on Linux `7.0.0-44-generic` in KVM.
+
+Movement authenticates at most 256 KiB of full source allocations per
+turn and shares the [checked slice placement rules](../../proofs/local-root/VolumeHandleRetirement.v)
+with coalescing. The pack still uses the existing format and canonical
+publisher. These results do not qualify write-path throughput.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock write console | `7e0f7efa7b69cdd5bab67d05eec39ec3e9ececdfc1e40091f81f5626deeb5be9` |
+| Published release CLI | `c346446a901589c003001d0be9ab08139c17c6f1e0e2154f99fec762e098e7bc` |
+| Seven published carrier cases | `b02d200d13b99bec0cb13ad5335edeadab7da45c55dc9597efaa352f636785aa` |
+| Published Rocq and generated rule checks | `c5f46717f8e2729283d9f46c17d74c669f9643fd09787233882658705a1bcf38` |
+
 ## Retire a pack beside many retained pack ranges
 
 Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL pack-range-budget`.
