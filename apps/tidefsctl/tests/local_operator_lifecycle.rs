@@ -9515,6 +9515,85 @@ fn block_attach_refuses_two_owners_with_the_same_name() {
 #[cfg(feature = "block-volume")]
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
+fn block_attach_refuses_invalid_selected_labels_before_contacting_the_owner() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_local_object_store::device_layout::{decode_device_layout_v1, encode_device_layout_v1};
+    use tidefs_types_pool_label_core::{
+        decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
+        decode_topology_roster_v1, encode_label_with_all_extensions, seal_label_with_all_extensions,
+        DeviceLayoutV1Bytes, POOL_LABEL_SIZE,
+    };
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "block-attach-labels");
+    File::options().write(true).open(&pool.member).unwrap().set_len(64 << 20).unwrap();
+    json(pool.create().arg("--no-mount"));
+    let copy = work.path().join("member-copy.img");
+    fs::copy(&pool.member, &copy).unwrap();
+    let file = File::options().read(true).write(true).open(&copy).unwrap();
+    let mut original = vec![0; POOL_LABEL_SIZE];
+    file.read_exact_at(&mut original, 0).unwrap();
+    let label = decode_label(&original).unwrap();
+    let layout = decode_device_layout_v1_bytes(&original).unwrap().unwrap();
+    let roster = decode_topology_roster_v1(&original).unwrap().map(|roster| {
+        (0..roster.len()).map(|index| roster.member_guid(index).unwrap()).collect::<Vec<_>>()
+    });
+    let lifecycle = decode_pool_lifecycle_v1(&original).unwrap();
+    let write_label = |label, layout: &DeviceLayoutV1Bytes| {
+        let sealed = seal_label_with_all_extensions(label, Some(layout), roster.as_deref(), lifecycle).unwrap();
+        let mut bytes = vec![0; POOL_LABEL_SIZE];
+        encode_label_with_all_extensions(&sealed, Some(layout), roster.as_deref(), lifecycle, &mut bytes).unwrap();
+        for offset in [0, file.metadata().unwrap().len() - POOL_LABEL_SIZE as u64] {
+            file.write_all_at(&bytes, offset).unwrap();
+        }
+        file.sync_all().unwrap();
+    };
+    let target = format!("{}/missing", pool.name);
+    let attach = |path| ctl().args(["block", "attach", &target, "--devices"]).arg(path).output().unwrap();
+    let digest = || blake3::Hasher::new().update_reader(File::open(&copy).unwrap()).unwrap().finalize();
+    let refuse = |reason| {
+        let before = digest();
+        let output = attach(&copy);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(reason) && !error.contains("live owner for imported pool"), "{reason}: {output:?}");
+        assert_eq!(digest(), before);
+    };
+    let owner = json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
+    let uuid = owner["pool_uuid"].as_str().unwrap();
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let disk = Path::new("/run/tidefs/pools").join(uuid).join("ublk-disk");
+    let held = fs::read(&claim).unwrap();
+    let mut unsupported = label.clone();
+    unsupported.features_incompat |= 1 << 63;
+    write_label(unsupported, &layout);
+    refuse("unsupported feature flags");
+    let mut corrupt = layout;
+    corrupt[corrupt.len() - 1] ^= 1;
+    write_label(label.clone(), &corrupt);
+    refuse("decode DeviceLayoutV1 from label");
+    let mut larger = decode_device_layout_v1(&layout).unwrap();
+    larger.device_size_bytes += 4096;
+    let mut mismatched = layout;
+    encode_device_layout_v1(&larger, &mut mismatched);
+    write_label(label, &mismatched);
+    refuse("DeviceLayoutV1 device size mismatch");
+    assert_eq!(fs::read(&claim).unwrap(), held);
+    assert!(!disk.exists());
+
+    let exact = attach(&pool.member);
+    assert_eq!(exact.status.code(), Some(1), "{exact:?}");
+    assert!(String::from_utf8_lossy(&exact.stderr).contains("live owner for imported pool"), "{exact:?}");
+    pool.export();
+    refuse("DeviceLayoutV1 device size mismatch");
+    assert!(!claim.exists());
+    assert!(!disk.exists());
+}
+
+#[cfg(feature = "block-volume")]
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
 fn block_attach_refuses_unused_paths_before_contacting_the_owner() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "block-attach-roster");
