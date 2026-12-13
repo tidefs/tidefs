@@ -66,7 +66,7 @@ def sync_writes(fd, first, count, *, measure=False):
     return DATA[:7] + patch + DATA[13:]
 
 
-def measure_read(fd, traces):
+def measure_observation(label, observe, expected, traces):
     # Keep tracing out of the latency sample. Trace all voters, not just
     # the expected leader: a request can change routes during a run.
     count = 64 if traces else 512
@@ -74,13 +74,13 @@ def measure_read(fd, traces):
     start = time.monotonic_ns()
     for _ in range(count):
         before = time.monotonic_ns()
-        data = os.pread(fd, len(DATA), 0)
+        result = observe()
         samples.append(time.monotonic_ns() - before)
-        require(data == DATA, 'measured read returned wrong bytes')
+        require(result == expected, f'wrong result during {label}')
     end = time.monotonic_ns()
     if not traces:
         samples.sort()
-        print(f'{count} reads: {count * 1e9 / (end - start):.1f}/s; '
+        print(f'{count} {label}: {count * 1e9 / (end - start):.1f}/s; '
               f'p50 {samples[count // 2 - 1] / 1e6:.3f} ms; '
               f'p95 {samples[(95 * count - 1) // 100] / 1e6:.3f} ms', flush=True)
         return
@@ -94,7 +94,7 @@ def measure_read(fd, traces):
                 calls += 1
                 total += result
     require(calls >= count, 'missing voter read trace')
-    print(f'{count} reads: {calls} member preads, {total} bytes', flush=True)
+    print(f'{count} {label}: {calls} member preads, {total} bytes', flush=True)
 
 
 def main():
@@ -149,7 +149,7 @@ def main():
     p.add_argument('--measure-overwrite', type=int, choices=(24, 96),
                    help='measure durable overwrites of one range, then verify cold handback')
     p.add_argument('--measure-read', choices=('time', 'trace'),
-                   help='time retained reads or count member reads before --overwrite')
+                   help='time reads and name lookups or count their member reads before --overwrite')
     p.add_argument('--read-siblings', type=int, choices=range(14), default=0,
                    help='seed up to 13 unrelated files for --measure-read')
     p.add_argument('--exhaust-overwrite', action='store_true', help='fill the append carrier through Linux pwrite')
@@ -1749,7 +1749,19 @@ def main():
             require(opened.read() == DATA, 'initial clustered read mismatch')
             if args.measure_read:
                 print(f'measuring source with {len(siblings)} sibling files', flush=True)
-                measure_read(opened.fileno(), traces.values())
+                fd = opened.fileno()
+                measure_observation('reads', lambda: os.pread(fd, len(DATA), 0), DATA, traces.values())
+
+                def lookup(path):
+                    try:
+                        info = os.stat(path)
+                    except FileNotFoundError:
+                        return None
+                    return info.st_ino, info.st_size, info.st_nlink
+
+                source, missing = mount / 'source', mount / 'missing'
+                measure_observation('hits', lambda: lookup(source), (ino, len(DATA), 1), traces.values())
+                measure_observation('misses', lambda: lookup(missing), None, traces.values())
             if streams is not None:
                 # More observations than fit into one connection must rotate
                 # through fresh authentications without a handshake per read.

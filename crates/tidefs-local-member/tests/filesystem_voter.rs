@@ -39,7 +39,7 @@ fn verified(path: &Path) -> [u8; 32] {
 }
 
 #[test]
-fn inode_range_requires_all_retained_data() {
+fn name_and_inode_range_require_all_retained_data() {
     use std::num::NonZeroU64;
     use tidefs_canonical_frame::FrameError;
     use tidefs_local_member::FileEdit;
@@ -62,6 +62,8 @@ fn inode_range_requires_all_retained_data() {
     let file = voter.lookup(b"source").unwrap().unwrap();
     let sibling = voter.lookup(b"target").unwrap().unwrap();
     assert!(file.inode < sibling.inode);
+    assert_eq!((file.size, file.links), (9, 1));
+    assert_eq!(voter.lookup(b"missing").unwrap(), None);
     let missing = NonZeroU64::MAX;
     assert_eq!(voter.read_inode(missing, 0, 1).unwrap(), None);
     for (offset, size, expected) in [
@@ -85,6 +87,12 @@ fn inode_range_requires_all_retained_data() {
     let check_damage = |voter: &FilesystemVoterMember| {
         disk.write_all_at(b"!", at as u64).unwrap();
         disk.sync_all().unwrap();
+        for name in [b"source".as_slice(), b"target", b"missing"] {
+            assert!(matches!(
+                voter.lookup(name),
+                Err(Error::Frame(FrameError::DigestMismatch))
+            ));
+        }
         for inode in [file.inode, sibling.inode, missing] {
             assert!(matches!(
                 voter.read_inode(inode, 0, 1),
@@ -93,6 +101,8 @@ fn inode_range_requires_all_retained_data() {
         }
         disk.write_all_at(&bytes[at..at + 1], at as u64).unwrap();
         disk.sync_all().unwrap();
+        assert_eq!(voter.lookup(b"source").unwrap(), Some(file));
+        assert_eq!(voter.lookup(b"missing").unwrap(), None);
     };
     check_damage(&voter);
 

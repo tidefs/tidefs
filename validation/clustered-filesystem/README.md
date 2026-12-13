@@ -506,11 +506,12 @@ voter does not determine which other voter will win the election.
 ### Measure retained file reads
 
 Run `voter.py CLI NEW_WORK_DIR --mounted --overwrite --measure-read trace`
-to count `pread64` calls on the three voters' member files during 64
-reads of the same 442-byte file. This uses the [member tracer](../performance/hosted-singleton/trace.c)
+to count `pread64` calls on the three voters' member files. The test
+measures three batches of 64 calls: reads of the same 442-byte file,
+`stat` on that file and `stat` on a missing name. This uses the [member tracer](../performance/hosted-singleton/trace.c)
 and needs a C compiler. It measures requests to the kernel, not physical
 disk traffic. Use `--measure-read time` in a fresh directory for 512
-reads without the tracer. Both modes check every reply, then exercise
+calls per batch without the tracer. Both modes check every reply, then exercise
 overwrite, minority refusal, cold readback and grant return.
 
 On one Linux VM the build at `tidefs/tidefs@867752e37` issued 1,472
@@ -549,6 +550,26 @@ With 13 siblings, three pairs of untraced debug runs reached 75.5–283.5
 reads/s before the change and 79.7–313.9 after it. Each run measured 512
 reads. The p95 ranged from 3.705 to 36.750 ms before and 3.363 to
 38.135 ms after. These runs don’t establish a latency improvement.
+
+#### Cost of name lookup
+
+The voter [resolves a name during verification](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#look-up-a-name-during-filesystem-verification)
+instead of rereading the directory. These counts include all member reads
+for one `stat`, not just the FUSE lookup request. The test checks the
+inode, size and link count for a hit and requires `ENOENT` for a miss.
+
+| Siblings | Result | `tidefs/tidefs@c7ca67e09` | Lookup during verification |
+| ---: | --- | ---: | ---: |
+| 0 | Hit | 56 calls, 248 KiB | 49 calls, 220 KiB |
+| 0 | Miss | 40 calls, 176 KiB | 34 calls, 152 KiB |
+| 13 | Hit | 121 calls, 508 KiB | 101 calls, 428 KiB |
+| 13 | Miss | 92 calls, 384 KiB | 73 calls, 308 KiB |
+
+With 13 siblings, three pairs of untraced debug runs reached 88.9–93.9
+hits/s before the change and 98.5–98.7 after it. Misses rose from
+128.4–136.4/s to 145.0–145.2/s. The middle pair ran the changed build
+first. Each retained read still took 28 member reads. All three voters
+ran on one Linux VM. These results do not measure scaling across hosts.
 
 ### Low-capacity FUSE
 

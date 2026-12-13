@@ -337,25 +337,30 @@ pub struct FilesystemVoterMember {
     selected: Enrollment,
 }
 
-pub(super) struct InodeRead<'a> {
+pub(super) enum FileQuery<'a> {
+    Name(&'a [u8]),
+    Range {
+        inode: NonZeroU64,
+        offset: u64,
+        size: u32,
+    },
+}
+
+pub(super) struct FileRead<'a> {
     selected: &'a Enrollment,
-    inode: NonZeroU64,
-    offset: u64,
-    size: u32,
+    query: FileQuery<'a>,
     reply: &'a mut Option<(NamedFile, Vec<u8>)>,
 }
 
-impl InodeRead<'_> {
+impl FileRead<'_> {
     pub(super) fn verify(self, view: &PoolView<'_>, retained: Retained) -> Result<(), Error> {
         if view.filesystem_binding.as_ref() != Some(self.selected) {
             return Err(Error::FilesystemBindingMismatch);
         }
-        *self.reply = view.voter_inode(
+        *self.reply = view.voter_file(
             self.selected.binding.dataset,
             self.selected.cursor.root(),
-            self.inode,
-            self.offset,
-            self.size,
+            self.query,
             retained,
         )?;
         Ok(())
@@ -774,26 +779,32 @@ impl FilesystemVoterMember {
     }
 
     pub fn lookup(&self, name: &[u8]) -> Result<Option<NamedFile>, Error> {
-        self.selected
-            .checked_view(self.reader()?)?
-            .voter_lookup(self.selected.binding.dataset, name)
+        Ok(self
+            .observe_file(FileQuery::Name(name))?
+            .map(|(file, _)| file))
     }
 
     pub fn read_inode(
         &self,
-        inode: std::num::NonZeroU64,
+        inode: NonZeroU64,
         offset: u64,
         size: u32,
     ) -> Result<Option<(NamedFile, Vec<u8>)>, Error> {
+        self.observe_file(FileQuery::Range {
+            inode,
+            offset,
+            size,
+        })
+    }
+
+    fn observe_file(&self, query: FileQuery<'_>) -> Result<Option<(NamedFile, Vec<u8>)>, Error> {
         let reader = self.reader()?;
         let mut reply = None;
         reader.walk_for(
             &reader.retained_roots(0)?,
-            WalkGoal::Inode(InodeRead {
+            WalkGoal::File(FileRead {
                 selected: &self.selected,
-                inode,
-                offset,
-                size,
+                query,
                 reply: &mut reply,
             }),
         )?;

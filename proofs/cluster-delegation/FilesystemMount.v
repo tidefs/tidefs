@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool PeanoNat Lia.
+From Stdlib Require Import Bool PeanoNat Lia List.
 Require FilesystemApply RecallWorker ReleaseReceipt.
 
 (* A transport failure may conceal a committed rename. No subsequent
@@ -78,6 +78,52 @@ Proof.
   destruct before, after, at_step, eio; simpl; try discriminate;
     intros [= <-]; simpl; intuition discriminate.
 Qed.
+
+(* The checked names leaf supplies an inode, or None for a missing
+   name. Each verified inode row supplies its identity and payload size.
+   The same names leaf supplies the link count. A failed data frame is
+   None, distinct from a successful lookup of a missing name. *)
+Section NameLookup.
+Variable wanted : option nat.
+Variable links : nat -> nat.
+Definition file_match (r : nat * nat) :=
+  match wanted with Some n => fst r =? n | None => false end.
+Definition file_info (r : nat * nat) := (fst r, snd r, links (fst r)).
+Fixpoint capture_name (frames : list (option (nat * nat)))
+    : option (option (nat * nat * nat)) :=
+  match frames with
+  | nil => Some None
+  | None :: _ => None
+  | Some row :: rest =>
+      match capture_name rest with
+      | None => None
+      | Some later => Some (if file_match row then Some (file_info row) else later)
+      end
+  end.
+Definition checked_name s majority exact_root retained_ok frames :=
+  if may_observe s && majority && exact_root && retained_ok
+  then capture_name frames else None.
+Theorem verified_name_matches_probe rows :
+  checked_name Idle true true true (map (@Some (nat * nat)) rows) =
+  Some (option_map file_info (find file_match rows)).
+Proof.
+  unfold checked_name. induction rows as [|r rs IH]; simpl in *; [reflexivity|].
+  rewrite IH. now destruct (file_match r).
+Qed.
+Theorem damaged_frame_blocks_name s majority exact_root retained_ok prefix suffix :
+  checked_name s majority exact_root retained_ok (prefix ++ None :: suffix) = None.
+Proof.
+  unfold checked_name. destruct (_ && _); [|reflexivity].
+  induction prefix as [|[r|] rest IH]; simpl; auto. now rewrite IH.
+Qed.
+Theorem name_reply_requires_verified_view s majority exact_root retained_ok frames reply :
+  checked_name s majority exact_root retained_ok frames = Some reply ->
+  s = Idle /\ majority = true /\ exact_root = true /\ retained_ok = true.
+Proof.
+  unfold checked_name. destruct (_ && _) eqn:E; [|discriminate].
+  repeat rewrite andb_true_iff in E. destruct s; simpl in E; intuition discriminate.
+Qed.
+End NameLookup.
 
 (* The adapter captures the previously verified ordered rows at open. The
    existing DirectoryPage theorems apply only after fresh admission. *)

@@ -19,6 +19,7 @@ set -- "$@" unmount_retries_need_exact_receipt
 set -- "$@" retry_withdrawal_exact withdrawal_retry_never_offers
 set -- "$@" overwrite_requires_fresh_inode
 set -- "$@" verified_range_matches_lookup failed_frame_discards_range
+set -- "$@" verified_name_matches_probe damaged_frame_blocks_name name_reply_requires_verified_view
 set -- "$@" split_verification_exact no_second_selected_read
 set -- "$@" resize_skip_exact changed_length_needs_resize
 set -- "$@" filesystem_repeat_gap

@@ -171,6 +171,31 @@ member calls do not establish lower latency: a quorum round trip and a
 scan of the whole bounded namespace still precede each reply. A larger
 namespace needs a different verification unit, not a longer-lived cache.
 
+### Look up a name during filesystem verification
+
+At `tidefs/tidefs@c7ca67e09`, a mounted `stat` with 13 other files
+cost 121 member reads for an existing name and 92 for a missing one.
+These counts cover all requests Linux made for each call. The voter
+verified the retained roots, read the selected filesystem again to
+check its digest, then reopened the directory for the name probe.
+
+Use the inode read's verification pass for the name probe. Resolve the
+name in the selected names leaf of this request. The inode decoder has
+already checked the links in both directions. For a hit, capture the
+inode number, verified payload length and link count with a zero-length
+range. For a miss, select no inode. In both cases, finish hashing all
+selected payloads, compare the enrolled cursor and check every other
+retained data placement before replying. No pending edit, minority or
+verification failure can yield even a negative lookup.
+
+This saves member calls without a longer grant, an extra cache or a
+change to recovery. It does not remove a quorum round or the linear cost
+of hashing the namespace. Reject the change if it changes a link count,
+serves a hit or miss despite damage to a sibling or a predecessor, or
+fails to reduce member reads for both `stat` cases. Measure latency
+without the tracer. A faster syscall here would not qualify the cluster
+against CephFS.
+
 ### Check each retained payload once
 
 At `tidefs/tidefs@cd40b38ac`, reading a 442-byte file on a clustered

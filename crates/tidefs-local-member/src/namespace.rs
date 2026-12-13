@@ -563,24 +563,31 @@ impl PoolView<'_> {
         fs(&self.catalog, id)?.entries(self.reader, id)
     }
 
-    pub(super) fn voter_lookup(&self, id: DatasetId, name: &[u8]) -> Result<Option<NamedFile>, Error> {
-        valid_name(name)?;
-        fs(&self.catalog, id)?.probe(self.reader, id, name)
-    }
-
-    pub(super) fn voter_inode(
+    pub(super) fn voter_file(
         &self,
         id: DatasetId,
         expected: [u8; 32],
-        inode: NonZeroU64,
-        offset: u64,
-        size: u32,
+        query: filesystem_binding::FileQuery<'_>,
         mut retained: Retained,
     ) -> Result<Option<(NamedFile, Vec<u8>)>, Error> {
+        use filesystem_binding::FileQuery;
         let fs = fs(&self.catalog, id)?;
+        // read_inodes checked every name against this table. A lookup
+        // needs only metadata, but even a miss must finish the full scan.
+        let (wanted, offset, size) = match query {
+            FileQuery::Name(name) => {
+                valid_name(name)?;
+                (fs.names.get(name).copied(), 0, 0)
+            }
+            FileQuery::Range {
+                inode,
+                offset,
+                size,
+            } => (Some(inode), offset, size),
+        };
         let mut reply = None;
-        let root = hash_files(self.reader, id, &fs.names, &fs.inodes, None, |n, bytes| {
-            if n == inode {
+        let root = hash_files(self.reader, id, &fs.names, &fs.inodes, None, |inode, bytes| {
+            if Some(inode) == wanted {
                 let file = NamedFile {
                     inode,
                     size: bytes.len() as u32,
