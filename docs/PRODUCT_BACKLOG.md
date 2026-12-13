@@ -22493,6 +22493,12 @@ evidence manifest SHA-256
 Guest staging directory `loop-sibling.neVJLh` retains the log and member
 hashes. The guest ref `integration/evidence-loop-sibling` pins the archive.
 
+**Taken — session b851, real-loop lifecycle on the signed host package.**
+Exercise the existing foreground replacement and rebuild matrix with FUSE
+and ublk on the unchanged `tidefs/tidefs@67e854024` install. This retests
+managed-root admission, overlap refusal and same-locator rebuild resume;
+it does not take over the mixed-mirror throughput or rollback work.
+
 **Supervised device replacement with the sole writable root.** The offline
 package archived at `tidefs/tidefs@845eebbd3` passed all six real-loop
 lifecycle cases and the separate import-overlap gate on Linux
