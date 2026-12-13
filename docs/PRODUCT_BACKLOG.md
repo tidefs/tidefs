@@ -19343,10 +19343,12 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, keep interleaved inode demand under pressure.**
-Check the single reuse hint when strict metadata reads alternate between
-refused records. Test bounded history and local replacement with a quiet
-sibling, without changing clean-record or funding requirements.
+**Alternating inode lookups can reuse funded records at the dataset limit.**
+After four rounds across four descriptors the [strict FUSE check](../validation/mounted-ram-admission/README.md)
+saw 256 misses on `tidefs/tidefs@06a8818cd` and 256 hits with four
+reuse hints. The owner replaced four clean records in the same dataset.
+The quiet sibling kept its charge. All five attribute values matched
+after read-only reimport.
 
 **Alternating reads can reclaim cold sibling space under Pool pressure.**
 The [mounted pressure check](../validation/mounted-ram-admission/README.md)

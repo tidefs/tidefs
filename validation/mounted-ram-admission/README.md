@@ -291,6 +291,14 @@ p95 fell from 553 to 471 µs. A single syscall can issue several probes.
 These short runs don't measure scan cost, optimized builds or parity with
 other filesystems.
 
+Run `--inode-balance alternate-control` with one reuse hint and
+`--inode-balance alternate` with four hints. With the root inode cache
+under pressure, open four more files using `O_PATH`. Each first probe
+must miss without displacing a resident. Cycle through the descriptors
+four times, then check 256 strict `fstat` calls. Expect 256 misses with
+one hint and 256 hits with four. Verify the quiet sibling's charge,
+distinct inode numbers and exact attributes after read-only reimport.
+
 To check adaptation, run `--inode-balance control` on the build before
 byte-weighted replacement and `--inode-balance weighted` on the new build.
 The test scans 93 files with `stat`, rereads one frequent record during

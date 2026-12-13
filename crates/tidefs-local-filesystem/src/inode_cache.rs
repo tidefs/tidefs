@@ -487,6 +487,34 @@ impl std::fmt::Display for InodeArcActivity {
     }
 }
 
+// A single refusal loses the evidence from alternating descriptor reads.
+// Keep only inode numbers, newest first. Hints authorize a search, not a fill.
+#[derive(Debug, Default)]
+struct ReuseHints([Option<InodeId>; 4]);
+
+impl ReuseHints {
+    fn remember(&mut self, inode: InodeId) -> bool {
+        let prior = self.0.iter().position(|&id| id == Some(inode));
+        let index = prior.unwrap_or(self.0.len() - 1);
+        self.0.copy_within(..index, 1);
+        self.0[0] = Some(inode);
+        prior.is_some()
+    }
+
+    fn forget(&mut self, inode: InodeId) {
+        if let Some(index) = self.0.iter().position(|&id| id == Some(inode)) {
+            self.0[index..].rotate_left(1);
+            self.0[self.0.len() - 1] = None;
+        }
+    }
+
+    fn clear(&mut self) {
+        if self.0[0].is_some() {
+            self.0.fill(None);
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct InodeCache {
     policy: InodeCachePolicy,
@@ -496,7 +524,7 @@ pub(crate) struct InodeCache {
     adaptive_p: u64,
     resident_bytes: u64,
     // A previous refused fill or a lookup in either eviction history.
-    reuse_hint: Option<InodeId>,
+    reuse_hints: ReuseHints,
     hits: u64,
     misses: u64,
     insertions: u64,
@@ -574,7 +602,7 @@ impl InodeCache {
             b2: Ghosts::new(),
             adaptive_p: 0,
             resident_bytes: 0,
-            reuse_hint: None,
+            reuse_hints: ReuseHints::default(),
             hits: 0,
             misses: 0,
             insertions: 0,
@@ -835,7 +863,7 @@ impl InodeCache {
         // Learn in bytes, not probes. A ghost remembers the record weight,
         // even when the next admission cannot retain the record.
         if let Some(weight) = self.b1.take_hit(inode_id) {
-            self.reuse_hint = Some(inode_id);
+            self.reuse_hints.remember(inode_id);
             self.b1_hits = self.b1_hits.saturating_add(1);
             self.adaptive_p = self
                 .adaptive_p
@@ -844,7 +872,7 @@ impl InodeCache {
             self.enforce_ghost_cap();
         }
         if let Some(weight) = self.b2.take_hit(inode_id) {
-            self.reuse_hint = Some(inode_id);
+            self.reuse_hints.remember(inode_id);
             self.b2_hits = self.b2_hits.saturating_add(1);
             self.adaptive_p = self.adaptive_p.saturating_sub(weight);
             self.enforce_ghost_cap();
@@ -906,7 +934,7 @@ impl InodeCache {
         let mut after = self.resident_bytes - victim_bytes + entry_size + refill.bytes;
         let growth = after.saturating_sub(before);
         if growth != 0 && !self.admit_budget(growth) {
-            if victims != 0 || self.reuse_hint.replace(inode_id) != Some(inode_id) {
+            if victims != 0 || !self.reuse_hints.remember(inode_id) {
                 return;
             }
             let Some(slot) = self.pressure_victim(entry_size) else {
@@ -929,7 +957,7 @@ impl InodeCache {
                 "funded ARC victims changed"
             );
         }
-        self.reuse_hint = None;
+        self.reuse_hints.clear();
         let expected = refill.bytes;
         self.resident.install_refill(refill);
         self.resident_bytes += entry_size;
@@ -943,9 +971,7 @@ impl InodeCache {
     }
 
     pub(crate) fn remove(&mut self, inode_id: InodeId) {
-        if self.reuse_hint == Some(inode_id) {
-            self.reuse_hint = None;
-        }
+        self.reuse_hints.forget(inode_id);
         if let Some(slot) = self.resident.find(inode_id) {
             let ArcEntry { weight, .. } = self.resident.remove(slot);
             self.resident_bytes = self.resident_bytes.saturating_sub(weight);
@@ -966,9 +992,7 @@ impl InodeCache {
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn invalidate_for_disposal(&mut self, inode_id: InodeId) -> Option<DisplacedCachedInode> {
         self.invalidations = self.invalidations.saturating_add(1);
-        if self.reuse_hint == Some(inode_id) {
-            self.reuse_hint = None;
-        }
+        self.reuse_hints.forget(inode_id);
         let Some(slot) = self.resident.find(inode_id) else {
             self.b1.forget(inode_id);
             self.b2.forget(inode_id);
@@ -993,7 +1017,7 @@ impl InodeCache {
     }
 
     pub(crate) fn clear(&mut self) {
-        self.reuse_hint = None;
+        self.reuse_hints.clear();
         let backing = self.resident.bytes();
         self.resident = Residents::default();
         let history = self.b1.clear() + self.b2.clear();
@@ -1293,6 +1317,35 @@ mod tests {
         cache.clear();
         check(&cache);
         assert_eq!(governor.partition_used(home, category), 0);
+    }
+
+    #[test]
+    fn refused_inodes_compete_only_after_their_own_repeat() {
+        let governor = inode_governor();
+        let category = BudgetCategory::InodeState;
+        let home = partition_key(1);
+        let cap = governor.partition_limit(home, category);
+        let mut cache = InodeCache::new(policy());
+        cache.set_governor(governor.clone(), home);
+        cache.insert(InodeId::new(1), cached(1));
+        governor
+            .admit_for_partition(home, category, cap - cache.resident_charge())
+            .unwrap();
+        for id in 2..=6 {
+            cache.insert(InodeId::new(id), cached(id));
+        }
+        // Two fell off the end. Invalidation drops four but keeps five.
+        cache.insert(InodeId::new(2), cached(2));
+        cache.invalidate(InodeId::new(4));
+        cache.insert(InodeId::new(4), cached(4));
+        assert_eq!(cache.evictions, 0);
+        cache.insert(InodeId::new(5), cached(5));
+        assert!(cache.resident.find(InodeId::new(5)).is_some());
+        assert_eq!(cache.evictions, 1);
+        // The successful admission ended the previous refusal sequence.
+        cache.insert(InodeId::new(6), cached(6));
+        assert_eq!(cache.evictions, 1);
+        assert_eq!(governor.partition_used(home, category), cap);
     }
 
     #[test]

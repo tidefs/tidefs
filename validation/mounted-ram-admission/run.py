@@ -1180,6 +1180,56 @@ def sibling_inode_budget(cli, scratch, control, balance):
         before = inode_weights()
         quiet_charge = before[dataset]
         assert quiet_charge >= size, before
+        if balance in ('alternate', 'alternate-control'):
+            # O_PATH gives one probe per strict fstat, unlike reading an
+            # attribute, which can retry the same inode within one syscall.
+            for i, path in enumerate(paths[:-4]):
+                assert os.getxattr(path, key) == value(i)
+            with ExitStack() as opened:
+                before_open = activity()
+                fds = []
+                for path in paths[-4:]:
+                    fd = os.open(path, os.O_PATH)
+                    opened.callback(os.close, fd)
+                    fds.append(fd)
+                start = activity()
+                assert start['budget_refusals'] - before_open['budget_refusals'] == 4
+                assert start['evictions'] == before_open['evictions']
+
+                def cycle():
+                    rows = [os.fstat(fd) for fd in fds]
+                    assert all(row.st_size == 0 for row in rows)
+                    return [row.st_ino for row in rows]
+
+                ids = cycle()
+                assert len(set(ids)) == 4
+                for _ in range(3):
+                    assert cycle() == ids
+                trained = activity()
+                begin = time.perf_counter_ns()
+                for _ in range(64):
+                    assert cycle() == ids
+                elapsed = time.perf_counter_ns() - begin
+                end = activity()
+                probes = {k: end[k] - v for k, v in trained.items()}
+                print('alternating fstat:', json.dumps(dict(
+                    probes=probes, calls_per_second=round(256e9 / elapsed))), flush=True)
+                if balance == 'alternate-control':
+                    assert probes['misses'] == probes['budget_refusals'] == 256, probes
+                    assert probes['hits'] == probes['evictions'] == 0, probes
+                else:
+                    assert trained['evictions'] - start['evictions'] == 4, (start, trained)
+                    assert probes['misses'] == probes['budget_refusals'] == 0, probes
+                    assert probes['hits'] == 256 and probes['evictions'] == 0, probes
+                assert inode_weights()[dataset] == quiet_charge
+            pool.export()
+            pool.mount('cold', '--read-only', '--coherency', 'strict')
+            for i in range(count - 4, count):
+                assert os.getxattr(paths[i], key) == value(i)
+            assert os.getxattr(sentinel, key) == value(count)
+            pool.export()
+            assert_locked(policy / 'slot-0', False)
+            return
         if balance:
             # Keep one frequent record hot while the tail of a strict stat
             # scan changes from one-time traffic into a small working set.
@@ -1918,7 +1968,7 @@ if __name__ == '__main__':
     mode.add_argument('--read-window', choices=('reuse', 'control', 'header', 'header-control',
                                                  'interleave', 'interleave-control', 'pair', 'pair-control'),
                       help='check repeated partial reads and window invalidation')
-    mode.add_argument('--inode-balance', choices=('weighted', 'control'),
+    mode.add_argument('--inode-balance', choices=('weighted', 'control', 'alternate', 'alternate-control'),
                       help='check repeated scans at the recent/frequent inode boundary')
     mode.add_argument('--table-charge', choices=('funded', 'control'),
                       help='measure retained table charge and release on a mounted dataset')

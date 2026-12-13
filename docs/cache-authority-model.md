@@ -149,8 +149,18 @@ records in each lane. One clean, unpinned record must pay for the
 incoming record and its table capacity. Limit the
 victim to twice the incoming weight so a small miss cannot drop a large
 record. No suitable victim means no change. Eviction history still needs
-its own admission. The hint holds one inode number, never data. No new
-state survives export or changes the format or recovery path.
+its own admission. Keep at most four inode numbers per engine, newest first. A refusal
+or consumed ghost supplies evidence for that inode alone. Removal or
+invalidation forgets it. A new admission or cache clear forgets all
+four. The hints hold no data or credit, need no heap space and do not
+survive export.
+
+On `tidefs/tidefs@06a8818cd`, the single hint lost all evidence across
+four alternating strict `fstat` calls. Each opened path had one refused
+record, and the next seven rounds still missed all 28 probes. Compare
+this trace with four hints, checking exact inode identities, reimported
+attributes and the quiet sibling's charge. An extra hint can trigger an
+earlier local eviction, but only a repeated probe can spend it.
 
 The risk is churn: a single syscall can issue several internal probes.
 Compare the same mounted attribute scan and repeated descriptor reads

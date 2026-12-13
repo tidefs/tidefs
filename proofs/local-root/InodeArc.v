@@ -290,23 +290,41 @@ Print Assumptions history_can_protect_an_equal_recent_record.
 
 (* Repeat demand may come from an earlier refusal or a ghost just consumed
    for this inode. Empty history must not bypass the first-refusal guard. *)
-Definition repeat_demand (inode : nat) (prior : option nat) (ghost : bool) :=
-  match (if ghost then Some inode else prior) with
-  | Some last => Nat.eqb last inode
-  | None => false
-  end.
+Definition forget_demand (inode : nat) (prior : list nat) :=
+  filter (fun key => negb (Nat.eqb key inode)) prior.
+Definition remember_demand inode prior :=
+  inode :: firstn 3 (forget_demand inode prior).
+Definition repeat_demand (inode : nat) (prior : list nat) (ghost : bool) :=
+  ghost || existsb (Nat.eqb inode) prior.
 
 Theorem exchange_requires_reuse : forall inode prior ghost clean victim incoming backing next,
   exchange_inode (repeat_demand inode prior ghost) clean victim incoming backing next = true ->
-  (prior = Some inode \/ ghost = true) /\ clean = true /\ incoming + next <= victim + backing.
+  (In inode prior \/ ghost = true) /\ clean = true /\ incoming + next <= victim + backing.
 Proof.
   intros. unfold exchange_inode in H. repeat rewrite Bool.andb_true_iff in H.
   destruct H as [[[Reused Guard] _] Paid]. split.
-  - destruct ghost; [now right|]. left. unfold repeat_demand in Reused.
-    destruct prior as [last|]; [now apply Nat.eqb_eq in Reused; subst|discriminate].
+  - unfold repeat_demand in Reused. apply Bool.orb_true_iff in Reused.
+    destruct Reused as [Hit|Seen]; [now right|]. apply existsb_exists in Seen.
+    destruct Seen as [key [Known Same]]. apply Nat.eqb_eq in Same. subst. now left.
   - now apply Nat.leb_le in Paid.
 Qed.
+
+Theorem four_demand_hints_bound key prior : length (remember_demand key prior) <= 4.
+Proof. unfold remember_demand. rewrite length_cons, length_firstn. lia. Qed.
+
+Theorem another_probe_preserves_demand a b prior :
+  a <> b -> In a (remember_demand b (remember_demand a prior)).
+Proof.
+  intro Different. right. unfold remember_demand, forget_demand. simpl.
+  apply Nat.eqb_neq in Different. rewrite Different. now left.
+Qed.
+
+Theorem invalidation_forgets_demand key prior : ~ In key (forget_demand key prior).
+Proof. intro Hit. apply filter_In in Hit. rewrite Nat.eqb_refl in Hit. intuition discriminate. Qed.
 Print Assumptions exchange_requires_reuse.
+Print Assumptions four_demand_hints_bound.
+Print Assumptions another_probe_preserves_demand.
+Print Assumptions invalidation_forgets_demand.
 
 (* Each attached engine supplies its total and its tracked recent weight.
    The target is a preference, excluded from both resident lanes. *)
