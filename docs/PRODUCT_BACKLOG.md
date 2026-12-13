@@ -3082,6 +3082,11 @@ authenticated offline reads, then held the claim with no live endpoint. The old
 worked again after release and member bytes were unchanged. Volume properties
 and setters are unchanged.
 
+**Taken — snajpagent 065d, offline named filesystem properties.** Open
+the selected authenticated dataset for `filesystem get` and `filesystem
+list-props` when a Pool has no separate `root` filesystem. Verify read-only
+exclusion and exact values. Leave setters and live routing unchanged.
+
 **Offline filesystem property updates hold the exact Pool claim.** The
 `filesystem set --devices` command checks the authenticated target before
 opening the retained members for writes, and reports success only after
