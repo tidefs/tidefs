@@ -30101,6 +30101,26 @@ selection. Two-pass archive SHA-256:
 six-pass archive SHA-256:
 `49f43d362b91867a9781809880fcf77bb3d9d8cded8c592e1870e765fea3bc7f`.
 
+**A 512 KiB content-chunk trial completed the sustained mixed fixture.**
+On the same private detached-body build, with terminal selection off and
+no change to the recovery floor, both profiles accepted 258,473,984
+bytes and 61 complete files on the first fill and on all five refills.
+Strict completed 439 overlapping named flushes, and Writeback completed
+441, without a block write refusal. After killing the owner, the files,
+metadata, guard, and whole volume matched; read-only FUSE did not change
+the member. At 256 KiB, both profiles accepted 258,211,840 bytes on the
+first fill, but every refill still lost 128 KiB from one file despite
+uninterrupted named writes and exact cold recovery.
+
+Each arm filled to its own limit. These runs show that a layout with
+fewer physical records can pass the mixed workload; they do not measure
+space savings at equal file bytes or qualify a larger default. Larger
+verification units may amplify small reads. Keep the 128 KiB default
+and the mapped format unchanged in production. Candidate SHA-256:
+`a9c8cd7f1497fdfb6fc7c969a02c49fe74190462e9994773a26f09971c18963b`;
+fixture, environment and Linux logs SHA-256:
+`a0874901d66c59726677d798f399f440ca3f8fc3d87181feb3e88f777589860a`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
