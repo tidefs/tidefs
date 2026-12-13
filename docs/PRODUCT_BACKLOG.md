@@ -3729,6 +3729,10 @@ received only the exit status and a log path. Background import now reports
 the measured and declared sizes directly without starting the child. The
 child still validates the members it opens.
 
+**Taken — snajpagent bb61, label feature diagnostics before fresh background Pool import.**
+Return unsupported feature and device-level encryption refusals from the
+background launcher before starting an owner. Keep the retained checks.
+
 **Explicit live Pool commands reject shortened members before contacting the owner.**
 On Linux, a shortened mirror copy with an intact label previously obtained
 status and integrity reports, changed a property, and shut down the genuine
