@@ -116,6 +116,25 @@ fn takeover_reuses_only_an_unprotected_page_after_converging_copies() {
     assert_eq!(verified.root, root);
     assert_eq!(verified.retired_grains, 1);
     reopened.export().unwrap();
+
+    let mut later = admit(&path, &locks, ID, false).unwrap();
+    let reused = {
+        let epoch = later.begin_writable_epoch(&KEY).unwrap();
+        assert_eq!(epoch.choice.generation, next.generation + 1);
+        assert_eq!(epoch.choice.root.epoch, next.root.epoch + 1);
+        assert_eq!(epoch.choice.root.slot, old.root.slot);
+        assert_ne!(epoch.choice.root, old.root);
+        assert!(!epoch.occupied_pages.contains(&next.root));
+        epoch.choice
+    };
+    later.export().unwrap();
+    let reopened = admit(&path, &locks, ID, true).unwrap();
+    let after_reuse = reopened.inspect_metadata(&KEY).unwrap();
+    assert_eq!(after_reuse.selection.winner.choice(), reused);
+    assert_eq!(after_reuse.root, root);
+    assert_eq!(after_reuse.retired_grains, 1);
+    assert_eq!(after_reuse.occupied_pages.len(), 9);
+    reopened.export().unwrap();
 }
 
 #[test]
