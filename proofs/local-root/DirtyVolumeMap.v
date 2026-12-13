@@ -1150,3 +1150,26 @@ Proof.
   - apply Forall_forall. exact (proj1 (forallb_forall _ _) H).
   - now exists bytes.
 Qed.
+
+(* Scatter may reuse either of two bindings. Even a slice from the first
+   allocation is not returned if the second allocation failed verification. *)
+Definition two_allocation_scatter {Block : Type} (zero : Block)
+    (sections : list (bool * (nat * nat * nat))) tail
+    (left right : option (list Block)) :=
+  match left, right with
+  | Some l, Some r => Some (flat_map (fun (section : bool * (nat * nat * nat)) => let '(use_right, (gap, start, count)) := section in
+      repeat zero gap ++ firstn count (skipn start (if use_right then r else l))) sections ++
+      repeat zero tail)
+  | _, _ => None
+  end.
+
+Theorem two_allocation_scatter_requires_both {Block : Type} (zero : Block)
+    sections tail left right result :
+  two_allocation_scatter zero sections tail left right = Some result ->
+  exists l r, left = Some l /\ right = Some r /\
+    result = flat_map (fun (section : bool * (nat * nat * nat)) => let '(use_right, (gap, start, count)) := section in
+      repeat zero gap ++ firstn count (skipn start (if use_right then r else l))) sections ++ repeat zero tail.
+Proof.
+  destruct left as [l|], right as [r|]; cbn [two_allocation_scatter]; try discriminate.
+  intros H. inversion H. now exists l, r.
+Qed.
