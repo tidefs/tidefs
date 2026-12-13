@@ -1,0 +1,38 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -eu
+t=/sys/kernel/tracing
+case "$1" in
+    arm)
+        mount -t tracefs tracefs "$t"
+        echo 0 >"$t/tracing_on"
+        echo mono >"$t/trace_clock"
+        grep -q '\[mono\]' "$t/trace_clock"
+        echo 8192 >"$t/buffer_size_kb"
+        echo 0 >"$t/events/enable"
+        read -r write checkpoint </mounted-write-offsets
+        printf 'p:mounted_write/write_in /bin/tidefsctl:%s\nr:mounted_write/write_out /bin/tidefsctl:%s\n' \
+            "$write" "$write" >"$t/uprobe_events"
+        printf 'p:mounted_write/checkpoint_in /bin/tidefsctl:%s\nr:mounted_write/checkpoint_out /bin/tidefsctl:%s\n' \
+            "$checkpoint" "$checkpoint" >>"$t/uprobe_events"
+        echo 1 >"$t/events/mounted_write/enable"
+        : >"$t/trace"
+        echo M2:mixed-write-probes-armed
+        echo 1 >"$t/tracing_on";;
+    stop)
+        echo 0 >"$t/tracing_on"
+        echo 0 >"$t/events/mounted_write/enable";;
+    report)
+        port=
+        for dev in /sys/class/virtio-ports/*; do
+            [ -r "$dev/name" ] || continue
+            [ "$(cat "$dev/name")" = tidefs.write-trace ] || continue
+            [ -z "$port" ]
+            port=/dev/${dev##*/}
+        done
+        [ -c "$port" ]
+        # Export has already finished; keep bulk data off the kernel console.
+        gzip -c "$t/trace" >"$port"
+        echo M2:mixed-write-trace-sent;;
+    *) exit 2;;
+esac

@@ -50,6 +50,10 @@ def stage(opts, power, dst):
             files[HERE / 'mixed-zvol'] = 'mixed-zvol'
             files[opts.zvol_id] = 'bin/zvol_id'
             binaries.append(opts.zvol_id)
+        if opts.mounted_write_trace:
+            files[HERE / 'mounted-write-trace'] = 'mounted-write-trace'
+            trace = runpy.run_path(str(HERE / 'mounted-write-trace.py'))
+            (root / 'mounted-write-offsets').write_text(trace['probe_offsets'](opts.cli))
         for binary in binaries:
             for path in power['elf_runtime_paths'](binary):
                 target = path.relative_to('/')
@@ -93,6 +97,9 @@ def measure(opts, power, dst, arm, run):
         spec = f'label: gpt\nunit: sectors\n\nstart=2048, size={MEMBER_BYTES // 512}\n'
         sp.run(['sfdisk', '--quiet', path], text=True, input=spec, check=True, timeout=30)
 
+    trace = runpy.run_path(str(HERE / 'mounted-write-trace.py')) if opts.mounted_write_trace else None
+    capture = out / 'mounted-write.trace.gz'
+
     def boot(action, seconds, **requirements):
         mode = f'{arm}-{action}'
         cmdline = f'bench_profile={opts.profile}'
@@ -100,12 +107,17 @@ def measure(opts, power, dst, arm, run):
             cmdline += ' bench_member_trace=1'
         argv = power['guest_command'](opts.kernel, dst / 'boot.cpio.gz', mode, media[0], media[1:],
                                       kvm=True, extra_cmdline=cmdline)
+        if trace and action == 'write':
+            argv += trace['trace_device'](str(capture))
         return power['run_guest'](argv, out, mode, seconds, **requirements)
 
     if opts.profile == 'mixed':
-        writes = boot('write', 1500)
+        markers = ('M2:mixed-write-probes-armed', 'M2:mixed-write-trace-sent') if trace else ()
+        writes = boot('write', 1500, expect=markers)
         cold = boot('reopen', 240, expect=('M2:mixed-sustained-cold-exact',))
         result = dict(arm=arm, trial=run, **power['report_mixed_sync'](writes, cold))
+        if trace:
+            result.update(trace['read_trace'](capture, writes, result))
     else:
         result = measure_volume(opts, power, boot, media, arm, run)
     print(json.dumps(result), flush=True)
@@ -185,7 +197,11 @@ def main():
                         help='time each syscall for diagnosis, not performance acceptance')
     parser.add_argument('--member-trace', action='store_true',
                         help='correlate member I/O with sync calls in the smoke guest')
+    parser.add_argument('--mounted-write-trace', action='store_true',
+                        help='trace one exact TideFS mixed run, not timed acceptance')
     opts = parser.parse_args()
+    if opts.mounted_write_trace and opts.profile != 'mixed':
+        parser.error('--mounted-write-trace needs --profile mixed')
     if (opts.profile == 'mixed') != bool(opts.zvol_id) or (opts.profile == 'mixed' and opts.phase_breakdown):
         parser.error('use --profile mixed with --zvol-id and without --phase-breakdown')
     if opts.member_trace and (opts.profile != 'smoke' or opts.phase_breakdown):
@@ -201,6 +217,10 @@ def main():
           'profile', opts.profile, 'phase_breakdown', opts.phase_breakdown, flush=True)
     power = runpy.run_path(str(HERE.parent / 'power-cut/run.py'))
     stage(opts, power, opts.artifacts)
+    if opts.mounted_write_trace:
+        measure(opts, power, opts.artifacts, 'ublk', 1)
+        print('MIXED-MOUNTED-WRITE-TRACE-EXACT (not timed acceptance)')
+        return 0
     orders = [('zvol', 'ublk'), ('ublk', 'zvol'), ('zvol', 'ublk')]
     samples = {'ublk': [], 'zvol': []}
     for run, arms in enumerate(orders[:1] if opts.profile == 'smoke' else orders, 1):

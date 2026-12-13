@@ -305,7 +305,9 @@ if [ "$mode" = sustained-write ] || [ "$mode" = sustained-cold ]; then
             m2-consumer sustained-churn "$source" "$clone" "$order"
             exit 1
         fi
+        if [ -f /mounted-write-offsets ]; then /mounted-write-trace arm; fi
         m2-consumer sustained-churn "$source" "$clone" clean >/sync-times
+        if [ -f /mounted-write-offsets ]; then /mounted-write-trace stop; fi
     else
         m2-consumer sustained-live "$source" "$clone" "$order"
         if [ "$order" = clean ]; then echo "M2:mixed-import-start $imported"; fi
@@ -322,6 +324,7 @@ if [ "$mode" = sustained-write ] || [ "$mode" = sustained-cold ]; then
         if $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; then exit 1; fi
         $bb cat /sync-times
         echo "M2:mixed-exported $exported"
+        if [ -f /mounted-write-offsets ]; then /mounted-write-trace report; fi
         exit 0
     fi
     tidefsctl snapshot rollback "$pool/v@saved" --devices "$@"
