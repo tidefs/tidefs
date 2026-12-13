@@ -26120,6 +26120,11 @@ error names the completed deletion and the snapshot where pruning stopped.
 It advises checking inventory before retrying instead of claiming the failed
 deletion did or did not publish. Manual prune is still not an atomic batch.
 
+**Taken — session e384, validate live no-op prune inventory.**
+When manual prune has nothing to delete, check that retained records still
+agree with the Pool catalog and typed roots before reporting success.
+Live listing, scheduled prune, and offline admission are separate.
+
 **Recover one file from an exported filesystem snapshot without mounting.**
 With `snapshot extract POOL/FILESYSTEM@SNAP PATH --devices MEMBER...`, Linux
 returned the exact saved bytes on stdout or in a new output file. Tests
