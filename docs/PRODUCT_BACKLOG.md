@@ -9640,16 +9640,18 @@ candidate, it waited. The block flush did not reply early. Direct reads and
 reopen verified the discarded leaf, untouched leaf, and new write. Live
 predecessor, capacity, and ordered publication checks remain in force.
 
-**Taken — detach six-descendant FLUSH reads on mounted singleton ublk (snajpagent).**
-Hold the second bottom node on six-level two-path FLUSH. Require unrelated
-FUSE sync at six descendants and guarded waiting at seven; keep the two-path
-width, revalidation and the selecting barrier unchanged.
+**Mounted singleton ublk FLUSH can verify six descendants without the Pool lock.**
+On Linux, unrelated FUSE sync finished while the second bottom node was
+held during a six-level, two-path FLUSH. The five-descendant baseline
+waited. A seven-descendant control still waited on the new build. No FLUSH
+replied early, and both carriers reopened byte-for-byte. The two-path limit,
+live revalidation, and the selecting barrier are unchanged.
 
 **Mounted singleton ublk FLUSH can verify five descendants without the Pool lock.**
 On Linux, unrelated FUSE sync finished while the bottom map read was held
 on a six-level single-path FLUSH and a five-level two-path FLUSH. The
-baseline waited in both cases. A six-descendant walk still waited on the
-candidate. Neither FLUSH replied early, and both carriers reopened
+baseline waited in both cases. A six-descendant walk still waited on that
+build. Neither FLUSH replied early, and both carriers reopened
 byte-for-byte. Live revalidation, mirror behavior and the selecting
 barrier are unchanged.
 
