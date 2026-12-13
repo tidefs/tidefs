@@ -20102,6 +20102,11 @@ device read exact bytes and committed a synced write on its virtio member.
 A fresh boot without NVMe reopened the exact root read-only. No runtime
 changed. This does not qualify physical flash performance or power loss.
 
+**Taken — Pool cache delivery:** recheck the configured auxiliary pack hard
+ceilings at receipt acceptance and placement installation. Reproduce quota
+drift after the directory sync on canonical Linux ublk. This does not claim
+authoritative named-pack publication or change pack reads.
+
 **Shipped — recheck the admitted auxiliary quota owner at receipt acceptance and installation.**
 After a marker change just after link sync, the old Linux ublk attachment
 served reads from the pack. The fixed attachment verified the pack but
