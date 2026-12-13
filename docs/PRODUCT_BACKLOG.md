@@ -1058,9 +1058,12 @@ evidence that it used combined file preparation.
      8 MiB volume rewrite. Keep the idle case: fixing only volume
      admission cannot cover both failures. Check each file conversion
      against the remaining per-member obligations too.
-     **Taken — session six:** retry the unpaid reservation after a
-     fresh import of the matched images. Check file and ublk recovery
-     in `validation/local-volume-snapshot-identity`. No Runtime changes.
+     [After import](../validation/local-volume-snapshot-identity/README.md#retry-the-first-unwritten-page-after-import),
+     even the next 4 KiB failed on all three uneven histories despite
+     17–23 MiB still reserved. For an accepted grant, interrupt a healthy
+     conversion at the same offsets. Require both write sizes to succeed
+     after import without new free space. Reduce the logical reservation
+     only by the bytes converted and verify the remainder on reopen.
      **Recover the [shape of the grant](design/pool-writeback-and-reuse.md#price-the-shape-of-an-unwritten-range).**
      Compare equal bytes in one grain, across grain boundaries and in
      separate files. Sync one byte per grain, pin the result with a

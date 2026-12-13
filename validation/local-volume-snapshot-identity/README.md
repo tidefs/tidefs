@@ -98,6 +98,25 @@ the 23 MiB still owed exceeds the two unused tails by 2,077,532 bytes.
 This rules out finishing from those tails alone. It does not measure
 reclaimable space or establish the first check that refused the write.
 
+#### Retry the first unwritten page after import
+
+On the same `3e9f6fc58` install, **none of the six retries wrote a
+byte**. For each uneven case above, make two independent copies of all
+three members after the final export. Check each copy against the input
+hashes. Import one copy per trial, verify the prefix and zero tail, and
+attach the source volume without writing to it. At the first unwritten
+offset, retry the same 1 MiB on one copy and just its first 4 KiB on the
+other. Do not release space or request a new reservation.
+
+Both sizes failed with `ENOSPC` from `pwrite` at 63 MiB in the idle and
+one-page histories and at 57 MiB after the full volume rewrite. `fsync`
+and close succeeded after each refusal. `space.reserved` stayed at 17 MiB
+in the first two histories and 23 MiB in the third, from before the retry
+through the next import. `statvfs` showed no space for new work. All six
+trials exported cleanly and verified the complete file, volume, clone,
+catalog IDs and snapshot identity on reopen. A correct balance on disk
+does not establish that the owner can spend it.
+
 ## Scrub equal file and volume pages
 
 Run the [fixture](run.py) with `--equal-payload-scrub` and Python 3.11 or
