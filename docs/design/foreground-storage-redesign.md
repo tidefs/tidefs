@@ -534,6 +534,35 @@ It does not prove that the underlying device persists the selector.
 | Mounted and focused reclaim checks | `566075a0a43a204386f04f1c8681d921ae32edeb0034b9e4fbf9342381124413` |
 | Rocq transition check | `50a42f93a901ca30c1167e2e22f36739f962dc64ac817384ead7c2ae5cc11f2f` |
 
+#### Trial bounded active debt append
+
+The fixture reused the migrating Pool owner to append to the active
+batch under the existing selector. It verified the selected queue
+before publication. The owner matched the exact index digest and Pool
+generation, and funded the batch and envelope with the existing coupled
+publication path. The filesystem semantic root did not change.
+
+The fixture appended 63 rows, then tried to add two. That attempt and
+a stale-generation attempt left the selected root and member record
+frontier unchanged. Adding one row succeeded. The recovered queue
+matched the expected rows, including repeated keys. The protection
+walk returned the selected envelope, base index, base pages and active
+batch. A read-only FUSE mount refused a byte change in the selected
+batch and reopened with the guard file intact after byte restoration.
+The ordinary file mutation and writable import probes still refused.
+
+This path rewrites the bounded active batch. It did not freeze or fold
+that batch, retire storage, or carry an ordinary file write. Keep the
+prototype off `master`. The next test must make room by freezing and
+folding debt without losing newer rows or releasing selected objects.
+
+| Input | Revision or SHA-256 |
+| --- | --- |
+| Prototype and mounted fixture | `a1bdbf0a7e6e2eab9f4e9d6d1f64fe42d772dc0e` |
+| Trial CLI | `31b9184af234493f7e92019fc39a24572f3a0764488fed8880336703086b412d` |
+| Mounted and focused reclaim checks | `651af671f100e186808ce5ff59b7bcf5630c7e7bb28f8fd9aa13e2b3dc185707` |
+| `ReclaimDebtFold.v` and `ReclaimFoldAdmission.v` | `fc446b26fbe56184e9f3f8d249de2aba2eae41ba67740f9025bd8d85b83c85b9` |
+
 #### Preserve file-sync damage refusal
 
 Keep the current foreground check. In the [mounted damage trial](../PRODUCT_BACKLOG.md#reclaim-page-damage-trial),

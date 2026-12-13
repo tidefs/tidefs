@@ -14096,10 +14096,11 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
-**Taken — snajpagent, trial bounded debt append under the migrating owner.**
-Publish an ordered active batch under the existing Pool selector. Check
-exact-bound refusal and protection of the selected dependencies without
-opening the new format to ordinary writers.
+**The migrating owner selected an active batch at the exact limit.**
+The [private trial](design/foreground-storage-redesign.md#trial-bounded-active-debt-append)
+selected 64 ordered rows. An over-limit or stale attempt left the
+selected frontier unchanged. A read-only mount refused damage to the
+selected batch. Ordinary writable import and mutation stay fenced.
 
 **The flat-to-debt transition preserved the exact queue.**
 The [mounted transition trial](design/foreground-storage-redesign.md#trial-the-flat-to-debt-format-transition)
