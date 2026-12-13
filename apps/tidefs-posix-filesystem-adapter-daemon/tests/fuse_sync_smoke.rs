@@ -425,10 +425,12 @@ fn fsync_root_sync_refusal_retains_mounted_dirty_page() {
     .unwrap();
     let engine = VfsLocalFileSystem::new(fs);
     let owner = engine.shared_pool_owner();
+    let tracker = owner.borrow().clone_writeback_range_tracker().unwrap();
     let cache = Arc::new(PageCache::new(8, 4096));
     let adapter = FuseVfsAdapter::new(Box::new(engine))
         .unwrap()
-        .with_writeback_page_cache(Arc::clone(&cache));
+        .with_writeback_page_cache(Arc::clone(&cache))
+        .with_writeback_range_tracker(Arc::clone(&tracker));
     let mount = dir.path().join("mount");
     fs::create_dir(&mount).unwrap();
     let session = fuser::spawn_mount2(adapter, &mount, &fuse_mount_harness::mount_options(FS_NAME))
@@ -448,6 +450,8 @@ fn fsync_root_sync_refusal_retains_mounted_dirty_page() {
     alias.write_all(&[0x42; 4096]).unwrap();
     assert!(cache.has_dirty_pages_for_inode(ino));
 
+    let inode = tidefs_types_vfs_core::InodeId::new(ino);
+    assert!(tracker.lock().unwrap().is_dirty(inode));
     let predecessor = {
         let mut fs = owner.borrow_mut();
         let predecessor = fs.committed_root_pointer();
@@ -464,6 +468,11 @@ fn fsync_root_sync_refusal_retains_mounted_dirty_page() {
         assert_eq!(fs.committed_root_pointer(), predecessor);
     }
     assert!(cache.has_dirty_pages_for_inode(ino));
+    {
+        use tidefs_local_filesystem::dirty_page_tracker::DirtyLifecycleState;
+        let ranges = tracker.lock().unwrap();
+        assert!(ranges.overlaps_lifecycle(inode, 0, 4096, DirtyLifecycleState::ErrorPoisoned));
+    }
     assert_raw_errno(&alias.sync_all().unwrap_err(), libc::EIO);
     assert!(cache.has_dirty_pages_for_inode(ino));
 
