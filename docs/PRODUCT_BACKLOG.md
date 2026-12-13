@@ -21832,6 +21832,11 @@ holder read the original data and wrote a new block. Missing, damaged,
 and wrong-grant checkpoints were refused. This does not reclaim a grant
 without a drain checkpoint or enable a cluster-wide RAM limit.
 
+**Taken — Pool cache delivery:** compare the current ordered peer RAM
+prototype with kernel RBD on the same nested Linux kernel and exact direct
+read workload. Run fresh attachments in balanced order and keep the cap
+experimental unless the comparison meets the performance gate.
+
 The ordered peer RAM prototype kept its one dataset allowance charged
 when a Linux ublk reader drained but its return could not reach a voter.
 After election, a competing reader still fetched exact blocks over
