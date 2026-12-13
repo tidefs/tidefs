@@ -30526,10 +30526,14 @@ exported single-member and mirrored Pools created with `--no-mount`, refused
 a missing volume and an incomplete mirror, and verified unchanged member
 bytes. Live owner routing and filesystem properties are unchanged.
 
-**Taken — snajpagent 065d, offline volume setter ownership.** Run
-`volume set --devices` on a complete exported block-only Pool under the
-exact local claim. Verify refusal without member writes and a durable
-update after export. Filesystem setters and volume geometry are unchanged.
+**Offline volume property updates do not need a filesystem root.**
+`volume set --devices` validates the volume and assignment in the block
+catalog under the exact local claim, then publishes and exports before
+reporting success. On Linux, block-only singleton and mirrored Pools
+retained the new value and original geometry. A competing claim, missing
+volume, invalid property, or incomplete mirror left every member unchanged.
+The Linux regression also rechecked the separate authenticated filesystem
+setter. Live routing is unchanged.
 
 | Origin | Carry-forward work |
 | --- | --- |
