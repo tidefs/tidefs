@@ -92,6 +92,7 @@ product-grade.
 | `block attach-writer` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | attach a managed Linux ublk writer authorized by the configured quorum |
 | `block attach-reader` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | attach a read-only clustered volume with quorum authority and RDMA payloads |
 | `block cluster-guest` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | serve a quorum-owned writer to one local vhost-user-blk VMM |
+| `block guest` | `public-operator` | `offline-discovery-or-import-input` | `local-only` | `visible` | serve one ordinary local Pool volume to a private local VMM socket |
 | `block guest-read-only` | `public-operator` | `offline-discovery-or-import-input` | `local-only` | `visible` | serve one verified read-only volume from an explicit member to a private local VMM socket |
 | `block guest-writable` | `public-operator` | `offline-discovery-or-import-input` | `local-only` | `visible` | serve an exclusively owned canonical volume to a private local VMM socket |
 | `block reclaim` | `public-operator` | `live-owner` | `local-only` | `visible` | observe or control reclaim on an exact live canonical block attachment |

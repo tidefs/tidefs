@@ -121,6 +121,8 @@ const LOCAL_ONLY_COMMANDS: &[&str] = &[
     "block attach-writer",
     #[cfg(all(feature = "cluster", target_os = "linux", target_endian = "little"))]
     "block cluster-guest",
+    #[cfg(all(target_os = "linux", target_endian = "little"))]
+    "block guest",
     #[cfg(target_os = "linux")]
     "block checkpoint-native",
     #[cfg(target_os = "linux")]

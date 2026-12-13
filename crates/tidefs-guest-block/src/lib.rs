@@ -137,8 +137,8 @@ fn serve_writer<'a>(
     let (disk, (listener, _cleanup)) = open().map_err(tidefs_local_member::Error::into_io)?;
     accept(listener, Disk::Writer(disk))
 }
-/// Refuse an unusable path before acquiring a distributed grant. A second
-/// check and exclusive bind happen after the grant is live.
+/// Refuse an unusable path before acquiring storage custody. This check is
+/// advisory; reserve the socket before opening a local writer.
 pub fn check_writer_socket(socket: PathBuf) -> Result<PathBuf> {
     require(socket.is_absolute(), "expected an absolute socket path")?;
     private_dir(&socket)?;
@@ -161,51 +161,69 @@ pub fn serve_block_writer(
     io: &mut dyn StableIo,
     stop: &AtomicBool,
 ) -> Result<()> {
-    serve_block_volume(socket, id, bytes, true, io, stop)
+    validate_mediated_capacity(bytes)?;
+    ReservedBlockSocket::bind(socket)?.serve(id, bytes, true, io, stop)
 }
 
-/// Serve a pinned backend with a fixed access mode for the entire session.
-/// The trusted caller holds storage custody until the transport returns.
-pub fn serve_block_volume(
-    socket: &Path,
-    id: ([u8; 16], DatasetId),
-    bytes: u64,
-    writable: bool,
-    io: &mut dyn StableIo,
-    stop: &AtomicBool,
-) -> Result<()> {
-    require(socket.is_absolute(), "expected an absolute socket path")?;
-    private_dir(socket)?;
+/// Exclusively bound private socket for one mediated volume session.
+/// Connections may queue, but no requests are accepted until `serve`.
+#[derive(Debug)]
+pub struct ReservedBlockSocket<'a>(SocketReservation<'a>);
+
+impl<'a> ReservedBlockSocket<'a> {
+    /// Bind a fresh socket name in an operator-owned private directory.
+    pub fn bind(socket: &'a Path) -> Result<Self> {
+        require(socket.is_absolute(), "expected an absolute socket path")?;
+        private_dir(socket)?;
+        Ok(Self(reserve_socket(socket)?))
+    }
+
+    /// Serve one pinned backend with a fixed access mode. The caller must
+    /// hold storage custody until this method returns.
+    pub fn serve(
+        self,
+        id: ([u8; 16], DatasetId),
+        bytes: u64,
+        writable: bool,
+        io: &mut dyn StableIo,
+        stop: &AtomicBool,
+    ) -> Result<()> {
+        validate_mediated_capacity(bytes)?;
+        let Self((listen, _cleanup)) = self;
+        while !stopping(Some(stop)) {
+            let mut fds = [PollFd::new(&listen, PollFlags::IN)];
+            poll_retry(&mut fds, Some(&POLL_TICK))?;
+            if !fds[0].revents().is_empty() && !stopping(Some(stop)) {
+                let (stream, _) = listen.accept()?;
+                drop(listen);
+                peer(&stream)?;
+                // Bound stalls in a partially sent frontend control message.
+                stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+                stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+                return run_with(
+                    stream,
+                    Disk::Mediated {
+                        io,
+                        bytes,
+                        serial: volume_serial(id.0, id.1),
+                        flush: false,
+                        writable,
+                    },
+                    Some(stop),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+fn validate_mediated_capacity(bytes: u64) -> Result<()> {
     require(
         tidefs_local_member::linux_block_sectors(bytes).is_some(),
         "expected representable aligned nonempty block volume",
-    )?;
-    let (listen, _cleanup) = reserve_socket(socket)?;
-    while !stopping(Some(stop)) {
-        let mut fds = [PollFd::new(&listen, PollFlags::IN)];
-        poll_retry(&mut fds, Some(&POLL_TICK))?;
-        if !fds[0].revents().is_empty() && !stopping(Some(stop)) {
-            let (stream, _) = listen.accept()?;
-            drop(listen);
-            peer(&stream)?;
-            // Bound stalls in a partially sent frontend control message.
-            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-            stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-            return run_with(
-                stream,
-                Disk::Mediated {
-                    io,
-                    bytes,
-                    serial: volume_serial(id.0, id.1),
-                    flush: false,
-                    writable,
-                },
-                Some(stop),
-            );
-        }
-    }
-    Ok(())
+    )
 }
+
 const POLL_TICK: rustix::time::Timespec = rustix::time::Timespec {
     tv_sec: 0,
     tv_nsec: 100_000_000,
@@ -219,6 +237,7 @@ fn poll_retry(fds: &mut [PollFd<'_>], timeout: Option<&rustix::time::Timespec>) 
         Err(e) => Err(e.into()),
     }
 }
+#[derive(Debug)]
 struct Cleanup<'a>(&'a Path);
 impl Drop for Cleanup<'_> {
     fn drop(&mut self) {

@@ -9,7 +9,7 @@ use tidefs_block_volume_adapter_daemon::signal_shutdown::install_signal_shutdown
 use tidefs_block_volume_adapter_daemon::storage_backend::{
     BlockVolumeStorageBackend, PoolVolumeBackend,
 };
-use tidefs_guest_block::{check_writer_socket, serve_block_volume, StableIo};
+use tidefs_guest_block::{check_writer_socket, ReservedBlockSocket, StableIo};
 use tidefs_local_member::DatasetId;
 use tidefs_local_object_store::StoreOptions;
 use tidefs_pool_scan::{scan_labels, PoolAssembler};
@@ -100,6 +100,9 @@ pub(super) fn run(raw_target: &str, devices: &[PathBuf], socket: PathBuf) -> Res
                 .map_err(|e| e.to_string())?;
             (volume.dataset_id(), volume.export_read_only())
         };
+        // A path precheck cannot exclude another listener. Retain the
+        // private socket before writable open can recover Pool media.
+        let socket = ReservedBlockSocket::bind(&socket).map_err(|e| format!("socket: {e}"))?;
         let runtime = super::open_fixed_roster_pool(
             &mut owner,
             &meta,
@@ -131,8 +134,7 @@ pub(super) fn run(raw_target: &str, devices: &[PathBuf], socket: PathBuf) -> Res
             stop: &stop,
             write_barrier_failed: false,
         };
-        let result = serve_block_volume(
-            &socket,
+        let result = socket.serve(
             (config.pool_uuid, DatasetId(*id.as_bytes())),
             bytes,
             !readonly,

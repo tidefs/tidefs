@@ -594,6 +594,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
     },
     #[cfg(all(feature = "block-volume", target_os = "linux", target_endian = "little"))]
     CommandSurface {
+        path: "block guest",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::OfflineDiscoveryOrImportInput,
+        summary: "serve one ordinary local Pool volume to a private local VMM socket",
+    },
+    #[cfg(all(feature = "block-volume", target_os = "linux", target_endian = "little"))]
+    CommandSurface {
         path: "block guest-read-only",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::OfflineDiscoveryOrImportInput,
