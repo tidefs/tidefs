@@ -365,29 +365,53 @@ impl Directory {
     fn retire(&self, key: ObjectKey, owns_bytes: impl FnOnce(&[u8]) -> bool) -> Result<bool> {
         let err = |error| pack_io(&self.path, error);
         let custody = match self.custody(false) {
-            Ok(custody) => custody,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Ok(custody) => Some(custody),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(err(error)),
         };
         let name = key.to_string();
-        let selected = match Self::existing(&custody, &name) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                // Confirm a retry of an unlink whose directory sync failed.
-                custody.sync_all().map_err(err)?;
-                return Ok(false);
-            }
+        let selected = match custody.as_ref().map(|dir| Self::existing(dir, &name)).transpose() {
+            Ok(selected) => selected,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(err(error)),
         };
-        let held = selected.metadata().map_err(err)?;
-        if !tidefs_linux_fsverity::enforced(&selected).map_err(err)? {
-            return Err(err(io::Error::other("named pack custody is unsealed")));
+        let (file, bound) = match selected {
+            Some(file) => (file, true),
+            None => match Self::existing(&self.dir, &name) {
+                Ok(file) => (file, false),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    // A retry must confirm either kind of unlink after a
+                    // directory sync failure, even when both names are gone.
+                    self.dir.sync_all().map_err(err)?;
+                    if let Some(custody) = custody {
+                        custody.sync_all().map_err(err)?;
+                    }
+                    return Ok(false);
+                }
+                Err(error) => return Err(err(error)),
+            },
+        };
+        let held = file.metadata().map_err(err)?;
+        if !tidefs_linux_fsverity::enforced(&file).map_err(err)? {
+            return Err(err(io::Error::other("named pack retirement requires a sealed inode")));
         }
         let mut bytes = vec![0; held.len() as usize];
-        selected.read_exact_at(&mut bytes, 0).map_err(err)?;
+        file.read_exact_at(&mut bytes, 0).map_err(err)?;
         if !owns_bytes(&bytes) {
             return Err(err(io::Error::other("named pack key does not bind this Pool and inode bytes")));
         }
+        if !bound {
+            // A failed move can leave a sealed staging entry without ever
+            // securing custody. Do not remove a staging alias to another inode.
+            if held.nlink() != 1 {
+                return Err(err(io::Error::other("unbound named pack does not have a sole staging link")));
+            }
+            fs::unlinkat(&self.dir, name.as_str(), AtFlags::empty())
+                .map_err(|error| err(error.into()))?;
+            self.dir.sync_all().map_err(err)?;
+            return Ok(true);
+        }
+        let custody = custody.expect("bound pack has a custody directory");
         // Both mutations are below the held private, exclusively locked
         // directory. The operator must not change its namespace out of band.
         match Self::existing(&self.dir, &name) {
