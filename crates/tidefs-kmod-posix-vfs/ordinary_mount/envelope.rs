@@ -28,7 +28,12 @@ pub(super) fn u64_at(bytes: &[u8], at: usize) -> Result<u64> {
 }
 
 #[inline(never)]
-fn matches_digest(domain: &[u8], bytes: &[u8], digest: &[u8; 32], checksum: u64) -> bool {
+pub(super) fn matches_digest(
+    domain: &[u8],
+    bytes: &[u8],
+    digest: &[u8; 32],
+    checksum: u64,
+) -> bool {
     if record_wire::checksum64(bytes) != checksum {
         return false;
     }
@@ -44,7 +49,11 @@ pub(super) fn metadata_key(id: [u8; 16], name: &[u8]) -> [u8; 32] {
 }
 
 #[inline(never)]
-fn verify_superblock(bytes: &[u8], root: &wire::Commit, auth: &wire::Authentication) -> Result<()> {
+pub(super) fn verify_superblock(
+    bytes: &[u8],
+    root: &wire::Commit,
+    auth: &wire::Authentication,
+) -> Result<()> {
     if !matches_digest(
         wire::ROOT_AUTHENTICATION_SUPERBLOCK_DOMAIN,
         bytes,
@@ -138,7 +147,7 @@ fn reassemble(
 }
 
 #[inline(never)]
-fn verify_manifest(
+pub(super) fn verify_manifest(
     bytes: &[u8],
     root: &wire::Commit,
     auth: &wire::Authentication,

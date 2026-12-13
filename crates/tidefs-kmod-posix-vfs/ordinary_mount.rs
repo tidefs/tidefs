@@ -10,6 +10,7 @@ mod growth;
 mod growth_map;
 mod namespace;
 mod rename;
+mod retirement;
 mod unlink;
 mod write;
 
@@ -51,6 +52,38 @@ fn split_target(target: &str) -> Result<(&str, &str)> {
     Ok((pool, name))
 }
 
+fn authenticated_commit(bytes: &[u8], generation: u64, key: &[u8; 32]) -> Result<wire::Commit> {
+    let root = wire::Commit::decode(bytes).map_err(|error| match error {
+        wire::FrameError::Invalid(_) => ordinary::dirty(),
+        wire::FrameError::FutureVersion(_) => ordinary::unsupported(),
+    })?;
+    let auth = root.authentication.as_ref().ok_or_else(key_rejected)?;
+    if auth.record_version != wire::ROOT_AUTHENTICATION_RECORD_VERSION
+        || auth.algorithm_suite != wire::ROOT_AUTHENTICATION_ALGORITHM_SUITE_ID
+        || auth.policy_epoch != wire::ROOT_AUTHENTICATION_POLICY_EPOCH
+    {
+        return Err(ordinary::unsupported());
+    }
+    let mut transcript = [0; wire::TRANSCRIPT_BYTES];
+    let mut at = 0;
+    root.transcript(auth).feed(|bytes| {
+        transcript[at..at + bytes.len()].copy_from_slice(bytes);
+        at += bytes.len();
+    });
+    let actual = blake3::keyed_hash_one_chunk(key, &transcript[..at]).ok_or(code::EIO)?;
+    // SAFETY: both digest pointers refer to 32 initialized bytes for this call.
+    if !unsafe { tidefs_ordinary_mac_matches(actual.as_bytes().as_ptr(), auth.code.as_ptr()) } {
+        return Err(key_rejected());
+    }
+    if root.generation != generation
+        || root.transaction == 0
+        || (root.manifest_entries == 0 && root.manifest_checksum == 0)
+    {
+        return Err(ordinary::dirty());
+    }
+    Ok(root)
+}
+
 fn prepared_commit(
     held: &VerifiedPoolRoot<'_>,
     row: usize,
@@ -80,26 +113,33 @@ fn prepared_commit(
     Ok(commit)
 }
 
-// A rollover retains the whole selected inventory. The prepared graph can
-// be retried unchanged: its transaction, object keys and placement births
-// are independent of the raw append location. Until both span selectors
-// are durable and read back, an error fences the old writable mount.
+// A rollover changes placement of the raw append cursor, not the next Pool
+// or dataset generation. Do not retry until both span selectors are durable.
 fn publish_graph(
     member: &Member,
     base: &mut ordinary::publish::WriteBase,
     graph: &[ordinary::publish::NewObject],
     started: &mut bool,
+    projection_key: Option<&[u8; 32]>,
 ) -> Result<()> {
-    use ordinary::publish::publish;
+    use ordinary::publish::{publish, Credit};
     let mut full = false;
     let first = publish(member, base, graph, started, &mut full, |_| Ok(()));
     if !full {
         return first;
     }
     debug_assert!(!*started);
-    ordinary::rollover::rotate(member, base, started, |_, _, _| Ok(None))?;
-    // Keep 'started' set until the caller reloads the writer from media.
-    // A failed retry may have left its cached raw cursor in the old window.
+    let credit = Credit::graph(base, graph)?;
+    ordinary::rollover::rotate_quoted(
+        member,
+        base,
+        started,
+        Some(credit),
+        |member, base, rows| match projection_key {
+            Some(key) => retirement::project(member, base, rows, key),
+            None => Ok(None),
+        },
+    )?;
     publish(member, base, graph, started, &mut false, |_| Ok(()))
 }
 
@@ -138,34 +178,8 @@ fn verify_root_once(
         .objects()
         .locate(reference.key, reference.digest, false)?;
     let bytes = object.read(member, 192)?;
-    let root = wire::Commit::decode(bytes.as_slice()).map_err(|error| match error {
-        wire::FrameError::Invalid(_) => ordinary::dirty(),
-        wire::FrameError::FutureVersion(_) => ordinary::unsupported(),
-    })?;
+    let root = authenticated_commit(&bytes, reference.generation, key)?;
     let auth = root.authentication.as_ref().ok_or_else(key_rejected)?;
-    if auth.record_version != wire::ROOT_AUTHENTICATION_RECORD_VERSION
-        || auth.algorithm_suite != wire::ROOT_AUTHENTICATION_ALGORITHM_SUITE_ID
-        || auth.policy_epoch != wire::ROOT_AUTHENTICATION_POLICY_EPOCH
-    {
-        return Err(ordinary::unsupported());
-    }
-    let mut transcript = [0; wire::TRANSCRIPT_BYTES];
-    let mut at = 0;
-    root.transcript(auth).feed(|bytes| {
-        transcript[at..at + bytes.len()].copy_from_slice(bytes);
-        at += bytes.len();
-    });
-    let actual = blake3::keyed_hash_one_chunk(key, &transcript[..at]).ok_or(code::EIO)?;
-    // SAFETY: both digest pointers refer to 32 initialized bytes for this call.
-    if !unsafe { tidefs_ordinary_mac_matches(actual.as_bytes().as_ptr(), auth.code.as_ptr()) } {
-        return Err(key_rejected());
-    }
-    if root.generation != reference.generation
-        || root.transaction == 0
-        || (root.manifest_entries == 0 && root.manifest_checksum == 0)
-    {
-        return Err(ordinary::dirty());
-    }
     let objects = held.objects();
     let head = write::read_head(&objects, reference.id)?;
     if head != 0 && !owned {
@@ -234,7 +248,13 @@ fn verify_root_once(
                 return Err(ordinary::dirty());
             }
         }
-        publish_graph(member, &mut base, &graph, started)?;
+        publish_graph(
+            member,
+            &mut base,
+            &graph,
+            started,
+            (head == 0).then_some(key),
+        )?;
         return Ok(None);
     }
     if let Some((mode, started)) = fold {
@@ -245,7 +265,7 @@ fn verify_root_once(
                 if base.first_placement_generation()? != birth {
                     return Err(ordinary::dirty());
                 }
-                publish_graph(member, &mut base, &graph, started)?;
+                publish_graph(member, &mut base, &graph, started, None)?;
                 return Ok(None);
             }
         }

@@ -199,6 +199,46 @@ fn at_least_credit(base: &WriteBase, at: u64, end: u64) -> bool {
             )
 }
 
+/// Exact staging quote; includes the Pool root, its receipt, any reservation
+/// refill, and the zero stop. The same bytes must fit after rollover.
+#[derive(Clone, Copy)]
+pub(crate) struct Credit {
+    pub(crate) records: usize,
+    pub(crate) bytes: u64,
+}
+impl Credit {
+    pub(crate) fn graph(base: &WriteBase, objects: &[NewObject]) -> Result<Self> {
+        let receipts = objects.len().checked_add(1).ok_or(code::EOVERFLOW)?;
+        let last = base
+            .first_placement_generation()?
+            .checked_add(objects.len() as u64)
+            .ok_or(code::EOVERFLOW)?;
+        let refill = last > base.reserved;
+        let records = receipts
+            .checked_mul(2)
+            .and_then(|n| n.checked_add(usize::from(refill)))
+            .ok_or(code::EOVERFLOW)?;
+        let total = (records as u64)
+            .checked_mul(wire::RECORD_OVERHEAD_BYTES)
+            .and_then(|n| n.checked_add(wire::RECORD_HEADER_LEN_U64))
+            .and_then(|n| n.checked_add((receipts * super::placement::SINGLETON_V3_BYTES) as u64))
+            .and_then(|n| n.checked_add(base.pool_root.len() as u64))
+            .and_then(|n| {
+                n.checked_add(if refill {
+                    pool_keys_wire::encode_generation_high_water(base.id.pool_guid, last).len()
+                        as u64
+                } else {
+                    0
+                })
+            })
+            .ok_or(code::EOVERFLOW)?;
+        let bytes = objects.iter().try_fold(total, |n, obj| {
+            n.checked_add(obj.bytes.len() as u64).ok_or(code::EOVERFLOW)
+        })?;
+        Ok(Self { records, bytes })
+    }
+}
+
 /// Publish one immutable graph under the selected successor Pool root.
 /// The final object is the new dataset root at the next dataset generation.
 /// The consumer prepares its read view before media writes and installs it
@@ -231,12 +271,14 @@ pub(crate) fn publish<T>(
     // A verified high-water marker is needed only when consuming more
     // than the durable reservation. The dependency and root frames still
     // use exactly the same two publication barriers.
-    let appended = usize::from(refill) + 2 * n + 2;
+    let credit = Credit::graph(base, objects)?;
+    let appended = credit.records;
     if base
         .records
         .checked_add(appended)
         .is_none_or(|rows| rows > MAX_RECORDS)
     {
+        *window_full = true;
         return Err(code::ENOSPC);
     }
     let end_birth = base
@@ -335,6 +377,9 @@ pub(crate) fn publish<T>(
     let end = stop
         .checked_add(wire::RECORD_HEADER_LEN_U64)
         .ok_or(code::ENOSPC)?;
+    if end.checked_sub(base.stop) != Some(credit.bytes) {
+        return Err(dirty());
+    }
     if !at_least_credit(base, base.stop, end) {
         *window_full = true;
         return Err(code::ENOSPC);

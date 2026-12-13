@@ -4,7 +4,7 @@ use super::{
     checkpoint, dirty,
     object::{sort, Index, MAX_RECORDS},
     pool_keys_wire,
-    publish::{verify_copy, zero_tail, WriteBase},
+    publish::{verify_copy, zero_tail, Credit, WriteBase},
     raw_inventory_wire::{Inventory, Kind, Layout, Row, HEADER},
     raw_receipt_wire::{self, ALIGN, DATA_START, SPAN_SELECTOR},
     raw_span_wire::{self, Selector, DESCRIPTOR_LEN, SELECTOR_LEN},
@@ -374,6 +374,27 @@ pub(crate) fn rotate(
     started: &mut bool,
     project: impl FnOnce(&Member, &WriteBase, &[Row]) -> Result<Option<KVVec<Row>>>,
 ) -> Result<()> {
+    rotate_quoted(member, base, started, None, project)
+}
+
+#[inline(never)]
+pub(crate) fn rotate_quoted(
+    member: &Member,
+    base: &mut WriteBase,
+    started: &mut bool,
+    quote: Option<Credit>,
+    project: impl FnOnce(&Member, &WriteBase, &[Row]) -> Result<Option<KVVec<Row>>>,
+) -> Result<()> {
+    let permits = |rows: usize, window: &Range<u64>| {
+        quote.is_none_or(|ask| {
+            let width = window.end - window.start;
+            rows.checked_add(ask.records)
+                .is_some_and(|n| n <= MAX_RECORDS)
+                && ask.bytes <= width.min(2 * raw_span_wire::TARGET)
+                && ask.bytes
+                    <= raw_span_wire::data_append_credit(base.member_end - DATA_START, width)
+        })
+    };
     let (mut rows, prefix, metadata) = inventory(member, base).inspect_err(|_| *started = true)?;
     let layout = Layout::for_member(base.member_end);
     let encoded_len = |n: usize| HEADER + layout.row_bytes() * n;
@@ -391,6 +412,7 @@ pub(crate) fn rotate(
             base.member_end,
             bytes,
         )?;
+        placement = placement.filter(|(_, w)| permits(keep.len(), w));
         if placement.is_some() {
             let mut next_index = Index::new();
             for row in keep.iter().filter(|r| r.kind == Kind::Current) {
@@ -413,6 +435,7 @@ pub(crate) fn rotate(
                 metadata_bytes,
             )
         })
+        .filter(|(_, w)| permits(rows.len(), w))
         .ok_or(code::ENOSPC)?;
     sort(rows.as_mut_slice(), |a, b| {
         (&a.key, a.sequence) < (&b.key, b.sequence)

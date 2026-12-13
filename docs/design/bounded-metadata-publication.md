@@ -225,3 +225,42 @@ writable orphan lifetime. Whole-root admission and retained raw history still
 dominate CPU, I/O, and eventual capacity on both a small single node and a
 busy system. Safe projection and bounded foreground admission remain separate
 requirements; this operation does not qualify either performance gate.
+
+### Refill native named filesystem rollover credit
+
+The unchanged `generic/001` on `f0a0a4958` completed four iterations before
+create and then unlink hit `ENOSPC`. The retained 2 GiB image had 4,541,417
+append bytes available but only 12 admission records left. The publisher
+checks the record quota before the byte quota; the native filesystem's
+retaining rollover cannot restore record credit. Raising the cap retains
+more history in memory, and adding disk space does not change this limit.
+
+Use the existing raw span activation with a filesystem-specific projection.
+Under exclusive member custody, start from the exact selected Pool receipt
+and its immediate predecessor. Protect all objects and placement receipts
+reachable from both authenticated filesystem roots, including their manifest
+and superblock. Use older admitted filesystem graphs only to nominate obsolete
+pairs. Identify each omission by an exact object and placement birth; absence
+from a partial scan or the raw index alone does not authorize retirement.
+Preserve the selected receipt, canonical root and reservation marker. Do not
+project mixed root kinds, snapshots, unresolved reclaim or pin state, or an
+active native range log without proving their protection. Keep detached
+readers' immutable resident bytes independent of the disk inventory.
+
+Quote both record slots and bytes before writing a successor. Refuse a clean
+no-fit without changing the selected span. Stage the descriptor and initial
+stop only in predecessor-free space, select and read back both copies, then
+retry the same exact graph. Never append through the old cursor after starting
+activation. Keep the existing format and recovery fence, and bound the walk
+and staging memory. Projection on rollover moves work off ordinary writes but
+still walks history on the writer's path; it is not the final incremental
+retirement design. A small host must fit that peak, and a busy host must pay
+its latency rather than treating reclaimed bytes as free work.
+
+Require unchanged `generic/001` on the matched 2 GiB carrier, repeated
+mounted churn that restores both kinds of credit, and a cold readback of live
+and predecessor-dependent data after each selector cut. Also test corruption
+and pinned or unsupported protection state without destructive reuse. Reject
+this mechanism if the writer still exhausts admission credit with a bounded
+live set or if the recovery cuts lose an acknowledged byte. Compare complete
+runs at equal durability; a row that fails later is not a performance pass.

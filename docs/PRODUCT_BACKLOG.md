@@ -6892,24 +6892,35 @@ also failed to remove `sub`. Evidence:
 Ext4 passed in 19.05 s. This does not meet the pass or latency gate; full
 metadata re-admission still occurs and the runs did not do equal work.
 
-**Taken — session b851, M3 native named filesystem raw rollover.**
-Fix the first unchanged `generic/001` failure after replacement rename:
-iteration five refuses `openat(O_CREAT|O_EXCL)` with `ENOSPC`, then regular
-unlink also refuses. The retained 2 GiB member had 4,541,417 bytes of
-append credit, but 65,524 of 65,536 bounded admission records: 60,796 carried
-inventory rows plus 4,728 suffix records. The carrier currently retains
-all rows at each rollover. TideFS failed at 256.03 s; matched ext4 passed
-at 19.01 s. The unchanged script SHA-256 begins `f9b1f17e`; the retained
-geometry and repeated failure are covered by
+**M3 native named filesystems recover raw admission credit.**
+After the first four `generic/001` iterations, create and regular unlink
+used to fail with `ENOSPC`. The retained 2 GiB image still had 4,541,417
+append bytes but used 65,524 of 65,536 admission records. Its retaining
+span rollover did not recover record slots. Failure and geometry evidence:
 `311251d31b596aac9186be8f2957e1b6c790b287325ec908f7a3417137ebc787`.
 
-Scope is native named filesystem publication and its integration with the
-existing raw span rollover. Keep selected/predecessor dependencies, live
-handle bytes and held Pool custody intact. Do not raise the admission cap,
-change the raw format, or take ownership of FUSE accounting, the block
-volume projector, or the shared Pool retirement policy. Re-run the
-unchanged row and exercise repeated rollover and cut recovery with real
-mounted churn; correctness does not qualify performance.
+The native writer now quotes the exact next graph in bytes and records and
+can retire verified obsolete pairs reachable only from older signed inline
+manifests. It keeps the selected and predecessor dependencies and does not
+use mixed roots, pending ranges or unresolved protection to justify reuse.
+It neither raises the cap nor changes the format. `NativeFilesystemRefill.v`
+checks the protection, omission accounting and retry rules in the model.
+
+On Linux 7.3.8, the rebuilt module and prior packaged CLI created and wrote
+a file on that image, lowering admission usage to 61,837 records. A cold
+native mount recovered the write and matched the pre-write checksum of
+existing files. Each of the two injected span-selector write failures fenced
+further mutations; cold read-only mounts returned the same existing bytes
+and neither failed create appeared. Evidence: `8610028b26d8977377abdbcfd96b8fb4735cb6d726d0cf8bdf7d3c73812d0582`
+and `1827c8d4159b97ee8132c842e21d1fbd4c47c777a046c31e67878eea555a8bd6`.
+
+The unchanged `generic/001` completed all five data iterations, then failed
+at cleanup (`unlinkat(AT_REMOVEDIR)` returned `EPERM`), after 140.62 s. The
+matched ext4 run passed in 19.01 s. The test script is byte-identical; this
+is not a correctness pass or performance parity. Next: native removal of
+empty directories. Release evidence still needs bounded steady-state reuse
+on wider protection states and on the exact packaged revision. Row evidence:
+`7e0e43badec5d36aa0a8d2c750ab1e7a14aa8b63b7f2b6facb80e94eb07f0745`.
 
 **M3 native VFS replaces a last-link regular file in the same directory.**
 One durable publication changes the destination binding, deletes the old
