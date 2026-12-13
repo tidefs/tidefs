@@ -7992,11 +7992,22 @@ long sibling entries. The native single-link `fsync` control passed.
 Evidence: `m3-signed-pending-alias.0KG00r`, SHA-256
 `84368f7904ee21ac5ebf12b5e6507c0a83ee4a7488b386f8e68d05385e556e56`.
 
-**Taken — session b851, preserve pending acknowledged data across native alias unlink.**
-Determine a single selector transition for removing a nonfinal alias with
-an acknowledged overwrite on that inode. Use existing data and namespace
-objects and prove exact recovery before implementation. This does not claim
-the shared manifest format, writable orphans, or unrelated range journals.
+**Native alias unlink preserves its acknowledged overwrite in one publication.**
+After `O_DSYNC` and `fdatasync`, the rebuilt native VFS module matched ext4
+on Linux 7.3.8 across same- and cross-directory aliases, with zero and
+20 long entries. The surviving name and the open descriptor retained the
+same inode and bytes. A cut before selector publication retained both
+names and the acknowledged overwrite. Exact repair kept only the
+surviving name, and a damaged prepare was refused without writes. Cold
+native and FUSE readback agreed. A later overwrite reused the covered
+journal slots and survived another cut. The 172-boot regression suite
+used the candidate module with the signed `e461df2e` CLI and kernel.
+Evidence: `m3-pending-alias-regression.qNb2Mc`, SHA-256
+`4847f86700ac0d372fe8520f57ff62618c02789d42ec5258d01a0e1b6ddd37c8`;
+matched run `m3-pending-alias-matched.jgCcAx`, SHA-256
+`52c6032aa0035ed45ba274fcf99e04d26061244e0bfa6353d7e98c000fa6eaa3`.
+This covers the existing bounded whole-file checkpoint layout for the
+same inode, not unrelated pending ranges or final-link writers.
 
 **Signed install passes native full sync on a linked inode.**
 The exact `tidefs/tidefs@e461df2e` bundle installed into an empty,

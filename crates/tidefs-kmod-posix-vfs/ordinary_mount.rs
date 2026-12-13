@@ -238,9 +238,18 @@ fn plan_mutation(
     let state = envelope::verify(&objects, reference.id, &root, auth, Some(resident))?;
     let ranges =
         write::Ranges::read_selected(&objects, reference.id, &root, &state.namespace, head)?;
-    if !ranges.is_empty() {
-        return Err(ordinary::unsupported());
-    }
+    let pending = if !ranges.is_empty() {
+        let Mutation::Rename(r) = &request else { return Err(ordinary::unsupported()) };
+        if !matches!(r.edit, rename::NameEdit::Remove(_)) {
+            return Err(ordinary::unsupported());
+        }
+        let file = ranges.checkpoint_file(&state.namespace, head, write::Checkpoint::Fsync(r.child))?
+            .ok_or_else(ordinary::unsupported)?;
+        let birth = held.reserved.checked_add(1).ok_or(code::EOVERFLOW)?;
+        Some((file, birth))
+    } else {
+        None
+    };
     let (graph, placement) = match request {
         Mutation::Create(r) => (
             create::plan(&held, reference, &root, &state, r, key, None)?,
@@ -251,8 +260,9 @@ fn plan_mutation(
             (graph, Some(birth))
         }
         Mutation::Rename(r) => (
-            rename::plan(&held, reference, &root, &state, r, key, None)?,
-            None,
+            rename::plan(&held, reference, &root, &state, r, key, None,
+                pending.as_ref().map(|(file, birth)| (file, *birth)))?,
+            pending.as_ref().map(|(_, birth)| *birth),
         ),
         Mutation::Unlink(r) => (
             unlink::plan(&held, reference, &root, &state, r, key, None)?,
@@ -339,13 +349,13 @@ fn verify_root_once(
         if ranges.is_empty() {
             let next = prepared_commit(&held, row, reference)?;
             if next.next_inode == root.next_inode && next.inode_count == root.inode_count {
-                if !rename::recover(&held, row, reference, &root, &next, &state, key, started)? {
+                if !rename::recover(&held, row, reference, &root, &next, &state, key, started, None)? {
                     growth::recover(&held, row, reference, &root, &next, &state, key, started)?;
                 }
             } else if next.next_inode == root.next_inode
                 && next.inode_count.checked_add(1) == Some(root.inode_count)
             {
-                if !rename::recover(&held, row, reference, &root, &next, &state, key, started)? {
+                if !rename::recover(&held, row, reference, &root, &next, &state, key, started, None)? {
                     unlink::recover(&held, row, reference, &root, &next, &state, key, started)?;
                 }
             } else {
@@ -355,7 +365,15 @@ fn verify_root_once(
             let file = ranges
                 .checkpoint_file(&state.namespace, head, write::Checkpoint::Prepared)?
                 .ok_or_else(ordinary::unsupported)?;
-            fold::recover(&held, row, reference, &root, &state, &file, key, started)?;
+            let next = prepared_commit(&held, row, reference)?;
+            if next.next_inode != root.next_inode || next.inode_count != root.inode_count {
+                return Err(ordinary::dirty());
+            }
+            // A pure checkpoint has no new directory at the namespace suffix.
+            // Both paths must replan and match the exact graph before sealing.
+            if !rename::recover(&held, row, reference, &root, &next, &state, key, started, Some(&file))? {
+                fold::recover(&held, row, reference, &root, &state, &file, key, started)?;
+            }
         }
         return Ok(None);
     }

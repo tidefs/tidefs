@@ -111,7 +111,7 @@ Section NativeAliasUnlink.
     - cbv zeta in Exact. tauto.
   Qed.
 
-  Theorem pending_range_cannot_stage_alias old removed target :
+  Theorem ineligible_base_cannot_stage_alias old removed target :
     admit old removed target false = None /\
     observe true old (admit old removed target false) = old.
   Proof.
@@ -167,4 +167,4 @@ Print Assumptions repair_selects_only_exact_unlink.
 Print Assumptions repair_refuses_undecremented_count.
 Print Assumptions writer_cannot_enter_detach.
 Print Assumptions clean_writer_alias_removal.
-Print Assumptions pending_range_cannot_stage_alias.
+Print Assumptions ineligible_base_cannot_stage_alias.

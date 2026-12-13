@@ -450,9 +450,10 @@ and sync through the original inode. Move the open-writer check into the
 native unlink boundary. Under the existing mount I/O mutex, pass the sampled
 Linux write-access bit to Rust and permit it only for the regular-file alias
 branch, using the checked resident link count. The planner still verifies the
-selected root against that projection and refuses a nonempty selected range
-journal before staging anything. Do not fold a journal implicitly, admit a
-writable detached inode, or use the Linux cached link count for this decision.
+selected root against that projection. If the journal has pending ranges,
+use the single combined transition below or refuse before staging. Do not
+start a separate checkpoint, admit a writable detached inode, or use the
+Linux cached link count for this decision.
 A racing open that has not passed the mount's `.open` check cannot gain write
 access after the final unlink: it must take the same mutex and check the
 published Linux link count. Publication updates the retained inode in place;

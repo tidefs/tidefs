@@ -61,6 +61,7 @@ pub(super) fn plan(
     r: &Rename<'_>,
     key: &[u8; 32],
     before: Option<u64>,
+    checkpoint: Option<(&write::CheckpointFile<'_>, u64)>,
 ) -> Result<KVVec<NewObject>> {
     let cross = r.parent != r.destination;
     let (from, to, link_delta) = match r.edit {
@@ -73,6 +74,9 @@ pub(super) fn plan(
         || (link_delta != 0 && (cross || r.victim != 0)) || r.child == 0
     {
         return Err(code::EINVAL);
+    }
+    if checkpoint.is_some_and(|(file, _)| link_delta != -1 || file.inode != r.child) {
+        return Err(unsupported());
     }
     if let Some(from) = from {
         if state.namespace.lookup(r.parent, from)? != r.child {
@@ -252,6 +256,10 @@ pub(super) fn plan(
         };
         source[44..48].copy_from_slice(&count.to_le_bytes());
     }
+    if let Some((file, _)) = checkpoint {
+        // Install the data version and mtime before calculating unlink ctime.
+        super::fold::set_file_version(&mut source, file, generation)?;
+    }
     let mut changed = r.stamp
         .max((u64_at(&parent, MTIME_OFFSET)? as i64).saturating_add(1))
         .max((u64_at(&parent, CTIME_OFFSET)? as i64).saturating_add(1))
@@ -294,9 +302,19 @@ pub(super) fn plan(
     for (at, v) in [(12, tx), (20, generation), (28, count)] {
         set64(&mut manifest, at, v);
     }
+    let content = checkpoint.map(|(file, birth)| {
+        super::fold::content_edit(&objects, selected, id, &sb, &mut manifest, file, tx, generation, birth)
+    }).transpose()?;
     let signed = successor(tx, generation, &sb, &manifest, key)?;
     let root_key = signed_root_key(id, generation, &signed);
-    let mut graph = edit.pages;
+    let mut graph = if let Some(content) = content {
+        let mut graph = KVVec::new();
+        for object in content { graph.push(object, GFP_KERNEL)?; }
+        for page in edit.pages { graph.push(page, GFP_KERNEL)?; }
+        graph
+    } else {
+        edit.pages
+    };
     let new_root = if cross {
         let new_edit = new_directory.ok_or_else(dirty)?;
         for page in new_edit.pages {
@@ -403,7 +421,7 @@ fn recover_cross(
         edit: NameEdit::Move { from: from.ok_or_else(dirty)?, to: &to },
         stamp: u64_at(&source, CTIME_OFFSET)? as i64,
     };
-    let graph = plan(held, reference, old, state, &r, key, Some(first))?;
+    let graph = plan(held, reference, old, state, &r, key, Some(first), None)?;
     if graph.len() != CROSS_FIXED + pages {
         return Err(dirty());
     }
@@ -425,6 +443,7 @@ pub(super) fn recover(
     state: &envelope::Verified,
     key: &[u8; 32],
     started: &mut bool,
+    checkpoint: Option<&write::CheckpointFile<'_>>,
 ) -> Result<bool> {
     let prepared = held.prepared.as_ref().ok_or_else(dirty)?;
     let Some(suffix) = prepared.sequence.checked_sub(2 * FIXED as u64) else {
@@ -440,7 +459,7 @@ pub(super) fn recover(
     if rows.len() % ROW != 0 {
         return Err(dirty());
     }
-    if recover_cross(held, row, reference, old, new, state, key, started, rows)? {
+    if checkpoint.is_none() && recover_cross(held, row, reference, old, new, state, key, started, rows)? {
         return Ok(true);
     }
     let mut table = None;
@@ -473,6 +492,9 @@ pub(super) fn recover(
     let new_links = u32_at(&source, 44)?;
     let inserted = old_links.checked_add(1) == Some(new_links);
     let removed = new_links > 0 && new_links.checked_add(1) == Some(old_links);
+    if checkpoint.is_some_and(|file| !removed || child != file.inode) {
+        return Err(dirty());
+    }
     let edges = directory_edit::page_edges(&rows[at..]);
     let to;
     let (edit, victim, pages) = if removed {
@@ -524,7 +546,13 @@ pub(super) fn recover(
         };
         (edit, victim, pages)
     };
-    let first = suffix.checked_sub(2 * pages as u64).ok_or_else(dirty)?;
+    let prefix = pages + if checkpoint.is_some() { 3 } else { 0 };
+    let first = suffix.checked_sub(2 * prefix as u64).ok_or_else(dirty)?;
+    let checkpoint = checkpoint.map(|file| {
+        let birth = prepared.placement.checked_sub((FIXED + prefix) as u64)
+            .filter(|&n| n != 0).ok_or_else(dirty)?;
+        Ok::<_, Error>((file, birth))
+    }).transpose()?;
     let r = Rename {
         parent,
         destination: parent,
@@ -533,8 +561,8 @@ pub(super) fn recover(
         edit,
         stamp: u64_at(&source, CTIME_OFFSET)? as i64,
     };
-    let graph = plan(held, reference, old, state, &r, key, Some(first))?;
-    if graph.len() != FIXED + pages {
+    let graph = plan(held, reference, old, state, &r, key, Some(first), checkpoint)?;
+    if graph.len() != FIXED + prefix {
         return Err(dirty());
     }
     verify_prepared_graph(held, row, reference, &graph)?;

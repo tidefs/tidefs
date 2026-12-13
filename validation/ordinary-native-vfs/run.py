@@ -83,7 +83,8 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
         'crosswrite': 'M3:ordinary-crosswrite-cut',
         'crosspending': 'M3:ordinary-crosspending-cut',
               **{name: f'M3:ordinary-{name}-cut' for name in
-                 ('crosssync', 'crosssyncfault', 'crosssyncunlink', 'crosssyncrepair')},
+                 ('crosssync', 'crosssyncfault', 'crosssyncunlink', 'crosssyncrepair', 'crosssyncpending',
+                  'crosssyncpendingfault', 'crosssyncpendingrepair', 'crosssyncreuse')},
               'dirfault': 'M3:ordinary-dirfault-cut',
               'dirrepair': 'M3:ordinary-dirrepair-cut',
               'metasync': 'M3:ordinary-metasync-cut',
@@ -136,7 +137,7 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
         assert output.splitlines().count('M3:ordinary-native-mounted-and-read') == 1, output[-6000:]
     if marker is not None:
         faults = {'publishfault', 'fault', 'partial', 'dirfault', 'growfault',
-                  'metasyncfault', 'livefault', 'partfault', 'wholefault', 'foldretirefault', 'crossfault', 'crosssyncfault'}
+                  'metasyncfault', 'livefault', 'partfault', 'wholefault', 'foldretirefault', 'crossfault', 'crosssyncfault', 'crosssyncpendingfault'}
         if phase in faults:
             assert len(signals) == 2 and 'I/O error, dev vda' in signals[0], (signals, output[-6000:])
             output += '\n' + signals.pop(0) + '\n'
@@ -1129,7 +1130,7 @@ def native_cross_rename(fill, replace, link=None):
         writer.unlink()
         pending = work / f'{tag}-pending.raw'
         sp.run(['cp', '--sparse=always', seed, pending], check=True)
-        assert run(pending, 'crosspending', 'pending-removal-refusal') == ([], [], 0)
+        assert run(pending, 'crosspending', 'pending-other-edits-refusal') == ([], [], 0)
         pending.unlink()
         linked_checkpoint(seed, fill, link, tag, old, identity)
     seed.unlink()
@@ -1157,19 +1158,20 @@ def linked_checkpoint(seed, fill, link, tag, old, identity):
         with disk.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as media:
             return [media[o:o + 80] for o in slots]
 
-    for phase in ('crosssync', 'crosssyncfault', 'crosssyncunlink'):
+    for phase in ('crosssync', 'crosssyncfault', 'crosssyncunlink', 'crosssyncpending', 'crosssyncpendingfault'):
         disk = work / f'{tag}-{phase}.raw'
         sp.run(['cp', '--sparse=always', seed, disk], check=True)
-        gone = phase == 'crosssyncunlink'
-        if phase == 'crosssyncfault':
-            cfg = evidence / f'{tag}-checkpoint-cut.conf'
+        gone = phase in ('crosssyncunlink', 'crosssyncpending', 'crosssyncpendingfault')
+        label = phase.removeprefix('crosssync') or 'sync'
+        if phase.endswith('fault'):
+            cfg = evidence / f'{tag}-checkpoint-{label}-cut.conf'
             cfg.write_text(f'[inject-error]\nevent = "write_aio"\nerrno = "5"\n'
                            f'sector = "{slots[(generation + 1) & 1] // 512}"\n')
-            run(disk, phase, 'fault', f'blkdebug:{cfg}:{disk}')
+            run(disk, phase, label, f'blkdebug:{cfg}:{disk}')
             stage = selected(disk)
             assert stage[:2] == old[:2] and u64(stage[2], 0) == generation + 1
             before = digest(disk)
-            assert observed(run(disk, 'crosssynccold', 'old'), 2)[0] == identity[0]
+            assert observed(run(disk, 'crosssynccold', label + '-old'), 2)[0] == identity[0]
             assert digest(disk) == before
             damaged = work / f'{tag}-checkpoint-damaged.raw'
             sp.run(['cp', '--sparse=always', disk, damaged], check=True)
@@ -1184,15 +1186,15 @@ def linked_checkpoint(seed, fill, link, tag, old, identity):
                 image.flush()
                 os.fdatasync(f.fileno())
             damaged_hash = digest(damaged)
-            run(damaged, 'crosssyncdamage', 'damaged')
+            run(damaged, 'crosssyncdamage', label + '-damaged')
             assert digest(damaged) == damaged_hash
             damaged.unlink()
-            live = run(disk, 'crosssyncrepair', 'repair')
+            live = run(disk, 'crosssyncpendingrepair' if gone else 'crosssyncrepair', label + '-repair')
             assert selected(disk) == [stage[2]] * 3
         else:
             live = run(disk, phase, phase)
             stage = selected(disk)
-            assert stage == [stage[2]] * 3 and u64(stage[2], 0) == generation + 1 + gone
+            assert stage == [stage[2]] * 3 and u64(stage[2], 0) == generation + 1 + (phase == 'crosssyncunlink')
         before = digest(disk)
         count = 1 if gone else 2
         cold = run(disk, 'crosssyncgone' if gone else 'crosssynccold', phase + '-cold')
@@ -1200,6 +1202,10 @@ def linked_checkpoint(seed, fill, link, tag, old, identity):
         assert observed(cold, count)[0] == identity[0] and digest(disk) == before
         user = run(disk, 'crosssyncfusegone' if gone else 'crosssyncfuse', phase + '-fuse')
         assert observed(user, count)[1] == observed(cold, count)[1]
+        if phase == 'crosssyncpending':
+            target = f'M3:linked-reused ino={identity[0]}'
+            assert target in run(disk, 'crosssyncreuse', 'reuse')
+            assert target in run(disk, 'crosssyncread', 'reuse-cold')
         disk.unlink()
 
 

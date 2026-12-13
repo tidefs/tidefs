@@ -28,15 +28,13 @@ pub(super) fn alloc(bytes: &[u8]) -> Result<KVVec<u8>> {
 }
 
 pub(super) fn push(graph: &mut KVVec<NewObject>, bytes: KVVec<u8>, key: [u8; 32]) -> Result<()> {
-    let digest = *blake3::hash(&bytes).as_bytes();
-    graph.push(
-        NewObject {
-            reference: ObjectRef { key, digest },
-            bytes,
-        },
-        GFP_KERNEL,
-    )?;
+    graph.push(new_object(bytes, key), GFP_KERNEL)?;
     Ok(())
+}
+
+fn new_object(bytes: KVVec<u8>, key: [u8; 32]) -> NewObject {
+    let digest = *blake3::hash(&bytes).as_bytes();
+    NewObject { reference: ObjectRef { key, digest }, bytes }
 }
 
 pub(super) fn set64(bytes: &mut [u8], at: usize, value: u64) {
@@ -177,58 +175,41 @@ pub(super) fn successor(
     Ok(bytes)
 }
 
-struct Whole<'a> {
-    inode: u64,
-    version: u64,
-    data: &'a [u8],
-    timestamp: u64,
-    tx: u64,
-    generation: u64,
-    birth: u64,
+pub(super) fn set_file_version(bytes: &mut [u8], file: &write::CheckpointFile<'_>, generation: u64) -> Result<()> {
+    if bytes.len() != 144 || u64_at(bytes, 12)? != file.inode || u64_at(bytes, 60)? != file.version {
+        return Err(dirty());
+    }
+    let metadata = u64_at(bytes, 68)?.max(generation);
+    let revision = u64_at(bytes, 128)?.saturating_add(1).max(1);
+    set64(bytes, 60, generation);
+    set64(bytes, 68, metadata);
+    set64(bytes, MTIME_OFFSET, file.timestamp);
+    set64(bytes, CTIME_OFFSET, file.timestamp);
+    set64(bytes, 128, revision);
+    Ok(())
 }
 
+/// The two callers use one extent, layout and chunk implementation. It edits
+/// only their manifest rows. The caller must put the new chunk first so the
+/// layout binds its exact placement birth.
 #[inline(never)]
-fn prepare(
-    held: &VerifiedPoolRoot<'_>,
-    root: &wire::Commit,
-    dataset: [u8; 16],
-    state: &envelope::Verified,
-    whole: Whole<'_>,
-    key: &[u8; 32],
-) -> Result<KVVec<NewObject>> {
-    let Whole {
-        inode,
-        version,
-        data,
-        timestamp,
-        tx,
-        generation,
-        birth,
-    } = whole;
-    let objects = held.objects();
-    let mut manifest = alloc(&state.manifest)?;
-    let mut sb = alloc(&state.superblock)?;
-    // Logical and accounted physical bytes do not change; no snapshots or
-    // reservations are accepted by this lane.
+pub(super) fn content_edit(
+    objects: &Objects<'_>, root: &wire::Commit, dataset: [u8; 16],
+    sb: &[u8], manifest: &mut [u8], file: &write::CheckpointFile<'_>,
+    tx: u64, generation: u64, birth: u64,
+) -> Result<[NewObject; 3]> {
     let n = sb.len();
     if sb[n - 48..n - 24] != [0; 24] {
         return Err(unsupported());
     }
-    set64(&mut sb, 20, generation);
-    set64(&mut manifest, 12, tx);
-    set64(&mut manifest, 20, generation);
-    let sb_key = metadata_key(dataset, &wire::superblock_name(tx));
-    let manifest_key = metadata_key(dataset, &wire::manifest_name(tx));
-    let inode_key = metadata_key(dataset, &wire::inode_name(tx, inode));
+    let (inode, version, data) = (file.inode, file.version, file.bytes.as_slice());
     let layout_key = metadata_key(dataset, &wire::content_name(inode, generation));
     let chunk_key = metadata_key(dataset, &wire::chunk_name(inode, generation, 0));
     let old_layout = metadata_key(dataset, &wire::content_name(inode, version));
-    let mut graph = KVVec::new();
-    let mut found = [false; 5];
     let mut layout = None;
-    for row in state.manifest[wire::MANIFEST_HEADER..].chunks_exact(wire::MANIFEST_ROW_BYTES) {
+    for row in manifest[wire::MANIFEST_HEADER..].chunks_exact(wire::MANIFEST_ROW_BYTES) {
         if row[0] == 4 && row[4..36] == old_layout {
-            layout = Some(read_edge(&objects, row, 92)?);
+            layout = Some(read_edge(objects, row, 92)?);
         }
     }
     let mut layout = layout.ok_or_else(dirty)?;
@@ -255,71 +236,79 @@ fn prepare(
     set64(&mut layout, 60, generation);
     set64(&mut layout, 76, checksum64(&chunk));
     set64(&mut layout, 84, birth);
-    // Chunk must be first: the layout carries its exact reserved birth.
+    let mut map = None;
+    let mut found = [false; 2];
     for row in manifest[wire::MANIFEST_HEADER..].chunks_exact_mut(wire::MANIFEST_ROW_BYTES) {
         match row[0] {
-            1 => {
-                found[0] = true;
-                replace_edge(row, sb_key, &sb);
-            }
-            2 => {
-                let mut bytes = read_edge(&objects, row, 128 * 1024)?;
-                if bytes.starts_with(&wire::INODE_MAGIC) && u64_at(&bytes, 12)? == inode {
-                    if found[1] || bytes.len() != 144 || u64_at(&bytes, 60)? != version {
-                        return Err(dirty());
-                    }
-                    let metadata = u64_at(&bytes, 68)?.max(generation);
-                    let revision = u64_at(&bytes, 128)?.saturating_add(1).max(1);
-                    set64(&mut bytes, 60, generation);
-                    set64(&mut bytes, 68, metadata);
-                    set64(&mut bytes, MTIME_OFFSET, timestamp);
-                    set64(&mut bytes, CTIME_OFFSET, timestamp);
-                    set64(&mut bytes, 128, revision);
-                    replace_edge(row, inode_key, &bytes);
-                    found[1] = true;
-                    push(&mut graph, bytes, inode_key)?;
-                }
-            }
             4 if row[4..36] == old_layout => {
-                found[2] = true;
+                found[0] = true;
                 replace_edge(row, layout_key, &layout);
             }
             5 if row[4..36] == old_chunk => {
-                found[3] = true;
+                found[1] = true;
                 replace_edge(row, chunk_key, &chunk);
             }
             6 => return Err(unsupported()),
             7 => {
-                if found[4] {
+                if map.is_some() {
                     return Err(unsupported());
                 }
-                let map =
-                    rewrite_extent(dataset, row, &objects, inode, root, tx, generation, data)?;
-                found[4] = true;
+                let bytes = rewrite_extent(dataset, row, objects, inode, root, tx, generation, data)?;
                 let key = row[4..36].try_into().map_err(|_| dirty())?;
-                push(&mut graph, map, key)?;
+                map = Some(new_object(bytes, key));
             }
             _ => {}
         }
     }
-    if found != [true; 5] {
+    if found != [true; 2] {
         return Err(unsupported());
+    }
+    Ok([new_object(chunk, chunk_key), map.ok_or_else(unsupported)?, new_object(layout, layout_key)])
+}
+
+#[inline(never)]
+fn prepare(
+    held: &VerifiedPoolRoot<'_>, root: &wire::Commit, dataset: [u8; 16],
+    state: &envelope::Verified, file: &write::CheckpointFile<'_>,
+    key: &[u8; 32], tx: u64, generation: u64, birth: u64,
+) -> Result<KVVec<NewObject>> {
+    let objects = held.objects();
+    let mut manifest = alloc(&state.manifest)?;
+    let mut sb = alloc(&state.superblock)?;
+    let [chunk, map, layout] = content_edit(&objects, root, dataset, &sb, &mut manifest, file, tx, generation, birth)?;
+    set64(&mut sb, 20, generation);
+    set64(&mut manifest, 12, tx);
+    set64(&mut manifest, 20, generation);
+    let sb_key = metadata_key(dataset, &wire::superblock_name(tx));
+    let manifest_key = metadata_key(dataset, &wire::manifest_name(tx));
+    let inode_key = metadata_key(dataset, &wire::inode_name(tx, file.inode));
+    let inode_row = state.namespace.inode_row(file.inode)?;
+    let mut inode = None;
+    for (i, row) in manifest[wire::MANIFEST_HEADER..].chunks_exact_mut(wire::MANIFEST_ROW_BYTES).enumerate() {
+        match row[0] {
+            1 => replace_edge(row, sb_key, &sb),
+            2 if i == inode_row => {
+                let mut bytes = read_edge(&objects, row, 144)?;
+                if !bytes.starts_with(&wire::INODE_MAGIC) {
+                    return Err(dirty());
+                }
+                set_file_version(&mut bytes, file, generation)?;
+                replace_edge(row, inode_key, &bytes);
+                inode = Some(new_object(bytes, inode_key));
+            }
+            _ => {}
+        }
     }
     let signed = successor(tx, generation, &sb, &manifest, key)?;
     let digest = *blake3::hash(&signed).as_bytes();
     let mut result = KVVec::new();
-    push(&mut result, chunk, chunk_key)?;
-    for object in graph {
+    // Preserve the established full-sync staging order for exact repair.
+    for object in [chunk, inode.ok_or_else(dirty)?, map, layout] {
         result.push(object, GFP_KERNEL)?;
     }
-    push(&mut result, layout, layout_key)?;
     push(&mut result, sb, sb_key)?;
     push(&mut result, manifest, manifest_key)?;
-    push(
-        &mut result,
-        signed,
-        volume_keys_wire::semantic(&dataset, 1, generation, &digest, name_key),
-    )?;
+    push(&mut result, signed, volume_keys_wire::semantic(&dataset, 1, generation, &digest, name_key))?;
     Ok(result)
 }
 
@@ -530,16 +519,7 @@ fn plan_inner(
                 Some((_, birth)) => birth,
                 None => held.reserved.checked_add(1).ok_or(code::EOVERFLOW)?,
             };
-            let whole = Whole {
-                inode: whole.inode,
-                version: whole.version,
-                data: whole.bytes.as_slice(),
-                timestamp: whole.timestamp,
-                tx,
-                generation,
-                birth,
-            };
-            let graph = match prepare(held, selected, reference.id, state, whole, key) {
+            let graph = match prepare(held, selected, reference.id, state, whole, key, tx, generation, birth) {
                 Err(error) if error == unsupported() => return Ok(None),
                 result => result?,
             };

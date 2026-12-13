@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
                 'NativeAliasUnlink.selected_alias_unlink_exact', 'NativeAliasUnlink.repair_selects_only_exact_unlink',
                 'NativeAliasUnlink.repair_refuses_undecremented_count',
                 'NativeAliasUnlink.writer_cannot_enter_detach', 'NativeAliasUnlink.clean_writer_alias_removal',
-                'NativeAliasUnlink.pending_range_cannot_stage_alias',
+                'NativeAliasUnlink.ineligible_base_cannot_stage_alias',
                 'NativeLinkedCheckpoint.no_unlinked_checkpoint', 'NativeLinkedCheckpoint.all_aliases_keep_one_identity',
                 'NativeLinkedCheckpoint.both_cuts_preserve_acknowledged_bytes', 'NativeLinkedCheckpoint.retire_only_after_confirmation',
                 'NativeLinkedCheckpoint.repair_preserves_binding_and_payload',
@@ -88,7 +88,7 @@ with tempfile.TemporaryDirectory(prefix='tidefs-namespace-') as tmp:
                 'VolumeResize.last_sufficient', 'VolumeResize.noop_no_mutation', 'VolumeResize.protected_no_mutation',
                 'VolumeResize.changed_budget', 'VolumeResize.growth_preserves',
                 'VolumeResize.observe_exact', 'VolumeResize.mixed_no_writer', 'VolumeResize.change_requires_clean']
-    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects NativeRename NativeCrossRename NativeLinkedCheckpoint NativePendingAlias NativeReplace NativeRmdir NativeSuccessorHandoff NativeRetainedFrontier NativeManifestRows NativeDirSync NativeResidentChunk MountedReplacement NativeDetached LastLink HardLink PinSweep HandleSerial OpenIssue VolumeRange LiveDirectory LiveLookup PinBinding PinAdvance FileWindow DenseSeek DenseResize SparseWrite CarryWrite TrimWrite MappedZero VolumeResize.\n' + ''.join(
+    (work / 'Audit.v').write_text('Require Import Rename RenameRust RenameEffects NativeRename NativeCrossRename NativeHardLink NativeAliasUnlink NativeLinkedCheckpoint NativePendingAlias NativeReplace NativeRmdir NativeSuccessorHandoff NativeRetainedFrontier NativeManifestRows NativeDirSync NativeResidentChunk MountedReplacement NativeDetached LastLink HardLink PinSweep HandleSerial OpenIssue VolumeRange LiveDirectory LiveLookup PinBinding PinAdvance FileWindow DenseSeek DenseResize SparseWrite CarryWrite TrimWrite MappedZero VolumeResize.\n' + ''.join(
         f'Print Assumptions {name}.\n' for name in theorems))
     audit = subprocess.check_output(['rocq', 'c', '-q', 'Audit.v'], cwd=work, text=True)
     if audit.splitlines() != ['Closed under the global context'] * len(theorems):

@@ -127,11 +127,12 @@ static int check_writer(int da, int db, int held, struct stat initial,
             char byte = 0;
             expect(pwrite(writer, "C", 1, 0) == 1);
             expect(system("/bin/busybox sha256sum /dev/vda > /before-unlink") == 0);
-            expect(unlinkat(db, "destination", 0) == -1 && errno == EOPNOTSUPP);
+            expect(unlinkat(db, "sentinel", 0) == -1 && errno == EOPNOTSUPP);
+            expect(linkat(da, "source", db, "new-alias", 0) == -1 && errno == EOPNOTSUPP);
             expect(system("/bin/busybox sha256sum -c /before-unlink") == 0);
             expect(fstatat(db, "destination", &current, 0) == 0 && current.st_ino == initial.st_ino);
             expect(current.st_nlink == 2 && pread(held, &byte, 1, 0) == 1 && byte == 'C');
-            puts("M3:pending-unlink-refused-member-unchanged");
+            puts("M3:pending-other-edits-refused-member-unchanged");
             return 0;
         }
         expect(unlinkat(db, "destination", 0) == 0 && fsync(db) == 0);
@@ -166,8 +167,11 @@ static int check_checkpoint(const char *phase, int db, int held)
 {
     struct stat source, alias;
     int live = !strcmp(phase, "crosssync"), fault = !strcmp(phase, "crosssyncfault");
-    int remove = !strcmp(phase, "crosssyncunlink"), gone = !strcmp(phase, "crosssyncgone");
+    int pending = !strcmp(phase, "crosssyncpending") || !strcmp(phase, "crosssyncpendingfault");
+    int remove = !strcmp(phase, "crosssyncunlink") || pending;
+    int gone = !strcmp(phase, "crosssyncgone");
     int writer = -1;
+    fault = fault || !strcmp(phase, "crosssyncpendingfault");
     expect(fstat(held, &source) == 0);
     if (live || fault || remove) {
         expect(payload(held));
@@ -176,22 +180,42 @@ static int check_checkpoint(const char *phase, int db, int held)
         expect(alias.st_ino == source.st_ino && alias.st_nlink == 2);
         expect(pwrite(writer, "C", 1, 0) == 1 && fdatasync(writer) == 0);
         expect(checkpoint_bytes(held));
-        int rc = fsync(writer), err = rc ? errno : 0;
-        fprintf(stderr, "M3:linked-fsync rc=%d errno=%d\n", rc, err);
+        // A pending alias edit is a single publication; no preceding full sync.
+        int rc = pending ? unlinkat(db, "destination", 0) : fsync(writer);
+        int err = rc ? errno : 0;
+        fprintf(stderr, "M3:linked-%s rc=%d errno=%d\n", pending ? "pending-unlink" : "fsync", rc, err);
         if (fault) {
             expect(rc == -1 && (err == EIO || err == EUCLEAN));
             expect(fsync(db) == -1 && errno == EIO);
             return 0;
         }
         expect(rc == 0 && fstat(writer, &alias) == 0 && checkpoint_bytes(writer));
-        expect(alias.st_nlink == 2 && alias.st_ino == source.st_ino);
+        expect(alias.st_nlink == (pending ? 1 : 2) && alias.st_ino == source.st_ino);
+        expect(alias.st_dev == source.st_dev);
         expect(advanced(alias.st_mtim, source.st_mtim) && advanced(alias.st_ctim, source.st_ctim));
         if (remove) {
-            expect(unlinkat(db, "destination", 0) == 0 && fsync(db) == 0);
+            if (!pending) expect(unlinkat(db, "destination", 0) == 0);
+            expect(fsync(db) == 0);
             expect(fstat(writer, &alias) == 0 && alias.st_ino == source.st_ino);
             expect(alias.st_nlink == 1 && checkpoint_bytes(writer));
             gone = 1;
         }
+    }
+    if (!strcmp(phase, "crosssyncreuse")) {
+        expect(source.st_nlink == 1 && checkpoint_bytes(held));
+        writer = openat(AT_FDCWD, "a/source", O_RDWR | O_DSYNC);
+        expect(writer >= 0 && pwrite(writer, "R", 1, 1) == 1 && fdatasync(writer) == 0);
+    }
+    if (!strcmp(phase, "crosssyncreuse") || !strcmp(phase, "crosssyncread")) {
+        const char expected[] = "CRoss parent durable bytes\n";
+        char bytes[64];
+        expect(pread(held, bytes, sizeof(bytes), 0) == sizeof(expected) - 1);
+        expect(memcmp(bytes, expected, sizeof(expected) - 1) == 0);
+        expect(fstat(held, &source) == 0 && source.st_nlink == 1);
+        expect(fstatat(db, "destination", &alias, 0) == -1 && errno == ENOENT);
+        fprintf(stderr, "M3:linked-reused ino=%ju\n", (uintmax_t)source.st_ino);
+        if (writer >= 0) expect(close(writer) == 0);
+        return 0;
     }
     expect(fstat(held, &source) == 0 && checkpoint_bytes(held));
     expect(source.st_nlink == (gone ? 1 : 2) && (source.st_mode & 0777) == 0640);

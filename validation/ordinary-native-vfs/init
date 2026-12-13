@@ -15,7 +15,7 @@ signal() {
         M3:ordinary-dirfault-cut|M3:ordinary-growfault-cut|\
         M3:ordinary-metasyncfault-cut|M3:ordinary-livefault-cut|\
         M3:ordinary-partfault-cut|M3:ordinary-wholefault-cut|\
-        M3:ordinary-foldretirefault-cut|M3:ordinary-crossfault-cut|M3:ordinary-crosssyncfault-cut)
+        M3:ordinary-foldretirefault-cut|M3:ordinary-crossfault-cut|M3:ordinary-crosssyncfault-cut|M3:ordinary-crosssyncpendingfault-cut)
             # Record the same kernel error before permitting the host to cut.
             # Kernel logging can lag the failed syscall.
             tries=0
@@ -112,7 +112,7 @@ crossseed)
     $bb sync -f /child/a/source
     export_pool
     echo M3:ordinary-named-crossseed-verified;;
-crosssync|crosssyncfault|crosssyncunlink|crosssyncrepair|crosssyncdamage|crosssynccold|crosssyncgone|crosssyncfuse|crosssyncfusegone)
+crosssync|crosssyncfault|crosssyncunlink|crosssyncrepair|crosssyncdamage|crosssynccold|crosssyncgone|crosssyncfuse|crosssyncfusegone|crosssyncpending|crosssyncpendingfault|crosssyncpendingrepair|crosssyncreuse|crosssyncread)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     link=$($bb sed -n 's/.* tidefs_link=\([a-z]*\).*/\1/p' /proc/cmdline)
     case "$phase" in
@@ -124,7 +124,7 @@ crosssync|crosssyncfault|crosssyncunlink|crosssyncrepair|crosssyncdamage|crosssy
         export_pool;;
     *)
         access=range-writes
-        case "$phase" in crosssynccold|crosssyncgone) access=read-only;; esac
+        case "$phase" in crosssynccold|crosssyncgone|crosssyncread) access=read-only;; esac
         $bb insmod /vfs.ko
         if [ "$phase" = crosssyncdamage ]; then
             $bb sha256sum "$f" >/before
@@ -138,11 +138,14 @@ crosssync|crosssyncfault|crosssyncunlink|crosssyncrepair|crosssyncdamage|crosssy
             tidefsctl filesystem mount "$target" /native --owner kernel "--$access"
             $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
             check=$phase
-            if [ "$phase" = crosssyncrepair ]; then check=crosssynccold; fi
+            case "$phase" in
+                crosssyncrepair) check=crosssynccold;;
+                crosssyncpendingrepair) check=crosssyncgone;;
+            esac
             $bb dmesg -n 1
             /bin/check-cross "$check" /native 0 "$link"
             case "$phase" in
-            crosssync|crosssyncfault|crosssyncunlink|crosssyncrepair)
+            crosssync|crosssyncfault|crosssyncunlink|crosssyncrepair|crosssyncpending|crosssyncpendingfault|crosssyncpendingrepair|crosssyncreuse)
                 signal "M3:ordinary-$phase-cut"
                 while :; do $bb sleep 1; done;;
             esac
