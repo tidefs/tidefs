@@ -908,9 +908,16 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 export_host_fuse;;
         esac
         if [ "$host_ram" != none ]; then
-            mkdir -p /run/tidefs/cache-ram
-            printf '1\n' > /run/tidefs/cache-ram/limit
-            : > /run/tidefs/cache-ram/slot-0
+            if [ "${initialize_ram_slots:-0}" = 1 ]; then
+                tidefsctl pool cache-ram-slots 1 --initialize || fail 'initialize host RAM policy'
+                [ "$(cat /run/tidefs/cache-ram/limit)" = 1 ] &&
+                    [ -f /run/tidefs/cache-ram/slot-31 ] || fail 'initial host RAM policy incomplete'
+                echo CUT-RAM-INITIALIZED
+            else
+                mkdir -p /run/tidefs/cache-ram
+                printf '1\n' > /run/tidefs/cache-ram/limit
+                : > /run/tidefs/cache-ram/slot-0
+            fi
             if [ "$host_ram" = bind-slot ]; then
                 : > /run/tidefs/other-slot
                 busybox mount --bind /run/tidefs/other-slot /run/tidefs/cache-ram/slot-0 ||

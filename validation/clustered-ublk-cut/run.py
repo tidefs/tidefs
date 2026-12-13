@@ -347,6 +347,8 @@ def stage(opts, report, tmp):
                                       f'recall_cache={opts.recall_cache or "none"}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n' + readers)
         with (role / 'role.env').open('a') as role_env:
+            if opts.peer_ram_change_count and slot == 6:
+                role_env.write('initialize_ram_slots=1\n')
             if opts.zero_blocks:
                 role_env.write(f'zero_blocks={opts.zero_blocks}\n')
             if opts.mixed_zero_head or opts.mixed_zero_tail:
@@ -1813,6 +1815,7 @@ def same_dataset_peer_ram(lab, source):
         command('REPLACE-RAM-LIMIT')
         await_reader('CUT-DATASET-RAM-LIMIT-REPLACED')
     if lab.opts.peer_ram_change_count:
+        require(lab.has(6, 'CUT-RAM-INITIALIZED'), 'peer cache fixture did not initialize the host policy')
         command('CHECK-RAM-COUNT-BUSY')
         await_reader('CUT-RAM-COUNT-BUSY')
     command('START-CONTENDER')

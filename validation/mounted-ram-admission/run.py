@@ -2388,6 +2388,69 @@ def isolated_activity(cli, scratch):
           'reimport reset only its own counters and charges', flush=True)
 
 
+def initialize_slots(cli, scratch):
+    policy = RUNTIME / 'cache-ram'
+    command = [cli, 'pool', 'cache-ram-slots']
+    # First show that explicit initialization is required and a symlink is
+    # not treated as an absent policy, even when its target is absent.
+    absent = sp.run([*command, '1'], capture_output=True, timeout=10)
+    assert absent.returncode == 1 and b'no configured host RAM policy' in absent.stderr, absent
+    policy.symlink_to(scratch / 'not-a-policy', target_is_directory=True)
+    refused = sp.run([*command, '1', '--initialize'], capture_output=True, timeout=10)
+    assert refused.returncode == 1 and b'already exists' in refused.stderr and policy.is_symlink(), refused
+    policy.unlink()
+    pair = [sp.Popen([*command, str(n), '--initialize'], stdout=sp.PIPE, stderr=sp.PIPE)
+            for n in (1, 2)]
+    results = [child.communicate(timeout=10) for child in pair]
+    assert sorted(child.returncode for child in pair) == [0, 1], results
+    count = 1 if pair[0].returncode == 0 else 2
+    assert b'already exists' in results[2 - count][1], results
+    slots = [policy / f'slot-{n}' for n in range(32)]
+    assert set(policy.iterdir()) == {policy / 'limit', *slots}
+    assert (policy / 'limit').read_bytes() == f'{count}\n'.encode()
+    inodes = [(p.stat().st_ino, p.stat().st_mode, p.stat().st_nlink) for p in slots]
+    assert len({inode for inode, _, _ in inodes}) == 32
+    assert all(mode & 0o777 == 0o644 and links == 1 for _, mode, links in inodes)
+    assert all(p.stat().st_uid == 0 for p in slots)
+    assert set(RUNTIME.iterdir()) == {policy}
+    sp.run([*command, '1'], check=True, timeout=10)
+
+    work = Path(tempfile.mkdtemp(prefix='mounted-initialize-', dir=scratch))
+    with ExitStack() as stack:
+        a, b = Pool(cli, work / 'admitted', b'a'), Pool(cli, work / 'contender', b'b')
+        stack.callback(b.close)
+        stack.callback(a.close)
+        a.seed()
+        b.seed()
+        a.mount('retained-first')
+        with ExitStack() as reads:
+            first = a.read(reads, 'reserved')
+            b.mount('bypassed-second')
+            b.read(reads, 'bypassed')
+            active = (policy.stat().st_ino, (policy / 'limit').stat().st_ino)
+            for args, reason in ((['2', '--initialize'], b'already exists'), (['2'], b'policy is held')):
+                refused = sp.run([*command, *args], capture_output=True, timeout=10)
+                assert refused.returncode == 1 and reason in refused.stderr, refused
+                assert active == (policy.stat().st_ino, (policy / 'limit').stat().st_ino)
+            assert os.pread(first.fileno(), len(a.payload), 0) == a.payload
+            assert_locked(slots[0], True)
+        b.export()
+        a.export()
+        sp.run([*command, '0'], check=True, timeout=10)
+        a.mount('zero')
+        with ExitStack() as reads:
+            a.read(reads, 'bypassed')
+        a.export()
+        sp.run([*command, '1'], check=True, timeout=10)
+        b.mount('reenabled')
+        with ExitStack() as reads:
+            b.read(reads, 'reserved')
+        b.export()
+    assert inodes == [(p.stat().st_ino, p.stat().st_mode, p.stat().st_nlink) for p in slots]
+    assert_locked(slots[0], False)
+    print('PASS: one complete initial roster, preserved across refusals and FUSE count changes', flush=True)
+
+
 def change_slot_count(cli, scratch):
     work = Path(tempfile.mkdtemp(prefix='mounted-count-', dir=scratch))
     with ExitStack() as stack:
@@ -2710,6 +2773,8 @@ if __name__ == '__main__':
                       help='verify strict missing names reserve no inode weight')
     mode.add_argument('--expired-names', action='store_true',
                       help='release expired positive name charges on an unrelated fill')
+    mode.add_argument('--initialize-slots', action='store_true',
+                      help='race initial policy publication and use it on live FUSE mounts')
     mode.add_argument('--change-slot-count', action='store_true',
                       help='update the count only when the shared policy has no carrier reservation')
     mode.add_argument('--separate-pools', action='store_true',
@@ -2750,6 +2815,10 @@ if __name__ == '__main__':
     mode.add_argument('--rollback-observations', choices=('bounded', 'below-limit', 'control'),
                       help='check live rollback below or above the FUSE observation limit')
     args = parser.parse_args()
+    if args.initialize_slots:
+        require_private_runtime()
+        initialize_slots(args.cli.resolve(strict=True), args.scratch.resolve(strict=True))
+        raise SystemExit(0)
     if args.change_slot_count:
         require_private_runtime()
         change_slot_count(args.cli.resolve(strict=True), args.scratch.resolve(strict=True))

@@ -32,21 +32,23 @@ is only partly used. It does not bound process RSS, allocator overhead,
 the kernel page cache, dirty data, transient I/O buffers, kernel lookup
 references, or the live namespace.
 
-Before mounting any participating Pool, create `/run/tidefs/cache-ram` on a
-host-local filesystem, set `limit` to the number of owner slots (`0..=32`),
-and create empty regular files `slot-0` through `slot-(limit - 1)`. The parent,
-policy directory, limit file, and slot files must be owned by root and not
-writable by group or others. Do not use symlinks or hard links. Managed
-readers open `limit` read-only and need read-write access to the slot files
-for Linux range locks. They do not write to those files. All participants
-must see the same policy and slot inodes. Stop all participating mounts and
-attachments before creating or removing the policy, adding slot files, or
-editing it by hand. Recreate the policy before mounting after a reboot if
-`/run` is volatile.
+Before starting participating mounts and attachments, run
+`tidefsctl pool cache-ram-slots COUNT --initialize` as root on Linux.
+The command creates `/run/tidefs/cache-ram` with all 32 slot files and
+sets the enabled count (`0..=32`). It refuses to replace an existing
+policy. Recreate the policy before mounting after a reboot if `/run` is
+volatile. Initializing a policy does not constrain attachments that
+started without one.
+
+All participants must see the same policy and slot inodes. Managed
+readers need write access to the slot files for Linux range locks; they
+do not write to the files. If provisioning by hand, stop participating
+carriers first. Keep the parent, directory and files root-owned and not
+writable by group or others. Do not use symlinks or hard links.
 
 To change only the count, run `tidefsctl pool cache-ram-slots COUNT` as
-root on Linux. Provision the requested slot files before starting any
-participants. The command refuses while a carrier holds a reservation,
+root. If you provisioned the policy by hand, the requested slot files
+must already exist. The command refuses while a carrier holds a reservation,
 and it does not replace slot files. It atomically publishes the count,
 keeping the limit file's group and permissions. If the file has extended
 attributes, including an access ACL, it refuses rather than dropping them.
@@ -82,6 +84,9 @@ native mounts, and other block paths
 are outside this policy. It is not a cluster-wide limit.
 
 ## Verify on Linux FUSE
+
+Use `--initialize-slots` to race two initializers, check the exact slot
+roster, then exercise refusal, drain and count changes on FUSE.
 
 Run as root in a disposable Linux guest with `/dev/fuse`, `findmnt`,
 `unshare`, and Python 3. The private tmpfs avoids touching the host's

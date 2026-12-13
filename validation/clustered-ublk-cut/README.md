@@ -1010,8 +1010,8 @@ check; it does not exercise live slot-roster changes.
 ### Change the host RAM slot count after drain
 
 Run `--same-dataset-peer-ram --peer-ram-change-count --blocks 3` with
-`--rxe-root`. A warm reader must block a count change and retain its
-cache. After it drains and returns, change the count to zero and back to
+`--rxe-root`. The reader guest initializes its host policy with the CLI.
+A warm reader must block a count change and retain its cache. After it drains and returns, change the count to zero and back to
 one without replacing the slot inode. The bypassed contender remains
 attached and uncached. A successor reserves the restored slot and reads
 from RAM after its cold fetch. The final writer still needs committed

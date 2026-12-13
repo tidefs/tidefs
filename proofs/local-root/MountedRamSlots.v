@@ -339,3 +339,28 @@ Proof. destruct busy, ready; simpl; intuition. Qed.
 Print Assumptions count_update_refuses_live_carrier.
 Print Assumptions count_update_keeps_slot_identities.
 Print Assumptions count_update_needs_exclusion_and_prevalidated_roster.
+
+(* Staging contents are private until the complete roster's no-replace
+   rename. The old visible policy (if any) wins even with a ready stage. *)
+Definition initialize_policy (ready : bool) (visible : option (nat * list nat)) count roster :=
+  match visible with
+  | Some _ => visible
+  | None => if ready then Some (count, roster) else None
+  end.
+
+Theorem unready_stage_does_not_publish visible count roster :
+  initialize_policy false visible count roster = visible.
+Proof. now destruct visible. Qed.
+
+Theorem initial_publication_never_replaces current ready count roster :
+  initialize_policy ready (Some current) count roster = Some current.
+Proof. reflexivity. Qed.
+
+Theorem first_complete_publication_keeps_lock_roster count roster later other ready :
+  initialize_policy ready (initialize_policy true None count roster) later other =
+  Some (count, roster).
+Proof. reflexivity. Qed.
+
+Print Assumptions unready_stage_does_not_publish.
+Print Assumptions initial_publication_never_replaces.
+Print Assumptions first_complete_publication_keeps_lock_roster.
