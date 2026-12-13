@@ -2807,10 +2807,13 @@ Linux loop alias retained the exact member identity and capacity. Linux
 opens nonblocking and checks the descriptor before reading labels.
 This does not qualify arbitrary device drivers or concurrent block remapping.
 
-**Taken — snajpagent ba0690, duplicate backing in explicit Pool discovery.**
-Reject two inputs naming the same opened member before topology selection;
-check regular-file and Linux loop aliases. This is not a change to
-overlap geometry, distinct cloned media, or already-held member custody.
+**Explicit Pool discovery rejects repeated member backings.** The previous
+Linux CLI listed the same member twice when passed a hard link. The
+[carrier check](../validation/pool-label-read/README.md) now refuses a
+repeated path, symlink, or hard link before publishing a text or JSON report.
+Two distinct block nodes for the same read-only Linux loop also refuse;
+one alias remains usable and backing bytes are unchanged. This check is
+not a change to overlap geometry, distinct cloned media, or held custody.
 
 **Local Pool discovery reports members excluded from the selected topology.**
 After mounted removal and export on Linux `6.8.0-147-generic`, the previous

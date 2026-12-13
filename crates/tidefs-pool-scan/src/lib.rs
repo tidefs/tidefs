@@ -38,7 +38,7 @@ pub use segment::{
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -1315,17 +1315,37 @@ pub struct SelectedLabels {
     pub offsets: BTreeMap<PathBuf, u64>,
 }
 
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+enum ScanBackingIdentity {
+    RegularFile { filesystem: u64, inode: u64 },
+    BlockDevice(u64),
+}
+
 /// Read the redundant copies once and derive both views from the same
 /// topology and lifecycle selection. Callers must still validate opened
 /// members before writing; this path scan does not grant custody.
 pub fn scan_labels_with_offsets(device_paths: &[PathBuf]) -> Result<SelectedLabels, ScanError> {
     let mut scanned = Vec::with_capacity(device_paths.len());
+    let mut seen = BTreeMap::new();
     for p in device_paths {
         let mut info = DeviceInfo::new(p.clone());
         let (mut file, meta, backing) = open_scan_member(p).map_err(|e| ScanError::Io {
             path: p.clone(),
             msg: format!("open: {e}"),
         })?;
+        let identity = match backing {
+            PoolDeviceBacking::RegularFileDev => ScanBackingIdentity::RegularFile {
+                filesystem: meta.dev(),
+                inode: meta.ino(),
+            },
+            PoolDeviceBacking::BlockDevice => ScanBackingIdentity::BlockDevice(meta.rdev()),
+        };
+        if let Some(first) = seen.insert(identity, p) {
+            return Err(ScanError::DuplicateBacking {
+                first: first.clone(),
+                repeated: p.clone(),
+            });
+        }
         info.size_bytes = opened_device_capacity(&file, &meta, backing);
         info.device_backing = Some(backing);
         info.discard_capability = discard_capability_for_backing(p, backing);
@@ -1506,6 +1526,13 @@ pub enum ScanError {
         /// Version read from the header.
         version: u32,
     },
+    /// Two explicit paths name the same backing, not two members.
+    DuplicateBacking {
+        /// First path supplied for the backing.
+        first: PathBuf,
+        /// Path that supplies it again.
+        repeated: PathBuf,
+    },
     /// Completed evacuation evidence was malformed.
     LabelEvidence {
         /// Path that caused the error.
@@ -1520,6 +1547,12 @@ impl std::fmt::Display for ScanError {
         match self {
             Self::Io { path, msg } => write!(f, "I/O error on {}: {msg}", path.display()),
             Self::Label(e) => write!(f, "label error: {e}"),
+            Self::DuplicateBacking { first, repeated } => write!(
+                f,
+                "{} and {} name the same Pool member backing",
+                first.display(),
+                repeated.display()
+            ),
             Self::UnsupportedLabelVersion {
                 path,
                 offset,

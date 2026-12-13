@@ -87,6 +87,28 @@ Section PathAdmission.
   Proof. now destruct path_kind. Qed.
 End PathAdmission.
 
+Section DistinctBackings.
+  Context {identity : Type}.
+  Variable same : identity -> identity -> bool.
+  Hypothesis same_reflexive : forall id, same id id = true.
+
+  Fixpoint distinct_backings (ids : list identity) : bool :=
+    match ids with
+    | nil => true
+    | id :: rest => andb (negb (existsb (same id) rest)) (distinct_backings rest)
+    end.
+
+  Theorem repeated_backing_refuses_selection first id rest :
+    In id rest -> distinct_backings (first ++ id :: rest) = false.
+  Proof.
+    intros H. induction first as [|other prefix IH]; simpl.
+    - assert (existsb (same id) rest = true) as Same.
+      { apply existsb_exists. exists id. now split. }
+      now rewrite Same.
+    - rewrite IH. now destruct (existsb (same other) (prefix ++ id :: rest)).
+  Qed.
+End DistinctBackings.
+
 Section LabelReport.
   Context {copy : Type}.
 

@@ -62,6 +62,16 @@ def main():
         assert row['device_guid'] == expected_guid and row['label_valid'], row
         assert row['device_backing'] == 'regular-file-dev' and row['size_bytes'] == MEMBER_SIZE, row
 
+        hard_link = root / 'member-hard-link'
+        hard_link.hardlink_to(member)
+        for repeated in (member, member_alias, hard_link):
+            for output in ((), ('--json',)):
+                result = run('pool', 'scan', *output, '--devices', blank, member, repeated)
+                assert result.returncode == 1 and not result.stdout, result
+                assert f'{member} and {repeated} name the same Pool member backing' in result.stderr, result
+        assert healthy_scan() == expected_guid
+        assert (digest(blank), digest(member)) == before
+
         fifo, fifo_alias = root / 'fifo', root / 'fifo-alias'
         os.mkfifo(fifo)
         fifo_alias.symlink_to(fifo)
