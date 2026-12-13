@@ -2841,6 +2841,13 @@ exact import claim and member handles through `filesystem destroy --devices`.
 Check target and leaf admission before writable recovery; verify refusal and
 exact surviving data after clean export. Volume destroy is separate.
 
+**Taken — snajpagent 841f, offline volume destroy admission.** Resolve the
+volume on the retained read-only roster before activating a writer. Keep
+the same members and exact Pool claim through logical destroy, reclaim
+publication, and export. Check no member writes on missing and wrong-kind
+targets, and verify a valid destroy on reopen. Filesystem destroy, resize,
+and live-owner behavior are outside this slice.
+
 **Offline `pool set` holds the exact Pool claim through close and export.**
 The old setter reported success while another process held the claim. The
 Linux regression now refuses in that case on both a fresh and initialized
