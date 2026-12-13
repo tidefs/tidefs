@@ -8304,6 +8304,61 @@ fn retention_plan_uses_canonical_root_despite_invalid_raw_slot() {
 }
 
 #[test]
+fn raw_rename_reprices_buffered_file_and_volume_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("member.img");
+    fs::File::create(&image).unwrap().set_len(64 << 20).unwrap();
+    let open = || {
+        LocalFileSystem::open_with_block_devices(
+            dir.path().join("meta"),
+            std::slice::from_ref(&image),
+            options(),
+            RootAuthenticationKey::demo_key(),
+        ).unwrap()
+    };
+    let mut fs = open();
+    fs.stop_background_scheduler();
+    fs.set_auto_commit(false).unwrap();
+    fs.set_write_buffer_flush_threshold_bytes(16 << 20).unwrap();
+    let id = fs.create_file("/file", 0o644).unwrap().inode_id;
+    fs.fsync_all().unwrap();
+    for (name, byte) in [("spare", 0x41), ("held", 0x42)] {
+        fs.create_volume_dataset(
+            name, DatasetId::from_bytes([byte; 16]), 1 << 20,
+            Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local,
+        ).unwrap();
+    }
+    let mut volume = fs.open_pool_volume("held").unwrap();
+    fs.write_pool_volume_blocks(&mut volume, 0, &[0x52; 4096]).unwrap();
+    fs.write_file("/file", 0, &[0x31; 4096]).unwrap();
+    let file = fs.buffered_space[&id].claim.reserved_bytes();
+    let reserved = |fs: &LocalFileSystem| {
+        let cap = fs.store.physical_capacity().unwrap();
+        fs.store.pool().raw_data_append_credit().unwrap().unwrap() - cap.available_bytes
+    };
+    let both = reserved(&fs);
+    assert!(both > file && file > 4096);
+    let long = "a-longer-name-for-the-detached-volume";
+    let growth = (long.len() - "spare".len()) as u64;
+    fs.rename_pool_dataset("spare", long).unwrap();
+    assert_eq!(fs.buffered_space[&id].claim.reserved_bytes(), file + growth);
+    assert_eq!(reserved(&fs), both + 2 * growth);
+    fs.write_file("/file", 0, &[0x63; 4096]).unwrap();
+    assert_eq!(reserved(&fs), both + 2 * growth);
+    fs.flush_pool_volume(&mut volume).unwrap();
+    assert_eq!(reserved(&fs), file + growth);
+    fs.fsync_all().unwrap();
+    assert_eq!(reserved(&fs), 0);
+    drop((volume, fs));
+    let mut fs = open();
+    fs.stop_background_scheduler();
+    assert!(fs.dataset_catalog().contains(long));
+    assert_eq!(fs.read_file("/file").unwrap(), vec![0x63; 4096]);
+    let volume = fs.open_pool_volume("held").unwrap();
+    assert_eq!(fs.read_pool_volume_blocks(&volume, 0, 1).unwrap(), [0x52; 4096]);
+}
+
+#[test]
 fn raw_filesystem_snapshot_refusal_preserves_admitted_volume_write() {
     let dir = tempfile::tempdir().unwrap();
     let image = dir.path().join("member.img");

@@ -12532,6 +12532,52 @@ mod tests {
     }
 
     #[test]
+    fn catalog_growth_funds_each_pending_publication_before_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let spare = create_volume(&mut owner, "spare", 11);
+        create_volume(&mut owner, "left", 12);
+        create_volume(&mut owner, "right", 13);
+        let mut left = owner.open_volume_export("left").unwrap();
+        let mut right = owner.open_volume_export("right").unwrap();
+        left.write_blocks(&owner, 0, &[1; 4096]).unwrap();
+        right.write_blocks(&owner, 1, &[2; 4096]).unwrap();
+        let one = left.claim.reserved_bytes();
+        let held = owner.pending_payload.total();
+        assert_eq!(held, 2 * one);
+        let before = owner.pool().raw_member_next_records();
+        let long = "a-longer-name-for-the-detached-volume";
+        let mut candidate = owner.root.clone();
+        Arc::make_mut(&mut candidate.catalog).rename("spare", long).unwrap();
+        candidate.member_next_records = before.clone();
+        let len = encode_pool_root(&candidate).len() as u64;
+        let growth = len - owner.canonical_root_len;
+        assert!(growth > 0);
+        let floor = owner.pool().pool_stats().available_bytes - len - held - 2 * growth;
+        owner.pool_mut().set_low_watermark_bytes(floor + 1);
+        let result = owner.rename_dataset("spare", long);
+        assert!(matches!(result, Err(PoolRuntimeError::Store(StoreError::NoSpace))), "{result:?}");
+        assert_eq!(owner.pool().raw_member_next_records(), before);
+        assert_eq!(owner.pending_payload.total(), held);
+        assert_eq!(owner.dataset_catalog().lookup("spare").unwrap(), spare);
+        assert!(!owner.publication_requires_reopen());
+        owner.pool_mut().set_low_watermark_bytes(floor);
+        assert_eq!(owner.rename_dataset("spare", long).unwrap(), spare);
+        assert_eq!(owner.pending_payload.total(), held + 2 * growth);
+        right.flush(&mut owner).unwrap();
+        assert_eq!(owner.pending_payload.total(), one + growth);
+        left.flush(&mut owner).unwrap();
+        assert_eq!(owner.pending_payload.total(), 0);
+        drop((left, right));
+        let owner = reopen(owner);
+        assert_eq!(owner.dataset_catalog().lookup(long).unwrap(), spare);
+        for (path, block, value) in [("left", 0, 1), ("right", 1, 2)] {
+            let volume = owner.open_volume(path).unwrap();
+            assert_eq!(volume.read_blocks(&owner, block, 1).unwrap(), [value; 4096]);
+        }
+    }
+
+    #[test]
     fn raw_catalog_rename_refuses_without_spending_an_admitted_write() {
         let singleton = tempfile::tempdir().unwrap();
         let mirror = tempfile::tempdir().unwrap();
@@ -12698,7 +12744,12 @@ mod tests {
                 assert_eq!(outcome.handed_off_objects, 0);
                 assert!(outcome.handoff_error.is_none());
                 assert!(owner.dataset_catalog().lookup(name).is_err());
-                assert_eq!(owner.pending_payload.total(), claim);
+                // Only a selected shorter encoding can return credit. The
+                // held map, volume root and payload retain their full price.
+                let saved = encode_pool_root(&before).len() - encode_pool_root(&owner.root).len();
+                assert!(saved > 0);
+                assert_eq!(held.claim.reserved_bytes(), claim - saved as u64);
+                assert_eq!(owner.pending_payload.total(), held.claim.reserved_bytes());
             }
             held.flush(&mut owner).unwrap();
             drop(held);
