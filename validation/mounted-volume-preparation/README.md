@@ -133,6 +133,13 @@ mirror leaf hold on the baseline and candidate. The candidate must
 also overlap with a short peer read of the bottom map. Without
 `--mirror`, the deep leaf control still waits.
 
+Add `--read-split` to hold the second leaf. Run matched leaf holds with
+`--mirror --read-split --read-map-level 3` (16 TiB). On the candidate,
+repeat with `--short-peer-map`, at level 5 (1 EiB), and with the default
+flat map. The fixture checks that damage to both second-leaf copies
+refuses the whole read without changing its buffer, while the first
+leaf still reads correctly.
+
 ### FUSE connection abort
 
 Run `fuse-abort-root` and `fuse-abort-child` on a disposable Linux host in

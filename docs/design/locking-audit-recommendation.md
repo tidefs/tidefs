@@ -211,10 +211,10 @@ pins before rejoining checkpoint admission. Under the owner, check the
 selected volume root and the physical births of both copies at every
 node before reading payloads. If either path refuses, discard both and
 retry from the map under the owner. Mounted ublk uses the same verifier
-for clean reads of up to 64 KiB within one leaf, through up to five
-levels below the root. It drops both pins before taking the mounted
-owner again. Mounted singleton reads keep the flat-map limit. Payload
-reads remain under the owner on both carriers.
+for clean reads of up to 64 KiB across up to two leaves, through up to
+five levels below the root. It drops both pins before taking the mounted
+owner again. Mounted singleton reads keep the flat-map and single-leaf
+limits. Payload reads remain under the owner on both carriers.
 
 Before a bounded mounted or standalone edit, verify both copies of the committed map
 paths and their leaves. The existing limit is two paths and five levels

@@ -41685,19 +41685,15 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
-**Taken — verify clean mounted mirror reads across two leaves (snajpagent).**
-Use the pinned two-copy walk to both leaves of one bounded read. On Linux,
-an unrelated FUSE file must sync during the second leaf read. Keep payload
-reads guarded and leave singleton and installed teardown paths unchanged.
-
 **Clean mounted mirror reads verify bounded metadata outside the Pool lock.**
 On Linux, an unrelated FUSE file synced while a cold ublk read held the
-map or leaf read, including at the five-level depth limit. The matched
-leaf baseline and deep singleton control waited. A short peer read used
-guarded fallback. One damaged copy still read from the healthy peer;
-damage to both refused the affected range without filling the caller
-buffer. Both carriers reopened byte-for-byte. The mounted 64 KiB and
-single-leaf limits and guarded payload reads remain.
+map or leaf read, including the second leaf at the 16 TiB and 1 EiB
+splits. The matched baseline and deep singleton control waited. A short
+peer read used guarded fallback. With both copies of the second leaf
+damaged, the crossing read left the caller buffer unchanged and the
+first leaf remained readable. Both carriers reopened byte-for-byte.
+Mounted mirror reads are bounded to 64 KiB and two leaves; payload I/O
+remains under the owner.
 
 **Clean standalone mirror reads verify bounded metadata outside the Pool lock.**
 On Linux, a sibling write synced during held cold leaf reads in flat and
