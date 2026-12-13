@@ -9003,11 +9003,20 @@ change must preserve which truncate and prior-write states survive a cut
 before and after the reply, or explicitly revise that contract. Test that
 boundary and admission rollback before moving preparation off the Pool owner.
 
-**Taken — snajpagent, named FUSE sparse truncate recovery:** compare the
-selected file after owner loss immediately after successful sparse
-`ftruncate`, with its descriptor still open and no later sync. Use the same
-write and extend sequence on the root mount as a control. Record exactly
-which bytes and EOF survive; do not treat an owner kill as a power cut.
+**Named sparse truncate survives owner loss before `fsync`.** With a
+committed empty file and a committed child mount directory, kill only the
+FUSE owner, before closing the live descriptor. On `tidefs/tidefs@3d86f59c9`
+(Linux 6.8.0-147), a cut after the write alone recovered the empty file on
+both mounts. A cut immediately after successful `ftruncate` recovered the
+384 KiB prefix and the exact 8 MiB + 32 KiB sparse EOF on the named mount;
+the root still recovered the empty file. After explicit `fsync`, both
+recovered the full sparse image. Read-only recovery checked exact bytes
+and `SEEK_HOLE`/`SEEK_DATA`. This was a process kill, not a power cut.
+
+The first named run also exposed a separate mount lifecycle gap: if the
+automatically created directory has not been synced on its parent, a fresh
+read-only import after owner loss can fail trying to recreate that directory.
+The recovery comparison above seeded and synced the mount directory first.
 
 **Sparse growth from zero in mounted FUSE writeback:** preparation charges
 only touched chunks. On Linux root fsync finished during the held empty
