@@ -17,6 +17,8 @@ struct MountedReplyFixture {
     completed: Receiver<Result<(), i32>>,
     wake: UnixStream,
     destroyed: SyncSender<()>,
+    lost: SyncSender<io::ErrorKind>,
+    source_lost: bool,
 }
 
 impl MountedReplyFixture {
@@ -66,6 +68,21 @@ impl Filesystem for MountedReplyFixture {
         Ok(())
     }
 
+    fn completion_source_lost(&mut self, error: io::Error) {
+        assert!(!self.source_lost, "closed source must be disabled after notification");
+        self.source_lost = true;
+        self.pending.take().expect("lost provider had parked a sync").error(libc::EIO);
+        self.lost.try_send(error.kind()).unwrap();
+    }
+
+    fn flush(&mut self, _: &Request<'_>, _: u64, _: u64, _: u64, reply: ReplyEmpty) {
+        if self.source_lost {
+            reply.error(libc::EIO);
+        } else {
+            reply.ok();
+        }
+    }
+
     fn destroy(&mut self) -> Result<(), i32> {
         if let Some(reply) = self.pending.take() {
             reply.error(libc::EIO);
@@ -112,7 +129,9 @@ impl Filesystem for MountedReplyFixture {
 
     fn fsync(&mut self, req: &Request<'_>, ino: u64, _: u64, _: bool, reply: ReplyEmpty) {
         assert_eq!(ino, 2);
-        if self.pending.is_some() {
+        if self.source_lost {
+            reply.error(libc::EIO);
+        } else if self.pending.is_some() {
             reply.error(libc::EBUSY);
         } else {
             self.pending = Some(reply);
@@ -127,6 +146,7 @@ fn mounted_owner_collects_a_lone_parked_sync() {
     let mount = tempfile::tempdir().unwrap();
     let (wake, mut worker_wake) = UnixStream::pair().unwrap();
     let (destroyed, teardown) = mpsc::sync_channel(1);
+    let (lost, loss) = mpsc::sync_channel(1);
     let (parked, pending) = mpsc::sync_channel(1);
     let (worker_result, completed) = mpsc::sync_channel(1);
     let fixture = MountedReplyFixture {
@@ -135,6 +155,8 @@ fn mounted_owner_collects_a_lone_parked_sync() {
         parked,
         completed,
         destroyed,
+        lost,
+        source_lost: false,
     };
     fixture.wake.set_nonblocking(true).unwrap();
     let owner = crate::spawn_mount2(fixture, mount.path(), &[]).expect("mount fixture");
@@ -192,20 +214,22 @@ fn mounted_owner_collects_a_lone_parked_sync() {
 
     let (waiter, result, unique) = start_sync();
     drop(worker_wake);
-    teardown.recv_timeout(TIMEOUT).expect("closed source triggered teardown");
-    assert_eq!(result.recv_timeout(TIMEOUT).unwrap().unwrap_err().raw_os_error(), Some(libc::EIO));
-    // The fd in the waiter also sends FLUSH on drop. Detach the dead
-    // receiver before joining or closing any of its client descriptors.
-    assert!(std::process::Command::new("umount")
-        .args(["--lazy", "--no-canonicalize"])
-        .arg(mount.path())
-        .status()
-        .unwrap()
-        .success());
+    let errno = |result: io::Result<()>| result.unwrap_err().raw_os_error();
+    assert_eq!(loss.recv_timeout(TIMEOUT).unwrap(), io::ErrorKind::BrokenPipe);
+    assert_eq!(errno(result.recv_timeout(TIMEOUT).unwrap()), Some(libc::EIO));
+    // Joining also closes the duplicate fd while receive is still live.
     waiter.join().unwrap();
-    let error = owner.join().unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
-    drop((read, sync));
+    assert_eq!(errno(sync.sync_all()), Some(libc::EIO));
+    // Observe the actual FLUSH status from close(2), which File::drop ignores.
+    use std::os::fd::IntoRawFd;
+    let fd = sync.into_raw_fd();
+    // SAFETY: this transfers sole custody of the descriptor to close.
+    assert_eq!(unsafe { libc::close(fd) }, -1);
+    assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EIO));
+    drop(read);
+    assert!(matches!(teardown.try_recv(), Err(TryRecvError::Empty)));
+    owner.join().unwrap();
+    teardown.recv_timeout(TIMEOUT).expect("unmount ran teardown");
     assert!(matches!(teardown.try_recv(), Err(TryRecvError::Disconnected)));
-    eprintln!("closed_completion_source unique={unique} filesystem_destroyed_once=true");
+    eprintln!("closed_completion_source unique={unique} fsync_error=EIO close_error=EIO filesystem_destroyed_once=true");
 }
