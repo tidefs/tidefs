@@ -3897,6 +3897,11 @@ the mounted owner. Normal and forced export now refuse the extra path,
 leaving the owner, claim, and blank image unchanged. Exact-path export
 still succeeds, and reimport recovers the synced file.
 
+**Taken — snajpagent ba0690, overlapping member ranges before live Pool export.**
+Refuse explicit overlapping member paths before normal or forced export can
+stop a live owner. Use the existing Linux loop-window fixture, preserve the
+owner and bytes on refusal, and keep disjoint and name-only export working.
+
 **Pool property commands refuse unused paths before contacting the owner.**
 On Linux, `pool set --devices` previously applied an update even with an
 extra blank image. `set`, `get`, and `list-props` now refuse that input.
