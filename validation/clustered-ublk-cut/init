@@ -163,7 +163,7 @@ rollback-local)
     busybox cmp /rollback-before.log /rollback-after.log || fail 'rollback changed snapshot inventory'
     echo CUT-LOCAL-ROLLBACK-INVENTORY-EXACT
     poweroff -f;;
-create|seed-interrupt|reopen|reopen-joint|reopen-minority|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-wrong|learner-create|learner-reopen|learner-joint|learner-final|learner-rebuilt)
+create|seed-interrupt|reopen|reopen-joint|reopen-minority|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-wrong|learner-create|learner-reopen|learner-joint|learner-final|learner-rebuilt|learner-peer-cache-mismatch)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ] || [ "$mode" = seed-interrupt ] || [ "$mode" = learner-create ] || [ "$mode" = learner-wrong ]; then
         [ -b /dev/vdc ] || fail offline-seed-disk
@@ -224,9 +224,36 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|source|reject-roster|r
         if [ "$block_replace" = 1 ] && [ "$mode" != learner-wrong ]; then
             set -- "$@" --service-address 192.0.2.6:19202 --service-name ls1 --service-certificate /cert/ls1.der --service-private-key /cert/ls1.key
         fi
-        tidefsctl cluster volume-learner --deployment /deployment.toml serve \
-            --address 192.0.2.6:19201 --name learner --certificate "/cert/$leaf.der" \
-            --private-key "/cert/$leaf.key" --state-dir /state/private/learner --devices /dev/vdb "$@" || fail learner-serve
+        serve_learner() {
+            deployment=$1
+            shift
+            tidefsctl cluster volume-learner --deployment "$deployment" serve \
+                --address 192.0.2.6:19201 --name learner --certificate "/cert/$leaf.der" \
+                --private-key "/cert/$leaf.key" --state-dir /state/private/learner --devices /dev/vdb "$@"
+        }
+        if [ "$mode" = learner-peer-cache-mismatch ]; then
+            journal_files() (
+                cd /state/private/learner || exit 1
+                [ -f entries ] && [ -f owner ] || exit 1
+                busybox find . -type f > /journal-files || exit 1
+                busybox sort /journal-files | while IFS= read -r path; do
+                    busybox sha256sum "$path" || exit 1
+                done
+            )
+            journal_files >/journal-before || fail 'snapshot promoted journal'
+            rc=0
+            serve_learner /peer-cache-mismatch.toml "$@" >/learner.log 2>&1 || rc=$?
+            cat /learner.log
+            [ "$rc" = 1 ] && grep -Fq 'invalid pool log or voter identity' /learner.log ||
+                fail 'wrong peer RAM budget did not reach journal refusal'
+            journal_files >/journal-after && busybox cmp /journal-before /journal-after ||
+                fail 'wrong peer RAM budget changed journal files'
+            echo 'CUT-PEER-BUDGET-MISMATCH'
+            IFS= read -r action </dev/ttyS0 && [ "$action" = WRONG-BUDGET-CHECKED ] ||
+                fail 'missing peer RAM wrong-budget minority check'
+            poweroff -f
+        fi
+        serve_learner /deployment.toml "$@" || fail learner-serve
         fail 'learner stopped unexpectedly'
         ;;
     esac
