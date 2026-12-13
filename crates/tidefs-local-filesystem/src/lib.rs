@@ -891,14 +891,57 @@ pub fn audit_recovery_with_root_authentication_key(
     options: StoreOptions,
     root_authentication_key: RootAuthenticationKey,
 ) -> Result<RecoveryAuditReport> {
-    let mut store = LocalFileSystem::default_development_pool(root.as_ref(), &options, None, None)?;
-    let mut authority = MountedOpenRecoveryAuthority::raw_only_for_dataset(
-        &mut store,
-        tidefs_pool_runtime::ROOT_DATASET_ID,
-        root_authentication_key,
-        RecoveryPolicy::default(),
-    );
-    authority.recovery_audit()
+    let (mut runtime, root_dataset) = open_cold_recovery_runtime(root.as_ref(), &options)?;
+    if let Some(dataset_id) = root_dataset {
+        return match audit_recovery_canonical_dataset(
+            &mut runtime,
+            dataset_id,
+            root_authentication_key,
+        ) {
+            Err(FileSystemError::CorruptState { .. }) => Ok(RecoveryAuditReport {
+                root_slots_seen: 1,
+                root_candidates_seen: 1,
+                invalid_root_candidates: 1,
+                outcome: RecoveryAuditOutcome::ExplicitIntegrityOrMediaError,
+                ..RecoveryAuditReport::empty()
+            }),
+            report => report,
+        };
+    }
+
+    // Raw history can explain a refusal, but it does not select a root.
+    let mut report = audit_recovery_pool(runtime.pool_mut(), root_authentication_key)?;
+    if report.root_slots_seen != 0 {
+        report.selected_root = None;
+        report.valid_committed_roots.clear();
+        report.outcome = RecoveryAuditOutcome::ExplicitIntegrityOrMediaError;
+    }
+    Ok(report)
+}
+
+fn open_cold_recovery_runtime(
+    root: &Path,
+    options: &StoreOptions,
+) -> Result<(PoolRuntime, Option<DatasetId>)> {
+    let pool = LocalFileSystem::default_development_pool_with_min_image_bytes(
+        root,
+        options,
+        None,
+        None,
+        DEFAULT_LOCAL_FILESYSTEM_DEVELOPMENT_DEVICE_IMAGE_BYTES,
+        RecoveryPolicy::ReadOnly,
+    )?;
+    let runtime = PoolRuntime::open(pool)?;
+    let root_dataset = if runtime.dataset_catalog().contains("root") {
+        Some(runtime.dataset_catalog().mount_lookup("root").map_err(|_| {
+            FileSystemError::CorruptState {
+                reason: "selected filesystem dataset is absent from the canonical catalog",
+            }
+        })?)
+    } else {
+        None
+    };
+    Ok((runtime, root_dataset))
 }
 
 pub fn verify_online(
@@ -4069,6 +4112,7 @@ impl<'a> MountedCommittedRootRepairAuthority<'a> {
         recovery_probe_pool(&mut *self.pool, self.root_authentication_key)
     }
 
+    #[cfg(test)]
     fn recovery_audit(&mut self) -> Result<RecoveryAuditReport> {
         audit_recovery_pool(&mut *self.pool, self.root_authentication_key)
     }
@@ -4236,16 +4280,6 @@ impl<'a> MountedOpenRecoveryAuthority<'a> {
         }
         self.committed_root_repair_authority()
             .recovery_probe_report()
-    }
-
-    fn recovery_audit(&mut self) -> Result<RecoveryAuditReport> {
-        if self.keyspace.dataset_id() != tidefs_pool_runtime::ROOT_DATASET_ID {
-            return Err(FileSystemError::Unsupported {
-                operation: "root-slot recovery audit for a named filesystem dataset",
-                reason: "named filesystem diagnostics require the canonical typed dataset root",
-            });
-        }
-        self.committed_root_repair_authority().recovery_audit()
     }
 
     fn online_verifier_report(&mut self) -> Result<OnlineVerifierReport> {
@@ -7415,21 +7449,8 @@ impl PoolDatasetOwner {
         options: StoreOptions,
         root_authentication_key: RootAuthenticationKey,
     ) -> Result<RecoveryProbeReport> {
-        let pool = Self::default_development_pool_with_min_image_bytes(
-            root.as_ref(),
-            &options,
-            None,
-            None,
-            DEFAULT_LOCAL_FILESYSTEM_DEVELOPMENT_DEVICE_IMAGE_BYTES,
-            RecoveryPolicy::ReadOnly,
-        )?;
-        let mut runtime = PoolRuntime::open(pool)?;
-        if runtime.dataset_catalog().contains("root") {
-            let dataset_id = runtime.dataset_catalog().mount_lookup("root").map_err(|_| {
-                FileSystemError::CorruptState {
-                    reason: "selected filesystem dataset is absent from the canonical catalog",
-                }
-            })?;
+        let (mut runtime, root_dataset) = open_cold_recovery_runtime(root.as_ref(), &options)?;
+        if let Some(dataset_id) = root_dataset {
             return match recovery_probe_canonical_dataset(
                 &mut runtime,
                 dataset_id,
