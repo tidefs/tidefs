@@ -124,6 +124,21 @@ impl Pool {
         let unverified = || StoreError::InvalidOptions {
             reason: "cannot verify the selected raw Pool root for pack retirement",
         };
+        // A writable cold import may have resolved a partially written
+        // selector without repairing its copies. Let the existing Pool sync
+        // settle that member, never bypass the exact root check below.
+        if self.raw_canonical_selection().is_none()
+            && self.pending_deletions.is_empty()
+            && self.has_single_raw_checkpoint_inventory()
+            && self.has_complete_raw_canonical_roster(
+                super::IoClass::Data, Self::canonical_root_key(), &[0],
+            )
+            && self.devices[0].is_online_direct_member()
+            && !self.mutation_requires_reopen()
+            && self.raw_primary_store().raw_pack_selection_needs_barrier()
+        {
+            self.sync_data()?;
+        }
         let selected = self.raw_canonical_selection().ok_or_else(unverified)?;
         let mut credit = super::ReplacementReadCredit { reads: 8, bytes: 128 * 1024 };
         let receipt = self.verify_replacement_selection(selected, &mut credit)?

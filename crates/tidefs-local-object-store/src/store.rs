@@ -10025,6 +10025,16 @@ impl LocalObjectStore {
         })
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn raw_pack_selection_needs_barrier(&self) -> bool {
+        !self.raw_span_transition_uncertain
+            && self.prepublication_append_start.is_none()
+            && !self.prepublication_tail_verification_deferred
+            && self.raw_receipt_selection.is_some()
+            && self.raw_span.is_some()
+            && !self.raw_selectors_need_no_barrier_work()
+    }
+
     fn raw_selectors_need_no_barrier_work(&self) -> bool {
         self.prepublication_append_start.is_none()
             && self.raw_span.is_some_and(|span| !span.strict_barrier_has_work(self.current_offset))
