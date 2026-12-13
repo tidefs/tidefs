@@ -43429,9 +43429,15 @@ assumption audit; the extracted holder test passed.
 | Retained descriptors and minority refusal | `ea92d1d9be9267f506b61a7c3681163291261b0f1fe19fc2fce34d84c07c2233` |
 | Rocq and extracted holder model | `a3309efd4890c892e9a4a90f62abd836dd6e22a94a798051e5af7b01367d0991` |
 
-**Taken — Pool cache delivery:** reuse an open clustered FUSE directory
-capture at the exact selected root, without skipping the fresh holder,
-quorum, or member verification. Check the real mount and observation traffic.
+**Exact-root directory capture reuse remains experimental.**
+In three matched Linux FUSE runs (`tidefs/tidefs@0747e1afb`), 24 opens
+against a held capture received 8,496 TLS reply bytes instead of 61,896.
+Closing the last handle or changing the root still required the full listing.
+Fresh quorum and member verification, minority refusal, exact old and new
+listings after voter restart, and committed handback all passed. Median
+batch time on loopback was 50.564 ms before and 51.686 ms with reuse. This
+removes repeated listing traffic but leaves the voter-side verification
+cost in place. It does not qualify performance or shared RAM limits.
 
 **Clustered filesystem through virtiofs.** An authenticated Linux VMM
 handoff now serves the existing quorum namespace queue without opening a
