@@ -2860,6 +2860,12 @@ filesystem key, or a competing import claim. Valid requests restored the exact
 file or volume bytes and exported cleanly. Selector failure still withholds
 export when the outcome requires reopen. Live rollback is unchanged.
 
+**Taken — snajpagent deeb, offline volume clone creation.** Resolve the
+source snapshot and destination under the read-only roster before activation.
+Keep the exact admitted members through creation and export. Verify that a
+missing snapshot or occupied destination causes no member writes. Clone
+promotion, deletion and live-owner routing are unchanged.
+
 **Taken — session e384, offline volume snapshot create and destroy.**
 Validate the typed source or snapshot and its catalog constraints on the
 admitted roster before writable recovery. Keep those members and the Pool
