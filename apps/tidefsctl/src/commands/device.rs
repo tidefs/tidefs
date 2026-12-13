@@ -145,7 +145,7 @@ pub fn handle_device(cmd: DeviceCommand) {
     match cmd {
         DeviceCommand::Get { pool_name, member, property, json } => {
             use tidefs_vfs_engine::LivePoolAdminArg::String;
-            super::live_owner::route_with_format_and_args(
+            super::live_owner::route_unique_reachable_owner_with_format_and_args(
                 "device", "get", &pool_name, json,
                 super::live_owner::live_admin_args([("member", String(member)), ("property", String(property))]),
             );
@@ -157,7 +157,7 @@ pub fn handle_device(cmd: DeviceCommand) {
             json,
         } => {
             let _guard = super::authz::require_local_only("device replace");
-            super::live_owner::route_with_format_and_args(
+            super::live_owner::route_unique_reachable_owner_with_format_and_args(
                 "device",
                 "replace",
                 &pool_name,
@@ -204,7 +204,7 @@ pub fn handle_device(cmd: DeviceCommand) {
         }
 
         DeviceCommand::Status { pool_name, json } => {
-            handle_device_status(pool_name, json);
+            super::live_owner::route_unique_device_status(&pool_name, json);
         }
 
         DeviceCommand::Offline {
@@ -232,7 +232,7 @@ pub fn handle_device(cmd: DeviceCommand) {
             json,
         } => {
             let _guard = super::authz::require_local_only("device rebuild");
-            super::live_owner::route_with_format_and_args(
+            super::live_owner::route_unique_reachable_owner_with_format_and_args(
                 "device",
                 "rebuild",
                 &pool_name,
@@ -301,7 +301,7 @@ fn route_administrative_state(
     device_guid: String,
     json: bool,
 ) {
-    super::live_owner::route_with_format_and_args(
+    super::live_owner::route_unique_reachable_owner_with_format_and_args(
         "device",
         operation,
         pool_name,
@@ -358,13 +358,6 @@ fn online_device_removal_refusal(pool_name: &str, device_path: &PathBuf) -> Stri
         "online device removal for pool '{pool_name}' device '{}' requires a reachable live owner; none was found, so no device state was changed. Retry while the pool is mounted. Device removal does not establish secure erase, media-remanence, or decommissioning guarantees.",
         device_path.display()
     )
-}
-
-/// Query live device status through the live owner, or fail closed
-/// with source-classified refusal when no live owner is reachable.
-fn handle_device_status(pool_name: String, json: bool) {
-    super::live_owner::route_status_if_owner_exists("device", "status", &pool_name, json);
-    super::live_owner::refuse_no_live_status_evidence("device", "status", &pool_name, json);
 }
 
 #[cfg(test)]

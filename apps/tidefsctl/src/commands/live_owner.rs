@@ -80,17 +80,6 @@ enum LiveOwnerRequestError {
     },
 }
 
-pub(crate) fn route_with_format(command: &str, operation: &str, pool: &str, json: bool) -> ! {
-    MissingLivePoolOwnerClient.route_live_pool(LivePoolRoute {
-        command,
-        operation,
-        pool,
-        pool_uuid: None,
-        json,
-        args: LivePoolAdminArgs::default(),
-    })
-}
-
 /// Resolve a name-only operator request to one reachable Pool UUID before
 /// selecting an owner endpoint or constructing the request.
 ///
@@ -364,6 +353,7 @@ pub(crate) fn live_admin_optional_u64(value: Option<u64>) -> LivePoolAdminArg {
 /// if the request was routed (the process exits inside the route),
 /// returns false if no live owner was found so the caller can produce
 /// a source-classified refusal.
+#[cfg(feature = "cluster")]
 pub(crate) fn route_status_if_owner_exists(
     command: &str,
     operation: &str,
@@ -372,9 +362,19 @@ pub(crate) fn route_status_if_owner_exists(
 ) -> bool {
     let root = pool_runtime_root();
     if owner_interface_reachable_by_pool_at(&root, pool) {
-        route_with_format(command, operation, pool, json);
+        route_with_format_and_args(command, operation, pool, json, LivePoolAdminArgs::default());
     }
     false
+}
+
+pub(crate) fn route_unique_device_status(pool: &str, json: bool) -> ! {
+    // Keep the source-classified no-owner diagnostic for device status.
+    if !owner_interface_reachable_by_pool_at(&pool_runtime_root(), pool) {
+        refuse_no_live_status_evidence("device", "status", pool, json);
+    }
+    route_unique_reachable_owner_with_format_and_args(
+        "device", "status", pool, json, LivePoolAdminArgs::default(),
+    )
 }
 
 /// Refuse a cluster or device status request with a source-classified
