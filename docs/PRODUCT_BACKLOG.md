@@ -7693,6 +7693,13 @@ not test independent physical nodes or an external fence for a dead,
 undrained owner. Guest b851 `m5-signed-alias-file-grants.efqEuj` evidence
 manifest: `8d7716e110ecffe7ba3f67132a2f9e1a095447b4031003431edc43fdb8eaea61`.
 
+**Taken — session b851, native non-final unlink with a clean open writer.**
+Check the approved hard-link and open-description contract on the exact
+signed native mount and matched ext4. Hold a writable descriptor with no
+pending I/O, unlink the other name, then verify the surviving inode, link
+count, data and sync. This slice does not claim last-link writable orphans,
+rename victims, pending range journals, or the shared manifest layout.
+
 **Native `generic/001` correctness restored after cross-directory rename.**
 The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the
 second copy chain with `EUCLEAN` writing `sub/m00.0`; its immediate
