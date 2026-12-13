@@ -33285,6 +33285,18 @@ volume and both synced FUSE files on the same filled-member fixture.
 The acknowledgement still waits for ordinary selection. Evidence SHA-256:
 `291f8401efe38215b34c501528bbb02a34ce49f5a7d49deb347b60e2f6ae7f9a`.
 
+Userspace cold import on the private branch now checks two pending inline
+edits before making either writable fold. On Linux, both profiles recovered
+same-block and disjoint-block edits from a staged older selector. A separate
+cut restored the entire member to that older state except for the inline
+banks, so neither prepared append was available. Read-only import returned
+the newest bytes without changing the member. When writable import failed
+while publishing the second fold, read-only import still returned the exact
+volume, and the next writable retry recovered the volume and the synced
+FUSE files and exported. These were staged media cuts; the foreground path
+still acknowledges after ordinary selection. Evidence SHA-256:
+`7567b0b761e5973f883618f8c6e23ff00e1c36feb9f1f0eb22af2e912de62cbc`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
