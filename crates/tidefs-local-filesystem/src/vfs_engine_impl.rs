@@ -2314,7 +2314,8 @@ impl VfsLocalFileSystem {
             ));
         }
 
-        let before_count = fs.feature_flags().len();
+        let mut candidate = fs.feature_flags().clone();
+        let before_count = candidate.len();
         let mut enabled_count = 0u32;
         let mut skipped_count = 0u32;
         let mut failed = Vec::new();
@@ -2329,22 +2330,14 @@ impl VfsLocalFileSystem {
             let mut made_progress = false;
 
             for feature in pending {
-                if fs.feature_flags().is_enabled(&feature) {
+                if candidate.is_enabled(&feature) {
                     continue;
                 }
                 let Some(class) = get_feature_class(&feature) else {
                     skipped_count += 1;
                     continue;
                 };
-                let enable_result = match fs.feature_flags_mut() {
-                    Ok(flags) => flags.enable_feature_with_prereqs(feature.clone(), class),
-                    Err(err) => {
-                        return live_admin_error(
-                            1,
-                            format!("filesystem upgrade: mutation requires reopen: {err}"),
-                        )
-                    }
-                };
+                let enable_result = candidate.enable_feature_with_prereqs(feature.clone(), class);
                 match enable_result {
                     Ok(()) => {
                         out.push(format!("  enabled {feature} ({class})"));
@@ -2371,15 +2364,7 @@ impl VfsLocalFileSystem {
                         skipped_count += 1;
                         continue;
                     };
-                    let enable_result = match fs.feature_flags_mut() {
-                        Ok(flags) => flags.enable_feature_with_prereqs(feature.clone(), class),
-                        Err(err) => {
-                            return live_admin_error(
-                                1,
-                                format!("filesystem upgrade: mutation requires reopen: {err}"),
-                            )
-                        }
-                    };
+                    let enable_result = candidate.enable_feature_with_prereqs(feature.clone(), class);
                     if let Err(err) = enable_result {
                         let msg = err.to_string();
                         out.push(format!("  FAILED {feature} ({class}) : {msg}"));
@@ -2392,10 +2377,15 @@ impl VfsLocalFileSystem {
         }
 
         if enabled_count > 0 {
-            if let Err(err) = fs.persist_feature_flags() {
+            if let Err(err) = fs.replace_live_feature_flags(candidate) {
+                let recovery = if fs.mutation_requires_reopen() {
+                    "; reopen to establish the durable feature flags"
+                } else {
+                    ""
+                };
                 return live_admin_error(
                     1,
-                    format!("filesystem upgrade: failed to persist feature flags: {err}"),
+                    format!("filesystem upgrade: failed to persist feature flags: {err}{recovery}"),
                 );
             }
             #[cfg(feature = "data-policy")]
