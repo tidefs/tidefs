@@ -78,8 +78,11 @@ def main():
     p.add_argument("--mounted", action="store_true", help="exercise real quorum FUSE I/O and clean handback")
     p.add_argument('--reply-cut', choices=('retry', 'syncfs', 'abandon'),
                    help='drop encrypted mutation replies; recover by fsync or syncfs, or abandon')
-    p.add_argument('--sync-election', action='store_true',
-                   help='sync an acknowledged overwrite immediately after leader loss')
+    election = p.add_mutually_exclusive_group()
+    election.add_argument('--sync-election', action='store_true',
+                          help='sync an acknowledged overwrite immediately after leader loss')
+    election.add_argument('--write-election', action='store_true',
+                          help='overwrite an open file immediately after leader loss')
     p.add_argument('--observe-stream', action='store_true',
                    help='test bounded observation TLS reuse and force a warm stream closed')
     edit = p.add_mutually_exclusive_group()
@@ -146,8 +149,10 @@ def main():
     if args.measure_overwrite and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
                                    or args.reply_cut or args.observe_stream):
         p.error('--measure-overwrite needs its own --mounted scenario')
-    if args.sync_election and (not args.overwrite or args.reply_cut or args.observe_stream):
-        p.error('--sync-election requires a mounted overwrite without reply or stream cuts')
+    cut_leader = args.sync_election or args.write_election
+    if cut_leader and (not args.overwrite or args.reply_cut or args.observe_stream
+                       or args.mount_refused or args.interrupt_waiter):
+        p.error('leader loss requires its own mounted overwrite')
     if (args.overwrite or args.resize) and not args.mounted:
         p.error('--overwrite and --resize require --mounted')
     if args.rename_preflight and (not args.mounted or args.overwrite or args.resize):
@@ -1230,25 +1235,45 @@ def main():
                     require(os.pread(opened.fileno(), len(expected) + 3, 0) == expected,
                             'refused post-recovery append changed file bytes')
                 print(f'lost reply {exchanges}: {via} did not republish the committed edit', flush=True)
-            elif args.sync_election:
+            elif cut_leader:
                 leader = next(i for i in SLOTS if reported(i, 'confirmed a fresh majority'))
                 term = boundary(leader)['committed']['leader_id']
-                mutate()
+                if args.sync_election:
+                    mutate()
                 kill(leader)
-                # No election wait and no second application call to fsync.
+                # No election wait or second application call.
+                step = 'write' if args.write_election else 'sync'
                 started = time.monotonic()
                 try:
-                    os.fsync(opened.fileno())
+                    if args.write_election:
+                        mutate()
+                    else:
+                        os.fsync(opened.fileno())
                 finally:
-                    print(f'first sync after losing voter {leader}: {time.monotonic() - started:.3f}s',
+                    print(f'first {step} after losing voter {leader}: {time.monotonic() - started:.3f}s',
                           flush=True)
                 pair = tuple(running)
                 require(any(boundary(s)['committed']['leader_id'] > term for s in pair),
-                        'sync succeeded before a new term committed')
-                wait_for(lambda: ready(term, pair), 'no fresh majority after sync')
-                edits = committed_edits(journal(leader), 2)
-                require(all(committed_edits(journal(s), 2) == edits for s in pair),
-                        'sync lost or duplicated the acknowledged overwrite')
+                        f'{step} succeeded before a new term committed')
+                if args.write_election:
+                    os.fsync(opened.fileno())
+                floor = max(boundary(s)['committed']['index'] for s in pair)
+                wait_for(lambda: ready(term, pair) and all(
+                    boundary(s)['committed']['index'] >= floor for s in pair),
+                    'new pair did not commit the acknowledged edit')
+                edits = committed_edits(journal(pair[0]), 2)
+                previous = 1 if args.write_election else 2
+                require(committed_edits(journal(leader), previous) == edits[:previous]
+                        and committed_edits(journal(pair[1]), 2) == edits,
+                        'election lost or duplicated the acknowledged overwrite')
+            elif streams is not None and args.overwrite:
+                # Close one observation on each route while all three
+                # voters stay up. Do not disturb the edit connections.
+                streams.interrupt_sweep(SLOTS)
+                mutate()
+                require(streams.interrupted_all(), 'write did not cross all three interrupted routes')
+                os.fsync(opened.fileno())
+                print('overwrite recovered after one interrupted observation sweep', flush=True)
             else:
                 mutate()
             if captured is not None:
@@ -1265,7 +1290,7 @@ def main():
             for i in tuple(running):
                 if i != spare:
                     kill(i)
-            if args.sync_election:
+            if cut_leader:
                 started = time.monotonic()
                 fail_with(errno.EIO, lambda: os.fsync(opened.fileno()), 'minority acknowledged file sync')
                 print(f'minority sync refused in {time.monotonic() - started:.3f}s', flush=True)
@@ -1293,6 +1318,11 @@ def main():
             start('mounted-cold', i)
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no majority after mounted cold restart')
         require((mount / dest).read_bytes() == expected, 'cold mounted content mismatch')
+        if cut_leader or (args.overwrite and streams is not None and not args.reply_cut):
+            if not cut_leader:
+                edits = committed_edits(journal(SLOTS[0]), 2)
+            require(all(committed_edits(journal(s), 2) == edits for s in SLOTS),
+                    'original journals disagree after cold restart')
         if captured is not None:
             os.fsync(captured)
             require(os.listdir(captured) == initial and os.listdir(mount) == renamed,
@@ -1324,11 +1354,13 @@ def main():
             os.close(extra_directories.pop())
         directory.close()
         for mount, client, _ in reversed(mounted):
-            if mount.is_mount():
-                sp.run(['umount', '-l', mount], timeout=5, check=False)
-            if args.exhaust_overwrite and client.poll() is None:
-                # Let the holder report its first EIO after unmount, without
-                # retrying the workload or changing a failed result.
+            # A stat on a live mount can itself fail during an election.
+            # Detach the known test mount without another observation and
+            # let the holder report its first EIO before killing it.
+            report = args.exhaust_overwrite or cut_leader or args.observe_stream
+            if (report and client.poll() is None) or mount.is_mount():
+                sp.run(['umount', '-c', '-l', mount], timeout=5, check=False)
+            if report and client.poll() is None:
                 try:
                     client.wait(timeout=15)
                 except sp.TimeoutExpired:

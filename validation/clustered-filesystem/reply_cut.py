@@ -15,11 +15,25 @@ class ObservationStreams:
         self.lock = Lock()
         self.live = set()
         self.accepted = 0
+        self.close_once = set()
 
-    def add(self, conn):
+    def interrupt_sweep(self, slots):
         with self.lock:
-            self.live.add(conn)
+            self.close_once = set(slots)
+        self.disconnect()
+
+    def interrupted_all(self):
+        with self.lock:
+            return not self.close_once
+
+    def accept(self, slot, conn):
+        with self.lock:
             self.accepted += 1
+            if slot in self.close_once:
+                self.close_once.remove(slot)
+                return False
+            self.live.add(conn)
+            return True
 
     def discard(self, conn):
         with self.lock:
@@ -80,7 +94,8 @@ class Exchange(BaseRequestHandler):
             hello = first_record(client)
             if relay.streams is not None and relay.offers_alpn(hello, OBSERVE):
                 stream = relay.streams
-                stream.add(client)
+                if not stream.accept(relay.slot, client):
+                    return
             edit = relay.offers_alpn(hello, EDIT)
             with closing(create_connection(('127.0.0.1', 17660 + relay.slot), timeout=6)) as server:
                 server.setsockopt(IPPROTO_TCP, TCP_NODELAY, 1)

@@ -39428,12 +39428,18 @@ A lone voter still refused sync. Longer elections can exhaust the wait.
 This does not change write admission or the handling of an unresolved
 edit that cannot reach a majority.
 
-**Taken — session 6952, clustered FUSE write after leader loss.**
-Cut the leader just before an overwrite on an open descriptor. Check
-that the inode observation can survive a prompt election before a single
-edit and still refuses a minority. Scope: the canonical FUSE writer,
-filesystem queue, mount proof and mounted voter fixture. No new mutation
-retries or changes to voter elections or ordinary reads.
+**Clustered FUSE write after leader loss.** The writer now
+[rechecks the inode](../openspec/changes/design-verified-tidefs/cluster-protocol.md#overwrite-after-a-filesystem-leader-disappears)
+before submitting an overwrite. Closing one observation on every route
+with all voters up caused `EIO` at `8d19be61f`. The same call now succeeds
+and adds one edit. Ordinary reads and edit retries are unchanged.
+
+**Open — clustered FUSE availability after a split vote.** In the
+[final leader-loss trials](../validation/clustered-filesystem/README.md#overwrite-during-a-leader-election),
+two of three writes and all three syncs succeeded. In the failed trial
+each survivor voted for itself. No voter recorded the second edit. Check
+how long the pair takes to commit a new term and whether the same mount
+can resume once it does. Longer pauses alone did not make recovery reliable.
 
 **Open — clustered FUSE follower replay capacity.** The
 [reserve](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)

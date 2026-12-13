@@ -564,3 +564,32 @@ barrier, sync succeeded in 1.987, 1.923 and 1.850 seconds after losing
 voter 3. The subsequent minority syncs failed in 13, 8 and 14 ms. Elections
 chose the leaders, so the two groups did not lose the same slot. These
 process stops test recovery, not a latency guarantee or physical power loss.
+
+### Overwrite during a leader election
+
+Replace `--sync-election` with `--write-election` in the command above.
+Stop the leader *before* the second overwrite and issue one `pwrite`
+without waiting for the election. Require a newer committed term when
+it returns. The stopped voter must have the first
+edit only. Both survivors must commit the same two edits, and all three
+journals must agree after restart. A single voter must refuse both sync
+and write. An `EIO` on the first write fails this test even if a later
+call might work.
+
+To isolate the inode check from election timing, use
+`--mounted --overwrite --observe-stream` without a reply cut. The relay
+closes the next observation connection on each route while all three voters stay
+up. It leaves edit connections alone. At `8d19be61f` this returned `EIO`
+before submission. With the bounded recheck the write completed, the
+retained descriptor read the new bytes and the three cold journals
+contained the same two edits.
+
+On one Linux VM the unmodified CLI failed three immediate leader-loss
+writes in 15–51 ms. With the recheck, two of three writes completed in
+an initial run. Spacing the three rechecks evenly instead recovered only
+one of three writes and one of three syncs. We kept the original pauses.
+In the final run, writes succeeded in 1.840 and 2.280 seconds. The other
+write failed in 1.791 seconds. The two survivors had voted for different
+leaders in term 3. All three journals still ended at the first edit in
+term 2. All three `--sync-election` controls passed. These are separate
+elections, not a guarantee of failover time.
