@@ -238,6 +238,46 @@ fn background_import_refuses_a_same_name_pool_substituted_at_launch() {
     pool.export();
 }
 
+#[cfg(all(feature = "virtiofs", target_endian = "little"))]
+#[test]
+#[ignore = "requires strace to simulate a missing local process identity"]
+fn filesystem_guest_checks_local_identity_before_receiving_handoff() {
+    let args = [
+        "filesystem",
+        "guest",
+        "tank/fs",
+        "--vmm-pid",
+        "1",
+        "--guest-base",
+        "0",
+        "--ram-bytes",
+        "4096",
+        "--devices",
+        "/dev/null",
+    ];
+    let denied = Command::new("strace")
+        .args(["-qq", "-e", "trace=getpid", "-e", "inject=getpid:retval=0"])
+        .arg(env!("CARGO_BIN_EXE_tidefsctl"))
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(denied.status.code(), Some(1), "{denied:?}");
+    let stderr = String::from_utf8_lossy(&denied.stderr);
+    assert!(
+        stderr.contains("requires a local process identity"),
+        "{denied:?}"
+    );
+    assert!(!stderr.contains("receive VMM handoff"), "{denied:?}");
+
+    let local = ctl().args(args).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(local.status.code(), Some(1), "{local:?}");
+    assert!(
+        String::from_utf8_lossy(&local.stderr).contains("receive VMM handoff"),
+        "{local:?}"
+    );
+}
+
 #[cfg(feature = "block-volume")]
 #[test]
 #[ignore = "requires strace and writable TideFS runtime directories"]
