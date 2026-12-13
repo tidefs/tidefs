@@ -4079,7 +4079,6 @@ pub struct PinnedLocalVolumeLeaves<'volume, 'data> {
     write: PlannedLocalVolumeEdit<'volume, 'data>,
     ranges: [Option<VolumeLeafRange>; 2],
     read: PreparedMemberNodeWalk,
-    standalone: bool,
 }
 
 pub struct VerifiedLocalVolumeLeaves<'volume, 'data> {
@@ -4089,7 +4088,7 @@ pub struct VerifiedLocalVolumeLeaves<'volume, 'data> {
 
 struct VerifiedVolumeEditPath<'data> {
     root: ObservedMemberNode,
-    branches: [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_EDIT_PATH_INTERIOR],
+    branches: [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_TWO_PATH_INTERIOR],
     leaves: [Option<VerifiedVolumeLeaf<'data>>; 2],
 }
 
@@ -4106,7 +4105,7 @@ impl<'volume, 'data> PinnedLocalVolumeLeaves<'volume, 'data> {
     /// Notify the caller after the member walk drops its pin, including a
     /// declined observation. Leaf decoding uses only the owned result.
     pub fn read_with_release(self, released: impl FnOnce()) -> VerifiedLocalVolumeLeaves<'volume, 'data> {
-        let Self { write, ranges, read, standalone } = self;
+        let Self { write, ranges, read } = self;
         let verified = (|| {
             let select = |bytes: &[u8], level, slots: [bool; 2], _| {
                 let node = volume_map_wire::Node::decode(bytes).ok()?;
@@ -4121,7 +4120,7 @@ impl<'volume, 'data> PinnedLocalVolumeLeaves<'volume, 'data> {
                 }
                 Some(references)
             };
-            let path = read.read_edit_paths(write.volume.root.geometry.map_level(), standalone, select);
+            let path = read.read_two_paths(write.volume.root.geometry.map_level(), select);
             released();
             let (root, branches, children) = path?;
             let mut leaves = [None, None];
@@ -4166,14 +4165,6 @@ struct VolumeLeafRange {
     start: u16,
     consumed: usize,
     count: usize,
-}
-
-fn map_interior_bound(level: u8, first: u64, second: Option<u64>) -> usize {
-    // At level k, leaf indices with the same prefix above the low k bytes
-    // select the same node. Count holes too: admission must not need I/O.
-    usize::from(level) + second.map_or(0, |second| {
-        (1..=level).filter(|&k| first >> (8 * k) != second >> (8 * k)).count()
-    })
 }
 
 impl<'volume, 'data> CapturedLocalVolumeEdit<'volume, 'data> {
@@ -4266,21 +4257,6 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
         self,
         runtime: &PoolRuntime,
     ) -> Result<LocalVolumeLeafAdmission<'volume, 'data>> {
-        self.pin_fresh_leaves_for_owner(runtime, false)
-    }
-
-    pub fn pin_standalone_fresh_leaves(
-        self,
-        runtime: &PoolRuntime,
-    ) -> Result<LocalVolumeLeafAdmission<'volume, 'data>> {
-        self.pin_fresh_leaves_for_owner(runtime, true)
-    }
-
-    fn pin_fresh_leaves_for_owner(
-        self,
-        runtime: &PoolRuntime,
-        standalone: bool,
-    ) -> Result<LocalVolumeLeafAdmission<'volume, 'data>> {
         let plan = (|| -> Result<_> {
             let level = self.volume.root.geometry.map_level();
             if level > PreparedMemberNodeWalk::MAX_PATH_LEVEL {
@@ -4289,11 +4265,6 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
             let mut fresh = self.fresh_leaf_ranges();
             let Some(first) = fresh.next() else { return Ok(None); };
             let second = fresh.next();
-            if map_interior_bound(level, first.index, second.as_ref().map(|range| range.index))
-                > PreparedMemberNodeWalk::edit_path_budget(standalone)
-            {
-                return Ok(None);
-            }
             self.volume.check_flush_predecessor(runtime, false)?;
             let map = self.volume.root.map_root.expect("fresh leaf has committed map");
             let pin = runtime.pool().prepare_published_member_node_walk(map.object_key, map.digest)?;
@@ -4304,7 +4275,6 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
                 write: self,
                 ranges,
                 read,
-                standalone,
             }),
             None => LocalVolumeLeafAdmission::Guarded(self),
         })
@@ -4482,7 +4452,7 @@ pub struct PreparedVolumeMapRead<'a> {
 pub struct ResolvedVolumeMapRead<'a> {
     volume: &'a PoolVolume,
     map: ObservedMemberNode,
-    interior: [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_READ_PATH_INTERIOR],
+    interior: [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_TWO_PATH_INTERIOR],
     within: usize,
     len: usize,
     leaves: [Option<(ObservedMemberNode, Vec<volume_ranges::Span>)>; 2],
@@ -4504,7 +4474,7 @@ impl<'a> PreparedVolumeMapRead<'a> {
                 .map(|(root, leaf)| (root, std::array::from_fn(|_| None), [leaf, None]))
         } else {
             let chunks = [Some(self.chunk), self.second_chunk];
-            self.read.read_standalone_paths(self.level, |bytes, level, active, _| {
+            self.read.read_two_paths(self.level, |bytes, level, active, _| {
                 let mut children = [None; 2];
                 for ((child, chunk), active) in children.iter_mut().zip(chunks).zip(active) {
                     if let Some(chunk) = chunk.filter(|_| active) {
@@ -9072,7 +9042,7 @@ mod tests {
 
     #[test]
     fn planned_mounted_two_paths_reject_replaced_second_branch() {
-        for (root_level, split_level) in [(1, 1), (2, 2), (3, 3), (4, 2), (5, 1), (5, 2), (5, 3)] {
+        for (root_level, split_level) in [(1, 1), (2, 2), (3, 3), (4, 2), (5, 1), (5, 2), (5, 3), (5, 4), (5, 5)] {
             check_replaced_second_branch(root_level, split_level);
         }
     }
@@ -9129,7 +9099,7 @@ mod tests {
     }
 
     #[test]
-    fn planned_deep_edits_keep_separate_owner_budgets() {
+    fn planned_deep_edits_capture_both_paths_at_every_split() {
         use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
@@ -9146,19 +9116,8 @@ mod tests {
             volume.flush(&mut pool).unwrap();
             let write = ClassifiedVolumeWrite::classify(&[2; 2 * BLOCK]);
             let pair = volume.plan_local_write(start, write);
-            match pair.pin_fresh_leaves(&pool).unwrap() {
-                LocalVolumeLeafAdmission::Pinned(pinned) => {
-                    assert!(split <= 3);
-                    let read = pinned.read();
-                    let path = read.verified.as_ref().unwrap();
-                    assert_eq!(path.branches.iter().flatten().count(), usize::from(level + split));
-                    assert!(!read.finish(&pool).unwrap().can_capture_fresh_leaves());
-                }
-                LocalVolumeLeafAdmission::Guarded(_) => assert!(split > 3),
-            }
-            let pair = volume.plan_local_write(start, write);
-            let LocalVolumeLeafAdmission::Pinned(pinned) = pair.pin_standalone_fresh_leaves(&pool).unwrap()
-            else { panic!("expected a pinned standalone path at split {split}"); };
+            let LocalVolumeLeafAdmission::Pinned(pinned) = pair.pin_fresh_leaves(&pool).unwrap()
+            else { panic!("expected a pinned local path at split {split}"); };
             let read = pinned.read();
             let path = read.verified.as_ref().unwrap();
             assert_eq!(path.branches.iter().flatten().count(), usize::from(level + split));
@@ -11998,7 +11957,7 @@ mod tests {
         assert!(volume.prepare_volume_map_read(&pool, start, 2, false).unwrap().is_none());
         let map = volume.prepare_volume_map_read(&pool, start, 2, true)
             .unwrap().unwrap().read().unwrap();
-        assert_eq!(map.interior.iter().flatten().count(), PreparedMemberNodeWalk::MAX_READ_PATH_INTERIOR);
+        assert_eq!(map.interior.iter().flatten().count(), PreparedMemberNodeWalk::MAX_TWO_PATH_INTERIOR);
         assert!(map.leaves.iter().all(Option::is_some));
         let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
             panic!("expected data from both verified leaves");

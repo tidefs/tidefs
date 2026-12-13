@@ -1281,27 +1281,23 @@ Proof.
   now rewrite app_nil_r, Nat.add_0_r in Hread.
 Qed.
 
-(* A two-leaf edit shares the root. Standalone can observe both disjoint
-   interior paths. Mounted can observe the six-level 16 TiB split, but
-   not the next split. Releasing the pin preserves no authority. *)
-Definition edit_walk_budget (standalone : bool) := if standalone then 10 else 8.
+(* The two local edit paths can share only the root. The same bound
+   admits all supported splits regardless of carrier. It grants no
+   authority to use an observation after the pin is released. *)
+Definition edit_walk_budget := 10.
 
-Theorem standalone_edit_two_paths_fit depth split :
-  split <= depth -> depth <= 5 -> depth + split <= edit_walk_budget true.
-Proof. simpl. lia. Qed.
+Theorem local_edit_two_paths_fit depth split :
+  split <= depth -> depth <= 5 -> depth + split <= edit_walk_budget.
+Proof. unfold edit_walk_budget. lia. Qed.
 
-Theorem mounted_six_level_edit_split split :
-  (5 + split <=? edit_walk_budget false) = true <-> split <= 3.
-Proof. rewrite Nat.leb_le. simpl. lia. Qed.
-
-Theorem wider_edit_requires_current_path standalone used root branches leaves :
-  (6 <? used) && (used <=? edit_walk_budget standalone) && root &&
+Theorem edit_walk_requires_current_path used root branches leaves :
+  (used <=? edit_walk_budget) && root &&
     forallb (fun live => live) branches && forallb (fun live => live) leaves = true ->
-  used <= edit_walk_budget standalone /\ root = true /\
+  used <= edit_walk_budget /\ root = true /\
   (forall birth, In birth (branches ++ leaves) -> birth = true).
 Proof.
-  rewrite !andb_true_iff, Nat.ltb_lt, Nat.leb_le, !forallb_forall.
-  intros [[[[Hused Hbudget] Hroot] Hbranches] Hleaves].
+  rewrite !andb_true_iff, Nat.leb_le, !forallb_forall.
+  intros [[[Hbudget Hroot] Hbranches] Hleaves].
   repeat split; auto.
   intros birth Hin. apply in_app_or in Hin as [Hin|Hin]; auto.
 Qed.

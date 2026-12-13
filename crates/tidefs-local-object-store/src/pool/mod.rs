@@ -2378,14 +2378,10 @@ impl ObservedMemberNode {
 
 impl PreparedMemberNodeWalk {
     pub const MAX_PATH_LEVEL: u8 = 5;
-    /// Interior slots for the mounted edit walk.
-    pub const MAX_PATH_INTERIOR: usize = 8;
     pub const MAX_FLUSH_DESCENDANTS: usize = 8;
     pub const MAX_TWO_PATH_FLUSH_DESCENDANTS: usize = 2 * Self::MAX_PATH_LEVEL as usize;
-    /// A clean standalone read can follow two disjoint interior paths.
-    pub const MAX_READ_PATH_INTERIOR: usize = 2 * Self::MAX_PATH_LEVEL as usize;
-    /// A standalone edit can capture the same two interior paths.
-    pub const MAX_EDIT_PATH_INTERIOR: usize = Self::MAX_READ_PATH_INTERIOR;
+    /// Interior slots for two disjoint paths below the root.
+    pub const MAX_TWO_PATH_INTERIOR: usize = 2 * Self::MAX_PATH_LEVEL as usize;
 
     fn read_node(&self, birth: RawReceiptIdentity, digest: [u8; 32]) -> Result<Option<(ObservedMemberNode, Vec<u8>)>> {
         if birth.payload.payload_len > DETACHED_MEMBER_METADATA_LIMIT || birth.receipt.payload_len > 4096 {
@@ -2484,47 +2480,24 @@ impl PreparedMemberNodeWalk {
         Some(children)
     }
 
-    /// Verify both paths of a clean standalone read under one pin.
-    pub fn read_standalone_paths(
+    /// Verify two paths from the same root under one pin.
+    pub fn read_two_paths(
         self,
         level: u8,
-        select: impl FnMut(&[u8], u8, [bool; 2], (ObjectKey, [u8; 32])) -> Option<[Option<(ObjectKey, [u8; 32])>; 2]>,
-    ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; Self::MAX_READ_PATH_INTERIOR], [Option<(ObservedMemberNode, Vec<u8>)>; 2])> {
-        self.read_two_paths_bounded(level, Self::MAX_READ_PATH_INTERIOR, select)
-    }
-
-    /// Apply the mounted or standalone edit budget to the verified walk.
-    pub fn read_edit_paths(
-        self,
-        level: u8,
-        standalone: bool,
-        select: impl FnMut(&[u8], u8, [bool; 2], (ObjectKey, [u8; 32])) -> Option<[Option<(ObjectKey, [u8; 32])>; 2]>,
-    ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; Self::MAX_EDIT_PATH_INTERIOR], [Option<(ObservedMemberNode, Vec<u8>)>; 2])> {
-        self.read_two_paths_bounded(level, Self::edit_path_budget(standalone), select)
-    }
-
-    pub const fn edit_path_budget(standalone: bool) -> usize {
-        if standalone { Self::MAX_EDIT_PATH_INTERIOR } else { Self::MAX_PATH_INTERIOR }
-    }
-
-    fn read_two_paths_bounded<const N: usize>(
-        self,
-        level: u8,
-        budget: usize,
         mut select: impl FnMut(&[u8], u8, [bool; 2], (ObjectKey, [u8; 32])) -> Option<[Option<(ObjectKey, [u8; 32])>; 2]>,
-    ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; N], [Option<(ObservedMemberNode, Vec<u8>)>; 2])> {
+    ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; Self::MAX_TWO_PATH_INTERIOR], [Option<(ObservedMemberNode, Vec<u8>)>; 2])> {
         if level > Self::MAX_PATH_LEVEL { return None; }
         let (root, bytes) = self.read_node(self.root, self.digest).ok()??;
         let mut selected = select(&bytes, level, [true; 2], (self.root.payload.key, self.digest))?;
         drop(bytes);
-        let mut interior: [Option<ObservedMemberNode>; N] = std::array::from_fn(|_| None);
+        let mut interior: [Option<ObservedMemberNode>; Self::MAX_TWO_PATH_INTERIOR] = std::array::from_fn(|_| None);
         let mut count = 0;
         for level in (0..level).rev() {
             let shared = selected[0].is_some() && selected[0] == selected[1];
             let mut next = [None, None];
             for (index, reference) in selected.into_iter().enumerate() {
                 let Some((key, digest)) = reference else { continue; };
-                if count == budget { return None; }
+                if count == interior.len() { return None; }
                 if interior[..count].iter().flatten().any(|node| node.birth.payload.key == key) {
                     return None;
                 }
