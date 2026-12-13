@@ -1369,6 +1369,15 @@ fn handle_pool_status(pool_name: String, devices: Option<Vec<PathBuf>>, json: bo
 
     let config = named_device_pool_config(&device_paths, &pool_name)
         .unwrap_or_else(|error| exit_offline_status_error(&pool_name, None, json, &error));
+    // A live reply skips the exported inspection's retained-roster check.
+    if config.device_tree.leaf_count() != device_paths.len() {
+        exit_offline_status_error(
+            &pool_name,
+            Some(config.pool_uuid),
+            json,
+            "pool status requires every supplied device to be a selected Pool member",
+        );
+    }
     route_live_device_pool_owner_with_format("status", &pool_name, &config, json);
 
     // A read-only owner leaves EXPORTED labels behind while holding its import
