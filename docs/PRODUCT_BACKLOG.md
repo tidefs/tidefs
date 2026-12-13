@@ -14968,6 +14968,11 @@ base. The tests verified unchanged source bytes, plus refusal without an
 output file on a held import claim or malformed base. The live sender still
 flushes before reading. This check does not exercise receiving or transport.
 
+**Taken — snajpagent, VFSSEND2 snapshot send header ID validation.**
+Refuse malformed explicit Pool and dataset IDs before export. Verify that
+omission still uses the default and that valid IDs reach the stream exactly.
+Leave member-path routing and stream format unchanged.
+
 **Incremental snapshot send now uses the open Pool.** Installed
 `4c37c22ac8168f8228eafe6b91cc181d6275d349` refused a base the live FUSE
 snapshot list still showed. Both send callers now resolve the exact root
