@@ -246,3 +246,32 @@ this fixture.
 | CLI | `e5e212d68902269f87e1432ccfd09a23e481a72bc65d898b1a7729cb7cbb1ccd` |
 | Build and five mounted runs | `e5e5a4b3a968bdc0884be49a24547e6bf4e2b9ea28ceec5642bad315a86624dc` |
 | Six closed Rocq theorems | `99a6704258822ca71cbc86001bd22c279bfa19b98dd2513510b2a59528c8e97f` |
+
+## Recover a wider detached allocation directory
+
+The Pool reserves one disjoint arena in the raw inventory. Its selected file
+root identifies the exact physical slots and births in a bounded directory.
+The allocator excludes selected and staged positions, read pins, and
+outstanding transfers. Small arenas keep the existing 32-slot wire format.
+Larger arenas use `TFSBFL03`; an older reader cannot interpret that directory.
+This trial reserves one arena at creation. It does not grow the arena or
+move a live allocation.
+
+`mounted-detached-file-allocation.py --group-directory` used a 320-slot
+arena and created 272 ordinary 4 KiB files. The mount kept slot 256 while a
+snapshot referenced it. It then reused the exact slot at a new birth after
+removing the snapshot. A process cut after explicit sync recovered all 274
+expected files and exact bytes on read-only import. The 32-slot controls
+also passed held close, timeout, owner loss, fsync, and ordinary WRITE ingress.
+
+The fixture used a file member on tmpfs. The directory is still one
+immutable object, and import still verifies all selected bodies. This
+establishes wider addressability and exact reuse, not a production
+allocation tree, physical power-loss durability, or a tar speedup.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Runtime and model | `2e11f026c539a885b04e4dbf04568f35b1b50a5b` |
+| CLI | `acfcba7f0c72ce327244ab73366a54d20f4e0767f010be7c53f35f78cd7575c2` |
+| Build and six mounted cases | `31e74c1d7109f32dc3ce4934190c2ed3ff9cd6362c3087dcebc94f87849c98e7` |
+| Twenty closed Rocq theorems | `9142003af0ddfc667b3be918398301beda2b58ef86b659f73c468d6f1ff51d73` |

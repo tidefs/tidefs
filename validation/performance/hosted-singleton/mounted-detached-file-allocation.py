@@ -134,6 +134,7 @@ cases.add_argument('--held-read', choices=['stale', 'timeout', 'progress'])
 cases.add_argument('--read-width', type=int, choices=[1, 2])
 cases.add_argument('--held-write', choices=['success', 'owner-loss', 'timeout'])
 cases.add_argument('--held-close', choices=['success', 'owner-loss', 'timeout'])
+cases.add_argument('--group-directory', action='store_true')
 cases.add_argument('--write-ingress', choices=['width-one', 'success', 'owner-loss', 'timeout', 'interrupt', 'scrub', 'parent-cut', 'parent-damage'])
 parser.add_argument('--same-mount', action='store_true', help='run the read width case on one mount')
 parser.add_argument('--buffered-read', action='store_true')
@@ -158,7 +159,7 @@ point = root / 'mount'
 point.mkdir()
 member = root / 'member'
 with member.open('xb') as f:
-    f.truncate(128 << 20)
+    f.truncate((512 if args.group_directory else 128) << 20)
 name = 'qadetached' + secrets.token_hex(4)
 env = {k: v for k, v in os.environ.items() if not k.startswith('TIDEFS_') and k != 'LD_PRELOAD'}
 env.update(TIDEFS_CONTENT_CHUNK_SIZE=str(128 << 10), TIDEFS_ROOT_AUTHENTICATION_KEY_HEX='14' * 32)
@@ -705,11 +706,70 @@ def hosted_case(first, original, A, B, C):
                 proc.wait(timeout=5)
 
 
+def grouped_directory(first, guard):
+    global owner
+    started = time.monotonic()
+    count = 272
+    bodies = {f'small-{i:03d}': hashlib.shake_256(f'group-file-{i}'.encode()).digest(4096)
+              for i in range(count)}
+
+    def sync_directory():
+        fd = os.open(point, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def verify(expected):
+        assert set(p.name for p in point.iterdir()) == set(expected) | {'file'}
+        assert (point / 'file').read_bytes() == guard
+        for name, body in expected.items():
+            assert (point / name).read_bytes() == body, name
+
+    for filename, body in bodies.items():
+        with (point / filename).open('xb', buffering=0) as f:
+            assert f.write(body) == len(body)
+    sync_directory()
+    [(wide, wide_birth)] = locations(bodies['small-271'])
+    assert wide == first[0] + 272 * 132 * 1024 and wide_birth > first[1]
+    [(old, old_birth)] = locations(bodies['small-255'])
+    assert old == first[0] + 256 * 132 * 1024
+    ctl('snapshot', 'create', name + '@wide')
+    (point / 'small-255').unlink()
+    sync_directory()
+    retained = hashlib.shake_256(b'next while snapshot holds old slot').digest(4096)
+    write('retained-guard', retained)
+    bodies['retained-guard'] = retained
+    assert locations(retained)[0][0] != old
+    assert ctl('snapshot', 'extract', name + '@wide', '/small-255') == bodies.pop('small-255')
+    ctl('snapshot', 'destroy', name + '@wide')
+    sync_directory()
+    reused = hashlib.shake_256(b'next after snapshot releases old slot').digest(4096)
+    write('reused', reused)
+    bodies['reused'] = reused
+    [(at, birth)] = locations(reused)
+    assert at == old and birth > old_birth
+    verify(bodies)
+    print('grouped directory before cut', count, 'slot 256 reissued', old_birth, birth,
+          'elapsed', round(time.monotonic() - started, 3), flush=True)
+    owner.kill()
+    assert owner.wait(timeout=5) == -9
+    owner = None
+    if mounted():
+        sp.run(['umount', '--lazy', '--no-canonicalize', point], timeout=10, check=True)
+    mount('grouped-reopen', '--read-only')
+    verify(bodies)
+    export()
+    print('grouped directory exact cold files', len(bodies) + 1, flush=True)
+
+
 A, B, C = [hashlib.shake_256(tag).digest(128 << 10) for tag in (b'a', b'b', b'c')]
 print('fixture', root, name, flush=True)
 try:
     ctl('pool', 'create', name, '--file-devices', '--no-mount', '--devices', member)
     env['TIDEFS_QA_DETACHED_FILE_ROOT'] = '1'
+    if args.group_directory:
+        env['TIDEFS_QA_DETACHED_FILE_SLOTS'] = '320'
     mount('write')
     write('file', A)
     result = locations(A)
@@ -717,6 +777,9 @@ try:
     first, first_birth = result[0]
     print('first', first, first_birth, flush=True)
     assert (point / 'file').read_bytes() == A
+    if args.group_directory:
+        grouped_directory(result[0], A)
+        sys.exit(0)
     if args.write_ingress:
         hosted_ingress(result[0], A, B, C)
         sys.exit(0)
