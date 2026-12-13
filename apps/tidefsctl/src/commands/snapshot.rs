@@ -1317,16 +1317,41 @@ fn hex_to_bytes(hex_str: &str) -> Result<Vec<u8>, String> {
 
 #[cfg(feature = "replication-io")]
 fn parse_hex_128(hex_str: &str) -> Result<[u8; 16], String> {
-    let bytes = hex_to_bytes(hex_str)?;
-    if bytes.len() != 16 {
+    let hex = hex_str.strip_prefix("0x").unwrap_or(hex_str);
+    if hex.len() != 32 {
         return Err(format!(
             "expected 32 hex chars (16 bytes), got {} hex chars",
-            hex_str.len()
+            hex.len()
         ));
     }
-    let mut out = [0u8; 16];
-    out.copy_from_slice(&bytes);
-    Ok(out)
+    if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("expected only hexadecimal digits".into());
+    }
+    hex_to_bytes(hex_str)?
+        .try_into()
+        .map_err(|_| "expected 16 decoded bytes".into())
+}
+
+#[cfg(feature = "replication-io")]
+struct SnapshotSendHeaderIds {
+    pool: [u8; 16],
+    dataset: [u8; 16],
+}
+
+#[cfg(feature = "replication-io")]
+impl SnapshotSendHeaderIds {
+    fn parse(args: &SnapshotSendArgs) -> Result<Self, String> {
+        let parse = |arg: Option<&str>, flag: &str| {
+            arg.map(parse_hex_128)
+                .transpose()
+                .map(Option::unwrap_or_default)
+                .map_err(|error| format!("invalid {flag}: {error}"))
+        };
+        Ok(Self {
+            pool: parse(args.pool_id.as_deref(), "--pool-id")?,
+            dataset: parse(args.dataset_id.as_deref(), "--dataset-id")?,
+        })
+    }
 }
 
 #[cfg(feature = "replication-io")]
@@ -3101,9 +3126,11 @@ fn snapshot_send_live_args(args: &SnapshotSendArgs) -> Result<LivePoolAdminArgs,
 #[cfg(feature = "replication-io")]
 fn handle_send(args: SnapshotSendArgs) {
     let _guard = super::authz::require_local_only("snapshot send");
+    let header_ids = SnapshotSendHeaderIds::parse(&args)
+        .unwrap_or_else(|error| volume_snapshot_exit("send", error, false));
 
     let encoded = if let (Some(pool), Some(devices)) = (args.pool.as_deref(), args.devices.as_deref()) {
-        encode_exported_pool_send(&args, pool, devices)
+        encode_exported_pool_send(&args, &header_ids, pool, devices)
     } else {
         let live_args = snapshot_send_live_args(&args)
             .unwrap_or_else(|error| volume_snapshot_exit("send", error, false));
@@ -3115,7 +3142,7 @@ fn handle_send(args: SnapshotSendArgs) {
             RecoveryPolicy::default(),
             live_args,
         );
-        encode_snapshot_send(&args, &mut fs, false)
+        encode_snapshot_send(&args, &header_ids, &mut fs, false)
     }.unwrap_or_else(|error| volume_snapshot_exit("send", error, false));
 
     // Network push: send the encoded export + auth key to a remote storage-node.
@@ -3195,6 +3222,7 @@ fn handle_send(args: SnapshotSendArgs) {
 #[cfg(feature = "replication-io")]
 fn encode_exported_pool_send(
     args: &SnapshotSendArgs,
+    header_ids: &SnapshotSendHeaderIds,
     pool: &str,
     devices: &[PathBuf],
 ) -> Result<Vec<u8>, String> {
@@ -3224,7 +3252,7 @@ fn encode_exported_pool_send(
             }
             let mut fs = LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), key)
                 .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
-            encode_snapshot_send(args, &mut fs, true)
+            encode_snapshot_send(args, header_ids, &mut fs, true)
         },
     );
     match inspected {
@@ -3241,6 +3269,7 @@ fn encode_exported_pool_send(
 #[cfg(feature = "replication-io")]
 fn encode_snapshot_send(
     args: &SnapshotSendArgs,
+    header_ids: &SnapshotSendHeaderIds,
     fs: &mut LocalFileSystem,
     inspected: bool,
 ) -> Result<Vec<u8>, String> {
@@ -3259,12 +3288,10 @@ fn encode_snapshot_send(
     use tidefs_local_filesystem::vfssend2_bridge::{
         export_incremental_vfssend2_from_changed_records, export_vfssend2_from_changed_records,
     };
-    let pool_id = args.pool_id.as_deref().and_then(|id| parse_hex_128(id).ok()).unwrap_or_default();
-    let dataset_id = args.dataset_id.as_deref().and_then(|id| parse_hex_128(id).ok()).unwrap_or_default();
     if args.incremental {
-        export_incremental_vfssend2_from_changed_records(&export, pool_id, dataset_id)
+        export_incremental_vfssend2_from_changed_records(&export, header_ids.pool, header_ids.dataset)
     } else {
-        export_vfssend2_from_changed_records(&export, pool_id, dataset_id)
+        export_vfssend2_from_changed_records(&export, header_ids.pool, header_ids.dataset)
     }.map_err(|error| format!("VFSSEND2 export failed: {error}"))
 }
 
