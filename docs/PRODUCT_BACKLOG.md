@@ -15896,9 +15896,15 @@ both cold reopen modes recovered the exact queue and file data. Mounted
 publication still checks predecessor pages synchronously. Run log SHA-256:
 `3fca92fb94356d444198108f1158596e71a4d7a33d348ff3cce35c6421ab4f5a`.
 
-**Taken — snajpagent, bind a parked checkpoint to its own reclaim result.**
-Exercise mismatched, stale, cancelled, and current results without
-changing mounted dispatch.
+**A parked checkpoint consumes only its own reclaim result.**
+On a Linux file-backed singleton, a different attempt's result left the
+pending checkpoint intact. Cancellation, changed queue contents, and a
+changed fixture dirty token all prevented selection. The owner reported a
+current checksum fault but discarded the same error after a new root was
+selected. A fresh check selected and both cold reopen modes matched the
+queue and file bytes. The live adapter is not yet wired to this check.
+Run log SHA-256:
+`faf26959eed32d33d336fa8a6f7438324146e8bc82ad7cd80453b31933fc3510`.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed

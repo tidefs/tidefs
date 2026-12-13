@@ -1875,10 +1875,56 @@ mod prior_manifest_tests {
 
     #[test]
     fn combined_checkpoint_consumes_a_checked_wave_only_for_its_predecessor() {
-        use crate::reclaim_persistence::{self, tests::{prepare_bounded_pages, CheckedQueue}};
+        use crate::reclaim_persistence::{
+            self, tests::{prepare_bounded_pages, CheckedQueue, FinishedReclaimReadWave},
+        };
         use crate::{LocalFileSystem, ReclaimObjectKey, ReclaimQueueEntry, ReclaimQueueFamily, RecoveryPolicy};
+        use std::{fs::OpenOptions, os::unix::fs::FileExt, sync::Arc};
         use tidefs_local_object_store::StoreOptions;
         use tidefs_pool_runtime::{FilesystemReclaimQueueUpdate, ReplacementReadCredit, ROOT_DATASET_ID};
+
+        struct Completion(Arc<()>, FinishedReclaimReadWave);
+
+        struct Parked {
+            id: Arc<()>,
+            dirty: Arc<()>,
+            queue: Vec<(ReclaimObjectKey, ReclaimQueueEntry)>,
+            checkpoint: CombinedFilesystemCheckpoint,
+        }
+
+        // The real adapter still has to supply its version under the
+        // mutation gate. This fixture uses a token, not dirty-range equality.
+        fn collect(
+            slot: &mut Option<Parked>,
+            Completion(id, wave): Completion,
+            cancelled: bool,
+            dirty: &Arc<()>,
+            runtime: &mut PoolRuntime,
+            queue: &mut BPlusTreeReclaimQueue,
+        ) -> Result<Option<FilesystemStatePublication>> {
+            if !slot.as_ref().is_some_and(|pending| Arc::ptr_eq(&pending.id, &id)) {
+                return Ok(None);
+            }
+            let pending = slot.take().unwrap();
+            if cancelled || !Arc::ptr_eq(dirty, &pending.dirty) || queue.entries() != pending.queue {
+                return Ok(None);
+            }
+            match wave.collect(runtime, &pending.checkpoint.candidate)? {
+                CheckedQueue::Stale => Ok(None),
+                CheckedQueue::Current(reclaim) => pending.checkpoint.select(runtime, queue, reclaim).map(Some),
+            }
+        }
+
+        fn damaged_page<T>(disk: &std::fs::File, offset: u64, read: impl FnOnce() -> T) -> T {
+            let mut original = [0];
+            disk.read_exact_at(&mut original, offset).unwrap();
+            disk.write_all_at(&[original[0] ^ 1], offset).unwrap();
+            disk.sync_data().unwrap();
+            let result = read();
+            disk.write_all_at(&original, offset).unwrap();
+            disk.sync_data().unwrap();
+            result
+        }
 
         let dir = tempfile::tempdir().unwrap();
         let member = dir.path().join("member.img");
@@ -1936,17 +1982,65 @@ mod prior_manifest_tests {
                 candidate,
             }
         };
-        let prepare = |runtime: &PoolRuntime| {
+        let dirty = Arc::new(());
+        let park = |runtime: &PoolRuntime| {
             let mut credit = ReplacementReadCredit { reads: 16, bytes: 32 << 10 };
             let wave = prepare_bounded_pages(runtime, keyspace, &mut credit, 2, 4096).unwrap().unwrap();
             let source = runtime.pool().replacement_read_source().unwrap().unwrap();
+            let id = Arc::new(());
+            let queue_snapshot = queue.lock().unwrap().entries();
+            let parked = Parked {
+                id: Arc::clone(&id),
+                dirty: Arc::clone(&dirty),
+                queue: queue_snapshot,
+                checkpoint: stage(runtime),
+            };
             // Both the sealed candidate and the check are owned; the live
             // queue need not hold a guard while the member read is in flight.
-            std::thread::spawn(move || wave.read(&source).unwrap().unwrap())
+            (Some(parked), move || std::thread::spawn(move || Completion(id, wave.finish(&source))))
         };
 
-        let stale = stage(&fs.store);
-        let worker = prepare(&fs.store);
+        let selection = fs.store.pool().raw_canonical_selection();
+        let writes = fs.store.pool().stats().total_write_ops;
+        let live = queue.lock().unwrap().entries();
+        let (mut slot, run) = park(&fs.store);
+        let (mut other, run_other) = park(&fs.store);
+        let completion = run().join().unwrap();
+        assert!(collect(&mut other, completion, false, &dirty, &mut fs.store, &mut queue.lock().unwrap()).unwrap().is_none());
+        assert!(other.is_some(), "foreign result must not consume the pending attempt");
+        let ready = run_other().join().unwrap();
+        assert!(collect(&mut other, ready, true, &dirty, &mut fs.store, &mut queue.lock().unwrap()).unwrap().is_none());
+        assert!(other.is_none());
+        drop(slot.take());
+
+        let (mut slot, run) = park(&fs.store);
+        let ready = run().join().unwrap();
+        assert!(collect(&mut slot, ready, false, &Arc::new(()), &mut fs.store, &mut queue.lock().unwrap()).unwrap().is_none());
+
+        let (mut slot, run) = park(&fs.store);
+        let ready = run().join().unwrap();
+        {
+            let mut live_queue = queue.lock().unwrap();
+            let original = live_queue.clone();
+            live_queue.insert(entry(3));
+            let changed = live_queue.entries();
+            assert!(collect(&mut slot, ready, false, &dirty, &mut fs.store, &mut live_queue).unwrap().is_none());
+            assert_eq!(live_queue.entries(), changed);
+            *live_queue = original;
+        }
+
+        let offset = fs.store.pool().raw_primary_store().location_of(pages[0].0).unwrap().payload_offset;
+        let disk = OpenOptions::new().read(true).write(true).open(&devices[0]).unwrap();
+        let (mut slot, run) = park(&fs.store);
+        let failed = damaged_page(&disk, offset, || run().join().unwrap());
+        let error = collect(&mut slot, failed, false, &dirty, &mut fs.store, &mut queue.lock().unwrap()).unwrap_err();
+        assert!(error.to_string().contains("checksum"), "unexpected fault: {error}");
+        assert_eq!(fs.store.pool().raw_canonical_selection(), selection);
+        assert_eq!(fs.store.pool().stats().total_write_ops, writes);
+        assert_eq!(queue.lock().unwrap().entries(), live);
+
+        let (mut slot, run) = park(&fs.store);
+        let failed = damaged_page(&disk, offset, || run().join().unwrap());
         assert!(queue.try_lock().is_ok());
         fs.store.publish_filesystem_reclaim_queue(FilesystemReclaimQueueUpdate {
             dataset_id: ROOT_DATASET_ID, index: &index, pages: &[],
@@ -1954,17 +2048,15 @@ mod prior_manifest_tests {
         let selected = fs.store.pool().raw_canonical_selection().unwrap();
         let writes = fs.store.pool().stats().total_write_ops;
         let live = queue.lock().unwrap().entries();
-        assert!(matches!(worker.join().unwrap().encode(&fs.store, &stale.candidate), CheckedQueue::Stale));
+        assert!(collect(&mut slot, failed, false, &dirty, &mut fs.store, &mut queue.lock().unwrap()).unwrap().is_none());
         assert_eq!(queue.lock().unwrap().entries(), live);
         assert_eq!(fs.store.pool().raw_canonical_selection(), Some(selected));
         assert_eq!(fs.store.pool().stats().total_write_ops, writes);
 
-        let checkpoint = stage(&fs.store);
-        let checked = prepare(&fs.store).join().unwrap();
-        let CheckedQueue::Current(pending) = checked.encode(&fs.store, &checkpoint.candidate)
-        else { panic!("fresh checkpoint was withdrawn") };
+        let (mut slot, run) = park(&fs.store);
+        let checked = run().join().unwrap();
         assert_eq!(queue.lock().unwrap().entries(), live);
-        let publication = checkpoint.select(&mut fs.store, &mut queue.lock().unwrap(), pending).unwrap();
+        let publication = collect(&mut slot, checked, false, &dirty, &mut fs.store, &mut queue.lock().unwrap()).unwrap().unwrap();
         assert_ne!(fs.store.pool().raw_canonical_selection(), Some(selected));
         assert_eq!(queue.lock().unwrap().entries(), reclaim_persistence::load(&fs.store, keyspace).unwrap().entries());
         let want = queue.lock().unwrap().entries();

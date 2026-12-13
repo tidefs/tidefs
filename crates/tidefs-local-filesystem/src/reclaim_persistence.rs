@@ -260,39 +260,74 @@ pub(super) mod tests {
 
     impl ReclaimReadWave {
         pub(crate) fn read(self, source: &ReplacementReadSource) -> Result<Option<CheckedReclaimReadWave>> {
+            Ok(self.verify(source)?.then_some(CheckedReclaimReadWave(self)))
+        }
+
+        // Retain the capture on failure so the owner can distinguish a
+        // failed current check from a late error against a retired root.
+        pub(crate) fn finish(self, source: &ReplacementReadSource) -> FinishedReclaimReadWave {
+            let result = self.verify(source);
+            FinishedReclaimReadWave { wave: self, result }
+        }
+
+        fn verify(&self, source: &ReplacementReadSource) -> Result<bool> {
             let mut budget = self.budget;
             for (digest, quote) in &self.pages {
                 let Some((_, receipt)) = source.read_quoted_dependency(quote, &mut budget)? else {
-                    return Ok(None);
+                    return Ok(false);
                 };
                 if receipt.payload_digest != *digest {
                     return Err(corrupt("selected mounted reclaim page differs from its index"));
                 }
             }
-            Ok(Some(CheckedReclaimReadWave(self)))
+            Ok(true)
+        }
+
+        fn is_current(&self, runtime: &PoolRuntime) -> bool {
+            let pool = runtime.pool();
+            runtime.filesystem_replacement_source(&self.predecessor).is_some()
+                && pool.raw_dependency_quote_is_current(&self.index)
+                && self.pages.iter().all(|(_, quote)| pool.raw_dependency_quote_is_current(quote))
+        }
+    }
+
+    pub(crate) struct FinishedReclaimReadWave {
+        wave: ReclaimReadWave,
+        result: Result<bool>,
+    }
+
+    impl FinishedReclaimReadWave {
+        pub(crate) fn collect(
+            self,
+            runtime: &PoolRuntime,
+            queue: &BPlusTreeReclaimQueue,
+        ) -> Result<CheckedQueue> {
+            if !self.wave.is_current(runtime) {
+                return Ok(CheckedQueue::Stale);
+            }
+            if !self.result? {
+                return Ok(CheckedQueue::Stale);
+            }
+            Ok(CheckedQueue::Current(CheckedReclaimReadWave(self.wave).encode_checked(queue)))
         }
     }
 
     impl CheckedReclaimReadWave {
-        fn is_current(&self, runtime: &PoolRuntime) -> bool {
-            let Self(wave) = self;
-            let pool = runtime.pool();
-            runtime.filesystem_replacement_source(&wave.predecessor).is_some()
-                && pool.raw_dependency_quote_is_current(&wave.index)
-                && wave.pages.iter().all(|(_, quote)| pool.raw_dependency_quote_is_current(quote))
-        }
-
         pub(crate) fn encode(self, runtime: &PoolRuntime, queue: &BPlusTreeReclaimQueue) -> CheckedQueue {
-            if !self.is_current(runtime) {
+            if !self.0.is_current(runtime) {
                 return CheckedQueue::Stale;
             }
+            CheckedQueue::Current(self.encode_checked(queue))
+        }
+
+        fn encode_checked(self, queue: &BPlusTreeReclaimQueue) -> Option<PendingQueue> {
             let Self(wave) = self;
-            CheckedQueue::Current(encode_paged_from_checked_index(
+            encode_paged_from_checked_index(
                 wave.keyspace,
                 queue,
                 Some(&wave.index_bytes),
                 wave.pages.into_iter().map(|(digest, _)| digest).collect(),
-            ))
+            )
         }
     }
 
@@ -470,7 +505,7 @@ pub(super) mod tests {
         let source = pool.replacement_read_source().unwrap().unwrap();
         let checked = std::thread::scope(|scope| scope.spawn(move || wave.read(&source)).join().unwrap())
             .unwrap().unwrap();
-        assert!(checked.is_current(&fs.store));
+        assert!(checked.0.is_current(&fs.store));
         assert_eq!(stats().total_read_ops - start.total_read_ops, total.reads);
         assert_eq!(stats().total_write_ops, before.total_write_ops);
         assert_eq!(pool.raw_member_next_records(), frontier);
@@ -496,7 +531,7 @@ pub(super) mod tests {
         });
         assert!(fs.store.generation() > generation);
         assert_eq!(load(&fs.store, keyspace).unwrap().entries(), queue.entries());
-        assert!(!checked.is_current(&fs.store));
+        assert!(!checked.0.is_current(&fs.store));
     }
 
     #[cfg(target_os = "linux")]

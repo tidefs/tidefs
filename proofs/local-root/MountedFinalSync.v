@@ -139,3 +139,38 @@ Proof. intro H. apply Nat.eqb_neq in H. unfold finish_mirror_attempt. now rewrit
 Print Assumptions same_inode_change_preserves_dirty_mirrors.
 Print Assumptions unscoped_change_preserves_dirty_mirrors.
 Print Assumptions old_completion_cannot_consume_replacement.
+
+(* A worker's failure carries the same identity as its success. An unready
+   check is not damage. Queue and dirty boundaries belong to the owner. *)
+Inductive wave_result := Verified | Unavailable | Fault.
+Inductive checkpoint_action := KeepPending | Discard | ReportDamage | Select.
+
+Definition collect_checkpoint (owner_id worker_id : nat)
+    (cancelled root_matches queue_matches dirty_matches : bool) (outcome : wave_result) :=
+  if Nat.eqb owner_id worker_id then
+    if cancelled then Discard else
+    if root_matches && queue_matches && dirty_matches then
+      match outcome with Verified => Select | Unavailable => Discard | Fault => ReportDamage end
+    else Discard
+  else KeepPending.
+
+Theorem foreign_wave_preserves_pending id other cancelled root queue dirty outcome :
+  id <> other -> collect_checkpoint id other cancelled root queue dirty outcome = KeepPending.
+Proof. intro H. apply Nat.eqb_neq in H. unfold collect_checkpoint. now rewrite H. Qed.
+
+Theorem select_needs_current_owner_boundaries id other cancelled root queue dirty outcome :
+  collect_checkpoint id other cancelled root queue dirty outcome = Select ->
+  id = other /\ cancelled = false /\ root = true /\ queue = true /\ dirty = true /\ outcome = Verified.
+Proof.
+  unfold collect_checkpoint. destruct (Nat.eqb id other) eqn:E; try discriminate.
+  apply Nat.eqb_eq in E. destruct cancelled, root, queue, dirty, outcome;
+    cbn; intros H; try discriminate; repeat split; assumption || reflexivity.
+Qed.
+
+Theorem stale_wave_cannot_report_damage id queue dirty :
+  collect_checkpoint id id false false queue dirty Fault = Discard.
+Proof. unfold collect_checkpoint. now rewrite Nat.eqb_refl. Qed.
+
+Print Assumptions foreign_wave_preserves_pending.
+Print Assumptions select_needs_current_owner_boundaries.
+Print Assumptions stale_wave_cannot_report_damage.
