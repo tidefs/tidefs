@@ -46995,10 +46995,16 @@ controller that can cut power to both the test machine and the device.
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
 **Taken — FPGA gateware maintainer: exercise the mapped 7-series card.**
-Check the full `xc7` core after mapping, including its inferred RAMs and
-clock crossings, against the file-backed device replay. Keep a missing
-primitive model or untested memory behavior visible. Don't equate a
-functional replay with timing closure or a board result.
+The file-backed device replay passed with mapped RAMs and coarse logic.
+Both members reopened. Finish the full `xc7` logic replay against those
+same peers. Keep two-state simulation distinct from four-state checks.
+
+**Taken — FPGA gateware maintainer: shorten the queue DMA path.**
+Reduce the long combinational path from split-ring addressing through
+DMA bounds checks to the storage service in `gateware/frame/rtl`.
+Preserve the aperture, stop and retirement rules in `proofs/guest-queue`
+and the file-backed device tests. Compare mapped depth, area and cycles.
+A shorter logic path doesn't establish timing closure.
 
 The [local LiteX bus](../gateware/frame/README.md#provision-the-card-from-litex)
 reduces the configuration and status interface from 1,775 to 84 bits. The card locks its resource map until cold reset. The
