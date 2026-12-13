@@ -24698,9 +24698,9 @@ All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
 **Taken — session 1550, cached short reads on child filesystems.**
-Check complete-file hits through EOF on local buffered FUSE reads with
-access times enabled. Preserve timestamp policy and reject old EOFs
-after a sparse extension. Compare mixed-length reads on a mounted child.
+Use the local daemon cache on attached child filesystems. They already
+mount with `noatime`. Check short reads, a sparse extension and a reopen
+without asking Linux to retain pages. Leave timestamp policy unchanged.
 
 **The mounted owner tracks mixed file lengths within 128 bytes.**
 [Eight different file sizes](../validation/mounted-ram-admission/README.md#rotate-mixed-file-sizes-at-the-pool-limit)
