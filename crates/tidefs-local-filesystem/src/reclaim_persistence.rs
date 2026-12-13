@@ -188,6 +188,15 @@ fn encode_paged(
             }
         }
     }
+    Ok(encode_paged_from_checked_index(keyspace, queue, current, previous))
+}
+
+fn encode_paged_from_checked_index(
+    keyspace: FilesystemObjectKeyspace,
+    queue: &BPlusTreeReclaimQueue,
+    current: Option<&[u8]>,
+    previous: std::collections::BTreeSet<[u8; 32]>,
+) -> Option<PendingQueue> {
     let mut index = Vec::new();
     index.extend_from_slice(INDEX_MAGIC);
     let mut pages = Vec::new();
@@ -219,7 +228,7 @@ fn encode_paged(
         page.extend_from_slice(&entry.encode());
     });
     finish(&mut page);
-    Ok((current != Some(&index)).then_some(PendingQueue::Paged { index, pages }))
+    (current != Some(&index)).then_some(PendingQueue::Paged { index, pages })
 }
 
 #[cfg(test)]
@@ -236,11 +245,18 @@ mod tests {
     struct ReclaimReadWave {
         predecessor: FilesystemRootReplacement,
         index: RawDependencyReadQuote,
+        index_bytes: Vec<u8>,
+        keyspace: FilesystemObjectKeyspace,
         pages: Vec<([u8; 32], RawDependencyReadQuote)>,
         budget: ReplacementReadCredit,
     }
 
     struct CheckedReclaimReadWave(ReclaimReadWave);
+
+    enum CheckedQueue {
+        Stale,
+        Current(Option<PendingQueue>),
+    }
 
     impl ReclaimReadWave {
         fn read(self, source: &ReplacementReadSource) -> Result<Option<CheckedReclaimReadWave>> {
@@ -258,12 +274,25 @@ mod tests {
     }
 
     impl CheckedReclaimReadWave {
-        fn is_current(self, runtime: &PoolRuntime) -> bool {
+        fn is_current(&self, runtime: &PoolRuntime) -> bool {
             let Self(wave) = self;
             let pool = runtime.pool();
             runtime.filesystem_replacement_source(&wave.predecessor).is_some()
                 && pool.raw_dependency_quote_is_current(&wave.index)
                 && wave.pages.iter().all(|(_, quote)| pool.raw_dependency_quote_is_current(quote))
+        }
+
+        fn encode(self, runtime: &PoolRuntime, queue: &BPlusTreeReclaimQueue) -> CheckedQueue {
+            if !self.is_current(runtime) {
+                return CheckedQueue::Stale;
+            }
+            let Self(wave) = self;
+            CheckedQueue::Current(encode_paged_from_checked_index(
+                wave.keyspace,
+                queue,
+                Some(&wave.index_bytes),
+                wave.pages.into_iter().map(|(digest, _)| digest).collect(),
+            ))
         }
     }
 
@@ -319,7 +348,74 @@ mod tests {
         // Charge every page before the first page read can fail.
         let budget = ReplacementReadCredit { reads: credit.reads - remaining.reads, bytes: credit.bytes - remaining.bytes };
         *credit = remaining;
-        Ok(Some(ReclaimReadWave { predecessor, index: index_quote, pages: plan, budget }))
+        Ok(Some(ReclaimReadWave {
+            predecessor,
+            index: index_quote,
+            index_bytes: index,
+            keyspace,
+            pages: plan,
+            budget,
+        }))
+    }
+
+    #[test]
+    fn checked_reclaim_wave_encodes_the_same_update_without_owner_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let mut fs = LocalFileSystem::open_with_block_devices(
+            dir.path(), &[member], StoreOptions::default(), RootAuthenticationKey::demo_key(),
+        ).unwrap();
+        fs.stop_background_scheduler();
+        let keyspace = fs.object_keyspace();
+        let entry = |prefix| {
+            ReclaimQueueEntry::new(ReclaimObjectKey([prefix; 32]), -1, ReclaimQueueFamily::Extent)
+        };
+        let mut old = BPlusTreeReclaimQueue::new();
+        for prefix in [1, 2, 3] {
+            old.insert(entry(prefix));
+        }
+        let selected = encode_paged(&fs.store, keyspace, &old, None).unwrap().unwrap();
+        selected.persist(&mut fs.store, keyspace).unwrap();
+        let PendingQueue::Paged { index, .. } = selected else { panic!("selected index") };
+        let mut candidate = BPlusTreeReclaimQueue::new();
+        for prefix in [1, 3, 4] {
+            candidate.insert(entry(prefix));
+        }
+        let stats = || fs.store.pool().stats();
+        let before_strict = stats();
+        let Some(PendingQueue::Paged { index: want_index, pages: want_pages }) =
+            pending_checkpoint(&fs.store, keyspace, &candidate).unwrap()
+        else { panic!("strict update") };
+        let reference_reads = stats().total_read_ops - before_strict.total_read_ops;
+        assert_eq!(want_pages.len(), 1);
+        assert_eq!(want_pages[0].1, entry(4).encode());
+
+        let prepare = |store: &PoolRuntime| {
+            let mut credit = ReplacementReadCredit { reads: 12, bytes: 16 << 10 };
+            let wave = prepare_bounded_pages(store, keyspace, &mut credit, 3, ENTRY_BYTES as u64)
+                .unwrap().unwrap();
+            let source = store.pool().replacement_read_source().unwrap().unwrap();
+            std::thread::spawn(move || wave.read(&source)).join().unwrap().unwrap().unwrap()
+        };
+        let start = stats();
+        let checked = prepare(&fs.store);
+        let ready = stats();
+        let CheckedQueue::Current(Some(PendingQueue::Paged { index: got_index, pages: got_pages })) =
+            checked.encode(&fs.store, &candidate)
+        else { panic!("current update") };
+        assert_eq!((got_index, got_pages), (want_index, want_pages));
+        assert_eq!(ready.total_read_ops - start.total_read_ops, reference_reads);
+        assert_eq!(stats().total_read_ops, ready.total_read_ops);
+        assert_eq!(stats().total_write_ops, start.total_write_ops);
+
+        let checked = prepare(&fs.store);
+        assert!(matches!(checked.encode(&fs.store, &old), CheckedQueue::Current(None)));
+        let stale = prepare(&fs.store);
+        fs.store.publish_filesystem_reclaim_queue(FilesystemReclaimQueueUpdate {
+            dataset_id: keyspace.dataset_id(), index: &index, pages: &[],
+        }).unwrap();
+        assert!(matches!(stale.encode(&fs.store, &old), CheckedQueue::Stale));
     }
 
     #[test]

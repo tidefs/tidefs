@@ -15835,9 +15835,15 @@ sync returned the injected `EIO`. The test does not run reclaim or
 change production dispatch. Run log SHA-256:
 `deaafb0f504b6580b22d5e6eace23a604064342cebc4f78d7b213d8345231cd8`.
 
-**Taken — snajpagent, consume checked reclaim pages at the queue encoder.**
-Compare the exact next queue from an owner-checked worker result with the
-ordinary strict path. Keep mounted publication on the ordinary path.
+**Checked reclaim pages can feed the queue encoder without a second read.**
+On a Linux file-backed singleton, the detached check produced the same
+index bytes and staged pages as the strict path, including a retained,
+removed, and added page. The total member-read count matched the strict
+path; owner revalidation and encoding did no additional member reads or
+writes. A new selection made the result stale even with identical queue
+bytes. The detached consumer is test-only; mounted publication is unchanged.
+Run log SHA-256:
+`7653f0a8a40779ae42f6b46512b676fb924bb6fc1f1ab3dda80dfa27e8f46910`.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed

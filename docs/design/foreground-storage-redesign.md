@@ -666,6 +666,14 @@ on the owner, not from a worker racing the next request. Test the lone
 sync as well as read progress so another request cannot hide a missing
 completion wakeup.
 
+A file-backed singleton test compared the worker result with the strict
+queue encoder on a candidate that retained, removed, and added pages.
+The two produced identical index bytes and page writes. Revalidating
+and consuming the worker result did not repeat the member reads. A new
+selection still invalidated it when the index bytes were identical.
+Keep the checked index and quoted births with the pending attempt; do
+not publish or cache them as authority for another sync.
+
 [MountedFinalSync.v](../../proofs/local-root/MountedFinalSync.v) checks
 the distinct stale, failed and cancelled outcomes and protects later dirty
 versions under these assumptions. It does not model dispatch or durable media.
