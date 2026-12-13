@@ -8136,6 +8136,11 @@ Combined gate log SHA-256:
 `8481f68e146ebbe9d16cc49416d56ac8888a76cbb2161a42d3674e339b1a075a`.
 
 <a id="installed-named-volume-live-scrub"></a>
+**Taken — snajpagent, retained volume scrub on a local erasure stripe.**
+Check that `snapshot scrub --devices` rejects a damaged retained shard even
+when an ordinary read can reconstruct it. Keep scrub read-only; leave repair
+and ordinary read behavior unchanged.
+
 **Installed live named-volume scrub distinguishes current from retained data.**
 The default Nix install from `79c9accae909f5b71abad91fbd0ba5e984325053`
 (CLI SHA-256 `e40da1ff8ada0f51db7923efd1bb562ff33c1e4e3b192d21313c91e7e37a3701`)
