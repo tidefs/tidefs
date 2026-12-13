@@ -961,6 +961,10 @@ qualification programs. Extend the linked fixtures where a case is missing.
     prefix after refusal. Distinguish retained bytes, append headroom and
     pending reclaim before declaring the Pool full. Require both writers
     to finish and recover on that geometry, not only a larger mirror.
+    **Taken — session six:** check the acknowledged file and volume
+    prefixes through cold reopen after the 64 MiB mixed mirror refusal.
+    Scope: private consumer diagnostics on the installed `0c2830283`
+    and `validation/power-cut` evidence. No allocator or timing changes.
   - [Clean export and cold access](../validation/power-cut/README.md#time-two-writers-through-clean-export)
     passed on the same CLI. Investigate long gaps on **both** streams:
     649 ms on ublk and 626 ms on FUSE in one run.
