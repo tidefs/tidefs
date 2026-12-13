@@ -4178,7 +4178,7 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
     success(set_workers("perf.write-workers=2", Some(&pool.member)));
     assert_eq!(get_workers(None)["value"], 2);
     let unknown = "unsupported feature flags 0x8000000000000000";
-    let layout = layout.unwrap();
+    let valid_layout = layout.unwrap();
     let refuse = |label: tidefs_types_pool_label_core::PoolLabelV1, layout: &DeviceLayoutV1Bytes, reason: &str| {
         let rejects_snapshot = reason == unknown || label.features_incompat & features::ENCRYPTION_INCOMPAT != 0;
         let label = seal_label_with_all_extensions(label, Some(layout), roster.as_deref(), lifecycle).unwrap();
@@ -4205,13 +4205,21 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
         assert_eq!(report["ok"], false, "{report}");
         assert!(report.get("pid").is_none() && report.get("already_owned").is_none());
         assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
-        if reason == unknown {
+        if reason == unknown || layout != &valid_layout {
             let before = [&pool.member, &altered].map(|path| fingerprint(path));
             let [status, integrity] = ["status", "integrity-check"].map(|operation| {
                 inspect(operation, Some(&altered)).arg("--json").output().unwrap()
             });
-            assert_eq!([status.status.code(), integrity.status.code()], [Some(1); 2],
-                "unsupported labels: status={status:?}, integrity={integrity:?}");
+            let get = property("get", Some("perf.write-workers"), Some(&altered))
+                .arg("--json").output().unwrap();
+            let list = property("list-props", None, Some(&altered)).output().unwrap();
+            let set = set_workers("perf.write-workers=3", Some(&altered));
+            let value = get_workers(None)["value"].as_u64();
+            assert_eq!(
+                ([status.status.code(), integrity.status.code(), get.status.code(), list.status.code(), set.status.code()], value),
+                ([Some(1); 5], Some(2)),
+                "{reason}: status={status:?}, integrity={integrity:?}, get={get:?}, list={list:?}, set={set:?}"
+            );
             assert!(status.stderr.is_empty() && integrity.stderr.is_empty());
             let status: Value = serde_json::from_slice(&status.stdout).unwrap();
             let integrity: Value = serde_json::from_slice(&integrity.stdout).unwrap();
@@ -4220,27 +4228,17 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
             assert_eq!(integrity["pass"], false, "{integrity}");
             assert!(integrity.get("verifier").is_none(), "{integrity}");
             for report in [status, integrity] {
-                assert!(report["error"].as_str().unwrap().contains("unsupported feature flags 0x8000000000000000"), "{report}");
+                assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
             }
-            let get = property("get", Some("perf.write-workers"), Some(&altered))
-                .arg("--json").output().unwrap();
-            let list = property("list-props", None, Some(&altered)).output().unwrap();
-            let set = set_workers("perf.write-workers=3", Some(&altered));
-            let value = get_workers(None)["value"].as_u64();
-            assert_eq!(
-                ([get.status.code(), list.status.code(), set.status.code()], value),
-                ([Some(1); 3], Some(2)),
-                "get={get:?}, list={list:?}, set={set:?}"
-            );
             assert!(get.stderr.is_empty(), "{get:?}");
             let report: Value = serde_json::from_slice(&get.stdout).unwrap();
             assert_eq!(report["ok"], false, "{report}");
             assert_eq!(report["operation"], "get", "{report}");
             assert!(report.get("value").is_none(), "{report}");
-            assert!(report["error"].as_str().unwrap().contains(unknown), "{report}");
+            assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
             for output in [list, set] {
                 assert!(output.stdout.is_empty(), "{output:?}");
-                assert!(String::from_utf8_lossy(&output.stderr).contains(unknown), "{output:?}");
+                assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
             }
             assert_eq!([&pool.member, &altered].map(|path| fingerprint(path)), before);
             assert_eq!(fs::read(&claim).unwrap(), held);
@@ -4261,15 +4259,15 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
         label.features_incompat |= incompat;
         label.features_ro_compat |= ro_compat;
         label.features_compat |= compat;
-        refuse(label, &layout, reason);
+        refuse(label, &valid_layout, reason);
     }
-    let mut bad_crc = layout;
+    let mut bad_crc = valid_layout;
     bad_crc[bad_crc.len() - 1] ^= 1;
     refuse(decode_label(&original).unwrap(), &bad_crc, "decode DeviceLayoutV1 from label");
 
-    let mut wrong_size = decode_device_layout_v1(&layout).unwrap();
+    let mut wrong_size = decode_device_layout_v1(&valid_layout).unwrap();
     wrong_size.device_size_bytes += 4096;
-    let mut encoded_wrong_size = layout;
+    let mut encoded_wrong_size = valid_layout;
     encode_device_layout_v1(&wrong_size, &mut encoded_wrong_size);
     refuse(decode_label(&original).unwrap(), &encoded_wrong_size, "DeviceLayoutV1 device size mismatch");
 
