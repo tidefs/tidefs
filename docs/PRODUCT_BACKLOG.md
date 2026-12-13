@@ -2850,10 +2850,13 @@ refuses that input, reports both paths, and leaves media and claims unchanged.
 The genuine pair still reports `ONLINE`, and one genuine member reports
 `DEGRADED`. This does not change label-only inventory or backing range checks.
 
-**Taken — snajpagent ba0690, Pool member index bounds at assembly.**
-Reject a selected member index outside the declared roster before building
-Pool health. Recheck genuine complete and degraded controls. This does not
-change the separate admitted-count check for offline Store inspection.
+**Pool assembly rejects indices outside the declared roster.** The previous
+Linux CLI reported `DEGRADED` for a two-member Pool when the only supplied
+label claimed index 2. Offline `pool status` now reports the path, index,
+and roster size without reporting health, changing media, or leaving a
+claim. A genuine pair still reports `ONLINE`, and one genuine member reports
+`DEGRADED`. This does not change label-only inventory or the admitted-count
+check for offline Store inspection.
 
 **Local Pool discovery reports members excluded from the selected topology.**
 After mounted removal and export on Linux `6.8.0-147-generic`, the previous

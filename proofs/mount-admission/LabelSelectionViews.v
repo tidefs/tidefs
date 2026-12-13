@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List.
+From Stdlib Require Import Arith.PeanoNat List.
 
 (* The existing topology/lifecycle selector chooses a copy for a path or
    excludes the path. This model checks only the projection of that choice. *)
@@ -139,6 +139,30 @@ Section AssemblyIdentity.
     now destruct (distinct_backings same_index (map index_of (first ++ m :: rest))).
   Qed.
 End AssemblyIdentity.
+
+Section AssemblyBounds.
+  Definition assembly_indices_admitted count indices :=
+    forallb (fun index => Nat.ltb index count) indices.
+
+  Theorem admitted_indices_belong_to_declared_roster count indices index :
+    assembly_indices_admitted count indices = true ->
+    In index indices -> index < count.
+  Proof.
+    unfold assembly_indices_admitted. rewrite forallb_forall.
+    intros H Present. apply Nat.ltb_lt. now apply H.
+  Qed.
+
+  Theorem full_admitted_roster_has_no_missing_index count indices :
+    assembly_indices_admitted count indices = true ->
+    NoDup indices -> length indices = count ->
+    incl (seq 0 count) indices.
+  Proof.
+    intros Admitted Unique Length. apply NoDup_length_incl; [exact Unique | |].
+    - now rewrite length_seq, Length.
+    - intros index Present. apply in_seq. simpl. split; [apply Nat.le_0_l |].
+      now apply (admitted_indices_belong_to_declared_roster count indices index).
+  Qed.
+End AssemblyBounds.
 
 Section LabelReport.
   Context {copy : Type}.

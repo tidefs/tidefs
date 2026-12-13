@@ -2440,6 +2440,15 @@ pub enum AssemblyError {
         /// Actual count.
         found: u32,
     },
+    /// A selected label names a member outside its declared roster.
+    MemberIndexOutOfRange {
+        /// Member path carrying the invalid index.
+        device_path: PathBuf,
+        /// Claimed index.
+        index: u32,
+        /// Number of members in the declared roster.
+        count: u32,
+    },
     /// Two selected labels claim the same member index.
     DuplicateMemberIndex {
         /// Repeated member index.
@@ -2517,6 +2526,15 @@ impl std::fmt::Display for AssemblyError {
                     device_path.display()
                 )
             }
+            Self::MemberIndexOutOfRange {
+                device_path,
+                index,
+                count,
+            } => write!(
+                f,
+                "member index {index} is outside the declared roster of {count} on {}",
+                device_path.display()
+            ),
             Self::DuplicateMemberIndex {
                 index,
                 first,
@@ -2682,6 +2700,13 @@ impl PoolAssembler {
                     found: entry.device_count.unwrap_or(ref_count),
                 });
             }
+            if index >= ref_count {
+                return Err(AssemblyError::MemberIndexOutOfRange {
+                    device_path: entry.device_path.clone(),
+                    index,
+                    count: ref_count,
+                });
+            }
             let found_policy = entry.redundancy_policy.unwrap_or_default();
             if found_policy != ref_policy {
                 return Err(AssemblyError::RedundancyPolicyMismatch {
@@ -2731,20 +2756,10 @@ impl PoolAssembler {
             _ => 0,
         });
 
-        let found_count = leaves.len() as u32;
-
-        // Detect missing devices.
+        // Distinct in-range indices mean a full roster has no gaps.
         let mut missing: Vec<u32> = Vec::new();
-        if ref_count > found_count {
+        if (leaves.len() as u32) < ref_count {
             for idx in 0..ref_count {
-                if !seen_indices.contains_key(&idx) {
-                    missing.push(idx);
-                }
-            }
-        } else {
-            // Check for contiguous indices; detect gaps.
-            let max_idx = seen_indices.keys().next_back().copied().unwrap_or(0);
-            for idx in 0..=max_idx {
                 if !seen_indices.contains_key(&idx) {
                     missing.push(idx);
                 }
