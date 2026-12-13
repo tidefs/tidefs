@@ -3042,11 +3042,12 @@ unchanged. Live remove, replace, and rebuild still pass. The replace test
 reopened the Pool using an exact UTF-8 path containing the literal replacement
 character. The protocol is unchanged and does not carry arbitrary path bytes.
 
-**Taken — snajpagent 1c37, caller-relative device replacement and rebuild destinations.**
-Check which file the owner opens when `device replace` or `device rebuild`
-receives a relative new-member path. Anchor that destination in the caller's
-working directory before routing. Leave existing member selectors, topology
-admission, and exact non-UTF-8 refusal unchanged.
+**Device replacement and rebuild resolve new paths in the caller's directory.**
+On Linux, both commands previously looked up a relative destination in the
+live owner's working directory. Now the owner opens the caller's file, and
+the completion report names its absolute path. Both device tests checked
+committed topology and exact reopen data. Existing member selectors and
+non-UTF-8 refusals are unchanged.
 
 **Local Pool discovery reports malformed base label fields.** The previous
 Linux CLI reported `no label` when both V1 copies had an invalid Pool state.
