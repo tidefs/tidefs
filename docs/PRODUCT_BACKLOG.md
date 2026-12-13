@@ -45463,10 +45463,13 @@ have the old size. A new mount read the committed bytes. An unresolved
 resize prevented grant return instead. A confirmed space refusal cleared
 the warning. A killed holder can still lose the diagnostic.
 
-**Taken — session 6952, sustained clustered FUSE writes.**
-Isolate unforced `EIO` in `--measure-overwrite 96` using the first failed
-edit route and the three journals. Check the filesystem voter and edit
-RPC path. Preserve the holder deadline and exact pending request.
+**Clustered FUSE edit admission.** The leader can now check a fresh
+majority up to four times before proposing an edit, not retry the edit.
+The [400 ms follower stall](../validation/clustered-filesystem/README.md#pause-both-followers-before-an-overwrite)
+previously caused `EIO` with no proposal. Three mounted runs recovered
+the original write, and a lost reply did not duplicate it. Both 96-write
+controls passed. Intermittent write failures outside this cut remain
+open. Measured runs now let the holder report the first failure on exit.
 
 **Clustered FUSE write failures.** After unmount and the grant-return
 attempt, `filesystem-mount` reports the first write `EIO` at the inode

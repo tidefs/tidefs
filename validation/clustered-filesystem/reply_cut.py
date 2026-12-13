@@ -19,6 +19,13 @@ class HeldReply:
         self.edit_streams = {}
 
 
+class EditGate:
+    protocol = EDIT
+
+    def __init__(self):
+        self.allow = Event()
+
+
 class DelayedEdit:
     protocol = EDIT
 
@@ -187,6 +194,12 @@ class Exchange(BaseRequestHandler):
                     # client flight arrives the server's own flight is over.
                     # Set the cut before forwarding any client auth or request.
                     while data := client.recv(16384):
+                        if selected and isinstance(relay.hold, EditGate) and not protected.is_set():
+                            # The inode check has succeeded but no edit has
+                            # reached this voter. Gate only the client flight.
+                            relay.result.put(relay.slot)
+                            if not relay.hold.allow.wait(timeout=5):
+                                return
                         if delay and relay.hold.retired.is_set():
                             relay.hold.reused.set()
                         protected.set()

@@ -23,7 +23,7 @@ from threading import Event
 from machine import (BLOCK, LABEL_AREA, allocator_frontier, applied_position,
                      committed_edits, filesystem_decisions, journal_commands, journal_edits,
                      root_generation, root_slots, windows)
-from reply_cut import EDIT, RETURN_REPLIES, DelayedEdit, HeldReply, ObservationStreams, QueueReply, relays
+from reply_cut import EDIT, RETURN_REPLIES, DelayedEdit, EditGate, HeldReply, ObservationStreams, QueueReply, relays
 from seed import DATA, FS, POOL, Lab, durable, fingerprint, require
 
 SLOTS = (1, 2, 3)
@@ -141,6 +141,8 @@ def main():
                    help='withhold an edit reply; refill times out the write after O_TRUNC with --resize')
     p.add_argument('--delay-edit-reply', action='store_true',
                    help='deliver the first overwrite reply only after the voter closes its idle stream')
+    p.add_argument('--stall-edit-followers', action='store_true',
+                   help='pause both followers just before the leader checks the first overwrite')
     election = p.add_mutually_exclusive_group()
     election.add_argument('--sync-election', action='store_true',
                           help='sync an acknowledged overwrite immediately after leader loss')
@@ -274,9 +276,10 @@ def main():
     if args.lose_slot_one and not cut_leader:
         p.error('--lose-slot-one requires a leader loss scenario')
     pending_sync = args.reply_cut == 'retry' and (args.sync_election or args.sync_minority)
-    if args.delay_edit_reply and (not args.overwrite or cut_leader or args.reply_cut
-                                  or args.observe_stream or args.measure_read or args.mount_refused):
-        p.error('--delay-edit-reply needs its own --mounted --overwrite run')
+    if args.delay_edit_reply or args.stall_edit_followers:
+        if (not args.overwrite or cut_leader or args.reply_cut or args.observe_stream or args.measure_read
+                or args.mount_refused or (args.delay_edit_reply and args.stall_edit_followers)):
+            p.error('each edit interruption needs its own --mounted --overwrite run')
     if cut_leader and (not args.overwrite or (args.reply_cut and not pending_sync)
                        or args.observe_stream or args.mount_refused or waiter):
         p.error('leader loss requires its own mounted overwrite')
@@ -799,6 +802,8 @@ def main():
         hold = HeldReply(EDIT)
     if args.delay_edit_reply:
         hold = DelayedEdit()
+    if args.stall_edit_followers:
+        hold = EditGate()
     if args.issue_cut or args.lost_ticket:
         hold = QueueReply()
     relay = (args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry
@@ -854,6 +859,33 @@ def main():
         require(streams.interrupted_all(), f'{step} missed an interrupted route')
         require(connections <= 4 * len(SLOTS), f'{step} exceeded four sweeps')
         return elapsed
+
+    def stalled_overwrite(fd):
+        leader, term = current_leader()
+        followers = [running[s][0] for s in SLOTS if s != leader]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            write = pool.submit(os.pwrite, fd, DATA[:2], 0)
+            try:
+                require(dropped.get(timeout=5) == leader, 'first edit missed the leader')
+                for proc in followers:
+                    proc.send_signal(signal.SIGSTOP)
+                for proc in followers:
+                    wait_for(lambda: os.waitid(os.P_PID, proc.pid, os.WSTOPPED | os.WNOHANG),
+                             'follower did not stop', seconds=1, interval=.001)
+                hold.allow.set()
+                # Two probe intervals take at most 300 ms on this roster.
+                time.sleep(.4)
+                require(not filesystem_decisions(journal(leader), committed_only=False),
+                        'leader proposed an edit without a fresh majority')
+                require(not write.done(), 'overwrite returned while both followers were stopped')
+            finally:
+                hold.allow.set()
+                for proc in followers:
+                    proc.send_signal(signal.SIGCONT)
+            require(write.result(timeout=10) == 2, 'short overwrite after follower stall')
+        require(dropped.empty() and current_leader() == (leader, term),
+                'first overwrite changed routes or leaders')
+        print(f'voter {leader} completed one overwrite after both followers resumed', flush=True)
 
     def holder_options(number):
         state = args.work / f'holder-{number}'
@@ -1865,7 +1897,10 @@ def main():
                 if args.delay_edit_reply:
                     original = current_leader()
                     hold.leader = original[0]
-                require(os.pwrite(opened.fileno(), DATA[:2], 0) == 2, 'identical overwrite failed')
+                if args.stall_edit_followers:
+                    stalled_overwrite(opened.fileno())
+                else:
+                    require(os.pwrite(opened.fileno(), DATA[:2], 0) == 2, 'identical overwrite failed')
                 if args.delay_edit_reply:
                     slot, size = dropped.get(timeout=1)
                     require(slot == original[0] and size > 68, 'missing delayed leader reply')
@@ -2230,7 +2265,8 @@ def main():
             require([payload[:8] for _, payload in edits] == [b'TFSRENA1', b'TFSRENA1', b'TFSWRIT1', b'TFSSIZE1']
                     and all(committed_edits(journal(s), 4) == edits for s in SLOTS),
                     'expected the same two renames, overwrite and resize on all voters')
-        if cut_leader or args.delay_edit_reply or (args.overwrite and streams is not None and not args.reply_cut):
+        if (cut_leader or args.delay_edit_reply or args.stall_edit_followers
+                or (args.overwrite and streams is not None and not args.reply_cut)):
             if not cut_leader:
                 edits = committed_edits(journal(SLOTS[0]), 2)
             require(all(committed_edits(journal(s), 2) == edits for s in SLOTS),
@@ -2295,7 +2331,8 @@ def main():
             # A stat on a live mount can itself fail during an election.
             # Detach the known test mount without another observation and
             # let the holder report its first EIO before killing it.
-            report = args.exhaust_overwrite or cut_leader or args.observe_stream
+            report = (args.exhaust_overwrite or args.measure_overwrite or cut_leader
+                      or args.observe_stream or args.stall_edit_followers)
             if (report and client.poll() is None) or mount.is_mount():
                 sp.run(['umount', '-c', '-l', mount], timeout=5, check=False)
             if report and client.poll() is None:

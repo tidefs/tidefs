@@ -334,6 +334,27 @@ open preserved the original length and bytes. The next write received
 missing the entire workload. The [signed disconnected install](../offline-transfer/README.md#recover-a-lost-truncating-open-without-a-retained-descriptor)
 passed the committed case and both refusal cases on one exact CLI.
 
+### Pause both followers before an overwrite
+
+Run `--mounted --overwrite --stall-edit-followers`. After the inode
+check, the relay holds the first edit before forwarding it to the
+leader. The test stops both followers, releases the request and waits
+400 ms. The leader must not log an edit, even an uncommitted one, and
+the write must not finish. After both followers resume, the original
+call must succeed without another edit connection or a leader change.
+A second overwrite changes the bytes. Check minority refusal, exactly
+two edits on all three journals after restart and both grant returns.
+
+On Linux `6.8.0-147-generic`, the two-round voter closed the leader
+connection. The write returned `EIO` and no voter logged the edit.
+With [bounded rechecks](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#check-a-filesystem-edit-during-a-brief-follower-stall),
+three trials passed, twice with voter 3 leading and once with voter 2.
+The separate lost-reply check recovered through `fsync` without another
+edit. Two `--mounted --measure-overwrite 96` runs, with zero and 13
+siblings, each left the same 104 writes on all voters including warmup.
+A new holder verified the bytes after restart. These runs do not explain
+all earlier write failures or establish a throughput guarantee.
+
 ### Deliver a success after the voter closes
 
 Run `--mounted --overwrite --delay-edit-reply`. The relay buffers the
