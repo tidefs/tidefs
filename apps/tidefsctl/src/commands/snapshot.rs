@@ -3560,6 +3560,63 @@ mod tests {
     }
 
     #[test]
+    fn offline_bookmark_edits_refuse_same_name_replacements() {
+        let work = tempfile::tempdir().unwrap();
+        let open = || LocalFileSystem::open_with_root_authentication_key(
+            work.path(), StoreOptions::default(), RootAuthenticationKey::from_bytes32([0x42; 32]),
+        ).unwrap();
+        let mut fs = open();
+        fs.create_snapshot("source").unwrap();
+        fs.create_bookmark("anchor", "source").unwrap();
+        fs.close_mounted().unwrap();
+        drop(fs);
+
+        let mut fs = open();
+        let source = fs.check_bookmark_create("new", "source").unwrap();
+        let anchor = fs.check_bookmark_delete("anchor").unwrap();
+        // A hold changes mutable metadata, not the admitted source identity.
+        fs.hold_snapshot("source").unwrap();
+        assert_eq!(fs.check_bookmark_create("new", "source").unwrap(), source);
+        fs.release_snapshot("source").unwrap();
+        fs.delete_bookmark("anchor").unwrap();
+        fs.delete_snapshot("source").unwrap();
+        fs.create_file("/later", 0o600).unwrap();
+        fs.create_snapshot("source").unwrap();
+        fs.create_bookmark("anchor", "source").unwrap();
+        fs.close_mounted().unwrap();
+        drop(fs);
+
+        // Present the newer durable state to the same writer callbacks the CLI uses.
+        let mut fs = open();
+        let replacement_source = fs.check_bookmark_create("new", "source").unwrap();
+        let replacement_anchor = fs.check_bookmark_delete("anchor").unwrap();
+        assert_ne!(replacement_source, source);
+        assert_ne!(replacement_anchor, anchor);
+        assert_eq!(
+            create_admitted_bookmark(&mut fs, "new", "source", source).unwrap_err(),
+            "bookmark source identity changed during writable recovery",
+        );
+        assert_eq!(
+            delete_admitted_bookmark(&mut fs, "anchor", anchor).unwrap_err(),
+            "bookmark identity changed during writable recovery",
+        );
+        fs.close_mounted().unwrap();
+        drop(fs);
+
+        let mut fs = open();
+        assert_eq!(fs.check_bookmark_delete("anchor").unwrap(), replacement_anchor);
+        assert!(fs.snapshot_summary("new").is_err());
+        create_admitted_bookmark(&mut fs, "new", "source", replacement_source).unwrap();
+        delete_admitted_bookmark(&mut fs, "anchor", replacement_anchor).unwrap();
+        fs.close_mounted().unwrap();
+        drop(fs);
+
+        let mut fs = open();
+        assert_eq!(fs.list_bookmarks().iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["new"]);
+        fs.close_mounted().unwrap();
+    }
+
+    #[test]
     fn offline_snapshot_mutations_refuse_a_recreated_snapshot_at_the_admitted_name() {
         use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
         use tidefs_pool_import::create::{PoolCreateConfig, PoolCreator, RedundancyPolicy};
