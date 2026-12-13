@@ -537,7 +537,8 @@ int main(int argc, char **argv) {
     int read_one = !strcmp(argv[1], "read-one");
     int write_one = !strcmp(argv[1], "write-one");
     int sweep = !strcmp(argv[1], "read-sweep");
-    int direct_one = !strcmp(argv[1], "direct-one");
+    int direct_timed = !strcmp(argv[1], "direct-one-timed");
+    int direct_one = direct_timed || !strcmp(argv[1], "direct-one");
     int direct_sweep = !strcmp(argv[1], "direct-sweep");
     int direct_refuse = !strcmp(argv[1], "direct-refuse-eio");
     int successor_probe = !strcmp(argv[1], "successor-read-probe");
@@ -565,12 +566,17 @@ int main(int argc, char **argv) {
     if (direct_one || direct_sweep) {
         int fd = open(path, O_RDONLY | O_DIRECT | O_CLOEXEC);
         if (fd < 0) fail("open direct Linux reader", FIRST);
+        uint64_t start = direct_timed ? monotonic_ns() : 0;
         for (unsigned long i = direct_one ? count - 1 : 0; i < count; ++i) {
             pattern(FIRST + i);
             direct_block(fd, FIRST + i, 0, expected);
         }
+        uint64_t elapsed = direct_timed ? monotonic_ns() - start : 0;
         if (close(fd)) fail("close direct Linux reader", FIRST);
-        printf("CUT-EXACT %s %lu\n", argv[1], count);
+        if (direct_timed)
+            printf("CUT-DEFAULT-SCAN %lu %llu\n", count, (unsigned long long)elapsed);
+        else
+            printf("CUT-EXACT %s %lu\n", argv[1], count);
         return 0;
     }
     if (minority_write) return refuse_direct_write(path, FIRST + count);

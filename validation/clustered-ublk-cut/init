@@ -1082,8 +1082,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                     SCAN\ *) block=${action#SCAN };;
                     *) fail 'missing default peer scan command';;
                 esac
-                consumer direct-one /dev/ublkb0 "$block" || { cat /holder.log; fail 'exact scan probe'; }
-                echo "CUT-DEFAULT-SCAN $block"
+                consumer direct-one-timed /dev/ublkb0 "$block" || { cat /holder.log; fail 'exact scan probe'; }
                 IFS= read -r action </dev/ttyS0 || fail 'missing next scan read'
             done
         elif [ "$action" = PROBE-ONE-FRAME ]; then

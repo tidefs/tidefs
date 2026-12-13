@@ -1173,26 +1173,39 @@ def default_peer_scan(lab, votes, source, commands):
         rx, tcp, connects = lab.roce.copy(), lab.traffic.copy(), lab.frame_connects
         commands.write(f'SCAN {block}\n'.encode())
         commands.flush()
-        marker = f'CUT-DEFAULT-SCAN {block}'
-        lab.wait(marker, lambda: marker in lab.lines[6][start:], 30, holders=(6,))
+        marker = f'CUT-DEFAULT-SCAN {block} '
+        def lines():
+            return [line for line in lab.lines[6][start:] if line.startswith(marker)]
+        lab.wait(marker, lines, 30, holders=(6,))
+        sample, = lines()
+        ns = int(sample[len(marker):])
         demand = lab.frame_connects - connects
         fwd = lab.roce[source, 6] - rx[source, 6]
         rev = lab.roce[6, source] - rx[6, source]
         require(demand in (0, 1, 2) and (bool(fwd) == bool(rev) == bool(demand)),
                 f'{marker}: inconsistent peer demand and datagrams {demand}: {fwd}/{rev}')
         require(any(lab.traffic[s, 6] > tcp[s, 6] for s in votes), f'{marker}: no voter response')
-        return demand
+        return demand, ns
 
+    samples = []
     for hot, scan in ((1, range(17, 37)), (36, range(2, 22))):
-        before = [probe(hot), probe(hot)]
+        before = [probe(hot)[0], probe(hot)[0]]
         require(before[-1] == 0, 'repeat did not warm the new hot block')
         cold, recurring = [], []
         for i, block in enumerate(scan, 1):
-            cold.append(probe(block))
+            demand, ns = probe(block)
+            cold.append(demand)
+            samples.append(ns)
             if i % 4 == 0:
-                recurring.append(probe(hot))
+                demand, ns = probe(hot)
+                recurring.append(demand)
+                samples.append(ns)
         print(f'DEFAULT-SCAN hot={hot} warmup={before} scan={sum(cold)} recurring={recurring}', flush=True)
-    require(probe(36) == 0, 'minority probe was not warm before the cut')
+    require(len(samples) == 50 and all(samples), 'missing timed direct reads')
+    p95 = sorted(samples)[(95 * len(samples) + 99) // 100 - 1]
+    print(f'DEFAULT-SCAN reads={len(samples)} p95_ms={p95 / 1e6:.3f} '
+          f'reads_per_s={1e9 * len(samples) / sum(samples):.3f}', flush=True)
+    require(probe(36)[0] == 0, 'minority probe was not warm before the cut')
     commands.write(b'END-SCAN\n')
     commands.flush()
 
