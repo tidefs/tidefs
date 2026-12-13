@@ -30300,13 +30300,6 @@ roles when file metadata fits. Compare the 24-slot control through drain
 against the installed publisher and matched zvol. The checked decision
 does not establish that the mounted owner supplies its inputs.
 
-**Taken — session four, installed shared singleton whole-guest recovery.**
-The installed `c70a3f29f` [fixed-working-set cut and cold recovery](../validation/offline-transfer/README.md#shared-guest-cut-c70a3f29)
-passed after the mounted file and block syncs. The named ublk cut fixture
-missed the prepare stop: diagnose and restore that observation, then
-verify both cuts. This is not the near-full refill, intent-tail design,
-or OpenZFS performance comparison.
-
 **Landed — two barriers for bounded singleton shared publication.**
 The shared Pool publisher writes its existing receipt witness with the
 append and verifies that prefix before publishing the two ordinary
@@ -30330,6 +30323,14 @@ The matched 61-file cohort admitted all 192 durable named overwrites;
 the 72-file offer reached the same fill as the control and still refused
 the first named overwrite. Both cohorts reopened byte-exact. These are
 process cuts on a live guest, not physical power-loss tests.
+
+An [independent installed `c70a3f29f` whole-guest repeat](../validation/offline-transfer/README.md#shared-guest-cut-c70a3f29)
+recovered the exact predecessor before both normal writes and between
+them. The first unbarriered write did not survive either cut between the
+writes. After the joint barrier, both trials recovered the exact successor
+from the witness alone. Separately, a fixed-working-set cut recovered the
+acknowledged FUSE and ublk overwrites. These trials do not qualify
+near-full refill or throughput.
 
 | Profile | Parent IOPS / p95 ms | Two-barrier IOPS / p95 ms | Separate OpenZFS rerun IOPS / p95 ms |
 | --- | ---: | ---: | ---: |

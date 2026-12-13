@@ -460,6 +460,17 @@ pre-selection stop on this build. The warm guard sync passed, then the
 guest acknowledged the armed sync instead of stopping at the required
 prepare marker. The runner rejected the trial. It did not reach the
 second cut or either recovery arm. This is not a data-loss observation.
+The [repaired selector fixture](../power-cut/README.md#named-singleton-ublk-cut-during-shared-checkpoint-preparation)
+then passed two complete trials on the same installed runtime. Each cut
+before either normal selector recovered the predecessor. Each cut before
+the second normal write also recovered the predecessor: the first write
+was visible in the guest but did not survive the cut without the joint
+barrier. Both post-barrier cuts retained both new copies and the witness;
+after erasing both normal copies offline, both fresh guests recovered the
+exact successor from the witness. The interrupted sync never replied.
+All fresh owners verified the full mounted file and volume, then advanced
+both and exported cleanly.
+
 The fixed-working-set cut also does not qualify near-full refill,
 OpenZFS throughput or physical power loss.
 
@@ -471,6 +482,7 @@ they do not prove that the installed I/O followed those rules.
 | Artifact | SHA-256 |
 | --- | --- |
 | Fixed-working-set cut and recovery log | `8ed8b10ac53872e1e987f66f6dec6e562203af865bba99ac604c815384696ea6` |
+| Repaired selector cut and recovery log (both trials) | `2e89fbb8f600c0d57c46dc79ff1f9067684a960b4c5cb868c3bc86f30b51a6ed` |
 | Raw console where the prepare stop was missed | `1a54cdc22878fe17970a80118e51a8c705d4605422aa8160873a20fd0cd004bb` |
 | Selector witness model assumptions | `9142003af0ddfc667b3be918398301beda2b58ef86b659f73c468d6f1ff51d73` |
 | Shared completion model assumptions | `e48860f73316a42d574e923cda848bcb6d474abd18fef10499e88630d5a78335` |
