@@ -265,7 +265,8 @@ pub(crate) enum EditAdmission {
 
 pub(super) struct Projection {
     pub cursor: FilesystemApplyCursor,
-    pub(super) remaining: u64,
+    pub(super) limit: u64,
+    pub(super) charged: u64,
     results: BTreeMap<Key, ResultRow>,
 }
 
@@ -273,9 +274,14 @@ impl Projection {
     pub(super) fn new(seed: [u8; 32]) -> Self {
         Self {
             cursor: FilesystemApplyCursor::from_seed(seed),
-            remaining: 0,
+            limit: 0,
+            charged: 0,
             results: BTreeMap::new(),
         }
+    }
+
+    fn charge_after(&self, frames: u64) -> Option<u64> {
+        self.charged.checked_add(frames).filter(|&n| n <= self.limit)
     }
 
     pub(super) fn admit(
@@ -329,7 +335,7 @@ impl Projection {
                 .plan_committed_file_edit(inode, FileEdit::Resize { size })
                 .map_err(io::Error::other)?,
         };
-        let space = if frames > self.remaining {
+        let space = if self.charge_after(frames).is_none() {
             Err(tidefs_local_member::Error::NoSpace)
         } else {
             member.check_edit_space(frames)
@@ -433,7 +439,7 @@ impl Projection {
             } else if r.no_space {
                 outcome.status = WriteStatus::NoSpace;
             } else {
-                let remaining = self.remaining.checked_sub(r.frames).ok_or_else(|| {
+                let charged = self.charge_after(r.frames).ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::InvalidData,
                         "edit exceeds enrolled append limit",
@@ -455,7 +461,7 @@ impl Projection {
                         r.publish(member, stamp)?;
                     }
                 }
-                self.remaining = remaining;
+                self.charged = charged;
                 self.cursor = next;
                 outcome.root = next.root();
                 outcome.count = match r.edit {

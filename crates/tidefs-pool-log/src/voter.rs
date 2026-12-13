@@ -839,8 +839,8 @@ async fn replay_canonical(store: &mut LogStore, applied: &mut Machine) -> io::Re
         start += entries.len() as u64;
         applied.apply(entries).await.map_err(io::Error::other)?;
     }
-    if let Some((mut member, credit)) = deferred {
-        let frames = applied.suffix_charge(credit)?;
+    if let Some((mut member, prefix_charge)) = deferred {
+        let frames = applied.suffix_charge(prefix_charge)?;
         if frames != 0 {
             member.check_edit_space(frames).map_err(io::Error::other)?;
             start = first;

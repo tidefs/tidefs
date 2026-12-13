@@ -105,7 +105,7 @@ impl Machine {
             let rec = match e.payload {
                 EntryPayload::Membership(m) => {
                     if let Some(fs) = &mut s.filesystem {
-                        fs.remaining = FilesystemSeat::limit(&m).ok_or_else(|| {
+                        fs.limit = FilesystemSeat::limit(&m).ok_or_else(|| {
                             failure(ErrorVerb::Write, "invalid filesystem roster")
                         })?;
                     }
@@ -469,7 +469,7 @@ impl Machine {
     pub(super) fn defer_tight_suffix(
         &self,
         positions: u64,
-    ) -> std::io::Result<Option<(tidefs_local_member::FilesystemVoterMember, Option<u64>)>> {
+    ) -> std::io::Result<Option<(tidefs_local_member::FilesystemVoterMember, u64)>> {
         let mut s = self.0.lock().unwrap();
         let Some(member) = &s.filesystem_member else {
             return Ok(None);
@@ -480,17 +480,15 @@ impl Machine {
         {
             return Ok(None);
         }
-        let credit = s.last.map(|_| s.filesystem.as_ref().unwrap().remaining);
-        Ok(Some((s.filesystem_member.take().unwrap(), credit)))
+        let charged = s.filesystem.as_ref().unwrap().charged;
+        Ok(Some((s.filesystem_member.take().unwrap(), charged)))
     }
 
-    pub(super) fn suffix_charge(&self, credit: Option<u64>) -> std::io::Result<u64> {
+    pub(super) fn suffix_charge(&self, prefix_charge: u64) -> std::io::Result<u64> {
         let s = self.0.lock().unwrap();
-        // A zero-edit cursor starts before genesis. Filesystem membership
-        // is fixed, so genesis is the only entry that can initialize credit.
-        credit
-            .or_else(|| FilesystemSeat::limit(s.members.membership()))
-            .and_then(|initial| initial.checked_sub(s.filesystem.as_ref()?.remaining))
+        s.filesystem
+            .as_ref()
+            .and_then(|fs| fs.charged.checked_sub(prefix_charge))
             .ok_or_else(|| std::io::ErrorKind::InvalidData.into())
     }
 

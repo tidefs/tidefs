@@ -194,9 +194,11 @@ cover all locally committed edits after the verified cursor. Use the same
 exclusive takeover quote as admission, including any lost window and the
 replacement allocator. If even the largest edit at every remaining journal
 position fits, continue directly. Otherwise project the bounded batches
-without writing the member. Subtract the final remaining enrollment limit
-from the one at the cursor (from genesis for an empty prefix). This counts
-only successful first decisions, even if an edit has the same logical root.
+without writing the member. Subtract the cumulative charge at the cursor
+(zero before genesis) from the charge after projection. The projection
+rebuilds the counter from successful first decisions, including equal-root
+edits. Admission and apply check the same sum against the enrollment limit.
+The counter costs one extra word per projection and no journal bytes.
 A zero charge needs no allocator. Reject a shortfall before writing anything.
 
 For an admitted tight suffix reread just that suffix in bounded batches.
@@ -333,9 +335,8 @@ For example, start with 6 frames left, spend 6, then raise the limit by 6.
 Subtracting balances now says the offline voter needs **zero** frames.
 
 Keep the single ordered Pool log. Do not replay genesis or treat a vote
-as a reservation. Before introducing a renewal record, separate the
-cumulative charge from the replaceable limit. Compute the suffix cost as
-the change in cumulative charge. A replacement changes neither the charge
+as a reservation. Cold replay now uses cumulative charges independently
+of the fixed limit. A future replacement must change neither the charge
 nor the successful edit cursor. Reconstruct both from committed entries
 on leader change. Use checked arithmetic and reject overflow.
 
