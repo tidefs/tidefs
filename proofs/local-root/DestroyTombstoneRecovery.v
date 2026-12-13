@@ -17,23 +17,31 @@ Definition destroy_permitted states confirmed owns complete local :=
 
 (* A preflight on the retained handles identifies valid copies belonging
    to another Pool. All copies are checked before either family is written. *)
-Definition may_publish_destroyed (admitted supported layouts_valid : bool) (foreign : list bool) :=
-  admitted && supported && layouts_valid && negb (existsb (fun copy => copy) foreign).
+Definition may_publish_destroyed (admitted supported layouts_valid : bool)
+    (capacity_fits : list bool) (foreign : list bool) :=
+  admitted && supported && layouts_valid && forallb (fun fits => fits) capacity_fits &&
+  negb (existsb (fun copy => copy) foreign).
 
-Theorem foreign_redundant_label_refuses_publication admitted supported layouts_valid before after :
-  may_publish_destroyed admitted supported layouts_valid (before ++ true :: after) = false.
+Theorem foreign_redundant_label_refuses_publication admitted supported layouts_valid capacity before after :
+  may_publish_destroyed admitted supported layouts_valid capacity (before ++ true :: after) = false.
 Proof.
   unfold may_publish_destroyed. rewrite existsb_app. simpl.
   rewrite orb_true_r. apply andb_false_r.
 Qed.
 
-Theorem unsupported_label_refuses_publication admitted layouts_valid foreign :
-  may_publish_destroyed admitted false layouts_valid foreign = false.
+Theorem unsupported_label_refuses_publication admitted layouts_valid capacity foreign :
+  may_publish_destroyed admitted false layouts_valid capacity foreign = false.
 Proof. unfold may_publish_destroyed. now rewrite andb_false_r. Qed.
 
-Theorem invalid_label_layout_refuses_publication admitted supported foreign :
-  may_publish_destroyed admitted supported false foreign = false.
+Theorem invalid_label_layout_refuses_publication admitted supported capacity foreign :
+  may_publish_destroyed admitted supported false capacity foreign = false.
 Proof. unfold may_publish_destroyed. now rewrite andb_false_r. Qed.
+
+Theorem shortened_member_refuses_publication admitted supported layouts_valid before after foreign :
+  may_publish_destroyed admitted supported layouts_valid (before ++ false :: after) foreign = false.
+Proof.
+  unfold may_publish_destroyed. rewrite forallb_app. simpl. now rewrite andb_false_r, andb_false_r.
+Qed.
 
 Theorem one_matching_tombstone_fences_import before after s :
   import_permitted (before ++ select s true :: after) = false.
@@ -67,3 +75,4 @@ Print Assumptions resume_does_not_weaken_offline_admission.
 Print Assumptions foreign_redundant_label_refuses_publication.
 Print Assumptions unsupported_label_refuses_publication.
 Print Assumptions invalid_label_layout_refuses_publication.
+Print Assumptions shortened_member_refuses_publication.

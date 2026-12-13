@@ -1769,6 +1769,15 @@ fn destroy_pool_labels(
             &old_buf, label.device_capacity_bytes, &handle.device_path, handle.label_offset,
         )?;
         let copy_offsets = handle.redundant_label_copy_offsets()?;
+        if copy_offsets.member_size < label.device_capacity_bytes {
+            return Err(ImportError::Assembly {
+                msg: format!(
+                    "discovery label on {} at offset {}: member has {} bytes, label declares {}",
+                    handle.device_path.display(), handle.label_offset,
+                    copy_offsets.member_size, label.device_capacity_bytes,
+                ),
+            });
+        }
         // Selecting this member does not authorize overwriting another
         // Pool's label or unknown features in its unselected copy. Check
         // every member before publishing either tombstone family.
@@ -1835,6 +1844,7 @@ enum DestroyLabelCopy {
 
 #[derive(Clone, Copy)]
 struct RedundantLabelCopyOffsets {
+    member_size: u64,
     primary: u64,
     backup: Option<u64>,
 }
@@ -2063,6 +2073,7 @@ impl DeviceHandle {
         }
         let backup = size - label_size;
         Ok(RedundantLabelCopyOffsets {
+            member_size: size,
             primary: 0,
             backup: (backup != 0).then_some(backup),
         })

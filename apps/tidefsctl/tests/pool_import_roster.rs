@@ -992,6 +992,57 @@ fn offline_destroy_refuses_unsupported_label_features() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_destroy_refuses_a_shortened_member_before_writing() {
+    let work = tempfile::tempdir().unwrap();
+    let members = ["first", "short"].map(|leaf| {
+        let path = work.path().join(leaf);
+        File::create(&path).unwrap().set_len(CAPACITY).unwrap();
+        path
+    });
+    let pool = PoolCreator::create_pool(&members, &PoolCreateConfig {
+        pool_name: NAME.into(),
+        pool_guid: None,
+        redundancy: RedundancyPolicy::replicated(2),
+        encryption_key: None,
+        clustered: false,
+    }).unwrap();
+    let uuid = pool.pool_guid.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let shortened = CAPACITY / 2;
+    let short = File::options().write(true).open(&members[1]).unwrap();
+    short.set_len(shortened).unwrap();
+    let before = members.each_ref().map(|member| digest(member));
+    let destroy = |zero| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        cmd.args(["pool", "destroy", NAME, "--confirm-uuid", &uuid, "--json"]);
+        if zero {
+            cmd.arg("--zero-superblock");
+        }
+        cmd.arg("--devices").args(&members).output().unwrap()
+    };
+    for zero in [false, true] {
+        let output = destroy(zero);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        let error = report["error"].as_str().unwrap();
+        assert!(error.contains(&format!("{} at offset 0", members[1].display())), "{report}");
+        assert!(error.contains(&format!("member has {shortened} bytes, label declares {CAPACITY}")), "{report}");
+        assert_eq!(members.each_ref().map(|member| digest(member)), before);
+        assert!(!claim.exists(), "{}", claim.display());
+    }
+
+    // At its original length the member can be destroyed using the valid
+    // primary even though truncation removed the original backup.
+    short.set_len(CAPACITY).unwrap();
+    let output = destroy(false);
+    assert!(output.status.success(), "{output:?}");
+    assert!(!claim.exists(), "{}", claim.display());
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_destroy_refuses_invalid_device_layouts() {
     use tidefs_local_object_store::device_layout::{
         decode_device_layout_v1, encode_device_layout_v1, DEVICE_LAYOUT_V1_CRC32C_OFFSET,
