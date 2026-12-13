@@ -29543,6 +29543,19 @@ pursue synchronous selection if the exact predecessor-safe placement
 and post-selection recovery workspace both fit with unchanged grants
 and reserve.
 
+The read-only planner reproduced the refusal on the same 61-file cohort
+with 8,192 bytes of aggregate credit versus the 9,190-byte claim. Four
+receipt-backed obsolete pairs and eight affected map pages entered the
+exact quote: 36,864 bytes to stage, a separate control turn in currently
+free space, and 8,388,608 bytes projected free after selection, above the
+unchanged 8,380,416-byte floor. The write still returned `ENOSPC` as
+intended. This establishes a fit for that measured geometry, not an
+acknowledgment, a guaranteed fit on every refill, or support in the
+shipping carrier. The accompanying Rocq model checks sector separation
+and acknowledgment ordering under assumed custody facts; it is not a
+Rust refinement. Evidence:
+`75153e44a261e74e305b259fb1ed8bc2cc2dd4ac545a53dbb0acb8ee786bce3c`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
