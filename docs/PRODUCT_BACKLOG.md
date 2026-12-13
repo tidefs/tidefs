@@ -732,6 +732,9 @@ evidence that it used combined file preparation.
    in the [planner](../crates/tidefs-placement-planner/src/lib.rs). Replace
    the per-request ring and domain-reuse pass for these decisions. Keep
    reads of committed objects and replay independent of current ranking.
+   - **Taken — session six:** specify when a maintained placement index
+     can answer from a changing allocation view and when to scan instead.
+     Design and model only; no planner or allocator change.
    - Compare the flat and indexed counts and emitted targets with enumeration
      on four disks in two groups. Vary disk limits from 0 to 3, group caps
      from 0 to 2, root cap and requested width from 0 to 4, part size from
