@@ -205,12 +205,14 @@ singleton limit. Three or more paths still share an eight-descendant
 limit. Test that an unrelated FUSE file can sync during a held bottom map
 read, and that a wider walk falls back to the guarded path.
 
-Before a bounded mounted edit, verify both copies of the committed map
+Before a bounded mounted or standalone edit, verify both copies of the committed map
 paths and their leaves. The existing limit is two paths and five levels
 below the root. Drop the pins before staging, then recheck the selected
 volume and both copies of every observed node under the owner. If any
 observation fails or changes, recapture all fresh leaves under the lock.
 The verified bytes do not grant capacity or permission to publish.
+Standalone edits also drop both pins before waiting to rejoin checkpoint
+admission. The reserved checkpoint retry remains singleton-only.
 
 In Linux ublk, hold a real predecessor read after the pair has formed.
 A third export must complete a clean FLUSH before that read returns. Both

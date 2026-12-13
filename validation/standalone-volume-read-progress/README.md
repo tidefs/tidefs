@@ -834,3 +834,10 @@ Use `--edit-pair-boundary deepest` for the 1 EiB split. Omit
 build. Keep `--write-sibling` for both `--edit-primary write` and
 `--edit-primary fault`. The fault run checks both halves of the unchanged
 predecessor before retrying on the same descriptor.
+
+For standalone mirrors, add `--pair-mirror` to the `write` case at the
+`outer` split. The baseline waits; require overlap on the build that
+verifies both copies off-lock. On that build, repeat with `--short-mirror-map`
+to shorten the peer leaf read, and run the `deepest` split without the
+short read. The sibling sync must complete before the primary replies.
+After reopen, check both volumes and the holes next to the edited range.
