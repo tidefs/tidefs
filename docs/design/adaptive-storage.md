@@ -291,6 +291,14 @@ checks that division. A free cell does not fund dirty writes, ublk request
 buffers or the scratch needed to finish a sync. A managed reader is not an
 ordinary writable volume.
 
+Test a smaller FUSE reservation before adding more slots to a host. An
+opt-in FUSE owner can lock one aligned range of the same 128 KiB cells with
+one kernel operation. Older whole-Pool owners still exclude the entire slot.
+Derive both the Pool and dataset ceilings from the range actually locked;
+do not borrow a peer cell or add accounting work to a read hit. Compare both
+arrival orders at the last free peer cell. Then measure whether the smaller
+FUSE envelope preserves useful file residency under a mixed workload.
+
 For [shared payload memory](transaction-writeback.md#share-memory-without-weakening-direct-io),
 start with exact charges on one host. Deduct fixed reservations, including
 any existing cache slots. Within the remaining budget, count the memory

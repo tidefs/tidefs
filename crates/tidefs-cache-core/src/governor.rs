@@ -933,17 +933,19 @@ impl Governor {
     #[cfg(target_os = "linux")]
     #[must_use]
     pub fn mounted_read_cache_on_host() -> Self {
-        Self::mounted_read_cache_in(std::path::Path::new(crate::mounted_ram::RUNTIME_ANCHOR))
+        let half = std::env::var_os("TIDEFS_FUSE_CACHE_HALF_SLOT").is_some_and(|value| value == "1");
+        Self::mounted_read_cache_in(std::path::Path::new(crate::mounted_ram::RUNTIME_ANCHOR), half)
     }
 
     #[cfg(target_os = "linux")]
-    fn mounted_read_cache_in(anchor: &std::path::Path) -> Self {
-        use crate::mounted_ram::Admission;
-        match crate::mounted_ram::reserve(anchor) {
+    fn mounted_read_cache_in(anchor: &std::path::Path, half: bool) -> Self {
+        use crate::mounted_ram::{Admission, HALF_SLOT_BYTES};
+        let bytes = if half { HALF_SLOT_BYTES } else { crate::MOUNTED_READ_RAM_BYTES };
+        match crate::mounted_ram::reserve(anchor, half) {
             Ok(Admission::Unconfigured) => Self::mounted_read_cache(),
             Ok(Admission::Full) => Self::mounted_read_cache_with_limit(0),
             Ok(Admission::Reserved(slot)) => {
-                let governor = Self::mounted_read_cache();
+                let governor = Self::mounted_read_cache_with_limit(bytes);
                 governor.inner.lock().unwrap().mounted_ram_slot = Some(slot);
                 governor
             }

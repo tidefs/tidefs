@@ -26,6 +26,9 @@ const FLAGS: OFlags = OFlags::NOFOLLOW.union(OFlags::NONBLOCK).union(OFlags::CLO
 const PEER_BYTES: u64 = 128 * 1024;
 const PEER_CELLS: libc::off_t = (crate::MOUNTED_READ_RAM_BYTES / PEER_BYTES) as libc::off_t;
 pub(super) const RUNTIME_ANCHOR: &str = "/run";
+const HALF_SLOT: libc::off_t = PEER_CELLS / 2;
+const _: () = assert!(PEER_CELLS % 2 == 0);
+pub(super) const HALF_SLOT_BYTES: u64 = HALF_SLOT as u64 * PEER_BYTES;
 
 fn trusted(file: &File, regular: bool) -> io::Result<std::fs::Metadata> {
     let meta = file.metadata()?;
@@ -96,15 +99,23 @@ fn policy_and_slots(anchor: &Path, access: OFlags) -> io::Result<Option<(File, V
     Ok(Some((policy, slots)))
 }
 
-pub(super) fn reserve(anchor: &Path) -> io::Result<Admission> {
-    let Some((policy, slots)) = policy_and_slots(anchor, OFlags::RDONLY)? else {
+pub(super) fn reserve(anchor: &Path, half: bool) -> io::Result<Admission> {
+    let access = if half { OFlags::RDWR } else { OFlags::RDONLY };
+    let Some((policy, slots)) = policy_and_slots(anchor, access)? else {
         return Ok(Admission::Unconfigured);
     };
+    let lock = if half { FlockOperation::NonBlockingLockShared }
+        else { FlockOperation::NonBlockingLockExclusive };
     for slot in slots {
-        match flock(&slot, FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => return Ok(Admission::Reserved(Reservation { _slot: slot, _policy: policy })),
+        match flock(&slot, lock) {
+            Ok(()) => (),
             Err(Errno::WOULDBLOCK) => continue,
             Err(error) => return Err(error.into()),
+        }
+        // A whole Pool keeps the old flock. A smaller Pool must atomically
+        // lock one half in the same OFD namespace used by peer payloads.
+        if !half || try_range(&slot, 0, HALF_SLOT)? || try_range(&slot, HALF_SLOT, HALF_SLOT)? {
+            return Ok(Admission::Reserved(Reservation { _slot: slot, _policy: policy }));
         }
     }
     Ok(Admission::Full)
@@ -202,11 +213,15 @@ impl PeerReadReservation {
 }
 
 fn try_cell(file: &File, offset: libc::off_t) -> io::Result<bool> {
+    try_range(file, offset, 1)
+}
+
+fn try_range(file: &File, offset: libc::off_t, len: libc::off_t) -> io::Result<bool> {
     let range = libc::flock {
         l_type: libc::F_WRLCK as _,
         l_whence: libc::SEEK_SET as _,
         l_start: offset,
-        l_len: 1,
+        l_len: len,
         l_pid: 0,
     };
     match fcntl(file.as_raw_fd(), FcntlArg::F_OFD_SETLK(&range)) {
@@ -242,7 +257,7 @@ mod tests {
             assert_eq!(reader.status(), "reserved");
         }
         drop(fixture);
-        assert!(matches!(reserve(parent.path()).unwrap(), Admission::Reserved(_)));
+        assert!(matches!(reserve(parent.path(), false).unwrap(), Admission::Reserved(_)));
     }
 
     #[test]
@@ -259,7 +274,7 @@ mod tests {
             PeerReadReservation::open(parent.path(), [1; 16], dataset).unwrap()
         };
 
-        let whole = reserve(parent.path()).unwrap();
+        let whole = reserve(parent.path(), false).unwrap();
         assert!(matches!(whole, Admission::Reserved(_)));
         assert!(!open_peer(0).permits_retention());
         drop(whole);
@@ -267,7 +282,7 @@ mod tests {
         let first = open_peer(0);
         assert_eq!(first.status(), "reserved");
         assert!(!open_peer(0).permits_retention());
-        assert!(matches!(reserve(parent.path()).unwrap(), Admission::Full));
+        assert!(matches!(reserve(parent.path(), false).unwrap(), Admission::Full));
         let count = (crate::MOUNTED_READ_RAM_BYTES / PEER_BYTES) as u16;
         let peers: Vec<_> = (1..count).map(open_peer).collect();
         assert!(peers.iter().all(PeerReadReservation::permits_retention));
@@ -275,9 +290,40 @@ mod tests {
 
         drop(first);
         assert_eq!(open_peer(0).status(), "reserved");
-        assert!(matches!(reserve(parent.path()).unwrap(), Admission::Full));
+        assert!(matches!(reserve(parent.path(), false).unwrap(), Admission::Full));
         drop(peers);
-        assert!(matches!(reserve(parent.path()).unwrap(), Admission::Reserved(_)));
+        assert!(matches!(reserve(parent.path(), false).unwrap(), Admission::Reserved(_)));
+    }
+
+    #[test]
+    #[ignore = "requires root ownership of a disposable cache policy"]
+    fn fractional_pool_and_peer_fit_without_overlapping() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("tidefs/cache-ram");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("limit"), b"1\n").unwrap();
+        File::create(dir.join("slot-0")).unwrap();
+        let probe = || std::fs::OpenOptions::new().read(true).write(true)
+            .open(dir.join("slot-0")).unwrap();
+        let half = reserve(parent.path(), true).unwrap();
+        assert!(matches!(half, Admission::Reserved(_)));
+        assert!(!try_cell(&probe(), 0).unwrap());
+        assert!(try_cell(&probe(), HALF_SLOT).unwrap());
+        let prefix = probe();
+        assert!(try_range(&prefix, HALF_SLOT, HALF_SLOT - 1).unwrap());
+        let peer = PeerReadReservation::open(parent.path(), [1; 16], [2; 16]).unwrap();
+        assert_eq!(peer.status(), "reserved");
+        assert!(!try_cell(&probe(), PEER_CELLS - 1).unwrap());
+        assert!(matches!(reserve(parent.path(), true).unwrap(), Admission::Full));
+        assert_eq!(PeerReadReservation::open(parent.path(), [1; 16], [3; 16]).unwrap().status(), "bypassed");
+        drop(peer);
+        assert!(try_cell(&probe(), PEER_CELLS - 1).unwrap());
+        drop(prefix);
+        let second = reserve(parent.path(), true).unwrap();
+        assert!(matches!(second, Admission::Reserved(_)));
+        assert!(matches!(reserve(parent.path(), false).unwrap(), Admission::Full));
+        drop((half, second));
+        assert!(matches!(reserve(parent.path(), false).unwrap(), Admission::Reserved(_)));
     }
 
     #[test]
@@ -290,16 +336,16 @@ mod tests {
         File::create(dir.join("slot-0")).unwrap();
         File::create(dir.join("slot-1")).unwrap();
         let open_peer = || PeerReadReservation::open(parent.path(), [1; 16], [2; 16]).unwrap();
-        let whole = reserve(parent.path()).unwrap();
+        let whole = reserve(parent.path(), false).unwrap();
         assert!(matches!(whole, Admission::Reserved(_)));
         let peer = open_peer();
         assert_eq!(peer.status(), "reserved");
-        assert!(matches!(reserve(parent.path()).unwrap(), Admission::Full));
+        assert!(matches!(reserve(parent.path(), false).unwrap(), Admission::Full));
 
         drop(whole);
-        let whole = reserve(parent.path()).unwrap();
+        let whole = reserve(parent.path(), false).unwrap();
         assert!(matches!(whole, Admission::Reserved(_)));
-        assert!(matches!(reserve(parent.path()).unwrap(), Admission::Full));
+        assert!(matches!(reserve(parent.path(), false).unwrap(), Admission::Full));
         assert_eq!(open_peer().status(), "bypassed");
         drop(peer);
         assert_eq!(open_peer().status(), "reserved");

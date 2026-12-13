@@ -317,3 +317,32 @@ Proof. intro H. unfold history_growth. now rewrite (proj2 (Nat.leb_gt _ _) H). Q
 
 Print Assumptions history_growth_fits_room.
 Print Assumptions history_refusal_keeps_funded_resident.
+
+(* One shared slot now has atomic FUSE ranges as well as one-cell peer
+   claims. The same OFD lock namespace supplies the disjointness premise. *)
+Definition claim := (list nat * nat)%type.
+Definition claim_cells (claims : list claim) := concat (map fst claims).
+Definition claim_weight (claims : list claim) :=
+  fold_right (fun row n => snd row + n) 0 claims.
+
+Theorem shared_slot_pays_for_all_residents cells unit claims :
+  bounded cells (claim_cells claims) ->
+  Forall (fun row => snd row <= length (fst row) * unit) claims ->
+  claim_weight claims <= cells * unit.
+Proof.
+  intros Locks Paid.
+  pose proof (locks_bound_admission _ _ Locks) as Count.
+  assert (Weight : claim_weight claims <= length (claim_cells claims) * unit).
+  { clear Locks Count. unfold claim_cells in *. induction Paid as [|[range bytes] rest H Tail IH].
+    - simpl. lia.
+    - simpl in *. rewrite length_app, Nat.mul_add_distr_r. lia. }
+  eapply Nat.le_trans; [exact Weight|]. apply Nat.mul_le_mono_r. exact Count.
+Qed.
+
+Theorem aligned_claim_cannot_touch_dataset_identity cap width start identity :
+  start + width <= cap ->
+  ~ In (cap + identity) (seq start width).
+Proof. intros Bound Member. apply in_seq in Member. lia. Qed.
+
+Print Assumptions shared_slot_pays_for_all_residents.
+Print Assumptions aligned_claim_cannot_touch_dataset_identity.
