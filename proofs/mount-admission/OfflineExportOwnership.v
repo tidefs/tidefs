@@ -139,3 +139,28 @@ Theorem recovery_release_leaves_uncertain_labels_active :
   release_offline_recovery OfflineAdmin true true true ActiveOrUncertain =
   Some (Free, ActiveOrUncertain).
 Proof. reflexivity. Qed.
+
+(* Final label export and exact claim release are separate outcomes. Local
+   custody can end on a label failure without certifying a clean export. *)
+Definition finish_offline_export (claim : owner) (stopped exact ordinary : bool)
+    (labels_verified claim_removed : bool) :=
+  match release_offline_recovery claim stopped exact ordinary ActiveOrUncertain with
+  | Some (next, _) => Some (if claim_removed then next else claim,
+                             andb labels_verified claim_removed)
+  | None => None
+  end.
+
+Theorem failed_label_export_can_release_but_never_certifies_export :
+  finish_offline_export OfflineAdmin true true true false true = Some (Free, false).
+Proof. reflexivity. Qed.
+
+Theorem clean_offline_export_requires_verified_labels_and_claim_release
+    claim stopped exact ordinary labels_verified claim_removed :
+  finish_offline_export claim stopped exact ordinary labels_verified claim_removed = Some (Free, true) ->
+  claim = OfflineAdmin /\ stopped = true /\ exact = true /\ ordinary = true /\
+  labels_verified = true /\ claim_removed = true.
+Proof.
+  destruct claim, stopped, exact, ordinary, labels_verified, claim_removed;
+    simpl; try discriminate.
+  intros H; repeat split; reflexivity.
+Qed.

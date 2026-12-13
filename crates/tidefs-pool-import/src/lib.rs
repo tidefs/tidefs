@@ -149,6 +149,13 @@ pub enum ImportError {
         /// The failures restoring, syncing, or verifying the attempted copies.
         rollback: Vec<ImportError>,
     },
+    /// Label export and the subsequent attempt to release the ordinary claim both failed.
+    ExportClaimRelease {
+        /// The failure that stopped label export.
+        export: Box<ImportError>,
+        /// The failure releasing the exact local claim.
+        release: Box<ImportError>,
+    },
     /// Another importer has already claimed this pool (import mutex).
     AlreadyImported {
         /// Pool UUID.
@@ -248,6 +255,9 @@ impl std::fmt::Display for ImportError {
                     write!(f, "; {error}")?;
                 }
                 Ok(())
+            }
+            Self::ExportClaimRelease { export, release } => {
+                write!(f, "{export}; release import claim for recovery: {release}")
             }
             Self::AlreadyImported { pool_uuid } => {
                 write!(f, "pool {pool_uuid:02x?} is already imported")
@@ -644,10 +654,27 @@ impl PoolImportOwner {
 
     /// Export this owner's pool and release its import exclusion.
     pub fn export(self) -> Result<(), ImportError> {
+        self.finish_export(false)
+    }
+
+    /// Export a stopped, synchronous offline operation. If final label export
+    /// fails after securing the record exclusively, release the ordinary claim
+    /// for recovery but still return the export failure. All local member I/O
+    /// must have stopped; this is not a mounted or persistent carrier close.
+    pub fn export_offline(self) -> Result<(), ImportError> {
+        if self.persistent_carrier {
+            return Err(ImportError::CarrierRecoveryRequired {
+                pool_uuid: self.imported.config.pool_uuid,
+            });
+        }
+        self.finish_export(true)
+    }
+
+    fn finish_export(self, release_on_label_error: bool) -> Result<(), ImportError> {
         self.lock_for_export()?;
         let pool_uuid = self.imported.config.pool_uuid;
-        match self.labels {
-            OwnedLabels::Active => export_pool_labels(&self.device_paths, pool_uuid, false)?,
+        let exported = (|| match self.labels {
+            OwnedLabels::Active => export_pool_labels(&self.device_paths, pool_uuid, false),
             OwnedLabels::ActiveOnAdmittedMembers { mut devices, topology_generation } => {
                 let selected = tidefs_pool_scan::scan_open_labels_with_offsets(
                     devices.iter_mut().map(|device| (device.device_path.as_path(), &mut device.file)),
@@ -663,11 +690,21 @@ impl PoolImportOwner {
                 let mut expected = self.imported.config;
                 expected.topology_generation = topology_generation;
                 let admitted = read_admitted_admin_labels(&expected, devices)?;
-                export_admitted_labels(admitted, false)?;
+                export_admitted_labels(admitted, false)
             }
-            OwnedLabels::Unchanged { .. } | OwnedLabels::PendingActivation { .. } => {}
+            OwnedLabels::Unchanged { .. } | OwnedLabels::PendingActivation { .. } => Ok(()),
+        })();
+        match exported {
+            Ok(()) => release_import_lock(&self.lock_dir, &pool_uuid),
+            Err(export) if release_on_label_error => match release_import_lock(&self.lock_dir, &pool_uuid) {
+                Ok(()) => Err(export),
+                Err(release) => Err(ImportError::ExportClaimRelease {
+                    export: Box::new(export),
+                    release: Box::new(release),
+                }),
+            },
+            Err(export) => Err(export),
         }
-        release_import_lock(&self.lock_dir, &pool_uuid)
     }
 }
 

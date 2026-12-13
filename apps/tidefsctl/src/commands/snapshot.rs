@@ -1845,7 +1845,7 @@ fn with_admitted_snapshot_mutation<S, T>(
         Err(OfflineSnapshotError::Refused(error)) => Err(error),
         Ok(value) => Ok(value),
     };
-    let exported = owner.export().map_err(|error| format!("export Pool: {error}"));
+    let exported = owner.export_offline().map_err(|error| format!("export Pool: {error}"));
     match (result, exported) {
         (result, Ok(())) => result,
         (Ok(_), Err(error)) => Err(offline_snapshot_reopen(error)),
@@ -2687,7 +2687,7 @@ fn change_exported_snapshot_root<T>(
         };
         return Err(release_snapshot_claim_for_recovery(owner, error));
     }
-    let exported = owner.export().map_err(|error| format!("export Pool: {error}"));
+    let exported = owner.export_offline().map_err(|error| format!("export Pool: {error}"));
     match (result, exported) {
         (result, Ok(())) => result,
         (Ok(_), Err(error)) => Err(offline_snapshot_reopen(error)),
