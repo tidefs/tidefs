@@ -813,7 +813,11 @@ impl Voter {
                 }
             }
         }
-        if self.applied.retired_voter(from) {
+        // A filesystem cannot replace a voter. Let heartbeats reach Raft
+        // while a follower publishes an edit, but keep backpressure on
+        // appends that bring new entries.
+        let filesystem_probe = self.domain.filesystem && msg.entries.is_empty();
+        if !filesystem_probe && self.applied.retired_voter(from) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         self.core.append_entries(msg).await.map_err(io::Error::other)

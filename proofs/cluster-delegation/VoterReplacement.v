@@ -20,6 +20,28 @@ Definition quorum (p : phase) answers :=
   | Replaced => majority next answers
   end.
 
+(* The filesystem journal starts at Original. Its only membership entry
+   is the original roster at index zero. Neither data nor blank entries
+   change the voting phase. Block replacement has a separate domain. *)
+Inductive filesystem_entry := SeedSeats | FileCommand | ElectionBlank.
+Definition apply_seats (p : phase) (e : filesystem_entry) :=
+  match e with SeedSeats => Original | _ => p end.
+Definition not_retired p sender : Prop :=
+  match p with Replaced => In sender next | _ => True end.
+
+(* This gate only dispatches the authenticated request to Raft. It
+   supplies neither a grant nor a vote. In particular slot four is not
+   authenticated as a filesystem voter, even at an empty prefix. *)
+Theorem filesystem_probe_needs_no_apply_lock prefix sender answers :
+  let p := fold_left apply_seats prefix Original in
+  (In sender old /\ not_retired p sender <-> In sender old) /\
+  (quorum p answers <-> majority old answers).
+Proof.
+  assert (F : fold_left apply_seats prefix Original = Original).
+  { induction prefix as [|e tail IH]; [reflexivity|]. destruct e; exact IH. }
+  rewrite F. unfold not_retired, quorum. tauto.
+Qed.
+
 Theorem joint_refuses_old_or_new_minority answers :
   (~ majority old answers \/ ~ majority next answers) -> ~ quorum Joint answers.
 Proof. intros [N|N] [A B]; contradiction. Qed.

@@ -163,6 +163,40 @@ for the next overwrite, the same two edits after restart and no grant
 leak. Check a lost reply separately. Reject a design that forces a
 handshake for every fast write or weakens admission or persistence.
 
+### Sync while filesystem followers publish an edit
+
+A mounted `fsync` after a successful write needs a fresh majority and
+an applied leader. It does not need every voter to finish publishing its
+local copy. At `tidefs/tidefs@348fe7b8a`, `Voter::append` takes the
+state machine lock even for an empty filesystem heartbeat. It checks
+whether a block replacement retired the sender. The follower holds the
+same lock while it writes and syncs member frames. If both followers
+stall there, neither can pass the probe to Raft.
+
+For an empty append in the filesystem domain, use the fixed roster.
+Genesis must name the three original seats. No later membership entry
+or replacement intent is valid. Keep transport authentication, sender
+and vote checks and the full Raft call, including log matching and
+commit advancement. The leader must still confirm a fresh majority,
+apply through the read index and verify the held root. A follower's
+reply cannot authorize serving from that follower. Replay still starts
+from the committed journal and verified member cursor.
+
+Leave block traffic, elections and nonempty appends alone. Removing the
+lock from data appends as well could queue new edits behind stalled
+publication. An empty probe brings no new entries. It can still advance
+the commit through a suffix already on disk. No worker, timer, copy of
+the roster or new durable state is needed. A slow journal or a busy
+runtime can still delay a heartbeat.
+
+Hold both followers inside member publication after they record the
+first committed overwrite. Require the original descriptor to sync
+before releasing either hold. Reject the change if the leader changes,
+a minority can sync, an edit duplicates, or the mirrored cursors and
+cold readback disagree. Compare sustained mounted writes without the
+holds. This test isolates a lock dependency, not general throughput or
+the cause of every intermittent `EIO`.
+
 ### Check a filesystem edit during a brief follower stall
 
 Before proposing an edit or returning a saved decision, the leader must
