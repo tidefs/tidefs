@@ -282,3 +282,53 @@ fn buffered_sync_capacity_refusal_preserves_visible_and_reopened_bytes() {
     assert_eq!((sync, close), (None, None));
     teardown.unwrap();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires /dev/fuse and mount permission on a disposable Linux guest"]
+fn mounted_snapshot_allocation_follows_the_last_retaining_name() {
+    use std::os::unix::fs::symlink;
+    use tidefs_local_filesystem::{
+        LocalFileSystem, LocalFileSystemOpenConfig, LocalStorageAllocatorPolicy,
+        RootAuthenticationKey, content_chunk_size, vfs_engine_impl::VfsLocalFileSystem,
+    };
+
+    let _guard = serial_test_guard();
+    let grain = u64::from(content_chunk_size());
+    let mut shared = None;
+    let mut mount = MountedVfs::new_with_engine(FS_NAME, |store| {
+        let mut fs = LocalFileSystem::open_with_allocator_policy_and_root_authentication_key(
+            store,
+            LocalFileSystemOpenConfig {
+                options: Default::default(),
+                allocator_policy: LocalStorageAllocatorPolicy::new(2 * grain, 128),
+                root_authentication_key: RootAuthenticationKey::demo_key(),
+                encryption: None,
+                compression: None,
+                log_device_device_path: None,
+                recovery_policy: Default::default(),
+                block_devices: None,
+            },
+        ).unwrap();
+        fs.create_file("/payload", 0o600).unwrap();
+        fs.replace_file("/payload", &[0x31; 32]).unwrap();
+        fs.create_snapshot("keep").unwrap();
+        fs.create_clone("same", "keep").unwrap();
+        fs.replace_file("/payload", &[0x42; 32]).unwrap();
+        let engine = VfsLocalFileSystem::new(fs);
+        shared = Some(engine.shared_pool_owner());
+        engine
+    });
+    let owner = shared.unwrap();
+    let link = mount.path("new-link");
+    assert_eq!(symlink("payload", &link).unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+    owner.borrow_mut().delete_snapshot("keep").unwrap();
+    assert_eq!(symlink("payload", &link).unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+    owner.borrow_mut().delete_clone("same").unwrap();
+    symlink("payload", &link).unwrap();
+    assert_eq!(read_file(&link), [0x42; 32]);
+    drop(owner);
+    mount.remount();
+    assert_eq!(fs::read_link(&link).unwrap(), std::path::Path::new("payload"));
+    assert_eq!(read_file(&link), [0x42; 32]);
+}

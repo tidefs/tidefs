@@ -507,9 +507,6 @@ impl LocalFileSystem {
         Ok(())
     }
 
-    /// On a canonical raw singleton, nominate objects alongside the root
-    /// that removes the snapshot. An early queue write does not release its
-    /// predecessor: the checkpoint subtracts the actual selected roots.
     /// Drop only derived state, after the catalog removal has committed.
     pub(super) fn forget_released_snapshot_allocation(&mut self, record: &SnapshotRecord) {
         let retained = self.filesystem.state.snapshots.values()
@@ -519,6 +516,9 @@ impl LocalFileSystem {
             .forget_released_root(&record.root, retained);
     }
 
+    /// On a canonical raw singleton, nominate objects alongside the root
+    /// that removes the snapshot. An early queue write does not release its
+    /// predecessor: the checkpoint subtracts the actual selected roots.
     pub(crate) fn stage_raw_snapshot_release(
         &mut self,
         record: &SnapshotRecord,
