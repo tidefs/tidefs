@@ -7167,6 +7167,70 @@ fn explicit_dataset_commands_report_discovery_refusals_as_json() {
 }
 
 #[test]
+#[ignore = "requires writable TideFS runtime directories"]
+fn live_pool_status_refuses_unused_supplied_devices() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "live-status-roster");
+    let blank = work.path().join("unused.img");
+    File::create(&blank).unwrap().set_len(64 << 20).unwrap();
+    let images = || {
+        [&pool.member, &blank].map(|path| {
+            let file = File::open(path).unwrap();
+            let modified = file.metadata().unwrap().modified().unwrap();
+            let digest = blake3::Hasher::new()
+                .update_reader(file)
+                .unwrap()
+                .finalize();
+            (digest, modified)
+        })
+    };
+    let status = || {
+        let mut cmd = ctl();
+        cmd.args(["pool", "status", &pool.name, "--devices"]);
+        cmd
+    };
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let exported = json(status().arg(&pool.member));
+    let owner = json(
+        ctl()
+            .args(["pool", "import", &pool.name, "--no-mount", "--devices"])
+            .arg(&pool.member),
+    );
+    let live = json(status().arg(&pool.member));
+    assert_eq!(live["pid"], owner["pid"], "{live}");
+    assert_eq!(live["state"], "Active");
+    assert_eq!(live["source_classification"], "source:live-owner");
+    let before = images();
+    for paths in [[&pool.member, &blank], [&blank, &pool.member]] {
+        let output = status().args(paths).arg("--json").output().unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "unused status path: {output:?}"
+        );
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let refusal: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(refusal["ok"], false, "{refusal}");
+        for field in ["health", "pid", "state"] {
+            assert!(refusal.get(field).is_none(), "{refusal}");
+        }
+        assert!(
+            refusal["error"]
+                .as_str()
+                .unwrap()
+                .contains("every supplied device"),
+            "{refusal}"
+        );
+    }
+    assert_eq!(json(status().arg(&pool.member))["pid"], owner["pid"]);
+    assert_eq!(images(), before);
+    pool.export();
+    let after = json(status().arg(&pool.member));
+    assert_eq!(after, exported);
+    assert!(after.get("pid").is_none());
+}
+
+#[test]
 fn strict_exported_inspection_refuses_an_unused_opened_member() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "strict-exported-roster");
