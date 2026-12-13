@@ -359,6 +359,17 @@ path; its checked result is used as durability evidence by other paths.
 Compare a separately selected close policy against the stock cut
 controls, then measure through file and directory sync and cold reopen.
 
+The detached arena gives the Pool a way to discard a provisional
+placement without changing the selected file. In three mounted trials,
+an interrupted write returned `EINTR` after the worker completed, yet
+its bytes stayed out of the selected root. The Pool reused the same
+slot with a new allocation birth. A fresh owner recovered the new
+bytes after `fsync` and owner loss. Timeout and owner-loss controls
+still refused takeover while a worker held custody
+(tidefs/tidefs@c143a265). This is an ownership and recovery check for
+one experimental arena. It does not show that the extra transfer or
+its barrier belongs in the archive fast path.
+
 ## Reserve a persistent intent log per dataset
 
 Put log extents in protected member geometry, outside ordinary append,

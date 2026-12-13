@@ -13201,8 +13201,13 @@ transfer starts and preserves errors once the worker has custody
 [trace](../validation/source-tree-slice/ssd-archive-comparison.md#attribute-the-stock-close-barrier)
 joined 2,495 member sync calls to the content and manifest seal inside
 `FLUSH`. The explicit sync phase issued five member sync calls. Target
-the file seal instead of the final checkpoint. Existing carrier,
-allocator, repair and membership claims keep their current owners.
+the file seal instead of the final checkpoint. The detached trial
+reused an interrupted write's slot after worker completion. A later
+sync selected a new allocation birth, and cold reopen found only the
+replacement and the independently synced file and guard
+(tidefs/tidefs@c143a265). This check does not qualify the ordinary
+close path. Existing carrier, allocator, repair and membership claims
+keep their current owners.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
