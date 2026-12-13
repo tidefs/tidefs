@@ -930,8 +930,10 @@ nix-env --profile "$profile_dir/profile" --install "$output"
 Keep the revision with your run records: `--version` alone does not identify
 it. Use that profile's `bin/tidefsctl` for the create, status, export, and
 reimport commands above. To test a different revision, use a separate profile.
-For a disconnected receiver, see the
-[offline installation instructions](validation/offline-transfer/README.md#install-a-transferred-pilot-bundle).
+For disconnected testing, see how to
+[prepare](validation/offline-transfer/README.md#prepare-a-pilot-bundle-on-the-connected-host)
+and [install](validation/offline-transfer/README.md#install-a-transferred-pilot-bundle)
+a signed pilot bundle.
 
 
 The Linux development and QEMU validation baseline is pinned in
