@@ -2477,17 +2477,24 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
         let mut props = catalog.get_properties(&target.dataset).unwrap_or_default();
         tidefs_dataset_properties::validate_set(&key, &assignment.value, def, &props)
             .map_err(|error| format!("validation failed: {error}"))?;
+        // A value equal to the inherited/default value still changes an
+        // absent local entry. Compare only what the catalog persists.
+        let proposed = (!assignment.clear).then_some(&assignment.value);
+        let changed = props.get_local(&key) != proposed;
         if assignment.clear {
             props.remove_local_override(&key);
         } else {
             props.set_local(key.clone(), assignment.value.clone());
         }
-        Ok::<_, String>((id, props))
+        Ok::<_, String>((id, props, changed))
     };
     let apply = |fs: &mut LocalFileSystem, expected: DatasetId| {
-        let (id, props) = prepare(fs.dataset_catalog())?;
+        let (id, props, changed) = prepare(fs.dataset_catalog())?;
         if id != expected {
             return Err("filesystem identity changed during writable recovery".into());
+        }
+        if !changed {
+            return Ok(());
         }
         let catalog = fs
             .dataset_catalog_mut()
@@ -2507,7 +2514,10 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
             "set",
             args.json,
             live_args,
-            |fs| prepare(fs.dataset_catalog()).map(|(id, _)| ControlFlow::Continue(id)),
+            |fs| {
+                let (id, _, changed) = prepare(fs.dataset_catalog())?;
+                Ok(if changed { ControlFlow::Continue(id) } else { ControlFlow::Break(()) })
+            },
             apply,
         )
     } else {
@@ -2516,7 +2526,7 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
             args.devices.as_deref(),
             args.json,
             live_args,
-            prepare,
+            |catalog| prepare(catalog).map(|(id, props, _)| (id, props)),
         )
     };
     result.unwrap_or_else(|error| exit_dataset_error(command, error, args.json));

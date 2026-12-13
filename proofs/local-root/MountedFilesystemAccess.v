@@ -58,3 +58,26 @@ Qed.
 Print Assumptions blocks_live_target.
 Print Assumptions publication_preserves_all_attachment_authority.
 Print Assumptions admits_after_last_affected_detach.
+
+(* Offline preflight inspects the persisted local entry, not the effective
+   value. Only a validated change under the import claim may open a writer. *)
+Definition same_local_entry (before after : option bool) :=
+  match before, after with
+  | None, None => true
+  | Some old, Some new => Bool.eqb old new
+  | _, _ => false
+  end.
+
+Definition offline_property_writer claimed validated before after :=
+  claimed && validated && negb (same_local_entry before after).
+
+Theorem unchanged_local_entry_cannot_open_writer claimed validated local :
+  offline_property_writer claimed validated local local = false.
+Proof. destruct local as [[]|], claimed, validated; reflexivity. Qed.
+
+Theorem matching_inherited_value_still_installs_override inherited :
+  offline_property_writer true true None (Some inherited) = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions unchanged_local_entry_cannot_open_writer.
+Print Assumptions matching_inherited_value_still_installs_override.
