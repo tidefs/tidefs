@@ -316,6 +316,45 @@ Example two_cut_offline_boundary :
   two_cut_offer 46 = 6 /\ two_cut_offer 45 = 5 /\ two_cut_offer 44 = 5.
 Proof. repeat split; reflexivity. Qed.
 
+(* In a flat reclaimable voter each successor shares all but its batch
+   with the predecessor. No command grows the seed graph. The allocator
+   can use a prefix hole for takeover, and any unmarked slots afterwards.
+   None denotes an unbounded cumulative offer, not an unknown member. *)
+Definition reuse_offer (live prefix arena : nat) : option nat :=
+  if prefix <? live + 7 then Some 0
+  else if arena <? live + 12 then Some (arena - live) else None.
+
+Definition reuse_admits live prefix arena spent demand :=
+  match reuse_offer live prefix arena with
+  | Some limit => spent + demand <= limit
+  | None => True
+  end.
+
+(* Warm: the preceding edit has already been charged. Cold: repair
+   leaves two views, possibly including the pre-enrollment lifecycle
+   and allocator, or an interrupted takeover. One prefix hole suffices
+   to publish the next allocator. The first edit then faces at most
+   one extra allocator, independent of the preceding charge. *)
+Theorem reuse_peak_funds_next live prefix arena spent previous demand warm cold :
+  prefix <= arena -> 0 < demand <= 6 -> previous <= 6 -> previous <= spent ->
+  warm <= live + previous -> cold <= live + 6 ->
+  reuse_admits live prefix arena spent demand ->
+  warm + demand <= arena /\ cold < prefix /\ live + 1 + demand <= arena.
+Proof.
+  unfold reuse_admits, reuse_offer. destruct (Nat.ltb_spec prefix (live + 7)); [lia|].
+  destruct (Nat.ltb_spec arena (live + 12)); lia.
+Qed.
+
+Theorem reuse_mixed_batch_exact marked frontier arena demand :
+  marked <= frontier -> frontier <= arena ->
+  (demand - (frontier - marked) <= arena - frontier <-> marked + demand <= arena).
+Proof. lia. Qed.
+
+Example reuse_one_file_peak :
+  ~ reuse_admits 7 16 18 6 6 /\ reuse_admits 7 16 18 6 5 /\
+  reuse_offer 7 16 19 = None /\ reuse_offer 7 13 19 = Some 0.
+Proof. unfold reuse_admits, reuse_offer. simpl. repeat split; lia. Qed.
+
 (* A lagging member may have applied only a prefix. Never reset demand
    to zero at a change of leader or subtract only the latest operation. *)
 Fixpoint replay_spent a b c spent (edits : list nat) :=

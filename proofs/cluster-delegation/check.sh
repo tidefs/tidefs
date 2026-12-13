@@ -18,6 +18,7 @@ set -- "$@" leader_credit_can_strand_follower replay_admission_exact replay_fund
 set -- "$@" resume_requires_complete_original_selection
 set -- "$@" enrolled_limit_requires_distinct_journals admitted_charge_conserves_ceiling \
   retry_or_refusal_preserves_charge enrollment_shortfall_exceeds_recorded_limit
+set -- "$@" reuse_peak_funds_next reuse_mixed_batch_exact reuse_one_file_peak
 set -- "$@" two_cut_offer_funds_edits two_cut_smallest_funds_each two_cut_offline_boundary
 set -- "$@" maintenance_enter_never_removes_reservations held_maintenance_blocks_both_acquisition_paths \
   maintenance_wrong_resume_preserves_hold delayed_enter_cannot_reopen_after_resume

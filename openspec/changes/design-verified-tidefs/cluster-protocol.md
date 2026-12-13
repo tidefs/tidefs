@@ -60,9 +60,9 @@ Pool-wide quota, snapshot pins and replicated *logical* reservation limits parti
 **Fresh admission.** Each append-only voter offers a lifetime limit net
 of two interruptions. At bootstrap, slot 1 asks slots 2 and 3 for their
 journal identities and limits over the authenticated peer connections.
-The request body must be exactly `TFSRSV02`. The earlier empty request
-and this request are mutually incompatible. A mixed bootstrap must fail
-before genesis, not accept a gross quote as a net one.
+The request body must be exactly `TFSRSV03`. Earlier peers require an
+empty request or `TFSRSV02`. Neither checked the reclaimable peak. A
+mixed bootstrap must fail before genesis.
 
 Each voter derives its offer from the verified seed and exclusive custody
 of the entire append arena. The durable enrollment already excludes other
@@ -75,7 +75,7 @@ Reopening uses the recorded limits without changing them. Do not infer a
 reserve on old journals or mix software revisions after bootstrap.
 
 [Admission](../../../crates/tidefs-pool-log/src/filesystem_apply.rs)
-checks the leader's current space and the smallest remaining append limit.
+checks the leader's current space and the smallest remaining limit.
 The committed prefix charges the first successful result only. A rename
 that removes the last link to the displaced inode carries a distinct tag
 because its batch includes the inode table. The applying member verifies
@@ -194,10 +194,52 @@ intact devices, ordered persistence, no other consumption and separate
 space for the journal and control decisions. It does not cover unlimited
 stops that strand credit, loss of a device or independent damage to seals.
 
-**Remaining recovery requirement.** Reclaimable voters check local
-allocation but publish no lifetime append limit. Guaranteeing the same
-coverage for them, or renewing an existing limit, requires a new proof of
-capacity at the exact cursor. Keep the one ordered Pool log and select all
+**Peak space on reclaimable voters.** At `25cc60af0`, a one-file voter
+with an 18-frame arena advertised unlimited capacity. Its peers synced
+three writes while it was down. Even a cold reopen after the first edit
+could not apply the remaining two in one run. Restarting between edits
+can retire a predecessor, but requiring a restart for each write is not
+recovery. Conversely, a 19-frame leader refused its second write: it
+counted neither three reusable slots nor three append slots as enough.
+
+For this flat profile let `L` be the size of the selected seed graph:
+three Pool leaves, the filesystem manifest, names and inode table, and
+one data frame per distinct inode. A hard link adds no frame. No voter
+operation creates an inode, adds a dataset or pins an old placement.
+Overwrites and resizes replace one data frame. Replacement rename may
+drop one. Every selected graph therefore fits in `L`. Adding its successor
+keeps at most `L + d` distinct frames live, where `d` is the successor's
+five- or six-frame batch. Count both views before reusing a slot.
+
+* Require at least `L + 7` frames below the initial frontier to promise
+  any edit. The frontier never retreats. Even with `L + 6` marked, a
+  takeover that must skip to the end of the arena can place its allocator
+  in one unmarked prefix slot. Otherwise it can append the allocator or
+  carry the old one. At enrollment the predecessor differs only in the
+  lifecycle and allocator. A cold edit follows takeover, which keeps just
+  the selected graph and at most one new allocator live. This also covers a
+  cut before selecting the next edit. Repair the retained root pairs before
+  reusing any slot. Never count the abandoned interval for the allocator.
+* With `L + 12` arena frames, both retained views and another maximum
+  edit fit. The voter needs no lifetime limit. Below that threshold offer
+  the arena size minus `L` as a finite cumulative limit. This covers any
+  adjacent pair of admitted edits. On a one-file member 18 frames allow
+  an overwrite and a plain rename, but not two overwrites. This conservative
+  limit avoids an extra synced root rotation under pressure. No election
+  restores it. Only a new proof of capacity can justify renewal.
+* A warm leader counts holes below its frontier and unused tail frames
+  together, just as the batch allocator does. On takeover the new frontier
+  incorporates skipped space before the edit can use it. Earlier journal
+  entries still carry their recorded limits. This bound depends on the
+  current edit set and two retained roots, not just the reclaimable format.
+
+Reject this rule if the 18-frame case admits a second overwrite, cannot
+replay the cheaper rename, or the 19-frame case fails 96 synced writes
+through follower catch-up and leader loss. Check a cut before selection
+on a voter reusing slots. Bootstrap reads the inode count from the verified
+catalog; no new walk or message is needed on the normal edit path.
+
+**Renewal remains open.** Keep the one ordered Pool log and select all
 three replacement ceilings together. Bind each offer to the Pool, dataset,
 roster, member, journal and exact cursor digest. Persist the reservation
 before offering it. No physical addresses cross members. A voter that has
@@ -233,7 +275,8 @@ entire committed suffix before cutover.
 checks distinct journal identities, the minimum of the initial limits and
 the cumulative charge for first successes. It checks the net offer given
 the [allocator bounds](../../../proofs/local-allocator/VoterAppendWindow.v),
-not actual device persistence or renewal. Reject an implementation if the
+and the reclaimable peak given the graph and batch sizes above. It does
+not prove actual device persistence or renewal. Reject an implementation if the
 [skewed capacity run](../../../validation/clustered-filesystem/README.md#follower-replay-capacity)
 cannot recover the last acknowledged bytes, a lost refusal charges twice,
 or the reclaimable control stalls during its 70 offline edits. Also cut

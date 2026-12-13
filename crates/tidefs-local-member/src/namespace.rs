@@ -90,6 +90,11 @@ pub(super) struct Filesystem {
     inodes: Inodes,
 }
 impl Filesystem {
+    pub(super) fn voter_live_frames(&self) -> u64 {
+        // Catalog, allocator, lifecycle, manifest, names and inode table.
+        // Hard links share one data frame per inode, even for empty files.
+        6 + self.inodes.len() as u64
+    }
     pub(super) fn inventory(&self) -> DatasetInventory {
         filesystem_usage::inventory(self)
     }

@@ -338,30 +338,28 @@ pub struct FilesystemVoterMember {
 }
 
 enum FilesystemOwner {
-    Pending(Box<PendingTakeover>),
+    // Selected graph size from this same verified walk. Takeover keeps
+    // its leaves and can add one allocator to the two retained views.
+    Pending(Box<PendingTakeover>, u64),
     Active(Box<LocalPool>),
 }
 
-fn reclaimable_edit_space(
+fn unmarked_prefix(
     member: &MemberReader,
     roots: &crate::root::RetainedRoots,
     frontier: u64,
-    takeover_holes: u64,
-    frames: u64,
-) -> Result<(), Error> {
+) -> Result<u64, Error> {
     let mut retained = Retained::default();
     let (view, _) = member.walk_marked(roots, CatalogUse::VerifyFilesystemBinding, &mut retained)?;
     if view.first_free != frontier {
         return Err(Error::InvalidAllocation);
     }
     let used = retained.places.range(..frontier).count() as u64;
-    let prefix = frontier.checked_sub(LABEL_AREA_BYTES).ok_or(Error::InvalidAllocation)? / BLOCK;
-    // Takeover may add one live allocator to the mark. Do not promise
-    // anything from an abandoned window or count a retired witness twice.
-    if prefix.saturating_sub(used) < frames + takeover_holes {
-        return Err(Error::NoSpace);
-    }
-    Ok(())
+    let prefix = frontier
+        .checked_sub(LABEL_AREA_BYTES)
+        .ok_or(Error::InvalidAllocation)?
+        / BLOCK;
+    prefix.checked_sub(used).ok_or(Error::InvalidAllocation)
 }
 
 impl PendingTakeover {
@@ -419,7 +417,7 @@ impl FilesystemVoterMember {
         prefix: impl FnOnce(u64) -> Result<FilesystemApplyCursor, Error>,
     ) -> Result<Self, Error> {
         let reader = MemberReader::open_filesystem_custody(path, member, true)?;
-        let (pending, selected) = PendingTakeover::inspect_using(
+        let (pending, (selected, live)) = PendingTakeover::inspect_using(
             reader,
             0.into(),
             CatalogUse::VerifyFilesystemBinding,
@@ -432,7 +430,10 @@ impl FilesystemVoterMember {
                     return Err(Error::FilesystemBindingMismatch);
                 }
                 selected.check(view)?;
-                Ok(selected)
+                let Some(Dataset::Filesystem(fs)) = view.catalog.get(&expected.dataset.0) else {
+                    return Err(Error::FilesystemBindingMismatch);
+                };
+                Ok((selected, fs.voter_live_frames()))
             },
         )?;
         let mut pending = pending;
@@ -440,7 +441,7 @@ impl FilesystemVoterMember {
             &pending.member, selected.binding, pending.first_free,
         )?);
         Ok(Self {
-            owner: Some(FilesystemOwner::Pending(Box::new(pending))),
+            owner: Some(FilesystemOwner::Pending(Box::new(pending), live)),
             selected,
         })
     }
@@ -449,10 +450,10 @@ impl FilesystemVoterMember {
         self.selected.cursor
     }
 
-    /// Only for a pristine journal. Withhold two interruptions from the
-    /// append-only offer. Reclaimable voters have no lifetime append limit.
+    /// Only for a pristine journal. A reclaimable voter needs no lifetime
+    /// limit only if it can keep both views while staging a full batch.
     pub fn enrollment_limit(&self) -> Result<([u8; 32], Option<u64>), Error> {
-        let Some(FilesystemOwner::Pending(pending)) = self.owner.as_ref() else {
+        let Some(FilesystemOwner::Pending(pending, live)) = self.owner.as_ref() else {
             return Err(Error::FilesystemBindingMismatch);
         };
         let window = pending
@@ -472,7 +473,20 @@ impl FilesystemVoterMember {
                     .ok_or(Error::InvalidAllocation)?;
                 Some(crate::filesystem_window::two_cut_offer(bytes / BLOCK))
             }
-            crate::MemberFormat::Reclaimable => None,
+            crate::MemberFormat::Reclaimable => {
+                let prefix = (pending.first_free - LABEL_AREA_BYTES) / BLOCK;
+                let arena = (pending.member.layout.backup() - LABEL_AREA_BYTES) / BLOCK;
+                let batch = Self::FILE_EDIT_FRAMES.max(Self::rename_frames(true));
+                // No edit creates an inode. At most one batch separates
+                // retained views. Leave a prefix hole for cold takeover,
+                // even if the seal has already reached the end of the arena.
+                if prefix < live + batch + 1 {
+                    Some(0)
+                } else {
+                    let spare = arena - live;
+                    (spare < 2 * batch).then_some(spare)
+                }
+            }
             _ => return Err(Error::UnsupportedBacking),
         };
         Ok((self.selected.binding.journal, limit))
@@ -485,8 +499,10 @@ impl FilesystemVoterMember {
         if self.cursor() != expected {
             return Err(Error::FilesystemBindingMismatch);
         }
-        if let FilesystemOwner::Pending(pending) =
-            self.owner.as_mut().ok_or(Error::FilesystemBindingMismatch)?
+        if let FilesystemOwner::Pending(pending, _) = self
+            .owner
+            .as_mut()
+            .ok_or(Error::FilesystemBindingMismatch)?
         {
             if pending.scanned.missing_copies() != Some(0) {
                 pending.repair_filesystem_replay(self.selected)?;
@@ -509,7 +525,7 @@ impl FilesystemVoterMember {
 
     fn take_owner(&mut self, edit_frames: u64) -> Result<Box<LocalPool>, Error> {
         match self.owner.take().ok_or(Error::FilesystemBindingMismatch)? {
-            FilesystemOwner::Pending(mut pending) => {
+            FilesystemOwner::Pending(mut pending, _) => {
                 // The cold member has already been matched to this exact
                 // committed prefix. A reclaiming takeover needs both mirrors
                 // before it can choose its allocator slot within the prefix.
@@ -638,7 +654,7 @@ impl FilesystemVoterMember {
             .as_ref()
             .ok_or(Error::FilesystemBindingMismatch)?
         {
-            FilesystemOwner::Pending(pending) => &pending.member,
+            FilesystemOwner::Pending(pending, _) => &pending.member,
             FilesystemOwner::Active(owner) => {
                 owner.member.require_writer()?;
                 owner.member.reader()
@@ -685,11 +701,13 @@ impl FilesystemVoterMember {
                 Err(Error::NoSpace) if owner.format() == crate::MemberFormat::Reclaimable => {
                     let reader = owner.member.reader();
                     let roots = reader.retained_roots(0)?;
-                    reclaimable_edit_space(reader, &roots, owner.member.next, 0, frames)
+                    // The batch takes unmarked slots first and appends the rest.
+                    let holes = unmarked_prefix(reader, &roots, owner.member.next)?;
+                    owner.reserve(frames.saturating_sub(holes))
                 }
                 result => result,
             },
-            FilesystemOwner::Pending(pending) => {
+            FilesystemOwner::Pending(pending, live) => {
                 let window = pending.filesystem_window.as_ref().ok_or(Error::InvalidAllocation)?;
                 let space = takeover_budget(
                     pending.first_free,
@@ -701,10 +719,19 @@ impl FilesystemVoterMember {
                     return Ok(());
                 }
                 if pending.member.format() == crate::MemberFormat::Reclaimable {
-                    return reclaimable_edit_space(
-                        &pending.member, &pending.scanned, pending.first_free,
-                        u64::from(space.post_takeover_append_bytes.is_none()), frames,
-                    );
+                    // Only the allocator must fit before the new frontier
+                    // makes abandoned space available to the first edit.
+                    if space.post_takeover_append_bytes.is_none()
+                        && unmarked_prefix(&pending.member, &pending.scanned, pending.first_free)?
+                            == 0
+                    {
+                        return Err(Error::NoSpace);
+                    }
+                    let arena = (pending.member.layout.backup() - LABEL_AREA_BYTES) / BLOCK;
+                    let extra = u64::from(window.cold_start() > pending.first_free);
+                    if frames <= arena.saturating_sub(live + extra) {
+                        return Ok(());
+                    }
                 }
                 Err(Error::NoSpace)
             }
