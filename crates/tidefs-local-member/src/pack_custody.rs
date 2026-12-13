@@ -3,6 +3,13 @@ use crate::Error;
 use std::sync::{Arc, atomic::{AtomicU64, Ordering::Relaxed}};
 
 #[derive(Debug)]
+pub(super) struct Lease {
+    pub(super) _attachment: Option<Charge>,
+    #[cfg(target_os = "linux")]
+    pub(super) _node: Option<std::fs::File>,
+}
+
+#[derive(Debug)]
 pub(super) struct Budget {
     limit: u64,
     used: AtomicU64,

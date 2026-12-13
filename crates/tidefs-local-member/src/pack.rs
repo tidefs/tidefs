@@ -15,6 +15,9 @@ use tidefs_canonical_frame::verify;
 mod retire;
 #[path = "pack_custody.rs"]
 mod custody;
+#[cfg(target_os = "linux")]
+#[path = "pack_node_custody.rs"]
+mod node_custody;
 pub use retire::Retirement;
 use retire::{PackPin, Pending};
 use std::sync::{Arc, Mutex};
@@ -75,6 +78,8 @@ pub struct PackDirectory {
     reaper: Mutex<()>,
     pid: u32,
     custody: Option<Arc<custody::Budget>>,
+    #[cfg(target_os = "linux")]
+    node_custody: Option<node_custody::Budget>,
     #[cfg(target_os = "linux")]
     quota: Option<PackQuotaIdentity>,
     #[cfg(target_os = "linux")]
@@ -341,6 +346,8 @@ impl PackDirectory {
             pid: std::process::id(),
             custody: None,
             #[cfg(target_os = "linux")]
+            node_custody: None,
+            #[cfg(target_os = "linux")]
             quota: None,
             #[cfg(target_os = "linux")]
             quota_ceilings: None,
@@ -361,6 +368,21 @@ impl PackDirectory {
 
     pub(crate) fn peak_custody_bytes(&self) -> u64 {
         self.custody.as_ref().map_or(0, |budget| budget.peak())
+    }
+
+    /// Join the configured node pack custody limit before opening the member.
+    /// A missing policy leaves the previously configured attachment limit in force.
+    #[cfg(target_os = "linux")]
+    pub fn with_host_custody(mut self) -> Result<Self, Error> {
+        self.node_custody = node_custody::Budget::open()?;
+        Ok(self)
+    }
+
+    pub(crate) fn has_node_custody(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        { self.node_custody.is_some() }
+        #[cfg(not(target_os = "linux"))]
+        { false }
     }
 
     /// Check the marked owner, quota IDs and optional ceilings on the same
@@ -534,7 +556,11 @@ impl PackDirectory {
         let bytes = (u64::from(count) + 1) * BLOCK;
         // Declare the lease before opening any FD. Before linking, unwind
         // closes all staging FDs before returning these bytes.
-        let charge = self.custody.as_ref().map(|budget| budget.reserve(bytes)).transpose()?;
+        let charge = custody::Lease {
+            _attachment: self.custody.as_ref().map(|budget| budget.reserve(bytes)).transpose()?,
+            #[cfg(target_os = "linux")]
+            _node: self.node_custody.as_ref().map(|budget| budget.reserve(bytes)).transpose()?,
+        };
         let mut nonce = [0; 16];
         File::open("/dev/urandom")?.read_exact(&mut nonce)?;
         let h = crate::pack_header::encode(pool, nonce, frames)?;

@@ -42,6 +42,33 @@ Local Close Scope string_scope.
 Print Assumptions custody_admitted_total.
 Print Assumptions custody_release_exact.
 
+Definition node_custody_fits start pages limit :=
+  Nat.leb pages (limit - start).
+
+Theorem node_custody_bounded start pages limit :
+  0 < pages -> node_custody_fits start pages limit = true -> start + pages <= limit.
+Proof. unfold node_custody_fits. intros positive fits. apply Nat.leb_le in fits. lia. Qed.
+
+(* The kernel grants only disjoint ranges. This inductive accounting assumes
+   the range starts are ordered; holes are allowed and consume no credit. *)
+Inductive node_ranges : nat -> nat -> list (nat * nat) -> Prop :=
+| empty_ranges first limit : first <= limit -> node_ranges first limit []
+| more_ranges first limit start pages rest :
+    first <= start -> node_ranges (start + pages) limit rest ->
+    node_ranges first limit ((start, pages) :: rest).
+
+Theorem node_ranges_fit first limit rows :
+  node_ranges first limit rows ->
+  first + fold_right (fun row total => snd row + total) 0 rows <= limit.
+Proof. intros ranges. induction ranges; simpl; lia. Qed.
+
+Local Open Scope string_scope.
+Redirect "pack_node_custody_fits" Eval vm_compute in
+  "pages <= limit.saturating_sub(start)".
+Local Close Scope string_scope.
+Print Assumptions node_custody_bounded.
+Print Assumptions node_ranges_fit.
+
 (* An interrupted read supplies no header evidence. The follow worker retries
    inspection of the same queued inode, not the unlink. The subsequent
    complete header observation must still pass the ordinary identity gate. *)
