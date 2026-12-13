@@ -14678,6 +14678,9 @@ retirement into the overwrite. The mounted cuts recovered both edits
 under their shared selector. Arena still misses the OpenZFS target:
 31.77 vs. 42.21 MiB/s with one client and 39.91 vs. 64.89 MiB/s with two.
 Its p95 is higher in both cases. Keep the runtime off master.
+The [ready-pair experiment](../validation/mounted-overwrite-arena/COMPARISON.md#ready-pair-experiment-keep-separate)
+saved only two of 384 publications per traced two-client run. Leave it on
+its experiment branch and measure the remaining single-write stages.
 
 **Design first: qualify one complete mounted overwrite and reuse cycle.**
 The [overwrite design](design/foreground-storage-redesign.md#specify-the-complete-overwrite-and-reuse-cycle)

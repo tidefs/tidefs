@@ -233,3 +233,56 @@ recovery until another protocol has its own proof and fault tests.
 | Folded trace SHA-256 | `16b72124143994b89c9e4d8192f3015a1a4d21afb749a11b2753884568c6ff72` |
 | Uninstrumented comparison SHA-256 | `d5a5f187d18ac3f9bf7fb38278d33a5dbcd5ddde654749533f7b2ea234edcf5f` |
 | Mounted and component transcript SHA-256 | `5899f06082372a2172547a54bb285f0ab4da298cb26089b0d47adef39ce67163` |
+
+## Ready-pair experiment: keep separate
+
+Publishing two completed placements under one selector is possible. It
+saved too few publications in this workload to justify changing the
+working runtime. The experiment is on `experiment/arena-ready-pair`.
+
+The owner grouped up to two independently funded overwrites only when it
+had collected both host completions. It did not wait for another writer.
+The publisher verified both bodies before advancing either normal selector
+copy. The mounted test held the owner until both host completions were
+ready, then killed it after the witness or after the first normal copy.
+Reopen recovered neither overwrite after the witness cut and both after
+the one-normal cut. These are process cuts, not power-loss tests.
+
+In each of three diagnostic runs with two clients, 384 overwrites took
+382 publications: only two publications contained a pair. With one client,
+192 overwrites still took 192 publications. The diagnostic interposer
+counts edits by comparing the before and after rows of the two-file logical
+leaf. It performs extra reads; the uninstrumented two-client Arena runs
+used 798, 770 and 764 device flushes, versus 800 before grouping. Device
+flush counts show run-to-run variation and do not determine exact pair
+counts in the uninstrumented runs.
+
+All 24 uninstrumented arms completed and verified the live and retained
+bytes. The experiment missed both OpenZFS targets, and the timing variation
+does not support attributing a speedup or a regression to grouping.
+
+| Clients | Arm | Median MiB/s | Median p95 (ms) | MiB/s by round | p95 (ms) by round |
+| ---: | --- | ---: | ---: | --- | --- |
+| 1 | arena | 32.16 | 4.84 | 33.81, 32.16, 31.91 | 4.73, 5.03, 4.84 |
+| 1 | stock | 6.00 | 50.83 | 6.07, 6.00, 5.71 | 50.83, 50.55, 51.76 |
+| 1 | zfs | 43.68 | 3.90 | 43.68, 45.69, 41.41 | 3.90, 3.02, 4.19 |
+| 1 | zfs-sync | 44.33 | 3.11 | 45.65, 42.62, 44.33 | 2.98, 4.17, 3.11 |
+| 2 | arena | 33.01 | 8.80 | 41.11, 33.01, 32.34 | 6.83, 8.80, 9.10 |
+| 2 | stock | 8.40 | 70.99 | 9.87, 8.40, 7.49 | 62.12, 70.99, 82.50 |
+| 2 | zfs | 53.45 | 5.93 | 66.26, 52.14, 53.45 | 4.19, 5.93, 6.14 |
+| 2 | zfs-sync | 53.40 | 6.74 | 60.90, 49.04, 53.40 | 6.74, 7.49, 5.72 |
+
+Do not add a coalescing delay to this path on the strength of the trial.
+Keep the two-barrier selector and exact verification. First measure the
+single-client time from FUSE ingress to host completion, then from publisher
+submission through preparation, both barriers and the caller reply. The
+current trace observes only the barriers and the interval between them.
+
+| Item | Pin |
+| --- | --- |
+| Working runtime | `bc5455c80171f44cb3a8430721d2a7076141aa1c` |
+| Ready-pair experiment and cut tests | `12e264b1cd2b99e3942808a086d1c47d18842e1e` |
+| Benchmark mount binary SHA-256 | `344c5cba634e72df5ae7aa79dd22653b1d0ca4efe46064259d72b86b5cc7e638` |
+| Focused Linux tests and mounted cuts SHA-256 | `1536b0ee0ee803efc2a10ff5f1efb25009296bb57eeea5a6679d4a5fafe09d83` |
+| Diagnostic trace SHA-256 | `bbf55ee6200fe03e4b01ea5a686bcdb0fa811566ab2aa9d9598158faaa194dc4` |
+| Uninstrumented comparison SHA-256 | `320f2271d2ea0c8d06e34c99a27778bc2fa07e423f0ab8a6bafeeed38a4dbc1b` |
