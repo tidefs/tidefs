@@ -856,6 +856,9 @@ qualification programs. Extend the linked fixtures where a case is missing.
     with the general reduction on the same inputs. Require identical
     errors and maximum, and count extra passes against the import budget.
     The earlier buffer-only experiment remains unshipped.
+    **Taken — session six:** check guest page reclaim and per-member reads
+    at 1 and 2 GiB on copies of the same exported pair. Diagnostics only;
+    no receipt collector, runtime or readiness rule change.
 - **Clustered:** extend [mounted recovery](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
   and [block recovery](../validation/clustered-ublk-cut/README.md) with the
   same data, policy, transition and fault oracle, plus minority refusal,
