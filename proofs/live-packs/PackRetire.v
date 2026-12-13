@@ -368,20 +368,26 @@ Print Assumptions linked_read_pin_survives_failed_verification.
 Print Assumptions readonly_unlink_keeps_candidate.
 Print Assumptions retry_unlink_still_checks_current_inode.
 
-(* The directory marker check applies to a new unlink, not to the sync
-   of an unlink already issued. The observation does not fence marker edits. *)
+(* The marker and the original inode's charge must both match before
+   a new unlink. Sync can settle an unlink that already happened. These
+   checks observe the quota policy; they do not fence external edits. *)
 Inductive retirement_effect := NoEdit | UnlinkThenSync | SyncOnly.
-Definition retirement_effect_for (unlinked exact same_owner : bool) :=
+Definition retirement_effect_for (unlinked exact same_owner same_charge : bool) :=
   if unlinked then SyncOnly
-  else if exact && same_owner then UnlinkThenSync else NoEdit.
+  else if exact && same_owner && same_charge then UnlinkThenSync else NoEdit.
 
-Theorem changed_owner_issues_no_unlink exact :
-  retirement_effect_for false exact false = NoEdit.
+Theorem changed_owner_issues_no_unlink exact charge :
+  retirement_effect_for false exact false charge = NoEdit.
 Proof. destruct exact; reflexivity. Qed.
 
-Theorem post_unlink_retry_edits_no_name exact same_owner :
-  retirement_effect_for true exact same_owner = SyncOnly.
+Theorem changed_charge_issues_no_unlink exact owner :
+  retirement_effect_for false exact owner false = NoEdit.
+Proof. destruct exact, owner; reflexivity. Qed.
+
+Theorem post_unlink_retry_edits_no_name exact same_owner same_charge :
+  retirement_effect_for true exact same_owner same_charge = SyncOnly.
 Proof. reflexivity. Qed.
 
 Print Assumptions changed_owner_issues_no_unlink.
+Print Assumptions changed_charge_issues_no_unlink.
 Print Assumptions post_unlink_retry_edits_no_name.

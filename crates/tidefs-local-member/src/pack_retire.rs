@@ -132,10 +132,15 @@ impl PackDirectory {
             if !include!("pack_unlink.in") {
                 return Ok(Retirement::Refused);
             }
-            // The marker is part of the admission for a new unlink. A retry
-            // after unlink only syncs the completed edit.
+            // A new unlink must still belong to the admitted quota owner.
+            // After unlink, retry only the directory sync.
             #[cfg(target_os = "linux")]
-            self.check_directory_owner()?;
+            {
+                self.check_directory_owner()?;
+                if let Some(expected) = self.quota {
+                    expected.check(&c.file, false)?;
+                }
+            }
             unlinkat(&self.dir, name, AtFlags::empty()).map_err(|error| match error {
                 rustix::io::Errno::ROFS => Error::ReadOnlyPackUnlink(error.into()),
                 _ => io::Error::from(error).into(),
