@@ -725,6 +725,12 @@ exact ticket without resetting its activation marker or attaching a device.
 A third writer reads both old blocks, syncs and reads back a third, and
 commits its grant return.
 
+Add `--cancel-after-expiry` to restart the voters and the stopped writer
+past the original writer leaf’s expiry, with the original voter journals
+and sealed deployment. The original leaf, wrong key, wrong role, and
+wrong CA are refused. Status and exact cancellation succeed with the
+current same-key holder leaf and a live majority.
+
 ## Retire a drained holder
 
 After the holder has returned its grant and withdrawn any queued writer

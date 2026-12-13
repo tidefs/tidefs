@@ -34,26 +34,36 @@ struct Cred {
     key: PrivateKeyDer<'static>,
 }
 fn credentials() -> (RootCertStore, [Cred; 11], CertificateDer<'static>) {
+    let (roots, creds, ca, _) = make_credentials(false);
+    (roots, creds, ca)
+}
+fn make_credentials(reissue_writer: bool) -> (RootCertStore, [Cred; 11], CertificateDer<'static>, Option<CertificateDer<'static>>) {
     let key = KeyPair::generate().unwrap();
     let mut cp = CertificateParams::default();
     cp.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let ca = cp.self_signed(&key).unwrap();
     let mut roots = RootCertStore::empty();
     roots.add(ca.der().clone()).unwrap();
-    let creds = std::array::from_fn(|_| {
+    let mut reissued = None;
+    let creds = std::array::from_fn(|i| {
         let k = KeyPair::generate().unwrap();
         let mut p = CertificateParams::new(vec!["localhost".into()]).unwrap();
         p.extended_key_usages = vec![
             ExtendedKeyUsagePurpose::ClientAuth,
             ExtendedKeyUsagePurpose::ServerAuth,
         ];
+        if reissue_writer && i == 3 {
+            let mut client = p.clone();
+            client.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+            reissued = Some(client.signed_by(&k, &ca, &key).unwrap().der().clone());
+        }
         let cert = p.signed_by(&k, &ca, &key).unwrap();
         Cred {
             cert: cert.der().clone(),
             key: PrivatePkcs8KeyDer::from(k.serialize_der()).into(),
         }
     });
-    (roots, creds, ca.der().clone())
+    (roots, creds, ca.der().clone(), reissued)
 }
 // Independent sender and receiver decisions. Successful flush is intentionally
 // insufficient; assert the actual holder outcome (or refusal) on the other end.

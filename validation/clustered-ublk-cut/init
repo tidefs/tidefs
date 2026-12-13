@@ -942,9 +942,10 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         socket_identity() { if [ -S "$socket" ]; then busybox stat -c '%i' "$socket"; fi; }
         original_socket=$(socket_identity) || fail 'unreadable original socket identity'
         cancel_ticket() { tidefsctl cluster volume-cancel-writer-ticket --deployment /deployment.toml \
-            --holder "$1" --private-key /cert/writer.key --ticket "$2"; }
+            --holder "$1" --private-key /cert/writer.key --ticket "$2" ${ticket_certificate:+--holder-certificate "$ticket_certificate"}; }
         own_status() { tidefsctl cluster volume-status --deployment /deployment.toml \
-            --holder "$writer_holder" --private-key /cert/writer.key --json; }
+            --holder "$writer_holder" --private-key /cert/writer.key --json "$@"; }
+        recovery_status() { own_status ${ticket_certificate:+--holder-certificate "$ticket_certificate"}; }
         if [ "$mode" = check-abandoned-ticket ]; then
             grant_view CUT-AFTER-ABANDONED-WAITER
             grep -Fq '"grants":[]' /cache-grants.log || fail 'waiter or old writer still has a grant'
@@ -975,18 +976,41 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             [ "$#" = 1 ] && [ -f "$1" ] || fail 'missing original activation marker'
             marker=$1
             original_marker=$(busybox stat -c '%i' "$marker") || fail 'unreadable marker identity'
+            if [ "$cancel_after_expiry" = 1 ]; then
+                [ -n "$test_expiry" ] || fail 'waiter did not boot in the expiry window'
+                rc=0
+                own_status >/status.log 2>&1 || rc=$?
+                cat /status.log
+                [ "$rc" = 1 ] && grep -iq 'certificate expired' /status.log || fail 'expired writer status accepted'
+                echo 'CUT-EXPIRED-TICKET-ORIGINAL-REFUSED'
+                ticket_certificate=/cert/ticket-current.der
+            fi
             echo 'CUT-TICKET-RECOVERY-ARM'
             [ ! -e /holder.log ] || fail 'old writer log survived the cut'
             IFS= read -r action </dev/ttyS0 && [ "$action" = MINORITY ] || fail 'missing minority status test'
             rc=0
-            own_status >/status.log 2>&1 || rc=$?
+            recovery_status >/status.log 2>&1 || rc=$?
             cat /status.log
             [ "$rc" = 2 ] && grep -Fq '"status":"unknown"' /status.log &&
                 ! grep -Eq '"own_pending_writer_ticket"|"grants"' /status.log || fail 'minority reported a reservation view'
             echo 'CUT-TICKET-MINORITY'
             IFS= read -r action </dev/ttyS0 && [ "$action" = MAJORITY ] || fail 'missing majority status test'
+            if [ "$cancel_after_expiry" = 1 ]; then
+                for rejected in expired wrong-key wrong-role wrong-ca; do
+                    rc=0
+                    own_status --holder-certificate "/cert/ticket-$rejected.der" >/status.log 2>&1 || rc=$?
+                    cat /status.log
+                    [ "$rc" = 1 ] || fail "writer status accepted $rejected reissue"
+                    case "$rejected" in
+                        expired) grep -iq 'certificate expired' /status.log || fail 'wrong original DER refusal';;
+                        wrong-key|wrong-role) grep -Fq 'does not match the enrolled holder identity' /status.log || fail 'wrong identity refusal';;
+                        wrong-ca) grep -iEq 'unknown.?issuer|unknown issuer' /status.log || fail 'wrong issuer refusal';;
+                    esac
+                done
+                echo 'CUT-EXPIRED-TICKET-WRONG-IDENTITIES-REFUSED'
+            fi
             i=0
-            until own_status >/status.log 2>&1; do
+            until recovery_status >/status.log 2>&1; do
                 i=$((i+1)); [ "$i" -lt 12 ] || { cat /status.log; fail 'no restored majority'; }
                 sleep 1
             done
@@ -994,6 +1018,16 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             grep -Fq '"grants":[]' /status.log || fail 'unexpected granted writer'
             ticket=$(sed -n 's/.*"own_pending_writer_ticket":\([1-9][0-9]*\)[,}].*/\1/p' /status.log)
             case "$ticket" in ''|*[!0-9]*) fail 'confirmed status cannot recover the lost ticket';; esac
+            if [ "$cancel_after_expiry" = 1 ]; then
+                rc=0
+                (ticket_certificate=; cancel_ticket "$writer_holder" "$ticket") >/ticket.log 2>&1 || rc=$?
+                cat /ticket.log
+                [ "$rc" = 1 ] && grep -iq 'certificate expired' /ticket.log || fail 'expired leaf cancelled ticket'
+                rc=0
+                (ticket_certificate=/cert/ticket-wrong-key.der; cancel_ticket "$writer_holder" "$ticket") >/ticket.log 2>&1 || rc=$?
+                cat /ticket.log
+                [ "$rc" = 1 ] && grep -Fq 'does not match the enrolled holder identity' /ticket.log || fail 'wrong key cancelled ticket'
+            fi
             echo "CUT-DISCOVERED-WRITER-TICKET $ticket"
             IFS= read -r action </dev/ttyS0 && [ "$action" = CANCEL-MINORITY ] || fail 'missing minority cancellation test'
             rc=0
@@ -1003,7 +1037,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             echo 'CUT-TICKET-CANCEL-MINORITY'
             IFS= read -r action </dev/ttyS0 && [ "$action" = CANCEL-MAJORITY ] || fail 'missing majority cancellation test'
             i=0
-            until own_status >/status.log 2>&1; do
+            until recovery_status >/status.log 2>&1; do
                 i=$((i+1)); [ "$i" -lt 12 ] || { cat /status.log; fail 'no majority before cancellation'; }
                 sleep 1
             done
@@ -1020,7 +1054,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 grep -Fq "writer ticket $ticket cancellation confirmed" /ticket.log &&
                     grep -Fq 'no grant returned' /ticket.log || fail 'wrong cancellation receipt'
             done
-            own_status >/status.log 2>&1 && grep -Fq '"own_pending_writer_ticket":null' /status.log &&
+            recovery_status >/status.log 2>&1 && grep -Fq '"own_pending_writer_ticket":null' /status.log &&
                 grep -Fq '"grants":[]' /status.log || { cat /status.log; fail 'cancellation did not clear the pending view'; }
             [ -f "$marker" ] && [ "$(busybox stat -c '%i' "$marker")" = "$original_marker" ] ||
                 fail 'recovery replaced the activation marker'

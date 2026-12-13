@@ -207,7 +207,7 @@ def stage(opts, report, tmp):
     learner = opts.block_learner or opts.block_replace
     operator = opts.cancel_writer_ticket or opts.maintenance_hold or opts.operator_expiry or opts.credential_preflight or learner
     expiring_leaf = ({'source': 'r1', 'sink': 'r2'}[opts.source_route_expiry] if opts.source_route_expiry else
-                     'w3' if opts.holder_expiry else 'w1' if opts.return_reissue else 'r2' if opts.reader_return_reissue else 'r1' if opts.source_return_reissue else 'o1' if opts.operator_expiry else
+                     'w2' if opts.cancel_after_expiry else 'w3' if opts.holder_expiry else 'w1' if opts.return_reissue else 'r2' if opts.reader_return_reissue else 'r1' if opts.source_return_reissue else 'o1' if opts.operator_expiry else
                      'v3' if opts.consensus_expiry or opts.credential_preflight or opts.live_consensus_expiry else
                      'v1' if opts.live_consensus_leader_expiry else 's3' if opts.service_expiry else
                      's1' if opts.live_service_expiry or opts.client_service_expiry or opts.service_reissue else
@@ -280,6 +280,21 @@ def stage(opts, report, tmp):
             quiet(opts.cli, 'cluster', 'volume-credentials', 'issue', offline / f'promoted-{name}',
                   '--ca', ca, '--request', offline / f'{request}.request.der',
                   '--role', usage, '--name', name_on_cert, '--days', '4')
+
+    if opts.cancel_after_expiry:
+        offline = certs / 'offline'
+        other_ca = offline / 'ticket-foreign-ca'
+        quiet(opts.cli, 'cluster', 'volume-credentials', 'init-ca', other_ca,
+              '--name', 'Untrusted test issuer', '--days', '7')
+        for name, request, role, ca in (
+                ('current', 'w2', 'holder', offline / 'ca'),
+                ('wrong-key', 'w3', 'holder', offline / 'ca'),
+                ('wrong-role', 'w2', 'operator', offline / 'ca'),
+                ('wrong-ca', 'w2', 'holder', other_ca)):
+            quiet(opts.cli, 'cluster', 'volume-credentials', 'issue', offline / f'ticket-{name}',
+                  '--ca', ca, '--request', offline / f'{request}.request.der',
+                  '--role', role, '--days', '4')
+            shutil.copyfile(offline / f'ticket-{name}' / 'leaf.der', certs / f'ticket-{name}.der')
 
     if opts.operator_expiry:
         offline = certs / 'offline'
@@ -381,6 +396,10 @@ def stage(opts, report, tmp):
                 (role / 'reordered.toml').write_text('[[holders]]'.join([prefix, *reversed(holders)]))
         else:
             stage_key(f'w{slot - 3}', role / 'cert/writer.key')
+        if opts.cancel_after_expiry and slot == 5:
+            for name in ('current', 'wrong-key', 'wrong-role', 'wrong-ca'):
+                shutil.copyfile(certs / f'ticket-{name}.der', role / f'cert/ticket-{name}.der')
+            shutil.copyfile(certs / 'w2.der', role / 'cert/ticket-expired.der')
         if (opts.return_reissue and slot == 4) or (opts.reader_return_reissue and slot == 6):
             for name in ('return-current', 'return-other-key', 'return-other-role'):
                 shutil.copyfile(certs / f'{name}.der', role / f'cert/{name}.der')
@@ -427,6 +446,7 @@ def stage(opts, report, tmp):
                                       f'service_reissue={int(opts.service_reissue)}\n'
                                       f'client_service_expiry={int(opts.client_service_expiry)}\n'
                                       f'return_renewal={int(opts.return_renewal)}\n'
+                                      f'cancel_after_expiry={int(opts.cancel_after_expiry)}\n'
                                       f'return_reissue={int(opts.return_reissue)}\n'
                                       f'reader_return_reissue={int(opts.reader_return_reissue)}\n'
                                       f'source_return_reissue={int(opts.source_return_reissue)}\n'
@@ -1179,7 +1199,7 @@ def writer_handoff(lab, elected):
     print('PASS: successor waited for live writer retirement and committed return before exact I/O', flush=True)
 
 
-def cancel_writer_ticket(lab, votes, elected):
+def cancel_writer_ticket(lab, votes, elected, expiry_window):
     owner, waiter, successor = 4, 5, 6
 
     def send(slot, command):
@@ -1216,11 +1236,26 @@ def cancel_writer_ticket(lab, votes, elected):
              lambda: successor not in lab.vm, 30, holders=(successor,))
     require(lab.has(successor, 'CUT-FOREIGN-TICKET-REFUSED'), 'foreign ticket refusal missing')
 
+    if lab.opts.cancel_after_expiry:
+        # Every service must verify the live leaf under the post-expiry clock.
+        for slot in votes:
+            lab.take_down(slot, cut=True)
+        lab.guest_expiry_window = expiry_window
+        for slot in votes:
+            lab.spawn(slot, 'reopen')
+        lab.wait('all three original journals reopen after writer expiry',
+                 lambda: all(lab.has(s, 'holder service on') and lab.has(s, 'CUT-EXPIRY-CLOCK') for s in votes) and
+                 any(lab.has(s, 'confirmed a fresh majority') for s in votes), 90)
+        elected = next(s for s in votes if lab.has(s, 'confirmed a fresh majority'))
+
     # Keep one service reachable but withhold all its other voting peers.
     lab.isolated_voters.update(set(votes) - {elected})
     lab.spawn(waiter, 'cancel-writer-ticket')
     lab.wait('same stopped incarnation is available for recovery, without admission',
              lambda: lab.has(waiter, 'CUT-TICKET-RECOVERY-ARM'), 30)
+    if lab.opts.cancel_after_expiry:
+        require(lab.has(waiter, 'CUT-EXPIRED-TICKET-ORIGINAL-REFUSED'),
+                'no expired original refusal')
     send(waiter, 'MINORITY')
     lab.wait('minority cannot report its pending ticket', lambda: lab.has(waiter, 'CUT-TICKET-MINORITY'), 35)
     require(all(lab.dropped_isolated[elected, peer] for peer in lab.isolated_voters),
@@ -1229,6 +1264,9 @@ def cancel_writer_ticket(lab, votes, elected):
     send(waiter, 'MAJORITY')
     lab.wait('exact ticket discovered without the old log',
              lambda: lab.has(waiter, f'CUT-DISCOVERED-WRITER-TICKET {ticket}'), 30)
+    if lab.opts.cancel_after_expiry:
+        require(lab.has(waiter, 'CUT-EXPIRED-TICKET-WRONG-IDENTITIES-REFUSED'),
+                'recovery credentials were not tested before inspecting the ticket')
     observed = [line for line in lab.lines[waiter] if line.startswith('{') and
                 '"own_pending_writer_ticket":' in line]
     require(len(observed) == 1, 'no confirmed own-ticket view')
@@ -2679,7 +2717,7 @@ def run(opts, tmp, expiry_window):
             minority_write(lab, votes, leader, original_leader)
             return
         if opts.cancel_writer_ticket:
-            cancel_writer_ticket(lab, votes, original_leader)
+            cancel_writer_ticket(lab, votes, original_leader, expiry_window)
             return
         if opts.writer_handoff or opts.planned_recall:
             writer_handoff(lab, original_leader)
@@ -3743,6 +3781,8 @@ def main():
     parser.add_argument('--writer-handoff', action='store_true', help='recall a live writer with a retained Linux opener')
     parser.add_argument('--cancel-writer-ticket', action='store_true',
                         help='recover the exact abandoned writer ticket after the waiter kernel is killed')
+    parser.add_argument('--cancel-after-expiry', action='store_true',
+                        help='with --cancel-writer-ticket, advance all recovery kernels past the original writer leaf')
     parser.add_argument('--cache-return-check', action='store_true',
                         help='check managed cache drain before a handoff, and no return on failed drain')
     parser.add_argument('--recall-cache', choices=('released', 'held'),
@@ -3958,8 +3998,11 @@ def main():
     if opts.writer_handoff or opts.planned_recall or opts.writer_machine_cut or opts.cancel_writer_ticket:
         selected = next(name for name in ('writer_handoff', 'planned_recall', 'writer_machine_cut', 'cancel_writer_ticket')
                         if getattr(opts, name))
+        allowed = {selected}
+        if selected == 'cancel_writer_ticket':
+            allowed.add('cancel_after_expiry')
         conflicting = {name for name, value in vars(opts).items()
-                       if type(value) is bool and value and name != selected}
+                       if type(value) is bool and value and name not in allowed}
         require(opts.blocks == 2 and not conflicting and opts.reader_host_ram == 'none' and
                 opts.reader_cache_frames is None and (not (opts.planned_recall or opts.writer_machine_cut or opts.cancel_writer_ticket) or not opts.rxe_root),
                 f'--{selected.replace("_", "-")} requires --blocks 2 without other scenarios')
@@ -3973,6 +4016,11 @@ def main():
                                             'live_service_expiry', 'client_service_expiry', 'credential_preflight', 'member_rebuild',
                                             'maintenance_hold', 'block_learner', 'block_replace', 'consensus_reissue', 'linux_zeroout')
                           if getattr(opts, name)), None)
+    if opts.cancel_after_expiry:
+        conflicting = {name for name, value in vars(opts).items() if type(value) is bool and value
+                       and name not in {'cancel_writer_ticket', 'cancel_after_expiry'}}
+        require(opts.cancel_writer_ticket and opts.blocks == 2 and not conflicting and not opts.rxe_root,
+                '--cancel-after-expiry requires the isolated two-block writer-ticket case')
     if offline_check:
         selected = offline_check
         allowed = {selected, 'rebuild_promoted_member', 'replacement_reader', 'replacement_expiry',

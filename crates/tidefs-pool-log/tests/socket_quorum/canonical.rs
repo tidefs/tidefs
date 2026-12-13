@@ -64,7 +64,8 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
         copy_member(&seed, &p);
         p
     });
-    let (roots, creds, _) = credentials();
+    let (roots, creds, _, writer_reissue) = make_credentials(true);
+    let writer_reissue = writer_reissue.unwrap();
     let scope = Scope {
         pool: d.pool,
         dataset: d.dataset,
@@ -213,6 +214,28 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
     assert!(operator.try_acquire(old, &operator_handle, Access::Write, Nz::MIN).await.is_err());
     assert!(operator.retire_block_holder(old, operator_wire_scope, seal).await.is_err());
     assert!(operator.operator_volume_reservations(old, seal).await.unwrap().grants.blockers.is_empty());
+    // Send real RPCs with a valid direct reissue, independently of any CLI
+    // flag or attachment marker. A successful status proves it reached the voter.
+    let reissued = Client::new(
+        d.clone(), service_peers.clone(), roots.clone(), vec![writer_reissue.clone()],
+        creds[3].key.clone_key(),
+    ).unwrap();
+    let reissued_dir = dir.join("reissued");
+    fs::create_dir(&reissued_dir).unwrap();
+    let reissued_handle = Holder::start(
+        &reissued_dir, scope, roots.clone(), vec![writer_reissue], creds[3].key.clone_key(),
+    ).unwrap();
+    assert_eq!(reissued.volume_reservations(old, scope, seal).await.unwrap().own_pending_writer_ticket, None);
+    assert!(reissued.volume_reservations(old, scope, [0; 32]).await.is_err());
+    assert!(reissued.cancel_block_writer_ticket(old, scope, [0; 32], Nz::MIN).await.is_err());
+    assert!(!reissued.cancel_block_writer_ticket(old, scope, seal, Nz::MIN).await.unwrap());
+    assert!(reissued.try_acquire(old, &reissued_handle, Access::Read, Nz::MIN).await.is_err());
+    assert!(reissued.try_acquire(old, &reissued_handle, Access::Write, Nz::MIN).await.is_err());
+    assert!(reissued.queue_writer(old, &reissued_handle, Nz::MIN).await.is_err());
+    assert!(reissued.cancel_writer(old, &reissued_handle, Nz::MIN).await.is_err());
+    assert!(reissued.retire_block_holder(old, scope, seal).await.is_err());
+    assert_eq!(nodes[&old].metrics().last_log_index, tip);
+
     let addr = "127.0.0.1:56001".parse().unwrap();
     let leaf = &creds[10].cert;
     let candidate = BlockLearner::verified(addr, "localhost".into(), leaf, &roster, roots.clone().into()).unwrap();
