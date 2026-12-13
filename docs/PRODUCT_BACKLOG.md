@@ -20191,11 +20191,13 @@ TideFS reached 37% of the zvol throughput at 1.99× p95 with one reader,
 and 33% at 2.40× p95 with two readers. Both workloads stayed within the
 5% noise bound. No runtime change or cold-media result follows.
 
-**Taken — Pool cache delivery:** separate immutable map loads, payload
-verification, and owner-lock wait on the shared named ublk read path
-before changing it. Preserve snapshot and clone reads, exact digest
-checks, and corruption refusal. This does not claim write publication,
-reclaim, canonical cluster attachment, or voter transport work.
+**Measured — shared named ublk still reads and verifies the whole allocation.**
+The [one- and two-reader traces](../validation/standalone-zvol-read/README.md#attribute-reads-from-a-base-volume-and-its-clone)
+matched backend counts to exact 4 KiB replies. Each request made four
+map preads and three payload preads, the latter requesting about 64 KiB.
+Two readers took the Pool mutex slow path on about 2.2% of acquisitions;
+one reader did not take it. Examine payload work before redesigning the
+lock for this workload. No runtime or verification policy changed.
 
 The [mixed-carrier loss test](../validation/mounted-ram-admission/#verify-shared-admission-with-a-managed-block-reader)
 verified that a fresh ordinary FUSE import took the node RAM slot after a

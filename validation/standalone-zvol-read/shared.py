@@ -29,7 +29,7 @@ def named_devices(cli, pool, member, work, tag, count):
     attach = [cli, 'block', 'attach', f'{pool}/read', '--devices', member, '--queue-depth', '8']
     with block.attach(attach, work / f'{tag}-owner.log', with_pid=True) as (base, pid):
         if count == 1:
-            yield (base,)
+            yield (base,), pid
             return
         seq_path = Path('/sys/class/block', base.name, 'diskseq')
         seq = seq_path.read_text()
@@ -60,7 +60,7 @@ def named_devices(cli, pool, member, work, tag, count):
 
         try:
             clone = block.wait_for(clone_device, log.read_text)
-            yield base, clone
+            yield (base, clone), pid
             command(cli, 'volume', 'detach', target)
             assert client.wait(timeout=30) == 0, log.read_text()
             block.wait_for(lambda: block.ublk_devices() == {base.name}, log.read_text)
@@ -149,12 +149,29 @@ def measure(disks, payloads, samples):
                 steal_pct=100 * delta[7] / max(1, sum(delta)), exact=samples * len(disks))
 
 
+def working_set():
+    original = random.Random(20261210).randbytes(fixture.PAYLOAD)
+    revised = bytes(b ^ 0xff for b in original[:REQUEST]) + original[REQUEST:]
+    return revised, original
+
+
+def seed_named(cli, pool, named, work, revised, original):
+    snapshot = f'{pool}/read@saved'
+    members = ('--devices', named)
+    command(cli, 'pool', 'create', pool, '--no-mount', *members)
+    command(cli, 'volume', 'create', f'{pool}/read', '--size', str(fixture.VOLUME), *members)
+    with named_devices(cli, pool, named, work, 'seed', 1) as ((disk,), _):
+        block.seed(disk, original)
+    command(cli, 'snapshot', 'create', snapshot, *members)
+    command(cli, 'snapshot', 'clone', 'create', f'{pool}/clone', snapshot, *members)
+    with named_devices(cli, pool, named, work, 'diverge', 1) as ((disk,), _):
+        write_first(disk, revised)
+
+
 def run(cli, work, samples, zvol_id):
     suffix = hashlib.sha256(os.fsencode(work)).hexdigest()[:12]
     pool, ref = f'tfsnamed{suffix}', f'tfsref{suffix}'
-    snapshot = f'{pool}/read@saved'
-    original = random.Random(20261210).randbytes(fixture.PAYLOAD)
-    revised = bytes(b ^ 0xff for b in original[:REQUEST]) + original[REQUEST:]
+    revised, original = working_set()
     print(json.dumps(dict(samples_per_reader=samples, request=REQUEST, working_bytes=len(original),
                           volume_bytes=fixture.VOLUME, loop_bytes=fixture.MEMBER, order=fixture.ORDERS,
                           base_sha256=hashlib.sha256(revised).hexdigest(),
@@ -163,15 +180,7 @@ def run(cli, work, samples, zvol_id):
     settle = zvol_id is None
     with (fixture.loop_device(work / 'named.img', settle=settle) as named,
           fixture.loop_device(work / 'zvol.img', settle=settle) as zfs):
-        members = ('--devices', named)
-        command(cli, 'pool', 'create', pool, '--no-mount', *members)
-        command(cli, 'volume', 'create', f'{pool}/read', '--size', str(fixture.VOLUME), *members)
-        with named_devices(cli, pool, named, work, 'seed', 1) as (disk,):
-            block.seed(disk, original)
-        command(cli, 'snapshot', 'create', snapshot, *members)
-        command(cli, 'snapshot', 'clone', 'create', f'{pool}/clone', snapshot, *members)
-        with named_devices(cli, pool, named, work, 'diverge', 1) as (disk,):
-            write_first(disk, revised)
+        seed_named(cli, pool, named, work, revised, original)
 
         scan = work / 'zvol-import'
         scan.mkdir()
@@ -201,7 +210,8 @@ def run(cli, work, samples, zvol_id):
                     else:
                         carrier = zvol_devices(ref, scan, count, zvol_id)
                         member = zfs
-                    with carrier as disks:
+                    with carrier as attached:
+                        disks = attached[0] if arm == 'named' else attached
                         assert len(set(disks)) == count
                         before = fixture.loop_reads(member)
                         row = measure(disks, (revised, original), samples)

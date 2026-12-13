@@ -258,6 +258,37 @@ guest recorded 32–33% steal during profiling, and the untraced controls
 varied widely. Use the call counts to locate work, not the times to rank
 bottlenecks or qualify a cache policy.
 
+### Attribute reads from a base volume and its clone
+
+Run `shared-profile.py` with the same CLI, digest, scratch arguments and
+isolation requirements. Pass `--no-udev` if the guest uses devtmpfs without
+udev. For each reader count the runner reopens the seeded volumes for an
+untraced run, a traced run and another untraced run. It matches the client
+and backend call counts, including warm-up, and separates the `pread64`
+calls and record checks by the enclosing map or payload phase. The owner
+slow-path probe counts only contended mutex calls inside the Pool lock
+helper during a read. It does not measure lock hold time.
+
+Two traces of `tidefs/tidefs@716025fa1` on Linux `7.0.0-44-generic` with
+`bpftrace` 0.20.2 each checked 1,152 requests with one reader and 2,304
+with two. Each 4 KiB reply incurred four map preads for about 2.2 KiB and
+three payload preads for about 64 KiB. The record verifier ran four times
+in the map phase and twice in the payload phase. There were two Pool lock
+acquisitions per request. With one reader none took the mutex slow path;
+with two readers, 100 and 102 of 4,608 acquisitions did so.
+
+In both traces the payload phase took more time than the map phase or
+lock acquisition. These instrumented times overlap and include scheduling
+and probe overhead. The counts make the authenticated payload path a
+better next target than changing the lock for this workload; they do not
+justify skipping any verification or predict a throughput gain.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI | `df5540574950b6b33d3b79739c5b9109feca6ba39ddc3f85b6899c4399077846` |
+| First trace log | `f7a5041748d210e77b9d445faa475a974bb0d1ac6a0a8b060c46dd15223e825d` |
+| Second trace log | `85efc015d16316516b3cf11f50a443a7295d9ff36fcd261cc927a1a123673cb6` |
+
 ## Compare populated and sparse regions
 
 Add `--sparse-control` to the comparison command to use one named TideFS
