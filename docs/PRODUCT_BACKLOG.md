@@ -13966,6 +13966,10 @@ The [admission rule](design/foreground-storage-redesign.md#preserve-file-sync-da
 counts the selected successor's net verification cost, including debt
 created by retirement. Unselected work cannot make room for a write.
 
+**Taken — snajpagent, exercise exact reclaim read credit on the private mount.**
+Check one-byte-short refusal and same-descriptor retry with a retained
+snapshot and without one. This is separate from the metadata retirement trial.
+
 **Idle turns did not keep mounted reclaim under the trial bound.**
 On a [strict Linux FUSE singleton](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#measure-retirement-turns-under-overwrite-load),
 600 ms between overwrites let the idle drain retire 138 rows during 48
