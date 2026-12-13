@@ -39874,15 +39874,15 @@ takeover, an overwrite, a rename and a refused write needed 12 frames.
 With 11 frames the follower refused startup without changing the member.
 Retries and refusals add no charge. No journal format changed.
 
-**Taken — session 6952, clustered FUSE append-only renewal bound.**
-Check when a fresh two-cut offer can admit another edit while protecting
-the old limit. Use `cluster-protocol.md` and `proofs/cluster-delegation`
-to decide whether to pursue renewal. No voter or journal changes.
+**Clustered FUSE append-only replay capacity.** Keep the enrollment limit
+fixed. Under the [two-interruption rule](../openspec/changes/design-verified-tidefs/cluster-protocol.md#keep-the-append-only-limit-fixed),
+a new offer from the limiting voter could fund at most one extra edit
+and only after catch-up. Losing 27 frames before the offer rules out any
+increase above the original limit. No renewal protocol was added.
 
-Limits remain fixed.
-Before renewing them, preserve both old and proposed reservations across
-crashes until the log settles the proposal. Existing journals retain their
-limits. Recheck the peak before any edit can grow the live graph.
+**Open — clustered FUSE reclaimable replay capacity.** Recheck the peak
+before any edit can grow the live graph. A change to the fixed limits
+must cover both retained views and outstanding edits across crashes.
 
 **Clustered FUSE mount-wide sync.** The mount now requests `FUSE_HAS_SYNCFS`
 when Linux offers it. On `7.4.0-070400rc6-generic`, `76467a9a9` returned

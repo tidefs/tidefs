@@ -323,6 +323,39 @@ through follower catch-up and leader loss. Check a cut before selection
 on a voter reusing slots. Bootstrap reads the inode count from the verified
 catalog; no new walk or message is needed on the normal edit path.
 
+#### Keep the append-only limit fixed
+
+Do not add a three-voter renewal round to recover unused append space.
+Under the [current price](../../../crates/tidefs-local-member/src/filesystem_window.rs),
+a limiting voter must catch up before it can fund even one edit beyond
+its original limit. Each such edit would need another round. A partition
+can prevent the next round. Even with all voters online, every voter would
+have to persist a promise for the sake of one edit.
+
+Let `F` be the original free frames, `A` the charge already applied here
+and `R` the frames still available from a verified cold start. Even with
+no losses, `A + R` cannot exceed `F`. Reapplying the general reserve of
+66 frames therefore cannot improve the original offer. Only the single-edit
+price can help. Let `D` include **both** the missed edits and the proposed
+edit. For a charge `A + D` beyond the original limit, `append_renewal_gain`
+requires `D <= 6` and `R >= 34 + 2D`. One missed edit and a new one need
+at least ten frames.
+
+In the [108-frame case](../../../validation/clustered-filesystem/README.md#follower-replay-capacity),
+seven overwrites cost 42. A voter at six overwrites could still offer only
+42 even with 72 frames free. At seven, with 66 free, it could offer 48.
+That's a model result, not an eighth write on the mount. Across any number
+of renewals, `append_renewal_total` bounds the extra charge **plus** space
+lost before the last offer by 27 frames whenever the charge increases
+past the original limit. The offer must reserve at least 39 frames for
+recovery beyond the cost of the edit. One abandoned 32-frame window
+already rules out a gain.
+
+These bounds assume the same arena, edit sizes and protection against two
+interruptions. Revisit the choice if those change or a reclaimable member
+can demonstrate a sustained benefit. They do not authorize a new offer
+from warm space or reset the lifetime interruption budget.
+
 #### Replacing a replay limit
 
 **Design only.** A returning follower may have room for more writes, but
@@ -371,12 +404,11 @@ even if that voter stays offline after offering. Adding 12 to the leader's
   replay, including both retained views. The reclaimable format bit alone
   proves no such bound.
 
-This costs three ceilings and a checked debit per edit on the fixed roster,
-not an all-voter round trip on every `pwrite`. Renewal must wait for all
-three offers. Until then, keep admitting edits under the old limits. An
-unresolved proposal must preserve both promises against the same history:
-reserve for the larger obligation, not the sum, and do not release it on a
-timeout. A voter that cannot cover both must not offer. After a crash,
+Renewal would require all three offers. Until selection, keep admitting
+edits under the old limits. A voter must cover both possible continuations
+of the same prefix. For append space, `pending_limits_fund_either` shows
+that the larger obligation suffices if the cold reserve covers it. The two
+limits do not add. Do not release a promise on timeout. After a crash,
 recover the active generation and any outstanding promise before offering
 space again. Existing journals retain their recorded limits. Any future
 cutover must verify coverage of the entire committed suffix.

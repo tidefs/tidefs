@@ -25,6 +25,7 @@ set -- "$@" enrolled_limit_requires_distinct_journals admitted_charge_conserves_
   retry_or_refusal_preserves_charge enrollment_shortfall_exceeds_recorded_limit
 set -- "$@" reuse_peak_funds_next reuse_mixed_batch_exact reuse_one_file_peak
 set -- "$@" two_cut_offer_funds_edits two_cut_smallest_funds_each two_cut_offline_boundary
+set -- "$@" pending_limits_fund_either append_renewal_gain append_renewal_total append_renewal_boundary
 set -- "$@" maintenance_enter_never_removes_reservations held_maintenance_blocks_both_acquisition_paths \
   maintenance_wrong_resume_preserves_hold delayed_enter_cannot_reopen_after_resume
 set -- "$@" unsupported_discard_does_not_change_volume ack_requires_writable_commit exact_cold_zero_and_guards

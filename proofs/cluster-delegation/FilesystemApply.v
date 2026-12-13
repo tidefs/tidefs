@@ -316,6 +316,48 @@ Example two_cut_offline_boundary :
   two_cut_offer 46 = 6 /\ two_cut_offer 45 = 5 /\ two_cut_offer 44 = 5.
 Proof. repeat split; reflexivity. Qed.
 
+(* Both promises cover possible continuations of the same applied
+   prefix. The larger one must still fit from a verified cold start.
+   No assumption that a new promise can be released on a timeout. *)
+Theorem pending_limits_fund_either applied old proposed free ds :
+  Nat.max old proposed <= applied + two_cut_offer free ->
+  Forall (fun n => 5 <= n /\ n <= 6) ds ->
+  (applied + list_sum ds <= old \/ applied + list_sum ds <= proposed) ->
+  replay_cost ds <= free.
+Proof. intros H D C. apply two_cut_offer_funds_edits; [exact D|lia]. Qed.
+
+(* Reprice the remaining append arena with the same two-cut rule.
+   An increase over genesis can only come from the single-edit term.
+   [need] includes every missed edit as well as the new request. *)
+Theorem append_renewal_gain initial applied free need :
+  applied + free <= initial -> 5 <= need ->
+  two_cut_offer initial < applied + need ->
+  (need <= two_cut_offer free <-> need <= 6 /\ 34 + 2 * need <= free).
+Proof.
+  intros Space Min Gain. unfold two_cut_offer in *.
+  pose proof (Nat.div_mod (free - 34) 2 ltac:(lia)).
+  pose proof (Nat.mod_upper_bound (free - 34) 2 ltac:(lia)). lia.
+Qed.
+
+(* This bound still applies at the last of any number of renewals.
+   Lost frames include abandoned ranges and extra allocator frames. *)
+Theorem append_renewal_total initial applied free lost need :
+  applied + free + lost <= initial -> 5 <= need ->
+  two_cut_offer initial < applied + need -> need <= two_cut_offer free ->
+  applied + need + lost + 39 <= initial /\
+  applied + need + lost <= two_cut_offer initial + 27.
+Proof.
+  intros Space Min Gain Fits.
+  apply (append_renewal_gain initial applied free need ltac:(lia) Min Gain) in Fits.
+  unfold two_cut_offer. lia.
+Qed.
+
+Example append_renewal_boundary :
+  two_cut_offer 108 = 42 /\ 42 + two_cut_offer 66 = 48 /\
+  36 + two_cut_offer 72 = 42 /\
+  38 + two_cut_offer 44 = 43 /\ 38 + two_cut_offer 43 = 42.
+Proof. repeat split; reflexivity. Qed.
+
 (* In a flat reclaimable voter each successor shares all but its batch
    with the predecessor. No command grows the seed graph. The allocator
    can use a prefix hole for takeover, and any unmarked slots afterwards.
