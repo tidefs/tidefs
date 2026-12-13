@@ -8117,6 +8117,59 @@ fn filesystem_snapshot_rollback_refuses_live_writeback_and_reopens_exact_state()
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_snapshot_holds_require_one_owner_for_a_pool_name() {
+    let work = tempfile::tempdir().unwrap();
+    let first = Pool::new(work.path(), "hold-first");
+    let mut second = Pool::new(work.path(), "hold-second");
+    second.name.clone_from(&first.name);
+    let target = format!("{}@saved", first.name);
+    let snapshot = |operation, member: Option<&Path>| {
+        let mut command = ctl();
+        command.args(["snapshot", operation, &first.name, "saved"]);
+        if let Some(member) = member {
+            command.arg("--devices").arg(member);
+        }
+        command.output().unwrap()
+    };
+    let prepare = |pool: &Pool<'_>| {
+        let created = json(pool.create().arg("--no-mount"));
+        fs::create_dir(&pool.mount).unwrap();
+        json(ctl().args(["pool", "import", &pool.name, "--devices"]).arg(&pool.member)
+            .arg("--mountpoint").arg(&pool.mount));
+        success(ctl().args(["snapshot", "create", &target, "--devices"]).arg(&pool.member).output().unwrap());
+        created["pool_guid"].as_str().unwrap().replace('-', "")
+    };
+    let first_uuid = prepare(&first);
+    success(snapshot("hold", None));
+    let second_uuid = prepare(&second);
+    assert_ne!(first_uuid, second_uuid);
+    success(snapshot("hold", Some(&second.member)));
+    success(snapshot("hold", Some(&second.member)));
+
+    let held = |member| success(snapshot("holds", Some(member)));
+    let before = [held(&first.member), held(&second.member)];
+    assert!(String::from_utf8_lossy(&before[0]).contains("holds=1"));
+    assert!(String::from_utf8_lossy(&before[1]).contains("holds=2"));
+    for operation in ["holds", "hold", "release"] {
+        let output = snapshot(operation, None);
+        assert_eq!(output.status.code(), Some(1), "snapshot {operation}: {output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("ambiguous live-owner identity"), "{error}");
+        assert!(error.contains(&first_uuid) && error.contains(&second_uuid), "{error}");
+    }
+    assert_eq!([held(&first.member), held(&second.member)], before);
+
+    success(ctl().args(["pool", "export", &first.name, "--devices"]).arg(&first.member).output().unwrap());
+    assert_eq!(success(snapshot("holds", None)), before[1]);
+    success(snapshot("release", None));
+    assert!(String::from_utf8_lossy(&held(&second.member)).contains("holds=1"));
+    assert!(String::from_utf8_lossy(&held(&first.member)).contains("holds=1"));
+    second.export();
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn mounted_snapshot_holds_survive_owner_loss_until_explicit_release() {
     use std::io::Write;
     use std::os::unix::process::ExitStatusExt;
