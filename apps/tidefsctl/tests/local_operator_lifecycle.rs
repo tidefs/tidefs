@@ -5012,6 +5012,48 @@ fn offline_filesystem_set_updates_a_named_only_pool_without_bootstrapping_root()
 }
 
 #[test]
+fn offline_filesystem_set_skips_only_unchanged_local_overrides() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "property-noop");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let parent = format!("{}/parent", pool.name);
+    let child = format!("{parent}/child");
+    let offline = |args: &[&str]| {
+        let mut command = ctl();
+        command.args(args).arg("--devices").arg(&pool.member);
+        command
+    };
+    for name in [&parent, &child] {
+        json(&mut offline(&["filesystem", "create", name]));
+    }
+    let property = "access.atime";
+    let get = || json(&mut offline(&["filesystem", "get", &child, property]));
+    let set = |value: &str| json(&mut offline(&["filesystem", "set", &child, value]));
+    let member_state = || {
+        let file = File::open(&pool.member).unwrap();
+        let mtime = file.metadata().unwrap().modified().unwrap();
+        (blake3::Hasher::new().update_reader(file).unwrap().finalize(), mtime)
+    };
+    assert_eq!(get()["source"], "default");
+    let unchanged = member_state();
+    assert_eq!(set("access.atime=-")["clear"], true);
+    assert_eq!(member_state(), unchanged, "clearing a missing override must not write");
+
+    json(&mut offline(&["filesystem", "set", &parent, "access.atime=off"]));
+    let inherited = get();
+    assert_eq!(inherited["value"], false);
+    assert!(inherited["source"].as_str().unwrap().starts_with("inherited"));
+    assert_eq!(set("access.atime=off")["value"], false);
+    assert_eq!(get()["source"], "local");
+    let unchanged = member_state();
+    assert_eq!(set("access.atime=off")["value"], false);
+    assert_eq!(member_state(), unchanged, "setting the same local override must not write");
+    assert_eq!(set("access.atime=-")["clear"], true);
+    assert_eq!(get(), inherited);
+    assert_eq!(json(&mut offline(&["pool", "status", &pool.name]))["state"], "EXPORTED");
+}
+
+#[test]
 #[ignore = "requires writable TideFS runtime directories"]
 fn offline_volume_properties_need_no_filesystem_root() {
     let work = tempfile::tempdir().unwrap();
