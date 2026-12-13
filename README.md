@@ -701,7 +701,10 @@ and `fsync(2)` on the affected directories for namespace updates. See the
 
 Use `tidefsctl snap get tank/home@backup all` for a committed snapshot's
 source identity and generations. A volume snapshot also reports its captured
-capacity and block size, not the current volume geometry.
+capacity and block size, not the current volume geometry. If the Pool is
+exported, pass `--devices MEMBER...` to inspect it without activating it.
+For a filesystem snapshot, provide the same root authentication key used to
+mount the filesystem.
 
 `tidefsctl device get tank <member-guid> all` reads the existing observations
 for that member through the live owner. Use `device status` to find the GUID

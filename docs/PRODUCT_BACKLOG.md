@@ -2968,11 +2968,12 @@ removed the unretained one; cold reopen verified the retained snapshot,
 the source and clone bytes, and exported labels. Clone commands and live
 snapshot operations are separate.
 
-**Taken — session e384, offline snapshot properties.** Let `snapshot get`
-inspect one committed snapshot on explicit exported members under the exact
-read-only Pool claim. Use the existing property rows. Require authentication
-for a filesystem snapshot and verify captured geometry for a volume snapshot.
-Live queries, inventories, and snapshot scrub are separate.
+**Snapshot properties can be read on exported members.** Linux QA verified
+that `snapshot get --devices` reports the captured 4 MiB capacity after the
+source volume grows to 8 MiB and authenticates a retained filesystem snapshot.
+A wrong key, missing snapshot, wrong Pool name, and competing claim all refuse.
+The test observed no member writes on successful or refused queries. This
+reports committed snapshot properties; it does not scrub file data.
 
 **Manual offline pruning requires exclusive Pool ownership.** The previous
 `snapshot prune --devices` deleted a snapshot while another process held the
