@@ -8218,23 +8218,25 @@ the damaged live block and read the guard exactly.
 The [scrub model](../proofs/local-root/RetainedSnapshotScrub.v) requires two
 exact target reads per mirrored object against the pinned graph's digest.
 The installed gate checks payload damage and non-repair, not physical-drive
-failures or every topology transition. EC scrub and whole-Pool verification
-and repair remain open. Installed CLI SHA-256:
+failures, erasure-coded layouts, every topology transition, or whole-Pool
+verification and repair. Installed CLI SHA-256:
 `35bf5c5094c15d30c3af72bce5aec62f15f01eb49f5b8dc24f2e410932d363bc`.
 Combined gate log SHA-256:
 `8481f68e146ebbe9d16cc49416d56ac8888a76cbb2161a42d3674e339b1a075a`.
 
-<a id="installed-named-volume-live-scrub"></a>
-**Taken — snajpagent, retained volume scrub on a local erasure stripe.**
-Check that `snapshot scrub --devices` rejects a damaged retained shard even
-when an ordinary read can reconstruct it. Keep scrub read-only; leave repair
-and ordinary read behavior unchanged.
+**Retained volume scrub detects a damaged shard on a local 2+1 stripe.**
+In Linux QA, the old `snapshot scrub --devices` reported a clean snapshot
+with one corrupt shard. Scrub now requires the current receipt and every
+recorded shard. An ordinary read still reconstructed the exact 64 KiB, but
+scrub failed without changing any member. The intact and restored controls
+passed. This checks exported retained volumes, not whole-Pool scrub or repair.
 
 **Taken — session e384, retained filesystem scrub on an incomplete local mirror.**
 Do not report both copies verified from a one-member read-only mount of a
 two-member mirror. Verify the refusal on FUSE without changing survivor
 reads or the full mirror's retained snapshot scrub.
 
+<a id="installed-named-volume-live-scrub"></a>
 **Installed live named-volume scrub distinguishes current from retained data.**
 The default Nix install from `79c9accae909f5b71abad91fbd0ba5e984325053`
 (CLI SHA-256 `e40da1ff8ada0f51db7923efd1bb562ff33c1e4e3b192d21313c91e7e37a3701`)
