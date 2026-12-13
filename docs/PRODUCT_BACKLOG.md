@@ -673,6 +673,8 @@ evidence that it used combined file preparation.
      filesystems and 9,048 with 24 extra clones. Use borrowed path rows
      and one checked ID lookup plan for both carriers. Extend the join
      model to preserve ordered parent IDs, path checks and error order.
+     **Taken — session six:** check that equivalence in `CatalogRootJoin.v`
+     for borrowed rows and per-walk marks. No runtime edits.
      Test two clones sharing a snapshot, cycles, a stale summary, wrong
      source and tight import memory. Repeat the six cold reopens on
      both builds. Check the first verified reads, not just lookup time.
