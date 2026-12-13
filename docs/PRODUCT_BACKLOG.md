@@ -43388,6 +43388,13 @@ Exercise both functions in `gateware/frame` against Linux with a modeled
 endpoint. Keep the queue, DDR and storage paths in LiteX. Check the first
 block and file operations, then address failures in the responsible layer.
 
+**Taken — FPGA gateware maintainer: fix the Linux card peer's OPEN and SYNCFS.**
+The x86-64 Linux guest mounts the export, but `OPEN` with flags `0x8002`
+returns `EOPNOTSUPP` and `SYNCFS` stops the storage peer. Cover these
+requests in `crates/tidefs-guest-ring` and its `proofs/virtiofs-*` models.
+Keep the existing flag policies intact. Exercise the changes through the
+card, including sync failure at the ring boundary.
+
 The [block queue](../gateware/frame/README.md#own-a-guest-split-ring)
 now accepts a split header and framing that shares a span with data. The
 standalone replay passed all header splits on generated RTL and mapped
