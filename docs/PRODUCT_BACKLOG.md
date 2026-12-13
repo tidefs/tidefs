@@ -1271,6 +1271,10 @@ evidence that it used combined file preparation.
      members skipped for payload. Check that any reuse the plan needs is
      funded and survives reopen. Do not spend the recovery reserve or
      rely on the two-member checkpoint fallback for a three-member Pool.
+     **Taken — session six:** on a complete two-member mirror, compare
+     spending a reopened FUSE grant with the same named ublk write synced
+     before or after conversion. Check the inventory window and both
+     payloads on reopen. Grant design and Linux check only.
      **[Vary sync boundaries](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#price-a-grant-before-the-caller-chooses-when-to-sync).**
      Compare the same accepted file grant with one final sync, one per
      MiB and one per whole grain. Interrupt after a grouped sync and
