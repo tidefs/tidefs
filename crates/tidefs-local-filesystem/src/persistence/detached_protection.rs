@@ -116,6 +116,101 @@ mod tests {
     use crate::{LocalFileSystem, RecoveryPolicy, StoreOptions};
     use tidefs_pool_runtime::ROOT_DATASET_ID;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires root and TIDEFS_QA_APPEND_PROBE built by instrument-append-provider.py"]
+    fn detached_pts_held_write_leaves_other_slot_available_to_publisher() {
+        use std::{fs::{File, OpenOptions}, io::Write, os::unix::fs::PermissionsExt, process::Command,
+            sync::Arc, time::{Duration, Instant}};
+        struct Worker(std::process::Child);
+        impl Drop for Worker {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let probe = std::env::var_os("TIDEFS_QA_APPEND_PROBE").expect("instrumented WRITE provider");
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member.img");
+        File::create(&member).unwrap().set_len(128 << 20).unwrap();
+        let open = |policy| {
+            let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+                dir.path(), std::slice::from_ref(&member), "tidefs", Default::default(),
+                StoreOptions::default(), RootAuthenticationKey::demo_key(), policy,
+            ).unwrap();
+            fs.stop_background_scheduler();
+            fs.enable_idle_reclaim();
+            fs
+        };
+        let mut fs = open(RecoveryPolicy::default());
+        for path in ["/first", "/second"] {
+            fs.create_file(path, crate::DEFAULT_FILE_PERMISSIONS).unwrap();
+        }
+        fs.sync_all().unwrap();
+        fs.enable_detached_filesystem_trial().unwrap();
+        fs.set_auto_commit(false).unwrap();
+        let socket = dir.path().join("io");
+        let held = dir.path().join("held");
+        let release = dir.path().join("release");
+        std::fs::create_dir(&socket).unwrap();
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(Command::new("mkfifo").args(["-m", "600"]).arg(&release).status().unwrap().success());
+        let mut gate = OpenOptions::new().read(true).write(true).open(&release).unwrap();
+        let mut worker = Worker(Command::new(probe).arg(&socket).arg("1")
+            .env("QA_APPEND_A", &member).env("QA_APPEND_HELD", &held).env("QA_APPEND_RELEASE", &release)
+            .spawn().unwrap());
+        let mut wait_until = |predicate: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !predicate() {
+                assert!(worker.0.try_wait().unwrap().is_none() && Instant::now() < deadline,
+                    "WRITE provider rendezvous timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait_until(&|| socket.join("append-write").exists());
+        let fence = Arc::new(File::create(dir.path().join("test-claim")).unwrap());
+        let transfer_key = ObjectKey::from_name(b"held unselected detached frame");
+        let held_bytes = vec![0x31; 128 * 1024];
+        let pool = fs.pool_runtime_mut("configure detached test").unwrap().pool_mut();
+        pool.trial_enable_hosted_detached_writer(socket, &fence).unwrap();
+        let (member_id, arena) = pool.trial_body_group().unwrap().unwrap();
+        let mut pending = pool.trial_post_detached_file_write(transfer_key, &held_bytes).unwrap().unwrap();
+        wait_until(&|| std::fs::read_to_string(&held).is_ok_and(|text| !text.is_empty()));
+        assert_eq!(std::fs::read_to_string(&held).unwrap().parse::<u64>().unwrap(), arena.start);
+        assert!(pool.trial_file_bodies().next().is_none(), "a transfer reservation is not a selected body");
+        assert!(!pool.private_append_pending(), "detached data must not own the append frontier");
+        assert!(matches!(pool.trial_post_detached_file_write(transfer_key, &held_bytes),
+            Err(StoreError::Io { source, .. }) if source.kind() == std::io::ErrorKind::WouldBlock));
+
+        let write = |fs: &mut LocalFileSystem, path: &str, data: &[u8]| {
+            fs.write_file(path, 0, data).unwrap();
+            fs.sync_inode(fs.stat(path).unwrap().inode_id).unwrap();
+        };
+        let data = vec![0x52; 128 * 1024];
+        let generation = fs.pool_runtime().generation();
+        write(&mut fs, "/first", &data);
+        assert_eq!(fs.pool_runtime().generation(), generation + 1);
+        let sibling = fs.pool_runtime().pool().trial_file_bodies().next().unwrap();
+        assert_eq!(sibling.slot, 1);
+        assert_eq!(fs.pool_runtime().pool().trial_body_group().unwrap().unwrap(), (member_id, arena));
+        let pool = fs.pool_runtime_mut("collect detached test").unwrap().pool_mut();
+        pending = pool.trial_collect_detached_file_write(pending, false).unwrap().expect("worker is held");
+        gate.write_all(b"g").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while let Some(waiting) = pool.trial_collect_detached_file_write(pending, false).unwrap() {
+            pending = waiting;
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!pool.trial_file_bodies().any(|row| row.key == transfer_key));
+        write(&mut fs, "/second", &held_bytes);
+        assert!(fs.pool_runtime().pool().trial_file_bodies().any(|row| row.slot == 0 && row.key != transfer_key));
+        drop(fs);
+        let fs = open(RecoveryPolicy::ReadOnly);
+        assert_eq!(fs.read_file("/first").unwrap(), data);
+        assert_eq!(fs.read_file("/second").unwrap(), held_bytes);
+    }
+
     #[test]
     fn detached_pts_held_read_excludes_slot_after_last_root_releases() {
         let dir = tempfile::tempdir().unwrap();
