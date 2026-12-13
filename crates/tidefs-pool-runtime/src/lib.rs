@@ -5588,7 +5588,8 @@ impl PoolVolume {
         let spans = overlapping_volume_spans(spans, within, end);
         match spans {
             [span] => self.prepare_padded_span(pool, within..end, span, 0),
-            [left, right] if len > PAYLOAD_BLOCKS * BLOCK => {
+            [left, right] if len > PAYLOAD_BLOCKS * BLOCK
+                || left.reference.object_key == right.reference.object_key => {
                 self.prepare_padded_pair(pool, within..end, [left, right], [0; 2])
             }
             _ => Ok(None),
@@ -11860,6 +11861,37 @@ mod tests {
         let map = volume.prepare_volume_map_read(&pool, 2, 3, false)
             .unwrap().unwrap().read().unwrap();
         assert!(matches!(map.finish(&pool, false).unwrap(), Some(LocalExportBlockRead::Complete(_))));
+    }
+
+    #[test]
+    fn prepared_volume_read_short_shared_pair_stays_standalone() {
+        use volume_ranges::BLOCK;
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        volume.write_blocks(&pool, 0, &[7; 2 * BLOCK]).unwrap();
+        volume.write_blocks(&pool, 5, &[8; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        let expected = volume.read_blocks(&pool, 1, 6).unwrap();
+        for standalone in [true, false] {
+            let map = volume.prepare_volume_map_read(&pool, 1, 6, standalone)
+                .unwrap().unwrap().read().unwrap();
+            match (standalone, map.finish(&pool, standalone).unwrap().unwrap()) {
+                (true, LocalExportBlockRead::Detached(read)) => {
+                    assert!(matches!(read.read.second, Some((_, SecondVolumeSlice::SameAllocation(_)))));
+                    assert_eq!(read.read().unwrap().unwrap(), expected);
+                }
+                (false, LocalExportBlockRead::Complete(bytes)) => assert_eq!(bytes, expected),
+                _ => panic!("short shared pair must detach only for standalone"),
+            }
+        }
+        // A distinct second allocation across this wide gap stays guarded.
+        volume.write_blocks(&pool, 5, &[9; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        let map = volume.prepare_volume_map_read(&pool, 1, 6, true)
+            .unwrap().unwrap().read().unwrap();
+        assert!(matches!(map.finish(&pool, true).unwrap(), Some(LocalExportBlockRead::Complete(_))));
     }
 
     #[test]

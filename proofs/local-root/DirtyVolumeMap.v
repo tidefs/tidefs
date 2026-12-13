@@ -1114,3 +1114,12 @@ Proof.
   destruct same_binding, verified as [bytes|]; cbn [shared_allocation_pair option_map]; try discriminate.
   intros H. split; [reflexivity|]. exists bytes. split; [reflexivity|exact H].
 Qed.
+
+(* Short replies can share a whole-allocation check only for the standalone
+   carrier and an exact common binding. Their assembly is size-independent. *)
+Definition short_shared_read standalone same_binding := standalone && same_binding.
+
+Theorem short_shared_read_requires_authority_and_binding standalone same_binding :
+  short_shared_read standalone same_binding = true ->
+  standalone = true /\ same_binding = true.
+Proof. apply andb_true_iff. Qed.
