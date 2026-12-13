@@ -1226,6 +1226,9 @@ evidence that it used combined file preparation.
      peak on each member. Record the first forced switch and the actual
      space returned before each sync. Keep the 80 MiB grant, both copies
      and the sibling volume. Test a cut on either side of the switch.
+     **Taken — session six:** price a replacement for the two growing
+     lists against the saved per-member grants and measured reclaim work.
+     Give the Pool space test and failure cases, not a manifest prototype.
      **[Derive the transaction's chunk rows](design/bounded-metadata-publication.md#derive-transaction-chunk-rows-from-the-file-map).**
      Compare the shared file-map walk with the current ordered bytes for
      sparse files, named datasets, retained births and redirects. Fill a
