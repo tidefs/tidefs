@@ -3310,6 +3310,8 @@ enum LocalReadRetention {
 pub struct FuseVfsAdapter {
     pub(crate) engine: Arc<Mutex<Box<dyn VfsEngineStatFs + Send>>>,
     file_handles: Arc<Mutex<AdapterFileHandleTable>>,
+    #[cfg(test)]
+    read_open_view_only: bool,
     dir_handles: Mutex<AdapterDirHandleTable>,
     directory_replies: DirectoryReplyLane,
     dentry_policy: DentryPolicy,
@@ -3446,6 +3448,8 @@ impl FuseVfsAdapter {
         Ok(Self {
             engine: Arc::clone(&engine),
             file_handles: Arc::new(Mutex::new(AdapterFileHandleTable::default())),
+            #[cfg(test)]
+            read_open_view_only: false,
             dir_handles: Mutex::new(AdapterDirHandleTable::default()),
             directory_replies: DirectoryReplyLane::default(),
             dentry_policy: base_dentry_policy.for_timestamp_policy(timestamp_policy, false),
@@ -3724,6 +3728,35 @@ impl FuseVfsAdapter {
 
         crate::observability::record_fuse_admission_reason(FuseAdmissionReason::Accepted);
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn dispatch_open_view_read(
+        &self,
+        ino: u64,
+        fh: u64,
+        offset: i64,
+        size: u32,
+        lock_owner: Option<u64>,
+    ) -> Result<Vec<u8>, Errno> {
+        let (handle, flags) = self.file_handles.lock().unwrap()
+            .resolve_with_flags(ino, fh, lock_owner.unwrap_or(0))?;
+        let plan = plan_fuse_read_dispatch(ino, fh, offset, size, handle.open_flags as i32, lock_owner)?;
+        if self.timestamp_policy != TimestampPolicy::NoAtime
+            || flags & fuser::consts::FOPEN_DIRECT_IO == 0
+            || handle.open_flags & libc::O_DIRECT as u32 == 0
+            || handle.open_flags & libc::O_ACCMODE as u32 != libc::O_RDONLY as u32
+        {
+            return Err(Errno::EAGAIN);
+        }
+        if plan.offset % DIRECT_IO_ALIGNMENT != 0 || u64::from(plan.size) % DIRECT_IO_ALIGNMENT != 0 {
+            return Err(Errno::EINVAL);
+        }
+        let engine = self.engine.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => Errno::EAGAIN,
+            std::sync::TryLockError::Poisoned(_) => Errno::EIO,
+        })?;
+        engine.read_open_view(&handle, plan.offset, plan.size)?.ok_or(Errno::EAGAIN)
     }
 
     pub fn with_block_volume(self, target: Box<dyn BlockVolumeWriteTarget + Send>) -> Self {
@@ -10285,6 +10318,14 @@ impl Filesystem for FuseVfsAdapter {
     ) {
         if let Err(errno) = self.admit_fuse_request(FuseAdmissionOp::Read) {
             reply.reply_errno(errno);
+            return;
+        }
+        #[cfg(test)]
+        if self.read_open_view_only {
+            match self.dispatch_open_view_read(ino, fh, offset, size, lock_owner) {
+                Ok(data) => reply.data(&data),
+                Err(errno) => reply.reply_errno(errno),
+            }
             return;
         }
         // P5-02 classification (issue #3478): classify the incoming read
@@ -41103,6 +41144,105 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires /dev/fuse and mount permission on a disposable Linux guest"]
+    fn mounted_open_view_read_does_not_fall_back_to_held_owner() {
+        use std::{
+            fs::{File, OpenOptions},
+            os::unix::fs::{FileExt, OpenOptionsExt},
+            sync::mpsc,
+            time::Duration,
+        };
+        use tidefs_inode_attributes::timestamp::TimestampPolicy as InodeAtime;
+        use tidefs_local_filesystem::{human::local_filesystem::StoreOptions, LocalFileSystem, RootAuthenticationKey};
+
+        const SPAN: usize = 256 << 10;
+        #[repr(align(4096))]
+        struct Aligned([u8; SPAN]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member.img");
+        File::create(&member).unwrap().set_len(64 << 20).unwrap();
+        let mut fs = LocalFileSystem::open_with_block_devices(
+            dir.path(), &[member], StoreOptions::default(), RootAuthenticationKey::demo_key(),
+        ).unwrap();
+        fs.create_file("/guard", 0o644).unwrap();
+        let contents = vec![0x31; 2 * SPAN];
+        fs.write_file("/guard", 0, &contents).unwrap();
+        fs.sync_all().unwrap();
+        fs.set_auto_commit(false).unwrap();
+        let mut engine = tidefs_local_filesystem::vfs_engine_impl::VfsLocalFileSystem::new(fs);
+        engine.set_timestamp_policy(InodeAtime::Noatime).unwrap();
+        let shared = engine.shared_pool_owner();
+        let mut adapter = FuseVfsAdapter::new(Box::new(engine)).unwrap()
+            .with_timestamp_policy(TimestampPolicy::NoAtime);
+        adapter.read_open_view_only = true;
+        let engine = adapter.engine_handle();
+        let mount = dir.path().join("mount");
+        std::fs::create_dir(&mount).unwrap();
+        let session = fuser::spawn_mount2(adapter, &mount, &[]).unwrap();
+        let file = OpenOptions::new().read(true).custom_flags(libc::O_DIRECT)
+            .open(mount.join("guard")).unwrap();
+
+        let read_holding = |file: File, len: usize| {
+            let (done, reply) = mpsc::sync_channel(1);
+            let task = std::thread::spawn(move || {
+                let mut bytes = Aligned([0; SPAN]);
+                let result = file.read_exact_at(&mut bytes.0[..len], SPAN as u64);
+                done.send(result.map(|()| bytes)).unwrap();
+                file
+            });
+            (reply, task)
+        };
+        let wait = Duration::from_secs(5);
+        let owner = shared.borrow();
+        let pool = owner.pool_runtime().pool();
+        let selected = pool.raw_canonical_selection().unwrap();
+        let frontier = pool.raw_member_next_records();
+        let atime = owner.stat("/guard").unwrap().posix_time.atime_ns;
+        let before = pool.stats();
+        let (reply, task) = read_holding(file, SPAN);
+        let hit = reply.recv_timeout(wait);
+        let after = pool.stats();
+        assert_eq!(pool.raw_canonical_selection(), Some(selected));
+        assert_eq!(pool.raw_member_next_records(), frontier);
+        assert_eq!(owner.stat("/guard").unwrap().posix_time.atime_ns, atime);
+        drop(owner);
+        let file = task.join().unwrap();
+        assert_eq!(hit.expect("open view blocked on owner").unwrap().0, contents[SPAN..]);
+        assert!(after.total_read_ops > before.total_read_ops);
+        assert_eq!(after.total_write_ops, before.total_write_ops);
+
+        // The same adapter must return while its engine mutex is held.
+        let locked = engine.lock().unwrap();
+        let (reply, task) = read_holding(file, SPAN);
+        let busy = reply.recv_timeout(wait);
+        drop(locked);
+        let file = task.join().unwrap();
+        assert_eq!(busy.expect("read waited for adapter engine").err().unwrap().raw_os_error(), Some(libc::EAGAIN));
+
+        // Accepted ingress on this inode withdraws the view. A miss cannot
+        // serve either the old data or a fallback read of the dirty inode.
+        let writer = OpenOptions::new().write(true).open(mount.join("guard")).unwrap();
+        writer.write_all_at(&[0x42; 4096], SPAN as u64).unwrap();
+        let owner = shared.borrow();
+        let pool = owner.pool_runtime().pool();
+        let before = pool.stats();
+        let (reply, task) = read_holding(file, SPAN);
+        let miss = reply.recv_timeout(wait);
+        let after = pool.stats();
+        assert_eq!(pool.raw_canonical_selection(), Some(selected));
+        drop(owner);
+        let file = task.join().unwrap();
+        assert_eq!(miss.expect("read miss entered the Pool owner").err().unwrap().raw_os_error(), Some(libc::EAGAIN));
+        assert_eq!(after.total_read_ops, before.total_read_ops);
+        assert_eq!(after.total_write_ops, before.total_write_ops);
+        eprintln!("verified hit; adapter contention and withdrawn view both returned EAGAIN");
+        drop((file, writer));
+        session.join().unwrap();
+    }
+
     #[test]
     #[ignore = "requires /dev/fuse and mount permission on a disposable Linux guest"]
     fn mounted_scheduler_defers_during_a_foreground_request() {

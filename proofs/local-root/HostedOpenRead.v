@@ -28,3 +28,25 @@ Proof. intros H. unfold may_reply. now rewrite Nat.eqb_refl, (proj2 (Nat.eqb_neq
 Print Assumptions no_reply_or_reuse_during_custody.
 Print Assumptions replaced_view_refuses_verified_bytes.
 Print Assumptions replaced_binding_refuses_verified_bytes.
+
+(* This dispatch is selected only by the private carrier. An unavailable
+   view or a busy adapter does not invoke the ordinary owner-taking read. *)
+Inductive open_view_reply := VerifiedBytes | Retry | BadHandle | ReadFault.
+Definition dispatch_open_view (valid ready available verified : bool) :=
+  if valid then
+    if ready && available then
+      if verified then VerifiedBytes else ReadFault
+    else Retry
+  else BadHandle.
+
+Theorem unavailable_open_view_retries ready verified :
+  dispatch_open_view true ready false verified = Retry.
+Proof. now destruct ready. Qed.
+
+Theorem open_view_bytes_require_available_verification valid ready available verified :
+  dispatch_open_view valid ready available verified = VerifiedBytes ->
+  valid = true /\ ready = true /\ available = true /\ verified = true.
+Proof. destruct valid, ready, available, verified; simpl; intros H; try discriminate; auto. Qed.
+
+Print Assumptions unavailable_open_view_retries.
+Print Assumptions open_view_bytes_require_available_verification.

@@ -889,6 +889,18 @@ pub trait VfsEngine {
         ctx: &RequestCtx,
     ) -> Result<Vec<u8>, Errno>;
 
+    /// Read only from an already published view of this live handle.
+    /// `None` means unavailable. Do not enter the mutation owner, record
+    /// access time, or fall back to the ordinary read path.
+    fn read_open_view(
+        &self,
+        _fh: &EngineFileHandle,
+        _offset: u64,
+        _size: u32,
+    ) -> Result<Option<Vec<u8>>, Errno> {
+        Ok(None)
+    }
+
     /// Read bytes for internal cache maintenance without recording POSIX
     /// read access time.
     ///

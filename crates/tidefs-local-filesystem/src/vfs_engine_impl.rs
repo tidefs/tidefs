@@ -6880,6 +6880,23 @@ impl VfsLocalFileSystem {
             .map_err(|_| Errno::EFBIG)
     }
 
+    fn read_validated_open_view(
+        &self,
+        fh: &EngineFileHandle,
+        live: FileHandleState,
+        offset: u64,
+        size: u32,
+    ) -> std::result::Result<Option<Vec<u8>>, Errno> {
+        if live.open_flags & O_ACCMODE != 0
+            || live.open_flags & tidefs_posix_semantics::O_DIRECT == 0
+            || self.timestamp_policy != TimestampPolicy::Noatime
+        {
+            return Ok(None);
+        }
+        self.fs.read_open_range(fh.inode_id, fh.fh_id.0, live.generation, offset, size as usize)
+            .map_err(|error| map_errno(&error))
+    }
+
     fn read_impl(
         &self,
         fh: &EngineFileHandle,
@@ -6893,12 +6910,8 @@ impl VfsLocalFileSystem {
             return Err(Errno::EBADF);
         }
         let direct = live.open_flags & tidefs_posix_semantics::O_DIRECT != 0;
-        if direct && self.timestamp_policy == TimestampPolicy::Noatime {
-            if let Some(bytes) = self.fs.read_open_range(
-                fh.inode_id, fh.fh_id.0, live.generation, offset, size as usize,
-            ).map_err(|error| map_errno(&error))? {
-                return Ok(bytes);
-            }
+        if let Some(bytes) = self.read_validated_open_view(fh, live, offset, size)? {
+            return Ok(bytes);
         }
         let result = if direct {
             self.fs.direct_member_read(fh.inode_id, offset, size as usize)
@@ -7843,6 +7856,16 @@ impl VfsEngine for VfsLocalFileSystem {
         ctx: &RequestCtx,
     ) -> std::result::Result<Vec<u8>, Errno> {
         self.read_impl(fh, offset, size, ctx, true)
+    }
+
+    fn read_open_view(
+        &self,
+        fh: &EngineFileHandle,
+        offset: u64,
+        size: u32,
+    ) -> std::result::Result<Option<Vec<u8>>, Errno> {
+        let live = self.validate_file_handle(fh)?;
+        self.read_validated_open_view(fh, live, offset, size)
     }
 
     fn read_for_cache_fill(
