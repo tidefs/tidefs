@@ -1485,27 +1485,22 @@ fn flush_ready_volume(
         {
             // Both exports remain exclusive. Nothing is selected until the
             // live owner checks both predecessors and their combined credit.
-            let singleton = guard.can_protect_ordinary_root();
-            let needs_detached_map = singleton && !(leader_empty && other.volume().has_empty_flush_map());
+            let (early, maps) = match early {
+                Some(prepared) => {
+                    let maps = prepared.volume().pin_local_flush_map_pair(other.volume(), &guard);
+                    (Some(prepared), maps)
+                }
+                None => (None, volume.pin_local_flush_map_pair(other.volume(), &guard)),
+            };
+            let needs_detached_map = maps.is_some() || (guard.can_protect_ordinary_root()
+                && !(leader_empty && other.volume().has_empty_flush_map()));
             let (left, right) = if !needs_detached_map && early.is_some() && other.is_packed() {
-                // Both packs are ready. Empty maps need no read; mirrors read under the owner.
+                // No pin was admitted and both private packs are ready.
                 (early, other.prepare(None))
             } else {
                 let admission = guard.standalone_checkpoint_admission();
                 // A declined pin is not a request outcome. Joint selection can
                 // still authenticate that predecessor on the guarded path.
-                let (early, maps) = match early {
-                    Some(prepared) => {
-                        let maps = if singleton {
-                            prepared.volume().pin_local_flush_map_pair(other.volume(), &guard)
-                        } else {
-                            None
-                        };
-                        (Some(prepared), maps)
-                    }
-                    None if singleton => (None, volume.pin_local_flush_map_pair(other.volume(), &guard)),
-                    None => (None, None), // Mirrors authenticate maps under the owner.
-                };
                 drop(guard);
                 let [left, right] = if let Some(maps) = maps {
                     let read = maps.read();

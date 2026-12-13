@@ -906,6 +906,22 @@ Theorem shared_pair_pin_preserves_healthy_side {Map : Type} (map : option Map) :
   paired_walk true (@None Map) map = (None, map).
 Proof. now split. Qed.
 
+(* Only flat mirrors with two independently verified current copies may
+   use a detached map. The selecting owner compares both physical births. *)
+Definition detached_mirror_map flat pins left right equal live_left live_right :=
+  flat && pins && left && right && equal && live_left && live_right.
+
+Theorem mirror_map_reuse_requires_both_copies_and_births flat pins left right equal ll lr :
+  detached_mirror_map flat pins left right equal ll lr = true ->
+  flat = true /\ pins = true /\ left = true /\ right = true /\
+  equal = true /\ ll = true /\ lr = true.
+Proof. unfold detached_mirror_map; repeat rewrite andb_true_iff; tauto. Qed.
+
+Theorem stale_mirror_map_cannot_publish flat pins left right equal ll lr :
+  ll = false \/ lr = false ->
+  detached_mirror_map flat pins left right equal ll lr = false.
+Proof. intros [H | H]; unfold detached_mirror_map; rewrite H; now repeat rewrite andb_false_r. Qed.
+
 (* When every requested block has an admitted edit, the old image is
    irrelevant. A zero is an edit just like a nonzero replacement. *)
 Definition fully_staged {Block : Type} (edit : nat -> option Block) blocks :=

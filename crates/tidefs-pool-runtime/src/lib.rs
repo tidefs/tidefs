@@ -27,7 +27,8 @@ use tidefs_dataset_catalog::{
 use tidefs_dataset_properties::{resolve_access_readonly_for_mount_authority, PropertySet};
 use tidefs_local_object_store::pool::{
     CanonicalRootReplacement, Pool, PoolConfig, PoolProperties, PoolRedundancyPolicy,
-    MemberMapWalk, ObservedMemberNode, PreparedMemberMapPair, PreparedMemberNodeWalk, PreparedMemberReads,
+    MemberMapWalk, ObservedMemberNode, ObservedMirrorFlatMap, PreparedMemberMapPair,
+    PreparedMemberNodeWalk, PreparedMemberReads, PreparedMirrorFlatMaps,
     RawCanonicalSelection, RawReceiptIdentity,
     ReplacementCommitAdmission, ReplacementReread,
 };
@@ -4938,7 +4939,12 @@ pub struct PinnedLocalFlushMap {
 #[must_use]
 pub struct PinnedLocalFlushMapPair {
     plans: [Option<LocalFlushMapPlan>; 2],
-    walks: PreparedMemberMapPair,
+    walks: LocalFlushMapPairRead,
+}
+
+enum LocalFlushMapPairRead {
+    Singleton(PreparedMemberMapPair),
+    Mirror(PreparedMirrorFlatMaps),
 }
 
 struct LocalFlushMapPlan {
@@ -4961,8 +4967,15 @@ struct PinnedFlushPredecessor {
     owner: Arc<PendingPayload>,
     root: DatasetRootRef,
     key: ObjectKey,
-    node: ObservedMemberNode,
-    children: [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS],
+    evidence: FlushMapEvidence,
+}
+
+enum FlushMapEvidence {
+    Singleton {
+        node: ObservedMemberNode,
+        children: [Option<ObservedMemberNode>; PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS],
+    },
+    Mirror(ObservedMirrorFlatMap),
 }
 
 impl PinnedFlushPredecessor {
@@ -4970,8 +4983,11 @@ impl PinnedFlushPredecessor {
         Arc::ptr_eq(&self.owner, &runtime.pending_payload)
             && self.root == volume.committed_reference
             && volume.root.map_root.is_some_and(|map| map.object_key == self.key)
-            && self.node.is_current(runtime.pool())
-            && self.children.iter().flatten().all(|child| child.is_current(runtime.pool()))
+            && match &self.evidence {
+                FlushMapEvidence::Singleton { node, children } => node.is_current(runtime.pool())
+                    && children.iter().flatten().all(|child| child.is_current(runtime.pool())),
+                FlushMapEvidence::Mirror(map) => map.is_current(runtime.pool()),
+            }
     }
 }
 
@@ -4984,7 +5000,21 @@ impl PinnedLocalFlushMap {
 impl PinnedLocalFlushMapPair {
     pub fn read(self) -> [Option<ReadLocalFlushMap>; 2] {
         let Self { mut plans, walks } = self;
-        walks.read(|side, walk| plans[side].take()?.read(walk))
+        match walks {
+            LocalFlushMapPairRead::Singleton(walks) => walks.read(|side, walk| plans[side].take()?.read(walk)),
+            LocalFlushMapPairRead::Mirror(walks) => {
+                let mut plans = plans.into_iter();
+                walks.read().map(|copy| {
+                    let plan = plans.next().flatten()?;
+                    let (observation, bytes) = copy?;
+                    Some(ReadLocalFlushMap {
+                        predecessor: plan.predecessor(FlushMapEvidence::Mirror(observation)),
+                        node: decode_volume_map_at_level(&bytes, 0).ok()?,
+                        children: Vec::new(),
+                    })
+                })
+            }
+        }
     }
 }
 
@@ -5018,11 +5048,13 @@ impl LocalFlushMapPlan {
                 Some(edges)
             })?;
         Some(ReadLocalFlushMap {
-            predecessor: PinnedFlushPredecessor {
-                owner: self.owner, root: self.root, key: self.map.object_key, node: root, children: observations,
-            },
+            predecessor: self.predecessor(FlushMapEvidence::Singleton { node: root, children: observations }),
             node: node?, children,
         })
+    }
+
+    fn predecessor(self, evidence: FlushMapEvidence) -> PinnedFlushPredecessor {
+        PinnedFlushPredecessor { owner: self.owner, root: self.root, key: self.map.object_key, evidence }
     }
 }
 
@@ -6535,11 +6567,20 @@ impl PoolVolume {
     }
 
     /// Select both authoritative map references under the same owner, then
-    /// borrow one generation slot. Either declined side can fall back alone.
+    /// borrow one generation slot per member. Mirrors admit flat maps only.
+    /// Either declined side can fall back alone.
     pub fn pin_local_flush_map_pair(&self, other: &Self, runtime: &PoolRuntime) -> Option<PinnedLocalFlushMapPair> {
+        let singleton = runtime.can_protect_ordinary_root();
+        if !singleton && [self, other].iter().any(|volume| volume.root.geometry.map_level() != 0) {
+            return None;
+        }
         let plans = [self, other].map(|volume| volume.plan_local_flush_map(runtime).ok().flatten());
         let maps = std::array::from_fn(|side| plans[side].as_ref().map(|p| (p.map.object_key, p.map.digest)));
-        let walks = runtime.pool().prepare_published_member_map_pair(maps).ok().flatten()?;
+        let walks = if singleton {
+            LocalFlushMapPairRead::Singleton(runtime.pool().prepare_published_member_map_pair(maps).ok().flatten()?)
+        } else {
+            LocalFlushMapPairRead::Mirror(runtime.pool().prepare_mirror_flat_maps(maps).ok().flatten()?)
+        };
         Some(PinnedLocalFlushMapPair { plans, walks })
     }
 

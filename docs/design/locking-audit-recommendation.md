@@ -188,6 +188,23 @@ without the expected independence. Use the existing guarded path for unchanged
 shapes. If state is already uncertain, require quiescence/reopen; do not attempt
 a live fallback that retries or runs the same mutation twice.
 
+For standalone ready FLUSH pairs on a complete raw mirror, start with flat
+predecessors. Pin both member windows under the owner, then read at most two
+map and receipt pairs per member without it. The two receipt copies must
+agree and both payloads must match the committed map digest. Keep the two
+physical births separate and recheck both under the selecting owner. If a
+pin or verification fails, use the existing mirror reader, including its
+healthy-copy fallback. Do not speculatively accept one mirror copy or
+introduce a new worker or selector. Keep incomplete rosters and deeper maps
+on the guarded path. While the pins are held, append credit remains subject
+to the existing checks and neither member can reuse a pinned window.
+
+In Linux ublk, hold a real flat predecessor read after the pair has formed.
+A third export must complete a clean FLUSH before that read returns. Both
+pair requests must wait for one selecting generation and reopen byte-exact.
+Also check a short copy read, selector faults, and a deeper guarded mirror
+as controls. A shorter lock hold alone does not establish a throughput gain.
+
 ## Matched performance judgment
 
 | Compare against | What its sources establish | What TideFS must match before claiming a win |
