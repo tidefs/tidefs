@@ -2802,6 +2802,12 @@ a competing claim and wrong-key refusal, with member images unchanged.
 Separate exported reopens reported the exact bookmark and source after
 creation, and no bookmark after deletion. Live routing is unchanged.
 
+**Taken — snajpagent 1c37, offline filesystem feature-flag listing.** Make
+explicit-device `filesystem set-strategy --list` inspect the admitted
+read-only roster under the exact Pool claim. Verify refusal under a competing
+claim and preserve the feature rows without media writes. Leave strategy
+mutations, property commands, and live routing separate.
+
 **Taken — session e384, offline snapshot rollback admission.** Resolve the
 exact volume or filesystem snapshot on the retained read-only roster before
 writable recovery. Keep the import claim and member handles through rollback
