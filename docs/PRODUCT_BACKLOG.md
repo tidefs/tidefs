@@ -30542,6 +30542,11 @@ member reopen returned exact bytes. This keeps local read authority tied
 to the allocation being pinned; it is not a native dataset quota or a
 physical-tier performance result.
 
+**Taken — Pool cache delivery:** avoid reopening a rejected auxiliary pack
+inode for each frame of one direct block read. Check the same-name
+substitution and immediate recovery on Linux ublk without changing
+placement, quota admission, or member verification.
+
 Keep auxiliary pack range batching unmerged (`1847f7d6f`). On Linux ublk,
 one exact 128 KiB dense read used 6 instead of 34 positioned pack reads
 and a sparse read used 5 instead of 19. Requested bytes stayed at 139,264
