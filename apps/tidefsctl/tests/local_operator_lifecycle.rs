@@ -4377,13 +4377,37 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     let synced = b"mirrored owner remains readable";
     fs::write(&witness, synced).unwrap();
     File::open(&witness).unwrap().sync_all().unwrap();
+    let inspect = |operation: &str, operand: Option<&str>, paths: &[&Path]| {
+        let mut command = ctl();
+        command.args(["pool", operation, &pool.name]).args(operand);
+        if !paths.is_empty() {
+            command.arg("--devices").args(paths);
+        }
+        command
+    };
+    let workers = Some("perf.write-workers");
+    let get_workers = |paths: &[&Path]| json(&mut inspect("get", workers, paths));
+    success(inspect("set", Some("perf.write-workers=2"), &members).output().unwrap());
+    assert_eq!(get_workers(&[])["value"], 2);
     let claim = Path::new("/run/tidefs/import").join(owner["pool_uuid"].as_str().unwrap());
     let held = fs::read(&claim).unwrap();
     let fingerprints = || copied.each_ref().map(|path| {
         blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize()
     });
+    let fingerprints_live = || members.map(|path| {
+        let member = File::open(path).unwrap();
+        let modified = member.metadata().unwrap().modified().unwrap();
+        (blake3::Hasher::new().update_reader(member).unwrap().finalize(), modified)
+    });
+    let commit_group_error = "committed transaction group";
+    let stale_group_report = format!(
+        "stale committed root: recovered epoch {} is below min epoch {}",
+        original.commit_group,
+        original.commit_group + 1,
+    );
     let refuse = |expected: &str| {
         let before = fingerprints();
+        let live_before = fingerprints_live();
         for paths in [[copied[0].as_path(), copied[1].as_path()], [copied[1].as_path(), copied[0].as_path()]] {
             let output = import(paths).arg("--json").output().unwrap();
             assert_eq!(output.status.code(), Some(1), "expected {expected}: {output:?}");
@@ -4392,12 +4416,43 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
             assert_eq!(report["ok"], false, "{report}");
             assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
             assert!(report["error"].as_str().unwrap().contains(expected), "{report}");
+            if expected == commit_group_error {
+                let [status, integrity, get] = ["status", "integrity-check", "get"].map(|operation| {
+                    let operand = if operation == "get" { workers } else { None };
+                    inspect(operation, operand, &paths).arg("--json").output().unwrap()
+                });
+                let list = inspect("list-props", None, &paths).output().unwrap();
+                let set = inspect("set", Some("perf.write-workers=3"), &paths).output().unwrap();
+                let value = get_workers(&[])["value"].as_u64();
+                assert_eq!(
+                    ([&status, &integrity, &get, &list, &set].map(|out| out.status.code()), value),
+                    ([Some(1); 5], Some(2)),
+                    "{expected}: status={status:?}, integrity={integrity:?}, get={get:?}, list={list:?}, set={set:?}"
+                );
+                assert!(status.stderr.is_empty() && integrity.stderr.is_empty() && get.stderr.is_empty());
+                let [status, integrity, get]: [Value; 3] = [status, integrity, get]
+                    .map(|out| serde_json::from_slice(&out.stdout).unwrap());
+                assert_eq!(status["ok"], false, "{status}");
+                assert!(status.get("pid").is_none() && status.get("health").is_none(), "{status}");
+                assert_eq!(integrity["pass"], false, "{integrity}");
+                assert!(integrity.get("verifier").is_none(), "{integrity}");
+                assert_eq!(get["ok"], false, "{get}");
+                assert!(get.get("value").is_none(), "{get}");
+                for report in [status, integrity, get] {
+                    assert!(report["error"].as_str().unwrap().contains(&stale_group_report), "{report}");
+                }
+                for output in [list, set] {
+                    assert!(output.stdout.is_empty(), "{output:?}");
+                    assert!(String::from_utf8_lossy(&output.stderr).contains(&stale_group_report), "{output:?}");
+                }
+            }
         }
         assert_eq!(fingerprints(), before);
+        assert_eq!(fingerprints_live(), live_before);
         assert_eq!(fs::read(&claim).unwrap(), held);
     };
     write_second_label(PoolLabelV1 { commit_group: label.commit_group + 1, ..label.clone() });
-    refuse("committed transaction group");
+    refuse(commit_group_error);
     assert_eq!(label.features_compat & features::SPARE_POLICY_SUPPORTED, 0);
     write_second_label(PoolLabelV1 { features_compat: label.features_compat | features::SPARE_POLICY_SUPPORTED, ..label });
     refuse("feature_flags");
@@ -4409,8 +4464,20 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     let repeated = json(&mut import(members));
     assert_eq!(repeated["already_owned"], true);
     assert_eq!(repeated["pid"], owner["pid"]);
+    for paths in [&[][..], &members] {
+        let status = json(&mut inspect("status", None, paths));
+        assert_eq!(status["pid"], owner["pid"], "{status}");
+        let integrity = json(&mut inspect("integrity-check", None, paths));
+        assert_eq!(integrity["state_source"], "live-owner", "{integrity}");
+        assert_eq!(integrity["pass"], true, "{integrity}");
+        assert_eq!(get_workers(paths)["value"], 2);
+        let listed = success(inspect("list-props", None, paths).output().unwrap());
+        assert!(String::from_utf8_lossy(&listed).contains("perf.write-workers"));
+    }
+    success(inspect("set", Some("perf.write-workers=4"), &[]).output().unwrap());
     assert_eq!(fs::read(witness).unwrap(), synced);
     pool.export();
+    assert_eq!(get_workers(&members)["value"], 4);
 }
 
 #[test]
