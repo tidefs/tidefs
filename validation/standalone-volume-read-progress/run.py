@@ -1964,11 +1964,12 @@ if __name__ == "__main__":
             parser.error('right member probes require --pair-mirror')
         if args.flush_pair and args.cold_receipts:
             parser.error('--flush-pair and --cold-receipts are separate probes')
-        if args.packed_pair_owner and (not args.pair_mirror or args.flush_pair not in ('success', 'fault')
-                                       or args.first_flush_pair or args.hold_pair_map or args.hold_pair_encoding
+        if args.packed_pair_owner and (not (args.pair_mirror or args.first_flush_pair)
+                                       or args.flush_pair not in ('success', 'fault')
+                                       or args.hold_pair_map or args.hold_pair_encoding
                                        or args.encode_during_sync or args.overflow_during_sync
                                        or args.pair_in_flight or args.wide_flush_map):
-            parser.error('--packed-pair-owner needs a mirror FLUSH pair without other holds')
+            parser.error('--packed-pair-owner needs a first or mirror FLUSH pair without other holds')
         if args.expired_turn and (args.zeroout != 'timeout' or not args.hold_volume_leaf
                                   or args.hold_edit_decode or args.hold_read_decode or args.hold_payload_assembly):
             parser.error('--expired-turn needs a leaf hold and --zeroout timeout without another hold')

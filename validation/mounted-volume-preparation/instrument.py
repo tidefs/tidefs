@@ -9,7 +9,8 @@ if sys.argv[2:] == ['packed-pair-owner']:
     text = backend.read_text()
     for statement, marker, condition in (
         ('let owner = lock_pool_runtime(runtime);', 'leader-packed', 'early.is_some()'),
-        ('*state = VolumeFlushHandoff::Offered(volume);', 'follower-offered', 'runtime.pack_populated_before_wait'),
+        ('*state = VolumeFlushHandoff::Offered(volume);', 'follower-offered',
+         'matches!(&*state, VolumeFlushHandoff::Offered(parked) if parked.is_packed())'),
         ('let pinned = left.is_some() || right.is_some();', 'owner-released', 'true'),
     ):
         start = text.index('fn flush_ready_volume(')
@@ -19,7 +20,7 @@ if sys.argv[2:] == ['packed-pair-owner']:
         # marker follows handoff while its mutex still protects the offer.
         position = statement_start if marker == 'leader-packed' else statement_start + len(statement)
         hook = f'''if let Some(dir) = std::env::var_os("TIDEFS_QA_PACKED_PAIR") {{
-    assert!({condition}, "QA mirror pair preparation");
+    assert!({condition}, "QA pair preparation");
     std::fs::File::create(std::path::Path::new(&dir).join("{marker}")).expect("QA pair marker");
 }}'''
         hook = '\n'.join(indent + line for line in hook.splitlines())
