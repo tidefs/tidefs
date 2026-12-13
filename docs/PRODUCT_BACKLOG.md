@@ -2802,6 +2802,12 @@ pruning removes the eligible snapshot and cleanly exports the Pool. A fresh
 read-only mount returns the exact live, newest, and held snapshot bytes.
 Scheduled pruning and bookmark changes are unchanged.
 
+**Taken — snajpagent deeb, offline dataset rename.** Admit the source
+under the read-only roster and keep the same exact import claim and handles
+through rename and export. Verify that a missing or wrong-kind source refuses
+before any member writes. Filesystem and volume rename are in scope; resize,
+destruction, and live-owner mutation are not.
+
 **Offline `pool set` holds the exact Pool claim through close and export.**
 The old setter reported success while another process held the claim. The
 Linux regression now refuses in that case on both a fresh and initialized
