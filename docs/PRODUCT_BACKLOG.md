@@ -600,7 +600,14 @@ evidence that it used combined file preparation.
      path boundaries. [Explicit offline reversal on copies](../validation/local-volume-snapshot-identity/README.md#recovery-on-copies-after-a-failed-import)
      with the fixed package restored access and refused an occupied name.
      Import does not rename anything automatically.
-  2. **Runtime:** replace the repeated linear ID scan in
+  2. **Taken — session four, complete Pool catalog and root join:** replace
+     repeated materialization of the catalog on import and local publication
+     with one traversal. Preserve refusal for a missing or wrong-kind root
+     and reject ambiguous IDs. Compare mounted file sync and volume FLUSH
+     as unrelated datasets grow. Keep incremental proofs, wire changes and
+     admission ledgers out of this slice.
+
+     Replace the repeated linear ID scan in
      `validate_catalog_root_types` with one complete join. Check duplicate,
      stale, missing and wrong-kind bindings. Compare incremental verification
      against that result. Prove the write sets [cover all changes](../proofs/local-root/CatalogDelta.v)
