@@ -619,6 +619,12 @@ its grant at index 13. See [operator procedure](CLUSTERED_BLOCK_OPERATIONS.md#re
 and the [crash fixture](../validation/clustered-ublk-cut/README.md).
 Key rotation, holder and voter renewal, and CA replacement remain open.
 
+**Taken — session nine, recover a drained writer return after certificate expiry:**
+Use a same-key, directly signed writer reissue only with the original sealed
+row and saved return checkpoint. Preserve exact receipts and the committed
+recall gate after a kernel cut. Validate no fresh acquisition and exact ublk
+I/O only after return. No live holder, reader, voter, or CA rotation.
+
 ### Shared storage implementation
 
 Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
