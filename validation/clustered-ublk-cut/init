@@ -285,13 +285,53 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|reopen-expired-source-
         if [ "$block_replace" = 1 ] && [ "$mode" != learner-wrong ] && [ "$mode" != learner-no-service ]; then
             service_address=192.0.2.6:19202
             [ "$mode" != learner-wrong-service ] || service_address=192.0.2.6:19212
-            set -- "$@" --service-address "$service_address" --service-name ls1 --service-certificate /cert/ls1.der --service-private-key /cert/ls1.key
+            set -- "$@" --service-address "$service_address" --service-name ls1 --service-private-key /cert/ls1.key
         fi
         peer_address=192.0.2.6:19201
         [ "$mode" != learner-wrong-consensus-route ] || peer_address=192.0.2.6:19211
         serve() { exec tidefsctl cluster volume-learner --deployment /deployment.toml serve \
             --address "$peer_address" --name learner --certificate "/cert/$leaf.der" \
             --private-key "/cert/$leaf.key" --state-dir /state/private/learner --devices /dev/vdb "$@"; }
+        case "$mode" in
+        learner-probe-reissue-before-final)
+            rc=0
+            (serve "$@" --service-certificate /cert/ls1.der --service-certificate-reissue /cert/promoted-current.der) >/refusal 2>&1 || rc=$?
+            cat /refusal
+            [ "$rc" = 1 ] && grep -Fq 'requires the final replacement in this journal' /refusal || fail 'pre-final reissue was not refused'
+            ! grep -Eq 'listening on|holder service on|journal ID' /refusal || fail 'premature reissue went live'
+            echo CUT-PROMOTED-REISSUE-BEFORE-FINAL-REFUSED
+            poweroff -f
+            exit 0
+            ;;
+        learner-promoted-service-reissue)
+            refuse() {
+                label=$1 expected=$2
+                shift 2
+                rc=0
+                (serve "$@") >/refusal 2>&1 || rc=$?
+                cat /refusal
+                if [ "$rc" != 1 ] || ! grep -Eq "$expected" /refusal; then
+                    fail "promoted service did not refuse $label"
+                fi
+                ! grep -Eq 'listening on|holder service on|journal ID' /refusal || fail 'wrong promoted service went live'
+                echo "CUT-PROMOTED-SERVICE-REFUSED $label"
+            }
+            refuse expired 'certificate expired' "$@" --service-certificate /cert/ls1.der
+            refuse expired-override 'certificate expired' "$@" --service-certificate /cert/ls1.der --service-certificate-reissue /cert/ls1.der
+            for name in other-key other-name other-role; do
+                refuse "$name" 'expected the original service key and subject with server-only authentication' "$@" \
+                    --service-certificate /cert/ls1.der --service-certificate-reissue "/cert/promoted-$name.der"
+            done
+            refuse other-ca 'BadSignature|UnknownIssuer' "$@" --service-certificate /cert/ls1.der --service-certificate-reissue /cert/promoted-other-ca.der
+            refuse changed-original 'requires the committed holder-service identity' "$@" \
+                --service-certificate /cert/promoted-alternate-original.der --service-certificate-reissue /cert/promoted-current.der
+            set -- "$@" --service-certificate-reissue /cert/promoted-current.der
+            echo CUT-PROMOTED-SERVICE-REISSUE-ACTIVE
+            ;;
+        esac
+        if [ -n "${service_address:-}" ]; then
+            set -- "$@" --service-certificate /cert/ls1.der
+        fi
         case "$mode" in
         learner-no-service|learner-wrong-service|learner-wrong-consensus-route)
             case "$mode" in
@@ -775,11 +815,12 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
     [ -c /dev/ublk-control ] || fail 'missing ublk control character device'
     echo "CUT-UBLK-DRIVER $ublk_driver"
     socket=/state/private/block.sock
-    if { [ "$service_reissue" = 1 ] || [ "$consensus_reissue" = 1 ]; } && [ "$mode" = probe ]; then
+    if { [ "$service_reissue" = 1 ] || [ "$consensus_reissue" = 1 ] || [ "$promoted_service_reissue" = 1 ]; } && [ "$mode" = probe ]; then
         writer_state=/state/private/lone-probe
         mkdir -m 0700 "$writer_state" || fail 'fresh minority probe state'
     fi
-    if [ "$saved_successor_route" = 1 ] && [ "$mode" = write-after-recovery ]; then
+    if [ "$saved_successor_route" = 1 ] && { [ "$mode" = write-after-recovery ] ||
+            { [ "$promoted_service_reissue" = 1 ] && [ "$mode" = probe ]; }; }; then
         echo CUT-NEED-SUCCESSOR-ROUTE
         IFS= read -r saved </dev/ttyS0 || fail 'missing saved successor route'
         printf '%s' "$saved" | busybox base64 -d >/deployment.toml.successor || fail 'invalid saved successor route'

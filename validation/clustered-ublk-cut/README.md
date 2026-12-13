@@ -650,6 +650,16 @@ change the roster, or establish that a quorum is available. The Linux scenario
 `--block-replace --rebuild-promoted-member --blocks 2` exercises this after
 promotion.
 
+Run `--block-replace --saved-successor-route --promoted-service-reissue
+--blocks 2 --member-mib 112` to renew slot 4's holder service. The fixture
+first refuses the reissue before final replacement. It then advances the
+restarted guests past the original service expiry and checks wrong key,
+name, role, CA and original-leaf substitution. The same promoted journal
+reopens with the renewed leaf. Alone, slot 4 cannot confirm status or attach
+a writer. With one original voting peer, but no reachable original service,
+slot 4 must resume the exact hold, serve exact old and new ublk data through
+the unchanged saved route, and commit the writer return.
+
 `--block-replace --replacement-expiry --blocks 2 --member-mib 192` cuts
 all participants after replacement is committed, then reopens only the
 two surviving original voters with the guest clocks advanced past the

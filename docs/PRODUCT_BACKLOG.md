@@ -695,11 +695,20 @@ This does not reload live credentials, replace keys or rotate a CA.
 - Replacement (19 Linux boots): `e22057a182b8f4b0ee9c8a3426ab771b310fb5815fa3ad9dd2e00e14962eeebc`.
 - Live expiry (6 Linux boots): `67de1382069cf0737c10c4eef410dc67ddf2d6316b28ed48f0c23f7e92579e8c`.
 
-**Taken — session nine, restart a promoted block holder service with a same-key reissue:**
-Use the exact final replacement route and journal after its original service
-leaf expires. Keep the candidate's initial probe and joint phase exact, and
-qualify the renewed route with only one original survivor. This does not
-renew slot 4 consensus or introduce another membership transition.
+**Delivered — session nine, restart a promoted block holder service with a same-key reissue:**
+The installed Linux check refused renewal before final replacement and
+rejected the expired leaf, wrong key, name, role and CA, and substitution of
+another original leaf. After expiry the renewed service reopened the same
+slot 4 journal. The promoted voter alone could not confirm status or attach
+a writer. With one original voting peer, and its holder service blocked,
+slot 4 confirmed and resumed the exact hold through the unchanged saved
+route. The successor verified both old ublk blocks, synced and verified a
+third, and returned its grant. Rocq checked final membership and exact route
+admission and minority refusal. See the [renewal procedure](CLUSTERED_BLOCK_OPERATIONS.md#renew-the-promoted-block-holder-service-certificate).
+The promoted consensus credential and membership are unchanged.
+
+- Installed CLI SHA-256: `8d490dbe631e502aa45e9360e520ec1150c84d13e9406044869229bb31a8b108`.
+- Promoted service renewal (23 Linux boots): `5c00882644d5398dc98f18c993252b76ae150595d6246e1a2da11b935b2ac2b3`.
 
 ### Shared storage implementation
 

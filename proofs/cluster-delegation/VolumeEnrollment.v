@@ -571,3 +571,21 @@ Qed.
 Theorem one_renewed_consensus_cannot_confirm authenticated now local_end peer_end :
   original_majority (consensus_exchange authenticated now local_end peer_end) false false = false.
 Proof. unfold original_majority. now destruct (consensus_exchange authenticated now local_end peer_end). Qed.
+
+(* The local service descriptor always denotes the original committed
+   operands. Renewal adds a final-membership gate, not a new route. *)
+Definition accepts_promoted_reissue final_ exact_route live direct key identity server_only :=
+  final_ && exact_route && accepts_service true false live direct key identity server_only.
+
+Theorem no_promoted_reissue_before_final route live direct key identity role :
+  accepts_promoted_reissue false route live direct key identity role = false.
+Proof. reflexivity. Qed.
+
+Theorem promoted_reissue_requires_exact_route_and_authenticated_identity final_ route live direct key identity role :
+  accepts_promoted_reissue final_ route live direct key identity role = true ->
+  final_ = true /\ route = true /\ live = true /\ direct = true /\ key = true /\ identity = true /\ role = true.
+Proof. unfold accepts_promoted_reissue, accepts_service. simpl. rewrite !andb_true_iff. intuition. Qed.
+
+Theorem renewed_promoted_endpoint_alone_cannot_confirm final_ route live direct key identity role :
+  original_majority false false (accepts_promoted_reissue final_ route live direct key identity role) = false.
+Proof. reflexivity. Qed.
