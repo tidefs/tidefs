@@ -1100,8 +1100,10 @@ qualification programs. Extend the linked fixtures where a case is missing.
     cold readiness still missed the target. The exact installed `master`
     revision recovered in all three pairs but reached 48.399 writes/s
     against 409.744 for OpenZFS. Its post-file volume sync took 61–70 s.
-    Isolate the patch against its exact parent before attributing the
-    timing gain. Active handoffs still verify the selected queue.
+    The separately installed exact no-patch parent spent 190–208 s in
+    post-file volume `pwrite` against 15–16 s on the patched candidate;
+    it recovered exactly in all three pairs. Cold access did not improve.
+    Active handoffs still verify the selected queue.
     **Taken — session four: measure the remaining mounted volume sync.**
     In the mixed FUSE/ublk workload, trace the installed volume `fsync`
     after the last file sync. Separate owner-side map preparation, mirror

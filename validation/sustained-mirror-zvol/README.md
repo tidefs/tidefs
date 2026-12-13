@@ -1100,8 +1100,27 @@ the clone and the volume rollback. The matched runs on Linux
 
 After the final file reply, volume `pwrite` took 16.558–18.750 s and
 volume `fsync` took 60.919–69.834 s. The remaining sync cost is not part
-of the reclaimed `pwrite` time. The later no-patch control is needed to
-measure what the reclaim change alone contributed.
+of the reclaimed `pwrite` time.
+
+**Exact no-patch control.** The signed `0007e3b05bd926cc9da1761c875fa8b21366e40c`
+install was the patched candidate's direct parent. On the same geometry,
+workload and untraced carrier/order, all three control runs completed and
+reopened exactly. Median throughput rose from 31.378 writes/s on that
+parent to 55.911 on the candidate. Their respective OpenZFS medians were
+404.587 and 419.567. After the last file sync, volume `pwrite` fell from
+190.063–207.555 s to 14.980–16.098 s. Volume `fsync` still cost
+58.428–59.674 s, compared with 62.545–66.889 s on the control. Cold
+access did not improve: the median to the first verified read was
+12.444 s on the parent and 22.041 s on the candidate. The runs were not
+interleaved across TideFS revisions; the result isolates the source
+change but does not qualify performance, repeatability or cold readiness.
+
+| No-patch control evidence | SHA-256 |
+| --- | --- |
+| Signed transfer manifest | `0c16f6cd44d1c2b1775be63dcbd0b6f197c1b30e969ba7ede40b89e40a5a4c78` |
+| Receiver runtime manifest | `c9b5ec6ca4fa51f139c31bd7abfe3b16e5a533d674d104b53e8e3db68017a969` |
+| Three untraced pairs | `bb54d28b3024c4eaf5612fe4237af091c7bfa2155733059cf98f79c049865244` |
+| Write and cold recovery console manifest | `72b5e3862162b8f0376b38b2e002729ec7ea7089dfa9e3eae98e665ebbee1e63` |
 
 | Published install evidence | SHA-256 |
 | --- | --- |
