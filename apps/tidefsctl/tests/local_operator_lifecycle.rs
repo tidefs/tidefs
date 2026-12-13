@@ -2034,6 +2034,56 @@ fn offline_filesystem_upgrade_holds_the_exact_claim_and_requires_an_existing_roo
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_snapshot_list_includes_visible_secondary_filesystems() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "secondary-snapshot-list");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let target = |path| format!("{}/{}", pool.name, path);
+    let make_snapshot = |source: &str| {
+        success(ctl().args(["snapshot", "create", &format!("{source}@saved")])
+            .output().unwrap());
+    };
+    make_snapshot(pool.name.as_str());
+    for path in ["first", "second"] {
+        let dataset = target(path);
+        let created = json(ctl().args(["filesystem", "create", &dataset]));
+        assert_eq!(created["mountpoint"], pool.mount.join(path).to_str().unwrap());
+        make_snapshot(&dataset);
+    }
+    let volume = target("vol");
+    json(ctl().args(["volume", "create", &volume, "--size", "1MiB"]));
+    make_snapshot(&volume);
+
+    let check = |explicit: bool, names: &[&str]| {
+        let mut list = ctl();
+        list.args(["snapshot", "list", &pool.name]);
+        if explicit {
+            list.arg("--devices").arg(&pool.member);
+        }
+        let rows = String::from_utf8(success(list.output().unwrap())).unwrap();
+        for name in names {
+            assert_eq!(rows.lines().filter(|row| row.starts_with(&format!("snapshot '{name}' "))).count(), 1,
+                "expected exactly one row for {name}: {rows}");
+        }
+        assert_eq!(rows.lines().filter(|row| row.starts_with("volume snapshot 'vol@saved' ")).count(), 1, "{rows}");
+        assert_eq!(rows.lines().count(), names.len() + 1, "{rows}");
+    };
+    for explicit in [false, true] {
+        check(explicit, &["saved", "first@saved", "second@saved"]);
+    }
+    success(ctl().args(["filesystem", "unmount", &target("first")]).output().unwrap());
+    for explicit in [false, true] {
+        check(explicit, &["saved", "second@saved"]);
+    }
+    pool.export();
+    let offline = String::from_utf8(success(ctl().args(["snapshot", "list", &pool.name, "--devices"])
+        .arg(&pool.member).output().unwrap())).unwrap();
+    assert!(offline.lines().any(|row| row.starts_with("snapshot entry 'first@saved' ")), "{offline}");
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn snapshot_list_qualifies_named_filesystems_before_and_after_export() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "named-snapshot-list");
