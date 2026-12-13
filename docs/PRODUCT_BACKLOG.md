@@ -25009,6 +25009,11 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
+**Taken — session 1550, group refused windows on nearby files.**
+Fit matching windows from eight files into the mounted owner's fixed
+refusal history. Check exact retries, per-Pool and dataset counts,
+and donor charges against the single-window groups at the Pool limit.
+
 **A sibling grant consumes only the funded file's refusal.**
 [Two alternating windows](../validation/mounted-ram-admission/README.md#see-refused-reads-before-a-dataset-receives-space)
 received space on the same retry pass. Deferrals fell from three to
