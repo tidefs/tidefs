@@ -17,7 +17,9 @@ check_reader_return() {
     fi
 }
 mount_host_fuse() {
-    tidefsctl pool import ramfuse --foreground --mountpoint /state/ramfuse --devices /state/fuse.member >/fuse.log 2>&1 &
+    half=0
+    case "${host_ram:-}" in fuse-half-*) half=1;; esac
+    TIDEFS_FUSE_CACHE_HALF_SLOT=$half tidefsctl pool import ramfuse --foreground --mountpoint /state/ramfuse --devices /state/fuse.member >/fuse.log 2>&1 &
     fuse_pid=$!
     attempts=0
     until tidefsctl pool status ramfuse --json >/fuse-status.json 2>/dev/null &&
@@ -36,16 +38,37 @@ check_host_fuse() {
     grep -Fq "\"mounted_cache_host_admission\":\"$1\"" /fuse-compact.json || {
         cat /fuse-status.json; fail 'wrong FUSE host RAM admission';
     }
+    # These are parent and per-dataset fields. Do not match activity or
+    # history objects between the dataset identity and its retained charge.
+    fuse_metric() {
+        busybox awk -v section="$1" -v field="$2" -v indent="$3" '
+            $1 == "\"" section "\":" && $2 == "{" { active = 1; next }
+            active && /^  }/ { exit }
+            active && $1 == "\"" field "\":" && index($0, $1) == indent {
+                sub(/,$/, "", $2); print $2; exit
+            }
+        ' /fuse-status.json
+    }
     case "$1" in
         reserved)
-            bytes=$(busybox sed -n 's/.*"mounted_read_cache":{[^}]*"dataset_id":"00000000000000000000000000000000","retained_bytes":\([0-9][0-9]*\)}.*/\1/p' /fuse-compact.json)
+            bytes=$(fuse_metric mounted_read_cache retained_bytes 9)
             [ "${bytes:-0}" -ge 65536 ] && [ "$bytes" -le 66560 ] ||
                 { cat /fuse-status.json; fail 'no charged FUSE payload'; };;
         bypassed)
-            grep -Fq '"mounted_read_cache":{"dataset_limit_bytes":0,"datasets":[],"limit_bytes":0,"retained_bytes":0}' /fuse-compact.json ||
+            [ "$(fuse_metric mounted_read_cache limit_bytes 5)" = 0 ] &&
+                [ "$(fuse_metric mounted_read_cache retained_bytes 5)" = 0 ] ||
                 { cat /fuse-status.json; fail 'bypassed FUSE retained payload'; };;
     esac
     exec 3<&-
+    case "$host_ram:$1" in
+        fuse-half-*:reserved)
+            [ "$(fuse_metric mounted_read_cache dataset_limit_bytes 5)" = 8388608 ] &&
+                [ "$(fuse_metric mounted_read_cache limit_bytes 5)" = 16777216 ] &&
+                [ "$(fuse_metric mounted_inode_cache dataset_limit_bytes 5)" = 2097152 ] &&
+                [ "$(fuse_metric mounted_inode_cache limit_bytes 5)" = 4194304 ] ||
+                { cat /fuse-status.json; fail 'wrong half-slot Pool or dataset limits'; }
+            echo 'CUT-HOST-FUSE-HALF-LIMITS';;
+    esac
     echo "CUT-HOST-FUSE-EXACT $1"
 }
 export_host_fuse() {
@@ -520,7 +543,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         writer >/holder.log 2>&1 &
     else
         case "$host_ram" in
-            fuse-first|fuse-second|fuse-bound-policy|fuse-bound-runtime|fuse-reader-loss)
+            fuse-first|fuse-second|fuse-bound-policy|fuse-bound-runtime|fuse-reader-loss|fuse-half-*)
                 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=3737373737373737373737373737373737373737373737373737373737373737
                 mkdir /state/ramfuse
                 busybox truncate -s 256M /state/fuse.member || fail 'create scratch FUSE member'
@@ -557,7 +580,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             esac
         fi
         case "$host_ram" in
-            fuse-first|fuse-bound-policy|fuse-bound-runtime)
+            fuse-first|fuse-bound-policy|fuse-bound-runtime|fuse-half-first|fuse-half-minority)
                 mount_host_fuse
                 check_host_fuse reserved;;
         esac
@@ -578,6 +601,14 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 source_dir="$alternate"
                 [ "$host_ram" != fuse-bound-runtime ] || source_dir="${alternate%/cache-ram}"
                 busybox mount --bind "$source_dir" "$covered" || fail 'install disposable bind mount';;
+        esac
+        case "$host_ram" in
+            fuse-half-first|fuse-half-minority)
+                slot_file=/run/tidefs/cache-ram/slot-0
+                exec 4<>"$slot_file"
+                consumer hold-peer-upper-prefix && consumer last-peer-cell-free "$slot_file" ||
+                    fail 'could not leave exactly one cell above the FUSE reservation'
+                echo 'CUT-HOST-FUSE-PEER-LAST-FREE';;
         esac
         reader "$reader_2_holder" 2 /state/private "$source" 4<&- >/holder.log 2>&1 &
     fi
@@ -1061,6 +1092,10 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         fi
         consumer "$read_sweep" "$read_path" "$count" || { cat /holder.log; fail 'exact cold sweep'; }
         case "$host_ram" in
+            fuse-half-first|fuse-half-minority)
+                consumer last-peer-cell-held "$slot_file" || fail 'reader did not take the final peer cell'
+                check_host_fuse reserved;;
+            fuse-half-second) mount_host_fuse; check_host_fuse reserved;;
             fuse-first|fuse-bound-policy) check_host_fuse reserved;;
             fuse-bound-runtime)
                 # The replacement also covers the status socket. The live
@@ -1146,13 +1181,19 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 export_host_fuse
                 echo 'CUT-HOST-FUSE-REOPENED'
                 poweroff -f;;
-            fuse-first|fuse-second)
+            fuse-first|fuse-second|fuse-half-first|fuse-half-second)
+                if [ "$count" = 3 ]; then
+                    IFS= read -r action </dev/ttyS0 && [ "$action" = TIME-MIXED ] || fail 'missing mixed timing command'
+                    case "$host_ram" in fuse-second) check_host_fuse bypassed;; *) check_host_fuse reserved;; esac
+                    consumer time-direct-repeat "$read_path" "$count" || { cat /holder.log; fail 'mixed timing read'; }
+                    echo 'CUT-HOST-MIXED-TIMED'
+                fi
                 if [ "$host_ram" = fuse-first ]; then
                     IFS= read -r action </dev/ttyS0 && [ "$action" = RELEASE-FUSE ] || fail 'missing FUSE export command'
                     export_host_fuse
                     consumer "$read_one" "$read_path" "$count" || { cat /holder.log; fail 'exact block after FUSE export'; }
                     echo 'CUT-HOST-BYPASS-STAYS'
-                else
+                elif [ "$host_ram" = fuse-second ]; then
                     export_host_fuse
                 fi
                 IFS= read -r action </dev/ttyS0 && [ "$action" = FINISH-MIXED ] || fail 'missing mixed stop command'
@@ -1162,6 +1203,12 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 check_reader_return
                 [ ! -S "$socket" ] && [ ! -e /sys/class/block/ublkb0 ] || fail 'mixed reader device or socket remains'
                 echo 'CUT-HOST-READER-RETURNED'
+                case "$host_ram" in
+                    fuse-half-first)
+                        consumer last-peer-cell-free "$slot_file" || fail 'reader kept the last cell'
+                        exec 4>&-;;
+                esac
+                case "$host_ram" in fuse-half-*) check_host_fuse reserved; export_host_fuse;; esac
                 mount_host_fuse
                 check_host_fuse reserved
                 export_host_fuse
@@ -1215,6 +1262,12 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
             consumer hold-cache-slot || fail 'original FUSE slot not released on export'
             exec 4<&-
             echo 'CUT-HOST-POLICY-RESTORED'
+        elif [ "$host_ram" = fuse-half-minority ]; then
+            consumer direct-refuse-eio /dev/ublkb0 "$count" || { cat /holder.log; fail 'shared warm ublk read did not return EIO'; }
+            check_host_fuse reserved
+            export_host_fuse
+            exec 4>&-
+            echo 'CUT-HOST-FUSE-SURVIVED-MINORITY'
         elif [ -n "${long_fragments:-}" ]; then
             busybox dmesg -n 3 || fail 'set console log level'
             consumer direct-refuse-eio /dev/ublkb0 "$count" || fail 'minority exact cache probe did not return Linux EIO'

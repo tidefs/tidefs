@@ -461,8 +461,8 @@ static int fuse_payload(const char *path) {
     return 0;
 }
 /* FD 4 belongs to init, so both kernel locks survive helper exit. */
-static int hold_peer_cells(off_t count) {
-    struct flock range = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_len = count};
+static int hold_peer_cells(off_t start, off_t count) {
+    struct flock range = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = start, .l_len = count};
     if (flock(4, LOCK_SH | LOCK_NB) || fcntl(4, F_OFD_SETLK, &range))
         fail("occupy host peer RAM cells", 0);
     return 0;
@@ -493,9 +493,11 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "check-cache-slot-held"))
         return flock(4, LOCK_EX | LOCK_NB) < 0 && errno == EWOULDBLOCK ? 0 : 1;
     if (argc == 2 && !strcmp(argv[1], "hold-all-peer-cells"))
-        return hold_peer_cells(PEER_CELLS);
+        return hold_peer_cells(0, PEER_CELLS);
     if (argc == 2 && !strcmp(argv[1], "hold-peer-prefix"))
-        return hold_peer_cells(PEER_CELLS - 1);
+        return hold_peer_cells(0, PEER_CELLS - 1);
+    if (argc == 2 && !strcmp(argv[1], "hold-peer-upper-prefix"))
+        return hold_peer_cells(PEER_CELLS / 2, PEER_CELLS / 2 - 1);
     if (argc == 3 && !strcmp(argv[1], "last-peer-cell-held"))
         return check_last_peer_cell(argv[2], F_WRLCK);
     if (argc == 3 && !strcmp(argv[1], "last-peer-cell-free"))

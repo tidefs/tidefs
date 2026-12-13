@@ -1970,8 +1970,7 @@ def run(opts, tmp):
                 outcome = 'bypassed' if bypass else 'reserved'
                 require(lab.has(6, f'CUT-HOST-RAM {outcome}'), 'missing exact host RAM disposition')
                 if opts.reader_host_ram.startswith('fuse-'):
-                    fuse = ('reserved' if bound_fuse or opts.reader_host_ram == 'fuse-first'
-                            else 'bypassed')
+                    fuse = 'bypassed' if opts.reader_host_ram in ('fuse-second', 'fuse-reader-loss') else 'reserved'
                     require(lab.has(6, f'CUT-HOST-FUSE-EXACT {fuse}') and
                             lab.has(6, f'CUT-EXACT direct-sweep {opts.blocks}'),
                             'missing exact live FUSE or direct ublk read')
@@ -2087,7 +2086,24 @@ def run(opts, tmp):
                 print('PASS: FUSE reused node RAM after SIGKILL; the exact lost block grant still excludes a writer',
                       flush=True)
                 return
-            if opts.reader_host_ram in ('fuse-first', 'fuse-second'):
+            if opts.reader_host_ram in ('fuse-half-first', 'fuse-half-minority'):
+                require(lab.has(6, 'CUT-HOST-FUSE-PEER-LAST-FREE'), 'missing one-cell boundary')
+            if opts.reader_host_ram.startswith('fuse-half-'):
+                require(lab.has(6, 'CUT-HOST-FUSE-HALF-LIMITS'), 'missing reduced per-Pool and dataset caps')
+            if opts.reader_host_ram in ('fuse-first', 'fuse-second', 'fuse-half-first', 'fuse-half-second'):
+                if opts.blocks == 3:
+                    rx, control = lab.roce.copy(), lab.traffic.copy()
+                    commands.write(b'TIME-MIXED\n')
+                    commands.flush()
+                    lab.wait('exact mixed carrier repeat batch', lambda: lab.has(6, 'CUT-HOST-MIXED-TIMED'), 90)
+                    fwd = lab.roce[source, 6] - rx[source, 6]
+                    rev = lab.roce[6, source] - rx[6, source]
+                    require((fwd > 0 and rev > 0) if bypass else (fwd, rev) == (0, 0),
+                            f'unexpected mixed repeat payload: {fwd}/{rev}')
+                    require(any(lab.traffic[s, 6] > control[s, 6] for s in votes), 'missing batch authority')
+                    for row in lab.lines[6]:
+                        if row.startswith('CUT-RAM-SAMPLES '): print(row, flush=True)
+                    print(f'Mixed repeat traffic: {fwd}/{rev}', flush=True)
                 if opts.reader_host_ram == 'fuse-first':
                     before, controls = lab.roce.copy(), lab.traffic.copy()
                     commands.write(b'RELEASE-FUSE\n')
@@ -2218,6 +2234,8 @@ def run(opts, tmp):
             commands.flush()
             lab.wait('exact block refused with one voter',
                      lambda: lab.has(6, f'CUT-MINORITY-REFUSED {opts.blocks}'), 30)
+            if opts.reader_host_ram == 'fuse-half-minority':
+                require(lab.has(6, 'CUT-HOST-FUSE-SURVIVED-MINORITY'), 'local FUSE did not survive peer minority')
             if bound_fuse:
                 require(lab.has(6, 'CUT-HOST-POLICY-RESTORED'),
                         'missing original FUSE reservation and release checks')
@@ -2536,7 +2554,8 @@ def main():
                         help='check a two-frame refill after a one-fragment mixed-block read')
     parser.add_argument('--reader-host-ram',
                         choices=['none', 'free', 'full', 'peer-last', 'peer-full', 'fuse-first', 'fuse-second', 'fuse-bound-policy',
-                                 'fuse-bound-runtime', 'fuse-reader-loss', 'bind-slot'],
+                                 'fuse-bound-runtime', 'fuse-reader-loss', 'bind-slot',
+                                 'fuse-half-first', 'fuse-half-second', 'fuse-half-minority'],
                         default='none',
                         help='probe a host slot, optionally with a collocated ordinary FUSE owner')
     parser.add_argument('--write-cut', action='store_true', help='lose the second 4 KiB write reply and recover its exact receipt')
@@ -2760,6 +2779,9 @@ def main():
             opts.minority_write or opts.writer_leader_cut or opts.write_cut or opts.return_cut or
             opts.issue_cut or opts.reader_control_cut or opts.read_probe_cut or opts.source_connect_cut),
             'mixed host RAM requires the unmodified reader and writer routes')
+    if opts.reader_host_ram.startswith('fuse-half-'):
+        require(opts.rxe_root and opts.blocks == 3 and opts.warm_minority_read and opts.reader_cache_frames == 2,
+                'half-slot tests require RXE, --blocks 3 --warm-minority-read --reader-cache-frames 2')
     if opts.reader_host_ram == 'fuse-reader-loss':
         require(opts.warm_minority_read and opts.reader_cache_frames == 2 and opts.blocks == 3 and
                 not any(value is True and name != 'warm_minority_read' for name, value in vars(opts).items()),

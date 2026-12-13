@@ -752,6 +752,27 @@ the policy directory. The live FUSE mount must still return exact bytes
 while its status socket is hidden. The original slot and the clustered
 reader must behave as in the policy-directory test.
 
+To test the experimental half-slot reservation, use the
+`experiment/shared-fuse-peer-ram-slot` build with `--blocks 3`,
+`--warm-minority-read`, `--reader-cache-frames 2`, and one of these
+`--reader-host-ram` values:
+
+- `fuse-half-first`: Mount local FUSE with a 20 MiB reservation. Hold 159
+  of the remaining 160 cells and admit the reader into the last cell.
+  Verify that the reader releases its cell on return and that FUSE still
+  retains its own payload and reopens exactly after export.
+- `fuse-half-second`: Start the reader first, then admit FUSE into the
+  unoccupied half. Check both carriers and their clean returns.
+- `fuse-half-minority`: Cut both non-source voters. Require `EIO` and no
+  peer payload for the warm ublk read while local FUSE stays readable.
+
+The runner sets `TIDEFS_FUSE_CACHE_HALF_SLOT=1` for the candidate FUSE owner
+and verifies the reduced Pool and per-dataset caps. With `fuse-first` as
+the whole-slot control, 16 exact repeat reads sent 512 forward and 32
+reverse RoCEv2 datagrams. Both clean half-slot cases sent none. Each
+batch still received voter responses. This small, repeated-read test
+does not qualify mixed working-set performance or a cluster-wide limit.
+
 Run with `--same-dataset-peer-ram --blocks 3 --rxe-root "$rxe"` instead
 to check the per-dataset host limit. Two read-only ublk devices for the
 same Pool and dataset use the same host policy and separate source
