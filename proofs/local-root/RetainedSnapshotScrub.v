@@ -211,6 +211,19 @@ Proof.
   exact (replicated_volume_scrub_requires_each_receipt_target _ _ _ _ _ object required_target).
 Qed.
 
+(* A retained pack can still be read through an open directory after its
+   configured name is replaced. Packed scrub also checks the cold binding. *)
+Definition verified_volume_pack_scan uses_pack payloads_verified directory_bound :=
+  payloads_verified && (negb uses_pack || directory_bound).
+
+Theorem detached_pack_directory_prevents_positive_scrub payloads_verified :
+  verified_volume_pack_scan true payloads_verified false = false.
+Proof. destruct payloads_verified; reflexivity. Qed.
+
+Theorem raw_only_scrub_does_not_depend_on_pack_directory payloads_verified directory_bound :
+  verified_volume_pack_scan false payloads_verified directory_bound = payloads_verified.
+Proof. destruct payloads_verified; reflexivity. Qed.
+
 (* The selected filesystem snapshot table is the authority for retention.
    Bookmarks are omitted; each retained name supplies its authenticated root.
    Two names can retain the same root. Under the exclusive writer, deletion

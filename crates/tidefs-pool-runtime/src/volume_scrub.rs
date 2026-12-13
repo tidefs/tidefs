@@ -9,6 +9,7 @@ pub struct VolumeScrub {
     geometry: VolumeGeometry,
     pending: Vec<(u8, u64, ImmutableObjectRef)>,
     payloads: Vec<volume_ranges::Span>,
+    read_packed_payload: bool,
     report: VolumeScrubReport,
 }
 
@@ -136,6 +137,7 @@ impl VolumeScrub {
             geometry: volume.geometry,
             pending: volume.map_root.into_iter().map(|root| (level, 0, root)).collect(),
             payloads: Vec::new(),
+            read_packed_payload: false,
             report: VolumeScrubReport {
                 snapshot_generation,
                 volume_generation: volume.generation,
@@ -168,6 +170,7 @@ impl VolumeScrub {
                 };
                 if span.pack_page.is_some() {
                     load_volume_span(&runtime.pool, span)?;
+                    self.read_packed_payload = true;
                 } else {
                     check_volume_span_length(span, load(span.reference)?)?;
                 }
@@ -212,7 +215,14 @@ impl VolumeScrub {
                 self.report.map_nodes += 1;
             }
         }
-        Ok((self.pending.is_empty() && self.payloads.is_empty()).then_some(self.report))
+        if !self.pending.is_empty() || !self.payloads.is_empty() {
+            return Ok(None);
+        }
+        if self.read_packed_payload {
+            #[cfg(target_os = "linux")]
+            runtime.pool.verify_named_pack_directory()?;
+        }
+        Ok(Some(self.report))
     }
 }
 
