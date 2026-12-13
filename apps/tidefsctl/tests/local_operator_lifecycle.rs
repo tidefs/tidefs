@@ -4474,7 +4474,12 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
             assert_eq!(report["ok"], false, "{report}");
             assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
             assert!(report["error"].as_str().unwrap().contains(expected), "{report}");
-            if expected == commit_group_error {
+            let live_error = match expected {
+                "feature_flags" | "device_class" => Some(expected),
+                _ if expected == commit_group_error => Some(stale_group_report.as_str()),
+                _ => None,
+            };
+            if let Some(live_error) = live_error {
                 let [status, integrity, get] = ["status", "integrity-check", "get"].map(|operation| {
                     let operand = if operation == "get" { workers } else { None };
                     inspect(operation, operand, &paths).arg("--json").output().unwrap()
@@ -4497,11 +4502,11 @@ fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
                 assert_eq!(get["ok"], false, "{get}");
                 assert!(get.get("value").is_none(), "{get}");
                 for report in [status, integrity, get] {
-                    assert!(report["error"].as_str().unwrap().contains(&stale_group_report), "{report}");
+                    assert!(report["error"].as_str().unwrap().contains(live_error), "{report}");
                 }
                 for output in [list, set] {
                     assert!(output.stdout.is_empty(), "{output:?}");
-                    assert!(String::from_utf8_lossy(&output.stderr).contains(&stale_group_report), "{output:?}");
+                    assert!(String::from_utf8_lossy(&output.stderr).contains(live_error), "{output:?}");
                 }
             }
         }
