@@ -814,6 +814,22 @@ Proof.
   now rewrite (proj2 (Nat.leb_le _ _) Hfits), orb_true_r.
 Qed.
 
+(* A buffered append can borrow the immutable layout, not the dirty
+   extent or an offset. Its live extent must still grow from that base. *)
+Definition mirror_buffered_append {A : Type}
+    eof contiguous aligned fits current (layout : option A) :=
+  mirror_append_admission eof (contiguous && aligned) current fits layout.
+
+Theorem mirror_buffered_append_refuses_changed_base {A : Type}
+    eof contiguous aligned fits (layout : option A) :
+  mirror_buffered_append eof contiguous aligned fits false layout = (eof, None).
+Proof. apply mirror_append_drops_changed_predecessor. Qed.
+
+Theorem mirror_buffered_append_refuses_other_dirty_ranges {A : Type}
+    eof aligned fits current (layout : option A) :
+  mirror_buffered_append eof false aligned fits current layout = (eof, None).
+Proof. reflexivity. Qed.
+
 (* An inherited layout can accompany a whole-chunk replacement only.
    Revalidate the dirty image and manifest independently. A prepared
    encoding is not the selected checkpoint or an fsync acknowledgement. *)

@@ -3292,13 +3292,15 @@ impl SharedPoolDatasetOwner {
                 return Some(AdmissionManifest::Singleton(read));
             }
             let grain = u64::from(content_chunk_size());
-            // A clean mirror append starting in a partial tail can touch
-            // at most one new chunk. The speculative read does not reserve EOF.
-            if small || pending || base.size < grain
-                || if append {
+            // Speculative reads do not reserve EOF. A buffered append may
+            // borrow its immutable base only for one contiguous growing tail.
+            if small || base.size < grain
+                || if append && pending {
+                    !owner.mirror_append_fits_buffered_tail(base, &record, bytes.len(), content_chunk_size())
+                } else if append {
                     !bounded_append(base.size, content_chunk_size())
                 } else {
-                    offset.checked_add(bytes.len() as u64).is_none_or(|end| end > base.size)
+                    pending || offset.checked_add(bytes.len() as u64).is_none_or(|end| end > base.size)
                 }
             {
                 return None;
@@ -3319,14 +3321,28 @@ impl SharedPoolDatasetOwner {
                 open_reads: &self.open_file_reads,
             };
             result.ok().flatten().filter(|manifest| {
-                if mirror && (owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode)) {
-                    return false;
-                }
                 if mirror && append {
                     let Ok(record) = owner.inode(inode) else { return false; };
-                    return Self::plain_member_file(&owner, &record)
-                        && matches!(owner.mounted_content_reader().current_patch_layout(inode, &record, manifest),
-                            Some(ContentLayout::Chunked(layout)) if bounded_append(record.size, layout.chunk_size));
+                    if !Self::plain_member_file(&owner, &record) {
+                        return false;
+                    }
+                    let buffered = owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode);
+                    let base = if buffered {
+                        let Some(base) = owner.buffered_patch_base(&record) else { return false; };
+                        base
+                    } else {
+                        &record
+                    };
+                    let Some(ContentLayout::Chunked(layout)) = owner.mounted_content_reader()
+                        .current_patch_layout(inode, base, manifest) else { return false; };
+                    return if buffered {
+                        owner.mirror_append_fits_buffered_tail(base, &record, bytes.len(), layout.chunk_size)
+                    } else {
+                        bounded_append(record.size, layout.chunk_size)
+                    };
+                }
+                if mirror && (owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode)) {
+                    return false;
                 }
                 if !small {
                     return true;
@@ -12704,6 +12720,22 @@ impl PoolDatasetOwner {
         let base = self.filesystem.buffered_write_base_records.get(&inode)?;
         // A pending shrink must materialize its clipped prefix first.
         (self.filesystem.write_buffers.contains_key(&inode) && base.size <= record.size).then_some(base)
+    }
+
+    fn mirror_append_fits_buffered_tail(
+        &self, base: &InodeRecord, live: &InodeRecord, append_len: usize, grain: u32,
+    ) -> bool {
+        let grain = u64::from(grain);
+        if base.size % grain != 0 || live.size <= base.size
+            || live.size.checked_add(append_len as u64).is_none_or(|end| end - base.size > grain)
+        {
+            return false;
+        }
+        let Some(buffer) = self.filesystem.write_buffers.get(&live.inode_id) else { return false; };
+        let mut segments = buffer.segments();
+        segments.len() == 1 && segments.next().is_some_and(|(start, data)| {
+            start == base.size && data.len() as u64 == live.size - base.size
+        })
     }
 
     /// Flush buffered writes for a single inode to the object store.
