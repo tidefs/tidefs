@@ -16041,6 +16041,11 @@ identifies mutation routes that still need to invalidate the ticket or
 prevent parking. Mounted dispatch is unchanged. Run log SHA-256:
 `0bc83ba72a8831d30a25d76d6c548798ec68714bd298323b054ca03814dbb852`.
 
+**Taken — snajpagent, share adapter dirty capture and settlement.**
+Extract the synchronous `fsync` mirror boundary and exercise it with a
+bounded ticket and two handles to one hard-linked inode. Keep release
+dispatch synchronous.
+
 **A clean `noatime` direct read can bypass the held Pool owner.**
 On a Linux file-backed singleton, the normal VFS engine returned all
 256 KiB through an already open read-only direct handle while the owner
