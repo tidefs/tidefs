@@ -41154,6 +41154,11 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
+**Taken — verify bounded standalone mirror edit leaves off-lock (snajpagent).**
+Reuse the mounted verifier for named standalone ublk. A sibling write must
+sync during a held second leaf read. Preserve checkpoint wake, credit,
+both live identity checks, guarded recapture and publication.
+
 **Bounded mounted mirror edits verify committed leaves outside the Pool lock.**
 On Linux, an unrelated FUSE file synced while a cross-branch ublk write
 waited for its second committed leaf. The baseline held the lock. A short
