@@ -649,19 +649,17 @@ mod tests {
 
     #[test]
     fn format_open_reply_rejects_fh_zero() {
-        // We can't easily test the success path without a real session,
-        // but we test the fh==0 guard.
-        // SAFETY: ReplyOpen is a repr(C) struct backed by integers; zero
-        // is a valid bit pattern for all fields. This is a test helper
-        // constructing a deliberately zeroed reply to exercise guard paths.
-        // SAFETY: ReplyOpen is a repr(C) struct of integers; zero is a valid
-        // bit pattern for all fields. This is a test helper deliberately
-        // zeroing the struct to exercise the fh==0 guard path below.
-        let reply: crate::ReplyOpen = unsafe { std::mem::zeroed() };
+        let sender = crate::CapturingSender::new();
+        let reply: crate::ReplyOpen = crate::Reply::new(17, sender.clone());
         assert_eq!(
             format_open_reply(reply, 0, 0),
             Err(OpenError::InvalidAccessMode)
         );
+        // Rejecting the handle drops the reply and signals EIO once.
+        let wire = sender.take_data();
+        assert_eq!(wire.len(), 16);
+        assert_eq!(wire[4..8], (-libc::EIO).to_ne_bytes());
+        assert_eq!(wire[8..16], 17_u64.to_ne_bytes());
     }
 
     // ── handle_open ──────────────────────────────────────────────────

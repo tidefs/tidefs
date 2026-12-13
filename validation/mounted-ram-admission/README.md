@@ -618,6 +618,45 @@ ordinary warm reads did not reach the TideFS owner.
 | Before, paired | TideFS FUSE | 11598.5 | 95.9225 | 405.790, 341.324, 339.034, 346.870, 416.509, 359.636, 446.645, 337.340 | 10094, 12000, 12081, 11808, 9834, 11389, 9171, 12142 | 119.441, 86.359, 86.226, 91.509, 125.044, 100.336, 204.639, 85.537 |
 | After, paired | TideFS FUSE | 12116.0 | 86.5125 | 355.200, 319.841, 333.287, 339.969, 334.279, 349.527, 336.171, 360.582 | 11532, 12806, 12290, 12048, 12253, 11719, 12184, 11359 | 97.381, 79.989, 83.092, 85.793, 87.043, 94.328, 85.982, 93.922 |
 
+### Inline read sender
+
+The owner allocated a 16-byte sender box on each FUSE READ at
+`tidefs/tidefs@666af2264`. Keeping the sender in the reply removed
+4,096 allocations (65,536 bytes) in a batch of 4,096 hits. The reply
+still owns its channel reference, including when another thread sends
+it. A failed send consumes the sender. Dropping an unsent reply sends
+`EIO` once.
+
+Repeat the receive buffer allocation check with `-DTIDEFS_PROBE_BYTES=16`.
+For a separate count of positive allocation sizes, replace that flag with
+`-DTIDEFS_PROBE_BYTES=1 -DTIDEFS_PROBE_MINIMUM`. Both probes count the
+whole owner process, including work outside the read handler. They count
+successful glibc `malloc`, `calloc` and `realloc` calls.
+
+| Window hits | 16 bytes before | 16 bytes after | All sizes before | All sizes after |
+|---:|---:|---:|---:|---:|
+| 64 | 64 | 0 | 64 | 0 |
+| 1,024 | 1,024 | 0 | 1,024 | 0 |
+| 4,096 | 4,103 | 7 | 4,190 | 94 |
+
+Without the probes, repeat the non-root comparison and alternate two
+owners as above. Paired throughput fell 0.5% and p95 fell 0.7%. These
+runs show no clear speedup. In the separate advised runs the owner
+reached 11.8% of OpenZFS throughput at 7.34 times its p95 latency.
+
+| Build, case | Filesystem | Median reads/s | Median p95 µs | Batch ms, runs 1–8 | Reads/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---:|---|---|---|
+| Before, warm | TideFS FUSE | 271208.5 | 2.3875 | 241.938, 260.403, 258.453, 241.351, 242.819, 232.139, 224.850, 230.617 | 270879, 251672, 253571, 271538, 269896, 282314, 291466, 284177 | 2.411, 4.591, 4.443, 2.364, 2.733, 2.344, 2.330, 2.342 |
+| Before, warm | OpenZFS | 111377.5 | 15.6230 | 581.720, 639.995, 614.680, 595.263, 563.612, 563.395, 568.746, 643.603 | 112659, 102401, 106618, 110096, 116279, 116323, 115229, 101827 | 14.964, 17.324, 17.581, 16.282, 11.835, 10.008, 13.099, 18.804 |
+| Before, advised | TideFS FUSE | 12294.5 | 82.7175 | 333.246, 320.490, 331.396, 363.979, 327.879, 345.533, 336.137, 333.052 | 12291, 12780, 12360, 11253, 12492, 11854, 12186, 12298 | 85.154, 79.593, 82.278, 95.441, 82.718, 86.193, 82.717, 81.762 |
+| Before, advised | OpenZFS | 101228.0 | 11.6035 | 41.595, 40.457, 48.592, 43.231, 40.469, 40.090, 40.278, 40.207 | 98474, 101243, 84294, 94746, 101213, 102171, 101692, 101873 | 17.987, 10.071, 20.059, 13.981, 13.136, 9.784, 9.712, 8.951 |
+| After, warm | TideFS FUSE | 269276.0 | 2.8730 | 321.826, 268.132, 261.713, 243.284, 243.473, 234.727, 236.721, 237.298 | 203638, 244417, 250412, 269381, 269171, 279201, 276849, 276176 | 5.780, 3.113, 3.902, 2.633, 2.464, 2.404, 2.403, 4.269 |
+| After, warm | OpenZFS | 110835.0 | 15.1730 | 651.258, 611.450, 566.789, 649.216, 566.860, 571.246, 654.936, 572.423 | 100630, 107181, 115627, 100946, 115612, 114725, 100065, 114489 | 16.272, 12.282, 10.704, 18.675, 14.608, 15.738, 19.171, 12.806 |
+| After, advised | TideFS FUSE | 12023.5 | 87.1805 | 337.902, 383.131, 324.886, 343.494, 331.136, 343.832, 362.362, 337.751 | 12122, 10691, 12608, 11925, 12370, 11913, 11304, 12127 | 87.768, 180.543, 81.423, 93.823, 84.457, 88.974, 85.087, 86.593 |
+| After, advised | OpenZFS | 101954.5 | 11.8790 | 39.287, 39.896, 38.158, 39.192, 42.325, 41.985, 40.631, 40.457 | 104259, 102666, 107343, 104512, 96775, 97560, 100809, 101243 | 10.155, 16.169, 8.200, 9.033, 13.860, 13.439, 10.319, 14.580 |
+| Before, paired | TideFS FUSE | 12386.5 | 83.9270 | 325.647, 333.004, 417.796, 333.624, 328.397, 314.585, 318.481, 340.008 | 12578, 12300, 9804, 12277, 12473, 13020, 12861, 12047 | 81.155, 85.050, 193.449, 84.354, 83.500, 76.757, 78.612, 87.572 |
+| After, paired | TideFS FUSE | 12320.5 | 83.3030 | 336.277, 336.275, 324.211, 336.879, 331.282, 320.137, 323.977, 333.627 | 12180, 12181, 12634, 12159, 12364, 12795, 12643, 12277 | 86.351, 90.178, 80.384, 85.413, 81.904, 79.316, 79.471, 84.702 |
+
 ## Compare retention under a synced writer
 
 Run `compare.py` in the same private mount namespace and tmpfs as `run.py`:

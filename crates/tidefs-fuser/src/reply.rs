@@ -39,6 +39,7 @@ use std::time::Duration;
 #[cfg(target_os = "macos")]
 use std::time::SystemTime;
 
+use crate::request::RequestSender;
 use crate::{FileAttr, FileType};
 
 /// Generic reply callback to send data
@@ -59,6 +60,28 @@ pub trait Reply {
     fn new<S: ReplySender>(unique: u64, sender: S) -> Self;
 }
 
+// Keep the known transport inline without changing the public Reply trait.
+// A deferred reply owns its sender independently of the borrowed request.
+enum ReplyTarget {
+    Request(RequestSender),
+    Custom(Box<dyn ReplySender>),
+}
+
+impl ReplyTarget {
+    fn send(self, data: &[IoSlice<'_>]) -> std::io::Result<()> {
+        match self {
+            Self::Request(sender) => sender.send(data),
+            Self::Custom(sender) => sender.send(data),
+        }
+    }
+}
+
+impl fmt::Debug for ReplyTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ReplySender")
+    }
+}
+
 ///
 /// Unified reply builder that all reply types delegate to.
 ///
@@ -68,33 +91,24 @@ pub trait Reply {
 pub(crate) struct ReplyBuilder {
     /// Unique id of the request to reply to
     unique: ll::RequestId,
-    /// Closure to call for sending the reply
-    sender: Option<Box<dyn ReplySender>>,
-    /// Whether a reply has already been sent for this request
-    replied: bool,
+    /// None once a send has been attempted, including transport errors.
+    sender: Option<ReplyTarget>,
 }
 
 impl Reply for ReplyBuilder {
     fn new<S: ReplySender>(unique: u64, sender: S) -> ReplyBuilder {
-        let sender = Box::new(sender);
         ReplyBuilder {
             unique: ll::RequestId(unique),
-            sender: Some(sender),
-            replied: false,
+            sender: Some(ReplyTarget::Custom(Box::new(sender))),
         }
     }
 }
 
 impl ReplyBuilder {
-    /// Mark replied and take the sender. Panics if already replied (double-reply detection).
-    fn take_sender(&mut self) -> Box<dyn ReplySender> {
-        assert!(
-            !self.replied,
-            "BUG: double reply detected for request {}",
-            self.unique.0
-        );
-        self.replied = true;
-        self.sender.take().expect("BUG: sender already taken")
+    fn take_sender(&mut self) -> ReplyTarget {
+        self.sender.take().unwrap_or_else(|| {
+            panic!("BUG: double reply detected for request {}", self.unique.0)
+        })
     }
 
     /// Send a reply via the low-level Response. Must be called only once.
@@ -146,16 +160,11 @@ impl ReplyBuilder {
 
 impl Drop for ReplyBuilder {
     fn drop(&mut self) {
-        if !self.replied && self.sender.is_some() {
+        if let Some(sender) = self.sender.take() {
             warn!(
                 "Reply not sent for operation {}, replying with I/O error",
                 self.unique.0
             );
-            self.replied = true;
-            let sender = self
-                .sender
-                .take()
-                .expect("BUG: sender missing in drop guard");
             let response = ll::Response::new_error(ll::Errno::EIO);
             let res = response.with_iovec(self.unique, |iov| sender.send(iov));
             if let Err(err) = res {
@@ -210,6 +219,15 @@ impl Reply for ReplyData {
 }
 
 impl ReplyData {
+    pub(crate) fn from_request(unique: ll::RequestId, sender: RequestSender) -> Self {
+        Self {
+            reply: ReplyBuilder {
+                unique,
+                sender: Some(ReplyTarget::Request(sender)),
+            },
+        }
+    }
+
     /// Reply to a request with the given data
     pub fn data(mut self, data: &[u8]) {
         self.reply.reply_ok(data);
@@ -1070,6 +1088,60 @@ mod test {
         };
         let reply: ReplyEmpty = Reply::new(0xdeadbeef, sender);
         reply.ok();
+    }
+
+    #[test]
+    fn failed_inline_read_send_consumes_target() {
+        use crate::channel::Channel;
+        use std::fs::File;
+
+        let channel = Channel::new(Arc::new(File::open("/dev/null").unwrap()));
+        let mut reply = ReplyData::from_request(
+            ll::RequestId(17),
+            RequestSender::Host(channel.sender()),
+        );
+        // A write to the read-only fd must not arm a second attempt on drop.
+        assert!(reply.reply.try_send_ll(&ll::Response::new_empty()).is_err());
+        assert!(reply.reply.sender.is_none());
+    }
+
+    #[test]
+    fn inline_read_target_owns_channel_until_send_or_drop() {
+        use crate::channel::Channel;
+        use std::fs::File;
+        use std::io::Read;
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixStream;
+
+        for (error, payload) in [
+            (0, &b"abc"[..]),
+            (-libc::EINVAL, &[][..]),
+            (-libc::EIO, &[][..]),
+        ] {
+            let (mut reader, writer) = UnixStream::pair().unwrap();
+            let channel = Channel::new(Arc::new(File::from(OwnedFd::from(writer))));
+            let reply = ReplyData::from_request(
+                ll::RequestId(17),
+                RequestSender::Host(channel.sender()),
+            );
+            drop(channel);
+            assert!(matches!(reply.reply.sender, Some(ReplyTarget::Request(_))));
+            thread::spawn(move || {
+                if error == 0 {
+                    reply.data(payload);
+                } else if error == -libc::EIO {
+                    drop(reply);
+                } else {
+                    reply.error(-error);
+                }
+            })
+            .join()
+            .unwrap();
+            let mut wire = Vec::new();
+            reader.read_to_end(&mut wire).unwrap();
+            assert_eq!(parse_header(&wire), (16 + payload.len() as u32, error, 17));
+            assert_eq!(&wire[16..], payload);
+        }
     }
 
     #[test]

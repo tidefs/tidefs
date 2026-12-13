@@ -570,3 +570,31 @@ Proof.
 Qed.
 Print Assumptions staged_hit_is_exact.
 Print Assumptions staging_preserves_frame_and_capacity.
+
+(* FUSE consumes the sender before attempting a reply. Even a failed
+   transport send must not trigger a second attempt from the drop guard. *)
+Inductive read_completion := SendData (payload : list nat) | SendError (code : nat) | Abandoned.
+Definition attempt (pending : option nat) (completion : read_completion) :=
+  match pending with
+  | None => (None : option nat, [])
+  | Some id => (None : option nat, [(id, match completion with
+                                         | Abandoned => SendError 5
+                                         | other => other
+                                         end)])
+  end.
+Fixpoint read_attempts (pending : option nat) (events : list read_completion) :=
+  match events with
+  | [] => snd (attempt pending Abandoned)
+  | event :: rest => let '(next, sent) := attempt pending event in
+                     sent ++ read_attempts next rest
+  end.
+Lemma consumed_sender_stays_silent rest : read_attempts None rest = [].
+Proof. induction rest; simpl; auto. Qed.
+Theorem only_first_completion_is_attempted id event rest :
+  read_attempts (Some id) (event :: rest) = snd (attempt (Some id) event).
+Proof. simpl. now rewrite consumed_sender_stays_silent. Qed.
+Theorem no_completion_attempts_eio id :
+  read_attempts (Some id) [] = [(id, SendError 5)].
+Proof. reflexivity. Qed.
+Print Assumptions only_first_completion_is_attempted.
+Print Assumptions no_completion_attempts_eio.

@@ -728,7 +728,7 @@ impl<'a> Request<'a> {
                     x.size(),
                     x.flags(),
                     x.lock_owner().map(|l| l.into()),
-                    self.reply(),
+                    crate::ReplyData::from_request(self.request.unique(), self.ch.clone()),
                 );
             }
             ll::Operation::Write(x) => {

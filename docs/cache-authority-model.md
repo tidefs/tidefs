@@ -207,6 +207,18 @@ entries are hot. Compare the plan and the queue for mixed sizes, verify
 that old protection expires under continued pressure, and test a mounted
 scan of the full queue with one frequently reused file.
 
+### Keep the read sender in the reply
+
+At `tidefs/tidefs@666af2264`, dispatching a FUSE READ still allocated
+one 16-byte sender box on the Linux guest. Keep the cloned request
+sender inside the reply instead. It owns its channel reference even if
+the filesystem defers the reply. Custom senders still use a box.
+
+The builder takes the sender before calling the transport. If the
+transport fails, dropping the builder must not retry the reply. If no
+one tried to reply, the drop guard still sends `EIO` for that request.
+This change does not alter payload ownership or cache accounting.
+
 ### Reuse the host receive buffer for cache hits
 
 At `tidefs/tidefs@922ef4a56`, each nonempty mounted cache hit allocated
