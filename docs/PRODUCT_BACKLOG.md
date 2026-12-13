@@ -37117,10 +37117,13 @@ hold establishes sibling progress, not an uncontended speedup or a power cut.
 | Low-space completion | `5a6f000e1eb68342b93a07d832ed257761187ba841703f3a01bf9b5a6abde480` |
 | Low-space refusal | `0df9815ffb7dcede67f9a2fe363247b77264434e2194dba9268ffcb29de8e253` |
 
-**Taken — use the existing six-interior-node budget for shallower standalone FLUSH maps (snajpagent).**
-Keep the two-path limit and mounted admission unchanged. Check sibling
-progress during the second bottom read, fault refusal and exact reopen.
-The final predecessor and publication checks still run under the owner.
+**Standalone FLUSH uses the existing six-interior-node budget at every map depth.**
+On Linux, a sibling write synced during the held second bottom-node read
+at the 64 GiB split in four- and five-level maps. The matched baseline
+and the over-budget six-level split waited. Damage to the second node
+returned `EIO` without advancing selection; the same descriptor retried
+after restoration. Both volumes reopened byte-for-byte. Mounted admission
+and final publication checks are unchanged.
 
 **Standalone FLUSH can read two paths at maximum map depth outside the Pool lock when they fit the existing budget.**
 On Linux, a sibling write synced during the held second bottom-node read

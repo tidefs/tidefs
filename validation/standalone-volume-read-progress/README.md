@@ -161,14 +161,15 @@ two-level overlap.
 
 For a four-level map, combine `--flush-map-level 3` with
 `--flush-pair-boundary branch` to stage an 8 KiB overwrite across 256 MiB
-and hold its second bottom map node. The two paths share two nodes below
-the root and fit the five-object cap. Use `--flush-pair-boundary outer`
-without `--require-overlap` for the six-object control across 64 GiB.
+and hold its second bottom map node. Use `--flush-pair-boundary outer`
+to test the 64 GiB split. Both fit the standalone walk budget; require
+overlap on the current build.
 
 For a five-level map, use `--flush-map-level 4` with no pair boundary for
 the single-path overlap and fault cases. Add `--flush-pair-boundary branch`
-and omit `--require-overlap` to check that two paths at the same depth
-still use the guarded path.
+or `--flush-pair-boundary outer` to check two paths at the same depth.
+Both fit the six-interior-node budget; the baseline with a four-node
+admission limit waits.
 
 Use `--flush-map-level 5` for the same standalone checks at maximum
 map depth. The single-path case and `--flush-pair-boundary branch`
