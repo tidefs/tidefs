@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
 use crate::{
-    reclaim_persistence, LocalFileSystem, RecoveryPolicy, SharedPoolDatasetOwner, SpaceDelta,
+    reclaim_persistence, LocalFileSystem, MountedCommitAttempt, PreparedMountedCommit,
+    RecoveryPolicy, SharedPoolDatasetOwner,
 };
 use fuser::{
     FileAttr, FileType, Filesystem, ReplyAttr, ReplyData, ReplyEmpty, ReplyEntry, ReplyOpen,
@@ -18,8 +19,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tidefs_local_object_store::StoreOptions;
-use tidefs_pool_runtime::{LocalFileSyncStart, ReplacementReadCredit, ROOT_DATASET_ID};
-use tidefs_space_accounting::SpaceAccounting;
+use tidefs_pool_runtime::{LocalFileSyncStart, ReplacementReadCredit};
 
 const SPAN: usize = 256 << 10;
 const DIRECT: u64 = 3;
@@ -34,7 +34,9 @@ struct Pending {
     id: Arc<()>,
     reply: ReplyEmpty,
     checkpoint: CombinedFilesystemCheckpoint,
-    accounting: SpaceAccounting,
+    prepared: PreparedMountedCommit,
+    attempt: MountedCommitAttempt,
+    live_queue: BPlusTreeReclaimQueue,
     boundary: LocalFileSyncStart,
     worker: thread::JoinHandle<()>,
 }
@@ -43,13 +45,12 @@ struct ReclaimMount {
     fs: SharedPoolDatasetOwner,
     read_inode: InodeId,
     sync_inode: InodeId,
-    queue: BPlusTreeReclaimQueue,
     parked: Option<Pending>,
     wake: UnixDatagram,
     notify: UnixDatagram,
     send: SyncSender<WorkResult>,
     ready: Receiver<WorkResult>,
-    settled: SyncSender<RootCommitRecord>,
+    settled: SyncSender<crate::CommittedRootSummary>,
 }
 
 fn attr(ino: u64) -> FileAttr {
@@ -80,42 +81,39 @@ fn attr(ino: u64) -> FileAttr {
     }
 }
 
-fn stage(
+// The private carrier excludes every other mutator until settlement. The
+// accounting used to encode the root must not replace the live ledger yet.
+fn capture(
     fs: &mut LocalFileSystem,
-    queue: &BPlusTreeReclaimQueue,
-) -> (CombinedFilesystemCheckpoint, SpaceAccounting) {
-    let root = fs.selected_committed_root_summary().unwrap();
-    let mut state = fs.filesystem.state.clone();
-    state.space_accounting = fs.prepare_checkpoint_accounting(SpaceDelta::ZERO).unwrap();
-    let auth = fs.filesystem.root_authentication_key;
-    let (prior, _) = load_authenticated_runtime_manifest(&fs.store, ROOT_DATASET_ID, auth).unwrap();
-    let tx = next_mounted_commit_transaction_id(state.generation, &root).unwrap();
-    let (sealed, entries) = stage_state_with_pool_at_transaction(
-        fs.store.pool(),
-        &state,
-        TransactionIdentity::VacantRingSuccessor(tx),
-        auth,
-        Some(&prior),
-        None,
+    prepared: &mut PreparedMountedCommit,
+) -> Result<CombinedFilesystemCheckpoint> {
+    let checkpoint = prepared.checkpoint.as_mut().expect("dirty checkpoint");
+    assert!(checkpoint.queue_with_root && checkpoint.checkpoint_retirement);
+    assert!(!prepared.protect_snapshot_append);
+    std::mem::swap(
+        &mut fs.filesystem.state.space_accounting,
+        &mut checkpoint.accounting,
+    );
+    let result = publish_or_capture_filesystem_checkpoint(
+        &mut fs.store,
+        &fs.filesystem.state,
+        TransactionIdentity::VacantRingSuccessor(checkpoint.transaction_id),
+        fs.filesystem.root_authentication_key,
+        &fs.filesystem.pending_snapshot_root_rewrites,
+        Some(&fs.filesystem.reclaim_queue),
+        Some(&mut fs.filesystem.publication_chunk_evidence),
         true,
-    )
-    .unwrap();
-    let mut candidate = queue.clone();
-    candidate.insert(entry(2));
-    let checkpoint = CombinedFilesystemCheckpoint {
-        root_bytes: encode_root_commit(&sealed.signed),
-        publication: FilesystemStatePublication {
-            root: sealed.signed,
-            inode_writes: sealed.writes.inodes,
-            directory_write_ids: sealed.writes.directories,
-            extent_map_write_ids: sealed.writes.extent_maps,
-            sealed_metadata: sealed.sealed_metadata,
-        },
-        unwritten_bytes: state.space_accounting.counters().reserved_bytes,
-        entries,
-        candidate,
-    };
-    (checkpoint, state.space_accounting)
+        false,
+        true,
+    );
+    std::mem::swap(
+        &mut fs.filesystem.state.space_accounting,
+        &mut checkpoint.accounting,
+    );
+    match result? {
+        FilesystemCheckpointOutcome::Captured(checkpoint) => Ok(checkpoint),
+        FilesystemCheckpointOutcome::Published(_) => unreachable!("capture must not select"),
+    }
 }
 
 fn entry(prefix: u8) -> crate::ReclaimQueueEntry {
@@ -138,45 +136,67 @@ impl ReclaimMount {
         let Pending {
             reply,
             checkpoint,
-            accounting,
+            prepared,
+            mut attempt,
+            live_queue,
             boundary,
             worker,
             ..
         } = self.parked.take().unwrap();
-        worker
-            .join()
-            .map_err(|_| io::Error::other("reclaim worker panicked"))?;
-        // The only write callback refuses mutation while parked, and there
-        // is no background entry point in the fixture. This does not
-        // stand in for the production adapter's admission/dirty guards.
-        let mut fs = self.fs.borrow_mut();
-        match wave.collect(&fs.store, &checkpoint.candidate) {
-            Ok(CheckedQueue::Current(reclaim)) => {
-                let result = checkpoint
-                    .select(&mut fs.store, &mut self.queue, reclaim)
-                    .and_then(|publication| {
-                        fs.filesystem.state.space_accounting = accounting;
-                        let root = fs
-                            .install_selected_filesystem_root(publication, Vec::new())
-                            .inspect_err(|_| fs.arm_mutation_reopen_fence())?;
-                        fs.finish_inode_sync_barrier(Some(boundary))?;
-                        assert!(fs.filesystem.dirty_set.is_clean());
-                        Ok(root)
-                    });
-                match result {
-                    Ok(root) => {
-                        self.settled.try_send(root).unwrap();
-                        reply.ok();
-                    }
-                    Err(error) => {
-                        eprintln!("checkpoint: {error}");
-                        reply.error(libc::EIO);
-                    }
-                }
+        let mut guard = self.fs.borrow_mut();
+        let fs = &mut *guard;
+        let result = (|| {
+            worker.join().map_err(|_| FileSystemError::CorruptState {
+                reason: "reclaim worker panicked",
+            })?;
+            let queue = Arc::clone(&fs.filesystem.reclaim_queue);
+            let mut queue = queue.lock().unwrap();
+            if queue.entries() != live_queue.entries() {
+                return Err(FileSystemError::CorruptState {
+                    reason: "parked queue changed",
+                });
             }
-            Ok(CheckedQueue::Stale) => reply.error(libc::EAGAIN),
+            let CheckedQueue::Current(reclaim) = wave.collect(&fs.store, &checkpoint.candidate)?
+            else {
+                return Err(FileSystemError::CorruptState {
+                    reason: "parked reclaim check is stale",
+                });
+            };
+            let state = prepared.checkpoint.expect("dirty checkpoint");
+            let previous =
+                std::mem::replace(&mut fs.filesystem.state.space_accounting, state.accounting);
+            let staged = fs
+                .filesystem
+                .staged_checkpoint
+                .as_mut()
+                .map(|row| row.replacing());
+            let selected = checkpoint.select(&mut fs.store, &mut queue, reclaim);
+            drop(staged);
+            drop(queue);
+            fs.complete_mounted_selection(
+                &mut attempt,
+                previous,
+                state.replayed_data_inodes,
+                selected,
+            )?;
+            fs.finish_mounted_commit(
+                prepared.had_intent_log_entries,
+                prepared.protect_snapshot_append,
+            )
+        })();
+        let result = fs
+            .settle_mounted_commit(attempt, result)
+            .and_then(|()| fs.finish_inode_sync_barrier(Some(boundary)))
+            .and_then(|()| fs.selected_committed_root_summary());
+        match result {
+            Ok(root) => {
+                assert!(fs.filesystem.dirty_set.is_clean());
+                assert!(fs.filesystem.staged_checkpoint.is_none());
+                self.settled.try_send(root).unwrap();
+                reply.ok();
+            }
             Err(error) => {
-                eprintln!("reclaim check: {error}");
+                eprintln!("parked checkpoint: {error}");
                 reply.error(libc::EIO);
             }
         }
@@ -272,8 +292,10 @@ impl Filesystem for ReclaimMount {
             "fixture does not replay intents"
         );
         let boundary = fs.store.local_file_sync_start();
-        fs.sync_extent_allocator_to_state().unwrap();
-        let (checkpoint, accounting) = stage(fs, &self.queue);
+        let mut attempt = fs.begin_mounted_commit();
+        let mut prepared = fs.prepare_mounted_commit(&mut attempt, false).unwrap();
+        let checkpoint = capture(fs, &mut prepared).unwrap();
+        let live_queue = fs.filesystem.reclaim_queue.lock().unwrap().clone();
         let mut credit = ReplacementReadCredit {
             reads: 16,
             bytes: 32 << 10,
@@ -297,7 +319,9 @@ impl Filesystem for ReclaimMount {
             id,
             reply,
             checkpoint,
-            accounting,
+            prepared,
+            attempt,
+            live_queue,
             boundary,
             worker,
         });
@@ -370,6 +394,7 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
     fs.write_file("/sync", 0, &OLD).unwrap();
     fs.sync_all().unwrap();
     fs.set_auto_commit(false).unwrap();
+    fs.enable_idle_reclaim();
     let keyspace = fs.object_keyspace();
     let mut queue = BPlusTreeReclaimQueue::new();
     queue.insert(entry(1));
@@ -377,6 +402,7 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         .unwrap()
         .unwrap();
     selected.persist(&mut fs.store, keyspace).unwrap();
+    *fs.filesystem.reclaim_queue.lock().unwrap() = queue;
     let reclaim_persistence::PendingQueue::Paged { pages, .. } = selected else {
         unreachable!()
     };
@@ -406,7 +432,6 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         fs: fs.clone(),
         read_inode,
         sync_inode,
-        queue,
         parked: None,
         wake,
         notify,
@@ -448,6 +473,7 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         assert_eq!(fs.store.pool().raw_canonical_selection(), Some(before));
         assert!(!fs.filesystem.write_buffers.contains_key(&sync_inode));
         assert!(!fs.filesystem.dirty_set.is_clean());
+        assert!(fs.filesystem.staged_checkpoint.is_some());
         fs.store.pool().stats().total_write_ops
     };
     let mut bytes = vec![0; SPAN];
@@ -476,23 +502,26 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         .unwrap()
         .success());
     owner.join().unwrap().unwrap();
+    let expected_queue = fs
+        .borrow()
+        .filesystem
+        .reclaim_queue
+        .lock()
+        .unwrap()
+        .entries();
+    assert!(expected_queue.len() > 1, "successor adds obsolete metadata");
+    assert!(expected_queue.iter().any(|(_, queued)| *queued == entry(1)));
     drop(fs);
-    let mut expected_queue = BPlusTreeReclaimQueue::new();
-    expected_queue.insert(entry(1));
-    expected_queue.insert(entry(2));
     for policy in [RecoveryPolicy::ReadOnly, RecoveryPolicy::default()] {
         let mut cold = open(policy);
-        assert_eq!(
-            cold.selected_committed_root_summary().unwrap(),
-            root.summary()
-        );
+        assert_eq!(cold.selected_committed_root_summary().unwrap(), root);
         assert_eq!(&cold.read_file("/read").unwrap(), &data);
         assert_eq!(cold.read_file("/sync").unwrap(), NEW);
         assert_eq!(
             reclaim_persistence::load(&cold.store, keyspace)
                 .unwrap()
                 .entries(),
-            expected_queue.entries()
+            expected_queue
         );
         cold.recovery_policy = RecoveryPolicy::ReadOnly;
     }

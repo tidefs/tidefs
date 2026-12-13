@@ -123,21 +123,19 @@ was still pending. On release the owner collected the result, used the
 ordinary combined selector, and synced before replying. Both cold reopen
 modes verified the signed root, the reclaim queue, and the file bytes.
 
-The fixture now accepts a 4 KiB overwrite through the mount. `fsync`
-drains the real filesystem write buffer and stages from the resulting
-live state. During the held page read, the write buffer is drained but
-metadata tracking is still dirty. The owner uses the scoped file-sync
-barrier before replying. The fixture now shares the synchronous path's
-accounting preparation, selected-root readback and installation, and
-barrier helper. Filesystem metadata bookkeeping follows selection and
-precedes the final barrier, as on the synchronous path. Both cold reopen
-modes recover the exact overwrite and the independent file.
+The fixture accepts a 4 KiB overwrite through the mount. `fsync` drains
+the write buffer and calls the mounted commit preparation and combined
+checkpoint builder. The builder returns the actual signed successor and
+candidate queue before checking the selected reclaim pages. During the
+hold, metadata remains dirty and the staged claim stays charged. Only
+the owner can select the checkpoint, run the usual commit suffix, and
+complete the scoped file-sync barrier before replying. Both cold reopen
+modes recover the exact overwrite, independent file, and reclaim queue.
 
-This test bypasses the production adapter's dirty-file sync callback and
-does not run the full `do_commit` continuation. It does not cover intent
-replay, adapter dirty mirrors, interruption or export while held, or
-untraced performance. The production build does not enable the private
-receive gate.
+This test bypasses the production adapter's dirty-file sync callback. It
+does not cover a parked attempt with intent replay, adapter dirty ranges,
+interruption or export while held, or untraced performance. Production
+dispatch stays synchronous.
 
 Run only in a disposable private Linux mount namespace with `/dev/fuse`:
 
@@ -153,8 +151,8 @@ LD_PRELOAD="$scratch/hold-reclaim-page.so" \
   -- --ignored --nocapture --test-threads=1
 ```
 
-Shared selected-root handling run log SHA-256:
-`5c341882bb36776021f96fbded1c819bc849d63ceec78205f8c3d538b4f2fe38`.
+Combined checkpoint run log SHA-256:
+`ef99c1d87de30987d6c46a244db8ba756eb160739ee3d76877b690f9195e2afb`.
 
 ## Next design check
 

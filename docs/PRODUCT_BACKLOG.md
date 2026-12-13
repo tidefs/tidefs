@@ -16071,11 +16071,14 @@ write still owns the staged claim; production dispatch and intent
 clearing are unchanged. An injected preselection failure after a real
 intent fold leaves the predecessor, prior inode version, schedule, and
 durable intent intact; a subsequent file sync commits the exact bytes.
-The parked FUSE trial does not yet use this preparation boundary.
 
-**Taken — snajpagent, park at the real combined checkpoint page check.**
-Use the mounted commit's signed successor and completion in the private
-FUSE trial; retain the staged claim and keep production synchronous.
+**The private FUSE trial parks the actual combined checkpoint.**
+It uses mounted commit preparation and the production builder for the
+signed successor and reclaim queue. The staged claim stays charged while
+the worker checks the selected pages. The owner selects and runs the
+normal commit suffix and file-sync barrier. Both cold reopen modes match
+the overwrite and queue. Production dispatch stays synchronous; the trial
+does not yet cover cancellation, export, or adapter dirty-range cleanup.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed

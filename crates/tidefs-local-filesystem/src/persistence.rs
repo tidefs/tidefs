@@ -601,6 +601,36 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     retain_reclaim_evidence: bool,
     protect_snapshot_append: bool,
 ) -> Result<FilesystemStatePublication> {
+    match publish_or_capture_filesystem_checkpoint(
+        runtime, state, identity, root_authentication_key, expected_snapshot_predecessors,
+        mounted_reclaim_queue, chunk_evidence, retain_reclaim_evidence, protect_snapshot_append,
+        #[cfg(all(test, target_os = "linux"))]
+        false,
+    )? {
+        FilesystemCheckpointOutcome::Published(publication) => Ok(publication),
+        #[cfg(all(test, target_os = "linux"))]
+        FilesystemCheckpointOutcome::Captured(_) => unreachable!("synchronous publication must select"),
+    }
+}
+
+enum FilesystemCheckpointOutcome {
+    Published(FilesystemStatePublication),
+    #[cfg(all(test, target_os = "linux"))]
+    Captured(CombinedFilesystemCheckpoint),
+}
+
+fn publish_or_capture_filesystem_checkpoint(
+    runtime: &mut PoolRuntime,
+    state: &FileSystemState,
+    identity: TransactionIdentity,
+    root_authentication_key: RootAuthenticationKey,
+    expected_snapshot_predecessors: &BTreeMap<DatasetId, tidefs_pool_runtime::SnapshotRoot>,
+    mounted_reclaim_queue: Option<&Mutex<BPlusTreeReclaimQueue>>,
+    chunk_evidence: Option<&mut PublicationChunkEvidence>,
+    retain_reclaim_evidence: bool,
+    protect_snapshot_append: bool,
+    #[cfg(all(test, target_os = "linux"))] capture_combined: bool,
+) -> Result<FilesystemCheckpointOutcome> {
     let source_dataset_id = state.dataset_id();
     let (prior, mut obsolete) =
         load_authenticated_runtime_manifest(runtime, source_dataset_id, root_authentication_key)?;
@@ -676,6 +706,13 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
         && mounted_reclaim_queue.is_some()
         && crate::checkpoint_retirement_enabled(runtime.pool())
         && runtime.can_protect_ordinary_root();
+    #[cfg(all(test, target_os = "linux"))]
+    if capture_combined && !try_combined {
+        return Err(FileSystemError::Unsupported {
+            operation: "park mounted sync",
+            reason: "not a combined filesystem checkpoint",
+        });
+    }
     if protect_snapshot_append || try_combined {
         maybe_inject_sync_failure_after_boundary(
             runtime.pool().raw_primary_store(),
@@ -746,10 +783,22 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
                     entries,
                     candidate,
                 };
+                #[cfg(all(test, target_os = "linux"))]
+                if capture_combined {
+                    return Ok(FilesystemCheckpointOutcome::Captured(checkpoint));
+                }
                 let pending = crate::reclaim_persistence::pending_checkpoint(
                     runtime, keyspace, &checkpoint.candidate,
                 )?;
-                return checkpoint.select(runtime, &mut queue, pending);
+                return checkpoint.select(runtime, &mut queue, pending)
+                    .map(FilesystemCheckpointOutcome::Published);
+            }
+            #[cfg(all(test, target_os = "linux"))]
+            if capture_combined {
+                return Err(FileSystemError::Unsupported {
+                    operation: "park mounted sync",
+                    reason: "combined filesystem queue exceeds the staging bound",
+                });
             }
             // Oversized queue candidates retain the existing unbounded path.
             runtime.pool_mut().put_prepublication_metadata_batch(&entries)?;
@@ -780,13 +829,13 @@ pub(crate) fn persist_state_with_runtime_at_transaction_and_snapshot_rewrites(
     runtime.publish_metadata_with_roots_and_reclaim(
         &updates, reclaim, protect_snapshot_append.then_some(entries.as_slice()),
     )?;
-    Ok(FilesystemStatePublication {
+    Ok(FilesystemCheckpointOutcome::Published(FilesystemStatePublication {
         root: signed,
         inode_writes: writes.inodes,
         directory_write_ids: writes.directories,
         extent_map_write_ids: writes.extent_maps,
         sealed_metadata,
-    })
+    }))
 }
 
 /// Only immutable transaction metadata is admitted here. The consumer must

@@ -18311,8 +18311,16 @@ impl PoolDatasetOwner {
     }
 
     fn do_commit_with_snapshot_admission(&mut self, protect_snapshot_append: bool) -> Result<()> {
+        let mut attempt = self.begin_mounted_commit();
+        let result = self
+            .prepare_mounted_commit(&mut attempt, protect_snapshot_append)
+            .and_then(|prepared| self.complete_mounted_commit(&mut attempt, prepared));
+        self.settle_mounted_commit(attempt, result)
+    }
+
+    fn begin_mounted_commit(&self) -> MountedCommitAttempt {
         let group = &self.filesystem.commit_group;
-        let mut attempt = MountedCommitAttempt {
+        MountedCommitAttempt {
             prior_schedule: (
                 group.phase,
                 group.phase_start,
@@ -18321,10 +18329,10 @@ impl PoolDatasetOwner {
             ),
             replay_undo: None,
             published: false,
-        };
-        let result = self
-            .prepare_mounted_commit(&mut attempt, protect_snapshot_append)
-            .and_then(|prepared| self.complete_mounted_commit(&mut attempt, prepared));
+        }
+    }
+
+    fn settle_mounted_commit(&mut self, attempt: MountedCommitAttempt, result: Result<()>) -> Result<()> {
         if result.is_err() && !self.filesystem.mutation_requires_reopen {
             if attempt.published {
                 // A selected root is not subject to rollback, even if a later readback fails.
@@ -18590,21 +18598,38 @@ impl PoolDatasetOwner {
                 protect_snapshot_append,
             );
             drop(staged);
-            let publication = match result {
-                Ok(publication) => publication,
-                Err(error) => {
-                    self.filesystem.state.space_accounting = previous_accounting;
-                    if matches!(&error, FileSystemError::PublishOutcomeUncertain { .. }) {
-                        self.arm_mutation_reopen_fence();
-                    }
-                    return Err(error);
-                }
-            };
-            // The Pool selected this root before returning success. Revoke
-            // rollback before the extra filesystem readback can fail.
-            attempt.published = true;
-            self.install_selected_filesystem_root(publication, replayed_data_inodes)?;
+            self.complete_mounted_selection(attempt, previous_accounting, replayed_data_inodes, result)?;
         }
+        self.finish_mounted_commit(had_intent_log_entries, protect_snapshot_append)
+    }
+
+    fn complete_mounted_selection(
+        &mut self,
+        attempt: &mut MountedCommitAttempt,
+        previous_accounting: SpaceAccounting,
+        replayed_data_inodes: Vec<InodeId>,
+        result: Result<persistence::FilesystemStatePublication>,
+    ) -> Result<()> {
+        let publication = match result {
+            Ok(publication) => publication,
+            Err(error) => {
+                self.filesystem.state.space_accounting = previous_accounting;
+                if matches!(&error, FileSystemError::PublishOutcomeUncertain { .. }) {
+                    self.arm_mutation_reopen_fence();
+                }
+                return Err(error);
+            }
+        };
+        // The Pool selected this root before returning success. Revoke
+        // rollback before the extra filesystem readback can fail.
+        attempt.published = true;
+        self.install_selected_filesystem_root(publication, replayed_data_inodes)?;
+        Ok(())
+    }
+
+    fn finish_mounted_commit(
+        &mut self, had_intent_log_entries: bool, protect_snapshot_append: bool,
+    ) -> Result<()> {
         // The snapshot changes neither accounting nor the derivative tables.
         // Its source was quiescent; the selecting checkpoint covered all
         // snapshot work. Maintenance must not spend a different writer's claim
