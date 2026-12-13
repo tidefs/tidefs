@@ -16747,9 +16747,16 @@ it does not let it receive during a synchronous `fsync`. Integrated
 Linux run log SHA-256:
 `4238fcd0a899821b10b2d36be301492dd88a5f601a424be28cbbe8f636701c70`.
 
-**Taken — snajpagent, refuse owner fallback in the private adapter read path.**
-Exercise exact read hits and misses through the real Linux FUSE adapter
-with the Pool owner held. Keep normal reads and sync dispatch unchanged.
+**Private FUSE adapter trial refuses a missing open view without entering the owner.**
+On `experiment/fuse-open-view-only` (`8b9dfcfca`), the adapter returned
+exact bytes from a live `noatime` direct-read view while the Pool owner
+was held. A busy adapter engine or a view withdrawn by a write returned
+`EAGAIN` without waiting for the lock; the withdrawn-view case issued
+no member I/O. Three focused runs and the seven ordinary mounted
+read/write tests passed. Keep the trial off `master`: it does not yet
+run during a parked `fsync`, and it does not bound read latency on a
+busy member. Linux run log SHA-256:
+`95e8267705120aa9071a39582d714a539e5ce6be0a2955c7bb38ef4d50882b24`.
 
 **Native FUSE queues the independent read behind a held sync.**
 In two Linux singleton runs, a private fixture stopped a positioned member
