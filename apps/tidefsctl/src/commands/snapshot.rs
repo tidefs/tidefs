@@ -3385,6 +3385,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn offline_hold_changes_refuse_a_recreated_snapshot_at_the_admitted_name() {
+        use SnapshotHoldChange::{Hold, Release};
+        use tidefs_pool_import::create::{PoolCreateConfig, PoolCreator, RedundancyPolicy};
+
+        let work = tempfile::tempdir().unwrap();
+        let members = [work.path().join("member.img")];
+        std::fs::File::create(&members[0]).unwrap().set_len(64 << 20).unwrap();
+        let name = "hold-recreated-name";
+        PoolCreator::create_pool(&members, &PoolCreateConfig {
+            pool_name: name.into(), pool_guid: None, redundancy: RedundancyPolicy::replicated(1),
+            encryption_key: None, clustered: false,
+        }).unwrap();
+        let open = |policy| LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            work.path(), &members, name, PoolRedundancyPolicy::replicated(1),
+            StoreOptions::default(), RootAuthenticationKey::from_bytes32([0x42; 32]), policy,
+        ).unwrap();
+        let target = "saved";
+        let mut fs = open(RecoveryPolicy::default());
+        fs.create_file("/payload", 0o600).unwrap();
+        fs.create_snapshot(target).unwrap();
+        fs.hold_snapshot(target).unwrap();
+        fs.close_mounted().unwrap();
+        drop(fs);
+
+        let opened = open(RecoveryPolicy::ReadOnly);
+        let admitted = inspect_snapshot_hold_change(&opened, target, Release).unwrap();
+        assert_eq!(inspect_snapshot_hold_change(&opened, target, Hold).unwrap(), admitted);
+        drop(opened);
+
+        let mut fs = open(RecoveryPolicy::default());
+        fs.hold_snapshot(target).unwrap();
+        let released = apply_snapshot_hold_change(&mut fs, target, Release, Some(admitted)).unwrap();
+        assert_eq!(released.hold_count, 1, "release must use the recovered count");
+        fs.release_snapshot(target).unwrap();
+        fs.delete_snapshot(target).unwrap();
+        fs.replace_file("/payload", b"new file bytes").unwrap();
+        fs.create_snapshot(target).unwrap();
+        fs.hold_snapshot(target).unwrap();
+        let replacement = inspect_snapshot_hold_change(&fs, target, Release).unwrap();
+        assert_ne!(replacement, admitted);
+        let generation = fs.pool_runtime().generation();
+
+        for adjustment in [Hold, Release] {
+            let error = apply_snapshot_hold_change(&mut fs, target, adjustment, Some(admitted)).unwrap_err();
+            assert!(error.contains("changed identity"), "{error}");
+        }
+        fs.close_mounted().unwrap();
+        drop(fs);
+        let reopened = open(RecoveryPolicy::ReadOnly);
+        assert_eq!(reopened.pool_runtime().generation(), generation);
+        assert_eq!(reopened.hold_info(target).unwrap().hold_count, 1);
+        assert_eq!(inspect_snapshot_hold_change(&reopened, target, Release).unwrap(), replacement);
+        drop(reopened);
+        let mut fs = open(RecoveryPolicy::default());
+        assert_eq!(apply_snapshot_hold_change(&mut fs, target, Release, Some(replacement)).unwrap().hold_count, 0);
+        fs.close_mounted().unwrap();
+        drop(fs);
+        assert_eq!(open(RecoveryPolicy::ReadOnly).hold_info(target).unwrap().hold_count, 0);
+    }
+
+    #[test]
     fn offline_snapshot_mutations_refuse_a_recreated_snapshot_at_the_admitted_name() {
         use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
         use tidefs_pool_import::create::{PoolCreateConfig, PoolCreator, RedundancyPolicy};
