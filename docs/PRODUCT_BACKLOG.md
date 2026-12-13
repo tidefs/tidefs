@@ -1072,9 +1072,12 @@ evidence that it used combined file preparation.
      conversion at the same offsets. Require both write sizes to succeed
      after import without new free space. Reduce the logical reservation
      only by the bytes converted and verify the remainder on reopen.
-     **Taken — session six:** trace the first refusal of that 4 KiB
-     retry through the owner on matched images. Record the decision in
-     `validation/local-volume-snapshot-identity`. No Runtime changes.
+     [The retry trace](../validation/local-volume-snapshot-identity/README.md#which-check-refused-the-first-page)
+     found one member below its recovery reserve in all three cases.
+     Trace the first decision that leaves too little for the remaining
+     receipts, including on members skipped for payload. Protect that
+     space before admission. Do not waive the reserve or count on the
+     two-member checkpoint fallback for a three-member Pool.
      **Recover the [shape of the grant](design/pool-writeback-and-reuse.md#price-the-shape-of-an-unwritten-range).**
      Compare equal bytes in one grain, across grain boundaries and in
      separate files. Sync one byte per grain, pin the result with a

@@ -117,6 +117,42 @@ trials exported cleanly and verified the complete file, volume, clone,
 catalog IDs and snapshot identity on reopen. A correct balance on disk
 does not establish that the owner can spend it.
 
+#### Which check refused the first page?
+
+**One member could not fund the next receipt.** A diagnostic build of
+`3e9f6fc58` replayed the three 4 KiB retries on fresh copies of the same
+images. It used `tidefsctl/block-volume` in the Cargo dev profile with
+logging at the existing decisions. The caller logs, including input hashes,
+errors and reopen checks, matched the installed runs byte for byte. The
+internal observations below come from that build, not the installed binary.
+
+`reserve_buffered_write` priced a 16 KiB chunk for the 4 KiB write.
+`change_buffered_claim` credited the entire unwritten suffix for staging.
+Both the remaining protected floor in `PayloadClaim::resize` and other
+writers' claims were zero. Charging the grant twice did not cause this
+refusal.
+
+| Prior volume write | Buffered claim (B) | Member 1 append bytes left | Short of one receipt (B) |
+| --- | ---: | ---: | ---: |
+| None | 181,939 | 1,750,248 | 338,640 |
+| 4 KiB | 181,939 | 1,759,124 | 329,764 |
+| 8 MiB | 166,579 | 1,946,106 | 142,782 |
+
+In `raw_data_append_credit`, all three members were eligible for two
+copies. Members 0 and 2 had room for the chunk. Member 1 still needed
+2,079,744 bytes for metadata and recovery (`66,551,808 / 32`), 8,575
+for a generation marker and 569 for a receipt, or 2,088,888 bytes before
+any payload. Even omitting the marker would not cover the reserve.
+The failed receipt check set Pool credit to zero. `check_payload_capacity`
+returned `PhysicalNoSpace` before choosing targets. The fallback in
+`make_raw_grant_append_room` handles a singleton or a complete two-member
+mirror, not this three-member Pool.
+
+This explains the reopened retries. It does not identify the first earlier
+write that left the grant underfunded. Check the [per-member budget](../../docs/POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#price-the-batch-before-counting-slots)
+before accepting the grant and after each proposed conversion. Choosing
+another payload pair at retry cannot replace a required receipt.
+
 ## Scrub equal file and volume pages
 
 Run the [fixture](run.py) with `--equal-payload-scrub` and Python 3.11 or
