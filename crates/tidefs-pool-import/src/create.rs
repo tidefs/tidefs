@@ -37,7 +37,7 @@ use tidefs_pool_scan::PoolDeviceBacking;
 use tidefs_types_pool_label_core::{
     decode_device_layout_v1_bytes, decode_label, encode_label_with_device_layout,
     encode_vcrl_ledger_into, pool_guid_to_uuid32, seal_label_with_device_layout, vcrl_required_len,
-    DeviceClass, DeviceLayoutV1Bytes, LabelError, PoolLabelV1, PoolState, VcrlEntry,
+    DeviceLayoutV1Bytes, LabelError, PoolLabelV1, PoolState, VcrlEntry,
     POOL_LABEL_DEVICE_LAYOUT_V1_WIRE_SIZE, POOL_LABEL_SIZE, POOL_LABEL_V1_MAX_MEMBERS,
     POOL_LABEL_V1_WITH_DEVICE_LAYOUT_WIRE_SIZE, POOL_NAME_MAX,
 };
