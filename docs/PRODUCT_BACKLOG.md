@@ -813,6 +813,9 @@ evidence that it used combined file preparation.
      legal pair, a quota failure, loss of a required member and unchanged
      disk geometry. Flush accepted data and verify it after cold import.
      Compare scan and index cost including updates and foreground p95.
+     **Taken — session six:** check installed Linux FUSE `statfs` against
+     the outside-disk capacity bound on an uneven three-member two-copy
+     Pool. Include a cold reopen control. No allocator or runtime edits.
      **Existing scrub reports name their scope.** The [offline install of
      `29a174f2f`](../validation/power-cut/README.md#installed-scrub-scope-on-29a174f2f)
      passed with the named volume attached and detached. A passing root
