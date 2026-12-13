@@ -47,9 +47,12 @@ fn install(file: &File, graph: Graph) -> (Choice, Root, [u8; FRAME_BYTES]) {
     let inode = leaf(file, 2, Tree::Inode, &inode_row);
     let original = if matches!(graph, Graph::StaleRetained) { 43 } else { 41 };
     let replacement = if matches!(graph, Graph::AliasedBirth) { namespace.sequence } else { 42 };
-    let logical_at = |slot, grain, birth, digest| {
+    let geometry = Geometry::from_member_bytes(CAPACITY, POOL_LABEL_SIZE as u64).unwrap();
+    let logical_at = |slot, grain, birth, fill| {
         let mut bytes = row::<88>(&[2, 1, 0, grain, 1, birth, GRAIN_BYTES]);
-        bytes[56..].fill(digest);
+        let payload = vec![fill; GRAIN_BYTES as usize];
+        file.write_all_at(&payload, geometry.data_offset(grain).unwrap()).unwrap();
+        bytes[56..].copy_from_slice(blake3::hash(&payload).as_bytes());
         leaf(file, slot, Tree::LogicalGrain, &bytes)
     };
     let retained = RetainedView { namespace, inode, logical: logical_at(3, 0, original, 9) };
@@ -68,7 +71,6 @@ fn install(file: &File, graph: Graph) -> (Choice, Root, [u8; FRAME_BYTES]) {
         retirement: leaf(file, 7, Tree::Retirement, if matches!(graph, Graph::MissingRetirement) { &[] } else { &retirement_row }),
         retained: leaf(file, 8, Tree::Retained, &snapshot_row),
     };
-    let geometry = Geometry::from_member_bytes(CAPACITY, POOL_LABEL_SIZE as u64).unwrap();
     let mut choice = Choice { generation: 2, root: ArenaRef { sequence: 80, ..reference(9) }, predecessor: [0x33; 32] };
     choice.root = root.encode(ID, geometry, choice, &mut frame).unwrap();
     store(file, choice.root, &frame);
@@ -105,7 +107,7 @@ fn takeover_reuses_only_an_unprotected_page_after_converging_copies() {
         assert_eq!(epoch.choice.root.sequence, 0);
         assert_eq!(epoch.choice.root.slot, 0);
         assert_eq!(epoch.state.retired.len(), 1);
-        assert!(!epoch.state.pages.contains(&old.root));
+        assert!(!epoch.state.pages.contains_key(&old.root.slot));
         epoch.choice
     };
     rw.export().unwrap();
@@ -124,7 +126,7 @@ fn takeover_reuses_only_an_unprotected_page_after_converging_copies() {
         assert_eq!(epoch.choice.root.epoch, next.root.epoch + 1);
         assert_eq!(epoch.choice.root.slot, old.root.slot);
         assert_ne!(epoch.choice.root, old.root);
-        assert!(!epoch.state.pages.contains(&next.root));
+        assert!(!epoch.state.pages.contains_key(&next.root.slot));
         epoch.choice
     };
     later.export().unwrap();
@@ -210,5 +212,119 @@ fn placement_spends_an_exact_grain_but_does_not_change_the_selected_view() {
     assert_eq!(state.live.mappings[&mapping], selected);
     assert!(!state.ranges.contains_key(&placed.grain));
     assert_eq!(state.retained.unwrap().files.mappings[&mapping].grain, 0);
+    reopened.export().unwrap();
+}
+
+#[test]
+fn selected_overwrites_reuse_grains_without_consuming_the_retained_birth() {
+    use super::writer::Writer;
+    let dir = tempfile::tempdir().unwrap();
+    let (path, file) = fixture(dir.path());
+    let (_, root, _) = install(&file, Graph::Healthy);
+    let locks = dir.path().join("locks");
+    let mut member = Some(admit(&path, &locks, ID, false).unwrap());
+    let mut writer = Writer::start(&mut member, &KEY).unwrap();
+    let key = (InodeKey(2, 1), 0);
+    let snapshot = writer.state().retained.as_ref().unwrap().files.mappings[&key];
+    let mut selected = writer.state().live.mappings[&key];
+    assert!(writer.select_retirement().unwrap().is_none());
+    let mut seen = std::collections::BTreeMap::new();
+    let mut reused = 0;
+    for i in 1..=12_u8 {
+        let work = writer.reserve(key, vec![i; GRAIN_BYTES as usize].into_boxed_slice()).unwrap().unwrap();
+        let placed = writer.collect(work.run()).unwrap().unwrap();
+        assert_ne!(placed.grain, snapshot.grain);
+        assert_ne!(placed.grain, selected.grain);
+        if let Some(birth) = seen.insert(placed.grain, placed.birth) {
+            assert!(placed.birth > birth);
+            reused += 1;
+        }
+        writer.select_overwrite(key, placed, i64::from(i)).unwrap();
+        assert_eq!(writer.state().live.mappings[&key], placed);
+        assert_eq!(writer.state().ranges[&placed.grain].death, 0);
+        assert!(writer.state().retired.contains(&selected.grain));
+        assert_eq!(writer.select_retirement().unwrap(), Some(selected.grain));
+        assert!(!writer.state().ranges.contains_key(&selected.grain));
+        assert_eq!(writer.state().retired.len(), 1);
+        assert_eq!(writer.state().pages.len(), 10);
+        assert_eq!(writer.state().pages[&root.inode.reference.slot], root.inode.reference);
+        selected = placed;
+    }
+    assert!(reused >= 9);
+    writer.export().unwrap();
+    let reopened = admit(&path, &locks, ID, true).unwrap();
+    let verified = reopened.inspect_metadata(&KEY).unwrap();
+    assert_eq!(verified.state.live.mappings[&key], selected);
+    assert_eq!(verified.state.retained.unwrap().files.mappings[&key], snapshot);
+    assert_eq!(verified.state.retired.into_iter().collect::<Vec<_>>(), [snapshot.grain]);
+    let mut body = vec![0; GRAIN_BYTES as usize];
+    file.read_exact_at(&mut body, reopened.geometry().data_offset(selected.grain).unwrap()).unwrap();
+    assert!(body.iter().all(|&b| b == 12));
+    assert_eq!(*blake3::hash(&body).as_bytes(), selected.digest);
+    file.read_exact_at(&mut body, reopened.geometry().data_offset(snapshot.grain).unwrap()).unwrap();
+    assert!(body.iter().all(|&b| b == 9));
+    assert_eq!(*blake3::hash(&body).as_bytes(), snapshot.digest);
+    reopened.export().unwrap();
+}
+
+#[test]
+fn late_body_damage_refuses_selection_and_fences_further_placement() {
+    use super::writer::Writer;
+    let dir = tempfile::tempdir().unwrap();
+    let (path, file) = fixture(dir.path());
+    install(&file, Graph::Healthy);
+    let locks = dir.path().join("locks");
+    let mut member = Some(admit(&path, &locks, ID, false).unwrap());
+    let mut writer = Writer::start(&mut member, &KEY).unwrap();
+    let key = (InodeKey(2, 1), 0);
+    let old = writer.state().live.mappings[&key];
+    let body = || vec![0x49; GRAIN_BYTES as usize].into_boxed_slice();
+    let work = writer.reserve(key, body()).unwrap().unwrap();
+    let placed = writer.collect(work.run()).unwrap().unwrap();
+    let geometry = Geometry::from_member_bytes(CAPACITY, POOL_LABEL_SIZE as u64).unwrap();
+    file.write_all_at(&[0x50], geometry.data_offset(placed.grain).unwrap()).unwrap();
+    assert!(matches!(writer.select_overwrite(key, placed, 1), Err(error) if error.to_string().contains("UnverifiedClosure")));
+    assert!(matches!(writer.reserve(key, body()), Err(error) if error.to_string().contains("Fenced")));
+    writer.export().unwrap();
+    let reopened = admit(&path, &locks, ID, true).unwrap();
+    let verified = reopened.inspect_metadata(&KEY).unwrap();
+    assert_eq!(verified.state.live.mappings[&key], old);
+    assert!(!verified.state.ranges.contains_key(&placed.grain));
+    assert_eq!(verified.selection.repair_mask, 4);
+    reopened.export().unwrap();
+}
+
+#[test]
+fn selected_retirement_damage_refuses_sync_before_staging_metadata() {
+    use super::writer::Writer;
+    let dir = tempfile::tempdir().unwrap();
+    let (path, file) = fixture(dir.path());
+    install(&file, Graph::Healthy);
+    let locks = dir.path().join("locks");
+    let mut member = Some(admit(&path, &locks, ID, false).unwrap());
+    let mut writer = Writer::start(&mut member, &KEY).unwrap();
+    let key = (InodeKey(2, 1), 0);
+    let root = writer.state().root;
+    let old = writer.state().live.mappings[&key];
+    let work = writer.reserve(key, vec![0x40; GRAIN_BYTES as usize].into_boxed_slice()).unwrap().unwrap();
+    let placed = writer.collect(work.run()).unwrap().unwrap();
+    let offset = Geometry::page_offset(root.retirement.reference.slot).unwrap();
+    let mut first = [0];
+    file.read_exact_at(&mut first, offset).unwrap();
+    file.write_all_at(&[first[0] ^ 1], offset).unwrap();
+    let read_choices = || SELECTOR_OFFSETS.map(|offset| {
+        let mut selector = [0; FRAME_BYTES];
+        file.read_exact_at(&mut selector, offset).unwrap();
+        selector
+    });
+    let copies = read_choices();
+    assert!(matches!(writer.select_overwrite(key, placed, 1), Err(error) if error.to_string().contains("verify selected arena retirement")));
+    assert_eq!(read_choices(), copies);
+    assert_eq!(writer.state().live.mappings[&key], old);
+    file.write_all_at(&first, offset).unwrap();
+    writer.select_overwrite(key, placed, 1).unwrap();
+    writer.export().unwrap();
+    let reopened = admit(&path, &locks, ID, true).unwrap();
+    assert_eq!(reopened.inspect_metadata(&KEY).unwrap().state.live.mappings[&key], placed);
     reopened.export().unwrap();
 }
