@@ -233,7 +233,7 @@ fn capture(
 #[test]
 #[ignore = "requires a gated Linux raw member on disposable media"]
 fn parked_member_keeps_the_disjoint_dirty_permit_out_of_the_closing_group() {
-    parked_write_case(false);
+    parked_write_case(false, false);
 }
 
 mod parked_write_fuse;
@@ -241,10 +241,16 @@ mod parked_write_fuse;
 #[test]
 #[ignore = "requires /dev/fuse, a private mount namespace, and a gated Linux member"]
 fn fuse_write_reaches_the_successor_while_the_member_barrier_waits() {
-    parked_write_case(true);
+    parked_write_case(true, false);
 }
 
-fn parked_write_case(kernel: bool) {
+#[test]
+#[ignore = "requires /dev/fuse, a private mount namespace, and a gated Linux member"]
+fn fuse_interrupt_of_admitted_write_preserves_the_earlier_sync() {
+    parked_write_case(true, true);
+}
+
+fn parked_write_case(kernel: bool, cancel: bool) {
     use crate::{admission::LocalAdmissionUsage, write_buffer_space::BufferedClaim, AdmittedBufferedWrite};
     let area = std::path::PathBuf::from(std::env::var_os("TIDEFS_PARK_DIR").unwrap());
     let fail = match std::env::var("TIDEFS_PARK_RESULT").as_deref() {
@@ -253,6 +259,8 @@ fn parked_write_case(kernel: bool) {
         _ => panic!("choose an explicit member gate outcome"),
     };
     assert!(area.is_absolute() && area.read_dir().unwrap().next().is_none());
+    assert!(!cancel || (kernel && !fail));
+    let _signal_guard = cancel.then(parked_write_fuse::InterruptSignal::install);
     let member = area.join("device.img");
     std::fs::File::create_new(&member).unwrap().set_len(64 << 20).unwrap();
     let devices = std::slice::from_ref(&member);
@@ -312,9 +320,11 @@ fn parked_write_case(kernel: bool) {
         })));
         let (sync, received_sync) = mpsc::sync_channel(1);
         let (writes, received_write) = mpsc::sync_channel(1);
-        let session = fuser::spawn_mount2(Carrier {
+        let mut session = fuser::Session::new(Carrier {
             intake: Arc::clone(&intake), sync, writes, opened: [false; 2],
         }, &mount, &[fuser::MountOption::DefaultPermissions]).unwrap();
+        session.enable_test_io_interrupts();
+        let session = session.spawn().unwrap();
         assert!(session.wait_until_initialized(WAIT).unwrap());
         let earlier = std::fs::OpenOptions::new().write(true).open(mount.join("earlier")).unwrap();
         let later = std::fs::OpenOptions::new().write(true).open(mount.join("later")).unwrap();
@@ -326,7 +336,7 @@ fn parked_write_case(kernel: bool) {
         let (write_done, write_returned) = mpsc::sync_channel(1);
         let (sync_done, sync_returned) = mpsc::sync_channel(1);
         let (sync_later, sync_later_client) = mpsc::sync_channel(1);
-        let (result, accepted, later_client, waiting) = thread::scope(|scope| {
+        let (result, accepted, later_client, waiting, observed_interrupt) = thread::scope(|scope| {
             let store = &mut fs.store;
             let publisher = scope.spawn(move || store.publish_parked_filesystem_checkpoint(parked));
             let deadline = Instant::now() + WAIT;
@@ -343,13 +353,28 @@ fn parked_write_case(kernel: bool) {
                 }
             });
             let accepted = received_write.recv_timeout(WAIT);
+            let observed_interrupt = cancel && accepted.as_ref().is_ok_and(|write| {
+                assert!(!write.abort.is_aborted(), "no interrupt before the signal");
+                pthread_kill(later_client.as_pthread_t(), Signal::SIGUSR1).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !write.abort.is_aborted() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                if write.abort.is_aborted() {
+                    eprintln!("observed kernel INTERRUPT for admitted WRITE unique={}", write.unique);
+                    true
+                } else {
+                    false
+                }
+            });
             let waiting = (!publisher.is_finished(), earlier_returned.try_recv(), write_returned.try_recv());
             std::fs::write(area.join("release"), b"release").unwrap();
             let result = publisher.join().unwrap();
-            (result, accepted, later_client, waiting)
+            (result, accepted, later_client, waiting, observed_interrupt)
         });
-        let parked_write_fuse::AcceptedWrite { permit, credit, bytes, reply } = match (accepted, waiting) {
-            (Ok(write), (true, Err(mpsc::TryRecvError::Empty), Err(mpsc::TryRecvError::Empty))) => write,
+        let parked_write_fuse::AcceptedWrite { permit, credit, bytes, reply, .. } = match (accepted, waiting) {
+            (Ok(write), (true, Err(mpsc::TryRecvError::Empty), Err(mpsc::TryRecvError::Empty)))
+                if observed_interrupt == cancel => write,
             (accepted, waiting) => {
                 // The Pool may already have selected. Never let Drop retry
                 // against an abandoned filesystem-side predecessor.
@@ -360,7 +385,7 @@ fn parked_write_case(kernel: bool) {
                 let _ = earlier_client.join();
                 let _ = later_client.join();
                 let _ = session.join();
-                panic!("expected a held kernel WRITE before settlement, wait state: {waiting:?}");
+                panic!("expected a held kernel WRITE (cancel={cancel}, observed={observed_interrupt}), wait state: {waiting:?}");
             }
         };
         assert_eq!(bytes, later_payload);
@@ -431,29 +456,44 @@ fn parked_write_case(kernel: bool) {
         assert_eq!(fs.filesystem.write_admission.usage().dirty_bytes, NEW.len() as u64);
         assert_eq!(fs.filesystem.write_admission.usage().dirty_ops, 1);
         assert_eq!(fs.read_file("/later").unwrap(), OLD);
-        let id = permit.id();
-        let claim = taken.into_payload(&fs.store).expect("settled turn transfers its exact file claim");
-        let mut admitted = Some(AdmittedBufferedWrite { permit, claim: BufferedClaim { claim, grain } });
-        assert_eq!(fs.committed_inode_record(later).unwrap(), base);
-        let ancestors = fs.quota_ancestors_for_inode(later);
-        fs.write_file_by_inode_with_ancestors(later, &ancestors, "/later", 0, &admitted_bytes, None, &mut admitted).unwrap();
-        assert!(admitted.is_none());
-        assert_eq!(fs.filesystem.pending_permits[&later].id(), id);
-        assert_eq!(fs.filesystem.write_admission.usage().outstanding_permits, 1);
-        assert_eq!(fs.store.generation(), selected + 1, "the buffered successor is not yet selected");
-        if let Some((session, reply, write, sync_later, sync, done, later_client)) = later_reply {
-            reply.written(admitted_bytes.len() as u32);
-            assert_eq!(write.recv_timeout(WAIT).unwrap().unwrap(), admitted_bytes.len());
-            sync_later.send(true).unwrap();
-            let (ino, reply) = sync.recv_timeout(WAIT).unwrap();
-            assert_eq!(ino, MAPPED);
-            fs.fsync_file("/later").unwrap();
-            reply.ok();
-            done.recv_timeout(WAIT).unwrap().unwrap();
+        if cancel {
+            drop(taken);
+            fs.filesystem.write_admission.release(permit).unwrap();
+            assert!(!fs.filesystem.pending_permits.contains_key(&later));
+            assert!(!fs.filesystem.write_buffers.contains_key(&later));
+            assert_eq!(fs.store.generation(), selected + 1);
+            let (session, reply, write, sync_later, sync, _, later_client) = later_reply.unwrap();
+            reply.error(libc::EINTR);
+            assert_eq!(write.recv_timeout(WAIT).unwrap().unwrap_err().raw_os_error(), Some(libc::EINTR));
+            sync_later.send(false).unwrap();
             later_client.join().unwrap();
+            assert!(matches!(sync.try_recv(), Err(mpsc::TryRecvError::Empty)));
             session.join().unwrap();
         } else {
-            fs.fsync_file("/later").unwrap();
+            let id = permit.id();
+            let claim = taken.into_payload(&fs.store).expect("settled turn transfers its exact file claim");
+            let mut admitted = Some(AdmittedBufferedWrite { permit, claim: BufferedClaim { claim, grain } });
+            assert_eq!(fs.committed_inode_record(later).unwrap(), base);
+            let ancestors = fs.quota_ancestors_for_inode(later);
+            fs.write_file_by_inode_with_ancestors(later, &ancestors, "/later", 0, &admitted_bytes, None, &mut admitted).unwrap();
+            assert!(admitted.is_none());
+            assert_eq!(fs.filesystem.pending_permits[&later].id(), id);
+            assert_eq!(fs.filesystem.write_admission.usage().outstanding_permits, 1);
+            assert_eq!(fs.store.generation(), selected + 1, "the buffered successor is not yet selected");
+            if let Some((session, reply, write, sync_later, sync, done, later_client)) = later_reply {
+                reply.written(admitted_bytes.len() as u32);
+                assert_eq!(write.recv_timeout(WAIT).unwrap().unwrap(), admitted_bytes.len());
+                sync_later.send(true).unwrap();
+                let (ino, reply) = sync.recv_timeout(WAIT).unwrap();
+                assert_eq!(ino, MAPPED);
+                fs.fsync_file("/later").unwrap();
+                reply.ok();
+                done.recv_timeout(WAIT).unwrap().unwrap();
+                later_client.join().unwrap();
+                session.join().unwrap();
+            } else {
+                fs.fsync_file("/later").unwrap();
+            }
         }
         assert_eq!(fs.filesystem.write_admission.usage(), LocalAdmissionUsage::default());
     }
@@ -462,7 +502,7 @@ fn parked_write_case(kernel: bool) {
         &area, devices, "tidefs", Default::default(), options, auth, RecoveryPolicy::ReadOnly,
     ).unwrap();
     assert_eq!(recovered.read_file("/earlier").unwrap(), if fail { OLD } else { NEW });
-    assert_eq!(recovered.read_file("/later").unwrap(), if fail { OLD } else { admitted_bytes });
+    assert_eq!(recovered.read_file("/later").unwrap(), if fail || cancel { OLD } else { admitted_bytes });
 }
 
 fn entry(prefix: u8) -> crate::ReclaimQueueEntry {

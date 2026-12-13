@@ -4,11 +4,33 @@ use crate::admission::{LocalAdmissionPermit, LocalWriteAdmission};
 use std::sync::Mutex;
 use tidefs_pool_runtime::{ParkedFileWrite, ParkedFileWriteSlot};
 
+pub(super) struct InterruptSignal(nix::sys::signal::SigAction);
+
+impl InterruptSignal {
+    pub(super) fn install() -> Self {
+        use nix::sys::signal::{sigaction, SaFlags, SigAction, SigHandler, SigSet};
+        extern "C" fn noop(_: libc::c_int) {}
+        let action = SigAction::new(SigHandler::Handler(noop), SaFlags::empty(), SigSet::empty());
+        // This ignored test runs in its own process. The C ABI handler does
+        // nothing and does not request automatic syscall restart.
+        Self(unsafe { sigaction(Signal::SIGUSR1, &action) }.unwrap())
+    }
+}
+
+impl Drop for InterruptSignal {
+    fn drop(&mut self) {
+        // Restore the exact previous handler after all signalled tasks joined.
+        let _ = unsafe { nix::sys::signal::sigaction(Signal::SIGUSR1, &self.0) };
+    }
+}
+
 pub(super) struct AcceptedWrite {
     pub(super) permit: LocalAdmissionPermit,
     pub(super) credit: ParkedFileWrite,
     pub(super) bytes: [u8; NEW.len()],
     pub(super) reply: ReplyWrite,
+    pub(super) abort: AbortHandle,
+    pub(super) unique: u64,
 }
 
 pub(super) struct Intake {
@@ -94,7 +116,8 @@ impl Filesystem for Carrier {
         // The receive buffer is recycled by the next request. Copy once,
         // after both bounded charges, and retain the original kernel reply.
         let bytes = bytes.try_into().expect("bounded write length");
-        let accepted = AcceptedWrite { permit, credit, bytes, reply };
+        let abort = req.abort_handle().expect("test session tracks admitted WRITEs");
+        let accepted = AcceptedWrite { permit, credit, bytes, reply, abort, unique: req.unique() };
         if let Err(error) = self.writes.try_send(accepted) {
             let (mpsc::TrySendError::Full(accepted) | mpsc::TrySendError::Disconnected(accepted)) = error;
             intake.issuer.release(accepted.permit).unwrap();
