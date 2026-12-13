@@ -20200,6 +20200,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, include page zero in packed read spans.**
+Keep a repeatedly read header alongside nearby pages without inferring
+EOF. Check partial reads, growth, replacement and mounted comparisons.
+
 **Pool status shows GETATTR reply cache activity.** In the
 [mounted comparison](../validation/mounted-ram-admission/README.md#counting-getattr-replies),
 64 warm fstats added 64 reply hits and no inode ARC probes. Unmounting
