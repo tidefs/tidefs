@@ -16,7 +16,8 @@ if mode == ["--append-decode-cut"]:
     cut = text.index("    if checksum64(raw_bytes)", start)
 else:
     start = text.index("pub(crate) fn encode_content_chunk(")
-    cut = text.index("    policy\n", start)
+    body = ") -> Result<Vec<u8>> {\n"
+    cut = text.index(body, start) + len(body)
 assert "TIDEFS_QA_PREP_CUT" not in text
 hook = '''    if let Some(dir) = std::env::var_os("TIDEFS_QA_PREP_CUT") {
         use std::io::Read as _;
