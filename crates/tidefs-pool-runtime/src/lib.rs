@@ -13064,6 +13064,33 @@ mod tests {
     }
 
     #[test]
+    fn prepared_volume_read_terminal_hole_requires_current_births() {
+        use volume_ranges::BLOCK;
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        volume.write_blocks(&pool, 0, &[7; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        let resolve = |block| volume.prepare_volume_map_read(&pool, block, 1, true)
+            .unwrap().unwrap().read().unwrap();
+        let data = resolve(0);
+        let hole = resolve(1);
+        let admission = pool.standalone_checkpoint_admission();
+        let _turn = admission.reserve().unwrap();
+        let reads = pool.pool().stats().total_read_ops;
+        assert_eq!(data.current_single_leaf_hole_len(&pool), None);
+        assert_eq!(hole.current_single_leaf_hole_len(&pool), Some(BLOCK));
+        assert_eq!(pool.pool().stats().total_read_ops, reads);
+        assert!(!pool.standalone_checkpoint_pins_active());
+
+        let key = volume.root.map_root.unwrap().object_key;
+        let (bytes, _) = pool.pool().get_with_current_receipt(DeviceIoClass::Data, key).unwrap().unwrap();
+        pool.pool_mut().put_with_receipt(DeviceIoClass::Data, key, &bytes).unwrap();
+        assert_eq!(hole.current_single_leaf_hole_len(&pool), None);
+    }
+
+    #[test]
     fn prepared_volume_read_full_verified_hole_checks_both_leaves() {
         use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
