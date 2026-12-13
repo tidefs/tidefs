@@ -43438,11 +43438,13 @@ held its peer manifest read; the matched attached baseline waited. A
 competing same-file append waited and both suffixes reopened in order.
 Live EOF, space admission and publication are unchanged.
 
-**Taken — detach the stored short tail when mirrored FUSE sync grows within it (snajpagent).**
-For one contiguous suffix at committed EOF that fits in the existing
-plain tail chunk, verify the old tail on both members off-lock. Hold its
-exact peer read on Linux and verify unrelated sync and exact reopen.
-Leave sparse tails, growth past the chunk, and publication unchanged.
+**Mirrored FUSE sync verifies a growing short tail off-lock.**
+For a contiguous suffix at committed EOF that fits in the existing
+stored tail, verify both copies of the old tail away from the Pool owner.
+On primary and attached mounts, an unrelated sync finished while the
+exact peer tail read was held; the matched attached baseline waited.
+Both files reopened byte-for-byte. Sparse tails and growth past the
+chunk remain guarded. The final barrier and publication are unchanged.
 
 **A mirrored FUSE sync can prepare a crossing edit with one hole off-lock.**
 The current manifest proves the hole. TideFS verifies both copies of the

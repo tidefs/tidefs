@@ -343,8 +343,10 @@ observations must match the exact manifest row. A crossing edit may use
 one hole proven by that manifest, never a failed payload read. Discard
 the entire preparation if either side refuses. Before materializing,
 recheck the dirty image, the manifest, and each chunk birth or hole.
-Other partial edits stay guarded. Fsync still waits for the existing
-publication and barrier.
+A contiguous suffix at committed EOF may also borrow the stored short
+tail if it fits without touching another chunk. The same receipt, dirty
+image, and physical birth checks apply. Other partial edits stay guarded.
+Fsync still waits for the existing publication and barrier.
 
 Before a bounded mounted or standalone edit, verify both copies of the committed map
 paths and their leaves. The existing limit is two paths and five levels

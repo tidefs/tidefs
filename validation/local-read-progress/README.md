@@ -75,8 +75,10 @@ files after reopen. `overwrite-sync-crossing` stages a 32 KiB edit across
 a chunk boundary and holds the exact second predecessor on the peer.
 `overwrite-sync-crossing-hole` crosses into a seeded hole and holds the
 exact stored chunk instead. It checks the original hole with `SEEK_HOLE`
-and `SEEK_DATA`, then checks exact bytes after reopen. Run these cases on
-both builds with the same wait and overlap expectations.
+and `SEEK_DATA`, then checks exact bytes after reopen.
+`overwrite-sync-grow-tail` stages 32 KiB at EOF after a 64 KiB stored
+partial chunk. It holds that old chunk's exact peer read. Run these cases
+on both builds with the same wait and overlap expectations.
 
 Add `--primary-reader --sibling-writer` to hold the primary overwrite and
 check progress of an attached writer instead.
