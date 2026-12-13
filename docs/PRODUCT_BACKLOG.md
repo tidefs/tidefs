@@ -1298,12 +1298,13 @@ write that the unmoved control refused, and verified live and snapshot
 bytes in a new guest. This does not reclaim packs left by failures after
 admission or make the path operator-accessible.
 
-**Taken — session 926a, serial mirror preparation headroom.**
-Use the retained `generic/047` trace and the ordinary named ublk path to
-bound how much of a flush could overlap useful work on an earlier write.
-Separate time before the data write from the interval before the journal's
-ordered commit write. Keep both publication barriers. This does not claim
-mounted filesystem overwrite batching, mixed load, or a new format.
+**Preparing on an earlier write does not cover the timed `generic/047` gap.**
+The upper block traces contain no 32 KiB workload writes between file
+syncs. From data submission to the journal commit request, the two ublk
+runs offered only 0.56–0.74 seconds in total. Building the whole first
+flush on the preceding write would have even less time once the journal
+writes arrive. See the [submission intervals](../validation/mirrored-block-xfstests/README.md#before-the-ordered-journal-commit).
+Keep the existing recovery and ordering rules; this was not a timing pass.
 
 **Retire a sealed staging pack left by a failed live move.**
 On a writable raw singleton, the named ublk owner can retire the exact

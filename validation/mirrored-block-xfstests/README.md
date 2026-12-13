@@ -198,3 +198,30 @@ these runs measures a speedup or qualifies the timed gate.
 | Dependency batch | `cd37fe3ae57783d6a7ab6ca821797a2dd4305ce8883a63bc758325c7966b83c2` |
 | Dependency sleep attribution | `2387d3e4e767498db5e48a5e38dd400b70fed4e7a0146b6dc39a5b7b7444c9a1` |
 | Raw append counts | `a7fb3005738a2cfb319098030634c329527a1fb8fdb64589df7745c57e897af6` |
+
+### Before the ordered journal commit
+
+In the four matched block traces above, all 999 file syncs in each arm
+queued their 32 KiB workload write after entering the call. None of
+those workload writes reached the device between file syncs. Each call
+also queued one 4 KiB journal commit bio with preflush and FUA, after
+the ordinary journal writes. Time from data bio submission to journal
+commit bio submission is an optimistic interval for overlapping new
+work. It starts before the adapter has the data and the final preflush
+dependency does not arrive until the journal writes are submitted.
+
+| Trace | Data bio to commit bio, total | Last ordinary journal bio to commit bio, total | Commit bio to file sync exit, total |
+| --- | ---: | ---: | ---: |
+| ublk, pair 1 | 0.737 s | 0.267 s | 6.338 s |
+| zvol, pair 1 | 0.632 s | 0.220 s | 1.149 s |
+| ublk, pair 2 | 0.557 s | 0.220 s | 5.257 s |
+| zvol, pair 2 | 0.433 s | 0.151 s | 0.851 s |
+
+Even the wider observed windows fall short of the 1.059 seconds that
+`generic/047` needed in the quiet timed comparison. They are queue
+submission intervals, not a measured improvement or a bound on a
+redesigned workload. Moving work onto the serial write path instead of
+actually overlapping it is not a reduction in end-to-end time. Do not
+change acknowledgement or remove either Pool durability stage to use
+these windows. Analysis output SHA-256:
+`3274d69ccefd188d5ede8c23c94ce62d1965472a34852d38121e91d79922c2be`.
