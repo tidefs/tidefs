@@ -4523,9 +4523,11 @@ owners. Normal and forced export now refuse and list both UUIDs without
 changing either claim. Export with explicit devices still selects the
 intended Pool, and export by name works once only one owner matches.
 
-**Taken — snajpagent 065d, unique live owner for name-only Pool status and scrub.**
-Refuse to report status or run scrub when two reachable Pools use the same
-name. Explicit-device status and integrity-check routing are outside this slice.
+**Name-only Pool status and scrub refuse two reachable Pools with the same name.**
+On Linux, status previously reported one arbitrary owner and scrub returned a
+pass from one arbitrary owner. Both commands now refuse and list both UUIDs
+without changing either claim. Explicit-device status still identifies each
+Pool, and name-only status and scrub work when only one owner matches.
 
 **Pool property commands refuse unused paths before contacting the owner.**
 On Linux, `pool set --devices` previously applied an update even with an
