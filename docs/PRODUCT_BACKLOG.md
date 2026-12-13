@@ -732,6 +732,9 @@ evidence that it used combined file preparation.
    in the [planner](../crates/tidefs-placement-planner/src/lib.rs). Replace
    the per-request ring and domain-reuse pass for these decisions. Keep
    reads of committed objects and replay independent of current ranking.
+   - **Taken — session six:** trace device identity and failure-domain
+     evidence from the planner through receipt creation and reopen. Specify
+     how to handle ambiguous targets. Design and model only.
    - **Pool and planner:** [refresh changed paths](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#refresh-only-the-paths-a-debit-changes)
      between objects in one batch. Spend one of two equal tails under a
      rack cap of one. Require the other disk, then refusal, then reuse after
