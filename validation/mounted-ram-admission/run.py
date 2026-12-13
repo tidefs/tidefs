@@ -1730,6 +1730,10 @@ def joined_root_inode_credit(cli, scratch, mode):
                 assert os.getxattr(live.fileno(), attribute) == b'c' * 32768
 
             exact_sibling()
+            with pool.file.open('rb', buffering=0) as root_file:
+                assert root_file.read() == pool.payload
+                before_payload = retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT)
+                assert before_payload[ROOT] >= len(pool.payload), before_payload
             assert os.getxattr(pool.file, attribute) == b'r' * 32768
             before = retained_datasets(pool, 'mounted_inode_cache', INODE_LIMIT)
             assert set(before) == {ROOT, child_id} and min(before.values()) > 32768, before
@@ -1741,9 +1745,16 @@ def joined_root_inode_credit(cli, scratch, mode):
             assert pool.status()['pid'] == pid
             assert_locked(slot, True)
             after = retained_datasets(pool, 'mounted_inode_cache', INODE_LIMIT)
-            print(json.dumps(dict(mode=mode, before=before, after=after)), flush=True)
+            after_payload = retained_datasets(pool, 'mounted_read_cache', PAYLOAD_LIMIT)
+            print(json.dumps(dict(mode=mode, before=before, after=after,
+                                  before_payload=before_payload, after_payload=after_payload)), flush=True)
             assert after[child_id] == before[child_id], (before, after)
-            assert (after.get(ROOT, 0) > 32768) if mode.startswith('control') else (ROOT not in after), after
+            assert after_payload.get(child_id, 0) == before_payload.get(child_id, 0), (before_payload, after_payload)
+            if mode.startswith('control'):
+                assert after.get(ROOT, 0) > 32768, after
+            else:
+                assert after == {child_id: before[child_id]}, after
+                assert ROOT not in after_payload, after_payload
             exact_sibling()
             pool.ctl('filesystem', 'mount', pool.name, old, *(['--read-only'] if read_only else []))
             assert mounted(old) and pool.status()['pid'] == pid
