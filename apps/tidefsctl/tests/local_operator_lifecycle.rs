@@ -1111,6 +1111,131 @@ fn offline_filesystem_property_reads_honor_the_import_claim() {
 }
 
 #[test]
+fn offline_snapshot_bookmark_changes_require_exclusive_admission() {
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "bookmark-writer");
+    let peer = work.path().join("bookmark-writer-peer.img");
+    File::create(&peer).unwrap().set_len(256 << 20).unwrap();
+    let members = [pool.member.clone(), peer];
+    let created =
+        json(
+            pool.create()
+                .arg(&members[1])
+                .args(["--redundancy", "replicated=2", "--no-mount"]),
+        );
+    assert_eq!(created["state"], "EXPORTED");
+    let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        work.path().join("bookmark-filesystem"),
+        &members,
+        &pool.name,
+        PoolRedundancyPolicy::Replicated { copies: 2 },
+        StoreOptions::default(),
+        RootAuthenticationKey::from_bytes32([0x42; 32]),
+        RecoveryPolicy::default(),
+    )
+    .unwrap();
+    fs.create_snapshot("source").unwrap();
+    fs.close_mounted().unwrap();
+    drop(fs);
+
+    let bookmark = |operation| {
+        let mut command = ctl();
+        command.args(["snapshot", "bookmark", operation, &pool.name, "anchor"]);
+        if operation == "create" {
+            command.arg("source");
+        }
+        command.arg("--devices").args(&members);
+        command
+    };
+    let list = || {
+        let mut command = ctl();
+        command
+            .args(["snapshot", "list", &pool.name, "--devices"])
+            .args(&members);
+        command
+    };
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let guid = std::array::from_fn(|i| u8::from_str_radix(&uuid[2 * i..2 * i + 2], 16).unwrap());
+    let locks = Path::new("/run/tidefs/import");
+    let claim = locks.join(uuid);
+    let digest = || {
+        members.each_ref().map(|member| {
+            blake3::Hasher::new()
+                .update_reader(File::open(member).unwrap())
+                .unwrap()
+                .finalize()
+        })
+    };
+    let before = digest();
+    let refused = tidefs_pool_import::with_exported_pool_inspection(&members, locks, guid, |_| {
+        let record = fs::read(&claim).unwrap();
+        let outputs = ["create", "delete"].map(|op| bookmark(op).output().unwrap());
+        assert_eq!(fs::read(&claim).unwrap(), record);
+        outputs
+    })
+    .unwrap();
+    assert!(
+        refused.iter().all(|output| output.status.code() == Some(1)),
+        "bookmark mutation bypassed the Pool claim: {refused:?}"
+    );
+    for output in refused {
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("no reachable live owner interface")
+                || error.contains("refusing to fall back to direct device access"),
+            "{output:?}"
+        );
+    }
+    assert_eq!(digest(), before);
+    assert!(!claim.exists());
+
+    let wrong_key = bookmark("create")
+        .env(KEY, "43".repeat(32))
+        .output()
+        .unwrap();
+    assert_eq!(wrong_key.status.code(), Some(1), "{wrong_key:?}");
+    assert!(wrong_key.stdout.is_empty(), "{wrong_key:?}");
+    assert!(
+        String::from_utf8_lossy(&wrong_key.stderr).contains("root authentication"),
+        "{wrong_key:?}"
+    );
+    assert_eq!(digest(), before);
+    assert!(!claim.exists());
+
+    let made = String::from_utf8(success(bookmark("create").output().unwrap())).unwrap();
+    assert!(
+        made.contains("bookmark 'anchor' created from 'source'"),
+        "{made}"
+    );
+    assert!(!claim.exists());
+    let listed = String::from_utf8(success(list().output().unwrap())).unwrap();
+    assert!(
+        listed.contains("snapshot entry 'anchor' kind=bookmark"),
+        "{listed}"
+    );
+    assert!(listed.contains("origin='source'"), "{listed}");
+    assert!(!claim.exists());
+
+    let deleted = String::from_utf8(success(bookmark("delete").output().unwrap())).unwrap();
+    assert!(deleted.contains("bookmark 'anchor' deleted"), "{deleted}");
+    assert!(!claim.exists());
+    let listed = String::from_utf8(success(list().output().unwrap())).unwrap();
+    assert!(!listed.contains("snapshot entry 'anchor'"), "{listed}");
+    assert_eq!(
+        json(
+            ctl()
+                .args(["pool", "status", &pool.name, "--devices"])
+                .args(&members)
+        )["state"],
+        "EXPORTED"
+    );
+}
+
+#[test]
 fn invalid_offline_pool_assignments_leave_the_member_unchanged() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "property-refusal");
