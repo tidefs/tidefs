@@ -4373,6 +4373,10 @@ features, bad layout checksums, and layout size mismatches, preserving the
 owner, import claim, and both images. Export with the original member still
 works. Offline admission and export by name are unchanged.
 
+**Taken — snajpagent 065d, unique live owner for name-only Pool export.**
+Refuse to export by name when two reachable Pools use that name. Keep
+explicit device selection and kernel export unchanged.
+
 **Pool property commands refuse unused paths before contacting the owner.**
 On Linux, `pool set --devices` previously applied an update even with an
 extra blank image. `set`, `get`, and `list-props` now refuse that input.
