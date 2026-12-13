@@ -60,3 +60,15 @@ Definition resolve_output cwd path :=
 Theorem live_output_preserves_caller_lookup caller owner path :
   resolve_output owner (anchor_output caller path) = resolve_output caller path.
 Proof. destruct path; reflexivity. Qed.
+
+(* Stdout has no destination entry. A file lookup is in the caller;
+   the owner still checks for a concurrent entry when publishing. *)
+Definition may_request_extract (path : option destination) :=
+  match path with None | Some Vacant => true | Some _ => false end.
+
+Theorem occupied_extract_output_skips_owner :
+  may_request_extract (Some Previous) = false.
+Proof. reflexivity. Qed.
+
+Theorem stdout_extract_still_reaches_owner : may_request_extract None = true.
+Proof. reflexivity. Qed.
