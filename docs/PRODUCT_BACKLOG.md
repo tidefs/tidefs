@@ -38335,6 +38335,11 @@ changing the caller buffer, and both volumes reopened byte-for-byte. The
 16-span limit passed a focused runtime test. Mixed bindings still fall
 back, and mounted and clustered admission are unchanged.
 
+**Taken — complete large holes inside one verified standalone ublk leaf (snajpagent).**
+Use the authenticated span list to complete a large in-leaf hole without
+reading the leaf again under the Pool lock. Trace physical leaf reads,
+refuse a damaged leaf, and verify exact zeros and reopen on Linux.
+
 **Standalone ublk can detach a short sparse read of two distinct allocations in one leaf.**
 On Linux, a single 24 KiB read at 4 KiB let a sibling write sync while
 the second receipt was held; the baseline waited. Either unreadable
