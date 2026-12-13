@@ -59,8 +59,39 @@ fill_backing() {
     [ "$before" -le 1024 ]
 }
 
+seed_retained_pack_ranges() {
+    head -c 8192 /dev/urandom >/tmp/scatter-seed
+    : >/backing/retained-packs
+    for group in $(seq 0 16); do
+        # Two packs fit in each leaf's logical span. Each 4 KiB write has
+        # its own digest and shares no allocation with the intervening hole.
+        first=$((8388608 + group * 524288))
+        fd-check scatter-pack "$first" /tmp/scatter-seed
+        ls /backing/packs/.selected >/tmp/before
+        packs move "$((first / 1048576))" --instance "$inst" | grep -q '"moved":[[:space:]]*true'
+        key=$(ls /backing/packs/.selected | grep -Fxv -f /tmp/before)
+        [ "${#key}" = 64 ]
+        [ "$(stat -c %s "/backing/packs/.selected/$key")" = 262144 ]
+        printf '%s\n' "$key" >>/backing/retained-packs
+    done
+    cp /tmp/scatter-seed /backing/scatter-seed
+    echo PACK-RANGE-KEYS-READY blocks=1088 packs=17
+}
+
+verify_retained_pack_ranges() {
+    while read -r key; do test_named_pack_preserved "$key" "$(cat /backing/snapshot.pack)"; done </backing/retained-packs
+    for group in $(seq 0 16); do
+        fd-check verify-scatter-pack "$((8388608 + group * 524288))" /backing/scatter-seed
+    done
+    key=$(tail -1 /backing/retained-packs)
+    if packs retire "$key" --instance "$inst" >/tmp/refused 2>&1; then exit 61; fi
+    grep -q 'retained by a selected root or open reader' /tmp/refused
+    echo PACK-RANGE-KEYS-PRESERVED
+}
+
 write_retirement() {
     attach_pack_fixture
+    expected_packs=2
     head -c 65536 /dev/urandom >/tmp/old
     fd-check write 2097152 /tmp/old
     packs move 2 --instance "$inst" | tee /tmp/moved
@@ -77,6 +108,9 @@ write_retirement() {
         head -c 8192 /dev/urandom >/tmp/scatter-seed
         fd-check scatter 8388608 /tmp/scatter-seed
         echo PACK-RAW-KEYS-READY blocks=1056
+    elif [ "$pack_case" = pack-range-budget ]; then
+        seed_retained_pack_ranges
+        expected_packs=19
     fi
     sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
     printf '%s\n' "$inst" >/backing/old.instance
@@ -85,7 +119,7 @@ write_retirement() {
     fill_backing
     if packs move 2 --instance "$inst" >/tmp/refused 2>&1; then exit 37; fi
     cat /tmp/refused; grep -q 'No space left on device' /tmp/refused
-    [ "$(ls /backing/packs/.selected | wc -l)" = 2 ]
+    [ "$(ls /backing/packs/.selected | wc -l)" = "$expected_packs" ]
     case "$pack_case" in
         retirement-over-budget)
             if packs retire "$retired" --instance "$inst" >/tmp/refused 2>&1; then exit 55; fi
@@ -121,7 +155,7 @@ write_retirement() {
     after=$(stat -f -c %f /backing)
     echo "PACK-REUSE replacement_free=$after"
     [ "$after" -le $((freed-16)) ]
-    [ "$(ls /backing/packs/.selected | wc -l)" = 2 ]
+    [ "$(ls /backing/packs/.selected | wc -l)" = "$expected_packs" ]
     echo "PACK-REUSE before=$before freed=$freed after=$after"
     fd-check read 2097152 /tmp/new
     fd-check read 1048576 /tmp/first-live
@@ -129,6 +163,8 @@ write_retirement() {
         if packs retire "$snapshot_pack" --instance "$inst" >/tmp/refused 2>&1; then exit 60; fi
         grep -q 'retained by a selected root or open reader' /tmp/refused
         fd-check verify-scatter 8388608 /tmp/scatter-seed
+    elif [ "$pack_case" = pack-range-budget ]; then
+        verify_retained_pack_ranges
     fi
     head -c 4096 /dev/urandom >/tmp/third
     fd-check write 3145728 /tmp/third
@@ -267,7 +303,7 @@ prepare_retirement_oracle() {
         staging-cut)
             [ "$(stat -c %h "/backing/packs/.selected/$victim")" = 1 ]
             expected=true;;
-        custody-cut|retirement|large-root|raw-key-budget)
+        custody-cut|retirement|large-root|raw-key-budget|pack-range-budget)
             [ ! -e "/backing/packs/.selected/$victim" ]
             expected=false;;
     esac

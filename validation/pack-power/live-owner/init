@@ -153,6 +153,11 @@ cold)
         verify_coalesce_cut
     else
         prepare_retirement_oracle
+        if [ "$pack_case" = pack-range-budget ]; then
+            exec 3<>/dev/ublkb0
+            verify_retained_pack_ranges
+            exec 3>&-
+        fi
     fi
     detach
     # Independent cold snapshot oracle, not the live move/reuse mechanism.

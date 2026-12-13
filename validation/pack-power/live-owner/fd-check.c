@@ -15,7 +15,8 @@ int main(int argc, char **argv)
     struct stat source, disk;
     char *end;
     if (argc != 4 || (strcmp(argv[1], "write") && strcmp(argv[1], "read") &&
-                      strcmp(argv[1], "scatter") && strcmp(argv[1], "verify-scatter")))
+                      strcmp(argv[1], "scatter") && strcmp(argv[1], "verify-scatter") &&
+                      strcmp(argv[1], "scatter-pack") && strcmp(argv[1], "verify-scatter-pack")))
         return 2;
     errno = 0;
     unsigned long long offset = strtoull(argv[2], &end, 10);
@@ -28,13 +29,19 @@ int main(int argc, char **argv)
     size_t size = source.st_size;
     if (pread(input, expected, size, 0) != (ssize_t)size || close(input))
         return 3;
-    if (!strcmp(argv[1], "scatter") || !strcmp(argv[1], "verify-scatter")) {
-        enum { count = 1056, block = 4096, stride = block * 2 };
-        if (size != stride || offset > INT64_MAX - count * stride)
+    int scatter = !strcmp(argv[1], "scatter"), scatter_pack = !strcmp(argv[1], "scatter-pack");
+    int verify_scatter = !strcmp(argv[1], "verify-scatter");
+    int verify_scatter_pack = !strcmp(argv[1], "verify-scatter-pack");
+    if (scatter || scatter_pack || verify_scatter || verify_scatter_pack) {
+        enum { block = 4096, stride = block * 2 };
+        uint32_t count = (scatter_pack || verify_scatter_pack) ? 64 : 1056;
+        if (size != stride || offset > (uint64_t)INT64_MAX - count * stride)
             return 3;
-        if (!strcmp(argv[1], "scatter")) {
+        if (scatter || scatter_pack) {
             for (uint32_t slot = 0; slot < count; ++slot) {
-                memcpy(expected, &slot, sizeof(slot));
+                uint32_t position = scatter_pack || verify_scatter_pack ?
+                    (uint32_t)(offset / stride) + slot : slot;
+                memcpy(expected, &position, sizeof(position));
                 // A separate sync gives each block its own immutable raw key.
                 if (pwrite(fd, expected, block, offset + slot * stride) != block || fdatasync(fd)) {
                     perror("attached sparse write or sync");
@@ -44,7 +51,9 @@ int main(int argc, char **argv)
         }
         memset(expected + block, 0, block);
         for (uint32_t slot = 0; slot < count; ++slot) {
-            memcpy(expected, &slot, sizeof(slot));
+            uint32_t position = scatter_pack || verify_scatter_pack ?
+                (uint32_t)(offset / stride) + slot : slot;
+            memcpy(expected, &position, sizeof(position));
             if (pread(fd, actual, stride, offset + slot * stride) != stride ||
                 memcmp(expected, actual, stride)) {
                 fprintf(stderr, "inherited block descriptor sparse readback differs at %u\n", slot);
