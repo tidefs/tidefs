@@ -81,6 +81,16 @@ collision diagnostics. Respect global startup and keep unknown values
 visible. Compare the observed I/O, stalled transfers, fault refusals,
 recovery and reopened roots with the same checks as before mapping.
 
+Keep the full four-state primitive simulation as the reference. For a
+faster run, split the same checked netlist at the RAM pins. Leave every
+block and distributed RAM in the event simulator, including independent
+clocks and collision checks. Compile only the logic cells. Reconnect
+the two groups by net identity, not by guessing names or regenerating
+address equations. Settle the inputs before an edge and publish the
+new register outputs after it. Don't claim four-state equivalence for
+two-state logic. Compare observable results and cycle counts with the
+RTL run. Check the split on the independent-clock bridge too.
+
 This slower replay is for changes that affect the implemented card. It
 checks function, not path delays, metastability, place and route or the
 external endpoint, PHYs and memory controller. Keep independent-clock

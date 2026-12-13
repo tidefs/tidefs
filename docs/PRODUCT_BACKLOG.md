@@ -47390,10 +47390,11 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: exercise the mapped 7-series card.**
-The file-backed device replay passed with mapped RAMs and coarse logic.
-Both members reopened. Finish the full `xc7` logic replay against those
-same peers. Keep two-state simulation distinct from four-state checks.
+**Taken — FPGA gateware maintainer: shorten the frame hash path.**
+Check the longest mapped system path through the BLAKE3 round in
+`gateware/frame/rtl/frame.py`. Reduce dependent arithmetic while keeping
+packet authentication, exact frame digests, reset and backpressure.
+Compare the card's area and device latency, not just the round in isolation.
 
 **Taken — FPGA gateware maintainer: shorten the queue DMA path.**
 Reduce the long combinational path from split-ring addressing through
@@ -47493,8 +47494,14 @@ blocks. The storage peer rejected the first flush frame. With the upstream
 mapper fix, the independent-clock MAC replay passed. The card mapped to
 99 RAMB36E1 blocks, 25,398 flip-flops and an estimated 43,702 logic cells.
 All 28 control synchronizers retained two stages. This excludes the DDR
-controller, MACs and PCIe endpoint. The full mapped replay, timing closure
-and board qualification remain open.
+controller, MACs and PCIe endpoint.
+
+The [mapped card replay](../gateware/frame/README.md#replay-both-devices-after-mapping)
+ran the same block and filesystem operations on generated RTL and the
+`xc7` netlist. Both members reopened. Retry, reset and readback results
+matched, including operation cycle counts. The test uses Xilinx memory
+models and compiled two-state logic. It doesn't establish four-state
+equivalence, timing closure or board operation.
 
 Both file queues [stage packets in DDR](../gateware/frame/README.md#stage-filesystem-packets-in-ddr).
 The ordinary and priority ports have independent reservations. The BAR

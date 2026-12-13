@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 # Compare the LiteX queue's guest mapping with the Rust split-ring owner.
 set -eu
-if [ "$#" = 2 ] && [ "$1" = --xc7 ]; then
+if [ "$#" = 2 ] && { [ "$1" = --xc7 ] || [ "$1" = --xc7-replay ]; }; then
     src=$(cd "$2/verilog/src" && pwd -P) &&
         test -r "$src/glbl.v" && test -r "$src/unisims/RAMB36E1.v" || {
         echo "expected the Xilinx UNISIM Verilog library in $2/verilog/src" >&2
         exit 2
     }
 elif [ "$#" != 0 ]; then
-    echo "usage: $0 [--xc7 XilinxUnisimLibrary]" >&2
+    echo "usage: $0 [--xc7|--xc7-replay XilinxUnisimLibrary]" >&2
     exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -38,6 +38,25 @@ if [ "$#" = 2 ]; then
             check -assert; scc -expect 0; write_json $1.json;
             write_verilog -noattr -noexpr $1-xc7.v")
     }
+    compile_xc7() (
+        mkdir "$work/$1-sim"
+        cd "$work/$1-sim"
+        python3 -B "$here/split_xc7.py" "../$1.json" "tidefs_$2"
+        # Expand CARRY4 into individual bit equations: vector feedback
+        # between carry bits can otherwise look like a combinational loop.
+        yosys -p 'read_json logic.json;
+            techmap -map +/xilinx/cells_sim.v t:CARRY4; splitnets;
+            write_verilog -noattr logic.v; design -reset;
+            read_json memory.json; write_verilog -noattr -noexpr memory.v'
+        # The library initializes flops with a nonblocking assignment.
+        # The bench holds all resets past startup in both simulators.
+        verilator --cc --exe --build -j 2 --top-module mapped_logic \
+            -CFLAGS -fPIC -LDFLAGS -shared -o logic.vpi -Wno-INITIALDLY \
+            "$cells" logic.v "$here/mapped_logic.cpp"
+        iverilog -g2012 -Ttyp -s glbl -s "${1}_test" -y "$src/unisims" \
+            -m "$PWD/obj_dir/logic.vpi" -o "$work/$1-mapped" \
+            "$src/glbl.v" bridge.sv memory.v "$here/${1}_tb.sv"
+    )
     # Fail on a broken parity mapping before synthesizing the full card.
     # Yosys 0.33 cells_sim.v has only an empty RAMB36E1 declaration.
     map_xc7 mac mac_bridge
@@ -45,13 +64,23 @@ if [ "$#" = 2 ]; then
         "$src/glbl.v" "$work/mac-xc7.v" "$here/mac_tb.sv"
     vvp "$work/mac-xc7" >"$work/mac-xc7-log" || { cat "$work/mac-xc7-log" >&2; exit 1; }
     diff -u "$work/mac-log" "$work/mac-xc7-log"
+    if [ "$1" = --xc7-replay ]; then
+        cells=${YOSYS_DATDIR:-/usr/share/yosys}/xilinx/cells_sim.v
+        compile_xc7 mac mac_bridge
+        vvp "$work/mac-mapped" >"$work/mac-mapped-log" || { cat "$work/mac-mapped-log" >&2; exit 1; }
+        diff -u "$work/mac-xc7-log" "$work/mac-mapped-log"
+    fi
     map_xc7 card virtio_card
     python3 -B "$here/check_xc7.py" "$work/card.json"
 fi
 iverilog -g2012 -Wall -o "$work/bar" -s card_test "$work/card.v" "$here/card_tb.sv"
 python3 -B "$here/build.py" join_slot "$work/join.v"
 iverilog -g2012 -Wall -o "$work/join" -s verify_io_test "$work/join.v" "$here/verify_io_tb.sv"
-cargo run --quiet --locked -p tidefs-frame-rtl-replay --example rtl_join -- "$work/join" --card "$work/bar" >"$work/bar-log" || { cat "$work/bar-log" >&2; exit 1; }
+replay() {
+    cargo run --quiet --locked -p tidefs-frame-rtl-replay --example rtl_join -- \
+        "$work/join" --card "$work/$1" >"$work/$1-log" || { cat "$work/$1-log" >&2; exit 1; }
+}
+replay bar
 cat "$work/bar-log"
 grep -qx 'PASSED Wishbone load, lock, owner isolation, key read refusal and abort' "$work/bar-log"
 grep -qx 'PASSED independent attachment replacement during block DMA and file sync' "$work/bar-log"
@@ -68,6 +97,13 @@ grep -qx 'PASSED split block framing and used length on failed reads' "$work/bar
 grep -qx 'PASSED block DDR staging, corruption and reset drain' "$work/bar-log"
 grep -qx 'PASSED MAC retry, stale and damaged frames, ordering and fence' "$work/bar-log"
 grep -qx 'PASSED link loss after a write prefix and partial read staging' "$work/bar-log"
+if [ "${1:-}" = --xc7-replay ]; then
+    compile_xc7 card virtio_card
+    replay card-mapped
+    # Include every reported cycle count, finish time and RAM diagnostic.
+    diff -u "$work/bar-log" "$work/card-mapped-log"
+    echo 'PASSED mapped 7-series card with UNISIM memories and compiled logic'
+fi
 extent() {
     top=$1
     shift

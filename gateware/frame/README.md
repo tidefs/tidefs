@@ -369,10 +369,37 @@ The [card check](rtl/check_xc7.py) reads the mapped `virtio_card` netlist.
 It checks the external MAC data and last pins, the inputs of all three
 DDR return banks and both file overflow pages, and the 28 two-stage
 control synchronizers. If the mapper selects a different RAM layout,
-inspect it before changing the check. The file-backed replay in this
-command still runs on generated RTL. Neither the wiring check nor the
-bridge simulation establishes timing, safe physical clock crossings or
-board operation.
+inspect it before changing the check. With `--xc7` the file-backed replay
+still runs on generated RTL.
+
+### Replay both devices after mapping
+
+To run the same file-backed tests on the mapped card as well, use a
+little-endian Linux host with Verilator, GNU Make and a C++17 compiler.
+Set `YOSYS_DATDIR` to the data directory of the Yosys build on `PATH`
+if it isn't `/usr/share/yosys`.
+
+```sh
+gateware/frame/rtl/check-queue.sh --xc7-replay "$UNISIM"
+```
+
+The [netlist split](rtl/split_xc7.py) leaves the block RAMs and
+distributed RAMs in Icarus with the Xilinx models. Verilator compiles
+the mapped logic, including the registers. A [VPI task](rtl/mapped_logic.cpp)
+connects the two simulators at the RAM and top-level pins. This avoids
+simulating each logic cell as a separate UNISIM instance. The bridge
+test must match the all-UNISIM version at independent clock rates before
+the script builds the full card.
+
+The card test runs the real storage peers twice, each time on new
+members. It checks readback after reopen, retries, injected faults,
+and independent reset. The two logs must match, including operation
+cycle counts and the simulation finish time. A RAM collision message
+also fails the comparison.
+
+Compiled logic treats unknown and high-impedance inputs as zero. This
+isn't a four-state equivalence check. Neither replay establishes timing,
+safe physical clock crossings or board operation.
 
 ### Provision the card from LiteX
 
