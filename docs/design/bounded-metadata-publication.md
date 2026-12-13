@@ -534,6 +534,62 @@ name on sync, accepts a damaged prepare, or loses acknowledged bytes. This
 is a repair to the current bounded full-sync operation, not a way to meet
 native performance parity or to add a second manifest representation.
 
+### Unlink an alias over an acknowledged range
+
+After `O_DSYNC` and `fdatasync`, `tidefs/tidefs@e461df2e` keeps the exact
+range and both links but refuses nonfinal unlink. Ext4 removes the alias
+on the same Linux kernel and recovers the changed bytes. The explicit
+full-sync path above works, but cannot be required as an extra syscall.
+
+Use a single publication of the existing namespace and checkpoint
+objects. Admit the exact bound parent/name and its live regular inode,
+with at least one other link. Admit the whole selected range prefix only
+when the existing full checkpoint can reconstruct it for that same inode.
+Use one transaction and dataset generation. Reuse the same checked
+content chunk, layout and extent-map rewrite as full sync. Replace the
+parent, directory and one file inode as in clean alias unlink. Advance
+the file's data version and mtime from the range; update its ctime and
+link count from the namespace edit. Preserve inode identity, allocation,
+live handles, file size and every other name. There is no second format:
+three additional content objects share one superblock, manifest, and
+signed root with the namespace edit. The chunk comes first so the layout
+binds its exact placement birth. No extra selector transition is needed.
+
+The range's old root anchor is exact. A namespace-only successor would
+invalidate that anchor without incorporating the acknowledged data;
+changing only native replay would also disagree with FUSE. Two separate
+publications would avoid that mismatch but would copy the manifest twice,
+reserve two independent prefixes and allow a later unlink admission to
+fail after media changed. Do neither. Use the existing exact staging
+credit for the combined graph; reject an unsupported layout or prefix
+before staging. Use the normal owner fence after publication or append
+window rotation starts. This repairs a measured correctness failure;
+it adds bounded chunk work relative to a clean unlink, not a path to
+manifest parity. The current manifest and exclusive writer still limit
+scalability; the shared manifest work must retain these guarantees.
+
+Before normal selector publication, the old root plus its selected head
+continues to serve both names and the acknowledged bytes. Recovery must
+independently reconstruct the name removal and the range overlay from
+that same predecessor. Identify the candidate from authenticated objects
+and their staged positions, but seal only after matching the entire
+planned graph, exact receipts, and Pool successor. Keep pure checkpoint
+repair and clean namespace repair distinct; a damaged combined candidate
+must not fall back to either. After selection, normal native and userspace
+admission must see the range as covered by the new data version. Retire
+its old head only by the existing reuse path after confirmation. The
+[model](../../proofs/local-namespace/NativePendingAlias.v) checks the two
+visible states and the exact-match premise for repair; it assumes sound
+media admission and a complete acknowledged overlay.
+
+Require the matched ext4 history without `fsync`, including same- and
+cross-directory names on inline and indexed parents. Cut after prepare
+and after normal selection; test exact read-only predecessor and repaired
+successor, cold FUSE, corruption refusal, same open inode, and retirement
+on a later overwrite. Unrelated or mixed pending ranges, wrong name,
+last link, reserved shapes, or exhausted credit must not stage the edit.
+Do not treat this subset as arbitrary write/namespace interleaving.
+
 ### Refill native named filesystem rollover credit
 
 The unchanged `generic/001` on `f0a0a4958` completed four iterations before
