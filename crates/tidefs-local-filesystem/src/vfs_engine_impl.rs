@@ -8624,7 +8624,6 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
     use tidefs_space_accounting::{DatasetQuotaConfig, DatasetQuotaHierarchy};
-    use tidefs_types_reclaim_queue_core::DeadObjectEntry;
     use tidefs_types_vfs_core::{
         FileHandleId, FATTR_ATIME, FATTR_CTIME, FATTR_GID, FATTR_MODE, FATTR_MTIME, FATTR_SIZE,
         FATTR_UID, RENAME_EXCHANGE, RENAME_NOREPLACE, S_IFDIR, S_IFMT, S_ISGID, XATTR_CREATE,
@@ -23315,11 +23314,11 @@ mod tests {
         #[test]
         fn live_pool_repair_same_owner_retry_reuses_pending_generation_after_enospc_before_target_write(
         ) {
-            const DEAD_OBJECT_RECLAIM_QUEUE_OBJECT_NAME: &str = "tidefs-dead-object-reclaim-queue";
-            const RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN: u64 = 64;
+            const RESERVATION_HEADROOM_BYTES: u64 = 512;
 
             let (engine, root, devices) = temp_replicated_fs_with_block_devices();
-            let payload = b"TideFS-live-owner-repair-same-owner-enospc-retry";
+            let payload = [0x6d; 4096];
+            let payload = payload.as_slice();
             {
                 let mut fs = engine.fs.borrow_mut();
                 fs.create_file("/repair-enospc.txt", 0o644)
@@ -23329,8 +23328,8 @@ mod tests {
                 fs.sync_all().expect("commit ENOSPC repair fixture");
             }
 
-            // Reopen before corruption so raw-store ENOSPC accounting starts at
-            // the exact corruption write performed below.
+            // Reopen before corruption so the budget excludes the original
+            // filesystem writes.
             drop(engine);
             let reopened = open_named_test_filesystem(
                 &root.path().join("metadata"),
@@ -23368,57 +23367,20 @@ mod tests {
                 "the existing corruption helper must corrupt the comparison-selected raw primary"
             );
 
-            let (corrupt_encoded_len, successor_queue_encoded_len) = {
-                let fs = engine.fs.borrow();
-                let raw_primary = fs.store.pool().raw_primary_store();
-                let corrupt_encoded_len = u64::try_from(
-                    raw_primary
-                        .get(chunk_key)
-                        .expect("read corrupt raw-primary target")
-                        .expect("corrupt raw-primary target exists")
-                        .len(),
-                )
-                .expect("corrupt payload length fits ENOSPC accounting");
-                let queue = match raw_primary
-                    .get_named(DEAD_OBJECT_RECLAIM_QUEUE_OBJECT_NAME)
-                    .expect("read pre-repair dead-object queue")
-                {
-                    Some(bytes) => {
-                        tidefs_reclaim_queue_core::DeadObjectReclaimQueue::decode(&bytes)
-                            .expect("decode pre-repair dead-object queue")
-                    }
-                    None => tidefs_reclaim_queue_core::DeadObjectReclaimQueue::new(),
-                };
-                assert_eq!(
-                    tidefs_reclaim_queue_core::DeadObjectReclaimQueue::new().encoded_len(),
-                    44,
-                    "an absent dead-object queue has the empty wire-format length"
-                );
-                assert!(
-                    queue.all_entries().iter().all(|entry| {
-                        entry.object_id != ReclaimObjectKey(*chunk_key.as_bytes())
-                    }),
-                    "the repair chunk must add a new target-lifetime row"
-                );
-                let successor_queue_encoded_len = queue
-                    .encoded_len()
-                    .checked_add(DeadObjectEntry::ENCODED_SIZE)
-                    .expect("one-entry dead-object queue length remains representable");
-                assert_eq!(DeadObjectEntry::ENCODED_SIZE, 159);
-                assert_eq!(
-                    successor_queue_encoded_len - queue.encoded_len(),
-                    DeadObjectEntry::ENCODED_SIZE
-                );
-                (corrupt_encoded_len, successor_queue_encoded_len)
-            };
-            let enospc_after_bytes = corrupt_encoded_len
-                .checked_add(RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN)
-                .and_then(|bytes| {
-                    bytes.checked_add(
-                        u64::try_from(successor_queue_encoded_len)
-                            .expect("queue length fits ENOSPC accounting"),
-                    )
-                })
+            let corrupt_location = engine
+                .fs
+                .borrow()
+                .store
+                .pool()
+                .raw_primary_store()
+                .location_of(chunk_key)
+                .expect("corrupt target exists");
+            // Leave room for the reopen and generation-reservation records,
+            // but not for a second copy of this target. The test checks the
+            // pending generation and target location to pin the refusal cut.
+            assert!(corrupt_location.payload_len > RESERVATION_HEADROOM_BYTES);
+            let enospc_after_bytes = corrupt_location.payload_len
+                .checked_add(RESERVATION_HEADROOM_BYTES)
                 .expect("ENOSPC byte limit remains representable");
             let mut fault = tidefs_local_object_store::FaultInjectionConfig::off();
             fault.enospc_after_bytes = Some(enospc_after_bytes);
@@ -23452,6 +23414,9 @@ mod tests {
                 failed_report["failure"]["code"],
                 "writeback-revalidation-refused"
             );
+            assert!(failed_report["failure"]["message"].as_str().is_some_and(|message| {
+                message.contains("no space left on device")
+            }), "ENOSPC repair response: {failed}");
             assert_eq!(
                 failed_report["comparison"]["classification"],
                 "SingleReplicaCorruption"
@@ -23476,7 +23441,7 @@ mod tests {
                 .pool()
                 .pending_replicated_repair_recovery_evidence(DeviceIoClass::Data)
                 .expect("inspect pending ENOSPC repair")
-                .expect("ENOSPC leaves one durable pending repair");
+                .expect("ENOSPC leaves one pending repair transition");
             assert_eq!(
                 pending.predecessor_receipt.generation,
                 predecessor_generation
@@ -23492,6 +23457,11 @@ mod tests {
             assert_eq!(
                 pending.target_state,
                 tidefs_local_object_store::pool::PendingReplicatedRepairTargetState::NeedsRewrite
+            );
+            assert_eq!(
+                engine.fs.borrow().store.pool().raw_primary_store().location_of(chunk_key),
+                Some(corrupt_location),
+                "the failed write must not move or replace the corrupt target",
             );
             let hashes_before_refused_mutation = complete_device_hashes(&devices);
             let mutation_error = engine
