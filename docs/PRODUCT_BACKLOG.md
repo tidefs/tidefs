@@ -36681,6 +36681,13 @@ more tightly helps only if admission leaves the gained space usable for
 the next turn. Comparative evidence:
 `f0376a1f935fde376555f05fd11bc673251e6919c99ecae9ecdf06d0b02a41c3`.
 
+**Taken — session three, agree on the ordinary integrity trailer.**
+Make the shared decoder refuse nonzero unused trailer bytes, so a selected
+frame cannot pass ordinary userspace verification and fail native verification
+on the same bytes. Check a synced file on a Linux loop member before damage,
+after damage, and after restoration. Do not remove either production digest,
+change frame widths, or claim a capacity gain from this prerequisite.
+
 **Measured — no stock append window fits the captured fuller pool.**
 On a trace-only build of `0695b160f`, Strict and Writeback both completed
 61 files and accepted 257,687,552 file bytes on a 256 MiB loop member.
