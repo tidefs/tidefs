@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+"""Time two warm ranges on local TideFS FUSE and OpenZFS in a disposable guest."""
+
+import argparse
+from contextlib import contextmanager, ExitStack
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess as sp
+import tempfile
+import time
+
+from run import Pool, configure, mounted, require_private_runtime
+
+
+PAGE = 4096
+OFFSETS = (23 * PAGE, 37 * PAGE)
+PAYLOAD = b''.join(i.to_bytes(4, 'little') * (PAGE // 4) for i in range(512))
+EXPECTED = tuple(PAYLOAD[start:start + PAGE] for start in OFFSETS)
+
+
+def zpool(*args):
+    return sp.check_output(['zpool', *args], text=True, timeout=60).strip()
+
+
+@contextmanager
+def reference(work):
+    # Never import by scanning the host. This test owns one fresh file.
+    name = 'warm' + secrets.token_hex(4)
+    member = work / 'member'
+    point = work / 'zfs'
+    point.mkdir()
+    with member.open('xb') as f:
+        f.truncate(256 << 20)
+    zpool('create', '-o', 'ashift=12', '-o', 'cachefile=none', '-m', point,
+          '-O', 'atime=off', '-O', 'compression=off', '-O', 'checksum=blake3', name, member)
+    path = point / 'payload'
+    try:
+        assert mounted(point)
+        with path.open('xb') as f:
+            assert f.write(PAYLOAD) == len(PAYLOAD)
+            f.flush()
+            os.fsync(f.fileno())
+    finally:
+        zpool('export', name)
+    zpool('import', '-d', member, '-o', 'cachefile=none', name)
+    try:
+        assert mounted(point)
+        yield path
+    finally:
+        zpool('export', name)
+
+
+def arc():
+    rows = (line.split() for line in Path('/proc/spl/kstat/zfs/arcstats').read_text().splitlines())
+    return {row[0]: int(row[2]) for row in rows if row and row[0] in ('demand_data_hits', 'demand_data_misses')}
+
+
+def read_batch(fd, drop, count):
+    durations = [0] * count
+    begin = time.perf_counter_ns()
+    for i in range(count):
+        pos = OFFSETS[i % 2]
+        if drop:
+            os.posix_fadvise(fd, pos, PAGE, os.POSIX_FADV_DONTNEED)
+        start = time.perf_counter_ns()
+        data = os.pread(fd, PAGE, pos)
+        durations[i] = time.perf_counter_ns() - start
+        assert data == EXPECTED[i % 2], (i, pos)
+    elapsed = time.perf_counter_ns() - begin
+    return dict(count=count, elapsed_ns=elapsed, reads_per_second=round(1e9 * count / elapsed),
+                pread_p95_ns=sorted(durations)[(95 * count - 1) // 100])
+
+
+def compare(pool, other):
+    with pool.file.open('rb', buffering=0) as tide, other.open('rb', buffering=0) as zfs:
+        readers = [('fuse', tide.fileno()), ('zfs', zfs.fileno())]
+        for _, fd in readers:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
+            read_batch(fd, True, 8)
+        pool.activity(window_fills=2, window_hits=4, misses=4)
+        pool.payload_residency(windows=2, window_bytes=2 * PAGE)
+        for drop, count in [(False, 65536), (True, 4096)]:
+            for run in range(4):
+                for name, fd in readers if run % 2 == 0 else reversed(readers):
+                    read_batch(fd, drop, 64)
+                    before = pool.activity() if name == 'fuse' else arc()
+                    result = read_batch(fd, drop, count)
+                    after = pool.activity() if name == 'fuse' else arc()
+                    if name == 'fuse':
+                        assert after['window_hits'] - before['window_hits'] == (count if drop else 0)
+                        assert after['misses'] == before['misses'] and after['fills'] == 2
+                    else:
+                        assert after['demand_data_misses'] == before['demand_data_misses']
+                        assert after['demand_data_hits'] - before['demand_data_hits'] == count
+                    changed = {k: v - before[k] for k, v in after.items() if before[k] != v}
+                    print(json.dumps(dict(run=run, fs=name, drop=drop, activity=changed, **result)), flush=True)
+        pool.payload_residency(windows=2, window_bytes=2 * PAGE)
+    assert pool.file.read_bytes() == other.read_bytes() == PAYLOAD
+
+
+def main(cli, scratch):
+    if not __debug__:
+        raise ValueError('run with assertions enabled')
+    require_private_runtime()
+    if zpool('list', '-H', '-o', 'name') or os.sysconf('SC_PAGE_SIZE') != PAGE:
+        raise ValueError('expected a disposable 4 KiB page guest with no imported ZFS pools')
+    assert Path('/sys/module/zfs/parameters/zfs_nocacheflush').read_text().strip() == '0'
+    configure('one')
+    work = Path(tempfile.mkdtemp(prefix='warm-reads-', dir=scratch))
+    print('fixture:', work, flush=True)
+    with ExitStack() as stack:
+        pool = Pool(cli, work / 'tidefs', b'w')
+        stack.callback(pool.close)
+        pool.payload = PAYLOAD
+        pool.seed()
+        other = stack.enter_context(reference(work))
+        pool.mount('warm', '--options', 'noatime')
+        compare(pool, other)
+        pool.export()
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('cli', type=Path)
+    parser.add_argument('scratch', type=Path)
+    args = parser.parse_args()
+    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True))

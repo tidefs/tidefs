@@ -19484,12 +19484,13 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, measure warm mounted payload reads against OpenZFS.**
-Compare repeated reads of two interior pages through one buffered local
-FUSE handle and a same-guest OpenZFS filesystem. Separate warm application
-reads from reads after dropping clean file pages. Check exact data and
-owner counters to identify the next read-path fix. This excludes ublk,
-source-tree extraction, allocation accounting and release qualification.
+**Warm FUSE window hits still trail OpenZFS when the owner must reply.**
+In the [two-page comparison](../validation/mounted-ram-admission/README.md#compare-two-warm-ranges-with-openzfs),
+TideFS served 11,772 reads/s at 89.6 µs p95 after file-page advice.
+OpenZFS served 91,373 at 17.2 µs. All 4,096 requests per batch hit the
+TideFS owner cache. Ordinary warm reads were faster on TideFS but did
+not enter the owner. Reduce the cost of a FUSE hit before adding more
+retention to this path.
 
 **A mounted read can span two adjacent windows.** In the
 [mounted check](../validation/mounted-ram-admission/README.md), a single

@@ -367,6 +367,57 @@ not measure process RSS or latency.
 | Linux FUSE test log after rebase | `e69172c399c9c9ff142a32d6d913362a0690e3f724b20c2fdfa00667a14ec3b8` |
 | Read-cache unit test log after rebase | `8447dcfe361cfef955096eb8822c389414e7ffa19b43af132c801611f46245a5` |
 
+## Compare two warm ranges with OpenZFS
+
+A window hit still requires a FUSE round trip when Linux has dropped the
+file page. On `tidefs/tidefs@7dfc0a43b`, TideFS delivered 12.9% of
+OpenZFS throughput in that case, with 5.20 times its p95 latency. With
+ordinary warm reads TideFS delivered 2.40 times the throughput at 0.33
+times the p95, but those reads never reached the TideFS owner.
+
+Use a disposable guest with no imported ZFS pools. Build the release
+binary, then run [warm-reads.py](warm-reads.py) as root. Use a fresh
+private runtime and set `scratch` to an existing directory. The test
+creates both member files there.
+The OpenZFS pool is visible to the guest until export.
+
+```sh
+cargo build --release --locked -p tidefsctl
+unshare --mount --propagation private sh -ec '
+  mount -t tmpfs -o mode=0755,size=4m tmpfs /run
+  mkdir /run/tidefs
+  exec python3 -B validation/mounted-ram-admission/warm-reads.py "$@"
+' sh "$CARGO_TARGET_DIR/release/tidefsctl" "$scratch"
+```
+
+The run used Rust 1.88.0, Python 3.12.3 and OpenZFS 2.2.2-0ubuntu9.5
+on one Linux 6.8.0-147-generic guest with nine vCPUs and 24 GiB RAM.
+Each filesystem used a single 256 MiB sparse file on the same ext4
+filesystem. OpenZFS used `ashift=12`, BLAKE3 checksums and no compression.
+Both mounts disabled atime for the reads. The test wrote the same 2 MiB
+file, ran `fsync`, exported and reimported before timing.
+
+One buffered reader alternated between pages 23 and 37. The test
+reversed the filesystem order after each pair of batches. Both sides got 64 untimed reads
+before each batch. Throughput includes Python timing, byte checks and,
+for the second case, `POSIX_FADV_DONTNEED` on the requested page before
+each read. The p95 covers only the 4 KiB `pread` call. No compilation or
+fixture setup ran in the timed batches.
+
+| Reads per batch | Filesystem | Batch ms, runs 1–4 | Reads/s, runs 1–4 | p95 µs, runs 1–4 | Median reads/s | Median p95 µs |
+|---|---|---|---|---|---:|---:|
+| 65,536 warm | TideFS FUSE | 281.852, 278.885, 290.257, 248.567 | 232519, 234993, 225786, 263656 | 5.065, 5.026, 5.199, 2.650 | 233756 | 5.046 |
+| 65,536 warm | OpenZFS | 674.731, 676.652, 669.086, 643.750 | 97129, 96853, 97949, 101803 | 15.156, 16.257, 15.487, 14.544 | 97539 | 15.322 |
+| 4,096 with advice | TideFS FUSE | 370.266, 348.891, 347.041, 347.042 | 11062, 11740, 11803, 11803 | 104.248, 89.468, 89.786, 86.411 | 11771.5 | 89.627 |
+| 4,096 with advice | OpenZFS | 102.873, 49.660, 40.852, 40.257 | 39816, 82480, 100265, 101746 | 56.680, 19.399, 15.075, 8.903 | 91372.5 | 17.237 |
+
+Each advised batch produced 4,096 TideFS owner hits with no further
+fills or misses. OpenZFS reported one ARC demand data hit per read in
+both cases. The advised OpenZFS timings varied, but its slowest batch
+still beat the fastest TideFS batch. These are end-to-end single-reader
+results, not isolated cache lookup times. They do not establish parity,
+compare Ceph or qualify a native mount.
+
 ## Compare retention under a synced writer
 
 Run `compare.py` in the same private mount namespace and tmpfs as `run.py`:
