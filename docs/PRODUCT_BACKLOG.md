@@ -1675,6 +1675,11 @@ status reported the same attachment and turn with both former pack keys.
 The original descriptor reused the space. The result is informational and
 clears on a new attachment; it does not authorize retirement.
 
+**Taken — session 926a, sparse raw move into a local named pack.**
+Check whether a mostly discarded raw allocation can move to a pack when
+its full former allocation no longer fits. Keep authenticated full-source
+reads bounded and verify live and cold bytes through ordinary ublk.
+
 **Live retirement beside 1,088 retained pack ranges.**
 The raw singleton ublk owner searches for the requested pack key without
 inventorying unrelated ranges. The [live and cold test](../validation/pack-power/README.md#retire-a-pack-beside-many-retained-pack-ranges)
