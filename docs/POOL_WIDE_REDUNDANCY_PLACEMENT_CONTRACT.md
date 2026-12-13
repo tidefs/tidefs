@@ -1137,6 +1137,69 @@ reuse stale credit. Preserve the [status error](../README.md) and fail a
   for new work cannot revoke an accepted write's funding. A missing required
   site, an exhausted quota and a full member need distinct explanations.
 
+### Price the batch before counting slots
+
+Two Pools have `10, 6, 6` and `10, 5, 7` bytes free. Both have 22 bytes,
+the same largest disk and four whole four-byte slots. Charge two bytes
+per disk for receipts. The first Pool still has `2, 1, 1` slots and can
+take two mirror pairs. The second has `2, 0, 1` and cannot. A fourth
+member that only needs a generation marker can stop **either** batch
+if the marker does not fit.
+
+At `0ecb09dac`, [PoolRuntime](../crates/tidefs-pool-runtime/src/lib.rs)
+uses `file_append_floor` to price a grant. The [Pool](../crates/tidefs-local-object-store/src/pool/mod.rs)
+includes receipt copies in `data_object_append_cost` but returns one
+number. Keep the per-member distinction that `batch_member_credit`
+already makes for actual appends. For each proposed batch:
+
+1. Start with each member's spendable bytes `B` after protecting older
+   claims and recovery. When converting a grant, transfer only its own
+   funding into this decision. Include the unpaid remainder in the plan.
+2. Price the work independent of target choice on **each** member as `C`.
+   Count [new receipts](#check-repeated-keys-before-reserving-receipt-generations)
+   on every required authority, even those getting no payload. If the last
+   generation exceeds the reserved range, include the extension on every
+   member it must reach, including those outside the I/O class. Include
+   the other [publication costs](design/pool-writeback-and-reuse.md#keep-every-accepted-write-payable)
+   once. Check `B >= C` everywhere. Clamping a deficit to zero slots
+   would let another disk hide a failed receipt or marker.
+3. On each eligible disk with interchangeable, jointly usable parts of
+   framed price `P > 0`, use `floor((B - C) / P)` slots. Apply the
+   [nested count](#plan-equal-units-across-nodes-and-sites) or the
+   [pair rule](#how-much-space-can-each-dataset-use). Reprice `C` for
+   each probe. Binary search requires that removing units cannot raise
+   any member's common cost at fixed prices and eligibility. Use actual
+   range planning if placement changes the price. A conservative bound
+   can fund a plan but cannot prove shortage.
+
+**Frequent single-copy and mirror queries.** Scan small rosters. For a
+large flat set of `D` eligible disks with identical `P` and the same `C`
+on each, keep the minimum and maximum budget, sum `Q` of `floor(B / P)`
+and a multiset of `B mod P`. Once the common costs fit, compute:
+
+```text
+T = Q - D × floor(C / P) - count of remainders strictly below (C mod P)
+L = floor((max B - C) / P)
+```
+
+Each disk below the threshold loses one more slot. Store subtree counts
+in a balanced tree keyed by remainder and disk ID, with budget extrema.
+Space is `O(D)`. A changed balance or a query for a different `C` takes
+`O(log D)` work. Check members outside this set separately. The shortcut
+does not remove any required remote writes. Compare against a scan on
+the same revision before switching. Drop the index on a price or roster
+change, a missed debit, or when updates cost more than the scans saved.
+
+[`ByteQuote.exact`, `smaller` and `pair_quote`](../proofs/local-root/TargetBatch.v)
+check the byte test, prefix search and remainder calculation. Independent
+enumeration matched all 395,460 cases: three budgets 0–12, prices 2–4,
+0–3 singles and 0–3 pairs excluding an empty batch, one receipt byte per
+unit on each disk, and one marker byte on all four members when the batch
+exceeded one or three reserved generations. The fourth had zero or one
+byte. Ignoring that member admitted 10,307 impossible batches. Omitting
+the remainder count admitted 14,497. These are model prices, not measured
+encoder costs.
+
 ### Plan equal units across nodes and sites
 
 Two blocks each need three copies, at most one per node and two per site.
@@ -1181,9 +1244,9 @@ work and `O(D)` stored counts and intervals. Cache each child result for
 the pass. Stream all `w × n` targets in position order or look up one
 unit's `w` positions by binary search on the disk interval ends. Do not
 walk the tree afresh for each unit as the reference model does.
-For a headroom query, binary search the unit count up to the total funded
-slots divided by `w`. Each probe costs `O(D)` and removing a unit preserves
-feasibility. Check arithmetic for overflow. Use
+For a headroom query, use [monotone prices](#price-the-batch-before-counting-slots)
+and binary search up to the total slots **before** batch charges divided
+by `w`. Each scan costs `O(D)`. Check arithmetic for overflow. Use
 the direct walk for one unit and the cheaper [pair rule](#how-much-space-can-each-dataset-use)
 where it applies. Use the batch planner for mixed policies. A partial
 roster or an expired grant cannot certify shortage.

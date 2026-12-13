@@ -363,3 +363,127 @@ Proof. split; reflexivity. Qed.
 Print Assumptions necessary.
 Print Assumptions construct.
 End Uniform.
+
+Module ByteQuote.
+(* Common charges are independent of target choice, not necessarily equal
+   on different disks. Extend the balances and charges by zero off-roster.
+   Part prices are positive, even on disks where no payload is allowed. *)
+Section Quote.
+Variables budget price : nat -> nat.
+Variable common : nat -> nat -> nat.
+Hypothesis positive : forall d, price d <> 0.
+Definition balance n d := (budget d - common n d) / price d.
+Definition covered n := forall d, common n d <= budget d.
+Definition payable n t w plan :=
+  (forall r, In r (Uniform.jobs n t w) ->
+     legal 1 (policy r) (plan r) /\ length (plan r) = width r) /\
+  (forall d, common n d + price d *
+    total (Uniform.jobs n t w) (fun r => uses (plan r) d) <= budget d).
+
+(* Nat subtraction would otherwise silently turn a deficit into zero slots.
+   This matters even if the deficient disk is absent from the policy tree. *)
+Lemma charge n d count : common n d + price d * count <= budget d <->
+  common n d <= budget d /\ count <= balance n d.
+Proof.
+  unfold balance. split.
+  - intro H. split; [lia|]. apply Nat.div_le_lower_bound; [apply positive|lia].
+  - intros [H C]. apply Nat.mul_le_mono_l with (p := price d) in C.
+    pose proof (Nat.Div0.mul_div_le (budget d - common n d) (price d)). lia.
+Qed.
+Lemma reprice n t w plan : payable n t w plan <->
+  covered n /\ fits_batch (Uniform.jobs n t w) (balance n) plan.
+Proof.
+  split.
+  - intros [P H]. assert (B := fun d => proj1 (charge n d _) (H d)).
+    split; [intro d; exact (proj1 (B d))|]. split; [exact P|intro d; exact (proj2 (B d))].
+  - intros [C [P H]]. split; [exact P|]. intro d. apply charge. split; auto.
+Qed.
+Definition admits n t w := covered n /\ w*n <= Uniform.supply n (balance n) t.
+Theorem exact n t w : n <> 0 -> NoDup (members t) ->
+  admits n t w <-> exists plan, payable n t w plan.
+Proof.
+  intros N U. split.
+  - intros [C S]. eexists. apply reprice. split; [exact C|].
+    exact (Uniform.construct n _ N (fun _ k => k) t w U S).
+  - intros [plan P]. apply reprice in P as [C F].
+    split; [exact C|exact (Uniform.necessary _ _ _ _ _ F)].
+Qed.
+
+(* A price step when the reserved generation range runs out is allowed.
+   Removing a suffix cannot make the common bill more expensive. *)
+Theorem smaller m n t w : m <> 0 -> m <= n -> NoDup (members t) ->
+  (forall d, common m d <= common n d) -> admits n t w -> admits m t w.
+Proof.
+  intros M H U C A. apply (proj1 (exact n t w ltac:(lia) U)) in A as [plan [P B]].
+  apply (proj2 (exact m t w M U)). exists plan.
+  assert (E : Uniform.jobs n t w = Uniform.jobs m t w ++
+    map (fun i => Request i w t) (seq m (n-m))).
+  { unfold Uniform.jobs. replace n with (m+(n-m)) at 1 by lia.
+    now rewrite seq_app, map_app. }
+  rewrite E in P, B. split.
+  - intros r I. apply P. apply in_or_app. now left.
+  - intro d. specialize (B d). specialize (C d).
+    assert (L : forall (xs ys : list request) f, total xs f <= total (xs ++ ys) f).
+    { unfold total. intros xs ys f. rewrite fold_right_app. induction xs; simpl; lia. }
+    specialize (L (Uniform.jobs m t w) (map (fun i => Request i w t) (seq m (n-m)))
+      (fun r => uses (plan r) d)). nia.
+Qed.
+End Quote.
+
+(* One class of disks with the same payload price and common charge.
+   Query a rank of byte remainders instead of rewriting every balance. *)
+Section EqualCost.
+Variable p : nat.
+Hypothesis unit_price : p <> 0.
+Definition borrow b c := if b mod p <? c mod p then 1 else 0.
+Lemma local_bill b c : c <= b ->
+  (b-c)/p + c/p + borrow b c = b/p.
+Proof.
+  intro H. pose proof (Nat.div_mod b p unit_price).
+  pose proof (Nat.div_mod c p unit_price).
+  pose proof (Nat.div_mod (b-c) p unit_price).
+  pose proof (Nat.mod_upper_bound b p unit_price).
+  pose proof (Nat.mod_upper_bound c p unit_price).
+  pose proof (Nat.mod_upper_bound (b-c) p unit_price).
+  unfold borrow. destruct (Nat.ltb_spec (b mod p) (c mod p)); nia.
+Qed.
+Definition remaining c b := (b-c)/p.
+Definition ranked rows c := total rows (fun b => b/p) -
+  (length rows * (c/p) + total rows (fun b => borrow b c)).
+Theorem sum_exact rows c : Forall (fun b => c <= b) rows ->
+  ranked rows c = MixedSpace.space (map (remaining c) rows).
+Proof.
+  intro H. unfold ranked.
+  assert (E : total rows (fun b => b/p) = MixedSpace.space (map (remaining c) rows) +
+    length rows * (c/p) + total rows (fun b => borrow b c)).
+  { unfold total, remaining, MixedSpace.space. induction H as [|b xs B _ IH]; [reflexivity|].
+    cbn [fold_right map length Nat.mul]. pose proof (local_bill b c B). lia. }
+  lia.
+Qed.
+Lemma largest_exact rows c :
+  MixedSpace.largest (map (remaining c) rows) = remaining c (MixedSpace.largest rows).
+Proof.
+  unfold remaining, MixedSpace.largest. induction rows as [|b xs IH].
+  - cbn [fold_right map]. symmetry. now apply Nat.div_small; lia.
+  - cbn [fold_right map]. rewrite IH.
+    destruct (le_dec b (fold_right Nat.max 0 xs)) as [L|L].
+    + rewrite Nat.max_r by (apply Nat.Div0.div_le_mono; lia). now rewrite Nat.max_r by lia.
+    + rewrite Nat.max_l by (apply Nat.Div0.div_le_mono; lia). now rewrite Nat.max_l by lia.
+Qed.
+Theorem pair_quote rows c s m : Forall (fun b => c <= b) rows ->
+  (MixedSpace.feasible (map (remaining c) rows) s m <->
+    s + 2*m <= ranked rows c /\ m + remaining c (MixedSpace.largest rows) <= ranked rows c).
+Proof.
+  intro H. rewrite MixedSpace.joint_limit, largest_exact, sum_exact by assumption. reflexivity.
+Qed.
+End EqualCost.
+
+(* Same byte sum, maximum and count of whole slots before the bill.
+   After a two-byte bill on each disk, only the first Pool fits two pairs. *)
+Example two_pairs : ranked 4 [10;6;6] 2 = 4 /\ ranked 4 [10;5;7] 2 = 3.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions exact.
+Print Assumptions smaller.
+Print Assumptions pair_quote.
+End ByteQuote.
