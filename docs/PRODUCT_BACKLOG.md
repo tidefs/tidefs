@@ -4432,6 +4432,11 @@ no member writes; the mounted volume kept its original name and identity.
 A valid move beneath a filesystem preserved the volume identity on both
 paths. Top-level moves and existing catalog entries are unchanged.
 
+**Taken — snajpagent deeb, unique live owner for Pool-name-only dataset commands.**
+Name-qualified dataset inventory, properties, and mutations must refuse when
+distinct live owners publish the same Pool name. Explicit-device routing and
+inventory across all Pools stay separate. Snapshot owner routing is separate.
+
 **Explicit-device dataset commands require selected Pool state agreement.**
 On Linux, `dataset list` previously returned live inventory when supplied
 mirror labels mixed Active and Exported states. List and volume creation now
