@@ -606,3 +606,25 @@ Print Assumptions coalesced_span_read_exact.
 Redirect "named-pack-slice-identity" Eval vm_compute in
   "(span.reference.object_key, first + begin, retained.len())"%string.
 Print Assumptions same_pack_slice_can_reuse_one_copy.
+
+(* Only an absent identity adds bytes. Assume the output is initially empty
+   and its prior length is bounded; this proves the invariant for one turn. *)
+Definition pack_output_charge present used retained capacity :=
+  if present : bool then Some used
+  else if retained <=? capacity - used then Some (used + retained) else None.
+
+Theorem pack_output_charge_respects_capacity present used retained capacity next :
+  used <= capacity ->
+  pack_output_charge present used retained capacity = Some next ->
+  next <= capacity.
+Proof.
+  unfold pack_output_charge. intros bound charged.
+  destruct present.
+  - now injection charged as <-.
+  - destruct (retained <=? capacity - used) eqn:fit; [| discriminate].
+    injection charged as <-. apply Nat.leb_le in fit. lia.
+Qed.
+
+Redirect "named-pack-slice-fits" Eval vm_compute in
+  "retained.len() <= capacity - bytes.len()"%string.
+Print Assumptions pack_output_charge_respects_capacity.

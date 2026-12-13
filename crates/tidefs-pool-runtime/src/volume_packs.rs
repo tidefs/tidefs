@@ -114,23 +114,20 @@ impl PoolVolume {
     /// name them. Raw spans and holes are untouched.
     pub fn coalesce_named_packs(&mut self, runtime: &mut PoolRuntime, chunk: u64) -> Result<Vec<ObjectKey>> {
         let Some(mut spans) = self.named_pack_leaf_for_update(runtime, chunk)? else { return Ok(Vec::new()); };
-        let blocks = spans.iter().filter(|span| span.pack_page.is_some())
-            .map(|span| usize::from(span.count)).sum::<usize>();
-        if blocks == 0 || blocks > volume_map_wire::MAX_PACK_BLOCKS as usize {
-            return Ok(Vec::new());
-        }
         // Bound synchronous I/O on the serving attachment. Selection of
         // smaller or cross-chunk turns belongs to a later scheduler.
         let candidates = spans.iter().filter(|span| span.pack_page.is_some())
             .map(|span| span.reference.object_key).collect::<BTreeSet<_>>();
-        if candidates.len() > 4 {
+        if candidates.is_empty() || candidates.len() > 4 {
             return Ok(Vec::new());
         }
         let mut source = BTreeMap::new();
         for &key in &candidates {
             source.insert(key, runtime.pool.read_complete_named_pack(key)?);
         }
-        let mut bytes = Vec::with_capacity(blocks * volume_ranges::BLOCK);
+        let capacity = usize::from(volume_map_wire::MAX_PACK_BLOCKS) * volume_ranges::BLOCK;
+        let mut bytes = Vec::new();
+        let mut verified = BTreeSet::new();
         let mut placed = BTreeMap::new();
         for span in &mut spans {
             let Some(page) = span.pack_page else { continue; };
@@ -141,7 +138,8 @@ impl PoolVolume {
             let allocation = source.get(first..end).ok_or(PoolRuntimeError::CorruptRoot(
                 "coalescing source allocation exceeds the pack",
             ))?;
-            if blake3::hash(allocation).as_bytes() != &span.reference.digest {
+            let binding = (span.reference.object_key, page, span.object_blocks, span.reference.digest);
+            if verified.insert(binding) && blake3::hash(allocation).as_bytes() != &span.reference.digest {
                 return Err(PoolRuntimeError::CorruptRoot("coalescing source digest differs"));
             }
             let begin = usize::from(span.offset) * block;
@@ -152,11 +150,17 @@ impl PoolVolume {
             // Match only the same slice of the same authenticated source.
             // Logical spans remain separate even when their bytes share a page.
             let identity = include!("named_pack_slice_identity.inc");
-            let (page, digest) = *placed.entry(identity).or_insert_with(|| {
-                let page = (bytes.len() / block) as u16;
-                bytes.extend_from_slice(retained);
-                (page, *blake3::hash(retained).as_bytes())
-            });
+            let (page, digest) = match placed.entry(identity) {
+                std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    if !include!("named_pack_slice_fits.inc") {
+                        return Ok(Vec::new());
+                    }
+                    let page = (bytes.len() / block) as u16;
+                    bytes.extend_from_slice(retained);
+                    *entry.insert((page, *blake3::hash(retained).as_bytes()))
+                }
+            };
             span.pack_page = Some(page);
             span.offset = 0;
             span.object_blocks = span.count;
