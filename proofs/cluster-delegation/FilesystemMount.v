@@ -55,6 +55,37 @@ Proof. simpl. destruct (exact && quorum) eqn:E; [now apply andb_true_iff in E|di
 Inductive write_step := InodeCheck | EditStep.
 Inductive edit_phase := Preparing | Connecting | Sending (reused : bool)
                       | Receiving (reused : bool) | CheckingDecision.
+
+(* A trace ends without a decision, including cancellation at any point.
+   No new request can replace an older one. Sending marks entry into the
+   first frame write, even if the transport never reports a byte count. *)
+Definition enters_send p :=
+  match p with Preparing | Connecting => false | _ => true end.
+Fixpoint interrupted_edit (saved : option nat) request trace :=
+  match trace with
+  | nil => saved
+  | p :: rest =>
+      let next := match saved with
+                  | Some _ => saved
+                  | None => if enters_send p then Some request else None
+                  end in
+      interrupted_edit next request rest
+  end.
+
+Theorem interrupted_edit_keeps_pending prior request trace :
+  interrupted_edit (Some prior) request trace = Some prior.
+Proof. induction trace; simpl; auto. Qed.
+
+Theorem interrupted_edit_exact request trace :
+  interrupted_edit None request trace =
+  if existsb enters_send trace then Some request else None.
+Proof.
+  induction trace as [|p rest IH]; [reflexivity|].
+  cbn [interrupted_edit existsb]. destruct (enters_send p); simpl.
+  - apply interrupted_edit_keeps_pending.
+  - exact IH.
+Qed.
+
 Record failed_attempt := Attempt { slot : nat; error_kind : nat; phase : option edit_phase }.
 Record write_failure := Failure { step : write_step; pending_at_error : bool;
                                   route : option failed_attempt }.

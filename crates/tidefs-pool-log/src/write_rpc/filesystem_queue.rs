@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
-use crate::filesystem_apply::Edit;
+use crate::filesystem_apply::{Edit, EditRequest};
 use tidefs_delegation_rpc::{
     authority::{WriteOutcome, WriteStatus},
     GrantOffer, Holder, Use,
@@ -241,14 +241,8 @@ impl FilesystemQueue<'_> {
             }
         } else {
             self.open()?;
-            let seq = self.seq.ok_or_else(denied)?;
-            self.pending = Some(Pending {
-                seq,
-                before: self.root,
-                edit: PendingEdit::new(req),
-            });
         }
-        let reply = self.pending_once().await.map_err(|e| e.error)?;
+        let reply = self.edit_once(Some(req)).await.map_err(|e| e.error)?;
         if self.accept_pending(reply)? == WriteStatus::NoSpace {
             return Err(io::ErrorKind::StorageFull.into());
         }
@@ -265,7 +259,7 @@ impl FilesystemQueue<'_> {
             let reply = self
                 .through_election(start, async |q| {
                     q.check_writer()?;
-                    q.pending_once().await
+                    q.edit_once(None).await
                 })
                 .await?;
             if self.accept_pending(reply)? == WriteStatus::NoSpace {
@@ -343,22 +337,36 @@ impl FilesystemQueue<'_> {
         Err(failure.error)
     }
 
-    // A recheck can time out even if a voter committed the request.
-    // Keep the edit pending until the caller accepts a complete answer.
-    async fn pending_once(&mut self) -> Result<(u64, WriteOutcome), SweepFailure> {
-        let p = self.pending.as_ref().unwrap();
+    // Sync supplies no operands: it can only resend a saved request.
+    async fn edit_once(
+        &mut self,
+        new: Option<Edit<'_>>,
+    ) -> Result<(u64, WriteOutcome), SweepFailure> {
+        let (seq, before, edit, mut vacant) = match &mut self.pending {
+            Some(p) => (p.seq, p.before, p.edit.edit(), None),
+            slot @ None => (
+                self.seq.ok_or_else(denied)?,
+                self.root,
+                new.ok_or_else(denied)?,
+                Some(slot),
+            ),
+        };
+        let request = EditRequest::from_holder(self.holder, self.offer.serial, seq, before, edit);
         let mut failure = SweepFailure::new();
         for id in voter_slots(self.voter)? {
             match self
                 .client
-                .send_filesystem_edit(
-                    id,
-                    self.holder,
-                    self.offer.serial,
-                    p.seq,
-                    p.before,
-                    p.edit.edit(),
-                )
+                .send_filesystem_edit(id, &request, || {
+                    // The first send can be interrupted after delivering bytes.
+                    // No later route or cancellation can undo this selection.
+                    if let Some(slot) = vacant.take() {
+                        *slot = Some(Pending {
+                            seq,
+                            before,
+                            edit: PendingEdit::new(edit),
+                        });
+                    }
+                })
                 .await
             {
                 Ok(reply) => return Ok((id, reply)),

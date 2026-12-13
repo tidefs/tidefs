@@ -566,6 +566,36 @@ ownership. Reject the change if the mounted journal cuts disagree with
 the recorded step, a later error masks it, or reporting changes errno,
 exact retry, grant return or the exit status.
 
+### Keep unsent edits out of sync recovery
+
+At `tidefs/tidefs@8e9a2d3dc`, the writer saved a pending request before
+opening an edit connection. After all three connections failed, the
+mounted `pwrite` returned `EIO`. The next `fsync` sent that request for
+the first time and extended the file with the failed write's bytes.
+
+Keep the new operands borrowed while preparing the request, connecting
+and allocating the RPC round. Immediately before the first frame send,
+record the exact grant-relative sequence, prior root and owned operands
+in the attachment. No await separates that step from starting the send.
+If the future ends earlier, there is nothing to retry. The sequence,
+root and file size fence stay unchanged. Sync still needs a fresh barrier.
+
+A send can fail after delivering bytes. Keep the saved request on any
+such failure, cancellation or lost reply. Subsequent connection failures
+must not erase it. Do not infer this from an error kind, diagnostic text
+or the first failed route. Only an exact decision can advance the
+sequence or settle the request. This applies to every queued filesystem
+edit, including rename and resize. Direct RPC callers retain responsibility
+for their own retries.
+
+The queue keeps at most one copy and no longer needs it on a failed
+connection sweep. No new round trip, wire field, worker or durable state
+is needed. Cut every edit connection before it reaches a voter and
+check the same bytes and journals after sync. Require an independent
+write on the original descriptor and cold recovery by another holder.
+Also lose a committed reply and cut every subsequent connection. Reject
+any early read, missing pending request or second publication on retry.
+
 ### Recover an edit without a surviving descriptor
 
 At `tidefs/tidefs@e957e19b5`, losing the committed reply to `open` with

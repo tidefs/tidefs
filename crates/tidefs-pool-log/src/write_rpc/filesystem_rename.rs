@@ -196,6 +196,26 @@ impl From<io::Error> for EditFailure {
     }
 }
 
+impl<'a> EditRequest<'a> {
+    pub(super) fn from_holder(
+        holder: &'a Holder,
+        grant: Nz,
+        operation: Nz,
+        before: [u8; 32],
+        edit: Edit<'a>,
+    ) -> Self {
+        let (scope, leaf) = holder.principal();
+        Self {
+            scope,
+            leaf: leaf.as_ref(),
+            grant,
+            operation,
+            before,
+            edit,
+        }
+    }
+}
+
 impl Client {
     /// A transport error leaves the operation unknown. Keep the same holder
     /// use and retry with the exact grant, operation, predecessor and names.
@@ -209,7 +229,9 @@ impl Client {
         from: &[u8],
         to: &[u8],
     ) -> io::Result<WriteOutcome> {
-        self.send_filesystem_edit(id, holder, grant, operation, before, Edit::Rename(from, to))
+        let request =
+            EditRequest::from_holder(holder, grant, operation, before, Edit::Rename(from, to));
+        self.send_filesystem_edit(id, &request, || {})
             .await
             .map_err(|failure| failure.error)
     }
@@ -217,16 +239,20 @@ impl Client {
     pub(super) async fn send_filesystem_edit(
         &self,
         id: u64,
-        holder: &Holder,
-        grant: Nz,
-        operation: Nz,
-        before: [u8; 32],
-        edit: Edit<'_>,
+        request: &EditRequest<'_>,
+        before_send: impl FnOnce(),
     ) -> Result<WriteOutcome, EditFailure> {
-        let (scope, leaf) = holder.principal();
+        let EditRequest {
+            scope,
+            leaf,
+            grant,
+            operation,
+            before,
+            edit,
+        } = *request;
         if !self.domain.filesystem
             || (scope.pool, scope.dataset) != (self.domain.pool, self.domain.dataset)
-            || leaf != &self.leaf
+            || leaf != self.leaf.as_ref()
             || !edit.valid()
         {
             return Err(denied().into());
@@ -299,6 +325,7 @@ impl Client {
             };
             // The voter starts its idle timer after sending the reply.
             // A delayed reply may arrive after that timer has expired.
+            before_send();
             stream.last_send = tokio::time::Instant::now();
             send_frame(&mut stream.tls, &h, &b).await?;
             phase = if stream.used == 1 {
