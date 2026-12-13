@@ -3375,6 +3375,10 @@ The [loop-device check](../validation/loop-import-overlap/README.md) refused
 overlapping members and exported the adjacent pair. This does not change
 live-owner export or qualify concurrent privileged remapping.
 
+**Taken — snajpagent bb61, unused devices in explicit offline export.**
+Refuse an explicit path that is not in the admitted export roster before
+writing labels, including with `--force`. Live-owner teardown is separate.
+
 The table tracks evidence and remaining work for the four README modes. A
 result applies to the installed revision and carrier named in its evidence,
 not to a newer build or another carrier. No row qualifies a release yet.
