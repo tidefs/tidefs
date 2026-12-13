@@ -129,7 +129,8 @@ def compare(pool, other, non_root):
 def compare_rotation(pool, other, mode):
     # Each file has distinct data and one repeated window. Do not drop
     # pages on either filesystem or time setup and status collection.
-    files = 5 if 'five' in mode else 12
+    grouped = mode.startswith('rotate-group')
+    files = 32 if grouped else (5 if 'five' in mode else 12)
     keep = not mode.endswith('-before')
     paths = []
     for name, parent in [('fuse', pool.file.parent), ('zfs', other.parent)]:
@@ -142,13 +143,16 @@ def compare_rotation(pool, other, mode):
                 f.flush()
                 os.fsync(f.fileno())
             offset, length = (128 << 10, 64 << 10) if i % 2 else (0, PAGE)
+            if mode == 'rotate-distinct':
+                # Force a different summary per file, even on adjacent inodes.
+                offset = (i + 1) * PAGE
             reads.append((path, offset, data[offset:offset + length]))
         paths.append((name, reads))
     pool.export()
     pool.mount('rotate', '--options', 'noatime')
     payload = sum(len(data) for _, _, data in paths[0][1])
     for run in range(-2, 4):
-        rounds = 1 if run < 0 else 240 // files
+        rounds = 1 if run < 0 else (8 if grouped else 240 // files)
         count = rounds * files
         for name, reads in paths[::1 if run % 2 == 0 else -1]:
             before = pool.activity() if name == 'fuse' else arc()
@@ -173,12 +177,15 @@ def compare_rotation(pool, other, mode):
                 held = files if keep and run >= -1 else 0
                 now = pool.payload_residency(windows=held, window_bytes=payload if held else 0)
                 assert now['one_window_entries'] == held and now['large_windows'] == held // 2, now
+                if grouped and keep:
+                    assert delta.get('window_summary_repeats', 0) == (files if run == -1 else 0), delta
+                    assert delta.get('window_summary_replacements', 0) == 0, delta
             elif run >= 0:
                 assert delta.get('demand_data_misses', 0) == 0, delta
             print(json.dumps(dict(run=run, fs=name, activity=delta, count=count, files=files,
                                   elapsed_ns=elapsed, reopens_per_second=round(count * 1e9 / elapsed),
                                   reopen_p95_ns=sorted(durations)[(95 * count - 1) // 100])), flush=True)
-    if mode == 'rotate-stats':
+    if mode in ('rotate-stats', 'rotate-distinct', 'rotate-group'):
         def check_summaries(replaced):
             cache = pool.status()['mounted_read_cache']
             [row] = cache['datasets']
@@ -195,11 +202,11 @@ def compare_rotation(pool, other, mode):
 
         resident = check_summaries(0)
         # The seed file has not participated in this rotation. Its first
-        # read displaces a summary without replacing any resident window.
+        # read displaces a summary only with distinct offsets.
         with pool.file.open('rb', buffering=0) as reader:
             os.posix_fadvise(reader.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
             assert os.pread(reader.fileno(), PAGE, OFFSETS[0]) == EXPECTED[0]
-        assert check_summaries(1) == resident
+        assert check_summaries(int(mode == 'rotate-distinct')) == resident
     changed, offset, original = paths[0][1][1]
     with changed.open('r+b', buffering=0) as writer:
         assert os.pwrite(writer.fileno(), b'new', offset) == 3
@@ -629,7 +636,8 @@ if __name__ == '__main__':
                                           'batch32', 'batch128', 'batch-stats', 'batch-mixed-before',
                                           'batch-mixed', 'batch-reverse', 'batch-group-before',
                                           'batch-group', 'batch-group-reverse', 'rotate', 'rotate-before',
-                                          'rotate-five', 'rotate-five-before', 'rotate-stats'),
+                                          'rotate-five', 'rotate-five-before', 'rotate-stats',
+                                          'rotate-distinct', 'rotate-group-before', 'rotate-group'),
                       help='repeat pages as UID/GID 65534, or reopen for larger reads as root')
     mode.add_argument('--reopen', choices=('owner', 'kernel', 'attrs-before', 'attrs', 'getattr'),
                       help='check who serves clean reopens on a read-only import')

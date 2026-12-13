@@ -926,17 +926,44 @@ pages and the first and last files again. Page 123 misses on the new
 build and hits on the old one. Both builds return the correct bytes
 after reimport. This case checks the replacement decision, not latency.
 
+### Grouping read summaries
+
+In the [round-robin test](#round-robin-reopens) with 32 files, the owner
+served all 2,048 warm reads from cached windows, up from zero. The same
+eight summary slots still cost 256 bytes per mount. Median throughput
+rose from 1,209 to 2,961 reopens/s. OpenZFS reached 20,335.5 reopens/s
+alongside the new build.
+
+Run `warm-reads.py` with `--cycle rotate-group-before` at
+`tidefs/tidefs@6a0e6bc89` and `--cycle rotate-group` on the new build.
+Use two passes of 32 reopens, then four batches of 256. Reverse build
+order on the second run. Neither build retained payload on the first
+pass. The new build recorded 32 summary repeats on the second pass and
+no replacements. Check all bytes after changing one body range and
+after read-only reimport.
+
+| Build | Filesystem | Total ms | Warmup passes ms | Median reopens/s | Median p95 µs | Batch ms | Reopens/s | p95 µs |
+|---|---|---:|---|---:|---:|---|---|---|
+| Before | TideFS FUSE | 1805.717 | 32.916, 28.470, 31.888, 29.909 | 1209.0 | 926.2315 | 202.004, 201.225, 209.613, 205.210, 213.999, 213.800, 219.839, 216.844 | 1267, 1272, 1221, 1248, 1196, 1197, 1164, 1181 | 895.213, 907.721, 964.382, 943.455, 909.008, 905.510, 1092.173, 1061.131 |
+| Before | OpenZFS | 113.862 | 5.339, 1.441, 4.493, 1.544 | 21012.5 | 103.9690 | 14.286, 10.784, 15.030, 10.909, 13.507, 10.727, 14.706, 11.096 | 17919, 23739, 17033, 23467, 18953, 23865, 17407, 23072 | 184.064, 55.290, 213.982, 57.404, 148.900, 58.081, 199.831, 59.038 |
+| After | TideFS FUSE | 850.351 | 48.711, 39.550, 34.780, 33.145 | 2961.0 | 386.8655 | 95.546, 85.756, 80.955, 80.981, 88.410, 89.612, 86.912, 85.991 | 2679, 2985, 3162, 3161, 2896, 2857, 2945, 2977 | 566.656, 391.157, 375.406, 378.239, 396.830, 509.760, 380.632, 382.574 |
+| After | OpenZFS | 118.911 | 5.588, 2.091, 4.590, 1.557 | 20335.5 | 104.2525 | 14.988, 10.852, 13.881, 11.518, 17.958, 11.360, 13.879, 10.649 | 17081, 23591, 18442, 22226, 14255, 22536, 18445, 24039 | 242.436, 57.582, 166.593, 63.552, 288.374, 64.909, 143.596, 61.167 |
+
 ### Counting window summaries
 
 Run the [twelve-file rotation](#round-robin-reopens) with `--cycle rotate`
-at `tidefs/tidefs@938706da7` and `--cycle rotate-stats` on the new build.
-After timing, read one page from a thirteenth file. Check both JSON and
+at `tidefs/tidefs@938706da7` and `--cycle rotate-stats` at
+`tidefs/tidefs@58fd9e399`. After timing, read one page from a thirteenth file. Check both JSON and
 text for the Pool and the dataset. The second pass through twelve files
 counted twelve `window_summary_repeats`. The thirteenth file raised
 `window_summary_replacements` from zero to one. All residency gauges
 stayed the same, with no evictions or window displacements.
 
-Both builds served all 1,920 warm reads from the owner cache. Median
+After grouping, `rotate-stats` reports zero replacements. To exercise
+replacement, use `--cycle rotate-distinct`. Each file requests a different
+offset. The thirteenth file replaces one summary and no payload.
+
+Both earlier builds served all 1,920 warm reads from the owner cache. Median
 throughput fell 5.6% in this run. The counters change on misses, not
 on the timed warm hits. These timings don't establish a cause.
 

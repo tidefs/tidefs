@@ -110,28 +110,69 @@ impl WindowMiss {
 // A summary carries neither scan bits nor evidence of payload displacement.
 #[derive(Clone, Copy, Debug)]
 struct WindowSummary {
-    ino: u64,
     generation: u64,
     size: NonZeroU32,
     body: u32,
-    previous_body: u32,
-    older_delta: i16,
-    header: HeaderMiss,
+    files: SummaryFiles,
+}
+
+// A single body start leaves room for an exact set of nearby inodes.
+#[derive(Clone, Copy, Debug)]
+enum SummaryFiles {
+    Nearby { block: u64, members: u32, header: HeaderMiss },
+    One { ino: u64, previous_body: u32, older_delta: i16, header: HeaderMiss },
 }
 
 impl WindowSummary {
     fn save(miss: WindowMiss) -> Self {
         let WindowMiss { ino, generation, size, body, previous_body, older_delta, header, .. } = miss;
-        Self { ino, generation, size, body, previous_body, older_delta, header }
+        let files = if previous_body == 0 {
+            SummaryFiles::Nearby { block: ino / 32, members: 1 << (ino % 32), header }
+        } else {
+            SummaryFiles::One { ino, previous_body, older_delta, header }
+        };
+        Self { generation, size, body, files }
     }
 
-    fn restore(self) -> WindowMiss {
-        let Self { ino, generation, size, body, previous_body, older_delta, header } = self;
-        WindowMiss {
-            ino, generation, size, body, previous_body, older_delta, header,
+    fn include(&mut self, miss: &WindowMiss) -> bool {
+        let SummaryFiles::Nearby { block, members, header } = &mut self.files else { return false };
+        if *block != miss.ino / 32 || *header != miss.header || self.body != miss.body
+            || self.generation != miss.generation || self.size != miss.size
+        {
+            return false;
+        }
+        *members |= 1 << (miss.ino % 32);
+        true
+    }
+
+    fn take(slot: &mut Option<Self>, ino: u64) -> Option<WindowMiss> {
+        let summary = slot.as_mut()?;
+        let (header, previous_body, older_delta, empty) = match &mut summary.files {
+            SummaryFiles::Nearby { block, members, header } => {
+                let bit = 1 << (ino % 32);
+                if *block != ino / 32 || *members & bit == 0 {
+                    return None;
+                }
+                *members &= !bit;
+                (*header, 0, 0, *members == 0)
+            }
+            SummaryFiles::One { ino: saved, previous_body, older_delta, header } => {
+                if *saved != ino {
+                    return None;
+                }
+                (*header, *previous_body, *older_delta, true)
+            }
+        };
+        let miss = WindowMiss {
+            ino, generation: summary.generation, size: summary.size, body: summary.body,
+            previous_body, older_delta, header,
             cycle: false, seen_base: 0, seen: [0; WIDE_BITMAP_BYTES],
             displaced: [0; DISPLACED_PAGES], displaced_len: 0,
+        };
+        if empty {
+            *slot = None;
         }
+        Some(miss)
     }
 }
 
@@ -1231,9 +1272,20 @@ impl ReadCache {
         self.window_misses.iter().position(|row| row.is_some_and(|miss| miss.ino == ino))
     }
 
-    fn take_summary(&mut self, ino: u64) -> Option<WindowSummary> {
-        let slot = self.summaries.iter_mut().find(|row| row.is_some_and(|s| s.ino == ino))?;
-        slot.take()
+    fn take_summary(&mut self, ino: u64) -> Option<WindowMiss> {
+        self.summaries.iter_mut().find_map(|slot| WindowSummary::take(slot, ino))
+    }
+
+    fn save_summary(&mut self, old: WindowMiss) {
+        if old.previous_body == 0 && self.summaries.iter_mut().flatten().any(|s| s.include(&old)) {
+            return;
+        }
+        let slot = self.summaries.iter().position(Option::is_none).unwrap_or_else(|| {
+            let count = &mut self.stats.window_summary_replacements;
+            *count = count.saturating_add(1);
+            old.ino as usize % WINDOW_SUMMARIES
+        });
+        self.summaries[slot] = Some(WindowSummary::save(old));
     }
 
     fn forget_window_hint(&mut self, ino: u64) {
@@ -1262,14 +1314,9 @@ impl ReadCache {
             (index, self.window_misses[index], false)
         } else {
             // Read first: returning and departing inodes can share a slot.
-            let prior = self.take_summary(ino).map(WindowSummary::restore);
+            let prior = self.take_summary(ino);
             if let Some(old) = self.window_misses[WINDOW_HINTS - 1] {
-                let slot = self.summaries.iter().position(Option::is_none).unwrap_or_else(|| {
-                    let count = &mut self.stats.window_summary_replacements;
-                    *count = count.saturating_add(1);
-                    old.ino as usize % WINDOW_SUMMARIES
-                });
-                self.summaries[slot] = Some(WindowSummary::save(old));
+                self.save_summary(old);
             }
             (WINDOW_HINTS - 1, prior, prior.is_some())
         };
@@ -2946,6 +2993,52 @@ mod tests {
     }
 
     #[test]
+    fn grouped_summaries_do_not_share_ranges_or_invalidation() {
+        for base in [0, u64::MAX - 63] {
+            let mut cache = ReadCache::new(1);
+            for i in 0..64 {
+                if i != 17 {
+                    assert_eq!(cache.repeated_window(base + i, WINDOW_UNIT, 4096, 7), None);
+                }
+            }
+            assert_eq!(cache.summaries.iter().flatten().count(), 2);
+            assert_eq!(cache.stats.window_summary_replacements, 0);
+            cache.invalidate(base + 31);
+            for i in [31, 17] {
+                assert_eq!(cache.repeated_window(base + i, WINDOW_UNIT, 4096, 7), None);
+            }
+            assert_eq!(cache.repeated_window(base + 32, 0, 4096, 7), None);
+            assert_eq!(cache.repeated_window(base + 33, WINDOW_UNIT, 8192, 7), None);
+            assert_eq!(cache.repeated_window(base + 34, WINDOW_UNIT, 4096, 8), None);
+            assert_eq!(cache.stats.window_summary_repeats, 0);
+            for i in [0, 1, 16, 30, 35, 49, 63] {
+                assert_eq!(cache.repeated_window(base + i, WINDOW_UNIT, 4096, 7), Some(1));
+            }
+            assert_eq!(cache.stats.window_summary_repeats, 7);
+            cache.clear();
+            assert_eq!(cache.repeated_window(base + 2, WINDOW_UNIT, 4096, 7), None);
+        }
+    }
+
+    #[test]
+    fn matching_headers_and_bodies_share_only_identical_histories() {
+        let mut cache = ReadCache::new(32);
+        for pass in 0..2 {
+            for ino in 0..32 {
+                let page = 2 + (ino % 2) * 2;
+                if ino % 4 < 2 {
+                    assert_eq!(cache.repeated_window(ino, 0, 4096, 7), (pass == 1).then_some(0));
+                }
+                assert_eq!(cache.repeated_window(ino, page * WINDOW_UNIT, 8192, 7),
+                           (pass == 1).then_some(page as u32));
+            }
+            assert_eq!(cache.summaries.iter().flatten().count(), 4);
+        }
+        assert_eq!(cache.stats.window_summary_repeats, 32);
+        assert_eq!(cache.stats.window_summary_replacements, 0);
+    }
+
+    #[test]
     fn summaries_drop_stale_or_colliding_evidence_without_false_repeats() {
         for reset in 0..6 {
             let mut cache = ReadCache::new(8);
@@ -2958,9 +3051,8 @@ mod tests {
                 2 => assert_eq!(cache.repeated_window(1, WINDOW_UNIT, 4096, 2), None),
                 3 => assert_eq!(cache.repeated_window(1, WINDOW_UNIT, 8192, 1), None),
                 4 => {
-                    // File 16 leaves the detailed hints with a full table.
-                    // It replaces slot zero, which held file 1.
-                    for ino in [6, 7, 8, 16, 10, 11, 12, 13] {
+                    // Eight more groups force slot zero out of the table.
+                    for ino in (1..=12).map(|n| n * 32) {
                         assert_eq!(cache.repeated_window(ino, WINDOW_UNIT, 4096, 1), None);
                     }
                 }
@@ -2979,15 +3071,16 @@ mod tests {
     fn summary_counts_exclude_wrong_ranges_and_survive_retirement() {
         let mut cache = ReadCache::new(1);
         for ino in 1..=13 {
-            assert_eq!(cache.repeated_window(ino, WINDOW_UNIT, 4096, 9), None);
+            // Distinct generations prevent grouping the histories.
+            assert_eq!(cache.repeated_window(ino, WINDOW_UNIT, 4096, ino), None);
         }
         assert_eq!(cache.stats.window_summary_replacements, 1);
-        assert_eq!(cache.repeated_window(3, 0, 4096, 9), None);
-        assert_eq!(cache.repeated_window(3, WINDOW_UNIT, 4096, 9), Some(1));
+        assert_eq!(cache.repeated_window(3, 0, 4096, 3), None);
+        assert_eq!(cache.repeated_window(3, WINDOW_UNIT, 4096, 3), Some(1));
         assert_eq!(cache.repeated_window(4, WINDOW_UNIT, 4096, 10), None);
-        assert_eq!(cache.repeated_window(5, WINDOW_UNIT, 8192, 9), None);
+        assert_eq!(cache.repeated_window(5, WINDOW_UNIT, 8192, 5), None);
         assert_eq!(cache.stats.window_summary_repeats, 0);
-        assert_eq!(cache.repeated_window(6, WINDOW_UNIT, 4096, 9), Some(1));
+        assert_eq!(cache.repeated_window(6, WINDOW_UNIT, 4096, 6), Some(1));
         assert_eq!(cache.stats.window_summary_repeats, 1);
         assert_eq!(cache.stats.window_summary_replacements, 1);
         assert_eq!((cache.stats.evictions, cache.stats.window_displacements), (0, 0));

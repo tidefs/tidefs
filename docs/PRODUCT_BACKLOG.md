@@ -20545,9 +20545,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, group matching read summaries across files.**
-Remember the same range on more than twelve files without increasing the
-mount allowance. Check exact matches, invalidation and a larger rotation.
+**Nearby inodes can share a read summary without sharing file data.**
+The [32-file rotation](../validation/mounted-ram-admission/README.md#grouping-read-summaries)
+went from zero to 2,048 warm hits with the same 256 bytes of summaries
+per mount. Different ranges and generations still need separate slots.
 
 **Pool status shows when a read summary helped or ran out of room.**
 The [summary check](../validation/mounted-ram-admission/README.md#counting-window-summaries)

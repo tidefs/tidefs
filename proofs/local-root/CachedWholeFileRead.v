@@ -1388,26 +1388,54 @@ Qed.
 Print Assumptions vacancy_is_empty.
 Print Assumptions fallback_only_when_full.
 
-(* Taking a summary supplies a vacancy before saving another. Only the
-   immediate repeat is counted, not a later match in the detailed rows. *)
-Definition summary_events (taken matched save full : bool) :=
-  (taken && matched, save && full && negb taken).
-Theorem summary_events_disjoint taken matched save full :
-  andb (fst (summary_events taken matched save full))
-       (snd (summary_events taken matched save full)) = false.
-Proof. destruct taken, matched, save, full; reflexivity. Qed.
-Theorem summary_repeats_require_match taken matched save full :
-  fst (summary_events taken matched save full) = true ->
+(* A departing history can share a slot only with the same observations.
+   Split the inode into its aligned group and a bit in that group. *)
+Definition summary_member block mask ino :=
+  (block =? ino / 32) && Nat.testbit mask (ino mod 32).
+Theorem summary_split_exact i j :
+  i / 32 = j / 32 -> i mod 32 = j mod 32 -> i = j.
+Proof.
+  intros H E. pose proof (Nat.div_mod i 32 ltac:(lia)).
+  pose proof (Nat.div_mod j 32 ltac:(lia)). lia.
+Qed.
+Theorem summary_bit_fits i : i mod 32 < 32.
+Proof. apply Nat.mod_upper_bound. lia. Qed.
+Theorem summary_insert_exact i mask :
+  summary_member (i / 32) (Nat.setbit mask (i mod 32)) i = true.
+Proof. unfold summary_member. now rewrite Nat.eqb_refl, Nat.setbit_eq. Qed.
+Theorem summary_remove_exact i mask :
+  summary_member (i / 32) (Nat.clearbit mask (i mod 32)) i = false.
+Proof. unfold summary_member. now rewrite Nat.eqb_refl, Nat.clearbit_eq. Qed.
+Theorem summary_sibling_unchanged i j mask : i <> j ->
+  let member := fun m => summary_member (i / 32) m j in
+  member (Nat.setbit mask (i mod 32)) = member mask /\
+  member (Nat.clearbit mask (i mod 32)) = member mask.
+Proof.
+  intro D. unfold summary_member. cbv zeta.
+  destruct (i / 32 =? j / 32) eqn:E; [|split; reflexivity].
+  apply Nat.eqb_eq in E.
+  assert (i mod 32 <> j mod 32) by (intro H; apply D; now apply summary_split_exact).
+  rewrite Nat.setbit_neq, Nat.clearbit_neq by congruence. now split.
+Qed.
+(* Full and compatible describe the table after taking a member. *)
+Definition summary_events (taken matched save full compatible : bool) :=
+  (taken && matched, save && full && negb compatible).
+Theorem summary_repeats_require_match taken matched save full compatible :
+  fst (summary_events taken matched save full compatible) = true ->
   taken = true /\ matched = true.
 Proof. apply andb_true_iff. Qed.
-Theorem summary_replacement_requires_full taken matched save full :
-  snd (summary_events taken matched save full) = true ->
-  taken = false /\ save = true /\ full = true.
-Proof. destruct taken, save, full; simpl; intuition discriminate. Qed.
+Theorem summary_replacement_requires_full taken matched save full compatible :
+  snd (summary_events taken matched save full compatible) = true ->
+  compatible = false /\ save = true /\ full = true.
+Proof. destruct compatible, save, full; simpl; intuition discriminate. Qed.
 Theorem summary_activity_merge cap m n a b :
   a <= m -> b <= n -> Nat.min cap (a + b) <= Nat.min cap (m + n).
 Proof. lia. Qed.
-Print Assumptions summary_events_disjoint.
+Print Assumptions summary_split_exact.
+Print Assumptions summary_bit_fits.
+Print Assumptions summary_insert_exact.
+Print Assumptions summary_remove_exact.
+Print Assumptions summary_sibling_unchanged.
 Print Assumptions summary_repeats_require_match.
 Print Assumptions summary_replacement_requires_full.
 Print Assumptions summary_activity_merge.

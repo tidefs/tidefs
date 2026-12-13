@@ -371,8 +371,8 @@ counters under `mounted_read_cache.activity` or a dataset's
   the owner recognize a repeated read. The owner still needs the file
   bytes. A match doesn't guarantee a fill.
 - `window_summary_replacements` counts times the owner replaced a
-  summary because all eight slots were full. This loses read history
-  without evicting cached bytes. Check `evictions` and
+  summary because all eight slots were full. A replacement can lose
+  history for several files without evicting cached bytes. Check `evictions` and
   `window_displacements` for loss of resident data.
 
 To check whether readers return to displaced ranges, compare these
@@ -420,8 +420,13 @@ repeat a miss at the same offset, length and generation. The daemon
 keeps detailed miss histories for four files per mount. Eight smaller
 summaries remember the header and up to three interior ranges of the
 same length for other files. A 4 KiB header can accompany larger reads.
-A summary costs 32 bytes and holds no file data. Once all eight slots
-fill, another file can displace a summary without evicting any payload.
+Each summary costs 32 bytes and holds no file data.
+
+For files with at most one interior range, the daemon can use one
+summary for up to 32 neighboring inode numbers. The header, range and
+generation must match. Each file has its own bit. Changing a file
+clears its bit without affecting the others. Files with several interior
+ranges still need separate summaries.
 
 For aligned power-of-two reads from 4 KiB through 128 KiB, each detailed
 history can track 128 positions. Each position covers one request of

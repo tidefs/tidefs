@@ -519,6 +519,22 @@ Keep the existing size and generation checks before caching. Finalized
 ranges still use the block volume, with zeros for unwritten extents and
 internal holes. Check flushed data at the mapped physical offset.
 
+### Group short read histories for nearby inodes
+
+At `tidefs/tidefs@6a0e6bc89`, one file used a full summary even for a
+single header miss. For a history with at most one body start, use the
+space for the other starts as a 32-bit membership mask. Share a slot
+only when the upper inode bits, generation, header kind, body start
+and request size match. Keep the low five inode bits as an exact bit
+index. Clear one bit on restore or invalidation. The last member frees
+the slot. Histories with several body starts still use a slot per inode.
+
+Search the same eight slots before spending a vacant slot. Require the
+same 256 bytes per mount and no heap allocation or extra work on hits.
+A group holds evidence, not file data. Test distinct bytes for the same
+offset on 32 files, changed generations, empty bits and removal across
+an inode group boundary. Check a single pass can't fill a window.
+
 ### Distinguish summary reuse from payload hits
 
 At `tidefs/tidefs@938706da7`, the owner could recognize a returning
@@ -527,8 +543,9 @@ helped or another file replaced it. Count `window_summary_repeats` only
 on the miss that restores a summary and matches the range and generation.
 A later match in the detailed history does not count again. Count
 `window_summary_replacements` only when storing a departing history
-requires overwriting an occupied slot. Taking a summary frees a slot,
-so a repeat and a replacement cannot come from the same probe.
+requires overwriting an occupied slot. Taking the last member frees a
+slot. Taking one member from a larger group can leave the table full,
+so a repeat and a replacement can occur together.
 
 Use the existing saturating activity totals for the Pool and its active
 datasets. Neither event changes the cache hit count or payload charge.
@@ -541,8 +558,8 @@ At `tidefs/tidefs@b81bd0409`, reading the same window from each of five
 files in rotation erased the evidence before the reader could return.
 Keep four detailed histories. Save a summary of the departing history
 in one of eight slots. Take the incoming summary before writing the
-outgoing one. Use any vacant slot first. Only if all eight are occupied
-replace the slot indexed by the departing inode number modulo eight.
+outgoing one. Try a matching group, then a vacant slot. If neither
+exists, replace the slot indexed by the departing inode number modulo eight.
 Check the full inode and generation before restoring earlier observations.
 A collision can lose evidence but can't supply a match.
 
