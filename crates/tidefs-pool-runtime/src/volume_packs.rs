@@ -41,10 +41,9 @@ fn place_retained_slice(
 }
 
 
-// Charge distinct retained slices against the output limit even when
-// all source packs would fit the read budget. This only nominates sources;
-// the owner still authenticates their bytes and bounds each actual append.
-fn bounded_pack_sources(spans: &[volume_ranges::Span]) -> BTreeSet<ObjectKey> {
+// Rank by distinct retained pages; the publisher still authenticates the
+// selected sources and checks the actual output charge separately.
+fn ranked_pack_sources(spans: &[volume_ranges::Span]) -> Vec<(usize, ObjectKey)> {
     let slices: BTreeSet<_> = spans.iter().filter_map(|span| {
         let first = u32::from(span.pack_page?) + u32::from(span.offset);
         Some((span.reference.object_key, first, span.count))
@@ -55,8 +54,13 @@ fn bounded_pack_sources(spans: &[volume_ranges::Span]) -> BTreeSet<ObjectKey> {
     }
     let mut ranked: Vec<_> = counts.into_iter().map(|(key, count)| (count, key)).collect();
     ranked.sort_unstable();
+    ranked.truncate(COALESCING_SOURCE_LIMIT);
+    ranked
+}
+
+fn fitting_pack_sources(ranked: &[(usize, ObjectKey)]) -> BTreeSet<ObjectKey> {
     let mut remaining = usize::from(volume_map_wire::MAX_PACK_BLOCKS);
-    ranked.into_iter().take(COALESCING_SOURCE_LIMIT).map_while(|(count, key)| {
+    ranked.iter().copied().map_while(|(count, key)| {
         remaining = include!("named_pack_source_charge.inc")?;
         Some(key)
     }).collect()
@@ -175,50 +179,63 @@ impl PoolVolume {
     /// permission to remove them: independently retained views may still
     /// name them. Raw spans and holes are untouched.
     pub fn coalesce_named_packs(&mut self, runtime: &mut PoolRuntime, chunk: u64) -> Result<Vec<ObjectKey>> {
-        let Some(mut spans) = self.named_pack_leaf_for_update(runtime, chunk)? else { return Ok(Vec::new()); };
-        let candidates = bounded_pack_sources(&spans);
-        if candidates.is_empty() {
+        let Some(base) = self.named_pack_leaf_for_update(runtime, chunk)? else { return Ok(Vec::new()); };
+        let ranked = ranked_pack_sources(&base);
+        let first = fitting_pack_sources(&ranked);
+        if first.is_empty() {
             return Ok(Vec::new());
         }
-        let mut source = BTreeMap::new();
-        for &key in &candidates {
-            source.insert(key, runtime.pool.read_complete_named_pack(key)?);
-        }
-        let mut bytes = Vec::new();
-        let mut verified = BTreeSet::new();
-        let mut placed = BTreeMap::new();
-        for span in &mut spans {
-            let Some(page) = span.pack_page else { continue; };
-            let Some(source) = source.get(&span.reference.object_key) else { continue; };
-            let block = volume_ranges::BLOCK;
-            let first = usize::from(page) * block;
-            let end = first + usize::from(span.object_blocks) * block;
-            let allocation = source.get(first..end).ok_or(PoolRuntimeError::CorruptRoot(
-                "coalescing source allocation exceeds the pack",
-            ))?;
-            let binding = (span.reference.object_key, page, span.object_blocks, span.reference.digest);
-            if verified.insert(binding) && blake3::hash(allocation).as_bytes() != &span.reference.digest {
-                return Err(PoolRuntimeError::CorruptRoot("coalescing source digest differs"));
+        // If a pair cannot fit and the first pack would not shrink, try
+        // later singletons from the same bounded source window. A source
+        // is never read twice, and a multi-pack turn does not try a suffix.
+        let singleton = first.len() == 1;
+        let fallback = ranked.iter().skip(first.len())
+            .take_while(|&&(count, _)| include!("named_pack_singleton_fits.inc"))
+            .filter(|_| singleton)
+            .map(|&(_, key)| BTreeSet::from([key]));
+        for candidates in std::iter::once(first).chain(fallback) {
+            let mut spans = base.clone();
+            let mut source = BTreeMap::new();
+            for &key in &candidates {
+                source.insert(key, runtime.pool.read_complete_named_pack(key)?);
             }
-            if !place_retained_slice(&mut bytes, &mut placed, span, first, allocation)? {
-                return Ok(Vec::new());
+            let mut bytes = Vec::new();
+            let mut verified = BTreeSet::new();
+            let mut placed = BTreeMap::new();
+            for span in &mut spans {
+                let Some(page) = span.pack_page else { continue; };
+                let Some(source) = source.get(&span.reference.object_key) else { continue; };
+                let block = volume_ranges::BLOCK;
+                let first = usize::from(page) * block;
+                let end = first + usize::from(span.object_blocks) * block;
+                let allocation = source.get(first..end).ok_or(PoolRuntimeError::CorruptRoot(
+                    "coalescing source allocation exceeds the pack",
+                ))?;
+                let binding = (span.reference.object_key, page, span.object_blocks, span.reference.digest);
+                if verified.insert(binding) && blake3::hash(allocation).as_bytes() != &span.reference.digest {
+                    return Err(PoolRuntimeError::CorruptRoot("coalescing source digest differs"));
+                }
+                if !place_retained_slice(&mut bytes, &mut placed, span, first, allocation)? {
+                    return Ok(Vec::new());
+                }
             }
-        }
-        if candidates.len() == 1 && source.values().any(|pack| pack.len() <= bytes.len()) {
-            return Ok(Vec::new());
-        }
-        let pack = runtime.pool.named_pack_content_key(&bytes);
-        let retired = candidates.iter().copied().filter(|&key| key != pack).collect::<Vec<_>>();
-        if retired.is_empty() {
+            if candidates.len() == 1 && source.values().any(|pack| pack.len() <= bytes.len()) {
+                continue;
+            }
+            let pack = runtime.pool.named_pack_content_key(&bytes);
+            let retired = candidates.iter().copied().filter(|&key| key != pack).collect::<Vec<_>>();
+            if retired.is_empty() {
+                return Ok(retired);
+            }
+            for span in &mut spans {
+                if include!("named_pack_retarget_selected.inc") {
+                    span.reference.object_key = pack;
+                }
+            }
+            self.publish_named_pack(runtime, chunk, &spans, &bytes, pack)?;
             return Ok(retired);
         }
-        for span in &mut spans {
-            if include!("named_pack_retarget_selected.inc") {
-                span.reference.object_key = pack;
-            }
-        }
-        self.publish_named_pack(runtime, chunk, &spans, &bytes, pack)?;
-        Ok(retired)
+        Ok(Vec::new())
     }
 
     fn named_pack_leaf_for_update(&self, runtime: &PoolRuntime, chunk: u64) -> Result<Option<Vec<volume_ranges::Span>>> {

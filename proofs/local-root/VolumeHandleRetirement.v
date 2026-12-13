@@ -692,6 +692,41 @@ Qed.
 
 Print Assumptions coalescing_keeps_all_fitting_sources.
 
+(* A singleton continuation only inspects the part of the same four-row
+   window that was not read by the initial prefix, stopping at an oversized
+   row. Multi-source attempts have no continuation. *)
+Definition pack_singletons capacity {Key : Type} :=
+  fix fitting (rows : list (nat * Key)) :=
+    match rows with
+    | nil => nil
+    | (count, key) :: rest =>
+        if count <=? capacity then key :: fitting rest else nil
+    end.
+
+Lemma pack_singletons_fit_and_count {Key : Type} (rows : list (nat * Key)) capacity :
+  List.length (pack_singletons capacity rows) <= List.length rows.
+Proof.
+  induction rows as [|[count key] rest IH]; simpl; [lia|].
+  destruct (count <=? capacity); simpl; lia.
+Qed.
+
+Theorem coalescing_reads_at_most_four_with_singletons {Key : Type}
+    (rows : list (nat * Key)) first capacity :
+  first <= List.length (firstn 4 rows) ->
+  first + (if first =? 1 then
+    List.length (pack_singletons capacity (skipn first (firstn 4 rows))) else 0) <= 4.
+Proof.
+  intro fit. pose proof (length_firstn 4 rows) as total.
+  pose proof (Nat.le_min_l 4 (List.length rows)).
+  destruct (first =? 1); [|lia].
+  pose proof (pack_singletons_fit_and_count (skipn first (firstn 4 rows)) capacity) as suffix.
+  rewrite length_skipn in suffix. lia.
+Qed.
+
+Redirect "named-pack-singleton-fits" Eval vm_compute in
+  "count <= usize::from(volume_map_wire::MAX_PACK_BLOCKS)"%string.
+Print Assumptions coalescing_reads_at_most_four_with_singletons.
+
 Definition retarget_pack_span {Key : Type} packed chosen (key new_key : Key) :=
   if packed && chosen then new_key else key.
 
