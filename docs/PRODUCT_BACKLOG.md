@@ -6063,6 +6063,16 @@ the effect of inode packing, block-map changes, or any single source change.
 
 ### Local FUSE syncfs forwarding and copy timing
 
+**Taken — session four: packaged FUSE mount-wide durability.** The pinned
+Linux `7.3.8` source sets the forwarding flag for block-backed FUSE but
+cannot negotiate it for the ordinary `fuse` mounts TideFS uses. A successful
+syscall alone cannot qualify durability. Compare the same installed CLI on
+the pinned kernel and a kernel with the upstream privileged opt-in. Keep
+the initial-user-namespace privilege check. Require the forwarded request,
+final-barrier refusal, and exact reopen on the packaged kernel. This owns
+kernel/package forwarding and its installed acceptance, not scoped
+filesystem sync, clustered quorum policy, or native receipt publication.
+
 **A failed final `syncfs` barrier now requires reopening the mount.**
 On the installed `tidefs/tidefs@81b9f7b1` reference, Linux forwarded
 opcode 50 and returned `EIO` for a failed member sync after root commit.
