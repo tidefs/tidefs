@@ -662,6 +662,10 @@ evidence that it used combined file preparation.
      Prove that the write sets [cover all changes](../proofs/local-root/CatalogDelta.v)
      before relying on changed entries alone. This change does not qualify
      sustained performance.
+     **Taken — session six:** trace the catalog rows copied by snapshot
+     and clone validation on cold Pool open. Specify a bounded lookup
+     plan for both dataset kinds in `design/adaptive-storage.md`. This
+     covers the checks after the full join, not incremental publication.
   3. **Directory through Pool root:** extend the wide-directory and manifest
      work with a cross-directory replacement. Grow unrelated xattrs and names.
      Count visits, hashes and writes through catalog publication for lookup,
