@@ -2218,7 +2218,7 @@ fn update_offline_pool_properties(
             Err(release) => format!("{error}; Pool not cleanly exported; claim release also failed: {release}"),
         });
     }
-    match (result, owner.export()) {
+    match (result, owner.export_offline()) {
         (result, Ok(())) => result,
         (Ok(()), Err(error)) => Err(format!("property committed but Pool export failed: {error}")),
         (Err(update), Err(error)) => Err(format!("{update}; Pool export also failed: {error}")),
