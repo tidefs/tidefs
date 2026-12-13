@@ -123,14 +123,24 @@ ssize_t write(int fd, const void *buf, size_t count) {
     // Fail before even the header so the other member can hold the only
     // complete new reservation regardless of guest/device write caching.
     const unsigned char *header = buf;
-    if (getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && count == 96 &&
-        !memcmp(header, "VLOSREC1", 8) && !memcmp(header + 56, "TFSPRGHW", 8) &&
-        stall_member(fd, 0)) {
+    int ceiling = count == 96 && (getenv("TIDEFS_TEST_STALL_CEILING_APPEND") ||
+                  getenv("TIDEFS_TEST_ARM_CEILING_SYNC")) && !memcmp(header, "VLOSREC1", 8) &&
+                  !memcmp(header + 56, "TFSPRGHW", 8);
+    if (ceiling && getenv("TIDEFS_TEST_STALL_CEILING_APPEND") && stall_member(fd, 0)) {
         errno = EIO;
         return -1;
     }
     int probe = before_member_write(fd, buf, count);
     ssize_t result = real(fd, buf, count);
+    if (ceiling && result == 96 && getenv("TIDEFS_TEST_ARM_CEILING_SYNC")) {
+        const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
+        if (member && exact_member(fd, member)) {
+            const char *path = getenv("TIDEFS_TEST_STALL_ARM");
+            if (!path) _exit(191);
+            int arm = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+            if (arm < 0 || close(arm)) _exit(191);
+        }
+    }
     if (probe && result > 0 && (size_t)result == count) after_member_write(buf, result);
     return result;
 }

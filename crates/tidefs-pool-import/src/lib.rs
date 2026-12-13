@@ -6020,6 +6020,27 @@ mod tests {
         }
         member.sync_label_writes().unwrap();
         drop(member);
+        // A mount's read-only service and the pre-activation access probe
+        // must not follow a replacement path either. Neither activates labels.
+        for read_only in [true, false] {
+            let mut mount = pool_import_owned_for_filesystem_mount(
+                std::slice::from_ref(&path), &lock_dir, read_only,
+            ).unwrap();
+            fs::rename(&path, &held_path).unwrap();
+            fs::rename(&replacement_path, &path).unwrap();
+            if read_only {
+                assert!(mount.open_mounted_pool(&metadata_dir, &options, AdmittedPoolOpen::Writable).is_err());
+            }
+            let view = if read_only { AdmittedPoolOpen::ReadOnly } else { AdmittedPoolOpen::MountAccessProbe };
+            let pool = mount.open_mounted_pool(&metadata_dir, &options, view).unwrap();
+            assert!(pool.is_read_only());
+            assert_eq!(pool.pool_guid(), guid);
+            assert_eq!(pool.read_canonical_root_for_open().unwrap().0.as_deref(), Some(original.as_slice()));
+            drop(pool);
+            fs::rename(&path, &replacement_path).unwrap();
+            fs::rename(&held_path, &path).unwrap();
+            mount.export().unwrap();
+        }
         let mut owner = pool_import_owned_for_carrier(
             std::slice::from_ref(&path), &lock_dir, guid, None,
         ).unwrap();

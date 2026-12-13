@@ -53,7 +53,8 @@ def mixed_guest(opts):
             or opts.mixed_release_cursor or opts.mixed_release_reuse)
 
 
-MIRROR_CEILING_MODES = ('mirror-ceiling', 'mirror-ceiling-readonly', 'mirror-ceiling-readonly-refusal')
+MIRROR_CEILING_MODES = ('mirror-ceiling', 'mirror-ceiling-readonly', 'mirror-ceiling-readonly-refusal',
+                        'mirror-ceiling-mounted')
 
 
 def stage(opts, dst):
@@ -2216,12 +2217,14 @@ def main():
             with path.open('xb') as image:
                 image.truncate(128 << 20)
         read_only_case = opts.ordinary_ublk_siblings != 'mirror-ceiling'
-        fault = 'fault-readonly' if read_only_case else 'fault'
+        mounted = opts.ordinary_ublk_siblings == 'mirror-ceiling-mounted'
+        owner = 'mounted-' if mounted else ''
+        fault = owner + ('fault-readonly' if read_only_case else 'fault')
         boot(opts, f'volume-fence-siblings-ceiling-{fault}', disk, members=(peer,),
              expect=('M2:mirror-ceiling-second-append-held',),
              cut_when=('M2:ublk-dsync-write-eio',))
         if read_only_case:
-            mode = opts.ordinary_ublk_siblings.removeprefix('mirror-ceiling-')
+            mode = 'readonly' if mounted else opts.ordinary_ublk_siblings.removeprefix('mirror-ceiling-')
             def digests():
                 result = []
                 for path in (disk, peer):
@@ -2239,11 +2242,17 @@ def main():
             print('both mirror member images unchanged', flush=True)
             if mode.endswith('-refusal'):
                 return
-        boot(opts, 'volume-fence-siblings-ceiling-repair-cut', disk, members=(peer,),
+            if mounted:
+                boot(opts, 'volume-fence-siblings-ceiling-mounted-readonly', disk, members=(peer,),
+                     expect=('M2:mirror-ceiling-mounted-readonly-exact-and-exported',))
+                if before != digests():
+                    raise SystemExit('read-only mounted import changed a mirror member')
+                print('both mounted mirror member images unchanged', flush=True)
+        boot(opts, f'volume-fence-siblings-ceiling-{owner}repair-cut', disk, members=(peer,),
              cut_when=('M2:mirror-ceiling-repair-sync-held',))
-        boot(opts, 'volume-fence-siblings-ceiling-reopen', disk, members=(peer,),
+        boot(opts, f'volume-fence-siblings-ceiling-{owner}reopen', disk, members=(peer,),
              expect=('M2:mirror-ceiling-cold-prior-exact', 'M2:mirror-ceiling-new-write-acked'))
-        boot(opts, 'volume-fence-siblings-ceiling-check-next', disk, members=(peer,),
+        boot(opts, f'volume-fence-siblings-ceiling-{owner}check-next', disk, members=(peer,),
              expect=('M2:mirror-ceiling-cold-successor-exact',))
         return
 

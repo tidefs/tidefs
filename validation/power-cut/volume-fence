@@ -1178,6 +1178,8 @@ startup-*)
     ;;
 siblings-ceiling-*)
     arm=${phase#siblings-ceiling-}
+    mounted_owner=no
+    case "$arm" in mounted-*) mounted_owner=yes; arm=${arm#mounted-};; esac
     scrub_peer=/dev/vdb
     [ -b "$scrub_peer" ]
     if [ "$arm" = fault ] || [ "$arm" = fault-readonly ]; then
@@ -1197,6 +1199,62 @@ siblings-ceiling-*)
         attach
         m2-consumer volume-sibling-write /dev/ublkb0 G
         kill -TERM "$owner"; wait "$owner"
+        if [ "$mounted_owner" = yes ]; then
+            mount_pool "$scrub_peer"
+            m2-consumer fuse-seed /mnt
+            tidefsctl pool export "$pool"
+            wait "$owner"
+        fi
+    fi
+    if [ "$mounted_owner" = yes ]; then
+        case "$arm" in
+            readonly|reopen|check-next)
+                if [ "$arm" = readonly ]; then
+                    mount_pool "$scrub_peer" --read-only
+                    m2-consumer fuse-first-readonly /mnt
+                    m2-consumer expect-erofs /mnt/refused
+                else
+                    mount_pool "$scrub_peer"
+                fi
+                # No device list: the client must use the existing FUSE owner.
+                tidefsctl block attach "$volume" --queue-depth 8 >/owner.log 2>&1 & client=$!
+                tries=0
+                until $bb grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /mount.log && [ -b /dev/ublkb0 ]; do
+                    kill -0 "$client"; kill -0 "$owner"
+                    tries=$((tries+1)); [ "$tries" -lt 400 ]; $bb sleep 0.05
+                done
+                case "$arm" in
+                    readonly)
+                        [ "$($bb cat /sys/class/block/ublkb0/ro)" = 1 ]
+                        m2-consumer volume-dsync-check /dev/ublkb0 fault
+                        m2-consumer expect-readonly-block /dev/ublkb0 ;;
+                    reopen)
+                        m2-consumer fuse-first-readonly /mnt
+                        m2-consumer volume-dsync-check /dev/ublkb0 fault
+                        echo M2:mirror-ceiling-cold-prior-exact
+                        m2-consumer fuse-verify /mnt
+                        m2-consumer volume-sibling-write /dev/ublkb0 N
+                        echo M2:mirror-ceiling-new-write-acked ;;
+                    check-next)
+                        m2-consumer fuse-reopen /mnt
+                        m2-consumer volume-sibling-check /dev/ublkb0 N
+                        echo M2:mirror-ceiling-cold-successor-exact ;;
+                esac
+                set -- /run/tidefs/pools/*/owner.sock
+                [ "$#" = 1 ]; [ -S "$1" ]; socket=$1
+                set -- /run/tidefs/import/*
+                [ "$#" = 1 ]; [ -f "$1" ]; claim=$1
+                kill -TERM "$client"; wait "$client" || [ "$?" = 143 ]
+                tries=0
+                while [ -e /dev/ublkb0 ] || [ -e /sys/class/ublk-char/ublkc0 ]; do
+                    kill -0 "$owner"; tries=$((tries+1)); [ "$tries" -lt 300 ]; $bb sleep 0.05
+                done
+                tidefsctl pool export "$pool"; wait "$owner"
+                [ ! -e "$claim" ]; [ ! -e "$socket" ]
+                if mounted; then exit 1; fi
+                echo "M2:mirror-ceiling-mounted-$arm-exact-and-exported"
+                exit 0 ;;
+        esac
     fi
     case "$arm" in
         readonly|readonly-refusal)
@@ -1239,8 +1297,14 @@ siblings-ceiling-*)
                 : > /stall-arm
                 m2-consumer volume-dsync /dev/ublkb0 fault >/dsync-result & writer=$!
             else
-                : > /stall-arm
-                tidefsctl block attach "$volume" --devices /dev/vda "$scrub_peer" --queue-depth 8 >/owner.log 2>&1 & owner=$!
+                if [ "$mounted_owner" = yes ]; then
+                    # Label activation can sync before repair. Arm on the marker instead.
+                    export TIDEFS_TEST_ARM_CEILING_SYNC=1
+                    tidefsctl pool import "$pool" --foreground --mountpoint /mnt --devices /dev/vda "$scrub_peer" >/mount.log 2>&1 & owner=$!
+                else
+                    : > /stall-arm
+                    tidefsctl block attach "$volume" --devices /dev/vda "$scrub_peer" --queue-depth 8 >/owner.log 2>&1 & owner=$!
+                fi
                 unset LD_PRELOAD
             fi
             tries=0
@@ -1250,6 +1314,7 @@ siblings-ceiling-*)
             done
             if [ "$arm" = repair-cut ]; then
                 [ ! -e /dev/ublkb0 ]
+                if mounted; then exit 1; fi
                 echo M2:mirror-ceiling-repair-sync-held
             else
                 [ ! -s /dsync-result ]

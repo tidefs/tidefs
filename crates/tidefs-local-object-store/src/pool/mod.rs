@@ -26682,7 +26682,7 @@ mod tests {
                 }).collect();
                 Pool::open_admitted(config.clone(), properties.clone(), &options, view, members)
             };
-            for view in [AdmittedPoolOpen::VolumeProbe, AdmittedPoolOpen::ReadOnly] {
+            for view in [AdmittedPoolOpen::VolumeProbe, AdmittedPoolOpen::MountAccessProbe, AdmittedPoolOpen::ReadOnly] {
                 let opened = admitted(view);
                 if !allowed {
                     assert_invalid_options_reason_contains(opened, reason);
@@ -26699,6 +26699,7 @@ mod tests {
                 assert_invalid_options_reason_contains(admitted(AdmittedPoolOpen::Writable), reason);
                 continue;
             }
+            assert_invalid_options_reason_contains(Pool::open_for_mount_access_probe(config.clone(), properties.clone(), &options), "markers conflict");
             assert_invalid_options_reason_contains(Pool::open_read_only_existing(config.clone(), properties.clone(), &options), "markers conflict");
             assert_invalid_options_reason_contains(Pool::open(config.clone(), properties.clone(), &options), "markers conflict");
             let mut recovered = admitted(AdmittedPoolOpen::Writable).unwrap();
