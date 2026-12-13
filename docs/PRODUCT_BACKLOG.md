@@ -40694,6 +40694,12 @@ Use the mounted ublk preparation credit and existing two-copy verifier. Hold a
 named volume's bottom map read while an unrelated FUSE file syncs. No change
 to the shared publisher, refill policy, or foreground worker ownership.
 
+**Taken — session 926a, matched sustained serial FLUSH after off-lock reads.**
+Backvalidate the ordinary named ublk path on the unchanged sustained
+OpenZFS fixture, including the existing whole-VM cuts and exact cold
+checks. Keep this separate from the held-map progress test and mounted
+mirror work.
+
 **Standalone serial mirror FLUSH verifies bounded predecessor maps outside the Pool lock.**
 On Linux, a sibling write synced during the held second bottom-node read
 at the 64 GiB split, both with and without early packing. The baseline
