@@ -22282,7 +22282,7 @@ fell back to replacement 1,530 times and refused no fills.
 After 1,024 overwrites, [owner probe time](../validation/mounted-ram-admission/README.md#reread-after-overwrites)
 fell in both build orders. Application time rose in both.
 
-**Open: fence cached data on the last close after unlink.**
+**Taken — session 1550, fence cached data on the last close after unlink.**
 `unlink_while_open_fences_data_only_on_last_close` still accepts the old
 generation after the last handle closes. This also fails on the full
 scan at `tidefs/tidefs@8a4540203`. Keep the open handle usable until then.
