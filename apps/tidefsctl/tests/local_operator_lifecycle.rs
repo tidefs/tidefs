@@ -1889,6 +1889,11 @@ fn offline_filesystem_destroy_keeps_member_writes_inside_the_claim() {
     fs::write(&witness, b"surviving file bytes").unwrap();
     File::open(&witness).unwrap().sync_all().unwrap();
     File::open(&pool.mount).unwrap().sync_all().unwrap();
+    let child_mount = work.path().join("child-mount");
+    fs::create_dir(&child_mount).unwrap();
+    json(ctl().args(["filesystem", "mount", &target("parent/child")]).arg(&child_mount));
+    let retained = format!("{}@retained", target("parent/child"));
+    success(ctl().args(["snapshot", "create", &retained]).output().unwrap());
     pool.export();
     assert!(pool.child.take().unwrap().wait().unwrap().success());
 
@@ -1917,6 +1922,7 @@ fn offline_filesystem_destroy_keeps_member_writes_inside_the_claim() {
     for (leaf, key, reason) in [
         ("missing", "42", "does not exist"),
         ("parent", "42", "recursive or live filesystem destruction"),
+        ("parent/child", "42", "recursive or live filesystem destruction"),
         ("victim", "43", "root authentication"),
     ] {
         let (output, trace) = run(leaf, &key.repeat(32));
@@ -1953,6 +1959,74 @@ fn offline_filesystem_destroy_keeps_member_writes_inside_the_claim() {
     }
     assert!(!rows.iter().any(|row| row["name"] == target("victim")), "{catalog}");
     pool.export();
+}
+
+#[test]
+fn offline_filesystem_destroy_does_not_require_a_default_root() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "named-destroy");
+    let member = &pool.member;
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let target = |name| format!("{}/{name}", pool.name);
+    for name in ["victim", "sibling", "parent", "parent/child"] {
+        json(ctl().args(["filesystem", "create", &target(name), "--devices"]).arg(member));
+    }
+    let destroy = |name| {
+        let mut command = ctl();
+        command.args(["filesystem", "destroy", &target(name), "--force", "--json", "--devices"])
+            .arg(member);
+        command
+    };
+    let list = || json(ctl().args(["filesystem", "list", "--pool", &pool.name, "--devices"]).arg(member));
+    let sibling_id = || {
+        json(ctl().args(["filesystem", "get", &target("sibling"), "identity.guid", "--devices"])
+            .arg(member))["value"].as_str().expect("sibling identity").to_owned()
+    };
+    let before = list();
+    let expected_sibling = sibling_id();
+    assert!(before["items"].as_array().unwrap().iter().any(|row| row["name"] == target("victim")));
+    let reply: Value = serde_json::from_slice(&success(destroy("victim").output().unwrap())).unwrap();
+    assert_eq!(reply["destroyed_entries"], 1, "{reply}");
+    assert_eq!(reply["admission"]["live_mount"], false, "{reply}");
+    let after = list();
+    let unaffected = |report: &Value| report["items"].as_array().unwrap().iter()
+        .filter(|row| row["name"] != target("victim")).cloned().collect::<Vec<_>>();
+    assert_eq!(after["items"], Value::Array(unaffected(&before)));
+    assert!(after["items"].as_array().unwrap().iter().all(|row| row["name"] != pool.name));
+    assert_eq!(sibling_id(), expected_sibling);
+
+    let state = || {
+        let file = File::open(member).unwrap();
+        let mtime = file.metadata().unwrap().modified().unwrap();
+        (blake3::Hasher::new().update_reader(file).unwrap().finalize(), mtime)
+    };
+    let unchanged = state();
+    let refuse = |output: Output, reason: &str| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["error"].as_str().unwrap().contains(reason), "{reply}");
+    };
+    refuse(destroy("victim").output().unwrap(), "does not exist");
+    refuse(destroy("parent").output().unwrap(), "recursive or live filesystem destruction");
+    refuse(destroy("sibling").env(KEY, "43".repeat(32)).output().unwrap(), "root authentication");
+    let members = std::slice::from_ref(member);
+    let entries = tidefs_pool_scan::scan_labels(members).unwrap();
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
+    tidefs_pool_import::with_exported_pool_inspection(
+        members, Path::new("/run/tidefs/import"), config.pool_uuid,
+        |_| {
+            let output = destroy("sibling").output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(reply["ok"], false, "{reply}");
+            assert_eq!(reply["owner_required"], true, "{reply}");
+        },
+    ).unwrap();
+    assert_eq!(state(), unchanged);
+    assert_eq!(list(), after);
+    assert_eq!(json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(member))["state"],
+        "EXPORTED");
 }
 
 #[test]

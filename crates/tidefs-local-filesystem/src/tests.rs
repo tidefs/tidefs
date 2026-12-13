@@ -18246,3 +18246,32 @@ fn adjacent_grants_preserve_each_commit_group_through_reopen_and_spend() {
     drop(fs);
     cleanup(&root);
 }
+
+#[test]
+fn detached_filesystem_destroy_refuses_a_selected_intent_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = RootAuthenticationKey::demo_key();
+    let mut fs = LocalFileSystem::open_with_root_authentication_key(dir.path(), options(), key)
+        .expect("open filesystem");
+    let id = DatasetId::from_bytes([0x83; 16]);
+    let initial = fs.create_filesystem_dataset(
+        "detached", id, Vec::new(), DatasetFlags::NONE, SyncGuarantee::default(),
+    ).expect("create detached filesystem");
+    check_detached_filesystem_destroy(fs.pool_runtime(), id, key).expect("admit clean target");
+    let (_, root) = recovery::load_canonical_committed_state_for_dataset(fs.pool_runtime(), id, key)
+        .expect("load detached root");
+    let raw = fs.store.pool_mut().raw_primary_store_mut();
+    let mut log = IntentLog::load_for_dataset(raw, id).expect("load detached intent log");
+    assert!(log.append(raw, IntentLogEntryKind::PressureFallback,
+        IntentLogRootAnchor::from_committed_root_summary(&root.summary()), 0,
+    ).expect("stage detached intent"));
+    log.flush_and_sync(raw).expect("persist detached intent head");
+    let before = fs.store.pool().raw_member_next_records();
+    assert!(matches!(check_detached_filesystem_destroy(fs.pool_runtime(), id, key),
+        Err(FileSystemError::CorruptState {
+            reason: "offline filesystem destroy requires an empty intent log and orphan index; recover the target first",
+        })
+    ));
+    assert_eq!(fs.store.pool().raw_member_next_records(), before);
+    assert_eq!(fs.pool_runtime().dataset_root(id), Some(&initial));
+}
