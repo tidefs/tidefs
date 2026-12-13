@@ -7636,39 +7636,21 @@ impl PoolDatasetOwner {
         )
     }
 
+    /// Audit the selected typed root of the mounted filesystem without repair.
+    /// Unselected raw slots and retained snapshots are not live roots.
     pub fn recovery_audit(&mut self) -> Result<RecoveryAuditReport> {
-        let root_authentication_key = self.filesystem.root_authentication_key;
-        let recovery_policy = self.filesystem.recovery_policy;
         let dataset_id = DatasetId::from_bytes(self.filesystem.mounted_dataset_id);
-        if dataset_id != tidefs_pool_runtime::ROOT_DATASET_ID {
-            return audit_recovery_canonical_dataset(
-                &mut self.store,
-                dataset_id,
-                root_authentication_key,
-            );
-        }
-        let mut authority = MountedOpenRecoveryAuthority::raw_only_for_dataset(
-            self.store.pool_mut(),
+        audit_recovery_canonical_dataset(
+            &mut self.store,
             dataset_id,
-            root_authentication_key,
-            recovery_policy,
-        );
-        authority.recovery_audit()
+            self.filesystem.root_authentication_key,
+        )
     }
 
-    /// Audit committed roots through current Pool placement authority.
-    ///
-    /// This is an internal correctness gate for mounted operations that make
-    /// authorization decisions from root contents. Public recovery diagnostics
-    /// intentionally retain their raw repair-store scope until #2377.
+    /// Include retained snapshot roots for mounted replication decisions.
     #[cfg(feature = "replication-io")]
     pub(crate) fn recovery_audit_pool_authority(&mut self) -> Result<RecoveryAuditReport> {
-        let id = DatasetId::from_bytes(self.mounted_dataset_id());
-        let mut report = audit_recovery_canonical_dataset(
-            &mut self.store,
-            id,
-            self.filesystem.root_authentication_key,
-        )?;
+        let mut report = self.recovery_audit()?;
         report.valid_committed_roots =
             roots_with_snapshot_roots(report.valid_committed_roots, &self.filesystem.state);
         Ok(report)
