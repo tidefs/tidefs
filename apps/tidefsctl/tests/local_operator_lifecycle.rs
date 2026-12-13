@@ -1470,6 +1470,54 @@ fn offline_strategy_edits_the_selected_named_filesystem_without_bootstrapping_ro
 }
 
 #[test]
+fn offline_filesystem_upgrade_targets_a_named_only_pool() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "filesys-named-upgrade");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let target = |name| format!("{}/{name}", pool.name);
+    for name in ["selected", "sibling"] {
+        json(ctl().args(["filesystem", "create", &target(name), "--devices"]).arg(&pool.member));
+    }
+    let feature_command = |operation, name| {
+        let mut command = ctl();
+        command.args(["filesystem", operation, &target(name), "--devices"])
+            .arg(&pool.member);
+        command
+    };
+    let upgrade = || feature_command("upgrade", "selected");
+    let updated = success(upgrade().output().unwrap());
+    assert!(String::from_utf8_lossy(&updated).contains("upgrade complete"), "{updated:?}");
+    let list = |name| feature_command("set-strategy", name).arg("--list").output().unwrap();
+    let selected = success(list("selected"));
+    assert!(String::from_utf8_lossy(&selected).contains("org.tidefs:posix_acl"), "{selected:?}");
+    assert_eq!(success(list("sibling")), b"filesystem 'sibling' has no feature flags enabled\n");
+    let refused = |output: Output, reason: &str| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
+    };
+    refused(list("root"), "existing canonical filesystem root");
+    let digest = || {
+        blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize()
+    };
+    let before = digest();
+    refused(upgrade().env(KEY, "43".repeat(32)).output().unwrap(), "authentication");
+    let members = std::slice::from_ref(&pool.member);
+    let entries = tidefs_pool_scan::scan_labels(members).unwrap();
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
+    tidefs_pool_import::with_exported_pool_inspection(
+        members, Path::new("/run/tidefs/import"), config.pool_uuid,
+        |_| refused(upgrade().output().unwrap(), "no reachable live owner interface"),
+    ).unwrap();
+    assert_eq!(digest(), before);
+    assert_eq!(success(list("selected")), selected);
+    let reopened = success(upgrade().output().unwrap());
+    assert!(String::from_utf8_lossy(&reopened).contains("are already enabled"), "{reopened:?}");
+    assert_eq!(json(ctl().args(["pool", "status", &pool.name, "--devices"]).arg(&pool.member))["state"],
+        "EXPORTED");
+}
+
+#[test]
 fn offline_filesystem_upgrade_holds_the_exact_claim_and_requires_an_existing_root() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "filesys-upgrade-claim");
@@ -1489,14 +1537,12 @@ fn offline_filesystem_upgrade_holds_the_exact_claim_and_requires_an_existing_roo
         assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
     };
     let before = digest();
-    refused(upgrade("missing", &key), "existing canonical filesystem root");
+    refused(upgrade("root", &key), "existing canonical filesystem root");
     assert_eq!(digest(), before);
     success(ctl().args(["pool", "set", &pool.name, "perf.write-workers=2", "--devices"])
         .arg(&pool.member).output().unwrap());
-    success(ctl().args(["filesystem", "create", &format!("{}/named", pool.name), "--devices"])
-        .arg(&pool.member).output().unwrap());
     let before = digest();
-    refused(upgrade("named", &key), "mounted owner");
+    refused(upgrade("missing", &key), "absent from the canonical catalog");
     refused(upgrade("root", &"43".repeat(32)), "authentication");
     let members = std::slice::from_ref(&pool.member);
     let entries = tidefs_pool_scan::scan_labels(members).unwrap();
