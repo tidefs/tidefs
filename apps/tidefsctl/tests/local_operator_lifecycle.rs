@@ -9471,7 +9471,8 @@ fn explicit_dataset_commands_refuse_disagreeing_labels_before_owner_routing() {
     use tidefs_types_pool_label_core::{
         decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
         decode_topology_roster_v1, encode_label_with_all_extensions, seal_label_with_all_extensions,
-        features, DeviceClass, PoolLabelV1, PoolState, POOL_LABEL_SIZE,
+        features, DeviceClass, DeviceLayoutV1Bytes, PoolLabelV1, PoolLifecycleKindV1,
+        PoolLifecycleRecordV1, PoolState, POOL_LABEL_SIZE,
     };
 
     let work = tempfile::tempdir().unwrap();
@@ -9493,15 +9494,16 @@ fn explicit_dataset_commands_refuse_disagreeing_labels_before_owner_routing() {
     });
     let lifecycle = decode_pool_lifecycle_v1(&second).unwrap();
     let file = File::options().read(true).write(true).open(&copies[1]).unwrap();
-    let write_second_label = |label| {
-        let label = seal_label_with_all_extensions(label, layout.as_ref(), roster.as_deref(), lifecycle).unwrap();
+    let write_label = |file: &File, label, layout: Option<&DeviceLayoutV1Bytes>, roster: Option<&[[u8; 16]]>, lifecycle| {
+        let label = seal_label_with_all_extensions(label, layout, roster, lifecycle).unwrap();
         let mut changed = vec![0; POOL_LABEL_SIZE];
-        encode_label_with_all_extensions(&label, layout.as_ref(), roster.as_deref(), lifecycle, &mut changed).unwrap();
+        encode_label_with_all_extensions(&label, layout, roster, lifecycle, &mut changed).unwrap();
         for offset in [0, file.metadata().unwrap().len() - POOL_LABEL_SIZE as u64] {
             file.write_all_at(&changed, offset).unwrap();
         }
         file.sync_all().unwrap();
     };
+    let write_second_label = |label| write_label(&file, label, layout.as_ref(), roster.as_deref(), lifecycle);
 
     json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).args(members));
     let claim = Path::new("/run/tidefs/import").join(
@@ -9552,9 +9554,28 @@ fn explicit_dataset_commands_refuse_disagreeing_labels_before_owner_routing() {
     write_second_label(PoolLabelV1 { device_class: DeviceClass::Ssd, ..label.clone() });
     refuse("device_class", copied);
     assert_eq!(label.pool_state, PoolState::Exported);
-    write_second_label(PoolLabelV1 { pool_state: PoolState::Active, ..label });
+    write_second_label(PoolLabelV1 { pool_state: PoolState::Active, ..label.clone() });
     refuse("pool_state", copied);
     refuse("pool_state", [copied[1], copied[0]]);
+    // Lifecycle records require a roster. Give both detached labels the
+    // same ordered roster and vary only the sequence of the clear record.
+    let first_file = File::options().read(true).write(true).open(&copies[0]).unwrap();
+    let mut first_bytes = vec![0; POOL_LABEL_SIZE];
+    first_file.read_exact_at(&mut first_bytes, 0).unwrap();
+    let first_label = decode_label(&first_bytes).unwrap();
+    let first_layout = decode_device_layout_v1_bytes(&first_bytes).unwrap();
+    let mut roster = [[0; 16]; 2];
+    roster[first_label.device_index as usize] = first_label.device_guid;
+    roster[label.device_index as usize] = label.device_guid;
+    let cleared = |sequence, generation| {
+        Some(PoolLifecycleRecordV1::new(sequence, generation, PoolLifecycleKindV1::Clear, &[]).unwrap())
+    };
+    let first_clear = cleared(1, first_label.topology_generation);
+    let second_clear = cleared(2, label.topology_generation);
+    write_label(&first_file, first_label, first_layout.as_ref(), Some(&roster), first_clear);
+    write_label(&file, label, layout.as_ref(), Some(&roster), second_clear);
+    refuse("pool_lifecycle_v1", copied);
+    refuse("pool_lifecycle_v1", [copied[1], copied[0]]);
     json(create().args(["--devices"]).args(members));
     let exact = json(list().args(["--devices"]).args(members));
     assert!(exact["items"].as_array().unwrap().iter().any(|row| row["name"] == volume));
