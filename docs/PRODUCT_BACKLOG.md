@@ -10467,6 +10467,15 @@ not authenticate maps or reserve capacity.
 
 ### Local filesystem: repeat the source-tree gate
 
+**Linux 7.3.8 default FUSE extraction.** The
+[full-archive diagnosis](../validation/source-tree-slice/linux-7.3.8-close-profile.md)
+measured 446 s for all 102,395 paths and verified the complete live tree
+twice. A separate trace spent 152 s in about 96,000 member sync calls
+inside ordinary close, and 91 s in WRITE callbacks, almost all on CPU.
+Prioritize the new-file close path and WRITE CPU on this workload. The
+operator's missing-directory failure did not reproduce on the fresh
+Pool. Export refused after detach, so no recovery gate passed.
+
 **Taken — session three, wide directory and multi-GiB mounted scale:** use
 ordinary Linux FUSE on a fresh raw loop member. Measure 200,000 entries in
 one directory plus at least 2 GiB of exact file data against same-host
