@@ -2656,9 +2656,13 @@ the claim. On adjacent windows, listing returned the root and integrity
 passed. Neither command changed the backing image in any case. The FUSE
 reopen returned the exact synced file, and the fixture detached its loops.
 
-**Taken — snajpagent bb61, offline Pool status on Linux loop ranges.**
-Check selected member ranges under the offline status claim without opening
-the Store. Preserve label discovery, live routing, and degraded reporting.
+**Offline Pool status checks the opened member ranges.** The previous
+`pool status --devices` reported `ONLINE` for two valid labels on overlapping
+Linux loop ranges. The [loop fixture](../validation/loop-import-overlap/README.md)
+on Linux `6.8.0-147-generic` now sees refusal for overlap, `ONLINE` on adjacent
+ranges, and `DEGRADED` when only one mirror member is supplied. Image bytes
+and discovery results stay unchanged. A live read-only owner still holds
+the import claim when its endpoint is hidden. Status does not open the Store.
 
 **Offline snapshot listing no longer activates exported members.** The old
 `snapshot list --devices` changed a fresh member even with no snapshots. The
