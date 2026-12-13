@@ -1182,3 +1182,19 @@ Theorem cross_leaf_scatter_keeps_destinations
   boundary + right_start - request = boundary - request + right_start /\
   (boundary - request + right_start) + right_len <= stop - request.
 Proof. lia. Qed.
+
+(* The short contiguous path keeps priority. A guarded caller cannot
+   substitute a scatter result when its original plan declines. *)
+Definition short_cross_leaf_read {Reply : Type} (standalone : bool)
+    (contiguous scatter : option Reply) :=
+  match contiguous with
+  | Some reply => Some reply
+  | None => if standalone then scatter else None
+  end.
+
+Theorem short_cross_leaf_read_preserves_precedence {Reply : Type} standalone
+    (contiguous scatter : option Reply) reply :
+  short_cross_leaf_read standalone contiguous scatter = Some reply ->
+  contiguous = Some reply \/
+  (contiguous = None /\ standalone = true /\ scatter = Some reply).
+Proof. destruct contiguous, standalone; cbn [short_cross_leaf_read]; intuition congruence. Qed.

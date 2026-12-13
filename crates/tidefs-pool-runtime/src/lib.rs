@@ -4531,49 +4531,51 @@ impl<'a> ResolvedVolumeMapRead<'a> {
         let large = self.len > volume_ranges::PAYLOAD_BLOCKS * volume_ranges::BLOCK;
         if first_len != self.len {
             let right_len = self.len - first_len;
-            if large {
-                if !defer_pair_receipt { return Ok(None); }
-                let left = left.as_ref().map_or(&[][..], |(_, spans)| {
-                    overlapping_volume_spans(spans, self.within, VOLUME_CHUNK_SIZE)
-                });
-                let right = right.as_ref().map_or(&[][..], |(_, spans)| {
-                    overlapping_volume_spans(spans, 0, right_len)
-                });
-                if left.is_empty() && right.is_empty() {
-                    return Ok(Some(LocalExportBlockRead::Complete(vec![0; self.len])));
-                }
-                let range = self.within..self.within + self.len;
-                let read = match (left, right) {
-                    ([left], [right]) => self.volume.prepare_padded_pair(
-                        pool, range, [left, right], [0, VOLUME_CHUNK_SIZE],
+            if !large {
+                let read = match (&left, &right) {
+                    (Some((_, left)), Some((_, right))) => self.volume.prepare_two_leaf_payload(
+                        pool, self.within, right_len, [left, right], [None, None], defer_pair_receipt,
                     )?,
-                    ([left, right], []) => self.volume.prepare_padded_pair(
-                        pool, range, [left, right], [0; 2],
+                    (Some((_, left)), None) => self.volume.prepare_single_padded_payload(
+                        pool, left, self.within, first_len, ReadPadding { before: 0, after: right_len },
                     )?,
-                    ([], [left, right]) => self.volume.prepare_padded_pair(
-                        pool, range, [left, right], [VOLUME_CHUNK_SIZE; 2],
+                    (None, Some((_, right))) => self.volume.prepare_single_padded_payload(
+                        pool, right, 0, right_len, ReadPadding { before: first_len, after: 0 },
                     )?,
-                    ([span], []) => self.volume.prepare_padded_span(pool, range, span, 0)?,
-                    ([], [span]) => self.volume.prepare_padded_span(pool, range, span, VOLUME_CHUNK_SIZE)?,
-                    _ => self.volume.prepare_scattered_spans(
-                        pool, range,
-                        left.iter().map(|span| (span, 0))
-                            .chain(right.iter().map(|span| (span, VOLUME_CHUNK_SIZE))),
-                    )?,
+                    (None, None) => None,
                 };
-                return Ok(read.map(LocalExportBlockRead::Detached));
+                if read.is_some() || !defer_pair_receipt {
+                    return Ok(read.map(LocalExportBlockRead::Detached));
+                }
             }
+            if !defer_pair_receipt { return Ok(None); }
+            let left = left.as_ref().map_or(&[][..], |(_, spans)| {
+                overlapping_volume_spans(spans, self.within, VOLUME_CHUNK_SIZE)
+            });
+            let right = right.as_ref().map_or(&[][..], |(_, spans)| {
+                overlapping_volume_spans(spans, 0, right_len)
+            });
+            if left.is_empty() && right.is_empty() {
+                return Ok(Some(LocalExportBlockRead::Complete(vec![0; self.len])));
+            }
+            let range = self.within..self.within + self.len;
             let read = match (left, right) {
-                (Some((_, left)), Some((_, right))) => self.volume.prepare_two_leaf_payload(
-                    pool, self.within, right_len, [&left, &right], [None, None], defer_pair_receipt,
+                ([left], [right]) => self.volume.prepare_padded_pair(
+                    pool, range, [left, right], [0, VOLUME_CHUNK_SIZE],
                 )?,
-                (Some((_, left)), None) => self.volume.prepare_single_padded_payload(
-                    pool, &left, self.within, first_len, ReadPadding { before: 0, after: right_len },
+                ([left, right], []) => self.volume.prepare_padded_pair(
+                    pool, range, [left, right], [0; 2],
                 )?,
-                (None, Some((_, right))) => self.volume.prepare_single_padded_payload(
-                    pool, &right, 0, right_len, ReadPadding { before: first_len, after: 0 },
+                ([], [left, right]) => self.volume.prepare_padded_pair(
+                    pool, range, [left, right], [VOLUME_CHUNK_SIZE; 2],
                 )?,
-                (None, None) => return Ok(None),
+                ([span], []) => self.volume.prepare_padded_span(pool, range, span, 0)?,
+                ([], [span]) => self.volume.prepare_padded_span(pool, range, span, VOLUME_CHUNK_SIZE)?,
+                _ => self.volume.prepare_scattered_spans(
+                    pool, range,
+                    left.iter().map(|span| (span, 0))
+                        .chain(right.iter().map(|span| (span, VOLUME_CHUNK_SIZE))),
+                )?,
             };
             return Ok(read.map(LocalExportBlockRead::Detached));
         }
@@ -11880,10 +11882,13 @@ mod tests {
         volume.flush(&mut pool).unwrap();
         assert_eq!(volume.root.geometry.map_level(), PreparedMemberNodeWalk::MAX_PATH_LEVEL);
         assert!(volume.prepare_volume_map_read(&pool, 3, 1, false).unwrap().is_none());
-        // No allocation covers the end of the first leaf. Keep this shape guarded.
+        // No allocation covers either half; the verified map proves the hole.
         let missing = volume.prepare_volume_map_read(&pool, u64::from(BLOCKS) - 1, 2, true)
             .unwrap().unwrap().read().unwrap();
-        assert!(missing.finish(&pool, true).unwrap().is_none());
+        let Some(LocalExportBlockRead::Complete(bytes)) = missing.finish(&pool, true).unwrap() else {
+            panic!("expected a verified cross-leaf hole");
+        };
+        assert_eq!(bytes, vec![0; 2 * BLOCK]);
         let map = volume.prepare_volume_map_read(&pool, 3, 1, true).unwrap().unwrap().read().unwrap();
         assert_eq!(map.interior.iter().flatten().count(), usize::from(PreparedMemberNodeWalk::MAX_PATH_LEVEL));
         let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
@@ -12166,6 +12171,41 @@ mod tests {
             let map = volume.prepare_volume_map_read(&pool, start, count, true)
                 .unwrap().unwrap().read().unwrap();
             assert!(map.finish(&pool, true).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn prepared_volume_read_short_cross_leaf_scatter_follows_contiguous_plan() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let boundary = u64::from(BLOCKS);
+        let start = boundary - 6;
+        volume.write_blocks(&pool, start, &[7; BLOCK]).unwrap();
+        volume.write_blocks(&pool, boundary - 1, &[8; BLOCK]).unwrap();
+        volume.write_blocks(&pool, boundary, &[9; 5 * BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        let map = volume.prepare_volume_map_read(&pool, boundary - 1, 2, true)
+            .unwrap().unwrap().read().unwrap();
+        let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+            panic!("expected the contiguous plan to keep priority");
+        };
+        assert!(matches!(read.read.output, VolumeReadOutput::Range { .. }));
+        assert_eq!(read.read().unwrap().unwrap(), [[8; BLOCK], [9; BLOCK]].concat());
+
+        for standalone in [false, true] {
+            let map = volume.prepare_volume_map_read(&pool, start, 12, true)
+                .unwrap().unwrap().read().unwrap();
+            match (standalone, map.finish(&pool, standalone).unwrap()) {
+                (false, None) => {},
+                (true, Some(LocalExportBlockRead::Detached(read))) => {
+                    assert!(matches!(read.read.output, VolumeReadOutput::Scatter { .. }));
+                    assert_eq!(read.read().unwrap().unwrap(), volume.read_blocks(&pool, start, 12).unwrap());
+                }
+                _ => panic!("only standalone may use the short scatter plan"),
+            }
         }
     }
 
