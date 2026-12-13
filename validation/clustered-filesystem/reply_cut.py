@@ -35,6 +35,28 @@ class ObservationStreams:
         self.accepted = 0
         self.close_once = set()
         self.closed_until = 0
+        self.prefix = {}
+        self.truncated = Event()
+
+    def truncate_after(self, size, refuse=()):
+        # Only a connection already open when the application makes its
+        # call can trigger the cut. Optionally refuse the next sweep.
+        with self.lock:
+            self.truncated.clear()
+            self.prefix = dict.fromkeys(self.live, size)
+            self.close_once = set(refuse)
+            return self.accepted
+
+    def split_at(self, conn, size):
+        with self.lock:
+            left = self.prefix.get(conn)
+            if left is None:
+                return None
+            if size <= left:
+                self.prefix[conn] -= size
+                return None
+            self.prefix.clear()
+            return left
 
     @contextmanager
     def interrupt(self, slots, seconds=0):
@@ -64,6 +86,7 @@ class ObservationStreams:
     def discard(self, conn):
         with self.lock:
             self.live.discard(conn)
+            self.prefix.pop(conn, None)
 
     def count(self):
         with self.lock:
@@ -151,6 +174,12 @@ class Exchange(BaseRequestHandler):
                 def download():
                     dropped = 0
                     while data := server.recv(16384):
+                        if stream is not None:
+                            prefix = stream.split_at(client, len(data))
+                            if prefix is not None:
+                                client.sendall(data[:prefix])
+                                stream.truncated.set()
+                                break
                         if selected and protected.is_set() and relay.cutting.is_set():
                             dropped += len(data)
                         else:

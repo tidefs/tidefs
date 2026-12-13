@@ -41609,10 +41609,11 @@ file’s descriptor and a truncate after all three voters restarted changed
 only that inode and its hard link. A second holder verified both files.
 This covers two moves to vacant names, not replacement of an open inode.
 
-**Taken — session 6952, lost clustered FUSE read replies.**
-Check an in-flight reply loss on a warm observation connection. Compare
-a retained descriptor and fresh lookup through the mounted carrier in
-`validation/clustered-filesystem`. Check recovery and minority refusal.
+**Clustered FUSE partial read replies.** In the [mounted tests](../validation/clustered-filesystem/README.md#partial-observation-replies),
+the holder reconnected after a partial reply and returned the exact
+range or `ENOENT` for a missing name. When all three reconnects failed,
+`pread` returned `EIO`. The next read on the same descriptor succeeded.
+With one voter, both existing and missing names returned `EIO`.
 
 **Clustered FUSE lost ticket and withdrawal replies.** The [mounted test](../validation/clustered-filesystem/README.md#withdraw-without-a-ticket)
 withheld the first ticket and the first withdrawal confirmation. The

@@ -195,12 +195,27 @@ an empty list or a fence receipt; a stale attempt never names a holder.
 Use a new empty work directory for each run. These controls are only for the
 isolated test namespace, not service configuration.
 
-Add `--observe-stream` to count holder-to-voter TLS connections across 64
-verified reads on one file descriptor. The relay closes the warm stream
-and the next read must reconnect and return the same bytes. An idle
-stream must also rotate; the workload then proceeds through the existing
-minority, cold restart, and handback checks. The relay never terminates TLS. The framed observation protocol
-uses `tidefs-filesystem-observe/2`. Deploy the holder and all voters from
+<a id="partial-observation-replies"></a>
+**Partial observation replies.** Add `--observe-stream` to count TLS
+connections across 64 verified reads on one descriptor. The holder must
+reconnect after a disconnect or idle expiry. The relay then cuts replies
+on connections already open when each call starts:
+
+- After 256 encrypted bytes of a read reply, `pread` must reconnect once
+  and return exactly 321 bytes starting at offset 17.
+- After 32 encrypted bytes of a lookup reply, `stat` must reconnect once
+  and return `ENOENT` for the missing name.
+- After another partial read reply, the relay refuses a reconnect to
+  each voter. The read must return `EIO`, not a short count or EOF. The
+  next read on that descriptor must return the full range.
+
+With only one voter, the retained descriptor and lookups of both existing
+and missing names must return `EIO`. Six runs with three voter processes
+on one Linux VM passed these checks, cold recovery and grant return.
+The runs covered rename, overwrite, resize and `--observe-window`.
+
+The relay never terminates TLS. The framed observation protocol uses
+`tidefs-filesystem-observe/2`. Deploy the holder and all voters from
 the same package; the older EOF-delimited observation protocol is not
 negotiated. The on-disk format and mutation protocol are unchanged.
 

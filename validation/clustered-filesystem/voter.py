@@ -1770,6 +1770,29 @@ def main():
                         'an idle stream failed to rotate')
                 print(f'64 verified reads used {new_connections} new TLS connections; disconnect and idle expiry recovered', flush=True)
 
+                # The relay counts protected bytes after a successful call,
+                # independent of TCP chunk boundaries. A retry must not
+                # splice the old prefix into the new observation.
+                before = streams.truncate_after(256)
+                require(os.pread(opened.fileno(), 321, 17) == DATA[17:338],
+                        'short or stale read after a partial reply')
+                require(streams.truncated.is_set() and streams.count() == before + 1,
+                        'partial read reply did not trigger one fresh connection')
+                before = streams.truncate_after(32)
+                fail_with(errno.ENOENT, lambda: os.stat(mount / 'never-created'),
+                          'fresh lookup found an absent name after a partial reply')
+                require(streams.truncated.is_set() and streams.count() == before + 1,
+                        'partial lookup reply did not trigger one fresh connection')
+                before = streams.truncate_after(256, refuse=SLOTS)
+                fail_with(errno.EIO, lambda: os.pread(opened.fileno(), 321, 17),
+                          'read returned data or EOF without a complete reply')
+                require(streams.truncated.is_set() and streams.interrupted_all()
+                        and streams.count() == before + len(SLOTS), 'expected one failed reconnect per voter')
+                require(os.pread(opened.fileno(), 321, 17) == DATA[17:338],
+                        'retained descriptor failed to recover after the interrupted sweep')
+                print('partial replies: range and lookup reconnected; failed sweep returned EIO and the next read recovered',
+                      flush=True)
+
             if args.overwrite:
                 fail_with(errno.EFBIG, lambda: os.pwrite(opened.fileno(), b'x', 4032),
                           'out-of-range overwrite was admitted')
@@ -2042,6 +2065,9 @@ def main():
                 require(exc.errno == errno.EIO, f'minority read returned {exc}')
             else:
                 raise RuntimeError('minority served a retained FD')
+            if streams is not None:
+                fail_with(errno.EIO, lambda: os.stat(mount / dest), 'minority confirmed an existing name')
+                fail_with(errno.EIO, lambda: os.stat(mount / 'never-created'), 'minority confirmed an absent name')
             if args.reply_cut == 'syncfs':
                 fail_with(errno.EIO, lambda: syncfs(opened.fileno()), 'minority acknowledged syncfs')
             if writable:
