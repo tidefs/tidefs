@@ -22742,9 +22742,16 @@ sources returned their grants. This validates the fixed-slot handoff in
 this fixture, not latency isolation, a package release, or parity. No
 runtime changes landed.
 
-**Taken — Pool cache delivery:** check whether a replacement majority reports
-the same experimental peer RAM charge after the promoted voter reopens its
-journal. Use the existing drained replacement and live ublk reader.
+The experimental peer RAM status test (`tidefs/tidefs@1217c0d6f`) kept a
+Linux ublk reader attached after a drained voter replacement and restarted
+the promoted voter on its original journal. The writer and operator saw
+the same exact 128 KiB allowance before and after restart, then zero after
+the reader drained and committed its return. While only one voter was
+available, status returned `unknown` without accounting fields and the
+direct read returned EIO without changing its buffer. With zero slots,
+the repeat fetched over RXE before and after the restart; with one slot,
+both repeats used RAM. The delegation proof audit passed. This does not
+qualify live grants across membership change or release the cap.
 
 The drained voter replacement test found that pair lookup rejected the
 promoted service slot before the reader could serve its device, even
