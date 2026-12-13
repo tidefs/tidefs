@@ -36249,6 +36249,17 @@ The verifier is not a native mount: it does not apply the authenticated
 inventory omissions or establish custody of their ranges. Native
 admission and the equal-durability performance baseline are still open.
 
+The next private candidate applies the shared page fences and omission
+checks on Pool import. Only the exact, sole current inventory lifetime
+may be omitted; all historical lifetimes and replay ranges stay covered.
+The standalone verifier checked eight actual omissions and 19 other
+retained serial lifetimes in each profile. Both mounted capacity and
+one-byte damage gates passed again. Rocq checked the range and omission
+rules, not the Rust or Linux I/O. Source and logs:
+`44725a9830665fc06337e04109ced59f5bd6bbf734cc69aeaf305c4e73334f3b`.
+The authorized VM lacks its matching kernel headers and Rust 1.91.1;
+the header fetch failed on DNS. Native admission has not run.
+
 **Taken — session three, preserve first fill with detached body placement.**
 On stock `2e8ed2e8c`, both 256 MiB first fills accepted 257,556,480
 bytes and 61 complete files. Each profile completed two overlapping named
