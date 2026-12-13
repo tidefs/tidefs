@@ -9072,7 +9072,7 @@ mod tests {
 
     #[test]
     fn planned_mounted_two_paths_reject_replaced_second_branch() {
-        for (root_level, split_level) in [(1, 1), (2, 2), (3, 3), (4, 2), (5, 1)] {
+        for (root_level, split_level) in [(1, 1), (2, 2), (3, 3), (4, 2), (5, 1), (5, 2)] {
             check_replaced_second_branch(root_level, split_level);
         }
     }
@@ -9146,7 +9146,16 @@ mod tests {
             volume.flush(&mut pool).unwrap();
             let write = ClassifiedVolumeWrite::classify(&[2; 2 * BLOCK]);
             let pair = volume.plan_local_write(start, write);
-            assert!(matches!(pair.pin_fresh_leaves(&pool).unwrap(), LocalVolumeLeafAdmission::Guarded(_)));
+            match pair.pin_fresh_leaves(&pool).unwrap() {
+                LocalVolumeLeafAdmission::Pinned(pinned) => {
+                    assert_eq!(split, 2);
+                    let read = pinned.read();
+                    let path = read.verified.as_ref().unwrap();
+                    assert_eq!(path.branches.iter().flatten().count(), 7);
+                    assert!(!read.finish(&pool).unwrap().can_capture_fresh_leaves());
+                }
+                LocalVolumeLeafAdmission::Guarded(_) => assert!(split > 2),
+            }
             let pair = volume.plan_local_write(start, write);
             let LocalVolumeLeafAdmission::Pinned(pinned) = pair.pin_standalone_fresh_leaves(&pool).unwrap()
             else { panic!("expected a pinned standalone path at split {split}"); };
