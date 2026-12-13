@@ -7531,11 +7531,24 @@ Opens for write, packed inode edits and native performance are outside this
 check. Guest b851 candidate `m3-native-alias-unlink-candidate.Uv7t6U`
 manifest: `49332e1713730b263f5c1f3d17c58b2dd97c5c5d19428f2ab42662a0f5c39b5a`.
 
-**Taken — session b851, signed package for native alias removal.**
-Build `tidefs/tidefs@2076d7804`, install the signed closure into an empty
-network-isolated store, and run the unlink, final-link, hard-link and rename
-cases with the receiver's own binaries. Retain the signed bundle separately
-from the already-tested module and older userspace package.
+**Signed install verifies native alias removal.** The exact
+`tidefs/tidefs@2076d7804` bundle installed into an empty, network-isolated
+Nix store with 28 closure paths and Linux 7.3.8. The receiver refused eight
+invalid transfers, including signed bundles with a false closure or swapped
+native modules. It used its own kernel, modules, and CLI to repeat all 64
+unlink, 44 hard-link and 44 cross-directory rename boots. An intact alias
+removal recovered the exact surviving binding; recovery refused a damaged
+prepare without modifying the member. The installed VFS module matched the
+candidate digest. The installed smoke also passed the VM power-cut and
+corruption rehearsal, ordinary FUSE/native VFS handoff, and native block
+mixed-height recovery. These checks do not qualify physical power loss or
+native performance.
+
+Guest b851 `m3-offline-alias-unlink.xr9DTb` retains the signed bundle
+and evidence. Archive (72,213,001 bytes) SHA-256:
+`c4160a56e7c4e796ab806599ffa893b8feca1c301c20765dd72ab8b4b593e5f6`.
+Evidence manifest SHA-256:
+`d6900703cdbf99197f3954b7cc13f17eba7c368d0c2d266d2b56b066afcf8b82`.
 
 **Native `generic/001` correctness restored after cross-directory rename.**
 The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the
