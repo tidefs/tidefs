@@ -621,6 +621,13 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
     },
     #[cfg(all(feature = "block-volume", target_os = "linux"))]
     CommandSurface {
+        path: "block local-packs",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::LiveOwner,
+        summary: "observe or manage sealed local packs on the original named ublk attachment",
+    },
+    #[cfg(all(feature = "block-volume", target_os = "linux"))]
+    CommandSurface {
         path: "block reclaim",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::LiveOwner,

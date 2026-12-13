@@ -296,6 +296,7 @@ The claims gate checks the exact registry/admission table below against
 | `block guest` | `public-operator` | `offline-discovery-or-import-input` | `local-only` | `visible` | serve one ordinary local Pool volume to a private local VMM socket |
 | `block guest-read-only` | `public-operator` | `offline-discovery-or-import-input` | `local-only` | `visible` | serve one verified read-only volume from an explicit member to a private local VMM socket |
 | `block guest-writable` | `public-operator` | `offline-discovery-or-import-input` | `local-only` | `visible` | serve an exclusively owned canonical volume to a private local VMM socket |
+| `block local-packs` | `public-operator` | `live-owner` | `local-only` | `visible` | observe or manage sealed local packs on the original named ublk attachment |
 | `block reclaim` | `public-operator` | `live-owner` | `local-only` | `visible` | observe or control reclaim on an exact live canonical block attachment |
 | `block snapshot` | `public-operator` | `live-owner` | `local-only` | `visible` | capture a volume snapshot on an exact live canonical block attachment |
 | `block checkpoint-native` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | fold a quiesced native replayable block volume before unload |

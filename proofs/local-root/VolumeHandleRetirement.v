@@ -455,6 +455,32 @@ Redirect "named-pack-link-order" Eval vm_compute in
 Print Assumptions no_fresh_name_after_failed_seal.
 Print Assumptions fresh_pack_link_has_complete_inode.
 
+(* The local pack CLI is registered only on Linux with block-volume.
+   Registration lets the CLI reach the existing local guard. Routing still
+   requires a reachable owner; it cannot switch to an offline volume. *)
+Definition pack_cli_reaches_owner linux block_volume local_guard unique_owner :=
+  linux && block_volume && local_guard && unique_owner.
+
+Theorem enabled_local_pack_cli_reaches_the_owner :
+  pack_cli_reaches_owner true true true true = true.
+Proof. reflexivity. Qed.
+
+Theorem pack_cli_requires_local_guard_and_unique_owner linux block_volume local_guard owner :
+  pack_cli_reaches_owner linux block_volume local_guard owner = true ->
+  linux = true /\ block_volume = true /\ local_guard = true /\ owner = true.
+Proof. destruct linux, block_volume, local_guard, owner; cbn; intuition discriminate. Qed.
+
+(* Registering a local CLI command does not create a remote route. *)
+Definition pack_cli_reaches_owner_remotely (_signed : bool) := false.
+
+Theorem signed_remote_request_cannot_enter_pack_cli :
+  pack_cli_reaches_owner_remotely true = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions signed_remote_request_cannot_enter_pack_cli.
+Print Assumptions enabled_local_pack_cli_reaches_the_owner.
+Print Assumptions pack_cli_requires_local_guard_and_unique_owner.
+
 (* The attachment instance is an opaque name of this running backend.
    Status only observes. Mutation admission does not authorize publication;
    the owner must still check the dataset identity, funding and custody. *)

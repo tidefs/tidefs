@@ -127,6 +127,8 @@ const LOCAL_ONLY_COMMANDS: &[&str] = &[
     #[cfg(target_os = "linux")]
     "block checkpoint-native",
     #[cfg(target_os = "linux")]
+    "block local-packs",
+    #[cfg(target_os = "linux")]
     "block pack-move",
     #[cfg(target_os = "linux")]
     "block reclaim",
@@ -273,6 +275,8 @@ fn command_is_enabled(command: &str) -> bool {
             feature = "cluster",
             target_os = "linux"
         ))
+    } else if command == "block local-packs" {
+        cfg!(all(feature = "block-volume", target_os = "linux"))
     } else if command.starts_with("block ") || matches!(command, "volume attach" | "volume detach") {
         cfg!(feature = "block-volume")
     } else if command.starts_with("cluster ") {
@@ -359,10 +363,14 @@ pub(crate) fn remote_privileged_admission<'a>(
     command: &'static str,
     remote_authorization: Option<&'a RemotePrivilegedAuthorizationEvidence>,
 ) -> Result<RemotePrivilegedAdmission<'a>, RemoteAdmissionRefusal> {
-    if !matches!(
-        command_admission(command),
-        Some(CommandAdmission::LocalOnly | CommandAdmission::LocalOnlyWhenMutating)
-    ) {
+    // Named packs are reachable only through the local attachment. A registry
+    // entry for the CLI guard does not register a remote operation.
+    if command == "block local-packs"
+        || !matches!(
+            command_admission(command),
+            Some(CommandAdmission::LocalOnly | CommandAdmission::LocalOnlyWhenMutating)
+        )
+    {
         return Err(RemoteAdmissionRefusal::CommandNotPrivileged { command });
     }
 
@@ -420,7 +428,7 @@ fn refuse_remote(command: &'static str, err: RemoteAdmissionRefusal) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::classification::CommandClass;
+    use crate::commands::classification::{CommandClass, RoutingSemantics};
     use tidefs_auth::{
         ActionClass, AuditEventId, AuthorizationDecision, AuthorizationRequest, Principal,
         PrincipalClass, PrincipalId, ScopeSelector,
@@ -724,6 +732,26 @@ mod tests {
                 cfg!(feature = "block-volume").then_some(CommandAdmission::LocalOnly),
             );
         }
+    }
+
+    #[test]
+    fn named_local_packs_only_admit_the_local_block_cli() {
+        let command = "block local-packs";
+        let enabled = cfg!(all(feature = "block-volume", target_os = "linux"));
+        assert_eq!(
+            command_admission(command),
+            enabled.then_some(CommandAdmission::LocalOnly)
+        );
+        let surface = COMMAND_SURFACES.iter().find(|surface| surface.path == command);
+        assert_eq!(
+            surface.map(|surface| surface.routing),
+            enabled.then_some(RoutingSemantics::LiveOwner)
+        );
+        let evidence = allowed_remote_evidence(command);
+        assert!(matches!(
+            remote_privileged_admission(command, Some(&evidence)),
+            Err(RemoteAdmissionRefusal::CommandNotPrivileged { command: refused }) if refused == command
+        ));
     }
 
     #[test]
