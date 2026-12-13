@@ -399,11 +399,31 @@ the same payload digest.
 Both one- and two-client hosted runs fell short. The small write gain over
 inline detached falls within run variation. First reads were measured after
 reimport, not after a backing-cache flush. Keep the candidate off `master`.
-Measure backing barriers and worker handoff cost before changing the publisher
-or adding more workers. This small batch does not replace xfstests, extraction,
-pressure recovery, or power-loss tests.
+The member trace below counts barriers and routing separately from timing.
+This small batch does not replace xfstests, extraction, pressure recovery,
+or power-loss tests.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
 | Experiment report and reproducer | `7a437628e3ad7775230c91f63d9bff6cad41b188` |
 | Linux measured output | `4b26f22fca66c94bf966f688547c670d39169d0f96d92c7d214004ca9b1c260a` |
+
+
+## Hosted transfer kept the owner barriers
+
+Across three diagnostic repeats at two clients, the WRITE service transferred
+all 16 detached bodies. The Pool owner called member `fdatasync` 64 times,
+identical to inline detached and higher than ordinary TideFS's 40 calls.
+All three arms issued 16 selector writes. At one client, the corresponding
+barrier counts were 96, 96, and 64, with 32 selector writes per arm.
+
+The READ service transferred all 16 bodies per pass at one client and eight
+at two clients. The mount admits one hosted read at a time; requests arriving
+while that slot is held use an existing fallback. The trace counts transfers
+but does not assign a cause to each request that missed the service. Adding
+host workers alone does not remove that mount admission limit.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Trace reproducer and counts | `c21a16f8d0c6e68120f2ea5595f2bf3500468983` |
+| 18 diagnostic rows | `ffa784862e0e317da7732e084bf9d5eac58fdf65f8e24355148d392fd160bd16` |
