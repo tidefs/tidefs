@@ -1926,6 +1926,108 @@ mod mounted_reclaim_test;
 mod prior_manifest_tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "creates disposable members for the mounted coupled checkpoint runner"]
+    fn coupled_reclaim_checkpoint_media() {
+        use crate::{LocalFileSystem, ReclaimObjectKey, ReclaimQueueEntry, ReclaimQueueFamily, RecoveryPolicy, reclaim_persistence};
+        use std::{fs::OpenOptions, os::unix::fs::FileExt};
+        use tidefs_local_object_store::StoreOptions;
+        use tidefs_pool_import::pool_export;
+        use tidefs_pool_runtime::{ROOT_DATASET_ID, filesystem_reclaim_index::{base_pages, debt_index, page_key}};
+        let area = std::path::PathBuf::from(std::env::var_os("TIDEFS_TEST_DEBT_MEDIA").unwrap());
+        assert!(area.is_absolute() && area.read_dir().unwrap().next().is_none());
+        let auth = RootAuthenticationKey::demo_key();
+        let id = ROOT_DATASET_ID;
+        let keyspace = FilesystemObjectKeyspace::new(id);
+        let open = |member: &std::path::PathBuf, policy| LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            &area, std::slice::from_ref(member), "tidefs", Default::default(), StoreOptions::default(), auth, policy,
+        );
+        for (name, select) in [("staged", false), ("coupled", true)] {
+            let member = area.join(name);
+            let raw = OpenOptions::new().read(true).write(true).create_new(true).open(&member).unwrap();
+            raw.set_len(64 << 20).unwrap();
+            let mut fs = open(&member, RecoveryPolicy::default()).unwrap();
+            fs.stop_background_scheduler();
+            fs.create_file("/guard", 0o600).unwrap();
+            fs.write_file("/guard", 0, b"durable guard").unwrap();
+            fs.sync_all().unwrap();
+            let old_inode = fs.stat("/guard").unwrap();
+            let mut predecessor = BPlusTreeReclaimQueue::new();
+            predecessor.insert(ReclaimQueueEntry::new(ReclaimObjectKey([0xA7; 32]), -1, ReclaimQueueFamily::Extent));
+            let flat = reclaim_persistence::pending_checkpoint(&fs.store, keyspace, &predecessor).unwrap().unwrap();
+            flat.persist(&mut fs.store, keyspace).unwrap();
+            let (_, base) = fs.store.filesystem_reclaim_index_reference(id).unwrap();
+            assert!(fs.store.select_verified_routed_reclaim_base(fs.store.generation(), base).unwrap());
+            let (prior, mut obsolete) = load_authenticated_runtime_manifest(&fs.store, id, auth).unwrap();
+            let (mut candidate, old_root) = crate::recovery::load_canonical_committed_state_for_dataset(&fs.store, id, auth).unwrap();
+            let old_reference = *fs.store.dataset_root(id).unwrap();
+            let old_generation = fs.store.generation();
+            let old_selection = fs.store.pool().raw_canonical_selection();
+            let old_frontier = fs.store.pool().raw_member_next_records();
+            let maximum = obsolete.len() + prior.manifest.manifest().entries.len() + 1;
+            assert!(fs.store.quote_reclaim_checkpoint_rows(65).unwrap().is_none());
+            let quote = fs.store.quote_reclaim_checkpoint_rows(maximum).unwrap().unwrap();
+            assert_eq!(fs.store.pool().raw_member_next_records(), old_frontier);
+            let inode = std::sync::Arc::make_mut(&mut candidate.inodes).get_mut(&old_inode.inode_id).unwrap();
+            candidate.generation += 1;
+            inode.metadata_version = candidate.generation;
+            inode.mode = (inode.mode & !0o777) | 0o640;
+            candidate.dirty_inodes.insert(old_inode.inode_id);
+            let tx = next_mounted_commit_transaction_id(candidate.generation, &old_root.summary()).unwrap();
+            let (next, metadata) = stage_state_with_pool_at_transaction(fs.store.pool(), &candidate,
+                TransactionIdentity::VacantRingSuccessor(tx), auth, Some(&prior), None, false).unwrap();
+            obsolete.retain(|key| !next.page_keys.contains(key));
+            obsolete.extend(superseded_transaction_metadata(prior.manifest.manifest(), next.manifest.as_ref().unwrap()));
+            obsolete.push(old_reference.object_key);
+            let rows = obsolete.into_iter().collect::<BTreeSet<_>>().into_iter().map(|key| {
+                ReclaimQueueEntry::new(ReclaimObjectKey(*key.as_bytes()), -1, ReclaimQueueFamily::FilesystemMetadata)
+            }).collect::<Vec<_>>();
+            assert!(rows.len() > 1 && rows.len() <= maximum);
+            let bytes = encode_root_commit(&next.signed);
+            let update = DatasetRootUpdate { dataset_id: id, kind: DatasetRootKind::Filesystem,
+                semantic_generation: next.signed.generation, bytes: &bytes, unwritten_bytes: 0 };
+            assert_eq!(fs.store.pool().raw_member_next_records(), old_frontier);
+            if select {
+                let short = fs.store.quote_reclaim_checkpoint_rows(rows.len() - 1).unwrap().unwrap();
+                assert!(!fs.store.publish_reclaim_filesystem_checkpoint(short, &update, &rows, &metadata).unwrap());
+                assert_eq!(fs.store.pool().raw_canonical_selection(), old_selection);
+                assert_eq!(fs.store.pool().raw_member_next_records(), old_frontier);
+                let envelope = fs.store.filesystem_reclaim_index(id).unwrap().unwrap();
+                let (_, base) = fs.store.filesystem_reclaim_base(id, *debt_index(&envelope).unwrap().base).unwrap();
+                let key = page_key(id, base_pages(&base).unwrap()[0].digest);
+                let offset = fs.store.pool().raw_primary_store().location_of(key).unwrap().payload_offset;
+                let mut byte = [0];
+                raw.read_exact_at(&mut byte, offset).unwrap();
+                raw.write_all_at(&[byte[0] ^ 1], offset).unwrap();
+                raw.sync_all().unwrap();
+                assert!(reclaim_persistence::protect_pages(&fs.store, keyspace, &mut BTreeSet::new()).is_err());
+                assert_eq!(fs.store.pool().raw_canonical_selection(), old_selection);
+                assert_eq!(fs.store.pool().raw_member_next_records(), old_frontier);
+                raw.write_all_at(&byte, offset).unwrap();
+                raw.sync_all().unwrap();
+                reclaim_persistence::protect_pages(&fs.store, keyspace, &mut BTreeSet::new()).unwrap();
+                assert!(fs.store.publish_reclaim_filesystem_checkpoint(quote, &update, &rows, &metadata).unwrap());
+                assert_eq!(fs.store.generation(), 1 + old_generation);
+                for row in rows { predecessor.insert(row); }
+            } else {
+                let refs = metadata.iter().map(|(key, bytes)| (*key, bytes.as_slice())).collect::<Vec<_>>();
+                fs.store.pool_mut().prepare_canonical_root_dependencies(&refs).unwrap();
+                assert_eq!(fs.store.dataset_root(id), Some(&old_reference));
+                assert_eq!(fs.store.pool().raw_canonical_selection(), old_selection);
+            }
+            fs.recovery_policy = RecoveryPolicy::ReadOnly;
+            drop(fs);
+            let cold = open(&member, RecoveryPolicy::ReadOnly).unwrap();
+            assert_eq!(cold.stat("/guard").unwrap().mode & 0o777, if select { 0o640 } else { 0o600 });
+            assert_eq!(cold.filesystem.reclaim_queue.lock().unwrap().entries(), predecessor.entries());
+            assert_eq!(cold.read_file("/guard").unwrap(), b"durable guard");
+            drop(cold);
+            pool_export(std::slice::from_ref(&member), &area.join("locks"), false).unwrap();
+        }
+        eprintln!("coupled checkpoint recovered exact mode and debt; staged, one-row-short and damaged predecessors did not select");
+    }
+
     #[test]
     fn combined_checkpoint_consumes_a_checked_wave_only_for_its_predecessor() {
         use crate::reclaim_persistence::{
