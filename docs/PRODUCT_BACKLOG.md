@@ -3317,6 +3317,10 @@ For a valid leaf, all member writes stay inside one import claim. A fresh
 read-only mount finds the leaf gone and recovers the exact surviving file
 and catalog entries. Volume destroy and live routing are unchanged.
 
+**Taken — snajpagent deeb, two-member filesystem recovery fixture.**
+Reproduce the failed live-write reopen test. Verify the selected typed
+filesystem root and exact acknowledged bytes across a real two-member Pool.
+
 **Mirrored repair after reopen preserves replayed and committed inodes.**
 The old test dropped a create intent still queued in memory. The corrected
 fixture syncs the intent, verifies that the committed root is unchanged, and
