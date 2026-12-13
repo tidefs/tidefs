@@ -6726,6 +6726,10 @@ fn check_snapshot_export(mirrored: bool, dataset: Option<&str>) {
     pool.export();
     assert!(pool.child.take().unwrap().wait().unwrap().success());
 
+    if mirrored && dataset.is_none() {
+        success(ctl().args(["snapshot", "bookmark", "create", &pool.name, "anchor", "retained", "--devices"])
+            .args(&members).output().unwrap());
+    }
     let store = work.path().join("snapshot-store");
     if !explicit {
         let member = store.join(".tidefs-devices/data0.img");
@@ -6788,6 +6792,27 @@ fn check_snapshot_export(mirrored: bool, dataset: Option<&str>) {
         assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
         assert!(!parent.exists(), "refused snapshot export created {}", parent.display());
         assert!(!claim.exists(), "refused snapshot export leaked the import claim");
+    }
+    if mirrored && dataset.is_none() {
+        let parent = work.path().join("bookmark-export");
+        pool.mount = parent.join("destination");
+        let log_path = work.path().join("bookmark-export.log");
+        let log = File::create(&log_path).unwrap();
+        let bookmark = format!("{source}@anchor");
+        pool.child = Some(export(&bookmark, &pool.mount).stderr(Stdio::from(log)).spawn().unwrap());
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let status = loop {
+            if let Some(status) = pool.child.as_mut().unwrap().try_wait().unwrap() {
+                break status;
+            }
+            assert!(!pool.mount.exists() && Instant::now() < deadline,
+                "bookmark export did not refuse: {}", fs::read_to_string(&log_path).unwrap());
+            thread::sleep(Duration::from_millis(25));
+        };
+        let diagnostic = fs::read_to_string(&log_path).unwrap();
+        assert_eq!(status.code(), Some(1), "{diagnostic}");
+        assert!(diagnostic.contains("a bookmark does not retain data"), "{diagnostic}");
+        assert!(!parent.exists() && !claim.exists());
     }
     pool.mount = work.path().join("new-export-mount");
     let file = pool.mount.join("file");
@@ -8505,6 +8530,7 @@ fn offline_snapshot_extract_reads_saved_bytes_without_mounting() {
         fs.write_file("/file", 0, saved).unwrap();
         fs.sync_all().unwrap();
         fs.create_snapshot("saved").unwrap();
+        fs.create_bookmark("anchor", "saved").unwrap();
         fs.write_file("/file", 0, b"different live bytes").unwrap();
         fs.sync_all().unwrap();
         fs.close_mounted().unwrap();
@@ -8529,6 +8555,15 @@ fn offline_snapshot_extract_reads_saved_bytes_without_mounting() {
         assert!(!output_path.exists());
     };
     assert_eq!(success(extract(&target, "file").output().unwrap()), saved);
+    let bookmark = format!("{}@anchor", pool.name);
+    for output in [None, Some(output_path.as_path())] {
+        let mut command = extract(&bookmark, "/file");
+        if let Some(path) = output {
+            command.arg("--output").arg(path);
+        }
+        refuse(command.output().unwrap(), "a bookmark does not retain data");
+        assert!(!claim.exists());
+    }
     refuse(extract(&target, "/file").arg("--output").arg(&output_path)
         .env(KEY, "43".repeat(32)).output().unwrap(), "authentication");
     refuse(extract(&format!("{}@absent", pool.name), "/file")
