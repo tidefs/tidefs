@@ -2163,8 +2163,10 @@ fn verify_live_pool_member_inputs(
     selected: &tidefs_pool_scan::SelectedLabels,
 ) -> Result<(), tidefs_pool_import::ImportError> {
     tidefs_pool_import::verify_selected_label_features(&selected.features)?;
+    tidefs_pool_import::verify_selected_label_feature_agreement(selected)?;
     tidefs_pool_import::verify_selected_device_layouts(selected)?;
     tidefs_pool_import::verify_selected_commit_groups(selected)?;
+    tidefs_pool_import::verify_selected_device_classes(selected)?;
     #[cfg(target_os = "linux")]
     tidefs_pool_import::verify_import_member_ranges(&config.device_tree)?;
     #[cfg(not(target_os = "linux"))]
