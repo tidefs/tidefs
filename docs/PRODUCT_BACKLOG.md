@@ -1069,13 +1069,13 @@ evidence that it used combined file preparation.
      edit and flush the held write. Reopen and verify both succeeded
      without carrying the refused change into the selected catalog.
      The [owner diagnostic](../validation/local-dataset-identity/README.md#edit-placement-after-an-ordinary-create)
-     now checks all eight edits and the unrelated publication. It still
-     fails on `db9c9c185`. Keep the direct set and reopen cases when
-     adding explicit clears and replacements of existing unbound text.
-     **Taken — session six:** check generic replacement of selected file
-     and volume rows that already contain placement text. Record clear,
-     replacement and unrelated edit outcomes in local dataset validation.
-     No changes to the owner, CLI or catalog.
+     still reproduced all eight edits on `17cea3238`. On existing rows,
+     [setting read-only status](../validation/local-dataset-identity/README.md#change-read-only-status-on-a-row-with-placement-text)
+     lost a placement line in 16 CLI calls. Direct clears and replacements
+     also published. Check original bytes before constructing a property
+     map. Repeat live, offline and direct edits against the selected rows.
+     Require refusal without changing either member or the selected row.
+     Keep the pending write and allow edits on clean siblings.
      **Check the payload after import.** On `67ef41f22` [mounted writes](../validation/local-dataset-identity/README.md#where-mounted-writes-landed-after-owner-creation)
      followed the Pool width in all 12 datasets, including both conflicting
      settings. At cutover keep the roster fixed and exchange the file and

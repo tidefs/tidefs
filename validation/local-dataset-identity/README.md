@@ -128,6 +128,61 @@ lockfile and read-only sources the edit diagnostic failed to build at that
 step (exit 101). Keep this separate from the owner failures (exit 1).
 Require the dependency check to run without updating the lockfile.
 
+## Change read-only status on a row with placement text
+
+**Open failure on `17cea3238`.** Setting `access.readonly=on` changed
+placement text that the command never mentioned. Both the offline and live
+CLI dropped a bare `layout.placement` line and reduced conflicting values
+to the last one. This happened on filesystems and volumes, on both Pool
+widths. The original rows came from library creates, not CLI creates.
+
+| Original `layout.placement` lines | After CLI `set` and reopen, excluding `access.readonly=on` | Direct catalog edit on fresh media | Placement left after that edit |
+| --- | --- | --- | --- |
+| Absent | Absent | Set read-only | Absent |
+| `=single` | `=single` | Clear local override | Absent |
+| `=replicated=2` | `=replicated=2` | Set `single` | `=single` |
+| `=replicated=2` then `=single` | `=single` | Set read-only | `=single` |
+| Key without `=` | Absent | Set read-only | Absent |
+| Key followed by `=` | Empty value | Clear local override | Absent |
+
+To repeat on Linux, use the same source revision for the library and CLI.
+This run used Rust 1.88.0 dev builds with `tidefsctl/block-volume`, not an
+installed release. The [lockfile reorder](#edit-placement-after-an-ordinary-create)
+also occurred here.
+
+1. Use a fresh Pool for each route and width. Give each Pool two 128 MiB
+   file members. Use `pool create --no-mount --file-devices` with
+   `--redundancy single` or `--redundancy replicated=2`. Use the same test
+   root key throughout. Create an 8 MiB control volume, then one filesystem
+   and one 8 MiB volume per row through the [owner methods](../../crates/tidefs-local-filesystem/examples/placement_refusal.rs).
+   Use `next_named_dataset_id`, default create flags, local sync and the
+   original newline-terminated fields. Close and reopen.
+2. Read `properties` from the [catalog rows](../../crates/tidefs-dataset-catalog/src/catalog_wire.rs)
+   of the selected catalog's `encode()` result. Compare with the input
+   bytes, then compare again after the edit and reopen. `get_properties`
+   alone already hid the bare line and the first conflicting value **before**
+   the edit. Record IDs, typed roots and complete root receipts too.
+3. **Offline:** run `filesystem set POOL/NAME access.readonly=on` and
+   `volume set POOL/NAME access.readonly=on` with `--devices` and both
+   paths. **Live:** import in the foreground with a FUSE mount, issue the
+   same commands without device arguments and export. Leave all child
+   datasets detached. All 48 commands exited zero. Each Pool advanced
+   from generation 14 to 26. Of 40 edits on rows containing placement,
+   16 lost a line. The eight omission controls retained only the new field.
+4. **Direct:** hold a 4 KiB write of `0x5a` at offset zero on the control
+   volume. Apply the table's edits with `remove_local_override` or
+   `set_local`, then `set_properties` and `persist_dataset_catalog` per
+   row. All 24 edits published, including eight clears and four replacements.
+   Staging left the committed catalog, generation and member hashes unchanged.
+   Each publication selected the candidate, advanced one generation and
+   changed both member hashes. Flushing the held write advanced each Pool
+   to generation 27. Its bytes matched after reopen.
+
+Across all six Pools the 72 edited datasets kept their IDs, typed roots
+and root receipts. This tests catalog publication, not a change to actual
+payload protection. Require [refusal on the original row](../../docs/POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#keep-generic-property-edits-out-of-placement)
+for all 60 edits involving unbound placement. Keep the 12 clean controls.
+
 ## Where mounted writes landed after owner creation
 
 On the Linux install of `67ef41f22`, FUSE and ublk followed the Pool width after

@@ -280,6 +280,24 @@ replacement must not silently erase unbound text on disk. Refuse an edit
 to such a row and report the unsupported field. A typed placement change
 must use the [policy transition](#change-policy-without-rewriting-history).
 
+**Check the original bytes even for an unrelated assignment.** On
+`17cea3238` [changing read-only status](../validation/local-dataset-identity/README.md#change-read-only-status-on-a-row-with-placement-text)
+removed a placement line in 16 of 40 CLI edits on rows with that key.
+The [offline setter](../apps/tidefsctl/src/commands/dataset.rs) and
+[live setter](../crates/tidefs-local-filesystem/src/vfs_engine_impl.rs)
+both rebuild a row from `get_properties`. The [decoder](../crates/tidefs-dataset-properties/src/lib.rs)
+skips a bare key and keeps only the last value. Checking the decoded map
+or comparing the old and new maps cannot detect the loss.
+
+Put the reserved-field check in the catalog's edit preparation. Scan the
+selected row with the [same rule as create](#reject-a-placement-string-without-a-binding)
+before decoding it for mutation. Bound work by the row length, not the
+number of siblings. Run it at offline read-only preflight, then recheck
+against the selected ID and row after writable recovery. Live callers and
+direct replacements need the same check. Reject before staging, including
+when a caller omits the old key from the replacement. Do not block edits
+to a clean sibling just because another row contains unsupported text.
+
 Keep the last check at the [Pool publication boundary](../crates/tidefs-pool-runtime/src/lib.rs).
 Check the actual changed rows against the pinned parent, not a caller's
 list or a freshly resolved property map. Use the complete comparison until
