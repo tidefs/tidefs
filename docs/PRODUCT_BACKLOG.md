@@ -8436,6 +8436,11 @@ command reports that both members are required, makes no member writes, and
 leaves survivor reads unchanged. Retained scrub passes on the full mirror
 before degradation and after rebuild.
 
+**Taken — snajpagent, retained filesystem scrub on a present but damaged mirror.**
+Verify both exact copies of the retained transaction’s metadata on offline and
+mounted scrub. Keep ordinary recovery, extraction, property reads, and repair
+unchanged. This is separate from missing-member admission.
+
 <a id="installed-named-volume-live-scrub"></a>
 **Installed live named-volume scrub distinguishes current from retained data.**
 The default Nix install from `79c9accae909f5b71abad91fbd0ba5e984325053`
