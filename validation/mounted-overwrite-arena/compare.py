@@ -12,6 +12,7 @@ import os
 import pathlib
 import secrets
 import statistics
+import struct
 import subprocess as sp
 import tempfile
 import threading
@@ -97,10 +98,26 @@ def timed(target, clients):
     columns = list(zip(*(row for rows, _ in results for row in rows)))
     seconds = (end - first[0]) / 1e9
     return dict(seconds=round(seconds, 6), mib_s=round(clients * STEPS * GRAIN / (1 << 20) / seconds, 5),
-                p95_ms=metrics(columns[0]), pwrite_p95_ms=metrics(columns[1]), fsync_p95_ms=metrics(columns[2]))
+                p95_ms=metrics(columns[0]), pwrite_p95_ms=metrics(columns[1]), fsync_p95_ms=metrics(columns[2])), (first[0], end)
 
 
-def run_arm(root, binaries, stock, kind, clients, round_no, disk):
+def split_barriers(path, window):
+    records = list(struct.iter_unpack("=6Q", path.read_bytes()))
+    chosen = [r for r in records if window[0] <= r[2] <= r[3] <= r[4] <= r[5] <= window[1]]
+    assert chosen and len({r[0] for r in chosen}) == len(chosen)
+    totals = {}
+    for label, kind in (("retirement", 0), ("overwrite", 1)):
+        group = [r for r in chosen if r[1] == kind]
+        if not group:
+            continue
+        witness = sum(r[3] - r[2] for r in group)
+        normal = sum(r[5] - r[4] for r in group)
+        totals[label] = dict(count=len(group), witness_ms=witness / 1e6, normal_ms=normal / 1e6,
+                             between_ms=sum(r[4] - r[3] for r in group) / 1e6)
+    return totals
+
+
+def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None):
     target, member = root / "mount", root / "member"
     target.mkdir()
     suffix = secrets.token_hex(4)
@@ -116,17 +133,20 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk):
     zfs_created = False
     log = (root / "owner.log").open("w+b")
 
-    def launch(*args, data=None):
-        p = sp.Popen(args, env=env, stdin=sp.PIPE if data is not None else sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
+    barrier_log = root / "barriers.bin"
+
+    def launch(*args, data=None, proc_env=None):
+        p = sp.Popen(args, env=proc_env if proc_env is not None else env, stdin=sp.PIPE if data is not None else sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
         if data is not None:
             with p.stdin:
                 p.stdin.write(data)
         return p
 
-    def attach():
+    def attach(trace_owner=False):
         nonlocal owner
         if kind == "arena":
-            owner = launch(binaries / "tidefs-arena-mount", member, target, locks, sockets, name, *ids, data=KEY)
+            options = dict(env, LD_PRELOAD=str(trace), TIDEFS_ARENA_BARRIER_LOG=str(barrier_log)) if trace_owner else env
+            owner = launch(binaries / "tidefs-arena-mount", member, target, locks, sockets, name, *ids, data=KEY, proc_env=options)
         else:
             owner = launch(stock, "pool", "import", name, "--foreground", "--mountpoint", target,
                            "-o", "noatime", "--devices", member)
@@ -161,7 +181,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk):
             for lane in ("read", "write"):
                 workers.append(launch(binaries / "tidefs-arena-host", lane, sockets, locks, "3", "2"))
                 until((sockets / f"arena-{lane}.sock").is_socket, f"{lane} socket")
-            attach()
+            attach(trace_owner=trace is not None)
         elif kind == "stock":
             command(stock, "pool", "create", name, "--file-devices", "--no-mount", "--devices", member, env=env)
             attach()
@@ -194,8 +214,11 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk):
             verify(target / path, data)
 
         before = disk_stat()
-        row = timed(target, clients)
+        row, window = timed(target, clients)
         after = disk_stat()
+        if trace is not None:
+            row["barriers"] = split_barriers(barrier_log, window)
+            assert row["barriers"]["overwrite"]["count"] == clients * STEPS
         assert member.stat().st_size == SIZE
         detach()
         begin = time.monotonic_ns()
@@ -262,6 +285,8 @@ def main():
     parser.add_argument("--scratch", required=True, type=pathlib.Path)
     parser.add_argument("--bin-dir", required=True, type=pathlib.Path)
     parser.add_argument("--stock", required=True, type=pathlib.Path)
+    parser.add_argument("--trace-barriers", type=pathlib.Path,
+                        help="run only the diagnostic Arena arms with this interposer")
     args = parser.parse_args()
     scratch = args.scratch.resolve(strict=True)
     if (os.geteuid() != 0 or os.uname().nodename != args.disposable_host or not mounted(scratch)
@@ -275,12 +300,13 @@ def main():
           kernel=os.uname().release, cpus=len(os.sched_getaffinity(0)),
           binaries={p.name: command("sha256sum", p).decode().split()[0]
                     for p in (args.stock, *(args.bin_dir / f"tidefs-arena-{name}" for name in ("host", "mount", "seed")))})
+    arms = ("arena",) if args.trace_barriers else ARMS
     for clients in (1, 2):
-        rows = {kind: [] for kind in ARMS}
+        rows = {kind: [] for kind in arms}
         for idx in range(3):
-            for kind in ARMS[idx:] + ARMS[:idx]:
+            for kind in arms[idx:] + arms[:idx]:
                 with tempfile.TemporaryDirectory(prefix="overwrite-", dir=scratch) as root:
-                    result = run_arm(pathlib.Path(root), args.bin_dir, args.stock, kind, clients, idx + 1, disk)
+                    result = run_arm(pathlib.Path(root), args.bin_dir, args.stock, kind, clients, idx + 1, disk, trace=args.trace_barriers)
                     if result is not None:
                         rows[kind].append(result)
         for kind, samples in rows.items():
