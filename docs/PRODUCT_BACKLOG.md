@@ -25433,10 +25433,12 @@ released the Pool claim, and did not write the source member. The final path
 is published only after releasing the claim, without replacing an existing
 destination. Stdout and live-owner extraction still use whole-file buffering.
 
-**Taken — snajpagent 326b, sparse offline snapshot file output.**
-Preserve manifest holes when staging `snapshot extract --devices --output`.
-Verify exact length and bytes, including trailing holes, and allocated space
-on Linux. Keep atomic no-replacement publication and stdout unchanged.
+**Offline extraction to a file preserves holes.** The Linux test recovered
+a 272 MiB logical file with less than one-sixteenth of that space allocated.
+The matched dense writer allocated the full length. The sparse output kept
+the retained bytes and exact length, including internal and trailing holes.
+The write failure still left no output or staging directory. Stdout and the
+no-replacement publication rule are unchanged.
 
 **Linux ublk can verify hard inode ceilings for auxiliary packs.**
 `--pack-quota-max-inodes PROJECT_INODES:GROUP_INODES` extends the existing
