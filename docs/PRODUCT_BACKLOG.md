@@ -16093,6 +16093,10 @@ the same descriptor committed the exact overwrite without another
 write. Both cold reopen modes matched the selected root, queue, and
 file bytes. Production dispatch was unchanged.
 
+**Taken — snajpagent, interrupt parked `fsync` on the private FUSE mount.**
+Exercise the kernel interrupt while the page is held and verify that the
+owner settles the interrupted attempt before retrying the dirty write.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
