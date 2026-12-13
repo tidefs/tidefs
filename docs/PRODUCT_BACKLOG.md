@@ -37036,6 +37036,11 @@ hold establishes sibling progress, not an uncontended speedup or a power cut.
 | Low-space completion | `5a6f000e1eb68342b93a07d832ed257761187ba841703f3a01bf9b5a6abde480` |
 | Low-space refusal | `0df9815ffb7dcede67f9a2fe363247b77264434e2194dba9268ffcb29de8e253` |
 
+**Taken — detach two deepest standalone FLUSH paths within the existing budget (snajpagent).**
+Admit two bottom paths only when their shared ancestors leave at most six
+interior nodes. Check a held second branch, damage refusal, exact reopen
+and an over-budget control. Mounted and final publication paths are unchanged.
+
 **Standalone FLUSH can read one path at maximum map depth outside the Pool lock.**
 On Linux, a sibling write synced while the bottom node was held. The
 baseline and the two-path control waited. A damaged node caused `EIO`
