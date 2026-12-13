@@ -2850,6 +2850,12 @@ roster throughout, recheck source identity after writable recovery, and
 remain visible on cold listing. A competing claim still refuses without
 changing the member. Resize, destruction, and live rename are unchanged.
 
+**Taken — snajpagent, offline dataset rename destination admission.**
+Validate the destination and its derived paths on the retained read-only
+catalog before activating a writer. Check that collision and missing-parent
+refusals write no member bytes and valid renames still preserve identity.
+Keep the writable recheck and existing live-owner routing.
+
 **Taken — snajpagent 326b, offline volume resize source admission.**
 For `volume resize --devices`, refuse a missing or wrong-kind target before
 activating a writer, and keep the admitted members through a valid resize and
