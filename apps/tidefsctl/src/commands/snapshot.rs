@@ -2202,36 +2202,46 @@ fn handle_bookmark_create(args: SnapshotBookmarkCreateArgs) {
 
     let (pool, bookmark_name, source_name) =
         parse_pair_snapshot_operands("bookmark create", args.backing_dir.as_ref(), &args.operands);
-    let mut fs = open_filesystem_with_live_args(
-        args.backing_dir.as_ref(),
-        pool.as_deref(),
-        args.devices.as_deref(),
-        "bookmark create",
-        RecoveryPolicy::default(),
-        super::live_owner::live_admin_args([
-            ("bookmark", LivePoolAdminArg::String(bookmark_name.clone())),
-            ("source", LivePoolAdminArg::String(source_name.clone())),
-        ]),
+    let live_args = super::live_owner::live_admin_args([
+        ("bookmark", LivePoolAdminArg::String(bookmark_name.clone())),
+        ("source", LivePoolAdminArg::String(source_name.clone())),
+    ]);
+    let create = |fs: &mut LocalFileSystem| {
+        fs.create_bookmark(&bookmark_name, &source_name)
+            .map_err(|error| {
+                format!("failed to create bookmark '{bookmark_name}' from '{source_name}': {error}")
+            })
+    };
+    let result = if let Some(devices) = args
+        .devices
+        .as_deref()
+        .filter(|devices| !devices.is_empty())
+    {
+        let pool = pool
+            .as_deref()
+            .expect("explicit devices require a Pool name");
+        change_exported_snapshot_root(pool, devices, "bookmark create", live_args, create)
+    } else {
+        let mut fs = open_filesystem_with_live_args(
+            args.backing_dir.as_ref(),
+            pool.as_deref(),
+            None,
+            "bookmark create",
+            RecoveryPolicy::default(),
+            live_args,
+        );
+        create(&mut fs)
+    };
+    let summary =
+        result.unwrap_or_else(|error| volume_snapshot_exit("bookmark create", error, false));
+    println!(
+        "bookmark '{}' created from '{}' (source tx={}, source gen={}, created gen={})",
+        summary.name,
+        summary.source_snapshot,
+        summary.source_transaction_id,
+        summary.source_generation,
+        summary.created_at_generation
     );
-
-    match fs.create_bookmark(&bookmark_name, &source_name) {
-        Ok(summary) => {
-            println!(
-                "bookmark '{}' created from '{}' (source tx={}, source gen={}, created gen={})",
-                summary.name,
-                summary.source_snapshot,
-                summary.source_transaction_id,
-                summary.source_generation,
-                summary.created_at_generation
-            );
-        }
-        Err(err) => {
-            eprintln!(
-                "tidefsctl snapshot bookmark create: failed to create bookmark '{bookmark_name}' from '{source_name}': {err}"
-            );
-            process::exit(1);
-        }
-    }
 }
 
 fn handle_bookmark_delete(args: SnapshotBookmarkDeleteArgs) {
@@ -2239,35 +2249,43 @@ fn handle_bookmark_delete(args: SnapshotBookmarkDeleteArgs) {
 
     let (pool, bookmark_name) =
         parse_named_snapshot_operands("bookmark delete", args.backing_dir.as_ref(), &args.operands);
-    let mut fs = open_filesystem_with_live_args(
-        args.backing_dir.as_ref(),
-        pool.as_deref(),
-        args.devices.as_deref(),
-        "bookmark delete",
-        RecoveryPolicy::default(),
-        super::live_owner::live_admin_args([(
-            "bookmark",
-            LivePoolAdminArg::String(bookmark_name.clone()),
-        )]),
+    let live_args = super::live_owner::live_admin_args([(
+        "bookmark",
+        LivePoolAdminArg::String(bookmark_name.clone()),
+    )]);
+    let delete = |fs: &mut LocalFileSystem| {
+        fs.delete_bookmark(&bookmark_name)
+            .map_err(|error| format!("failed to delete bookmark '{bookmark_name}': {error}"))
+    };
+    let result = if let Some(devices) = args
+        .devices
+        .as_deref()
+        .filter(|devices| !devices.is_empty())
+    {
+        let pool = pool
+            .as_deref()
+            .expect("explicit devices require a Pool name");
+        change_exported_snapshot_root(pool, devices, "bookmark delete", live_args, delete)
+    } else {
+        let mut fs = open_filesystem_with_live_args(
+            args.backing_dir.as_ref(),
+            pool.as_deref(),
+            None,
+            "bookmark delete",
+            RecoveryPolicy::default(),
+            live_args,
+        );
+        delete(&mut fs)
+    };
+    let summary =
+        result.unwrap_or_else(|error| volume_snapshot_exit("bookmark delete", error, false));
+    println!(
+        "bookmark '{}' deleted (source tx={}, source gen={}, created gen={})",
+        summary.name,
+        summary.source_transaction_id,
+        summary.source_generation,
+        summary.created_at_generation
     );
-
-    match fs.delete_bookmark(&bookmark_name) {
-        Ok(summary) => {
-            println!(
-                "bookmark '{}' deleted (source tx={}, source gen={}, created gen={})",
-                summary.name,
-                summary.source_transaction_id,
-                summary.source_generation,
-                summary.created_at_generation
-            );
-        }
-        Err(err) => {
-            eprintln!(
-                "tidefsctl snapshot bookmark delete: failed to delete bookmark '{bookmark_name}': {err}"
-            );
-            process::exit(1);
-        }
-    }
 }
 
 fn handle_hold(args: SnapshotHoldArgs) {
