@@ -1116,6 +1116,15 @@ impl PoolLabelReader {
                     completed_evacuations,
                 }))
             }
+            // An unknown roster version cannot be treated as an absent copy:
+            // a known backup cannot establish that it still owns the topology.
+            Err(LabelError::UnsupportedTopologyRosterVersion(version)) => {
+                Err(ScanError::UnsupportedTopologyRosterVersion {
+                    path: device_path.to_path_buf(),
+                    offset,
+                    version,
+                })
+            }
             Err(
                 error @ (LabelError::ChecksumMismatch
                 | LabelError::NameTooLong
@@ -1527,6 +1536,15 @@ pub enum ScanError {
         /// Version read from the header.
         version: u32,
     },
+    /// A recognized topology roster has an unsupported version.
+    UnsupportedTopologyRosterVersion {
+        /// Member containing the roster.
+        path: PathBuf,
+        /// Byte offset of the enclosing label copy.
+        offset: u64,
+        /// Version read from the roster header.
+        version: u16,
+    },
     /// Two explicit paths name the same backing, not two members.
     DuplicateBacking {
         /// First path supplied for the backing.
@@ -1561,6 +1579,15 @@ impl std::fmt::Display for ScanError {
             } => write!(
                 f,
                 "unsupported label version {version} on {} at label offset {offset}",
+                path.display()
+            ),
+            Self::UnsupportedTopologyRosterVersion {
+                path,
+                offset,
+                version,
+            } => write!(
+                f,
+                "unsupported topology roster version {version} on {} at label offset {offset}",
                 path.display()
             ),
             Self::LabelEvidence { path, msg } => write!(

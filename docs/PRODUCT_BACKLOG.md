@@ -2855,10 +2855,13 @@ images unchanged. Blank media and a valid backup after a checksum error
 still work. This uses synthetic headers, not a future format or physical
 devices. Canonical member scanning is unchanged.
 
-**Taken — snajpagent ba0690, unsupported ordinary topology-roster versions.**
-Stop label discovery if either copy has a recognized topology roster with
-an unsupported version. Do not ignore that authority or publish a partial
-inventory. Keep current-format recovery and checksum fallback unchanged.
+**Ordinary Pool discovery refuses unsupported topology-roster versions.**
+On Linux, the previous CLI reported a complete inventory by ignoring the
+unsupported roster and selecting the other copy. The fixed scan reports
+the member path, copy offset, and version without printing a partial
+inventory in text or JSON or changing either image. Restoring the version
+restores the same inventory. This uses synthetic version bytes; it does
+not qualify a future format or change base-label checksum fallback.
 
 **Local Pool discovery reports malformed base label fields.** The previous
 Linux CLI reported `no label` when both V1 copies had an invalid Pool state.

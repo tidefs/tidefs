@@ -176,6 +176,46 @@ fn writable_local_import_uses_one_to_one_replay_keys() {
 }
 
 #[test]
+fn pool_scan_refuses_an_unsupported_topology_roster_version() {
+    let work = tempfile::tempdir().unwrap();
+    let (members, _) = fixture(work.path(), false);
+    let scan = |json| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command.args(["pool", "scan"]);
+        if json {
+            command.arg("--json");
+        }
+        command.arg("--devices").args(&members).output().unwrap()
+    };
+    let healthy = scan(true);
+    assert!(healthy.status.success(), "{healthy:?}");
+
+    let file = File::options().write(true).open(&members[1]).unwrap();
+    // Keep the base label and the other copy valid; change only the
+    // recognized topology roster's version field on the tested copy.
+    let version = POOL_LABEL_TOPOLOGY_ROSTER_V1_OFFSET as u64 + 8;
+    for offset in [0, CAPACITY - POOL_LABEL_SIZE as u64] {
+        file.write_all_at(&127u16.to_le_bytes(), offset + version).unwrap();
+        file.sync_all().unwrap();
+        let before = members.each_ref().map(|member| digest(member));
+        for json in [false, true] {
+            let refused = scan(json);
+            assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+            assert!(refused.stdout.is_empty(), "{refused:?}");
+            let diagnostic = format!(
+                "unsupported topology roster version 127 on {} at label offset {offset}",
+                members[1].display()
+            );
+            assert!(String::from_utf8_lossy(&refused.stderr).contains(&diagnostic), "{refused:?}");
+        }
+        assert_eq!(members.each_ref().map(|member| digest(member)), before);
+        file.write_all_at(&1u16.to_le_bytes(), offset + version).unwrap();
+        file.sync_all().unwrap();
+        assert_eq!(scan(true).stdout, healthy.stdout);
+    }
+}
+
+#[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_status_requires_a_valid_member_roster() {
     let work = tempfile::tempdir().unwrap();
