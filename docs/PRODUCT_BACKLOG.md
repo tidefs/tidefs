@@ -1610,13 +1610,14 @@ qualification programs. Extend the linked fixtures where a case is missing.
     `ce405c21b`, each member had [40,558 bytes above reserve](../validation/power-cut/README.md#append-headroom-after-full-mirror-refusal)
     and neither had selected a compact inventory. [Signed `76cb3a726`](../validation/power-cut/README.md#tight-mirror-after-detached-mirror-edits)
     still refused the full load; the separate refusal/cut recovered and
-    rolled back exactly. The first rejected live charge and pending
-    reclaim remain unknown.
-    **Taken — session 926a, first live refusal on the 64 MiB mixed mirror.**
-    Capture the charge and reclamation state at the actual rejection in
-    the two-writer carrier. This does not claim standalone or singleton
-    refill, independent filesystem grant conversion or cold import. Preserve both synced
-    prefixes on refusal. Require both writers, cold checks, rollback and
+    rolled back exactly. The [first live rejection](../validation/power-cut/README.md#which-charge-the-tight-mirror-refused)
+    was a second publisher's checkpoint workspace, not a file grant or
+    a raw tail with zero append credit. Reclaim was due but could not
+    run at that point. Preserve both synced prefixes on refusal.
+    **Taken — session 926a, why the tight mixed mirror misses its reclaim turn.**
+    Measure the first due inventory attempt and its refusal reason before
+    trying a bounded handoff. This does not claim singleton refill,
+    independent filesystem grant conversion, or cold import. Require both writers, cold checks, rollback and
     export to finish on this geometry, not only a larger mirror.
   - [Clean export and cold access](../validation/power-cut/README.md#time-two-writers-through-clean-export)
     passed on the same CLI. Investigate long gaps on **both** streams:

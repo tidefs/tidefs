@@ -409,6 +409,40 @@ which allocation failed.
 | Block refusal: cold console | `c7f26d2f02f63f5e9fd4c7019e699b35ed92520cb4db34c1d6b7cb98c0ce35fb` |
 | Reopen after failed rollback | `47c06916a55693e46a2a7329e2ea4eb0ec512fc83bb52d65007346cae7a89f32` |
 
+#### Which charge the tight mirror refused
+
+**The second publisher ran out of checkpoint workspace before the raw
+append tail ran out of credit.** The unmodified release CLI at
+`tidefs/tidefs@6a5f2ab4d` reproduced `pwrite` returning `ENOSPC` on the
+same 64 MiB pair. The full workload did not reach its crash marker.
+
+A private build at that revision logged only on refusal. On two fresh
+pairs, the FUSE writer tried to reserve 7,768 bytes for its first dirty
+claim while the ublk writer held 11,940 bytes. No file grant was being
+converted. The raw append credit was 39,302 and 61,580 bytes, respectively.
+The Pool admitted neither attempt: the tighter two-publisher checkpoint
+limit returned zero in both cases. In both runs, reclaim was due but the
+mounted mutation was not quiescent and a peer still held its claim. The
+filesystem had 6,888 and 6,900 queued entries, respectively. Queue depth
+does not show how much space can be returned. These observations locate
+the refusing check, not why earlier inventory work did not finish.
+
+In the refusal arm, QEMU was killed after 518 volume and 1,148 file syncs
+with both descriptors open. Both members selected inventory generation 8.
+A separate boot verified both acknowledged prefixes, the saved file and
+the clone, exported, rolled back the volume offline, then verified the
+restored state and exported again. This is not completion of the full
+workload, a timing result, or evidence that either reserve can be reduced.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Unmodified release CLI | `4cfc9fa8c47a0b9e082fabd2efa8c299d835283ee19d921b84e330b4acdfb62b` |
+| Unmodified writer console | `109fbef156f3e05091087a822ddbbf4e20a1c4ec71c50ccd35fac3e25109b8ae` |
+| Diagnostic CLI | `1d38e8047651e409439e8544c9a970980e85fe1e46c8ef551d63534c8eb6c6ca` |
+| Diagnostic full workload console | `3670d0882d39626abf3a3911884bc0d78510da17719fe47eb04b91e037506b01` |
+| Diagnostic refusal console | `99411eb5c23204b0a2732ed0aa6062f432345827265830ceb3cd3310a3afb43f` |
+| Refusal cold boot console | `431845707ed1cd12c33c5e02e800d916bf93d0620f74b6f43fb031e2e14fef6d` |
+
 #### Why the mirror refused offline rollback
 
 **Each member was 338 bytes short in the ordinary data budget.** The
