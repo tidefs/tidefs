@@ -163,6 +163,35 @@ rollback-local)
     busybox cmp /rollback-before.log /rollback-after.log || fail 'rollback changed snapshot inventory'
     echo CUT-LOCAL-ROLLBACK-INVENTORY-EXACT
     poweroff -f;;
+credential-check|credential-check-expired|credential-check-local-expired)
+    check() { tidefsctl cluster volume-voter --check --slot "$slot" \
+        --deployment /deployment.toml --private-key /cert/peer.key --holder-service-key /cert/service.key; }
+    rc=0
+    check >/check.log 2>&1 || rc=$?
+    cat /check.log
+    if [ "$mode" = credential-check-local-expired ]; then
+        [ "$rc" = 1 ] && grep -F 'local consensus certificate' /check.log | grep -iq expired ||
+            fail 'preflight accepted an expired local identity'
+        ! grep -Fq 'Deployment valid for slot' /check.log || fail 'preflight also reported success'
+    else
+        [ "$rc" = 0 ] && grep -Fq 'no device, journal or quorum checked' /check.log ||
+            fail 'missing qualified static preflight'
+        grep -Eq '^  CA: expires [0-9T:Z-]+$' /check.log || fail 'missing CA expiry date'
+        grep -Eq '^  operator: expires [0-9T:Z-]+$' /check.log || fail 'missing operator expiry date'
+        grep -Eq '^  holder 11111111111111111111111111111111: expires [0-9T:Z-]+$' /check.log || fail 'missing holder expiry date'
+        if [ "$mode" = credential-check-expired ]; then
+            grep -Eq '^  slot 3 consensus: expires [0-9T:Z-]+ \(expired\)$' /check.log ||
+                fail 'did not identify the expired remote voter'
+            [ "$(grep -c ' (expired)$' /check.log)" = 1 ] || fail 'marked another credential expired'
+        else
+            grep -Eq '^  slot 3 consensus: expires [0-9T:Z-]+$' /check.log || fail 'missing current remote expiry date'
+            ! grep -Fq ' (expired)' /check.log || fail 'marked a current credential expired'
+        fi
+    fi
+    [ ! -e /state/private/voter ] || fail 'preflight created a journal'
+    echo "CUT-PREFLIGHT $mode"
+    poweroff -f
+    ;;
 create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-wrong|learner-create|learner-reopen|learner-joint|learner-final|learner-rebuilt)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ] || [ "$mode" = seed-interrupt ] || [ "$mode" = learner-create ] || [ "$mode" = learner-wrong ]; then

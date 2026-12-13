@@ -4585,6 +4585,7 @@ dependencies = [
  "time",
  "tokio",
  "toml",
+ "x509-parser",
  "zeroize",
  "zstd",
 ]

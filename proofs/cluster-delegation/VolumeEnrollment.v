@@ -473,3 +473,11 @@ Theorem expired_endpoint_keeps_pin_without_counting pin presented first second :
   original_majority first second
     (live_endpoint (retain_holder false Expired true pin) false presented) = (first && second).
 Proof. split; [reflexivity|now destruct first, second]. Qed.
+
+(* Preflight time is sampled from the local clock. The validity window is
+   inclusive and reporting a date conveys neither live TLS nor a quorum. *)
+Definition preflight_expired (now not_after : nat) := not_after <? now.
+
+Theorem preflight_expiry_after_last_valid_second now not_after :
+  preflight_expired now not_after = true <-> not_after < now.
+Proof. apply Nat.ltb_lt. Qed.

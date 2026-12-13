@@ -106,6 +106,12 @@ must refuse to start. After cutting one healthy voter, a holder must report
 unknown status and refuse acquisition. Restoring the original pair must
 allow the exact successor read, write, and return.
 
+Run `--credential-preflight --blocks 2 --member-mib 192` to check the
+installed offline command. The first boot checks the current bundle. At a
+later guest time, the same bundle must list slot 3's consensus certificate
+as expired when checking slot 1, but refuse preflight when checking slot 3
+itself. The runner does not start a voter.
+
 ## Prepare the initial voter media
 
 Generate a distinct private key on each host for every role it runs. The

@@ -197,9 +197,9 @@ def stage(opts, report, tmp):
     archive(base, base_gz)
     reader_count = 6 if opts.same_dataset_peer_ram else 2
     learner = opts.block_learner or opts.block_replace
-    operator = opts.maintenance_hold or opts.operator_expiry or learner
+    operator = opts.maintenance_hold or opts.operator_expiry or opts.credential_preflight or learner
     expiring_leaf = ('w3' if opts.holder_expiry else 'o1' if opts.operator_expiry else
-                     'v3' if opts.consensus_expiry else 's3' if opts.service_expiry else None)
+                     'v3' if opts.consensus_expiry or opts.credential_preflight else 's3' if opts.service_expiry else None)
     host_credentials = block_credentials(opts.cli, certs, reader_count, operator=operator,
                                          learners=2 if learner else 0, replacement=opts.block_replace,
                                          expiring_leaf=expiring_leaf)
@@ -1628,6 +1628,16 @@ def credential_expiry(lab, votes, leader):
 def run(opts, tmp):
     with ExitStack() as stack:
         lab = Lab(opts, tmp, stack)
+        if opts.credential_preflight:
+            for slot, mode in ((1, 'credential-check'), (1, 'credential-check-expired'),
+                               (3, 'credential-check-local-expired')):
+                if mode == 'credential-check-expired':
+                    lab.rtc = (datetime.now(timezone.utc) + timedelta(days=2)).strftime('%Y-%m-%dT%H:%M:%S')
+                lab.spawn(slot, mode)
+                lab.wait(mode, lambda: slot not in lab.vm, 90, holders=(slot,))
+                require(lab.has(slot, f'CUT-PREFLIGHT {mode}'), f'{mode} did not finish')
+            print('PASS: offline preflight reports current and expired dates and rejects an expired local credential', flush=True)
+            return
         if opts.seed_install_interrupt:
             lab.spawn(1, 'seed-interrupt')
             lab.wait('interrupted seed and refusal to reuse it', lambda: 1 not in lab.vm, 90, holders=(1,))
@@ -2632,6 +2642,8 @@ def main():
                         help='recover with the original majority after the third consensus certificate expires')
     parser.add_argument('--service-expiry', action='store_true',
                         help='recover with the original majority after the third holder-service certificate expires')
+    parser.add_argument('--credential-preflight', action='store_true',
+                        help='check certificate dates and expiry refusal without starting any voter')
     parser.add_argument('--block-learner', action='store_true',
                         help='admit and confirm the exact nonvoting learner across minority and full restart')
     parser.add_argument('--block-replace', action='store_true',
@@ -2872,7 +2884,7 @@ def main():
         require(not conflicting and not opts.rxe_root and opts.reader_host_ram == 'none',
                 '--seed-install-interrupt is a separate provisioning check')
     offline_check = next((name for name in ('return_recovery', 'return_renewal', 'roster_drift', 'holder_retirement', 'holder_expiry', 'operator_expiry',
-                                            'consensus_expiry', 'service_expiry', 'member_rebuild',
+                                            'consensus_expiry', 'service_expiry', 'credential_preflight', 'member_rebuild',
                                             'maintenance_hold', 'block_learner', 'block_replace', 'linux_zeroout')
                           if getattr(opts, name)), None)
     if offline_check:
@@ -2891,7 +2903,7 @@ def main():
         require(opts.blocks == 2 and opts.member_mib == 192 and not opts.rxe_root and
                 [key for key, value in vars(opts).items() if type(value) is bool and value] == ['geometry_local'],
                 'geometry requires an isolated two-block case and 192 MiB members')
-    opts.guests = (7 if opts.geometry_local else 1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.writer_machine_cut or opts.maintenance_hold or opts.block_learner or opts.block_replace else
+    opts.guests = (3 if opts.credential_preflight else 7 if opts.geometry_local else 1 if opts.seed_install_interrupt else 7 if opts.replacement_reader else 6 if opts.writer_machine_cut or opts.maintenance_hold or opts.block_learner or opts.block_replace else
                    6 if opts.holder_expiry or opts.operator_expiry or opts.consensus_expiry or opts.service_expiry else
                    5 if opts.minority_write or opts.writer_handoff or opts.planned_recall or offline_check else 8 if opts.issue_cut else
                    7 if opts.reader_host_ram == 'fuse-reader-loss' or opts.same_dataset_peer_ram or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.reader_host_refusal or opts.handoff or opts.source_return or opts.minority_read or opts.source_reply_cut or opts.sink_ready_cut or opts.fragment_recall or opts.withdraw or opts.failed_drain else 6)

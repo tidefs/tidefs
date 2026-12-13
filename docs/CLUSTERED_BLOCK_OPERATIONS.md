@@ -19,6 +19,12 @@ Keep each holder's persistent state and key on its own host. If you plan
 to [hold acquisitions for maintenance](../validation/clustered-ublk-cut/README.md#hold-block-acquisition-for-planned-maintenance),
 enroll a separate operator credential when you generate the deployment.
 
+Run the [static voter preflight](../validation/clustered-ublk-cut/README.md#prepare-the-initial-voter-media)
+to review expiry dates for the configured CA, original voter endpoints,
+holders, and optional operator. It uses the local clock, marks expired
+entries, and still rejects expired credentials for the selected slot. It
+does not check live endpoints, journals, or quorum.
+
 Once voters have opened their members, check
 [committed reservations](../validation/clustered-ublk-cut/README.md#check-committed-reservations)
 before investigating a blocked attachment. Use the operator key if you

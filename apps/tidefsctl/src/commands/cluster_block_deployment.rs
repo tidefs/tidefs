@@ -417,6 +417,7 @@ struct Prepared {
 struct Validated {
     domain: Domain,
     volume: String,
+    ca: CertificateDer<'static>,
     roots: RootCertStore,
     peers: [Peer; 3],
     services: [Peer; 3],
@@ -482,10 +483,9 @@ impl Deployment {
                 "deployment requires 1–128 holders including at least one writer",
             ));
         }
+        let ca = leaf(&base.join(self.ca))?;
         let mut roots = RootCertStore::empty();
-        roots
-            .add(leaf(&base.join(self.ca))?)
-            .map_err(io::Error::other)?;
+        roots.add(CertificateDer::from(ca.as_ref())).map_err(io::Error::other)?;
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let servers =
             WebPkiServerVerifier::builder_with_provider(Arc::new(roots.clone()), provider.clone())
@@ -572,6 +572,7 @@ impl Deployment {
         Ok(Validated {
             domain,
             volume,
+            ca,
             roots,
             peers: peers.try_into().map_err(|_| bad("expected three voters"))?,
             services: services
@@ -597,6 +598,42 @@ fn validate_for(path: &Path, validation: Validation) -> io::Result<Validated> {
 }
 
 impl Validated {
+    fn credential_dates(&self, now: time::OffsetDateTime) -> io::Result<String> {
+        use std::fmt::Write as _;
+        use time::format_description::well_known::Rfc3339;
+        use x509_parser::prelude::{FromDer, X509Certificate};
+
+        let mut dates = String::new();
+        let mut date = |label: &str, leaf: &CertificateDer<'_>| -> io::Result<()> {
+            let (remaining, cert) = X509Certificate::from_der(leaf.as_ref())
+                .map_err(|e| configuration_error(label, e))?;
+            if !remaining.is_empty() {
+                return Err(configuration_error(label, "trailing certificate data"));
+            }
+            let expiry = cert.validity().not_after.to_datetime();
+            let expired = if now.unix_timestamp() > expiry.unix_timestamp() {
+                " (expired)"
+            } else {
+                ""
+            };
+            let expiry = expiry.format(&Rfc3339).map_err(|e| configuration_error(label, e))?;
+            writeln!(dates, "  {label}: expires {expiry}{expired}").expect("writing to String");
+            Ok(())
+        };
+        date("CA", &self.ca)?;
+        for (i, (peer, service)) in self.peers.iter().zip(&self.services).enumerate() {
+            date(&format!("slot {} consensus", i + 1), &peer.leaf)?;
+            date(&format!("slot {} holder service", i + 1), &service.leaf)?;
+        }
+        for row in &self.holders {
+            date(&format!("holder {}", canonical_hex(row.holder.scope.holder)), &row.holder.leaf)?;
+        }
+        if let Some(operator) = &self.operator {
+            date("operator", operator)?;
+        }
+        Ok(dates)
+    }
+
     fn block_roster(&self) -> io::Result<tidefs_pool_log::BlockRoster> {
         tidefs_pool_log::BlockRoster::new(
             self.domain.clone(), self.peers.clone(), self.services.clone(), self.holders.clone(),
@@ -1246,6 +1283,8 @@ pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
     } else {
         Validation::ExistingDeployment
     };
+    let deployment = validate_for(&args.deployment, validation)?;
+    let dates = args.check.then(|| deployment.credential_dates(time::OffsetDateTime::now_utc())).transpose()?;
     let Prepared {
         domain,
         volume,
@@ -1254,10 +1293,11 @@ pub(in crate::commands::cluster) fn run(args: Args) -> io::Result<()> {
         peer_addr,
         service_addr,
         source,
-    } = validate_for(&args.deployment, validation)?.prepare(&args)?;
-    if args.check {
+    } = deployment.prepare(&args)?;
+    if let Some(dates) = dates {
         println!("Deployment valid for slot {}: {} / {} ({volume}, {} bytes)\nSource: static configuration and local credentials; no device, journal or quorum checked.",
             args.slot, canonical_hex(domain.pool), canonical_hex(domain.dataset), domain.volume_bytes);
+        print!("Certificate expiry dates (local clock; not a live health check):\n{dates}");
         return Ok(());
     }
     let state_dir = args
