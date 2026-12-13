@@ -27,7 +27,7 @@ OFFSET = 2 * BLOCK
 ABSENT_LEAF = 1 << 20
 VOLUME_BYTES = 64 << 20
 PAIR_BOUNDARIES = {'branch': 256 << 20, 'outer': 64 << 30}
-EDIT_BOUNDARIES = dict(PAIR_BOUNDARIES, top=1 << 52)
+EDIT_BOUNDARIES = dict(PAIR_BOUNDARIES, top=1 << 52, deepest=1 << 60)
 FLUSH_BOUNDARIES = dict(PAIR_BOUNDARIES, top=1 << 60)
 
 
@@ -1868,7 +1868,7 @@ if __name__ == "__main__":
         parser.add_argument('--flush-map-level', type=int, choices=range(1, 6), default=0,
                             help='hold the bottom predecessor map at the given root level (zero-based)')
         parser.add_argument('--edit-pair-boundary', choices=EDIT_BOUNDARIES,
-                            help='hold the second leaf of a six-level edit across 256 MiB, 64 GiB or 4 PiB')
+                            help='hold the second leaf of a six-level edit across 256 MiB, 64 GiB, 4 PiB or 1 EiB')
         parser.add_argument('--flush-pair-boundary', choices=FLUSH_BOUNDARIES,
                             help='hold the second bottom map at the 256 MiB, 64 GiB or 1 EiB split')
         parser.add_argument('--pending-read', choices=('full', 'partial', 'wide-full', 'wide-partial', 'empty', 'mapped-hole', 'empty-overlay', 'known-holes', 'full-empty', 'full-empty-overlay', 'full-mapped-hole',
