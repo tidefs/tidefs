@@ -25156,6 +25156,11 @@ and receipt selectors, generation-zero marker and full zero stop. A later
 clear revision or damaged prerequisite caused refusal without a write.
 This does not verify labels or Pool roots or grant write admission.
 
+**Taken — snajpagent, verify the guarded singleton publication cut read-only.**
+Check the exact initial roots and both owned label ranges on the retained
+member after Store verification. Distinguish trailing-only from two exact
+labels without authorizing any write or changing ordinary creation.
+
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only
 activation cut or a state change at the original offset. Neither refusal
