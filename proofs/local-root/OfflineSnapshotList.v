@@ -134,3 +134,13 @@ Theorem snapshot_mount_requires_held_complete_exported_roster discovered complet
 Proof. destruct discovered, complete, claimed, exported; simpl; intuition discriminate. Qed.
 
 Print Assumptions snapshot_mount_requires_held_complete_exported_roster.
+
+(* Snapshot names are local to the authenticated filesystem, not the Pool. *)
+Definition admits_snapshot_source (requested opened : nat) (retained : bool) :=
+  Nat.eqb requested opened && retained.
+
+Theorem same_name_in_another_filesystem_cannot_admit_export requested opened :
+  requested <> opened -> admits_snapshot_source requested opened true = false.
+Proof. intro H. unfold admits_snapshot_source. now apply Nat.eqb_neq in H; rewrite H. Qed.
+
+Print Assumptions same_name_in_another_filesystem_cannot_admit_export.

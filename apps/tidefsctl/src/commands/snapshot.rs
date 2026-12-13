@@ -729,15 +729,15 @@ pub struct SnapshotRollbackArgs {
     canonical: CanonicalSnapshotMember,
 }
 
-/// Mount a retained root filesystem snapshot from an exported Pool.
+/// Mount a retained filesystem snapshot from an exported Pool.
 /// Open a read-only FUSE session backed by a named snapshot.
 /// Snapshot names follow the `@` prefix convention, e.g. `mypool@mysnap`.
 #[derive(Args, Debug)]
 pub struct SnapshotExportArgs {
-    /// Pool and snapshot name in pool@snapshot form
+    /// Root (POOL@SNAPSHOT) or named filesystem (POOL/FILESYSTEM@SNAPSHOT)
     #[arg(
         value_name = "SNAPSHOT_NAME",
-        help = "Snapshot name in pool@snapshot form"
+        help = "Root (POOL@SNAPSHOT) or named filesystem (POOL/FILESYSTEM@SNAPSHOT)"
     )]
     pub snapshot_name: String,
 
@@ -752,11 +752,11 @@ pub struct SnapshotExportArgs {
     #[arg(short = 'd', long = "devices", num_args = 1.., conflicts_with = "store_path")]
     pub devices: Option<Vec<PathBuf>>,
 
-    /// Legacy development store directory for a single-member Pool
+    /// Legacy development store directory for the root of a single-member Pool
     #[arg(
         long = "store",
         value_name = "STORE_PATH",
-        help = "Legacy development store directory for a single-member Pool"
+        help = "Legacy development store directory for the root of a single-member Pool"
     )]
     pub store_path: Option<PathBuf>,
 }
@@ -3010,25 +3010,19 @@ fn handle_rollback(args: SnapshotRollbackArgs) {
 fn handle_export(args: SnapshotExportArgs) {
     let _guard = super::authz::require_local_only("snapshot export");
 
-    // Parse pool@snapshot name convention.
-    let (pool_name, snapshot_name) = match args.snapshot_name.split_once('@') {
-        Some((pool, snap)) if !pool.is_empty() && !snap.is_empty() => {
-            (pool.to_string(), snap.to_string())
-        }
-        _ => {
-            eprintln!(
-                "tidefsctl snapshot export: invalid snapshot name '{}'; expected pool@snapshot form (e.g. mypool@mysnap)",
-                args.snapshot_name
-            );
-            process::exit(1);
-        }
-    };
+    let NamedSnapshotTarget { pool: pool_name, target, source } =
+        parse_named_snapshot_target(&args.snapshot_name)
+            .unwrap_or_else(|error| volume_snapshot_exit("export", error, false));
+    let (_, snapshot_name) = target.split_once('@').expect("canonical snapshot target");
 
     // Explicit members never route to a live owner. Keep the legacy store
     // lookup separate so it cannot substitute a roster for --devices.
     let members = if let Some(members) = args.devices {
         members
     } else if let Some(ref store_path) = args.store_path {
+        if source != "root" {
+            volume_snapshot_exit("export", "named filesystem snapshot exports require --devices".into(), false);
+        }
         super::live_owner::route_if_owner_exists_for_backing_dir_with_args(
             "snapshot",
             "export",
@@ -3040,7 +3034,7 @@ fn handle_export(args: SnapshotExportArgs) {
                 ),
                 (
                     "snapshot_name",
-                    LivePoolAdminArg::String(snapshot_name.clone()),
+                    LivePoolAdminArg::String(snapshot_name.to_owned()),
                 ),
             ]),
         );
@@ -3070,8 +3064,8 @@ fn handle_export(args: SnapshotExportArgs) {
             tidefs_posix_filesystem_adapter_daemon::coherency_profile::CoherencyProfile::Writeback,
         block_devices: None,
         import_owner: None,
-        dataset_path: None,
-        snapshot_name: Some(snapshot_name),
+        dataset_path: Some(source),
+        snapshot_name: Some(snapshot_name.to_owned()),
         mount_authority: tidefs_posix_filesystem_adapter_daemon::MountAuthority::standalone(),
         runtime: tidefs_posix_filesystem_adapter_daemon::MountRuntimeOptions::default(),
     };

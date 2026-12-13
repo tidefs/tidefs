@@ -6070,16 +6070,22 @@ fn offline_volume_shrink_refuses_a_mapped_tail_before_member_writes() {
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn snapshot_export_keeps_the_claim_without_writing_the_member() {
-    check_snapshot_export(false);
+    check_snapshot_export(false, None);
 }
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn snapshot_export_with_explicit_members_keeps_the_mirror_read_only() {
-    check_snapshot_export(true);
+    check_snapshot_export(true, None);
 }
 
-fn check_snapshot_export(mirrored: bool) {
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn snapshot_export_selects_the_exact_named_filesystem() {
+    check_snapshot_export(false, Some("projects/app"));
+}
+
+fn check_snapshot_export(mirrored: bool, dataset: Option<&str>) {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 
     let work = tempfile::tempdir().unwrap();
@@ -6096,7 +6102,7 @@ fn check_snapshot_export(mirrored: bool) {
     }
     let created = json(create.arg("--no-mount"));
     assert_eq!(created["state"], "EXPORTED");
-    pool.mount_again_on(&[], &extra_members);
+    let explicit = mirrored || dataset.is_some();
     let file = pool.mount.join("file");
     let write = |bytes: &[u8]| {
         use std::io::Write;
@@ -6104,15 +6110,28 @@ fn check_snapshot_export(mirrored: bool) {
         file.write_all(bytes).unwrap();
         file.sync_all().unwrap();
     };
+    if let Some(dataset) = dataset {
+        pool.mount_again(&[]);
+        write(b"different root snapshot bytes");
+        let root_snapshot = format!("{}@retained", pool.name);
+        success(ctl().args(["snapshot", "create", &root_snapshot]).output().unwrap());
+        pool.export();
+        for path in ["projects", dataset] {
+            json(ctl().args(["filesystem", "create", &format!("{}/{path}", pool.name), "--devices"])
+                .arg(&pool.member));
+        }
+    }
+    pool.mount_dataset_again(dataset, &[], &extra_members);
     write(b"retained snapshot bytes");
-    let snapshot = format!("{}@retained", pool.name);
+    let source = dataset.map_or_else(|| pool.name.clone(), |path| format!("{}/{path}", pool.name));
+    let snapshot = format!("{source}@retained");
     success(ctl().args(["snapshot", "create", &snapshot]).output().unwrap());
     write(b"new live bytes");
     pool.export();
     assert!(pool.child.take().unwrap().wait().unwrap().success());
 
     let store = work.path().join("snapshot-store");
-    if !mirrored {
+    if !explicit {
         let member = store.join(".tidefs-devices/data0.img");
         fs::create_dir_all(member.parent().unwrap()).unwrap();
         fs::hard_link(&pool.member, &member).unwrap();
@@ -6145,10 +6164,17 @@ fn check_snapshot_export(mirrored: bool) {
         assert!(String::from_utf8_lossy(&combined.stderr).contains("cannot be used with"), "{combined:?}");
         assert!(!claim.exists() && !mount.exists() && !store.exists());
     }
-    let missing_snapshot = format!("{}@absent", pool.name);
+    if dataset.is_some() {
+        let mount = work.path().join("legacy-refusal");
+        let output = export_request(&snapshot, &mount).arg("--store").arg(&store).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("named filesystem snapshot exports require --devices"), "{output:?}");
+        assert!(!claim.exists() && !mount.exists());
+    }
+    let missing_snapshot = format!("{source}@absent");
     let export = |source: &str, mountpoint: &Path| {
         let mut command = export_request(source, mountpoint);
-        if mirrored {
+        if explicit {
             command.arg("--devices").args(&members);
         } else {
             command.arg("--store").arg(&store);
@@ -6180,7 +6206,7 @@ fn check_snapshot_export(mirrored: bool) {
             "snapshot export not ready: {}", fs::read_to_string(&output_path).unwrap());
         thread::sleep(Duration::from_millis(25));
     }
-    assert_eq!(fs::read(&file).unwrap(), b"retained snapshot bytes");
+    assert_eq!(fs::read(&file).unwrap(), b"retained snapshot bytes", "mounted bytes must belong to the requested filesystem snapshot");
     assert!(fs::OpenOptions::new().write(true).open(&file).is_err());
     let competing = tidefs_pool_import::with_exported_pool_inspection(&members, lock_dir, selected.pool_uuid, |_| ());
     assert!(matches!(competing, Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid })
@@ -6199,7 +6225,7 @@ fn check_snapshot_export(mirrored: bool) {
     assert!(!claim.exists(), "unmounted snapshot export leaked the import claim");
     tidefs_pool_import::with_exported_pool_inspection(&members, lock_dir, selected.pool_uuid, |_| ()).unwrap();
 
-    pool.mount_again_on(&["--read-only"], &extra_members);
+    pool.mount_dataset_again(dataset, &["--read-only"], &extra_members);
     assert_eq!(fs::read(file).unwrap(), b"new live bytes");
     pool.export();
 }

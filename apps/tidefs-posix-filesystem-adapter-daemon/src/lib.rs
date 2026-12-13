@@ -1774,8 +1774,16 @@ fn prepare_mount(
         // Snapshot export: open the snapshot's committed root as a
         // read-only namespace with no writeback, scrub, or reclaim.
         let pool = snapshot_pool.ok_or("snapshot export requires a claimed read-only Pool")?;
-        let filesystem = PoolDatasetOwner::inspect_read_only_pool(pool, StoreOptions::default(), root_auth_key)
-            .map_err(|error| format!("open snapshot Pool: {error}"))?;
+        let dataset_path = config.dataset_path.as_deref().unwrap_or("root");
+        let filesystem = PoolDatasetOwner::open_mounted_on_pool(
+            pool,
+            dataset_path,
+            StoreOptions::default(),
+            allocator_policy,
+            root_auth_key,
+            tidefs_recovery_loop::RecoveryPolicy::ReadOnly,
+        )
+        .map_err(|error| format!("open snapshot filesystem '{dataset_path}': {error}"))?;
         #[cfg(target_os = "linux")]
         let read_cache_budget = tidefs_cache_core::Governor::mounted_read_cache_on_host();
         #[cfg(not(target_os = "linux"))]
