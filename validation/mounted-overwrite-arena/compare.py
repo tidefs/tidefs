@@ -117,7 +117,7 @@ def split_barriers(path, window):
     return totals
 
 
-def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None):
+def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None, label=None):
     target, member = root / "mount", root / "member"
     target.mkdir()
     suffix = secrets.token_hex(4)
@@ -254,13 +254,13 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None):
         elif zfs_created:
             row["zfs_alloc"] = int(command("zpool", "list", "-Hp", "-o", "alloc", name))
         detach()
-        event(arm=kind, clients=clients, round=round_no, result="ok", sectors=after[6] - before[6],
+        event(arm=label or kind, clients=clients, round=round_no, result="ok", sectors=after[6] - before[6],
               flushes=after[15] - before[15], **row)
         return row
     except Exception as error:
         log.seek(0, 2)
         log.seek(max(0, log.tell() - 1500))
-        event(arm=kind, clients=clients, round=round_no, result="failed", error=str(error),
+        event(arm=label or kind, clients=clients, round=round_no, result="failed", error=str(error),
               owner_log=log.read().decode(errors="replace"))
         return None
     finally:
@@ -285,6 +285,8 @@ def main():
     parser.add_argument("--scratch", required=True, type=pathlib.Path)
     parser.add_argument("--bin-dir", required=True, type=pathlib.Path)
     parser.add_argument("--stock", required=True, type=pathlib.Path)
+    parser.add_argument("--arena-baseline", type=pathlib.Path,
+                        help="compare just the two Arena builds, alternating their order")
     parser.add_argument("--trace-barriers", type=pathlib.Path,
                         help="run only the diagnostic Arena arms with this interposer")
     args = parser.parse_args()
@@ -300,13 +302,19 @@ def main():
           kernel=os.uname().release, cpus=len(os.sched_getaffinity(0)),
           binaries={p.name: command("sha256sum", p).decode().split()[0]
                     for p in (args.stock, *(args.bin_dir / f"tidefs-arena-{name}" for name in ("host", "mount", "seed")))})
-    arms = ("arena",) if args.trace_barriers else ARMS
+    if args.arena_baseline:
+        event(baseline={name: command("sha256sum", args.arena_baseline / name).decode().split()[0]
+                        for name in ("tidefs-arena-host", "tidefs-arena-mount", "tidefs-arena-seed")})
+    arms = ("baseline", "arena") if args.arena_baseline else ("arena",) if args.trace_barriers else ARMS
     for clients in (1, 2):
         rows = {kind: [] for kind in arms}
         for idx in range(3):
-            for kind in arms[idx:] + arms[:idx]:
+            offset = idx % len(arms)
+            for kind in arms[offset:] + arms[:offset]:
                 with tempfile.TemporaryDirectory(prefix="overwrite-", dir=scratch) as root:
-                    result = run_arm(pathlib.Path(root), args.bin_dir, args.stock, kind, clients, idx + 1, disk, trace=args.trace_barriers)
+                    result = run_arm(pathlib.Path(root), args.arena_baseline if kind == "baseline" else args.bin_dir,
+                                     args.stock, "arena" if kind == "baseline" else kind, clients, idx + 1, disk,
+                                     trace=args.trace_barriers, label=kind)
                     if result is not None:
                         rows[kind].append(result)
         for kind, samples in rows.items():
