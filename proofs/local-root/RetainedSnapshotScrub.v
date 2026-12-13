@@ -177,6 +177,20 @@ Proof.
   intros verified present. apply andb_true_iff, verified, in_or_app, present.
 Qed.
 
+(* The current receipt names the required targets. A serving survivor does
+   not certify either a missing target or a present but damaged target. *)
+Definition replicated_volume_object_verified exact_receipt digest_matches
+    (target_verified : nat -> bool) (targets : list nat) :=
+  exact_receipt && digest_matches && forallb target_verified targets.
+
+Theorem replicated_volume_scrub_requires_each_receipt_target receipt digest verified targets target :
+  replicated_volume_object_verified receipt digest verified targets = true ->
+  In target targets -> verified target = true.
+Proof.
+  unfold replicated_volume_object_verified. rewrite andb_true_iff, forallb_forall.
+  intros [_ all_targets] present. now apply all_targets.
+Qed.
+
 (* The selected filesystem snapshot table is the authority for retention.
    Bookmarks are omitted; each retained name supplies its authenticated root.
    Two names can retain the same root. Under the exclusive writer, deletion

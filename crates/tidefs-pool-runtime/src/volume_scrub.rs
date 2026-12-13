@@ -70,8 +70,8 @@ impl PoolRuntime {
 enum VolumeScrubPlacement {
     Singleton(u64),
     Mirror(u64),
+    MultiReplica(u64, PoolRedundancyPolicy),
     Erasure(u64, PoolRedundancyPolicy),
-    Logical,
 }
 
 impl VolumeScrubPlacement {
@@ -79,19 +79,16 @@ impl VolumeScrubPlacement {
         match pool.redundancy_policy() {
             PoolRedundancyPolicy::Replicated { copies: 1 } => Self::Singleton(pool.placement_epoch()),
             PoolRedundancyPolicy::Replicated { copies: 2 } => Self::Mirror(pool.placement_epoch()),
+            policy @ PoolRedundancyPolicy::Replicated { .. } => Self::MultiReplica(pool.placement_epoch(), policy),
             policy @ PoolRedundancyPolicy::Erasure { .. } => Self::Erasure(pool.placement_epoch(), policy),
-            _ => Self::Logical,
         }
     }
 
     fn verify_root(self, pool: &Pool, reference: DatasetRootRef) -> Result<()> {
-        // Logical captures already verified their root while decoding it.
-        if self != Self::Logical {
-            self.load(pool, ImmutableObjectRef {
-                object_key: reference.object_key,
-                digest: reference.digest,
-            })?;
-        }
+        self.load(pool, ImmutableObjectRef {
+            object_key: reference.object_key,
+            digest: reference.digest,
+        })?;
         Ok(())
     }
 
@@ -111,8 +108,8 @@ impl VolumeScrubPlacement {
                 Ok(payload)
             }
             Self::Mirror(_) => Ok(pool.read_verified_mirror_payload(reference.object_key, reference.digest)?),
+            Self::MultiReplica(..) => Ok(pool.read_verified_multi_replica_payload(reference.object_key, reference.digest)?),
             Self::Erasure(..) => Ok(pool.read_verified_erasure_payload(reference.object_key, reference.digest)?),
-            Self::Logical => load_immutable_ref(pool, reference),
         }
     }
 }

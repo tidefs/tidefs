@@ -13372,6 +13372,47 @@ impl Pool {
         Ok(result)
     }
 
+    /// Verify a multi-copy immutable volume object against the scrub pin.
+    /// Read-only serving may admit missing targets, but a scrub may not.
+    pub fn read_verified_multi_replica_payload(
+        &self,
+        key: ObjectKey,
+        expected_digest: [u8; 32],
+    ) -> Result<Vec<u8>> {
+        let policy = self.redundancy_policy();
+        if self.allocation_fenced_device_guid.is_some()
+            || key == Self::canonical_root_key()
+            || !matches!(policy, PoolRedundancyPolicy::Replicated { copies: 3.. })
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "multi-replica scrub requires a settled immutable multi-copy placement",
+            });
+        }
+        let class = IoClass::Data;
+        let indices = self.class_map.get(class);
+        // The indices path does not admit a device-lifecycle predecessor.
+        // Its raw append predecessor is limited to the canonical root and
+        // singleton receipts, neither of which can satisfy this check.
+        let (payload, receipt) = self
+            .get_with_current_receipt_from_indices(class, key, indices)?
+            .ok_or(StoreError::InvalidOptions {
+                reason: "multi-replica scrub found no current placement receipt",
+            })?;
+        if receipt.policy != policy || receipt.payload_digest != expected_digest {
+            return Err(StoreError::InvalidOptions {
+                reason: "multi-replica scrub receipt does not match the captured object's digest and layout",
+            });
+        }
+        if receipt.targets.iter().any(|target| {
+            !self.resolve_receipt_target(target).is_some_and(|idx| indices.contains(&idx))
+        }) {
+            return Err(StoreError::InvalidOptions {
+                reason: "multi-replica scrub requires every replicated placement target",
+            });
+        }
+        Ok(payload)
+    }
+
     /// Return the current payload and, if already available, the checksum
     /// verified on these exact bytes. Transformed or reconstructed bytes
     /// and predecessor fallbacks can return no checksum witness.
