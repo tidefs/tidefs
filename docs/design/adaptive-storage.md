@@ -812,6 +812,18 @@ that need all winners, or assume this works for three or more versions.
    Neither stream may publish partial results. Use the ordered reader
    instead if immutable input or out-of-order inspection is not assured.
 
+The [compact path is already installed](../../validation/sustained-mirror-zvol/README.md#mixed-cold-readiness-on-signed-887aa49cd),
+but its paired walk still reads one frame at a time. Try the Store's
+bounded exact-read workers for one wave of merged keys at a time. Keep
+key order for reduction and retain each member's original error rank.
+Do not group adjacent disk ranges, keep evidence between opens, or
+change the general inventory reader. Under host worker pressure and
+for small inventories, keep the inline exact reads. The worker scratch
+must remain bounded independently of member size and the generation
+range. Reject the wave path if it changes the first refusal or moves
+work into mount readiness, first I/O or rollback without a repeatable
+improvement through verified cold access.
+
 Count `R` indexed slots across both members before allocating. Reserve
 the peak through writable open before label activation. Recheck counts on
 each pass. Two checked 64-bit fields need at most `16R` bytes of pair
