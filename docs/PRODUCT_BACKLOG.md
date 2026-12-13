@@ -3685,6 +3685,10 @@ the mounted owner. Normal and forced export now refuse the extra path,
 leaving the owner, claim, and blank image unchanged. Exact-path export
 still succeeds, and reimport recovers the synced file.
 
+**Taken — snajpagent bb61, unused devices before live Pool property routing.**
+Refuse unselected explicit paths before `pool get`, `pool list-props`, or
+`pool set` reaches an owner. The named-only offline setter is separate.
+
 **Exported snapshot listing refuses unused supplied devices.** On Linux,
 `snapshot list --devices` previously returned inventory when it ignored a
 blank image. The read-only helper now requires every supplied path to select
