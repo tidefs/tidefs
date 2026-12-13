@@ -4533,6 +4533,11 @@ The regression verified unchanged member copies and import claim, refusal of
 mixed lifecycle records after export, and that agreeing members still reach
 the live owner. This verifies routing and refusal, not successful ublk attach.
 
+**Taken — snajpagent deeb, reject encrypted labels before ordinary block attach.**
+Refuse explicitly supplied members advertising device-level encryption before
+routing to a live owner or starting standalone recovery. Canonical and
+name-only requests are separate.
+
 **Explicit-device block attach validates selected label features and layouts.**
 On Linux, a label with an unsupported feature flag previously reached the
 live owner's ublk preflight. The CLI now refuses unsupported flags, corrupt
