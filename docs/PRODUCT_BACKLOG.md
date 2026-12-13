@@ -16107,6 +16107,13 @@ the same descriptor committed the exact overwrite without another
 write. Both cold reopen modes matched the selected root, queue, and
 file bytes. Production dispatch was unchanged.
 
+**A failed parked checkpoint kept its replayable intent.**
+In the [private mounted trial](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#retry-a-parked-checkpoint-that-folded-a-durable-intent),
+a failed reclaim check restored the prior inode version without retiring
+the durable intent. The same file sync then selected the dirty overwrite
+and replayed data, and both cold reopen modes matched. The test did not
+expose the provisional inode through the live cache or the adapter.
+
 **Taken — snajpagent, interrupt parked `fsync` on the private FUSE mount.**
 Exercise the kernel interrupt while the page is held and verify that the
 owner settles the interrupted attempt before retrying the dirty write.

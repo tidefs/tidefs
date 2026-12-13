@@ -134,10 +134,24 @@ selects the checkpoint and completes the scoped barrier before replying.
 Both cold reopen modes verify the signed root, exact overwrite,
 independent file, and reclaim queue.
 
-This test bypasses the production adapter's dirty-file sync callback. It
-does not cover a parked attempt with intent replay, adapter dirty ranges,
-interruption or export while held, or untraced performance. Production
-dispatch stays synchronous.
+### Retry a parked checkpoint that folded a durable intent
+
+A separate trial records a durable data intent on another inode before
+issuing the mounted `fsync`. The owner folds the intent into its candidate
+before parking. After the worker detects the damaged reclaim page, the
+selector and live queue remain unchanged. The owner restores the prior
+inode version and bytes and keeps the original durable intent. Another
+`fsync` on the same descriptor selects both writes and retires the intent.
+Both writable and read-only reopen verify the file bytes and exact queue.
+The intent case passed twice (tidefs/tidefs@10cff5a9d).
+
+The fixture reads the provisional inode through its exact record without
+populating the live inode cache. It exposes only the independent read
+view while parked. Before exposing any replayed inode during a parked
+commit, qualify cache and view rollback as well as root rollback. The
+fixture also bypasses the production adapter's dirty-file sync callback.
+Adapter dirty ranges, interruption and export while held, and untraced
+performance are separate gates. Production dispatch stays synchronous.
 
 Run only in a disposable private Linux mount namespace with `/dev/fuse`:
 
@@ -155,6 +169,10 @@ LD_PRELOAD="$scratch/hold-reclaim-page.so" \
 
 Mounted damage and retry run log SHA-256:
 `4e8a70ebedbab9c988c3d36f30ec61b9503f129faa84efd34ad56c021f457a5a`.
+On the experiment branch, use the same command with
+`mounted_checked_reclaim_page_replays_a_retained_intent_on_retry` and
+an empty scratch directory. The intent run log SHA-256 is
+`0252790e47a17751a371797970874282a49e70d15ed19beeabefc32b5fd8c4fb`.
 
 ## Next design check
 
