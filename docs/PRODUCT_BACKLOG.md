@@ -3796,6 +3796,11 @@ and modification times stayed unchanged. Setting a local value equal to
 the default still published the override, and clearing it still published.
 Authentication, the import claim, and the fresh-Pool bootstrap still apply.
 
+**Taken — snajpagent 065d, final export after offline Pool property updates.**
+If a committed `pool set --devices` cannot export the labels after closing
+its carrier, report the export failure and release its exact ordinary claim
+for recovery.
+
 **Offline Pool property reads respect the import claim.** The previous
 `pool get --devices` could return a value while another process held the
 claim. Both `pool get` and `pool list-props` now use the retained read-only
