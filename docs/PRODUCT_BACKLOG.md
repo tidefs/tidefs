@@ -749,6 +749,10 @@ evidence that it used combined file preparation.
   per carrier. Hold a completion and overlap
   buffer growth with another transfer. At exact fit and one page short,
   verify the reservation, refusal before exposure and credit after drain.
+  **Taken — session six:** extend the mixed memory control in the
+  adaptive storage design with observed Linux queue occupancy and file
+  sync under concurrent named ublk writes. Check both after reopen. No
+  admission or scheduler changes.
 - **Recover space while the Pool stays open.** Extend existing raw inventory,
   [reclaim](../proofs/local-root/ReclaimDebtFold.v) and [pack](../validation/pack-power/README.md)
   work. Alternate small random deletes with a large sequential refill.
