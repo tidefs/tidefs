@@ -16,6 +16,11 @@ impl Channel {
         Self(device)
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn raw_fd(&self) -> std::os::fd::RawFd {
+        self.0.as_raw_fd()
+    }
+
     /// Receives data up to the capacity of the given buffer (can block).
     pub fn receive(&self, buffer: &mut [u8]) -> io::Result<usize> {
         // SAFETY: read(2) is safe because the buffer pointer and length are

@@ -15817,9 +15817,14 @@ not return until release. Both calls then succeeded, and both cold reopen
 modes recovered exact bytes. This is the [native control](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#native-fuse-control-at-a-held-reclaim-page)
 for the parked-reply trial, not an implementation of it.
 
-**Taken — snajpagent, wake the native FUSE owner for a parked reply.**
-Exercise a lone mounted sync and an independent read in a private host
-fixture. Do not change production dispatch or report reclaimed data.
+**A completion wake reaches the owner of a parked FUSE reply.**
+In a Linux mount with a synthetic filesystem, a lone `fsync` stayed
+pending after its result was queued. A separate wake let the receive-loop
+owner collect and reply without another FUSE request. On the same mount,
+an independent direct read returned exact bytes before a different parked
+sync returned the injected `EIO`. The test does not run reclaim or
+change production dispatch. Run log SHA-256:
+`deaafb0f504b6580b22d5e6eace23a604064342cebc4f78d7b213d8345231cd8`.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed

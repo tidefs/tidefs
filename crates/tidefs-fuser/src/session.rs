@@ -24,6 +24,12 @@ use crate::{channel::Channel, mnt::Mount};
 #[cfg(feature = "abi-7-11")]
 use crate::{channel::ChannelSender, notify::Notifier};
 
+#[cfg(all(test, target_os = "linux"))]
+mod parked_reply_test;
+
+#[cfg(all(test, target_os = "linux"))]
+type TestReceiveGate<FS> = fn(&mut FS, &Channel) -> io::Result<()>;
+
 /// The max size of write requests from the kernel. The absolute minimum is 4k,
 /// FUSE recommends at least 128k, max 16M. The FUSE default is 16M on macOS
 /// and 128k on other systems.
@@ -261,7 +267,10 @@ impl<FS: Filesystem> Session<FS> {
     /// having multiple buffers (which take up much memory), but the filesystem methods
     /// may run concurrent by spawning threads.
     pub fn run(&mut self) -> io::Result<()> {
-        let run = self.run_loop();
+        let run = self.run_loop(
+            #[cfg(all(test, target_os = "linux"))]
+            None,
+        );
         self.dispatch.destroy_once();
         let destroy = self
             .dispatch
@@ -282,7 +291,10 @@ impl<FS: Filesystem> Session<FS> {
         }
     }
 
-    fn run_loop(&mut self) -> io::Result<()> {
+    fn run_loop(
+        &mut self,
+        #[cfg(all(test, target_os = "linux"))] receive_gate: Option<TestReceiveGate<FS>>,
+    ) -> io::Result<()> {
         let demand = self.dispatch.filesystem.request_demand();
         // Buffer for receiving requests from the kernel. Only one is allocated and
         // it is reused immediately after dispatching to conserve memory and allocations.
@@ -292,6 +304,10 @@ impl<FS: Filesystem> Session<FS> {
             std::mem::align_of::<abi::fuse_in_header>(),
         );
         loop {
+            #[cfg(all(test, target_os = "linux"))]
+            if let Some(gate) = receive_gate {
+                gate(&mut self.dispatch.filesystem, &self.ch)?;
+            }
             // Read the next request from the given channel to kernel driver
             // The kernel driver makes sure that we get exactly one request per read
             match self.ch.receive(buf) {
