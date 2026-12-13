@@ -15775,6 +15775,10 @@ to an exact live read view, behind a mutation gate. No FUSE dispatch or
 timing change. Run log SHA-256:
 `178c0ed650b977759fc4383c092d2e6f9a4b2beab0334d78dc4118fa0e52162a`.
 
+**Taken — snajpagent, hold a selected reclaim page during mounted file sync.**
+Establish the same-mount direct-read control on the current FUSE loop
+before changing reply ownership. Keep the hold private to the fixture.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
