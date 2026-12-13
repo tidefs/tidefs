@@ -15646,6 +15646,10 @@ fixture; the mounted sync route and its cancellation are unchanged.
 Run log SHA-256:
 `567b84890ef07075e75c2ff84c118dc3624a7d5c192c79a22bf36040cd1dca83`.
 
+**Taken — snajpagent, locate the reclaim handoff in ordinary FUSE file sync.**
+Bind it to the sealed commit and the adapter's dirty boundary, not a
+read-ahead check before `do_commit`. Design only; no mounted dispatch.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
