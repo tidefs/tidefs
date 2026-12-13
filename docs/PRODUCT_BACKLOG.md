@@ -3212,18 +3212,20 @@ class, a rejected final edit, and a competing claim leave member bytes
 unchanged. Valid enable and disable operations survive separate reopens;
 success is reported after export. Listing and live routing are unchanged.
 
-**Taken — snajpagent deeb, offline named filesystem upgrade.**
-Use the selected filesystem for upgrade, including on an exported Pool with
-no default root. Verify durable flags, sibling isolation and nonwriting
-refusal with a competing claim or wrong authentication key.
+**Offline upgrade opens the requested named filesystem.** Both opens use
+that name and recheck the admitted dataset ID before installing features.
+On Linux, upgraded flags survived a cold listing and repeat upgrade on a
+Pool without a default root. The sibling still had no flags, and a wrong
+key or competing claim left the member unchanged. Feature selection,
+publication order, and live routing are unchanged.
 
 **Offline filesystem upgrade holds the exact Pool claim through export.**
 The old CLI changed a fresh member even when the requested filesystem was
 missing. Upgrade now requires an authenticated, existing root filesystem
-before writable recovery. Linux checks verified unchanged member bytes for
-a missing root, a named filesystem, a wrong key, and a competing claim.
-An admitted upgrade reported success after export; a new CLI process found
-the features already enabled. Feature selection and live routing are unchanged.
+before writable recovery. The initial check covered only the default root;
+the named-filesystem path above supersedes that restriction. Linux still
+verified unchanged member bytes for a missing root, a missing named target,
+a wrong key, and a competing claim. Success is reported after export.
 
 **Offline filesystem feature flags are listed read-only.** With explicit
 devices, `filesystem set-strategy --list` authenticates and reads the admitted
