@@ -23250,6 +23250,13 @@ regression verifies the exact timestamp after sync, export, and read-only
 reopen. An observed read still advances atime without changing ctime. A read
 served entirely from the kernel page cache was not isolated by this test.
 
+**Taken — session nine, observe reads on writable local Linux FUSE `strictatime`.**
+Fix the warmed regular-file read below without treating an unread close as
+an access. Scope: local Linux FUSE open/read caching policy, timestamp model
+and installed tests. Preserve default caching and read-only mounts; check
+writeback visibility and mmap before changing the open policy. Not clustered
+FUSE, native VFS, or a cache-performance comparison.
+
 **Open — kernel-cached reads can leave `strictatime` unchanged on Linux FUSE.**
 On Linux 6.8.0-147 with writeback caching, three traced runs retested the
 close fix (`a80b7285e`) after setting an exact atime. Closing without reading
