@@ -10238,6 +10238,44 @@ mod tests {
     }
 
     #[test]
+    fn live_noop_prune_checks_retained_snapshot_authority() {
+        let (engine, _td) = temp_fs();
+        let created = live_snapshot_admin(
+            &engine, "create", json!({"target": "root@saved"}), false,
+        );
+        assert_eq!(created["ok"], true, "{created}");
+        let held = live_snapshot_admin(&engine, "hold", json!({"name": "saved"}), false);
+        assert_eq!(held["ok"], true, "{held}");
+        let selected = engine.fs.borrow().selected_committed_root_summary().unwrap();
+        let prune = |keep_latest| {
+            let mut request = LivePoolAdminRequest::new(LivePoolAdminCommand::SnapshotPrune, "tank");
+            request.args.0.insert("keep_latest".into(), LivePoolAdminArg::U64(keep_latest));
+            live_admin_response_to_assertion_json(
+                engine.handle_live_pool_admin_request(&request).unwrap(),
+            )
+        };
+        let healthy = prune(0);
+        assert_eq!(healthy["ok"], true, "{healthy}");
+        assert!(healthy["text"].as_str().unwrap().contains("skipped held snapshots: saved"));
+
+        // Change just the mounted record, leaving the published authority intact.
+        let set_generation = |update: fn(u64) -> u64| {
+            let mut owner = engine.fs.borrow_mut();
+            let record = owner.filesystem.state.snapshots.get_mut(b"saved".as_slice()).unwrap();
+            record.created_at_generation = update(record.created_at_generation);
+        };
+        set_generation(|generation| generation + 1);
+        let responses = [prune(1), prune(0)];
+        set_generation(|generation| generation - 1);
+        assert_eq!(engine.fs.borrow().selected_committed_root_summary().unwrap(), selected);
+        for response in responses {
+            assert_eq!(response["exit_code"], 1, "{response}");
+            assert!(response["text"].is_null(), "{response}");
+            assert!(response["error"].as_str().unwrap().contains("snapshot authority"), "{response}");
+        }
+    }
+
+    #[test]
     fn live_prune_reports_only_deletions_completed_before_a_sync_failure() {
         use crate::FilesystemCommitBoundary::TransactionObjectsWritten;
 
