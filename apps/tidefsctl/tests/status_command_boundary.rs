@@ -860,21 +860,44 @@ fn filesystem_root_create_lists_canonical_root_after_named_filesystem() {
         .expect("create named filesystem through tidefsctl");
     assert!(named_create.status.success(), "{named_create:?}");
 
-    let root_create = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
-        .env(
-            "TIDEFS_ROOT_AUTHENTICATION_KEY_HEX",
-            &root_authentication_key,
-        )
-        .args([
-            "filesystem",
-            "create",
-            &format!("{pool_name}/root"),
-            "--devices",
-            device,
-            "--json",
-        ])
-        .output()
-        .expect("create canonical root filesystem through tidefsctl");
+    let create_root = |key: &str| {
+        Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", key)
+            .args([
+                "filesystem",
+                "create",
+                &format!("{pool_name}/root"),
+                "--devices",
+                device,
+                "--json",
+            ])
+            .output()
+            .expect("create canonical root filesystem through tidefsctl")
+    };
+    let digest = || {
+        blake3::Hasher::new()
+            .update_reader(File::open(device).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let before = digest();
+    let modified = fs::metadata(device).unwrap().modified().unwrap();
+    let refused = create_root(&"b".repeat(64));
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stderr.is_empty(), "{refused:?}");
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(
+        report["error"]
+            .as_str()
+            .unwrap()
+            .contains("root authentication code does not validate"),
+        "{report}"
+    );
+    assert_eq!(digest(), before);
+    assert_eq!(fs::metadata(device).unwrap().modified().unwrap(), modified);
+
+    let root_create = create_root(&root_authentication_key);
     assert!(root_create.status.success(), "{root_create:?}");
     assert!(root_create.stderr.is_empty(), "{root_create:?}");
     let created: serde_json::Value =

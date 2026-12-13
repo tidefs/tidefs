@@ -2199,6 +2199,56 @@ fn offline_dataset_create_admits_before_any_member_write() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn explicit_offline_root_create_preserves_named_filesystem() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "explicit-root-bootstrap");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let named = format!("{}/files", pool.name);
+    let create = |target: &str, member: &Path| {
+        json(
+            ctl()
+                .args(["filesystem", "create", target, "--no-mount", "--devices"])
+                .arg(member),
+        )
+    };
+    let original = create(&named, &pool.member);
+    pool.mount_dataset_again(Some("files"), &[], &[]);
+    let witness = pool.mount.join("witness");
+    let payload = b"synced before creating the canonical root";
+    fs::write(&witness, payload).unwrap();
+    File::open(&witness).unwrap().sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+
+    // The Pool name alone and <pool>/root select the same canonical ID.
+    let root = create(&pool.name, &pool.member);
+    let root_id = tidefs_pool_runtime::ROOT_DATASET_ID.to_string();
+    assert_eq!(root["id"], root_id, "{root}");
+    pool.mount_again(&["--read-only"]);
+    assert!(!witness.exists(), "named data must not appear in the root");
+    let inventory = json(ctl().args(["filesystem", "list", "--pool", &pool.name]));
+    let items = inventory["items"].as_array().unwrap();
+    assert!(
+        items
+            .iter()
+            .any(|row| row["name"] == pool.name && row["id"] == root_id),
+        "{inventory}"
+    );
+    assert!(
+        items
+            .iter()
+            .any(|row| row["name"] == named && row["id"] == original["id"]),
+        "{inventory}"
+    );
+    pool.export();
+    pool.mount_dataset_again(Some("files"), &["--read-only"], &[]);
+    assert_eq!(fs::read(&witness).unwrap(), payload);
+    pool.export();
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, strace, mount permissions, and writable TideFS runtime directories"]
 fn offline_filesystem_destroy_keeps_member_writes_inside_the_claim() {
     let work = tempfile::tempdir().unwrap();
