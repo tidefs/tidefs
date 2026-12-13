@@ -24,12 +24,28 @@ fn json(command: &mut Command) -> Value {
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
 fn offline_volume_rollback_restores_an_exported_mirror() {
-    check_offline_mirror_rollback(None);
+    check_offline_mirror_rollback(None, false);
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
+fn offline_volume_rollback_reuses_a_full_mirrored_append_window() {
+    check_offline_mirror_rollback(None, true);
 }
 
 #[test]
 #[ignore = "requires a C compiler and writable TideFS runtime directories"]
 fn offline_volume_rollback_with_a_split_selector_withholds_export() {
+    check_faulted_rollback(false);
+}
+
+#[test]
+#[ignore = "requires a C compiler and writable TideFS runtime directories"]
+fn offline_volume_rollback_with_a_failed_inventory_keeps_the_predecessor() {
+    check_faulted_rollback(true);
+}
+
+fn check_faulted_rollback(fill: bool) {
     let work = tempfile::tempdir().unwrap();
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/local_operator_lifecycle/rollback_selector_fault.c");
@@ -44,13 +60,13 @@ fn offline_volume_rollback_with_a_split_selector_withholds_export() {
             .output()
             .unwrap(),
     );
-    check_offline_mirror_rollback(Some(&fault));
+    check_offline_mirror_rollback(Some(&fault), fill);
 }
 
-fn check_offline_mirror_rollback(selector_fault: Option<&Path>) {
+fn check_offline_mirror_rollback(selector_fault: Option<&Path>, fill: bool) {
     use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
-    use tidefs_pool_runtime::PoolRuntime;
+    use tidefs_pool_runtime::{PoolRuntime, PoolRuntimeError};
 
     let work = tempfile::tempdir().unwrap();
     let pool = format!(
@@ -58,7 +74,8 @@ fn check_offline_mirror_rollback(selector_fault: Option<&Path>) {
         work.path().file_name().unwrap().to_string_lossy()
     );
     let members = [work.path().join("left.img"), work.path().join("right.img")];
-    for (member, size) in members.iter().zip([32, 24]) {
+    let sizes = if fill { [64, 64] } else { [32, 24] };
+    for (member, size) in members.iter().zip(sizes) {
         File::create(member).unwrap().set_len(size << 20).unwrap();
     }
     assert_eq!(
@@ -96,6 +113,29 @@ fn check_offline_mirror_rollback(selector_fault: Option<&Path>) {
     data.write_blocks(&runtime, 0, &later).unwrap();
     data.write_blocks(&runtime, 1, &later).unwrap();
     data.flush(&mut runtime).unwrap();
+    let tail_before = if fill {
+        // Keep the saved object and all history; this does not run an idle
+        // retirement turn. Pay for every overwrite through the real Pool.
+        let mut exhausted = false;
+        for generation in 1u32..1000 {
+            let credit = runtime.pool().raw_data_append_credit().unwrap().unwrap();
+            let blocks = if credit > 256 << 10 { 32 } else { 1 };
+            let bytes = generation.to_le_bytes().repeat(blocks * 4096 / 4);
+            match data.write_blocks(&runtime, 0, &bytes) {
+                Err(PoolRuntimeError::PhysicalNoSpace { .. }) if blocks == 1 => {
+                    exhausted = true;
+                    break;
+                }
+                result => result.unwrap(),
+            }
+            data.flush(&mut runtime).unwrap();
+        }
+        assert!(exhausted, "fixture did not exhaust the append tail");
+        Some(runtime.pool().raw_data_append_credit().unwrap().unwrap())
+    } else {
+        None
+    };
+    let before = tail_before.map(|_| data.read_blocks(&runtime, 0, 32).unwrap());
     drop(data);
     drop(runtime);
 
@@ -108,6 +148,9 @@ fn check_offline_mirror_rollback(selector_fault: Option<&Path>) {
         rollback
             .env("LD_PRELOAD", fault)
             .env("TIDEFS_TEST_ROLLBACK_MEMBER", &members[1]);
+        if fill {
+            rollback.env("TIDEFS_TEST_ROLLBACK_INVENTORY", "1");
+        }
         let failed = rollback.output().unwrap();
         assert_eq!(failed.status.code(), Some(1), "{failed:?}");
         assert!(failed.stdout.is_empty(), "{failed:?}");
@@ -139,10 +182,29 @@ fn check_offline_mirror_rollback(selector_fault: Option<&Path>) {
     let reopened =
         PoolRuntime::open_block_devices_read_only(work.path(), &members, &pool, policy, &options)
             .unwrap();
+    if let Some(before) = tail_before.filter(|_| selector_fault.is_none()) {
+        let after = reopened.pool().raw_data_append_credit().unwrap().unwrap();
+        // The size of one large overwrite from the fill loop must fit
+        // again; success alone would not demonstrate physical reuse.
+        assert!(
+            after >= before + 32 * 4096,
+            "append credit: {before} -> {after}"
+        );
+    }
     assert_eq!(reopened.list_volume_snapshots().unwrap(), vec![snapshot]);
     for path in ["data", "clone"] {
         let volume = reopened.open_volume(path).unwrap();
+        if fill && selector_fault.is_some() && path == "data" {
+            assert_eq!(
+                volume.read_blocks(&reopened, 0, 32).unwrap(),
+                *before.as_ref().unwrap()
+            );
+            continue;
+        }
         assert_eq!(volume.read_blocks(&reopened, 0, 1).unwrap(), saved);
-        assert_eq!(volume.read_blocks(&reopened, 1, 1).unwrap(), [0; 4096]);
+        assert_eq!(
+            volume.read_blocks(&reopened, 1, 31).unwrap(),
+            [0; 31 * 4096]
+        );
     }
 }
