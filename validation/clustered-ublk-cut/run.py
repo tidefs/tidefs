@@ -205,7 +205,8 @@ def stage(opts, report, tmp, second_report=None):
             stage_runtime(prefix / 'etc/libibverbs.d/rxe.driver')
     base_gz = tmp / 'base.gz'
     archive(base, base_gz)
-    reader_count = 6 if opts.same_dataset_peer_ram else 4 if second_report else 2
+    lose_reader = opts.distinct_dataset_peer_ram == 'lost-reader'
+    reader_count = 6 if opts.same_dataset_peer_ram or lose_reader else 4 if second_report else 2
     learner = opts.block_learner or opts.block_replace
     operator = opts.maintenance_hold or opts.operator_expiry or opts.credential_preflight or learner or opts.peer_cache_status or second_report is not None
     expiring_leaf = ('w3' if opts.holder_expiry else 'o1' if opts.operator_expiry else
@@ -236,7 +237,7 @@ def stage(opts, report, tmp, second_report=None):
     if second_report:
         second = volume_deployment(opts.cli, tmp / 'deployment-b', second_report, certs,
             [f'192.0.2.{i}:19211' for i in range(1, 4)], [f'192.0.2.{i}:19212' for i in range(1, 4)],
-            WRITERS, READERS[2:4], operator=True, peer_cache_slots=1, reader_key_start=3)
+            WRITERS, READERS[2:reader_count], operator=True, peer_cache_slots=1, reader_key_start=3)
     status_reader = 7 if opts.replacement_reader else 6
     for slot in range(1, opts.guests + 1):
         role = tmp / f'role-{slot}'
@@ -248,23 +249,27 @@ def stage(opts, report, tmp, second_report=None):
             routes = [(1, '192.0.2.1', 1, 2)] if opts.replacement_reader else [(SOURCE_SLOT, source_ip, 1, 2)]
             if second_report:
                 routes.append((3, '192.0.2.3', 3, 4))
+            if lose_reader:
+                routes.append((1, '192.0.2.1', 5, 6))
             if opts.same_dataset_peer_ram:
                 routes.extend(((SECOND_SOURCE, f'192.0.2.{SECOND_SOURCE}', 3, 4),
                                (SUCCESSOR_SOURCE, f'192.0.2.{SUCCESSOR_SOURCE}', 5, 6)))
             for src, addr, sender, sink in routes:
+                second_source = second_report is not None and sender >= 3
+                port = 19213 if second_source else 19203
                 if slot == src:
                     stage_key(f'r{sender}', role / f'cert/r{sender}.key')
                     source = {'source': READERS[sender-1], 'private_key': f'/cert/r{sender}.key',
-                              'state_dir': '/state/source-b' if second_report and sender == 3 else '/state/private',
+                              'state_dir': '/state/source-b' if second_source else '/state/private',
                               'sink': READERS[sink-1],
                               'local_gid': gid(slot), 'sink_gid': gid(target),
-                              'listen': f'{addr}:{19213 if second_report and sender == 3 else 19203}'}
+                              'listen': f'{addr}:{port}'}
                     (role / 'source.json').write_text(json.dumps(source))
                     readers += f'source_target={target}\n'
                 if slot == target:
                     stage_key(f'r{sink}', role / f'cert/r{sink}.key')
                     reader = {'source': READERS[sender-1],
-                              'source_address': f'{addr}:{19213 if second_report and sender == 3 else 19203}',
+                              'source_address': f'{addr}:{port}',
                               'source_name': f'r{sender}', 'source_gid': gid(src), 'local_gid': gid(slot)}
                     readers += f'reader_{sink}_holder={READERS[sink-1]}\n'
                     if second_report:
@@ -1634,6 +1639,7 @@ def return_recovery(lab, original_leader):
 
 def distinct_dataset_peer_ram(lab):
     voters = (1, 2, 3)
+    lose_reader = lab.opts.distinct_dataset_peer_ram == 'lost-reader'
 
     def both_services(slot):
         return lab.has(slot, 'CUT-DISTINCT-VOTERS')
@@ -1682,11 +1688,27 @@ def distinct_dataset_peer_ram(lab):
     lab.wait('exact cold scan B completed', lambda: lab.has(6, 'CUT-DISTINCT-EXACT JOIN-B'), 90)
     require(lab.has(6, 'CUT-EXACT direct-sweep 24') and rx(3)[0] - before[0] >= 24 * 32,
             'scan B did not fetch its full working set')
-    read('PROBE-B', 3, lab.opts.distinct_dataset_peer_ram == 'two-cells')
-    command(6, 'STOP-B')
-    lab.wait('B reader returned first', lambda: lab.has(6, 'CUT-DISTINCT-EXACT STOP-B'), 90)
+    read('PROBE-B', 3, lab.opts.distinct_dataset_peer_ram != 'one-cell')
+    if lose_reader:
+        command(6, 'KILL-B')
+        lab.wait('B lost its cell without returning', lambda: lab.has(6, 'CUT-DISTINCT-EXACT KILL-B'), 45)
+        require(lab.has(6, 'CUT-DISTINCT-B-CELL-FREED'), 'reader host did not verify cell release')
+        lab.take_down(1, cut=True)
+        lab.spawn(1, 'source')
+        lab.wait('fresh B source granted', lambda: both_services(1) and
+                 lab.has(1, 'CUT-DISTINCT-SOURCE-FRESH'), 90)
+        command(6, 'START-FRESH-B')
+        lab.wait('fresh B attached without a charge', lambda: lab.has(6, 'CUT-DISTINCT-EXACT START-FRESH-B'), 45)
+        read('PROBE-FRESH-B', 1, False)
+        read('REPEAT-FRESH-B', 1, False)
+        read('PROBE-A-AFTER-LOSS', 2, True)
+        command(6, 'STOP-FRESH-B')
+        lab.wait('fresh B returned', lambda: lab.has(6, 'CUT-DISTINCT-EXACT STOP-FRESH-B'), 90)
+    else:
+        command(6, 'STOP-B')
+        lab.wait('B reader returned first', lambda: lab.has(6, 'CUT-DISTINCT-EXACT STOP-B'), 90)
     command(6, 'STOP-A')
-    lab.wait('both readers returned', lambda: 6 not in lab.vm, 90, holders=(6,))
+    lab.wait('surviving readers returned', lambda: 6 not in lab.vm, 90, holders=(6,))
     require(lab.has(6, 'CUT-DISTINCT-DONE'), 'no clean reader returns')
 
     views = {}
@@ -1697,31 +1719,51 @@ def distinct_dataset_peer_ram(lab):
             views[phase, label] = json.loads(encoded)
     for label, (source, sink), name in (('a', READERS[:2], 'domain'), ('b', READERS[2:4], 'domain-b')):
         pool, dataset = (lab.opts.out / name).read_text().split()[0].split('/')
-        old_rows, last_index = None, 0
-        for phase in ('open', 'b-returned', 'both-returned'):
+        opened, last_index = None, 0
+        phases = ('open', 'b-lost', 'fresh-open', 'fresh-returned', 'a-returned') if lose_reader else (
+            'open', 'b-returned', 'both-returned')
+        for phase in phases:
             view = views[phase, label]
-            live = phase == 'open' or (label == 'a' and phase == 'b-returned')
-            charged = live and (label == 'a' or lab.opts.distinct_dataset_peer_ram == 'two-cells')
+            if lose_reader:
+                live = phase != 'a-returned' or label == 'b'
+                fresh_source = label == 'b' and phase not in ('open', 'b-lost')
+                fresh_sink = fresh_source and phase == 'fresh-open'
+            else:
+                live = phase == 'open' or (label == 'a' and phase == 'b-returned')
+                fresh_source = fresh_sink = False
+            charged = live and (label == 'a' or lab.opts.distinct_dataset_peer_ram != 'one-cell')
+            expected = {source: False}
+            if live:
+                expected[sink] = charged
+            if fresh_source:
+                expected[READERS[4]] = False
+            if fresh_sink:
+                expected[READERS[5]] = False
             rows = {r['holder']: r for r in view['grants']}
             require((view['pool_id'], view['dataset_id']) == (pool, dataset) and
                     view['status'] == 'confirmed' and view['source'] == 'quorum' and
                     view['applied_index'] >= last_index, 'wrong confirmed dataset or applied index')
-            require(set(rows) == ({source, sink} if live else {source}) and not rows[source]['peer_cache_charged'] and
-                    (not live or rows[sink]['peer_cache_charged'] == charged) and
+            require(len(rows) == len(view['grants']) and
+                    {holder: row['peer_cache_charged'] for holder, row in rows.items()} == expected and
                     view['peer_cache'] == {'limit_bytes': 131072, 'charged_bytes': int(charged) * 131072},
                     'wrong exact committed allowance or grant')
-            if phase == 'b-returned' and label == 'a':
-                require(rows == old_rows, 'returning B changed A grants')
-            old_rows, last_index = rows, view['applied_index']
-    for slot in (2, 3):
+            if opened is None:
+                opened = rows
+            elif live:
+                require(all(rows[holder] == row for holder, row in opened.items()),
+                        'an original live or lost grant changed')
+            last_index = view['applied_index']
+    sources = (2, 3, 1) if lose_reader else (2, 3)
+    for slot in sources:
         command(slot, 'STOP-SOURCE')
         lab.wait('source drained', lambda: slot not in lab.vm, 90, holders=(slot,))
         require(lab.has(slot, 'CUT-SOURCE-DONE') and lab.has(slot, 'grant returned at committed index'),
                 'no exact source return')
-        if slot == 2:
+        if slot != sources[-1]:
             lab.spawn(slot, 'reopen')
             lab.wait('both voter groups restored before next source return', lambda: both_services(slot), 90)
-    print(f'PASS: distinct datasets shared a node ({lab.opts.distinct_dataset_peer_ram}); exact reads and returns', flush=True)
+    outcome = 'lost charge retained, surviving grants returned' if lose_reader else 'exact reads and returns'
+    print(f'PASS: distinct datasets shared a node ({lab.opts.distinct_dataset_peer_ram}); {outcome}', flush=True)
 
 
 def same_dataset_peer_ram(lab, source):
@@ -3325,7 +3367,7 @@ def main():
                         help='mask ublk control after grant acquisition; check exact return and writer handoff')
     parser.add_argument('--reader-start-stop', action='store_true',
                         help='stop the reader while its pre-device source check is pending')
-    parser.add_argument('--distinct-dataset-peer-ram', choices=('one-cell', 'two-cells'),
+    parser.add_argument('--distinct-dataset-peer-ram', choices=('one-cell', 'two-cells', 'lost-reader'),
                         help='check separate cluster RAM charges and concurrent reads on a shared node')
     parser.add_argument('--same-dataset-peer-ram', action='store_true',
                         help='deny a concurrent same-dataset peer cache, then reuse the allowance after return')

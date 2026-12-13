@@ -141,7 +141,10 @@ if [ "$mode" = source ] || [ "$source" != 0 ]; then
     # neighbor entries; queue setup must not depend on first-packet NDP timing.
     if [ "$mode" = source ]; then remote=$source_target; else remote=$source; fi
     if [ "$mode" = read-same-dataset-ram ]; then remote="$remote $second_source $successor_source"; fi
-    if [ "$mode" = read-distinct-peer-ram ]; then remote='2 3'; fi
+    if [ "$mode" = read-distinct-peer-ram ]; then
+        remote='2 3'
+        [ "$distinct_peer_ram" != lost-reader ] || remote='1 2 3'
+    fi
     for neighbor in $remote; do
         ip-full -6 neigh replace "fe80::ff:fe00:c0$neighbor" lladdr "02:00:00:00:0c:0$neighbor" nud permanent dev "$iface" || fail 'private IPv6 neighbor'
     done
@@ -289,7 +292,7 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensu
         if [ "$mode" = source ]; then
             case "$slot" in
                 2) flags_a='--frame-source-config /source.json';;
-                3) flags_b='--frame-source-config /source.json';;
+                1|3) flags_b='--frame-source-config /source.json';;
             esac
         fi
         tidefsctl cluster volume-voter "$@" --slot "$slot" --deployment /deployment.toml \
@@ -314,6 +317,7 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensu
             case "$slot" in
                 2) ready_voter "$voter_a" /voter-a.log 'cluster frame source: grant '; echo CUT-DISTINCT-SOURCE-A;;
                 3) ready_voter "$voter_b" /voter-b.log 'cluster frame source: grant '; echo CUT-DISTINCT-SOURCE-B;;
+                1) ready_voter "$voter_b" /voter-b.log 'cluster frame source: grant '; echo CUT-DISTINCT-SOURCE-FRESH;;
             esac
         fi
         echo CUT-DISTINCT-VOTERS
@@ -321,7 +325,7 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensu
             IFS= read -r action </dev/ttyS0 && [ "$action" = STOP-SOURCE ] || fail 'missing dual voter stop command'
             case "$slot" in
                 2) source_pid=$voter_a; source_log=/voter-a.log;;
-                3) source_pid=$voter_b; source_log=/voter-b.log;;
+                1|3) source_pid=$voter_b; source_log=/voter-b.log;;
                 *) fail 'unexpected dual voter source slot';;
             esac
             # Only the voter with a frame worker handles a graceful source stop.
@@ -703,7 +707,9 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         printf '1\n' >"$policy/limit"
         : >"$policy/slot-0"
         exec 4<>"$policy/slot-0"
-        consumer "hold-$distinct_peer_ram-free" || fail 'reserve scratch host cells'
+        cells=$distinct_peer_ram
+        [ "$cells" != lost-reader ] || cells=two-cells
+        consumer "hold-$cells-free" || fail 'reserve scratch host cells'
         disk_a=/dev/ublkb0 disk_b=/dev/ublkb1
         wait_peer() {
             attempt=0
@@ -747,7 +753,7 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
         echo CUT-DISTINCT-READY
         while IFS= read -r action </dev/ttyS0; do
             case "$action" in
-                WARM-A|PROBE-A)
+                WARM-A|PROBE-A|PROBE-A-AFTER-LOSS)
                     consumer direct-one "$disk_a" "$count" || { cat /reader-a.log; fail 'exact A read'; };;
                 SCAN-B)
                     TIDEFS_FIXTURE_PATTERN_B=1 consumer direct-sweep "$disk_b" "$count" >/scan.log 2>&1 &
@@ -755,15 +761,70 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
                 JOIN-B)
                     wait "$scan" || { cat /scan.log /reader-b.log; fail 'exact cold B scan'; }
                     cat /scan.log;;
-                PROBE-B)
+                PROBE-B|PROBE-FRESH-B|REPEAT-FRESH-B)
                     TIDEFS_FIXTURE_PATTERN_B=1 consumer direct-one "$disk_b" "$count" ||
                         { cat /reader-b.log; fail 'exact B repeat'; };;
                 STOP-B)
                     stop_peer "$reader_b" /reader-b.log "$disk_b" /state/reader-b/block.sock
                     peer_status b-returned;;
+                KILL-B)
+                    [ "$distinct_peer_ram" = lost-reader ] || fail 'unexpected reader kill'
+                    consumer check-peer-cell-count "$policy/slot-0" 2 || fail 'two cache cells not occupied'
+                    kill -KILL "$reader_b" || fail 'kill reader B'
+                    status=0
+                    wait "$reader_b" || status=$?
+                    [ "$status" = 137 ] || fail 'reader B did not die from SIGKILL'
+                    ! grep -Fq 'reader grant returned' /reader-b.log || fail 'reader B returned before loss'
+                    for checkpoint in /state/reader-b/*.returned; do
+                        [ ! -e "$checkpoint" ] || fail 'lost reader left a return checkpoint'
+                    done
+                    attempt=0
+                    while [ -e "$disk_b" ]; do
+                        [ "$attempt" -lt 100 ] || fail 'lost reader device remains'
+                        attempt=$((attempt+1))
+                        sleep .1
+                    done
+                    consumer check-peer-cell-count "$policy/slot-0" 1 || fail 'lost cell was not freed'
+                    echo CUT-DISTINCT-B-CELL-FREED
+                    peer_status b-lost;;
+                START-FRESH-B)
+                    mkdir -m 700 /state/fresh-b || fail 'create fresh B reader state'
+                    tidefsctl block attach-reader --deployment /second/deployment.toml --holder "$reader_6_holder" \
+                        --private-key /cert/r6.key --state-dir /state/fresh-b --socket /state/fresh-b/block.sock \
+                        --rdma-route /reader-1.json >/fresh-b.log 2>&1 &
+                    fresh_b=$!
+                    attempt=0
+                    until grep -Fq 'managed block endpoint serving' /fresh-b.log; do
+                        if ! kill -0 "$fresh_b" || [ "$attempt" = 500 ]; then cat /fresh-b.log; fail 'fresh B disk not ready'; fi
+                        attempt=$((attempt+1))
+                        sleep .1
+                    done
+                    disk_b=
+                    for entry in /sys/class/block/ublkb*; do
+                        [ -e "$entry" ] || continue
+                        candidate=/dev/${entry##*/}
+                        [ "$candidate" != "$disk_a" ] || continue
+                        [ -z "$disk_b" ] || fail 'multiple fresh B disks'
+                        disk_b=$candidate
+                    done
+                    [ -n "$disk_b" ] && [ -b "$disk_b" ] || { cat /fresh-b.log; fail 'missing fresh B disk'; }
+                    wait_peer "$fresh_b" /fresh-b.log bypassed "$disk_b"
+                    echo "CUT-DISTINCT-FRESH-DISK $disk_b"
+                    grep -Fxq 'cluster block attach-reader: cache host preflight reserved' /fresh-b.log ||
+                        { cat /fresh-b.log; fail 'fresh B could not acquire the free host cell'; }
+                    consumer check-peer-cell-count "$policy/slot-0" 1 || fail 'fresh B kept an uncharged cell'
+                    peer_status fresh-open;;
+                STOP-FRESH-B)
+                    stop_peer "$fresh_b" /fresh-b.log "$disk_b" /state/fresh-b/block.sock
+                    peer_status fresh-returned;;
                 STOP-A)
                     stop_peer "$reader_a" /reader-a.log "$disk_a" /state/private/block.sock
-                    peer_status both-returned
+                    if [ "$distinct_peer_ram" = lost-reader ]; then
+                        consumer check-peer-cell-count "$policy/slot-0" 0 || fail 'reader cell remained after A returned'
+                        peer_status a-returned
+                    else
+                        peer_status both-returned
+                    fi
                     echo CUT-DISTINCT-DONE
                     poweroff -f;;
                 *) fail 'unexpected distinct dataset command';;

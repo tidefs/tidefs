@@ -480,6 +480,22 @@ static int check_last_peer_cell(const char *path, short expected) {
     return 0;
 }
 
+static int check_peer_cell_count(const char *path, int expected) {
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) fail("open host peer RAM slot", 0);
+    int locked = 0;
+    for (off_t pos = PEER_CELLS - 2; pos < PEER_CELLS; ++pos) {
+        struct flock cell = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = pos, .l_len = 1};
+        if (fcntl(fd, F_OFD_GETLK, &cell)) fail("query host peer RAM cell", 0);
+        if (cell.l_type == F_WRLCK && cell.l_pid == -1 && cell.l_len == 1)
+            ++locked;
+        else if (cell.l_type != F_UNLCK)
+            fail("unexpected host peer RAM cell lock", 0);
+    }
+    if (close(fd) || locked != expected) fail("wrong occupied host peer RAM cell count", 0);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     long_fragments = getenv("TIDEFS_FIXTURE_LONG_FRAGMENTS") != NULL;
     if (getenv("TIDEFS_FIXTURE_PATTERN_B")) pattern_salt = UINT64_C(0xa6ecb803946bce57);
@@ -506,6 +522,9 @@ int main(int argc, char **argv) {
         return check_last_peer_cell(argv[2], F_WRLCK);
     if (argc == 3 && !strcmp(argv[1], "last-peer-cell-free"))
         return check_last_peer_cell(argv[2], F_UNLCK);
+    if (argc == 4 && !strcmp(argv[1], "check-peer-cell-count") &&
+        strlen(argv[3]) == 1 && argv[3][0] >= '0' && argv[3][0] <= '2')
+        return check_peer_cell_count(argv[2], argv[3][0] - '0');
     if (argc == 3 && !strcmp(argv[1], "writer-leader-cut"))
         return writer_leader_cut(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "dead-source-read"))

@@ -1024,8 +1024,17 @@ Run with `--distinct-dataset-peer-ram one-cell` to leave only one free host
 cell. The second reader then fetches its repeat over RXE without taking a
 cluster charge. In both runs, returning the second reader leaves the first
 reader's exact grant unchanged, and both readers and sources return their
-grants. This tests matching cache routes and charges across separate Pools,
-not latency isolation, a common Pool owner, or a failed reader drain.
+grants. This tests cache routes and charges across separate Pools, not
+latency isolation or a common Pool owner.
+
+Run with `--distinct-dataset-peer-ram lost-reader` to kill the second
+reader after its warm read. The fixture checks that the kernel frees
+its RAM cell without a committed return or a return checkpoint. A fresh
+reader of that dataset can reserve the local cell during preflight, but
+it must bypass caching and fetch both reads over RXE while the old grant
+remains charged. The first reader still serves its warm block without
+peer payload. The surviving readers and sources return their grants;
+the fixture leaves the lost grant charged rather than reclaiming it.
 
 ### Check the host peer RAM slot ceiling
 
