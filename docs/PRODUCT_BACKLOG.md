@@ -15369,6 +15369,12 @@ parity result. Matched run log SHA-256:
 `44977190a979a0cc7931b09ec5e7ec5da835e38d40d6d818b4ad1807b1b2ad11`.
 
 **The mounted path that rebake would share misses the OpenZFS gate.**
+
+**Taken — snajpagent, split the mixed singleton write and export costs.**
+Repeat the mounted 128 KiB read and durable 4 KiB overwrite pairs without
+changing the acknowledgment boundary. Separate write, `fsync`, and export
+to locate the next bottleneck; report any backing-medium change.
+
 Release `tidefs/tidefs@acb41b073` and OpenZFS ran the same 64 pairs of a
 128 KiB positioned read and a separate file's 4 KiB overwrite plus
 `fsync`. Three alternating pairs used fresh 512 MiB file-backed singleton
