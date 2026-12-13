@@ -13040,6 +13040,12 @@ raw candidate. The audit refused a malformed selected manifest. Raw
 repair history, snapshot roots used for replication, and the installed
 `pool integrity-check` carrier are unchanged.
 
+**Taken — snajpagent deeb, cold filesystem audit.** Make the development
+`audit_recovery` API authenticate the selected typed filesystem root on a
+read-only Pool. Keep actual raw repair-history consumers and crash-matrix
+staging outside this slice. Verify the healthy summary, unselected raw
+candidate, and refusal of selected manifest damage without mutation.
+
 **Open — cold audit and crash-matrix diagnostics.** The standalone
 recovery audit still examines raw history, not the selected filesystem. The
 real-directory crash matrix and the raw-slots-only reopen assertion remain
