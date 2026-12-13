@@ -93,6 +93,16 @@ impl<'a> Pool<'a> {
         options: &[&str],
         extra_members: &[&Path],
     ) {
+        self.mount_dataset_again_from(dataset, options, extra_members, None);
+    }
+
+    fn mount_dataset_again_from(
+        &mut self,
+        dataset: Option<&str>,
+        options: &[&str],
+        extra_members: &[&Path],
+        directory: Option<&Path>,
+    ) {
         let target =
             dataset.map_or_else(|| self.name.clone(), |name| format!("{}/{name}", self.name));
         if let Some(mut child) = self.child.take() {
@@ -102,6 +112,9 @@ impl<'a> Pool<'a> {
         let log_path = self.temp.join("remount.log");
         let log = File::create(&log_path).unwrap();
         let mut command = ctl();
+        if let Some(directory) = directory {
+            command.current_dir(directory);
+        }
         if dataset.is_none() && !options.contains(&"--background-scrub-interval")
         {
             command.args(["pool", "import", &target, "--foreground", "--exit-on-unmount", "--mountpoint"]);
@@ -985,6 +998,14 @@ fn offline_snapshot_send_reads_committed_roots_without_writing() {
         fs::remove_file(&output_path).unwrap();
         assert_eq!(digest(), before);
     }
+
+    // Exported send writes directly from the CLI, not through the UTF-8
+    // live-owner request. Preserve a native filename byte for this path.
+    use std::os::unix::ffi::OsStrExt as _;
+    let name = std::ffi::OsStr::from_bytes(b"offline-stream-\xff");
+    success(send_to(Path::new(name)).current_dir(work.path()).output().unwrap());
+    assert!(fs::read(work.path().join(name)).unwrap().starts_with(b"VFSSEND1"));
+    assert_eq!(digest(), before);
 }
 
 #[test]
@@ -5878,6 +5899,74 @@ fn bounded_mount_ctl(path: &Path, args: &[&str]) -> Output {
         panic!("snapshot output blocked on its own FUSE engine: {result:?}");
     }
     result
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_snapshot_outputs_resolve_relative_paths_from_the_caller() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let work = tempfile::tempdir().unwrap();
+    let owner = work.path().join("owner");
+    let caller = work.path().join("caller");
+    fs::create_dir(&owner).unwrap();
+    fs::create_dir(&caller).unwrap();
+    let mut pool = Pool::new(work.path(), "snapshot-output-cwd");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_dataset_again_from(None, &[], &[], Some(&owner));
+    let pid = pool.child.as_ref().unwrap().id();
+    assert_eq!(fs::read_link(format!("/proc/{pid}/cwd")).unwrap(), owner);
+
+    let saved = b"source for caller-relative snapshot output";
+    let file = pool.mount.join("file");
+    fs::write(&file, saved).unwrap();
+    File::open(file).unwrap().sync_all().unwrap();
+    File::open(&pool.mount).unwrap().sync_all().unwrap();
+    let target = format!("{}@saved", pool.name);
+    success(ctl().args(["snapshot", "create", &target]).output().unwrap());
+
+    let check = |command: &mut Command, name: &str| {
+        let mut run = || command.current_dir(&caller).output().unwrap();
+        success(run());
+        let path = caller.join(name);
+        assert!(
+            path.is_file(),
+            "caller output is missing; owner contains it: {}",
+            owner.join(name).exists()
+        );
+        assert!(!owner.join(name).exists());
+        let bytes = fs::read(&path).unwrap();
+        let existing = run();
+        assert_eq!(existing.status.code(), Some(1), "{existing:?}");
+        assert!(String::from_utf8_lossy(&existing.stderr).contains("requires a new output file"));
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        bytes
+    };
+    let mut extract = ctl();
+    extract.args(["snapshot", "extract", &target, "file", "-o", "extract.bin"]);
+    assert_eq!(check(&mut extract, "extract.bin"), saved);
+    let invalid = ctl()
+        .args(["snapshot", "extract", &target, "file", "-o"])
+        .arg(std::ffi::OsStr::from_bytes(b"not-utf8-\xff"))
+        .current_dir(&caller)
+        .output()
+        .unwrap();
+    assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("must be valid UTF-8"));
+    assert!(!caller.join("not-utf8-\u{fffd}").exists() && !owner.join("not-utf8-\u{fffd}").exists());
+
+    #[cfg(feature = "replication-io")]
+    for (name, explicit) in [("stream.vfs", false), ("explicit.vfs", true)] {
+        let mut command = ctl();
+        command.args(["snapshot", "send", &pool.name, "--output", name]);
+        if explicit {
+            command.arg("--devices").arg(&pool.member);
+        }
+        let stream = check(&mut command, name);
+        assert!(stream.starts_with(b"VFSSEND1"));
+        assert!(stream.windows(saved.len()).any(|bytes| bytes == saved));
+    }
+    pool.export();
 }
 
 #[test]
