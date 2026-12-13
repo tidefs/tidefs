@@ -2664,7 +2664,7 @@ fn update_offline_volume_properties(
             }
         });
     }
-    match (result, owner.export()) {
+    match (result, owner.export_offline()) {
         (result, Ok(())) => result,
         (Ok(()), Err(error)) => Err(format!(
             "property committed but Pool export failed: {error}"
