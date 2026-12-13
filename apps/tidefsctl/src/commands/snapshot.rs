@@ -977,6 +977,9 @@ fn read_snapshot_pool_config(
     if config.device_tree.leaf_count() != devices.len() {
         return Err("every supplied device must be a selected Pool member".into());
     }
+    #[cfg(target_os = "linux")]
+    tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
+        .map_err(|error| error.to_string())?;
     Ok(config)
 }
 

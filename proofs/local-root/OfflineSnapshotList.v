@@ -105,12 +105,20 @@ Print Assumptions refused_snapshot_export_keeps_directory.
 
 (* The live owner receives the operation but not the explicit member paths.
    Discovery contributes at most one selected leaf for each supplied path. *)
-Definition route_explicit_snapshot reachable (supplied selected : nat) :=
-  reachable && Nat.eqb supplied selected.
+Definition route_explicit_snapshot reachable disjoint (supplied selected : nat) :=
+  reachable && disjoint && Nat.eqb supplied selected.
 
-Theorem no_snapshot_route_with_an_unused_path reachable supplied selected :
-  selected < supplied -> route_explicit_snapshot reachable supplied selected = false.
+Theorem no_snapshot_route_with_an_unused_path reachable disjoint supplied selected :
+  selected < supplied -> route_explicit_snapshot reachable disjoint supplied selected = false.
 Proof.
-  destruct reachable; simpl; try reflexivity.
+  destruct reachable, disjoint; simpl; try reflexivity.
   intro H. apply Nat.eqb_neq. intros ->. now apply Nat.lt_irrefl in H.
 Qed.
+
+Theorem no_snapshot_route_with_overlapping_members reachable supplied selected :
+  route_explicit_snapshot reachable false supplied selected = false.
+Proof. destruct reachable; reflexivity. Qed.
+
+Theorem snapshot_route_accepts_a_disjoint_exact_selection count :
+  route_explicit_snapshot true true count count = true.
+Proof. simpl. apply Nat.eqb_refl. Qed.
