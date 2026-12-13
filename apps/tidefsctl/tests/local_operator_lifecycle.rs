@@ -4298,16 +4298,16 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
-fn pool_import_refuses_disagreeing_member_commit_groups_before_owner_reuse() {
+fn pool_import_refuses_disagreeing_member_labels_before_owner_reuse() {
     use std::os::unix::fs::FileExt;
     use tidefs_types_pool_label_core::{
         decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
         decode_topology_roster_v1, encode_label_with_all_extensions, seal_label_with_all_extensions,
-        POOL_LABEL_SIZE,
+        features, PoolLabelV1, POOL_LABEL_SIZE,
     };
 
     let work = tempfile::tempdir().unwrap();
-    let pool = Pool::new(work.path(), "live-commit-group");
+    let pool = Pool::new(work.path(), "live-label-agreement");
     let peer = work.path().join("mirror.img");
     File::create(&peer).unwrap().set_len(256 << 20).unwrap();
     let members = [pool.member.as_path(), peer.as_path()];
@@ -4321,23 +4321,25 @@ fn pool_import_refuses_disagreeing_member_commit_groups_before_owner_reuse() {
     let mut second = vec![0; POOL_LABEL_SIZE];
     File::open(&copied[0]).unwrap().read_exact_at(&mut original, 0).unwrap();
     File::open(&copied[1]).unwrap().read_exact_at(&mut second, 0).unwrap();
-    let mut label = decode_label(&second).unwrap();
-    let old_group = decode_label(&original).unwrap().commit_group;
-    assert_eq!(label.commit_group, old_group);
-    label.commit_group = old_group.checked_add(1).unwrap();
+    let original = decode_label(&original).unwrap();
+    let label = decode_label(&second).unwrap();
+    assert_eq!(label.commit_group, original.commit_group);
+    assert_eq!(label.features_compat, original.features_compat);
     let layout = decode_device_layout_v1_bytes(&second).unwrap();
     let roster = decode_topology_roster_v1(&second).unwrap().map(|roster| {
         (0..roster.len()).map(|index| roster.member_guid(index).unwrap()).collect::<Vec<_>>()
     });
     let lifecycle = decode_pool_lifecycle_v1(&second).unwrap();
-    let label = seal_label_with_all_extensions(label, layout.as_ref(), roster.as_deref(), lifecycle).unwrap();
-    let mut changed = vec![0; POOL_LABEL_SIZE];
-    encode_label_with_all_extensions(&label, layout.as_ref(), roster.as_deref(), lifecycle, &mut changed).unwrap();
     let file = File::options().read(true).write(true).open(&copied[1]).unwrap();
-    for offset in [0, file.metadata().unwrap().len() - POOL_LABEL_SIZE as u64] {
-        file.write_all_at(&changed, offset).unwrap();
-    }
-    file.sync_all().unwrap();
+    let write_second_label = |label: PoolLabelV1| {
+        let label = seal_label_with_all_extensions(label, layout.as_ref(), roster.as_deref(), lifecycle).unwrap();
+        let mut changed = vec![0; POOL_LABEL_SIZE];
+        encode_label_with_all_extensions(&label, layout.as_ref(), roster.as_deref(), lifecycle, &mut changed).unwrap();
+        for offset in [0, file.metadata().unwrap().len() - POOL_LABEL_SIZE as u64] {
+            file.write_all_at(&changed, offset).unwrap();
+        }
+        file.sync_all().unwrap();
+    };
 
     let import = |paths: [&Path; 2]| {
         let mut command = ctl();
@@ -4356,19 +4358,25 @@ fn pool_import_refuses_disagreeing_member_commit_groups_before_owner_reuse() {
     let fingerprints = || copied.each_ref().map(|path| {
         blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize()
     });
-    let before = fingerprints();
-    for paths in [[copied[0].as_path(), copied[1].as_path()], [copied[1].as_path(), copied[0].as_path()]] {
-        let output = import(paths).arg("--json").output().unwrap();
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
-        assert!(output.stderr.is_empty(), "{output:?}");
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(report["ok"], false, "{report}");
-        assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
-        let error = report["error"].as_str().unwrap();
-        assert!(error.contains("committed transaction group"), "{report}");
-    }
-    assert_eq!(fingerprints(), before);
-    assert_eq!(fs::read(claim).unwrap(), held);
+    let refuse = |expected: &str| {
+        let before = fingerprints();
+        for paths in [[copied[0].as_path(), copied[1].as_path()], [copied[1].as_path(), copied[0].as_path()]] {
+            let output = import(paths).arg("--json").output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "expected {expected}: {output:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
+            assert!(report["error"].as_str().unwrap().contains(expected), "{report}");
+        }
+        assert_eq!(fingerprints(), before);
+        assert_eq!(fs::read(&claim).unwrap(), held);
+    };
+    write_second_label(PoolLabelV1 { commit_group: label.commit_group + 1, ..label.clone() });
+    refuse("committed transaction group");
+    assert_eq!(label.features_compat & features::SPARE_POLICY_SUPPORTED, 0);
+    write_second_label(PoolLabelV1 { features_compat: label.features_compat | features::SPARE_POLICY_SUPPORTED, ..label });
+    refuse("feature_flags");
     let repeated = json(&mut import(members));
     assert_eq!(repeated["already_owned"], true);
     assert_eq!(repeated["pid"], owner["pid"]);
