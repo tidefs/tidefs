@@ -3723,6 +3723,11 @@ extra blank image. `set`, `get`, and `list-props` now refuse that input.
 The live claim and blank image stay unchanged, and the original value is
 still present after export. An exact roster and name-only access still work.
 
+**Taken — snajpagent 065d, Pool get refusal JSON.**
+Keep `pool get --json` machine-readable for discovery, Pool identity and
+read-only admission refusals. Preserve the existing property success
+format, text errors and live-owner routing.
+
 **Taken — snajpagent bb61, unused devices before dataset owner routing.**
 Reject unselected explicit paths during the shared dataset scan, before a
 mutation or inventory can fall back to the live owner. Snapshot routing is separate.
