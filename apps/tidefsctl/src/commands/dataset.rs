@@ -958,7 +958,7 @@ fn resize_exported_volume(
                 .map_err(|error| format!("read-only Pool preflight failed: {error}"))?;
             let runtime = PoolRuntime::open(probe).map_err(|error| error.to_string())?;
             let source_id = require_catalog_object_type(runtime.dataset_catalog(), &target.dataset, DatasetTypeArg::Volume)?;
-            runtime.open_volume(&target.dataset).map_err(|error| error.to_string())?;
+            runtime.check_volume_resize_geometry(&target.dataset, size).map_err(|error| error.to_string())?;
             source_id
         };
 

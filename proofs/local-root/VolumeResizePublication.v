@@ -30,6 +30,23 @@ Definition appended p := match p with Refused => false | _ => true end.
 Definition visible p (old next : nat) :=
   match p with Selected => next | _ => old end.
 
+(* On exported members this gate runs after typed source lookup under the
+   import claim. The writer applies the same check to recovered geometry. *)
+Definition resize_geometry_valid (current requested : nat) (aligned : bool) :=
+  negb (requested =? 0) && aligned && negb (requested =? current).
+
+Lemma invalid_offline_resize_geometry_never_opens_writer current requested aligned :
+  requested = 0 \/ aligned = false \/ requested = current ->
+  resize_geometry_valid current requested aligned = false.
+Proof.
+  intros [-> | [-> | ->]]; unfold resize_geometry_valid.
+  - reflexivity.
+  - destruct (requested =? 0); reflexivity.
+  - now rewrite Nat.eqb_refl, andb_false_r.
+Qed.
+
+Print Assumptions invalid_offline_resize_geometry_never_opens_writer.
+
 Lemma unfunded_resize_does_not_append credit protected maps semantic root ready selected :
   credit < protected + maps + semantic + root ->
   appended (step credit protected maps semantic root ready selected) = false.
