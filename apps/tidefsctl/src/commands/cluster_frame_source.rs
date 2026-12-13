@@ -4,17 +4,19 @@ use crate::commands::quorum_holder::{
     acquire_reader, check_address, paired_gids, return_grant, route, Owner,
 };
 use std::{
+    future::Future,
     io,
     net::{Ipv6Addr, SocketAddr, TcpListener},
+    num::NonZeroU64,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
     time::{Duration, Instant},
 };
-use tidefs_delegation_rpc::Scope;
+use tidefs_delegation_rpc::{Holder, Scope};
 use tidefs_pool_log::{
-    write_rpc::{CanonicalFrameSource, FrameSourceError, RecallPoll},
+    write_rpc::{CanonicalFrameSource, Client, FrameSourceError, RecallPoll},
     Voter,
 };
 use tidefs_rdma_stage::peer::{Identity, IncomingDemand, Role};
@@ -77,6 +79,43 @@ impl Worker {
     }
 }
 
+enum Ingress {
+    Recall(io::Result<(u64, RecallPoll)>),
+    Socket(io::Result<(tokio::net::TcpStream, SocketAddr)>),
+    CheckStop,
+}
+
+async fn next_ingress(
+    listener: &tokio::net::TcpListener,
+    recall: impl Future<Output = io::Result<(u64, RecallPoll)>>,
+) -> Ingress {
+    tokio::select! {
+        biased;
+        recall = recall => Ingress::Recall(recall),
+        socket = listener.accept() => Ingress::Socket(socket),
+        () = tokio::time::sleep(POLL) => Ingress::CheckStop,
+    }
+}
+
+async fn poll_recall(
+    client: &Client,
+    holder: &Holder,
+    grant: NonZeroU64,
+    preferred: u64,
+    trace: bool,
+) -> io::Result<(u64, RecallPoll)> {
+    tokio::time::sleep(POLL).await;
+    route(client, preferred, async |id| {
+        let begin = Instant::now();
+        let result = client.poll_recall(id, holder, grant).await;
+        if trace && (result.is_err() || begin.elapsed() >= POLL) {
+            eprintln!("peer source phase=recall voter={id} elapsed_ms={} error={:?}",
+                begin.elapsed().as_millis(), result.as_ref().err().map(io::Error::kind));
+        }
+        result
+    }).await
+}
+
 impl Prepared {
     pub fn spawn(self, voter: Voter) -> Worker {
         let rt = Handle::current();
@@ -102,6 +141,7 @@ impl Prepared {
             gids,
             ..
         } = binding;
+        let listener = rt.block_on(async { tokio::net::TcpListener::from_std(listener) })?;
         rt.block_on(owner.discover());
         let (client, holder) = owner.start()?;
         let (mut slot, offer) = rt.block_on(acquire_reader(&client, &holder, stop))?;
@@ -126,32 +166,36 @@ impl Prepared {
         };
         let trace = std::env::var_os("TIDEFS_TRACE_PEER_READ").is_some();
         let mut failure = None;
+        let mut recall = Box::pin(poll_recall(&client, &holder, offer.serial, slot, trace));
         let pending = loop {
             if stop.load(Ordering::Acquire) || holder.is_retired(offer.serial).unwrap_or(true) {
                 break None;
             }
-            let recall = rt.block_on(route(&client, slot, async |id| {
-                client.poll_recall(id, &holder, offer.serial).await
-            }));
-            match recall {
-                Ok((id, RecallPoll::NoRecall)) => slot = id,
-                Ok(_) => break None,
-                Err(_) => {
-                    std::thread::sleep(POLL);
+            // A stalled read-only recall poll must not block accepting one
+            // demand. Keep that poll across demands and consume it first if
+            // ready. Admission still requires a fresh pair for this socket.
+            let ingress = rt.block_on(next_ingress(&listener, &mut recall));
+            let socket = match ingress {
+                Ingress::Recall(result) => {
+                    match result {
+                        Ok((id, RecallPoll::NoRecall)) => slot = id,
+                        Ok(_) => break None,
+                        Err(_) => (),
+                    }
+                    recall = Box::pin(poll_recall(&client, &holder, offer.serial, slot, trace));
                     continue;
                 }
-            }
-            let socket = match listener.accept() {
-                Ok((s, _)) => s,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(POLL);
-                    continue;
+                Ingress::CheckStop => continue,
+                Ingress::Socket(Ok((s, _))) => {
+                    if stop.load(Ordering::Acquire) { break None; }
+                    if trace { eprintln!("peer source phase=accept preferred={slot}"); }
+                    match s.into_std().and_then(|s| { s.set_nonblocking(false)?; Ok(s) }) {
+                        Ok(s) => s,
+                        Err(e) => { failure = Some(e); break None; }
+                    }
                 }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => {
-                    failure = Some(e);
-                    break None;
-                }
+                Ingress::Socket(Err(e)) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Ingress::Socket(Err(e)) => { failure = Some(e); break None; }
             };
             // No leaf from an unauthenticated request. Use the already
             // committed reader row, then check it again before provider work.
@@ -193,6 +237,8 @@ impl Prepared {
                 Err(e) => eprintln!("cluster frame demand refused: {e}"),
             }
         };
+        // A cancelled read-only poll cannot release its committed grant.
+        drop(recall);
         drop(listener);
         if let Some(mut pending) = pending {
             // Close admission, then wait on the same CQ. Neither elapsed time
@@ -219,4 +265,28 @@ impl Prepared {
 
 fn retained(e: io::Error) -> io::Error {
     io::Error::other(format!("frame SEND not settled; grant retained: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn waiting_recall_does_not_block_an_accepted_socket() -> io::Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let _demand = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
+        let mut recall = std::pin::pin!(std::future::pending());
+        assert!(matches!(next_ingress(&listener, &mut recall).await, Ingress::Socket(Ok(_))));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ready_recall_takes_priority_over_an_accepted_socket() -> io::Result<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let _demand = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
+        let recall = std::future::ready(Ok((1, RecallPoll::Draining)));
+        assert!(matches!(next_ingress(&listener, recall).await, Ingress::Recall(Ok((1, RecallPoll::Draining)))));
+        assert!(matches!(next_ingress(&listener, std::future::pending()).await, Ingress::Socket(Ok(_))));
+        Ok(())
+    }
 }

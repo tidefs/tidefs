@@ -51,3 +51,25 @@ Proof. unfold submit_selected. destruct selected as [x|]; [|intuition congruence
  destruct (ready && publishable h g root view) eqn:E.
  - apply andb_true_iff in E. split; [intros [= ->];tauto|intros [[= ->] _];reflexivity].
  - split; [discriminate|]. intros [_ [R P]]. rewrite R,P in E. discriminate. Qed.
+
+(* Waiting for a read-only poll is scheduling, not admission. A demand
+   still needs an independently checked pair and the original send gate. *)
+Definition admit_source_demand (stopped recalled fresh_pair : bool) :=
+  negb stopped && negb recalled && fresh_pair.
+
+Theorem demand_ingress_requires_current_pair stopped recalled :
+  admit_source_demand stopped recalled false = false.
+Proof. unfold admit_source_demand. now rewrite andb_false_r. Qed.
+
+Theorem ready_recall_excludes_new_demand stopped fresh_pair :
+  admit_source_demand stopped true fresh_pair = false.
+Proof. now destruct stopped, fresh_pair. Qed.
+
+Theorem demand_with_pending_poll_needs_same_send_gate h closed g root view es chosen ready accepted :
+  g <= closed ->
+  submit_selected (run es (recall h closed)) g root view ready accepted chosen = NotSubmitted.
+Proof. apply recall_between_load_and_submit. Qed.
+
+Print Assumptions demand_ingress_requires_current_pair.
+Print Assumptions ready_recall_excludes_new_demand.
+Print Assumptions demand_with_pending_poll_needs_same_send_gate.
