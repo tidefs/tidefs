@@ -751,6 +751,46 @@ fn offline_pool_set_honors_the_import_claim_before_any_publication() {
 }
 
 #[test]
+fn offline_pool_properties_read_a_block_only_catalog() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "block-only-properties");
+    File::options().write(true).open(&pool.member).unwrap().set_len(64 << 20).unwrap();
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let volume = format!("{}/volume", pool.name);
+    success(ctl().args(["volume", "create", &volume, "--size", "1MiB", "--devices"])
+        .arg(&pool.member).output().unwrap());
+    let digest = || {
+        blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize()
+    };
+    let get = |property| {
+        let mut command = ctl();
+        command.args(["pool", "get", &pool.name, property, "--devices"])
+            .arg(&pool.member).env_remove(KEY);
+        command
+    };
+    let before = digest();
+    assert_eq!(json(&mut get("members.present"))["value"], 1);
+    assert!(json(&mut get("state.generation"))["value"].as_u64().unwrap() > 0);
+    let rows = success(ctl().args(["pool", "list-props", &pool.name, "--devices"])
+        .arg(&pool.member).env_remove(KEY).output().unwrap());
+    assert!(String::from_utf8_lossy(&rows).contains("members.present"));
+    assert_eq!(digest(), before);
+
+    // The same Pool with a selected filesystem still needs the proper key.
+    success(ctl().args(["pool", "set", &pool.name, "perf.write-workers=2", "--devices"])
+        .arg(&pool.member).output().unwrap());
+    let before = digest();
+    let missing_key = get("members.present").output().unwrap();
+    assert_eq!(missing_key.status.code(), Some(1), "{missing_key:?}");
+    assert!(missing_key.stdout.is_empty(), "{missing_key:?}");
+    let wrong_key = get("members.present").env(KEY, "43".repeat(32)).output().unwrap();
+    assert_eq!(wrong_key.status.code(), Some(1), "{wrong_key:?}");
+    assert!(wrong_key.stdout.is_empty(), "{wrong_key:?}");
+    assert_eq!(json(get("members.present").env(KEY, "42".repeat(32)))["value"], 1);
+    assert_eq!(digest(), before);
+}
+
+#[test]
 fn offline_pool_property_reads_honor_the_import_claim() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "property-read-claim");
