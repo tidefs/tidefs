@@ -29023,6 +29023,23 @@ synced replacement survived another cold mount. This checks the operator
 admission path, not a bypass of that probe or a power cut. Evidence archive
 SHA-256: `8a12257d6c8994ad6ab39d51664989db3acf0f36d50eeb29011c14b018871f83`.
 
+The private allocation graph also passed a FUSE-to-ublk-to-FUSE handoff
+on a 256 MiB Linux loop member, with an ordinary named 8 MiB volume.
+Before the fix, a fresh block owner read the volume exactly and accepted
+a direct 4 KiB write, but `fsync` returned `EIO` and close withheld clean
+export: immutable staging used the map, then the serial publisher could
+not select the canonical root. The fixed Runtime submits the volume's
+immutable dependencies and canonical root through one mapped publication,
+keeping other pending claims, file grants and the recovery reserve.
+`fsync` and both final drains succeeded, the entire volume matched after
+a fresh block attachment, and FUSE recovered the exact file and guard.
+The selected graph in this fixture used framed file data. This is not a
+sustained named refill, detached-body handoff, power cut or native mount.
+An abstract Rocq model checks claim accounting and the acknowledgment
+boundary; the Linux test checks the actual route. The format and code
+remain private. Evidence archive SHA-256:
+`299eb0ce798883142a8ee61f38bc19c11aaca33e7d11bddebaafa6adf8ab3a22`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
