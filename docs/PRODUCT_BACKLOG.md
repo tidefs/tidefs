@@ -37254,6 +37254,11 @@ hold establishes sibling progress, not an uncontended speedup or a power cut.
 | Low-space completion | `5a6f000e1eb68342b93a07d832ed257761187ba841703f3a01bf9b5a6abde480` |
 | Low-space refusal | `0df9815ffb7dcede67f9a2fe363247b77264434e2194dba9268ffcb29de8e253` |
 
+**Taken — admit standalone FLUSH by touched map nodes at every depth (snajpagent).**
+Keep the six-descendant cap and count shared ancestors once. Check a
+five-level walk that fits and a six-level walk that exceeds the cap.
+Mounted admission and final publication checks stay unchanged.
+
 **Standalone FLUSH can read three paths in a three-level map outside the Pool lock.**
 On Linux, a sibling write synced while the third bottom node was held.
 The baseline and the four-branch control waited. Damage to the held node
