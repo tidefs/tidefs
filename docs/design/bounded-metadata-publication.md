@@ -154,12 +154,16 @@ and range-head state that it acquired. Under its existing I/O mutex:
    and reservation generation. Quote the space before publication. Do not
    keep an unbounded chain of old views or import warm state from disk.
 
-The first integration should replace the duplicate post-publish admission
-with a checked successor built against the publisher's exact proposed
-index overlay. No new wire format or different selector protocol is needed
-for that handoff. The current flat signed manifest still costs a full
+The first integration keeps the full filesystem check after publication, but
+uses the publisher's exact read-back index and cursor rather than rediscovering
+them with a second raw admission. A namespace that does not verify there is
+not installed: the caller gets an error and the mount fences. No new wire
+format or different selector protocol is needed for that handoff. An earlier
+candidate ran the full verifier inside the publisher; it failed the sustained
+row despite passing the focused matrix and is not part of this design.
+The current flat signed manifest still costs a full
 serialization and scan. Until it becomes a scoped authenticated edit,
-prepare must traverse its entire admitted closure; do not infer graph
+verification must traverse its entire admitted closure; do not infer graph
 completeness from the set of object writes alone. The target removes those
 full scans from each ordinary mutation by updating authenticated pages
 for changed paths and retaining the admitted raw frontier. Any on-media

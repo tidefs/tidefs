@@ -5,6 +5,7 @@ use super::{
     dirty,
     frame::Frame,
     object::MAX_RECORDS,
+    publish::WriteBase,
     raw_receipt_wire::{self, BlockStoreIdentity, Choice},
     raw_span_wire,
     receipt::{read_receipt_choice, VerifiedPoolRoot},
@@ -39,6 +40,22 @@ impl RawAppend {
             space_end: write.space_end,
             records: write.records,
         })
+    }
+
+    pub(crate) fn from_publication(base: &WriteBase) -> Self {
+        Self {
+            id: base.id,
+            choice: base.choice,
+            receipt_key: super::pool_keys_wire::placement_receipt_key(
+                super::pool_keys_wire::canonical_root_key(),
+            ),
+            position: base.stop,
+            sequence: base.next,
+            epoch: base.window_epoch,
+            end: base.append_end,
+            space_end: base.space_end,
+            records: base.records,
+        }
     }
 
     /// Seal one deletion phase without retargeting the Pool selector.

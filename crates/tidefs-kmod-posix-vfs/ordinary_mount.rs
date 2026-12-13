@@ -18,8 +18,10 @@ use crate::{
     blake3,
     ordinary::{
         self,
+        append::RawAppend,
         catalog::TargetKind,
         pool_root_wire::{self, Dataset},
+        publish::WriteBase,
         receipt::{admit_filesystem_writer, admit_pool_root, VerifiedPoolRoot},
         Member,
     },
@@ -143,6 +145,45 @@ fn publish_graph(
     publish(member, base, graph, started, &mut false, |_| Ok(()))
 }
 
+// The publisher installed the exact read-back index after selecting both
+// normal receipts. Read the full signed filesystem from that index, not
+// from proposed bodies, and never install this view if admission fails.
+#[inline(never)]
+fn verify_published(
+    member: &Member,
+    base: &WriteBase,
+    key: &[u8; 32],
+    head: u64,
+    resident: Option<&namespace::Namespace>,
+) -> Result<(namespace::Namespace, write::Writer)> {
+    let next = base.reference;
+    let objects = base.objects(member);
+    let bytes = objects
+        .locate(next.key, next.digest, true)?
+        .read(member, 192)?;
+    let root = authenticated_commit(&bytes, next.generation, key)?;
+    let auth = root.authentication.as_ref().ok_or_else(key_rejected)?;
+    let namespace = envelope::verify(&objects, next.id, &root, auth, resident)?.namespace;
+    let next_head = write::read_head(&objects, next.id)?;
+    if next_head != head {
+        return Err(ordinary::dirty());
+    }
+    let ranges = write::Ranges::read_selected(&objects, next.id, &root, &namespace, next_head)?;
+    if !ranges.is_empty() {
+        return Err(ordinary::dirty());
+    }
+    let writer = write::Writer::new(
+        RawAppend::from_publication(base),
+        next.id,
+        &root,
+        namespace.max_data_version(),
+        next_head,
+        next_head,
+        ranges,
+    )?;
+    Ok((namespace, writer))
+}
+
 enum Mutation<'a> {
     Create(&'a create::Create<'a>),
     Grow(&'a growth::Extend<'a>),
@@ -248,6 +289,7 @@ fn verify_root_once(
                 return Err(ordinary::dirty());
             }
         }
+        drop(state);
         publish_graph(
             member,
             &mut base,
@@ -255,12 +297,13 @@ fn verify_root_once(
             started,
             (head == 0).then_some(key),
         )?;
-        return Ok(None);
+        drop(graph);
+        let (namespace, writer) = verify_published(member, &base, key, head, resident)?;
+        return Ok(Some((namespace, write::Ranges::default(), Some(writer))));
     }
     if let Some((mode, started)) = fold {
         if let Some(file) = ranges.checkpoint_file(&state.namespace, head, mode)? {
             if let Some((graph, birth)) = fold::plan(&held, reference, &root, &state, &file, key)? {
-                use ordinary::publish::WriteBase;
                 let mut base = WriteBase::from_held(held, row, reference)?;
                 if base.first_placement_generation()? != birth {
                     return Err(ordinary::dirty());
@@ -657,7 +700,7 @@ unsafe extern "C" fn tidefs_ordinary_create(
             let mut started = false;
             let operation = (|| {
                 let resident = live.current.as_ref().unwrap_or(&state.namespace);
-                if verify_root_once(
+                let (ns, _, writer) = verify_root_once(
                     member,
                     target,
                     &live.key,
@@ -667,21 +710,7 @@ unsafe extern "C" fn tidefs_ordinary_create(
                     Some((Mutation::Create(&request), &mut started)),
                     Some(resident),
                 )?
-                .is_some()
-                    || !started
-                {
-                    return Err(ordinary::dirty());
-                }
-                let (ns, _, writer) = verify_root_once(
-                    member,
-                    target,
-                    &live.key,
-                    true,
-                    true,
-                    None,
-                    None,
-                    Some(resident),
-                )?
+                .filter(|_| started)
                 .ok_or_else(ordinary::dirty)?;
                 let writer = writer.ok_or_else(ordinary::dirty)?;
                 let child = ns.lookup(parent, request.name)?;
@@ -749,7 +778,7 @@ unsafe extern "C" fn tidefs_ordinary_rename(
             let mut started = false;
             let operation = (|| {
                 let resident = live.current.as_ref().unwrap_or(&state.namespace);
-                if verify_root_once(
+                let (ns, _, writer) = verify_root_once(
                     member,
                     target,
                     &live.key,
@@ -759,21 +788,7 @@ unsafe extern "C" fn tidefs_ordinary_rename(
                     Some((Mutation::Rename(&request), &mut started)),
                     Some(resident),
                 )?
-                .is_some()
-                    || !started
-                {
-                    return Err(ordinary::dirty());
-                }
-                let (ns, _, writer) = verify_root_once(
-                    member,
-                    target,
-                    &live.key,
-                    true,
-                    true,
-                    None,
-                    None,
-                    Some(resident),
-                )?
+                .filter(|_| started)
                 .ok_or_else(ordinary::dirty)?;
                 let writer = writer.ok_or_else(ordinary::dirty)?;
                 if ns.lookup(parent, request.to)? != child || ns.lookup(parent, request.from)? != 0
@@ -841,7 +856,7 @@ unsafe extern "C" fn tidefs_ordinary_unlink(
             let mut started = false;
             let operation = (|| {
                 let resident = live.current.as_ref().unwrap_or(&state.namespace);
-                if verify_root_once(
+                let (ns, _, writer) = verify_root_once(
                     member,
                     target,
                     &live.key,
@@ -851,21 +866,7 @@ unsafe extern "C" fn tidefs_ordinary_unlink(
                     Some((Mutation::Unlink(&request), &mut started)),
                     Some(resident),
                 )?
-                .is_some()
-                    || !started
-                {
-                    return Err(ordinary::dirty());
-                }
-                let (ns, _, writer) = verify_root_once(
-                    member,
-                    target,
-                    &live.key,
-                    true,
-                    true,
-                    None,
-                    None,
-                    Some(resident),
-                )?
+                .filter(|_| started)
                 .ok_or_else(ordinary::dirty)?;
                 let writer = writer.ok_or_else(ordinary::dirty)?;
                 if ns.lookup(parent, request.name)? != 0 || ns.attr(child).is_ok() {
@@ -1090,7 +1091,7 @@ unsafe extern "C" fn tidefs_ordinary_grow(
             let mut started = false;
             let operation = (|| {
                 let resident = live.current.as_ref().unwrap_or(&state.namespace);
-                if verify_root_once(
+                let (ns, _, writer) = verify_root_once(
                     member,
                     target,
                     &live.key,
@@ -1100,21 +1101,7 @@ unsafe extern "C" fn tidefs_ordinary_grow(
                     Some((Mutation::Grow(&request), &mut started)),
                     Some(resident),
                 )?
-                .is_some()
-                    || !started
-                {
-                    return Err(ordinary::dirty());
-                }
-                let (ns, _, writer) = verify_root_once(
-                    member,
-                    target,
-                    &live.key,
-                    true,
-                    true,
-                    None,
-                    None,
-                    Some(resident),
-                )?
+                .filter(|_| started)
                 .ok_or_else(ordinary::dirty)?;
                 let writer = writer.ok_or_else(ordinary::dirty)?;
                 *attr = ns.attr(inode)?;

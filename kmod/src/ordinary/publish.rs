@@ -3,7 +3,7 @@
 use super::{
     dirty,
     frame::Frame,
-    object::{Index, MAX_RECORDS},
+    object::{Index, Objects, MAX_RECORDS},
     placement_receipt_wire::{Prefix, ReceiptEncoder, Replay, ReplayTarget, Target},
     pool_keys_wire,
     pool_root_wire::{self, Dataset},
@@ -86,6 +86,20 @@ impl WriteBase {
             reserved: held.reserved,
             last_used_generation: held.reserved,
         })
+    }
+
+    pub(crate) fn objects<'a>(&'a self, member: &'a Member) -> Objects<'a> {
+        Objects {
+            index: &self.index,
+            member,
+            end: self.member_end,
+            canonical_receipt_key: pool_keys_wire::placement_receipt_key(
+                pool_keys_wire::canonical_root_key(),
+            ),
+            device: self.id.device_guid,
+            epoch: self.placement_epoch,
+            reserved: self.reserved,
+        }
     }
 
     /// First new object receives this placement generation. Later objects

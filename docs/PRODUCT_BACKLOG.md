@@ -6915,26 +6915,39 @@ also failed to remove `sub`. Evidence:
 Ext4 passed in 19.05 s. This does not meet the pass or latency gate; full
 metadata re-admission still occurs and the runs did not do equal work.
 
-**Taken — session b851, native checked successor handoff.**
-Reduce repeated native VFS graph verification on the passing `generic/001`
-row. Limit this slice to the ordinary native VFS namespace and filesystem
-content verification path; it does not change Pool admission, rollout or
-receipt scanning. A timer-only build of `dcbcb972e` passed the unchanged
-row in 141.39 s, close to the uninstrumented 140.88 s. Over 4,429
-publications and 8,859 admissions, namespace/envelope took 62.09 s, Pool
-admission 23.94 s, planning 19.11 s and publication 15.06 s. The last
-includes 7.91 s in 18 raw rotations. Nested timers are not additive:
-namespace construction took 55.83 s including 37.09 s in file-content
-loading; reads of manifest edges across planning and verification totalled
-31.59 s. Manifest: `2d7499151f1446efa66ba599b44cd8157a6982bae3668ed401e177f5c56c3a36`.
+**Native checked successor handoff; bounded foreground work remains open.**
+On a timer-only build of `dcbcb972e`, the unchanged `generic/001` passed
+in 141.39 s, close to the uninstrumented 140.88 s. Over 4,429 publications
+and 8,859 admissions, namespace and envelope checks took 62.09 s, Pool
+admission 23.94 s, planning 19.11 s and publication 15.06 s, including
+7.91 s in 18 raw rotations. Nested timers are not additive: namespace
+construction took 55.83 s including 37.09 s in file-content loading;
+manifest edge reads across planning and verification totalled 31.59 s.
+Timer manifest: `2d7499151f1446efa66ba599b44cd8157a6982bae3668ed401e177f5c56c3a36`.
 
-A metadata cache alone cannot meet this budget. The [bounded publication
-design](design/bounded-metadata-publication.md#keep-native-foreground-work-proportional-to-the-change)
-sets the full transaction and rejection tests. First prove and implement the
-handoff from the publisher's checked successor to the live VFS view without
-a second independent raw admission after successful publication. Do not
-replace cold open, prepared recovery, or checkpoint verification. Changes
-to the shared raw scanner and the on-disk manifest are separate work.
+The native VFS now verifies the signed successor from the publisher's
+read-back index and installs the view and writer cursor together. A failed
+publication or successor check never installs the proposed view. Cold open,
+prepared recovery and checkpoint verification keep full admission. The block
+publisher's read path does not change. `NativeSuccessorHandoff.v` checks
+record-binding agreement and delivery rules; it assumes the retained index
+and cold admission agree on exact bindings, and does not prove Rust or I/O.
+
+On Linux 7.3.8, the unchanged `generic/001` passed all five iterations
+and cleanup on the same 2 GiB test setup: 141.69 s with the baseline and
+129.34 s with the handoff. The prior matched ext4 run was 19.01 s. The
+handoff cuts elapsed time by about 9%, but is still 6.8× that reference.
+The row evidence manifest is
+`0d0be97885c224c506116d57c3c716b5201c632917523a6af3352c1dd89f14b0`;
+the fresh control console SHA-256 is
+`16acc92620782639b1b6aa4790007363f10f38fa96a1cd91ea958f61898c52d8`.
+Both kernel modules built. All 258 regression boots passed, including
+native namespace changes, block publication, damaged prepared records and
+cold native and FUSE readback. Regression evidence manifest:
+`d6a666a4fc1895498a45421f7813212f71102e5cc39d9b621cb250ec68fc784a`.
+These are focused VM checks, not the required medians, OpenZFS parity,
+physical power-loss evidence, or integrated package acceptance. Continue with
+[bounded foreground publication](design/bounded-metadata-publication.md#keep-native-foreground-work-proportional-to-the-change).
 
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
