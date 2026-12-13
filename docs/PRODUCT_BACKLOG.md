@@ -962,17 +962,13 @@ qualification programs. Extend the linked fixtures where a case is missing.
     space, even after another cold check and clean export.
     **PoolRuntime rollback:** [the separate data write needed 386 bytes
     and had 48](../validation/power-cut/README.md#why-the-mirror-refused-offline-rollback)
-    on each member. For a healthy local mirror, price the new volume
-    root and Pool publication together against recovery space. Keep the
-    saved map pinned, protect pending syncs and file grants, and reserve
-    enough for the next recovery on each member. Do not waive the data
-    reserve for arbitrary writes. Extend the single-member rollback test
-    to both pairs. Check a short member, loss before selection and loss
-    after success. Verify the live volume, saved file and clone on reopen.
-    **Taken — session six:** specify and check the per-member space
-    needed to recover either outcome of rollback, including a cut
-    during a retry. Scope: `pool-writeback-and-reuse.md` and the
-    `PublicationBudget.v` model. No raw layout or allocator changes.
+    on each member. Implement [coupled restore admission](design/pool-writeback-and-reuse.md#pay-for-rollback-without-spending-the-next-recovery)
+    for a healthy local mirror. Price the volume and Pool roots together.
+    Prove which bytes remain available after import, protect sibling
+    syncs and grants, and check the retry allowance on each member.
+    `PublicationBudget.Restore` checks the arithmetic, not these prices.
+    Extend the single-member test to both pairs, one short member and
+    a cut during retry. Verify both possible selections on cold reopen.
     **Pool admission and reuse:** the first rejected overwrite charge
     remains unknown. Distinguish retained bytes, append headroom and
     pending reclaim. Preserve both synced prefixes on refusal. Require

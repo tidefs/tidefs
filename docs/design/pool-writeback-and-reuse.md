@@ -434,6 +434,79 @@ keys, correct bounds, stable sibling prices, a single decision across all
 members and verified capacity. It neither finds ranges nor proves that the
 encoder, allocator or recovery path satisfies those premises.
 
+#### Pay for rollback without spending the next recovery
+
+**Design target.** On [the 64 MiB mirror](../../validation/power-cut/README.md#why-the-mirror-refused-offline-rollback),
+the snapshot already held the map. At `0c2830283`, `restore_volume_snapshot`
+tried to stage the new volume root separately. Each member had 48 bytes
+of ordinary credit for a 386-byte record. That shortfall says nothing
+about the cost of finishing a restore. In the coupled Pool path,
+`protected_data = Some(0)` still checks the planned spend against ordinary
+data credit. `None` skips that check without proving that other promises
+survive. Neither option defines a recovery allowance.
+
+For a complete local roster, have PoolRuntime pin the source snapshot
+and price one restore through the existing Pool publisher. Include the
+volume root, Pool root, receipts, marker, barriers, cleanup and recovery
+of either selection. Keep the old live map until selection permits release.
+Use the dataset's required targets. The CLI and block adapter cannot
+classify an arbitrary write as recovery. Keep the ordinary data limit,
+live-byte checks and ownership fences in force for their existing uses.
+
+On each member, exclude a **hard floor** for the next import, replay and
+safe checkpoint. Include a release only where that outcome proves the
+space reusable. Fund the [repriced sibling rows](#reprice-a-changed-root),
+including file grants. Of what remains, `draw` is space set aside for
+this restore alone and `spare` is uncommitted space. If the owner cannot
+separate the floor from the reserve, keep the full reserve off limits.
+Do not assign the same draw to a second operation or count it as spare.
+
+Use the [publication bill](#budget-the-losing-outcome-too) for one
+attempt. Let `scratch` be the largest sibling `extra` with proved
+exclusion. Without that proof, charge the full peak as private. Let
+`loss` be the predecessor's `consumed` bound: the **additional** occupancy
+left when reconciliation finds the predecessor and permits another attempt.
+Keep the same outstanding promises on retry. For up to `r` such losses
+before the final attempt, require on every affected resource:
+
+```text
+additional = base + max(0, extra - scratch) + r * loss
+max(0, additional - draw) <= spare
+```
+
+For example, the volume row above already holds two units of scratch.
+A restore with base six and exclusive peak ten adds eight units. With
+nine set aside and two stranded per failed try, it needs zero, one or
+three more units for zero, one or two retries. With only two spare,
+the second interruption can leave the last attempt one unit short.
+
+[PublicationBudget.v](../../proofs/local-root/PublicationBudget.v)
+checks the exact increment for those bounds (`Restore.exact_top_up`)
+and the remaining promises under either decision after any covered
+losses (`Restore.settle_after_retries`). The arithmetic takes constant
+work per affected resource given the ledger summaries. It assumes the
+same plan bounds hold on every return to the predecessor. Use checked
+arithmetic and verify actual ranges separately. On a small node the
+limiting resource can be one contiguous tail. At scale, check affected
+members in parallel but bind all results to one ownership and ledger
+revision. Never sum spare bytes across targets.
+
+Recover the remaining allowance from durable evidence. A restart does
+not reset `r`. A lost reply requires selection before retry: return the
+selected result, reconcile the predecessor, or fence writes if neither
+can be established. If reconciliation itself can stop elsewhere, price
+the [full recovery sequence](#reserve-space-for-repeated-cuts-during-replay).
+Replenish the draw before promising another restore. If either the next
+safe stop or the surviving grants cannot be funded, refuse before staging.
+
+Test both exported pairs and a mirror with only one short member. Cut
+before selection, during retry and after success. Verify the old or restored
+volume as selected, the snapshot, clone and sibling grants after another
+cold import. A refusal must leave the previous state usable. Compare time
+through rollback, export and first verified read against the current path
+and a matched OpenZFS mirror at equal durability. Reject a design that
+needs unbounded cleanup to return the promised space.
+
 #### Reprice a changed root
 
 A rename can add bytes to every pending writer's next checkpoint. The

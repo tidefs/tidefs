@@ -128,6 +128,68 @@ Example spare_capacity_elsewhere_cannot_pay :
   try_swap [true;false] (fun k => if k then 14 else 16) [file] [file;volume] = [file].
 Proof. reflexivity. Qed.
 
+Module Restore.
+Section Coordinate.
+Context {K : Type} (k : K) (edit : @row K) (others : list (@row K)).
+
+(* One stable predecessor and the same outstanding promises on retry.
+   A reconciled loss can strand up to this much ADDITIONAL occupancy.
+   Unknown outcomes cannot take this transition. *)
+Definition stranded := consumed (previous (edit k)).
+Fixpoint payable retries free :=
+  charge k (edit :: others) <= free /\
+  match retries with
+  | 0 => True
+  | S r => forall loss, loss <= stranded -> loss <= free /\ payable r (free - loss)
+  end.
+
+Lemma retry_cost retries free :
+  payable retries free <-> charge k (edit :: others) + retries * stranded <= free.
+Proof.
+  revert free. induction retries as [|r IH]; intro free.
+  - cbn [payable Nat.mul]. lia.
+  - cbn [payable Nat.mul]. split.
+    + intros [_ All]. destruct (All stranded (Nat.le_refl _)) as [L P].
+      apply IH in P. lia.
+    + intro F. split; [lia|]. intros loss L. split; [lia|]. apply IH. lia.
+Qed.
+
+(* Exclude the hard recovery floor before counting free space. The draw
+   belongs to this edit alone, disjoint from all existing sibling rows. *)
+Definition top_up retries draw :=
+  base (edit k) + (extra (edit k) - scratch k others) + retries * stranded - draw.
+
+Theorem exact_top_up retries draw spare :
+  top_up retries draw <= spare <->
+  payable retries (charge k others + draw + spare).
+Proof.
+  rewrite retry_cost. unfold top_up, charge. cbn [held scratch]. lia.
+Qed.
+
+(* At any prefix of losses either final decision must leave the branch's
+   promises and the entire sibling ledger payable. *)
+Theorem settle_after_retries retries free lost selected :
+  payable retries free -> lost <= retries * stranded ->
+  let out := outcome_of (edit k) selected in
+  lost + consumed out + still_owed out + charge k others <= free.
+Proof.
+  intros F L. apply retry_cost in F.
+  pose proof (settle_one k [] edit others selected (free - lost) ltac:(simpl; lia)) as S.
+  cbn [app] in S. cbn zeta in S |- *. lia.
+Qed.
+End Coordinate.
+
+(* The sibling already holds two units of the exclusive peak. A draw of
+   nine covers one attempt but not two reconciled losses and a final try. *)
+Definition restore (_ : bool) := Bill 3 (Cost 2 4) (Cost 4 2) 10.
+Example second_cut :
+  map (fun r => top_up true restore [volume] r 9) [0;1;2] = [0;1;3].
+Proof. reflexivity. Qed.
+
+Print Assumptions exact_top_up.
+Print Assumptions settle_after_retries.
+End Restore.
+
 (* One fixed-layout resource, with one outstanding root per independent
    publication. The per-row amount excludes the root. The owner supplies
    both prices and all other costs, and fences an unknown outcome. *)
