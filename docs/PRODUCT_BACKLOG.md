@@ -41869,11 +41869,13 @@ exact bytes. Preserve the final barrier. Within the commit, 68.356 seconds
 were in the checkpoint publisher and 112.489 seconds were outside it.
 Do not treat the latter as one known operation or the pair as acceptance.
 
-**Taken — session four, mirrored FUSE commit preparation and maintenance.**
-Attribute the 112.489 seconds outside checkpoint publication to observed
-owner stages, including reclaim and commit preparation. Use the same
-signed file-only workload, preserve the untraced control and require
-exact cold recovery. No runtime, barrier, or singleton format changes.
+**Measured — reclaim drain inside mirrored file sync.** In the
+[matched signed pair](../validation/sustained-mirror-zvol/README.md#reclaim-draining-inside-the-mirrored-file-commit),
+post-commit maintenance took 117.204 of 188.699 mounted commit seconds.
+Reclaim draining accounted for almost all of that maintenance. Both
+arms recovered exact bytes. Keep durable debt and verified handoff;
+test any reduced foreground work through capacity pressure and cold
+recovery. Checkpoint publication remains a separate cost.
 
 **Taken — session three, mounted overwrite durability without per-sync root folding.**
 The remaining gap is about 20×. Test an authenticated, bounded successor

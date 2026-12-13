@@ -1820,3 +1820,40 @@ mixed sustained gate remains a separate acceptance run.
 | --- | --- |
 | Three matched volume-only pairs | `2f2012de9a92e371552035c1ca85eb31b3e78435f5b0013d80a3abae46f7a0eb` |
 | Same installed run including both single-writer profiles | `f3b5ecb06a67105f0ed2a116bc2c98f6b750167c82fdaf34e5d1a80415c586b0` |
+
+### Reclaim draining inside the mirrored file commit
+
+A second matched pair on December 13, 2026 UTC used the same signed
+`tidefs/tidefs@2001ca6ca` CLI, fresh media, file-only workload, stock Linux
+`7.0.0-44-generic` and 1 GiB/two-vCPU guest. Both arms recovered exact
+cold data and preserved the seeded volume and saved views. The trace
+retained all 117,828 records and paired one FUSE request with
+each of the 1,536 successful syncs. The untraced control took
+191.253 seconds in application `fsync` and completed
+7.946 writes/s through export. The traced run took
+197.383 seconds in application `fsync` and completed
+7.677 writes/s through export.
+
+| Observed scope | Calls | Wall seconds |
+| --- | ---: | ---: |
+| Mounted commit | 1,536 | 188.699 |
+| Checkpoint publisher, inside commit | 1,536 | 70.809 |
+| Post-commit maintenance, inside commit | 1,536 | 117.204 |
+| Reclaim drain, inside maintenance | 1,380 | 117.179 |
+| Queue persistence, nested in maintenance | 1,825 | 40.736 |
+| Final barrier, outside commit | 1,536 | 0.740 |
+
+Only 0.685 seconds of commit wall time
+were outside the publisher and maintenance scopes. Do not add nested
+rows. The drain includes making reclaim obligations durable and handing
+off obsolete objects. The trace does not show which work can move out
+of sync safely or how much time a bounded replacement would save. Keep
+the final barrier and the rule that reclaim cannot delete an object
+before its obligation and exclusion from retained roots are verified.
+This pair is diagnostic, not throughput acceptance.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Complete trace | `b025bcb86c3ac917f6bb3187392f67335fa6a398936f856b9c4a28c5aaf90c4f` |
+| Untraced control | `83d073ad79a8f6fa2b7cbbe466ad5159a6316dfff95f67567c934c4f6fdf5adf` |
+| Traced run | `b7e923e2de2e06cfd18039ba601d0f565b153cf85b2f3c50641a2593d0069bcf` |
