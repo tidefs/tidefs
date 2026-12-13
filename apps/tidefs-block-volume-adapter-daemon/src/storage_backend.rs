@@ -462,6 +462,10 @@ impl StandalonePoolRuntime {
         }
     }
 
+    fn can_pack_ready_volume(&self, volume: &PoolVolume) -> bool {
+        self.pack_before_wait && (volume.has_empty_flush_map() || self.pack_populated_before_wait)
+    }
+
     pub fn lock(&self) -> LockResult<MutexGuard<'_, PoolRuntime>> {
         self.owner.lock()
     }
@@ -1416,8 +1420,8 @@ fn flush_ready_volume(
             });
             drop(ready);
             let packing = FollowerPacking(reply);
-            let volume = slot.take().expect("live export")
-                .park_standalone_flush(runtime.pack_populated_before_wait);
+            let pack = runtime.can_pack_ready_volume(volume);
+            let volume = slot.take().expect("live export").park_standalone_flush(pack);
             {
                 let mut state = reply.state.lock().unwrap();
                 if matches!(*state, VolumeFlushHandoff::Abandoned) {
@@ -1441,7 +1445,7 @@ fn flush_ready_volume(
     drop(ready);
     let leader = ReadyFlushLeader(&runtime.ready);
     let leader_dataset = volume.dataset_id();
-    let early = if runtime.pack_before_wait && (volume.has_empty_flush_map() || runtime.pack_populated_before_wait) {
+    let early = if runtime.can_pack_ready_volume(volume) {
         volume.prepare_local_flush()
     } else {
         None

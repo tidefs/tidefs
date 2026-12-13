@@ -775,6 +775,15 @@ Theorem early_pair_follower_has_same_selection
   finish_packed_pair finish_left finish_right credit (pack left) (pack right).
 Proof. reflexivity. Qed.
 
+(* The ready slot may fund early packing without granting live authority.
+   A populated singleton still needs its predecessor observed by the owner. *)
+Definition pair_early_pack (raw_hint empty mirror : bool) :=
+  raw_hint && (empty || mirror).
+
+Theorem singleton_follower_packs_only_empty raw_hint empty :
+  pair_early_pack raw_hint empty false = true <-> raw_hint = true /\ empty = true.
+Proof. now destruct raw_hint, empty. Qed.
+
 (* Fully packed pairs can enter the same live selection without a second
    owner acquisition. Both paths test authority at the selecting owner. *)
 Definition pair_select_admitted (both_packed live : bool) :=
