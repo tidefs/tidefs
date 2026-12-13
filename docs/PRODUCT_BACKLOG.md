@@ -40496,6 +40496,11 @@ requests and voter control refusal, not Pool/journal apply, frame residency,
 or the guest block carrier. Keep fresh quorum checks and never retry a
 posted receive or SEND.
 
+**Taken — Pool cache delivery:** check whether a verified managed block reply
+with no retained fill can publish without taking the cache lock again. Keep the
+exact grant publication check and fresh voter witness. This does not change
+frame routing, cache limits, or grant return.
+
 **Managed Linux ublk defers peer-cache backing storage until an admitted
 fill.** A zero-frame reader or a reader denied by the host RAM policy
 never allocates the entry table. A reader with a two-frame limit reserves
