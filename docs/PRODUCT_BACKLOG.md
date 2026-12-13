@@ -1045,10 +1045,11 @@ evidence that it used combined file preparation.
      On `67ef41f22` the balanced control recovered 80 MiB. The uneven
      Pool granted 80 MiB but stopped at 62 MiB. Preserve the source
      overwrite and the clone's old page through refusal or full conversion.
-     **Taken — session six:** isolate the sibling write on byte-identical
-     copies of a reopened file grant. Check the installed FUSE and ublk
-     paths and record the result in `validation/local-volume-snapshot-identity`.
-     No Runtime or allocator changes.
+     On [matched copies of the grant](../validation/local-volume-snapshot-identity/README.md#replay-the-same-reservation-with-and-without-a-volume-write),
+     `3e9f6fc58` stopped at 63 MiB with ublk idle and 57 MiB after an
+     8 MiB volume rewrite. Keep the idle case: fixing only volume
+     admission cannot cover both failures. Check each file conversion
+     against the remaining per-member obligations too.
      **Recover the [shape of the grant](design/pool-writeback-and-reuse.md#price-the-shape-of-an-unwritten-range).**
      Compare equal bytes in one grain, across grain boundaries and in
      separate files. Sync one byte per grain, pin the result with a

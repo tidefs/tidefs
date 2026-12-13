@@ -61,6 +61,43 @@ do not isolate the cost of the volume or show a regression between builds.
 This checks clean reopen, not crash recovery or
 independent placement policies.
 
+### Replay the same reservation with and without a volume write
+
+On the default offline Linux install of `3e9f6fc58`, the uneven Pool
+failed to honor the 80 MiB reservation **even with the volume idle**.
+Rewriting the whole volume reduced the synced file prefix by another
+6 MiB. All three balanced runs recovered all 80 MiB.
+
+For this comparison, vary the [file-grant procedure](#spend-a-file-reservation-beside-a-named-volume)
+after the first export. Save the three members. Before starting each case,
+restore all three to their original paths and check their SHA-256 hashes
+against the saved images. Keep the source attached during file conversion. Either
+leave it idle, overwrite and sync the first 4 KiB, or rewrite its full
+8 MiB with distinct data, syncing each MiB. Run in that order on balanced
+members and in reverse order on uneven members. Export and verify each
+case on a fresh import before restoring the images for the next case.
+These are variations of the test, not extra CLI options.
+
+| Volume activity on 512, 64, 64 MiB | File synced before `ENOSPC` | Still reserved on reopen | File chunks on both small members | Unused tail on small members combined |
+| --- | ---: | ---: | ---: | ---: |
+| Idle | 63 MiB | 17 MiB | 1,413 of 4,032 | 20,483,004 B |
+| 4 KiB | 63 MiB | 17 MiB | 1,413 of 4,032 | 20,469,884 B |
+| 8 MiB | 57 MiB | 23 MiB | 1,275 of 3,648 | 22,039,716 B |
+
+Each failure came from `pwrite` before returning any bytes for the next
+MiB. All six final imports verified the synced file bytes, zero remainder,
+`space.reserved`, catalog IDs, snapshot identity and every byte of the
+source and clone. All exports succeeded. This was not a crash test.
+
+After final export, the [member scan](../local-fuse-quota/README.md#where-the-second-copy-went)
+found each distinct 16 KiB file chunk in two framed records on different
+members. In the 8 MiB run, placing both copies on the small members used
+21,231,300 bytes there beyond one copy per chunk. Every remaining chunk
+needs at least one copy outside the large member. Even before framing,
+the 23 MiB still owed exceeds the two unused tails by 2,077,532 bytes.
+This rules out finishing from those tails alone. It does not measure
+reclaimable space or establish the first check that refused the write.
+
 ## Scrub equal file and volume pages
 
 Run the [fixture](run.py) with `--equal-payload-scrub` and Python 3.11 or
