@@ -7936,6 +7936,12 @@ long sibling entries. The native single-link `fsync` control passed.
 Evidence: `m3-signed-pending-alias.0KG00r`, SHA-256
 `84368f7904ee21ac5ebf12b5e6507c0a83ee4a7488b386f8e68d05385e556e56`.
 
+**Taken — session b851, preserve pending acknowledged data across native alias unlink.**
+Determine a single selector transition for removing a nonfinal alias with
+an acknowledged overwrite on that inode. Use existing data and namespace
+objects and prove exact recovery before implementation. This does not claim
+the shared manifest format, writable orphans, or unrelated range journals.
+
 **Signed install passes native full sync on a linked inode.**
 The exact `tidefs/tidefs@e461df2e` bundle installed into an empty,
 network-isolated receiver; eight invalid bundles were refused. The
