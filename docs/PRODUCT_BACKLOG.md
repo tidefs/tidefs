@@ -9716,6 +9716,13 @@ dump. Guest `m3-signed-native-rollover-quiet.ZzoFja` manifest SHA-256
 These checks cover reported write errors and VM cuts, not failed barriers,
 physical power cuts, or sustained native performance.
 
+**Taken — session b851, failed lower flush in ordinary native publication.**
+Use the installed singleton to fail its prepare and activation flushes
+individually. Trace the exact failed lower request, compare all three
+on-media choices and cold-read the elected root. A failed barrier may
+have persisted the transaction; it must not acknowledge or leave the
+live writer usable. This is separate from ongoing userspace writeback.
+
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
 identify the proof and publication boundary for an authenticated regular-file
