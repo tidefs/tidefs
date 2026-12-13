@@ -4267,6 +4267,11 @@ no member writes; the mounted volume kept its original name and identity.
 A valid move beneath a filesystem preserved the volume identity on both
 paths. Top-level moves and existing catalog entries are unchanged.
 
+**Taken — snajpagent deeb, encrypted member refusal for ordinary dataset commands.**
+Check the selected encryption flag before ordinary explicit-device dataset
+commands can open raw media or delegate to a live owner. Leave Pool
+provisioning, snapshot routing, and block carrier admission separate.
+
 **Explicit-device dataset commands refuse unsupported selected label features.**
 Linux reproduced both `dataset list` returning live inventory and `volume
 create` changing that inventory despite an unsupported supplied label. Both
