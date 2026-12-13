@@ -12910,10 +12910,11 @@ missed the OpenZFS target. At two clients, hosted writes reached 13.97 MiB/s
 versus 55.19 MiB/s for OpenZFS; first buffered reads reached 88.40 versus
 428.22 MiB/s. The [member trace](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#hosted-transfer-kept-the-owner-barriers)
 found 64 owner member barriers for 16 hosted writes, versus 40 on ordinary
-TideFS. Only eight of 16 reads used the shared service at two clients.
-Next, reduce the ordered persistence work and prove bounded same-mount READ
-admission. Already acknowledged dirty buffers still need a separate ready
-commit set.
+TideFS. A [second completion slot](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#two-read-completions-on-one-mount)
+routed all 16 reads through the shared service at two clients, up from eight.
+The two-slot rerun still missed the OpenZFS target. Next, reduce the ordered
+persistence work. Already acknowledged dirty buffers still need a separate
+ready commit set.
 The format stays on its experiment branch. Existing carrier, allocator, repair
 and membership claims keep their current owners.
 

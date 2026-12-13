@@ -418,12 +418,38 @@ All three arms issued 16 selector writes. At one client, the corresponding
 barrier counts were 96, 96, and 64, with 32 selector writes per arm.
 
 The READ service transferred all 16 bodies per pass at one client and eight
-at two clients. The mount admits one hosted read at a time; requests arriving
-while that slot is held use an existing fallback. The trace counts transfers
-but does not assign a cause to each request that missed the service. Adding
-host workers alone does not remove that mount admission limit.
+at two clients. That revision admitted one hosted read at a time; requests
+arriving while that slot was held could use the existing fallback. The trace
+counts transfers but does not assign a cause to each request that missed the
+service.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
 | Trace reproducer and counts | `c21a16f8d0c6e68120f2ea5595f2bf3500468983` |
 | 18 diagnostic rows | `ffa784862e0e317da7732e084bf9d5eac58fdf65f8e24355148d392fd160bd16` |
+
+
+## Two read completions on one mount
+
+The second completion slot admits another read to the same host service.
+In the mounted hold test, both buffered reads targeted the same member. With
+one worker B waited for A; with two, B returned exact bytes before A was
+released. The direct stale and timeout cases and the cross-Pool width controls
+also passed. The custody model checks that a timed-out read retains its pin
+when its peer finishes.
+
+At two clients the shared READ worker transferred all 16 bodies on both read
+passes in each diagnostic repeat. The owner still issued 64 member barriers
+for hosted writes. In the untraced matched rerun, hosted first reads reached
+118.67 MiB/s at 2.620 ms p95, versus 136.32 MiB/s at 2.443 ms on ordinary
+TideFS and 446.23 MiB/s at 0.806 ms on OpenZFS. All 32 measured runs passed
+exact readback. The one- and two-slot revisions ran in separate batches, so
+this establishes routing, not a paired speedup over the one-slot revision.
+The candidate stays off `master`.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Two-slot experiment and report | `eb6351aac9e560b3e89ca9c8d91ebeacf21428d8` |
+| Same-mount width log | `72f15caa57a0db78d10f1c9a34048242bf2b74ce86f7b173039cd4a5b57a5a2c` |
+| 32 untraced rows | `45216b997b707b164fe0bfefce25abec9ab6e3b630209beddc097b29a1cc30a2` |
+| 18 diagnostic rows | `5653bda71e5b70d46c61d5ca26618f3bf561f152eb89e2db23593e259871a02c` |
