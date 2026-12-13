@@ -219,3 +219,12 @@ exact payload and guard bytes.
 | --- | --- |
 | Cross-Pool WRITE runner | `f47cd2b055069ee9cb2ebad246b57fd435724d4880765c351c232b340313ef96` |
 | Linux mounted WRITE width run | `d02f8b70140973bf22fc7dccaa01ace1ee7841beffda75ad5878577ea56b0690` |
+
+With the separate READ provider running, repeat the width test with
+`--host-read-provider /absolute/path/to/instrumented-read-provider` and set
+`--read-width` to the same width. Both READ and WRITE width controls passed.
+The READ worker transferred A's exact guard before A's WRITE worker was
+released. Both Pools still reopened with their exact bytes. This check covers
+only the qualified direct READ and fresh buffered WRITE paths above.
+
+Combined READ/WRITE width log SHA-256: `9c28305629f9d7617c15d45819a67ab129e0fd4689247375f2c3821d80c378b5`.
