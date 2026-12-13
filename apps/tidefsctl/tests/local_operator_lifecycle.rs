@@ -4061,6 +4061,76 @@ fn offline_filesystem_properties_use_the_selected_named_root() {
 
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
+fn offline_filesystem_set_updates_a_named_only_pool_without_bootstrapping_root() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "named-set");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let target = format!("{}/selected", pool.name);
+    let sibling = format!("{}/sibling", pool.name);
+    let offline = |args: &[&str]| {
+        let mut command = ctl();
+        command.args(args).arg("--devices").arg(&pool.member);
+        command
+    };
+    for path in [&target, &sibling] {
+        json(&mut offline(&["filesystem", "create", path]));
+    }
+    let get = |path: &str| offline(&["filesystem", "get", path, "access.atime"]);
+    let set = || offline(&["filesystem", "set", &target, "access.atime=off"]);
+    assert_eq!(json(&mut get(&target))["value"], true);
+    assert_eq!(json(&mut get(&sibling))["value"], true);
+    let digest = || {
+        blake3::Hasher::new()
+            .update_reader(File::open(&pool.member).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let before = digest();
+    let members = std::slice::from_ref(&pool.member);
+    let entries = tidefs_pool_scan::scan_labels(members).unwrap();
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
+    tidefs_pool_import::with_exported_pool_inspection(
+        members,
+        Path::new("/run/tidefs/import"),
+        config.pool_uuid,
+        |_| {
+            let output = set().output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr)
+                    .contains("no reachable live owner interface"),
+                "{output:?}"
+            );
+        },
+    )
+    .unwrap();
+    let wrong_key = set().env(KEY, "43".repeat(32)).output().unwrap();
+    assert_eq!(wrong_key.status.code(), Some(1), "{wrong_key:?}");
+    assert!(wrong_key.stdout.is_empty(), "{wrong_key:?}");
+    assert_eq!(digest(), before);
+
+    let result = json(&mut set());
+    assert_eq!(result["name"], "selected");
+    assert_eq!(result["value"], false);
+    assert_eq!(json(&mut get(&target))["value"], false);
+    assert_eq!(json(&mut get(&sibling))["value"], true);
+    assert_eq!(
+        json(&mut offline(&["pool", "status", &pool.name]))["state"],
+        "EXPORTED"
+    );
+    let after = digest();
+    let root = get(&pool.name).output().unwrap();
+    assert_eq!(root.status.code(), Some(1), "{root:?}");
+    assert!(
+        String::from_utf8_lossy(&root.stderr)
+            .contains("read-only open requires an existing canonical filesystem root"),
+        "{root:?}"
+    );
+    assert_eq!(digest(), after);
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
 fn offline_volume_properties_need_no_filesystem_root() {
     let work = tempfile::tempdir().unwrap();
     for mirrored in [false, true] {
