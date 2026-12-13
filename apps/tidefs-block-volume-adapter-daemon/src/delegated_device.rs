@@ -177,6 +177,18 @@ pub fn observe_writer_recall<T>(
     shutdown: Arc<AtomicBool>,
     serve: impl FnOnce(Arc<AtomicBool>) -> io::Result<T>,
 ) -> io::Result<T> {
+    observe_recall(client, h, o, first, shutdown, || {}, serve)
+}
+
+fn observe_recall<T>(
+    client: &Client,
+    h: &Holder,
+    o: GrantOffer,
+    first: u64,
+    shutdown: Arc<AtomicBool>,
+    on_recall: impl FnOnce() + Send,
+    serve: impl FnOnce(Arc<AtomicBool>) -> io::Result<T>,
+) -> io::Result<T> {
     let mut routes = client.route_slots(first)?.cycle();
     let observer = runtime()?;
     // Poll independently of the blocking kernel fetch loop. Draining is a request
@@ -191,13 +203,22 @@ pub fn observe_writer_recall<T>(
                 // Another control path can observe recall on this same holder
                 // even if none of our RPC routes works. Stop on a poisoned
                 // gate too; only a clean teardown can discharge the pin.
-                if h.is_retired(o.serial).unwrap_or(true) {
-                    signal.store(true, Ordering::Release);
-                    break;
+                match h.is_retired(o.serial) {
+                    Ok(true) => {
+                        on_recall();
+                        signal.store(true, Ordering::Release);
+                        break;
+                    }
+                    Err(_) => {
+                        signal.store(true, Ordering::Release);
+                        break;
+                    }
+                    Ok(false) => (),
                 }
                 match observer.block_on(client.poll_recall(id, h, o.serial)) {
                     Ok(RecallPoll::NoRecall) => (),
                     Ok(_) => {
+                        on_recall();
                         eprintln!("delegated block device: quorum recall observed");
                         signal.store(true, Ordering::Release);
                         break;

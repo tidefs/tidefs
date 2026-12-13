@@ -81,6 +81,7 @@ pub(super) fn serve_reads<'a>(
     stop: Arc<AtomicBool>,
     ready: Option<Ready<'_>>,
     allocation_attempted: &mut bool,
+    on_recall: impl FnOnce() + Send,
     read: impl Fn(&ReaderQueue<'_>, usize) -> io::Result<Option<Vec<u8>>>,
 ) -> io::Result<ReaderQueue<'a>> {
     let ReaderDevice {
@@ -101,7 +102,7 @@ pub(super) fn serve_reads<'a>(
         stop: stop.clone(),
         read: |block| read(&q, block),
     };
-    let result = observe_writer_recall(client, holder, offer, first, stop, |stop| {
+    let result = observe_recall(client, holder, offer, first, stop, on_recall, |stop| {
         run_delegated_ublk_device(&mut dev, stop, ready, Some(allocation_attempted))
             .map_err(io::Error::other)
     });

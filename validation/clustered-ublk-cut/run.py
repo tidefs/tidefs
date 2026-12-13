@@ -273,6 +273,7 @@ def stage(opts, report, tmp):
                                       f'successor_source={SUCCESSOR_SOURCE if opts.same_dataset_peer_ram else 0}\n'
                                       f'host_ram={"free" if opts.replacement_reader and slot == 7 else opts.reader_host_ram if slot == 6 else "none"}\n'
                                       f'cache_return_check={int(opts.cache_return_check or opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.same_dataset_peer_ram or opts.replacement_reader or opts.reader_host_ram.startswith(("fuse-", "peer-")))}\n'
+                                      f'recall_cache={opts.recall_cache or "none"}\n'
                                       f'source_test_ip={SOURCE_TEST_IP if opts.source_connect_cut else ""}\n' + readers)
         with (role / 'role.env').open('a') as role_env:
             if opts.zero_blocks:
@@ -2327,6 +2328,12 @@ def run(opts, tmp):
             require(lab.has(6, f'CUT-EXACT read {opts.blocks} ') and
                     lab.roce[source, 6] and lab.roce[6, source], 'no exact cold RXE read before failed drain')
             lab.spawn(7, 'drain-waiter')
+            if opts.recall_cache:
+                marker = f'CUT-RECALL-CELL-{opts.recall_cache.upper()}'
+                lab.wait('node RAM disposition with the recalled Linux opener held',
+                         lambda: lab.has(6, marker), 25, holders=(6, 7))
+                require(not lab.has(6, 'CUT-DRAIN-REFUSED') and not lab.successor_write_calls,
+                        'cache probe followed device failure or writer attachment')
             lab.wait('source return and explicit failed drain', lambda: lab.has(6, 'CUT-DRAIN-REFUSED') and
                      lab.has(source, 'cluster frame source: grant returned at committed index'), 60)
             require(lab.vm[7].poll() is None, 'writer not waiting when reader drain failed')
@@ -2590,6 +2597,8 @@ def main():
     parser.add_argument('--writer-handoff', action='store_true', help='recall a live writer with a retained Linux opener')
     parser.add_argument('--cache-return-check', action='store_true',
                         help='check managed cache drain before a handoff, and no return on failed drain')
+    parser.add_argument('--recall-cache', choices=('released', 'held'),
+                        help='check the managed RAM slot while the recalled Linux opener is still live')
     parser.add_argument('--idle-reader-return', action='store_true',
                         help='start a reader without a paired source grant; check return and a distinct writer')
     parser.add_argument('--reader-host-refusal', action='store_true',
@@ -2692,6 +2701,9 @@ def main():
             '--failed-drain requires healthy RXE and no other fault or handoff option')
     require(not opts.cache_return_check or opts.handoff or opts.failed_drain,
             '--cache-return-check requires --handoff or --failed-drain')
+    require(not opts.recall_cache or (opts.failed_drain and opts.cache_return_check
+                                     and opts.reader_host_ram == 'free' and opts.reader_cache_frames == 2),
+            '--recall-cache requires --failed-drain --cache-return-check --reader-host-ram free --reader-cache-frames 2')
     require(not opts.minority_read or (opts.rxe_root and opts.blocks >= 2 and
                                       not (opts.rxe_cut or opts.handoff or opts.leader_cut or opts.failed_drain or opts.warm_minority_read)),
             '--minority-read requires RXE, at least two blocks and no other fault or handoff option')
@@ -2738,7 +2750,7 @@ def main():
     require(not opts.pair_refill or (opts.source_return and opts.mixed_zero_tail == 'local' and
             opts.reader_cache_frames == 2),
             '--pair-refill requires --source-return --mixed-zero-tail local --reader-cache-frames 2')
-    require(opts.reader_cache_frames is None or opts.same_dataset_peer_ram or opts.pair_refill or
+    require(opts.reader_cache_frames is None or opts.same_dataset_peer_ram or opts.pair_refill or opts.recall_cache or
             (opts.warm_minority_read and opts.blocks >= 2 and not opts.reader_control_cut),
             '--reader-cache-frames requires --warm-minority-read with at least two blocks and no control cut')
     require(opts.idle_reader_return or opts.reader_start_stop or opts.late_reader_host_refusal or opts.reader_host_refusal or opts.reader_host_ram == 'none' or opts.reader_cache_frames == 2 or opts.peer_resident_bytes or
