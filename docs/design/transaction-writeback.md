@@ -609,6 +609,54 @@ depends on growing debt or weakens the mirror failures. If the measured
 critical path of the required durable stages alone exceeds the reference
 budget, revisit the decision format before tuning the adapter again.
 
+#### What must survive the last sync?
+
+**Reject a decision recorded only on the leader.** Keep the same parent,
+overwrite and dataset policy. Stop once both members have the verified
+prepare but neither has selected it. Now compare a cut immediately after
+success. If only A changed, losing A leaves B with the same evidence in
+both histories. Rebuilding the new bytes from B would publish a prepare
+in the first history. Refusing or keeping the old bytes in the second
+would lose the [rebuild guarantee](../../validation/power-cut/README.md#rebuild-from-either-member-after-ublk-acknowledgement).
+The caller's reply cannot help a cold reader. Reverse A and B as well.
+
+Pool must check each recovery route the dataset relies on, for both file
+sync and volume FLUSH. For one route, remove unavailable members first.
+Count independent locations on that route whose contents differ between
+the two cuts. Count two fields lost together as one location. To tolerate
+up to `f` further **detectable erasures** while distinguishing these cuts,
+the count must exceed `f`. Check every forbidden and required pair, not
+just a typical write. With correlated failures, check that every allowed
+loss leaves at least one difference. Evidence on a remote service only
+counts on routes that can still consult and authenticate it.
+
+At `b0e69e679`, [Pool](../../crates/tidefs-local-object-store/src/pool/mod.rs)
+seals the receipt witness during `prepare_shared_checkpoint`. After both
+prepares verify, [activation](../../crates/tidefs-local-object-store/src/store/raw_receipt_selection.rs)
+writes the two normal selectors. For exact bodies and no other difference,
+one member's `(old, old, new)` becomes `(new, new, new)`. The witness
+already matched. One lost normal leaves a difference. Losing both leaves
+none. The [selector reader](../../crates/tidefs-local-object-store/src/store/raw_receipt_wire.rs)
+can use the witness when neither normal authenticates. The existing
+[activation cut](../../validation/power-cut/README.md#cut-at-the-receipt-decision)
+with a verified mate does not establish that a lone witness distinguishes
+those histories after arbitrary damage before activation.
+
+[SurvivorDecision.separation_exact](../../proofs/local-root/MirrorCheckpointPrepare.v)
+checks the bound in both directions for finite sets of exact images.
+Erasing all differences makes the observations identical. Otherwise a
+decoder can distinguish the two sets by matching surviving evidence.
+This is a test of the format, not a lookup table to build on import.
+It does not prove payload recovery, authorize a rebuild, resolve a split
+selection or cover stale but authentic sectors. Keep the existing
+[witness fault assumptions](../../proofs/local-root/PreparedReceiptWitness.v).
+
+This rules out a single independent append per member if each append
+can already reach its final state before the peer verifies. It does not
+give a minimum number of system calls. A faster proposal must name what
+durably changes on **each** required route after verification and price
+that work through [both writers, export and cold access](../../validation/sustained-mirror-zvol/README.md#three-matched-mixed-trials-on-0c2830283).
+
 #### Trial: select an overwrite body in the ordinary raw stream
 
 **Not selected for delivery.** A closely related trial put the bounded

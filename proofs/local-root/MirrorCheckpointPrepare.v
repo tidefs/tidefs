@@ -636,3 +636,90 @@ Print Assumptions after_success_either_exact_authorized_survivor_reads_the_same_
 Print Assumptions admitted_append_leaves_fold_and_recovery_credit.
 Print Assumptions a_split_fold_cannot_reuse_old_chain.
 End SelectedOverwrite.
+
+(* One fixed parent and one exact successor. Can an authorized survivor
+   distinguish cuts where the successor is forbidden from those where
+   its recovery is mandatory? This does not decide the intervening cuts.
+   A location names an independent erasure unit; its value represents all
+   exact evidence there. Include the whole observation, not just a header. *)
+Module SurvivorDecision.
+Import ListNotations.
+
+Definition image := nat -> nat.
+Definition changed route (before after : image) :=
+  filter (fun i => negb (Nat.eqb (before i) (after i))) route.
+Definition visible route lost :=
+  filter (fun i => if in_dec Nat.eq_dec i lost then false else true) route.
+
+(* The decoder sees the surviving location identities and their contents,
+   not a reply, the writer's RAM or the inaccessible member. *)
+Definition separates route budget forbidden required (decode : list nat -> list nat -> view) :=
+  forall lost, length lost <= budget ->
+  let seen := visible route lost in
+  (forall p : image, In p forbidden -> decode seen (map p seen) <> Successor) /\
+  (forall a : image, In a required -> decode seen (map a seen) = Successor).
+
+Lemma same_readout route lost p a :
+  map p (visible route lost) = map a (visible route lost) <->
+  incl (changed route p a) lost.
+Proof.
+  rewrite map_ext_in_iff. unfold visible, changed, incl.
+  split; intros H i I; apply filter_In in I as [R E].
+  - apply negb_true_iff, Nat.eqb_neq in E.
+    destruct (in_dec Nat.eq_dec i lost) as [L|L]; [exact L|].
+    exfalso. apply E, H, filter_In. split; [exact R|].
+    now destruct (in_dec Nat.eq_dec i lost).
+  - destruct (in_dec Nat.eq_dec i lost) as [L|L]; [discriminate|].
+    destruct (Nat.eq_dec (p i) (a i)) as [S|S]; [exact S|].
+    exfalso. apply L, H, filter_In. split; [exact R|].
+    now apply negb_true_iff, Nat.eqb_neq.
+Qed.
+
+(* Existence proof only: the finite list of required images is not a
+   runtime lookup table. Payload recovery and authorization are separate. *)
+Theorem separation_exact route budget forbidden required :
+  NoDup route ->
+  ((exists decode, separates route budget forbidden required decode) <->
+   forall p a, In p forbidden -> In a required -> budget < length (changed route p a)).
+Proof.
+  intro D. split.
+  - intros [decode Valid] p a P A.
+    apply Nat.nle_gt. intro Small.
+    destruct (Valid (changed route p a) Small) as [Reject Accept].
+    apply (Reject p P).
+    rewrite (proj2 (same_readout route _ p a) (incl_refl _)). now apply Accept.
+  - intro Far.
+    exists (fun seen values =>
+      if in_dec (list_eq_dec Nat.eq_dec) values (map (fun a => map a seen) required)
+      then Successor else Refuse).
+    intros lost Small. cbn zeta. split.
+    + intros p P. destruct (in_dec (list_eq_dec Nat.eq_dec) (map p (visible route lost))
+        (map (fun a => map a (visible route lost)) required)) as [E|]; [|discriminate].
+      apply in_map_iff in E as [a [Same A]]. symmetry in Same.
+      apply same_readout in Same.
+      exfalso. apply (Nat.lt_irrefl budget).
+      eapply Nat.lt_le_trans; [exact (Far p a P A)|].
+      exact (Nat.le_trans _ _ _ (NoDup_incl_length (NoDup_filter _ D) Same) Small).
+    + intros a A. destruct (in_dec (list_eq_dec Nat.eq_dec) (map a (visible route lost))
+        (map (fun b => map b (visible route lost)) required)) as [|N]; [reflexivity|].
+      exfalso. apply N, in_map_iff. now exists a.
+Qed.
+
+(* On this member the witness already holds the successor in both cuts.
+   Only the two normal selectors differ. Losing the other member is
+   encoded by leaving it out of the route, not by spending local budget. *)
+Definition prepared : image := fun i => if Nat.eqb i 2 then 1 else 0.
+Definition selected : image := fun _ => 1.
+
+Example witness_is_not_a_third_difference budget :
+  (exists d, separates [0;1;2] budget [prepared] [selected] d) <-> budget < 2.
+Proof.
+  rewrite separation_exact by (repeat constructor; simpl; intuition discriminate).
+  split.
+  - intro H. exact (H prepared selected (or_introl eq_refl) (or_introl eq_refl)).
+  - intros Small p a [<-|[]] [<-|[]]. exact Small.
+Qed.
+
+Print Assumptions separation_exact.
+Print Assumptions witness_is_not_a_third_difference.
+End SurvivorDecision.
