@@ -66,7 +66,7 @@ def mapped_padding_allocations(length, shape):
     yield BLOCK, payload('primary')[:MAPPED_PADDING_DATA]
     if shape == 'triple':
         yield length // 2, payload('padding-middle')[:MAPPED_PADDING_DATA]
-    if shape in ('pair', 'triple'):
+    if shape in ('pair', 'triple', 'cross'):
         yield length - BLOCK - MAPPED_PADDING_DATA, payload('padding-right')[:MAPPED_PADDING_DATA]
 
 
@@ -1648,6 +1648,8 @@ if __name__ == "__main__":
                                   help='hold the second allocation receipt of a sparse 1 MiB read')
         receipt_pair.add_argument('--full-padded-triple', action='store_const', const='triple', dest='mapped_padding',
                                   help='hold the third allocation receipt of a sparse 1 MiB read')
+        receipt_pair.add_argument('--full-cross-padded-pair', action='store_const', const='cross', dest='mapped_padding',
+                                  help='hold the second allocation receipt of a sparse 1 MiB read across two leaves')
         receipt_pair.add_argument('--absent-neighbor', choices=('left', 'right'),
                                   help='hold the sole allocation receipt of a read crossing an absent leaf')
         parser.add_argument('--staged-receipt', action='store_true',
@@ -1906,7 +1908,9 @@ if __name__ == "__main__":
         offset = ABSENT_LEAF if args.absent_leaf else ALLOCATION if args.mapped_hole else OFFSET
         if pair_boundary:
             offset = pair_boundary - BLOCK
-        if args.mapped_padding:
+        if args.mapped_padding == 'cross':
+            offset = ABSENT_LEAF // 2
+        elif args.mapped_padding:
             offset = 0 if args.mapped_padding == 'small' else ABSENT_LEAF
         primary_blocks = (ABSENT_LEAF // BLOCK if args.mapped_padding and args.mapped_padding != 'small' else
                           MAPPED_PADDING_DATA // BLOCK + 2 if args.mapped_padding else
