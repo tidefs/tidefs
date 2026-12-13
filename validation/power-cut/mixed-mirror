@@ -143,10 +143,22 @@ mount_owner() {
     fi
     tidefsctl pool import "$pool" --foreground --mountpoint /mnt "$@" >/owner.log 2>&1 & owner=$!
 }
+readiness_timeout() {
+    echo "M2:mixed-timeout phase=${cold_phase:-$mode} wait=$1 volume=$2 polls=$i"
+    exit 1
+}
 attach() {
     i=0
-    until $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo && tidefsctl pool status "$pool" >/dev/null 2>&1; do
-        kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 500 ]; $bb sleep 0.05
+    while :; do
+        if $bb grep -q ' /mnt .* - fuse' /proc/self/mountinfo; then
+            tidefsctl pool status "$pool" >/dev/null 2>&1 && break
+            waiting=status
+        else
+            waiting=fuse
+        fi
+        kill -0 "$owner"; i=$((i+1))
+        [ "$i" -lt 500 ] || readiness_timeout "$waiting" "${1:-v}"
+        $bb sleep 0.05
     done
     lines=$($bb wc -l < /owner.log)
     tidefsctl block attach "$pool/${1:-v}" >/client.log 2>&1 & client=$!
@@ -154,7 +166,9 @@ attach() {
     while :; do
         disk=$($bb tail -n "+$((lines + 1))" /owner.log | $bb sed -n 's|^tidefs ublk carrier: serving \(/dev/ublkb[0-9][0-9]*\)$|\1|p')
         if [ -n "$disk" ] && [ -b "$disk" ]; then break; fi
-        kill -0 "$owner"; kill -0 "$client"; i=$((i+1)); [ "$i" -lt 500 ]; $bb sleep 0.05
+        kill -0 "$owner"; kill -0 "$client"; i=$((i+1))
+        [ "$i" -lt 500 ] || readiness_timeout ublk "${1:-v}"
+        $bb sleep 0.05
     done
     export M2_MIXED_DISK="$disk"
     id=${disk#/dev/ublkb}
@@ -254,6 +268,7 @@ if [ "$mode" = sustained-write ] || [ "$mode" = sustained-cold ]; then
     fi
     if [ "$mode:$order" = sustained-cold:clean ]; then
         [ "$($bb grep -Fxc '  pool_state=EXPORTED' /layout.log)" = "$#" ]
+        cold_phase=after-export
         imported=$(m2-consumer sustained-clock)
     fi
     mount_owner "$@"
@@ -310,6 +325,7 @@ if [ "$mode" = sustained-write ] || [ "$mode" = sustained-cold ]; then
         exit 0
     fi
     tidefsctl snapshot rollback "$pool/v@saved" --devices "$@"
+    cold_phase=after-rollback
     mount_owner "$@"; attach v
     m2-consumer sustained-rolled-back "$disk"
     detach

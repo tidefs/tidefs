@@ -982,11 +982,12 @@ qualification programs. Extend the linked fixtures where a case is missing.
     guest reads within 8 KiB. Test for fewer small reads at 1 GiB and less
     repeated work at 2 GiB, where both boots still read 1,355 MiB. Keep
     the original deadline and both attachment checks for acceptance.
-    **Taken — session six:** repeat cold readiness on the installed
-    `47f11c544` mixed mirror at 1 and 2 GiB. Keep the 500-poll limit on
-    both mounts and separate post-rollback results. Make the failing wait
-    visible in the shared `validation/power-cut/mixed-mirror` guest used
-    by `validation/sustained-mirror-zvol`. No change to the Store.
+    [Four cold boots on 47f11c544](../validation/sustained-mirror-zvol/README.md#cold-readiness-on-the-installed-47f11c544-build)
+    passed the original waits after export and rollback. First verified
+    reads took 14.683 and 22.549 s at 1 GiB versus 9.411 and 9.732 s at
+    2 GiB. All four started from the same export. Run independent matched
+    trials. On a timeout check the guest's phase, failed wait and volume
+    before attributing the delay to Store recovery.
     **Store:** keep exact reads on the [measured mirror](../validation/sustained-mirror-zvol/README.md#receipt-locality-on-the-exported-mirror).
     Focus on memory and repeated passes. Test a corrupt slot on the
     second member with the saved maximum unchanged. Only compare

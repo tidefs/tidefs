@@ -79,6 +79,52 @@ bound, capped at 5%. A faster writer cannot compensate for a slower one.
 Keep the 16 MiB space-reuse control separate. This larger geometry does
 not by itself establish that either implementation reached reuse.
 
+### Cold readiness on the installed 47f11c544 build
+
+All four boots of **one clean export** passed. The installed default Nix
+CLI ran the mixed workload above on two fresh 256 MiB partitions. The
+1 GiB writer guest completed 12,289 volume syncs and 1,536 file syncs.
+It detached both disks and exported. Each cold guest used hash-checked
+copies of both original images and the same test key.
+
+| Boot order | Guest RAM | Guest script | Import to first verified file read | After rollback |
+| ---: | ---: | --- | ---: | --- |
+| 1 | 1 GiB | Original | 14.683 s | Pass |
+| 2 | 2 GiB | Original | 9.411 s | Pass |
+| 3 | 2 GiB | With timeout report | 9.732 s | Pass |
+| 4 | 1 GiB | With timeout report | 22.549 s | Pass |
+
+The runner used Linux `7.0.0-44-generic`, QEMU 8.2.2, KVM, two vCPUs and
+`cache=none`. Each boot required two `EXPORTED` labels, checked the live
+file, volume, clone and saved file, then exported. After volume rollback
+it mounted again, verified the rolled-back device and exported a second
+time. Both mounts kept the 500-poll limit. The table does not time the
+second mount. First read includes attachment, not just the owner's wait.
+
+On timeout the [guest script](../power-cut/mixed-mirror) now reports
+`M2:mixed-timeout` in `ublk-reopen.console`. Check `phase` for
+`after-export` or `after-rollback`, `volume` for the requested disk and
+`wait` for the last failed check: `fuse` (mount), `status` (Pool status)
+or `ublk` (serving message and disk). The guest still exits with failure.
+Isolated BusyBox checks forced all three waits in both phases. Each failed
+on poll 500 after 499 sleeps. None of the four real boots timed out.
+
+This did not reproduce the [earlier failure](#cold-readiness-failure-on-1fcd0f3c5).
+The inputs and build changed. These boots do not show what changed the
+result or replace the three independent paired trials against OpenZFS.
+
+| Input or console | SHA-256 |
+| --- | --- |
+| Installed CLI | `eb7d8e2ab38fa27f0477146233f3b51b99da7bf739e560b463ba72f73f1d9a66` |
+| Exported image A | `479fd1194f8a8bab908139128f8a265a0116ba2832e8741dc235b92623ba758e` |
+| Exported image B | `d5fb4d51cbb28bc227f8fff3e51298f50af62d4749cea66de9153649bc0cfd6b` |
+| Guest script with timeout report | `bae8c2db2d4457f0c85610eef14cb6c8e36075800a5f8535562f546d569a84ce` |
+| Write | `bafdb0ac0429b2c2e7cdee09dc597b01d08e4beef14619f4e1b162b8afe761e4` |
+| Cold 1 | `6cd8c1afed0e3e517af3959c88d05932c66bdacc8a0f94152271b3db5730fefd` |
+| Cold 2 | `73d0ff79e90c557fb4c506037569ed146934ccc4598142b75137df54e4b44735` |
+| Cold 3 | `234c1f6831b5bdca68f5bf27531fc19770660fe8481a22e3c54602ae2b1e1c8c` |
+| Cold 4 | `976720b13e614308f237e87f9d548ac2be9ae6079d8980ca30ad7ee6686d18fe` |
+
 ### Cold readiness failure on 1fcd0f3c5
 
 **Failed first pair.** OpenZFS 2.4.1 completed the clean trial and cold
