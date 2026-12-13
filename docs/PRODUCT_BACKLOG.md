@@ -26156,6 +26156,12 @@ This checks cache routing and accounting across separate Pools, not a
 shared Pool owner, failed drain, or latency isolation. The cap remains
 experimental.
 
+**Taken — Pool cache delivery: refuse stale reader budgets after voter promotion.**
+Use the pinned experimental peer RAM runtime. On the real successor quorum,
+reject a reader with a different or omitted budget before local ublk export,
+verify that the refusal changes no committed grant or charge, and then recover
+exact reads and handback using the admitted deployment.
+
 **Experimental — the ordered peer RAM charge survives promoted-voter replay.**
 On `tidefs/tidefs@43a86d1dc`, a wrong slot count could not reopen the
 promoted voter and changed neither its journal nor its member bytes. In
