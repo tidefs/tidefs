@@ -48,6 +48,19 @@ fn status_refusal(output: Output) -> String {
     error.to_owned()
 }
 
+fn repair_refusal(output: Output) -> String {
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("expected a JSON repair refusal ({error}): {output:?}"));
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let reason = report["error"].as_str().expect("repair refusal reason");
+    assert_eq!(
+        report,
+        serde_json::json!({"ok": false, "command": "pool repair", "error": reason})
+    );
+    reason.to_owned()
+}
+
 fn metadata_leaf(kind: u16, count: u16, stride: u16) -> Vec<u8> {
     let mut bytes = vec![0; 24];
     bytes[..8].copy_from_slice(b"TIDELEAF");
@@ -1799,13 +1812,8 @@ fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
     };
     let repair = |digest: &str| repair_command(digest, None).output().unwrap();
     let refused = |digest: &str, error: &str, expected: &[u8]| {
-        let output = repair(digest);
-        assert!(!output.status.success() && output.stdout.is_empty());
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains(error),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let reason = repair_refusal(repair(digest));
+        assert!(reason.contains(error), "{reason}");
         assert!(
             fs::read(&path).unwrap() == expected,
             "refused repair modified media"
@@ -1823,7 +1831,30 @@ fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
     );
     refused(&digest, "MemberBusy", &damaged);
     drop(reader);
-    refused(&"00".repeat(32), "RootDigestMismatch", &damaged);
+    let wrong = "00".repeat(32);
+    refused(&wrong, "RootDigestMismatch", &damaged);
+    let text = cli(
+        dir.path(),
+        &[
+            "pool",
+            "repair",
+            POOL,
+            "--devices",
+            "member",
+            "--canonical-member",
+            MEMBER,
+            "--expected-root-digest",
+            &wrong,
+        ],
+    );
+    assert_eq!(text.status.code(), Some(1));
+    assert!(text.stdout.is_empty());
+    let reason = String::from_utf8_lossy(&text.stderr);
+    assert!(
+        reason.starts_with("tidefsctl pool repair: ") && reason.contains("RootDigestMismatch"),
+        "{reason}"
+    );
+    assert!(fs::read(&path).unwrap() == damaged);
 
     // A valid older primary in the middle of rotation is not a missing copy.
     let mut split = damaged.clone();
@@ -1852,7 +1883,7 @@ fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
     // backup write at the file-size limit. The failed command owes no receipt.
     fs::write(&path, &damaged).unwrap();
     let cut = repair_command(&digest, Some(backup_even)).output().unwrap();
-    assert!(!cut.status.success() && cut.stdout.is_empty());
+    let cut = repair_refusal(cut);
     let mut partial = damaged.clone();
     partial[odd..odd + B].copy_from_slice(&pristine[odd..odd + B]);
     assert!(
@@ -1863,8 +1894,7 @@ fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
         serde_json::json!({"state":"copies-missing","copies":1}),
         &partial,
     );
-    let explain = |out: &Output, checked: usize| {
-        let msg = String::from_utf8_lossy(&out.stderr);
+    let explain = |msg: &str, checked: usize| {
         assert!(
             msg.contains(&format!("generation {} ({digest})", tip.generation))
                 && msg.contains(&format!("descriptor copies confirmed: {checked}"))
@@ -1885,8 +1915,7 @@ fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
     torn[odd + 24] ^= 1;
     fs::write(&path, &torn).unwrap();
     let short = repair_command(&digest, Some(odd + 64)).output().unwrap();
-    assert!(!short.status.success() && short.stdout.is_empty());
-    explain(&short, 0);
+    explain(&repair_refusal(short), 0);
     inspect(
         serde_json::json!({"state":"not-needed","copies":0}),
         &pristine,
@@ -1999,9 +2028,8 @@ fn status_reports_retirement_without_authorizing_reuse() {
         let mut damaged = image.clone();
         damaged[primary..primary + BLOCK].fill(0);
         fs::write(&path, &damaged).unwrap();
-        let stale = repair(&"00".repeat(32));
-        assert!(!stale.status.success() && stale.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&stale.stderr).contains("RootDigestMismatch"));
+        let stale = repair_refusal(repair(&"00".repeat(32)));
+        assert!(stale.contains("RootDigestMismatch"), "{stale}");
         assert!(
             fs::read(&path).unwrap() == damaged,
             "stale repair changed the member"
@@ -2103,12 +2131,11 @@ fn repair_names_both_rotation_witnesses_without_replacing_either() {
             ]
             .concat(),
         );
-        assert!(!refused.status.success() && refused.stdout.is_empty());
+        let why = repair_refusal(refused);
         assert!(
             fs::read(&path).unwrap() == cut,
             "refusal changed the member"
         );
-        let why = String::from_utf8_lossy(&refused.stderr);
         assert!(why.contains(&format!("{parity} root pair is mid-rotation (primary: generation {}, backup: generation {g}); no descriptor copies repaired",g-2)),"{why}");
     }
 }
