@@ -1776,13 +1776,26 @@ fn with_admitted_snapshot_mutation<S, T>(
     let recover = |error| {
         format!("{error}; Pool not cleanly exported; reopen to establish the durable outcome")
     };
-    let writable = owner
-        .open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::Writable)
-        .map_err(|error| recover(format!("writable Pool open failed: {error}")))?;
-    owner.activate_admitted_labels().map_err(|error| recover(format!("activate Pool labels: {error}")))?;
+    let release_for_recovery = |owner: tidefs_pool_import::PoolImportOwner, error| {
+        let error = recover(error);
+        match owner.release_for_recovery() {
+            Ok(()) => error,
+            Err(release) => format!("{error}; release import claim for recovery: {release}"),
+        }
+    };
+    let writable = match owner.open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::Writable) {
+        Ok(writable) => writable,
+        Err(error) => return Err(release_for_recovery(owner, format!("writable Pool open failed: {error}"))),
+    };
+    if let Err(error) = owner.activate_admitted_labels() {
+        drop(writable);
+        return Err(release_for_recovery(owner, format!("activate Pool labels: {error}")));
+    }
     let result = apply(writable, options, admitted);
     let result = match result {
-        Err(OfflineSnapshotError::NeedsReopen(error)) => return Err(recover(error)),
+        // The operation has dropped its runtime. Keep labels unchanged and
+        // let the next ordinary importer run recovery under its own claim.
+        Err(OfflineSnapshotError::NeedsReopen(error)) => return Err(release_for_recovery(owner, error)),
         Err(OfflineSnapshotError::Refused(error)) => Err(error),
         Ok(value) => Ok(value),
     };

@@ -89,3 +89,29 @@ Section DiscoveryReport.
     inspect_devices None inspect = (None, None).
   Proof. reflexivity. Qed.
 End DiscoveryReport.
+
+(* Fenced, synchronous offline work can relinquish its exact local claim
+   after I/O stops, without turning uncertain member labels into an export. *)
+Inductive recovery_label_state := StillExported | ActiveOrUncertain.
+Definition release_offline_recovery (claim : owner) (stopped exact ordinary : bool)
+    (labels : recovery_label_state) :=
+  match claim with
+  | OfflineAdmin =>
+      if andb stopped (andb exact ordinary) then Some (Free, labels) else None
+  | _ => None
+  end.
+
+Theorem recovery_release_requires_stopped_exact_ordinary_owner
+    claim stopped exact ordinary labels result :
+  release_offline_recovery claim stopped exact ordinary labels = Some result ->
+  claim = OfflineAdmin /\ stopped = true /\ exact = true /\ ordinary = true /\
+  result = (Free, labels).
+Proof.
+  destruct claim, stopped, exact, ordinary; simpl; try discriminate.
+  intros H; inversion H; repeat split; reflexivity.
+Qed.
+
+Theorem recovery_release_leaves_uncertain_labels_active :
+  release_offline_recovery OfflineAdmin true true true ActiveOrUncertain =
+  Some (Free, ActiveOrUncertain).
+Proof. reflexivity. Qed.
