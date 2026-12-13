@@ -4628,9 +4628,13 @@ The regression verified unchanged member copies and import claim, refusal of
 mixed lifecycle records after export, and that agreeing members still reach
 the live owner. This verifies routing and refusal, not successful ublk attach.
 
-**Taken — snajpagent deeb, shortened backing before explicit block attach.**
-Check the actual member capacity alongside disjoint ranges before live owner
-routing or standalone startup. Keep the final importer custody checks.
+**Explicit block attach refuses shortened members.** Linux previously sent
+a request with a 32 MiB member declaring 64 MiB to the live owner’s ublk
+preflight. Both explicit-device scans now check backing capacity and disjoint
+ranges before routing or starting standalone recovery. The regression
+verified refusal with a live owner and after export, unchanged member bytes
+and live import claim, no disk record, and continued routing for an intact
+member. Final importer custody checks are unchanged.
 
 **Standalone block admission checks the requested Pool name and UUID.**
 On Linux, the baseline importer accepted a same-UUID member relabeled after
