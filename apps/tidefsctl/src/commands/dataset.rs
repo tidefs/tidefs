@@ -1903,15 +1903,15 @@ fn handle_resize(args: DatasetResizeArgs) {
     }
 }
 
-fn edit_offline_dataset<T>(
+fn edit_offline_dataset<A, T>(
     source: &DatasetTarget,
     object_type: DatasetTypeArg,
     operation: &str,
     devices: &[PathBuf],
     json: bool,
     live_args: LivePoolAdminArgs,
-    validate: impl FnOnce(&PoolRuntime) -> Result<(), String>,
-    edit: impl FnOnce(&mut PoolRuntime) -> Result<T, String>,
+    validate: impl FnOnce(&PoolRuntime) -> Result<A, String>,
+    edit: impl FnOnce(&mut PoolRuntime, A) -> Result<T, String>,
 ) -> Result<T, String> {
     use tidefs_local_object_store::pool::AdmittedPoolOpen;
 
@@ -1944,11 +1944,10 @@ fn edit_offline_dataset<T>(
             .map_err(|error| format!("read-only catalog open failed: {error}"))?;
         let catalog = runtime.dataset_catalog();
         let source_id = require_catalog_object_type(catalog, &source.dataset, object_type)?;
-        validate(&runtime)?;
-        Ok(source_id)
+        Ok((source_id, validate(&runtime)?))
     })();
-    let source_id = match preflight {
-        Ok(source_id) => source_id,
+    let (source_id, admission) = match preflight {
+        Ok(admitted) => admitted,
         Err(error) => {
             return match owner.export() {
                 Ok(()) => Err(error),
@@ -1980,7 +1979,7 @@ fn edit_offline_dataset<T>(
         if require_catalog_object_type(runtime.dataset_catalog(), &source.dataset, object_type)? != source_id {
             return Err("dataset identity changed during writable recovery".into());
         }
-        edit(&mut runtime)
+        edit(&mut runtime, admission)
     })();
     let needs_reopen = runtime.publication_requires_reopen();
     drop(runtime);
@@ -1994,6 +1993,35 @@ fn edit_offline_dataset<T>(
     }
 }
 
+fn rename_destination_parent_id(
+    catalog: &DatasetCatalog,
+    destination: &str,
+) -> Result<Option<DatasetId>, CatalogError> {
+    destination.rsplit_once('/').map(|(parent, _)| catalog.lookup(parent)).transpose()
+}
+
+fn inspect_offline_rename(
+    runtime: &PoolRuntime,
+    source: &str,
+    destination: &str,
+) -> Result<Option<DatasetId>, String> {
+    let catalog = runtime.dataset_catalog();
+    catalog.validate_rename(source, destination).map_err(|error| error.to_string())?;
+    rename_destination_parent_id(catalog, destination).map_err(|error| error.to_string())
+}
+
+fn rename_admitted_dataset(
+    runtime: &mut PoolRuntime,
+    source: &str,
+    destination: &str,
+    parent: Option<DatasetId>,
+) -> Result<(), String> {
+    if rename_destination_parent_id(runtime.dataset_catalog(), destination) != Ok(parent) {
+        return Err("rename destination parent identity changed during writable recovery".into());
+    }
+    runtime.rename_dataset(source, destination).map(|_| ()).map_err(|error| error.to_string())
+}
+
 fn rename_offline_dataset(
     source: &DatasetTarget,
     destination: &str,
@@ -2003,9 +2031,8 @@ fn rename_offline_dataset(
 ) -> Result<(), String> {
     edit_offline_dataset(
         source, object_type, "rename", devices, false, live_args,
-        |runtime| runtime.dataset_catalog().validate_rename(&source.dataset, destination)
-            .map_err(|error| error.to_string()),
-        |runtime| runtime.rename_dataset(&source.dataset, destination).map(|_| ()).map_err(|error| error.to_string()),
+        |runtime| inspect_offline_rename(runtime, &source.dataset, destination),
+        |runtime, parent| rename_admitted_dataset(runtime, &source.dataset, destination, parent),
     )
 }
 
@@ -2891,7 +2918,7 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
             args.json,
             live_args,
             |runtime| runtime.check_volume_destroy(&name).map_err(|error| error.to_string()),
-            |runtime| runtime.destroy_volume(&name).map_err(|error| error.to_string()),
+            |runtime, ()| runtime.destroy_volume(&name).map_err(|error| error.to_string()),
         ).unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
         if args.json {
             print_json_or_exit(serde_json::json!({
@@ -2940,7 +2967,7 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
     let admission = edit_offline_dataset(
         &target, object_type, "destroy", devices, args.json, live_args,
         |runtime| authenticate_leaf(runtime).map(|_| ()),
-        |runtime| {
+        |runtime, ()| {
             let admission = authenticate_leaf(runtime)?;
             runtime.destroy_filesystem(&name).map_err(|error| error.to_string())?;
             Ok(admission)
