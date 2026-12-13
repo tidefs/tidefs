@@ -2912,6 +2912,12 @@ a missing device, a blank member, and a valid member of a different Pool.
 The commands return no health or integrity result, and the media stay
 unchanged. Text diagnostics and live-owner routing remain available.
 
+**Taken — snajpagent 326b, JSON refusals during offline dataset discovery.**
+Use the existing dataset failure report when an explicit `--devices` scan,
+assembly, or Pool name check fails under `--json`. Verify list and volume
+property refusals without changing member bytes. Text diagnostics and live
+routing remain separate.
+
 **Taken — snajpagent bb61, admitted member count for offline Store inspection.**
 An extra blank path must not bypass the complete-singleton check. Keep
 label-only status available for a degraded mirror.
