@@ -50,6 +50,7 @@ BUFFERED_OVERWRITE = ("overwrite-buffered", "overwrite-buffered-small")
 FIRST_OVERWRITE = SECOND_FILE[:4096 + 1024]
 APPEND_ADMISSION = {
     "append-admission": MANIFEST_PATCH,
+    "append-mirror-conflict": MANIFEST_PATCH,
     "append-unaligned": MANIFEST_PATCH,
     "append-unaligned-small": MANIFEST_PATCH[:2048],
     "append-small-crossing": MANIFEST_PATCH[:2048],
@@ -58,7 +59,7 @@ APPEND_ADMISSION = {
     "append-buffered-small": MANIFEST_PATCH[:2048],
 }
 BUFFERED_APPEND = ("append-buffered", "append-buffered-small")
-MIRROR_APPEND_CONTROLS = ("append-admission", "append-unaligned", "append-buffered")
+MIRROR_APPEND_CASES = ("append-admission", "append-unaligned", "append-buffered", "append-mirror-conflict")
 FIRST_APPEND = PREFIX[:4096]
 BUFFERED_SHRINK = {"shrink-aligned": 2 * CHUNK, "shrink-partial": 2 * CHUNK + 4096}
 SHRINK_TAIL = ("shrink-tail", "shrink-tail-cold")
@@ -356,6 +357,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         # Seven materialized rows before resize.
         offset = 3 * CHUNK
     pressure = overwrite_admission == "append-enospc"
+    append_conflict = overwrite_admission == "append-mirror-conflict"
     clean_env.pop("LD_PRELOAD", None)
     clean_env.pop("TIDEFS_CONTENT_CHUNK_SIZE", None)
     env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="42" * 32)
@@ -381,6 +383,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
             "-o", interposer, Path(__file__).with_name("stall.c"), "-ldl"],
            check=True, timeout=30, env=clean_env)
     owner = writer = reader = other_reader = file_reader = blocker = None
+    competing_append = None
     pending_status = []
 
     def ctl(*args):
@@ -656,6 +659,10 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         for process in (writer, reader):
             assert select([process.stdout], [], [], 5)[0]
             assert process.stdout.readline() == b"open\n"
+        if append_conflict:
+            competing_append = start("append", second_path)
+            assert select([competing_append.stdout], [], [], 5)[0]
+            assert competing_append.stdout.readline() == b"open\n"
         if second_file:
             file_reader = start("read-second-file", read_dir / "second-file", keep_open=True)
             assert select([file_reader.stdout], [], [], 5)[0]
@@ -888,6 +895,11 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         assert first.poll() is None, "held operation returned before release"
         if overwrite_admission:
             assert not select([reader.stdout], [], [], 0)[0], "held file operation replied before release"
+        if competing_append:
+            competing_append.stdin.write(b"g")
+            competing_append.stdin.flush()
+            assert not select([competing_append.stdout], [], [], .5)[0], "same-file append replied during the hold"
+            assert not select([reader.stdout], [], [], 0)[0], "held append replied before release"
         if overwrite_admission == SHRINK_OWNER_LOSS:
             assert completed and writer.wait(timeout=10) == 0, "unrelated fsync did not complete before owner loss"
             # Fail only the owner started by this fixture. Never release the
@@ -925,6 +937,9 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                 process.stdin.write(b"x")
                 process.stdin.flush()
         assert writer.wait(timeout=15) == 0 and reader.wait(timeout=15) == 0
+        if competing_append:
+            assert competing_append.wait(timeout=15) == 0
+            assert competing_append.stdout.read() == b"verified\n"
         if old_manifest_reads is not None:
             actual = len(manifest_trace.read_bytes())
             print(f"old manifest physical reads: {actual}", flush=True)
@@ -1058,6 +1073,8 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
                     if overwrite_admission in BUFFERED_APPEND:
                         expected_read += FIRST_APPEND
                     expected_read += APPEND_ADMISSION[overwrite_admission]
+                    if append_conflict:
+                        expected_read += UPDATE
                 elif overwrite_admission in OVERWRITE_ADMISSION:
                     if overwrite_admission in BUFFERED_OVERWRITE:
                         start = offset - 4096
@@ -1169,7 +1186,7 @@ def scenario(cli, work, mode, require_overlap, read_first, replace_child, active
         os.close(gate)
         if sync_gate is not None:
             os.close(sync_gate)
-        for process in (*pending_status, file_reader, other_reader, reader, writer, blocker, owner):
+        for process in (*pending_status, file_reader, other_reader, reader, writer, blocker, competing_append, owner):
             if process and process.poll() is None:
                 process.kill()
                 process.wait(timeout=10)
@@ -1350,8 +1367,10 @@ if __name__ == "__main__":
             parser.error("--replace-child-before-write requires child write-first; --require-overlap then requires --second-child")
         if args.view_policy and (args.mode != "child" or args.read_first or args.primary_reader):
             parser.error("--view-policy requires an attached child read during a held writer")
-        if args.mirror and args.overwrite_admission not in ("overwrite-admission", *SYNC_OVERWRITE, *MIRROR_APPEND_CONTROLS):
+        if args.mirror and args.overwrite_admission not in ("overwrite-admission", *SYNC_OVERWRITE, *MIRROR_APPEND_CASES):
             parser.error("--mirror requires a supported overwrite, sync or append case")
+        if args.overwrite_admission == "append-mirror-conflict" and not (args.mirror and args.require_overlap):
+            parser.error("append-mirror-conflict requires --mirror and --require-overlap")
         if args.overwrite_admission in SYNC_OVERWRITE and not args.mirror:
             parser.error("staged overwrite sync requires --mirror")
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
