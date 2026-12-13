@@ -40188,6 +40188,11 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
+**Taken — read flat predecessor maps outside the Pool lock for a ready mirror FLUSH pair (snajpagent).**
+Use both current raw copies or fall back to the existing mirror path.
+Hold a real map read and check that a third export can sync before it
+returns. Preserve both roots' live checks, credit, and selection fencing.
+
 **Standalone singleton FLUSH pairs share one raw read slot.** On Linux,
 a disjoint map read held the Pool lock on the baseline, which reserved
 both slots for the pair. With one slot left free, a fourth export synced
