@@ -522,11 +522,6 @@ evidence that it used combined file preparation.
   refusal before any member changes. Repeat with a missing member and a
   replacement. Check strict read-only access by full GUID, rejection of a
   wrong suffix, and ordinary file sync and volume FLUSH on a valid roster.
-  - **Taken — snajpagent bb61, local Pool creation.** Ensure newly assigned
-    member GUIDs have distinct replay keys before initialization. Retry a
-    generated collision within a bound and refuse without changing members
-    if no distinct key can be assigned. Import, add, and replacement are
-    outside this slice.
 - **A mounted owner now recovers the same interrupted reservation as ublk.**
   The access probe and service use the members verified at import. Only a
   complete mirror with the same selected root and a proven marker-only
