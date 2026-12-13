@@ -30368,6 +30368,22 @@ A control-only quote does not price the next data chunk. Do not retain
 this heuristic as a guarantee or reuse it across reopen. Evidence SHA-256:
 `3e880de285f5fdea06ef942b450466a2456e1c61b29f250527323c04cb8e19e0`.
 
+**A private disjoint chunk and control quote passes all six mixed copies.**
+On the same 162-byte layout, the Store also priced one complete 128 KiB
+chunk, its receipt, and placement pages in already-free sectors outside
+the first two turns. It declined the next first-fill write without
+spending the existing recovery reserve. Both profiles accepted 257,687,552
+bytes and 61 complete files from the original uncapped sources. Every
+refill reached 257,818,624 bytes without shortening any first-fill file.
+Strict completed 678 overlapping named flushes; Writeback completed 736.
+No named write refused. After killing the owner, a fresh writable import
+verified the committed files, metadata, guard, and entire block volume.
+An independent read-only import left the member unchanged. The check uses
+the last selected control shape, not an authenticated bound for future
+publications. Keep it private; the real demand, reopen invariant, native
+path, and equal-durability performance remain open. Evidence SHA-256:
+`2db788968825e0580ca7dc9070d06194e37064f6caab41f56a6ac9f8f7ab916d`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
