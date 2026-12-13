@@ -4165,10 +4165,12 @@ rows regardless of input order, released the claim, and left each image
 unchanged. Retrying with the exact roster returned the same inventory. The
 receipt policy, writable admission and mounted routing are unchanged.
 
-**Taken — snajpagent deeb, destination parent identity across offline dataset rename recovery.**
-Preserve the filesystem parent admitted before writable recovery. Refuse a
-same-path replacement before renaming the source. Top-level and live moves
-are unaffected.
+**Offline dataset rename keeps the admitted destination parent.** A
+filesystem at the same path but with a different identity no longer admits
+the move after writable recovery. The writer regression preserved the
+catalog generation and source after refusal; a fresh admission let the
+move commit with the same source identity. Top-level and live moves are
+unchanged.
 
 **Ordinary dataset rename requires a filesystem destination parent.** On
 Linux, offline filesystem rename and mounted volume rename previously moved
