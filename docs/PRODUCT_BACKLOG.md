@@ -15943,6 +15943,10 @@ cold reopen modes verified the checkpoint and file. This is a
 [carrier test](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#private-mounted-reclaim-check),
 not the production dirty-file `fsync` path.
 
+**Taken — snajpagent, exercise a dirty overwrite in the parked FUSE trial.**
+Extend the private singleton fixture from a committed-file checkpoint to
+materializing a real buffered overwrite and checking it on cold reopen.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
