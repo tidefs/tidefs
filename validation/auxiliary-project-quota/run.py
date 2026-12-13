@@ -1209,7 +1209,6 @@ def receipt_quota_owner(left, right):
     print('PASS: changed marker refused the receipt, preserved its charge, and reopened both members exact', flush=True)
 
 
-
 def receipt_quota_limit(left, right):
     control = os.environ.get('TIDEFS_TEST_INSTALL_CEILING_CONTROL') == '1'
     policy = dict(follow=True, quota_identity='21:24601', quota_max_kib='20:48')
@@ -1241,17 +1240,18 @@ def receipt_quota_limit(left, right):
             finally:
                 (gate / 'release').touch()
             assert left.diskseq == seq_a
+            assert left.packs() == {pack} and pack.stat().st_ino == inode
+            assert pack.read_bytes() == payload and project_charge(21) == (28, charged[1])
         report = log.read_text()
         print(report, end='', flush=True)
         assert 'shutdown phase: backend flush complete' in report
-        assert left.packs() == {pack} and pack.stat().st_ino == inode and pack.read_bytes() == payload
-        assert project_charge(21) == (28, charged[1])
-        print(f'RECEIPT-LIMIT opens={observed} charge={charged}', flush=True)
+        assert not left.packs() and project_charge(21) == (28, before[1])
+        print(f'RECEIPT-LIMIT opens={observed} live_bytes={charged[1]} detached_bytes={before[1]}', flush=True)
         if control:
             assert observed > 1 and 'auxiliary pack reads=0 ' not in report, report
         else:
             assert observed == 1, observed
-            assert 'auxiliary pack reads=0 ' in report and ' retired=0 ' in report, report
+            assert 'auxiliary pack reads=0 ' in report and ' retired=1 ' in report, report
             assert 'error=Some("member I/O: auxiliary pack hard quotas exceed declared ceilings: project 28/20 KiB, group 48/48 KiB")' in report, report
         assert_pack_reads(sibling, b, 0x32)
         assert right.diskseq == seq_b
@@ -1261,6 +1261,7 @@ def receipt_quota_limit(left, right):
     with right.attached('receipt-limit-neighbor-reopen', readonly=True) as (b, _):
         exact(b, 0x32)
     print(f'PASS: raised hard quota {"published" if control else "refused"} the linked pack and reopened both members exact', flush=True)
+
 
 def retire_quota_owner(left, right):
     marker = 'user.tidefs.pack-quota-owner'
