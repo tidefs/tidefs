@@ -800,6 +800,27 @@ per batch. Check that the owner served all timed reads from the cache.
 | Before, fixed | TideFS paired | 12260.0 | 83.7425 | 335.184, 327.666, 325.982, 402.137, 329.642, 348.381, 332.837, 339.530 | 12217, 12497, 12562, 10183, 12423, 11754, 12303, 12061 | 83.929, 83.138, 81.660, 103.168, 83.556, 79.980, 84.901, 85.474 |
 | After, fixed | TideFS paired | 12240.0 | 86.4955 | 344.657, 328.280, 334.935, 334.179, 333.267, 338.958, 332.810, 352.398 | 11881, 12474, 12226, 12254, 12287, 12081, 12304, 11620 | 87.197, 81.990, 87.831, 88.224, 82.479, 85.794, 85.423, 93.321 |
 
+
+<a id="mounted-reads-on-offline-dad3def9"></a>
+
+The CLI from [offline `tidefs/tidefs@dad3def9`](../offline-transfer/README.md#offline-verified-dad3def9)
+passed both fixtures on Linux `6.8.0-147-generic` with OpenZFS `2.2.2`.
+The three-window case served all 1,536 timed reads from the owner cache;
+the next synced write invalidated the windows. The read-only case served
+2,048 reopens without another owner data read. A writable mount still
+checked the overwritten and truncated file, and both cases verified
+exact bytes after reimport. This is signature-verified installed CLI
+coverage on a stock FUSE host, not a packaged-kernel or sustained test.
+
+| Focused comparison | Median calls/s, TideFS / OpenZFS | Median p95, TideFS / OpenZFS (µs) |
+| --- | ---: | ---: |
+| Three warm windows with Linux pages dropped | 5,316 / 44,063 | 397.8 / 22.5 |
+| Read-only buffered reopens | 1,106 / 16,744 | 2,408.6 / 87.4 |
+
+The Rocq check closed all 49 reported `CachedWholeFileRead.v` properties;
+it does not prove the FUSE transport or retention under kernel pressure.
+Trial log SHA-256: `179565f43334788368c2adb29e0eccbf866a79b1348a4b56c2037d10b8ca70a3`.
+
 ## Compare retention under a synced writer
 
 Run `compare.py` in the same private mount namespace and tmpfs as `run.py`:
