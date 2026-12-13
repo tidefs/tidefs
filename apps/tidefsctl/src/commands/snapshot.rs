@@ -1498,7 +1498,20 @@ enum OfflineSnapshotScrub {
     Volume(VolumeScrubReport),
 }
 
+fn scrub_exported_volume_snapshot(runtime: &PoolRuntime, target: &str) -> Result<OfflineSnapshotScrub, String> {
+    let mut scrub = runtime.begin_volume_snapshot_scrub(target)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("snapshot '{target}' no longer selects a volume"))?;
+    loop {
+        if let Some(report) = scrub.step(runtime).map_err(|error| error.to_string())? {
+            return Ok(OfflineSnapshotScrub::Volume(report));
+        }
+    }
+}
+
 fn handle_scrub(args: SnapshotScrubArgs) {
+    use tidefs_dataset_lifecycle::DatasetType;
+
     let SnapshotScrubArgs { target, devices, json } = args;
     let live_args = super::live_owner::live_admin_args([(
         "target", LivePoolAdminArg::String(target.target.clone()),
@@ -1508,20 +1521,24 @@ fn handle_scrub(args: SnapshotScrubArgs) {
             "snapshot", "scrub", &target.pool, json, live_args,
         );
     };
-    let result = inspect_exported_snapshot(
+    let inspected = inspect_exported_snapshot(
         &target, devices, "scrub", json, live_args,
         |runtime, options| {
-            match runtime.begin_volume_snapshot_scrub(&target.target).map_err(|error| error.to_string())? {
-                Some(mut scrub) => loop {
-                    if let Some(report) = scrub.step(&runtime).map_err(|error| error.to_string())? {
-                        break Ok(OfflineSnapshotScrub::Volume(report));
-                    }
-                },
-                None => verify_exported_filesystem_snapshot(runtime, options, &target, "snapshot scrub")
+            Ok(match snapshot_source_type(&runtime, &target.source)? {
+                DatasetType::Volume => ("retained-volume-snapshot",
+                    scrub_exported_volume_snapshot(&runtime, &target.target)),
+                DatasetType::Filesystem => ("retained-filesystem-snapshot",
+                    verify_exported_filesystem_snapshot(runtime, options, &target, "snapshot scrub")
                     .map(|(_, summary)| OfflineSnapshotScrub::Filesystem(summary)),
-            }
+                ),
+                DatasetType::Snapshot => return Err(format!("snapshot source '{}' is itself a snapshot", target.source)),
+            })
         },
     );
+    let (scope, result) = match inspected {
+        Ok((scope, result)) => (Some(scope), result),
+        Err(error) => (None, Err(error)),
+    };
     let selector = if let Some(name) = target.target.strip_prefix("root@") {
         format!("{}@{name}", target.pool)
     } else {
@@ -1535,13 +1552,15 @@ fn handle_scrub(args: SnapshotScrubArgs) {
             "state_source": "offline-explicit-devices",
             "repair_attempted": false,
         });
+        if let Some(scope) = scope {
+            report["scope"] = serde_json::json!(scope);
+        }
         match &result {
             Ok(OfflineSnapshotScrub::Filesystem(summary)) => {
                 report["source_transaction_id"] = serde_json::json!(summary.source_transaction_id);
                 report["source_generation"] = serde_json::json!(summary.source_generation);
             }
             Ok(OfflineSnapshotScrub::Volume(summary)) => {
-                report["scope"] = serde_json::json!("retained-volume-snapshot");
                 report["snapshot_generation"] = serde_json::json!(summary.snapshot_generation);
                 report["volume_generation"] = serde_json::json!(summary.volume_generation);
                 report["map_nodes"] = serde_json::json!(summary.map_nodes);

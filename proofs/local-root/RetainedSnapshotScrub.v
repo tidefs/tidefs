@@ -59,6 +59,29 @@ Print Assumptions pass_requires_the_exact_retained_root.
 Print Assumptions damaged_retained_root_never_falls_back_to_live.
 Print Assumptions scrub_cannot_change_published_state.
 
+(* Report a selected scope independently of the verification result, but
+   only return evidence for a completed scan. Catalog refusal has no scope. *)
+Inductive SnapshotScope := FilesystemSnapshot | VolumeSnapshot.
+
+Definition exported_scrub_fields (inspection : option (SnapshotScope * Report))
+    : option SnapshotScope * option nat :=
+  match inspection with
+  | None => (None, None)
+  | Some (scope, Failed) => (Some scope, None)
+  | Some (scope, Verified transaction) => (Some scope, Some transaction)
+  end.
+
+Theorem failed_typed_scrub_keeps_scope_without_verified_evidence scope :
+  exported_scrub_fields (Some (scope, Failed)) = (Some scope, None).
+Proof. reflexivity. Qed.
+
+Theorem refused_snapshot_selection_has_no_scope :
+  exported_scrub_fields None = (None, None).
+Proof. reflexivity. Qed.
+
+Print Assumptions failed_typed_scrub_keeps_scope_without_verified_evidence.
+Print Assumptions refused_snapshot_selection_has_no_scope.
+
 (* Volume verification keeps the captured immutable root pinned even if its
    catalog entry changes. The owner selects and authenticates a bounded
    radix node or leaf at a time; a batch never substitutes the live root.
