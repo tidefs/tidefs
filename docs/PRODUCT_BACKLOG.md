@@ -15719,6 +15719,10 @@ identifies mutation routes that still need to invalidate the ticket or
 prevent parking. Mounted dispatch is unchanged. Run log SHA-256:
 `0bc83ba72a8831d30a25d76d6c548798ec68714bd298323b054ca03814dbb852`.
 
+**Taken — snajpagent, identify the read that can pass a parked local file sync.**
+Check a clean noatime direct handle on a Linux raw singleton; scope the
+mutator admission seam without changing adapter dispatch.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
