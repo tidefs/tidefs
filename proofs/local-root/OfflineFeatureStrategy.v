@@ -17,3 +17,13 @@ Proof.
 Qed.
 
 Print Assumptions rejected_step_refuses_the_whole_strategy.
+
+(* An empty request is an inspection, even under an otherwise valid claim. *)
+Definition edit_admits_writer claim steps :=
+  match steps with nil => false | _ => writer_admitted claim steps end.
+
+Theorem no_strategy_edits_cannot_activate_a_writer claim :
+  edit_admits_writer claim nil = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions no_strategy_edits_cannot_activate_a_writer.

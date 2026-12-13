@@ -1977,13 +1977,14 @@ fn handle_rename(args: DatasetRenameArgs, object_type: DatasetTypeArg) {
         source.pool
     );
 }
-fn list_exported_feature_flags(
+fn inspect_exported_feature_filesystem<T>(
     target: &DatasetTarget,
     devices: Option<&[PathBuf]>,
     object_type: DatasetTypeArg,
     command: &str,
     live_args: LivePoolAdminArgs,
-) -> String {
+    inspect: impl FnOnce(&LocalFileSystem) -> Result<T, String>,
+) -> T {
     let pool = &target.pool;
     let (devices, config) = route_dataset_devices(
         pool,
@@ -2002,7 +2003,7 @@ fn list_exported_feature_flags(
         config.pool_uuid,
         &metadata_dir,
         &options,
-        |read_only| -> Result<String, String> {
+        |read_only| -> Result<T, String> {
             if &read_only.config().name != pool {
                 return Err("opened member name no longer matches the requested Pool".into());
             }
@@ -2014,21 +2015,7 @@ fn list_exported_feature_flags(
             if *target_id.as_bytes() != fs.mounted_dataset_id() {
                 return Err("named filesystem feature flags require that filesystem's mounted owner; refusing to report root filesystem flags".into());
             }
-            let flags = fs.feature_flags();
-            if flags.is_empty() {
-                return Ok(format!(
-                    "filesystem '{}' has no feature flags enabled",
-                    target.dataset
-                ));
-            }
-            let mut rows = vec![format!("filesystem '{}' feature flags:", target.dataset)];
-            rows.extend(
-                flags
-                    .all_features()
-                    .into_iter()
-                    .map(|(class, name, value)| format!("  {class}  {name}  ({})", value.to_u8())),
-            );
-            Ok(rows.join("\n"))
+            inspect(&fs)
         },
     );
     match result {
@@ -2090,6 +2077,24 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
             super::live_owner::live_admin_optional_string(Some(args.class.clone())),
         ),
     ]);
+    let has_edits = args.enable.iter().chain(&args.disable).any(|name| !name.trim().is_empty());
+    if args.list || !has_edits {
+        let report = inspect_exported_feature_filesystem(
+            &target, args.devices.as_deref(), object_type, command, live_args,
+            |fs| {
+                if args.list {
+                    Ok(Some(feature_flags_report(fs, &target.dataset)))
+                } else {
+                    strategy_feature_class(&args)?;
+                    Ok(None)
+                }
+            },
+        );
+        if let Some(report) = report {
+            println!("{report}");
+        }
+        return;
+    }
     let require_target = |fs: &LocalFileSystem| -> Result<DatasetId, String> {
         let id = require_catalog_object_type(fs.dataset_catalog(), &target.dataset, object_type)?;
         if *id.as_bytes() != fs.mounted_dataset_id() {
@@ -2097,58 +2102,48 @@ fn handle_set_strategy(args: DatasetSetStrategyArgs, object_type: DatasetTypeArg
         }
         Ok(id)
     };
-    if args.list {
-        let report = list_exported_feature_flags(
-            &target, args.devices.as_deref(), object_type, command, live_args,
-        );
-        println!("{report}");
-        return;
-    }
-    if mutates {
-        let output = with_offline_filesystem_mutation(
-            &target.pool,
-            args.devices.as_deref(),
-            "set-strategy",
-            false,
-            live_args,
-            |fs| {
-                let id = require_target(fs)?;
-                plan_filesystem_strategy(fs, &args)?;
-                Ok(id)
-            },
-            |fs, id| {
-                if require_target(fs)? != id {
-                    return Err("filesystem identity changed during writable recovery".into());
-                }
-                let (flags, output) = plan_filesystem_strategy(fs, &args)?;
-                if !output.is_empty() {
-                    *fs.feature_flags_mut().map_err(|error| error.to_string())? = flags;
-                    fs.persist_feature_flags()
-                        .map_err(|error| format!("failed to persist feature flags: {error}"))?;
-                    #[cfg(feature = "data-policy")]
-                    fs.refresh_policies_from_features()
-                        .map_err(|error| format!("failed to refresh mounted policies: {error}"))?;
-                }
-                Ok(output)
-            },
-        ).unwrap_or_else(|error| exit_dataset_error(command, error, false));
-        for line in output {
-            println!("{line}");
-        }
-        return;
-    }
-
-    let fs = open_filesystem_with_live_args(
+    let output = with_offline_filesystem_mutation(
         &target.pool,
         args.devices.as_deref(),
         "set-strategy",
-        command,
-        RecoveryPolicy::default(),
         false,
         live_args,
-    );
-    require_target(&fs).unwrap_or_else(|error| exit_dataset_error(command, error, false));
-    strategy_feature_class(&args).unwrap_or_else(|error| exit_dataset_error(command, error, false));
+        |fs| {
+            let id = require_target(fs)?;
+            plan_filesystem_strategy(fs, &args)?;
+            Ok(id)
+        },
+        |fs, id| {
+            if require_target(fs)? != id {
+                return Err("filesystem identity changed during writable recovery".into());
+            }
+            let (flags, output) = plan_filesystem_strategy(fs, &args)?;
+            if !output.is_empty() {
+                *fs.feature_flags_mut().map_err(|error| error.to_string())? = flags;
+                fs.persist_feature_flags()
+                    .map_err(|error| format!("failed to persist feature flags: {error}"))?;
+                #[cfg(feature = "data-policy")]
+                fs.refresh_policies_from_features()
+                    .map_err(|error| format!("failed to refresh mounted policies: {error}"))?;
+            }
+            Ok(output)
+        },
+    ).unwrap_or_else(|error| exit_dataset_error(command, error, false));
+    for line in output {
+        println!("{line}");
+    }
+}
+
+fn feature_flags_report(fs: &LocalFileSystem, dataset: &str) -> String {
+    let flags = fs.feature_flags();
+    if flags.is_empty() {
+        return format!("filesystem '{dataset}' has no feature flags enabled");
+    }
+    let mut rows = vec![format!("filesystem '{dataset}' feature flags:")];
+    rows.extend(flags.all_features().into_iter().map(|(class, name, value)| {
+        format!("  {class}  {name}  ({})", value.to_u8())
+    }));
+    rows.join("\n")
 }
 
 fn strategy_feature_class(args: &DatasetSetStrategyArgs) -> Result<FeatureClass, String> {
