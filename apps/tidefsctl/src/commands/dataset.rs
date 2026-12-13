@@ -818,26 +818,54 @@ fn read_dataset_properties(
     let lock_dir = Path::new("/run/tidefs/import");
     let inspected = if object_type == DatasetTypeArg::Volume {
         tidefs_pool_import::with_exported_pool(
-            devs, lock_dir, config.pool_uuid, &metadata_dir, &options, |read_only| {
-                if &read_only.config().name != pool || read_only.topology_status().missing_members != 0 {
-                    return Err("offline volume properties require the complete requested Pool".into());
+            devs,
+            lock_dir,
+            config.pool_uuid,
+            &metadata_dir,
+            &options,
+            |read_only| {
+                if &read_only.config().name != pool
+                    || read_only.topology_status().missing_members != 0
+                {
+                    return Err(
+                        "offline volume properties require the complete requested Pool".into(),
+                    );
                 }
                 let runtime = PoolRuntime::open(read_only).map_err(|error| error.to_string())?;
                 tidefs_local_filesystem::operator_properties::volume_properties(
-                    &runtime, &target.dataset, selector, false,
+                    &runtime,
+                    &target.dataset,
+                    selector,
+                    false,
                 )
             },
         )
     } else {
         let root_auth_key = super::root_authentication_key_or_exit(surface);
         tidefs_pool_import::with_exported_read_only_pool(
-            devs, lock_dir, config.pool_uuid, &metadata_dir, &options, |read_only| {
+            devs,
+            lock_dir,
+            config.pool_uuid,
+            &metadata_dir,
+            &options,
+            |read_only| {
                 if &read_only.config().name != pool {
                     return Err("opened member name no longer matches the requested Pool".into());
                 }
-                let mut fs = LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), root_auth_key)
-                    .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
-                require_catalog_object_type(fs.dataset_catalog(), &target.dataset, object_type)?;
+                let mut fs = LocalFileSystem::open_mounted_on_pool(
+                    read_only,
+                    &target.dataset,
+                    options.clone(),
+                    Default::default(),
+                    root_auth_key,
+                    RecoveryPolicy::ReadOnly,
+                )
+                .map_err(|error| {
+                    format!(
+                        "read-only filesystem '{}' open failed: {error}",
+                        target.dataset
+                    )
+                })?;
                 fs.operator_dataset_properties(&target.dataset, selector, false)
             },
         )
@@ -850,7 +878,11 @@ fn read_dataset_properties(
                 "dataset", operation, pool, pool_uuid, json, live_args,
             )
         }
-        Err(error) => exit_dataset_error(surface, format!("offline Pool inspection refused: {error}"), json),
+        Err(error) => exit_dataset_error(
+            surface,
+            format!("offline Pool inspection refused: {error}"),
+            json,
+        ),
     }
 }
 
