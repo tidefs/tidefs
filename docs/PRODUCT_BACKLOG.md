@@ -776,6 +776,10 @@ begins. Check fencing and exact acknowledged data after recovery, not
 survival of unsynced writes. The separate mirror file path is a control, not
 evidence that it used combined file preparation.
 
+- **Taken — session six:** specify one owner check for unbound placement
+  on create, edit and clone. Check what happens to an unrelated write
+  when a catalog edit fails after taking a mutable candidate. Contract
+  and Linux evidence only, not the catalog implementation.
 - **Pool roster admission:** writable mounted and standalone Pool admission
   reject duplicate placement replay keys across the durable roster before label
   activation or writable recovery. The [Linux import regression](../apps/tidefsctl/tests/pool_import_roster.rs)
