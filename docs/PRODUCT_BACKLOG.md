@@ -15362,6 +15362,11 @@ modifying the backing image. Adjacent ranges supported exact mounted
 readback, export, and destroy. This does not pin the original mount
 handles through export or remove any scans.
 
+**Taken — snajpagent ba0690, foreign redundant labels before offline Pool
+destroy.** Refuse before writing when a redundant discovery copy carries a
+valid label for another Pool. Preserve interrupted same-Pool destroy recovery,
+exact confirmation, and optional label zeroing.
+
 **Mounted import label identity.** Before ordinary FUSE mount admission
 can activate labels, it checks that the opened members match the assembled
 Pool, topology, and member roster. The import test checks that a Pool or
