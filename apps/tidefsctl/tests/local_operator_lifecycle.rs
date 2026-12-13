@@ -4068,18 +4068,19 @@ fn invalid_offline_pool_assignments_leave_the_member_unchanged() {
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
     use std::os::unix::fs::FileExt;
+    use tidefs_local_object_store::device_layout::{decode_device_layout_v1, encode_device_layout_v1};
     use tidefs_types_pool_label_core::{
         decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
         decode_topology_roster_v1, encode_label_with_all_extensions, seal_label_with_all_extensions,
-        features, POOL_LABEL_SIZE,
+        features, DeviceLayoutV1Bytes, POOL_LABEL_SIZE,
     };
 
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "live-label-features");
     json(pool.create().arg("--no-mount"));
-    let altered = work.path().join("member-with-refused-feature.img");
+    let altered = work.path().join("member-with-refused-label.img");
     // Keep the live owner's actual member untouched. Supply a separate member
-    // image with the same Pool identity and checksummed feature bits.
+    // image with the same Pool identity and a checksummed label.
     fs::copy(&pool.member, &altered).unwrap();
     let file = File::options().read(true).write(true).open(&altered).unwrap();
     let mut original = vec![0; POOL_LABEL_SIZE];
@@ -4133,19 +4134,11 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
         .join(decode_label(&original).unwrap().pool_guid.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
     let held = fs::read(&claim).unwrap();
     let unknown = "unsupported feature flags 0x8000000000000000";
-    for (incompat, ro_compat, compat, reason) in [
-        (1 << 63, 0, 0, unknown),
-        (0, 1 << 63, 0, unknown),
-        (0, 0, 1 << 63, unknown),
-        (features::ENCRYPTION_INCOMPAT, 0, 0, "device-level encryption is not supported on mounted filesystems"),
-    ] {
-        let mut label = decode_label(&original).unwrap();
-        label.features_incompat |= incompat;
-        label.features_ro_compat |= ro_compat;
-        label.features_compat |= compat;
-        let label = seal_label_with_all_extensions(label, layout.as_ref(), roster.as_deref(), lifecycle).unwrap();
+    let layout = layout.unwrap();
+    let refuse = |label, layout: &DeviceLayoutV1Bytes, reason: &str| {
+        let label = seal_label_with_all_extensions(label, Some(layout), roster.as_deref(), lifecycle).unwrap();
         let mut bytes = vec![0; POOL_LABEL_SIZE];
-        encode_label_with_all_extensions(&label, layout.as_ref(), roster.as_deref(), lifecycle, &mut bytes).unwrap();
+        encode_label_with_all_extensions(&label, Some(layout), roster.as_deref(), lifecycle, &mut bytes).unwrap();
         for offset in offsets {
             file.write_all_at(&bytes, offset).unwrap();
         }
@@ -4189,7 +4182,29 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
             file.read_exact_at(&mut found, offset).unwrap();
             assert!(found == bytes, "import changed the label at {offset}");
         }
+    };
+    for (incompat, ro_compat, compat, reason) in [
+        (1 << 63, 0, 0, unknown),
+        (0, 1 << 63, 0, unknown),
+        (0, 0, 1 << 63, unknown),
+        (features::ENCRYPTION_INCOMPAT, 0, 0, "device-level encryption is not supported on mounted filesystems"),
+    ] {
+        let mut label = decode_label(&original).unwrap();
+        label.features_incompat |= incompat;
+        label.features_ro_compat |= ro_compat;
+        label.features_compat |= compat;
+        refuse(label, &layout, reason);
     }
+    let mut bad_crc = layout;
+    bad_crc[bad_crc.len() - 1] ^= 1;
+    refuse(decode_label(&original).unwrap(), &bad_crc, "decode DeviceLayoutV1 from label");
+
+    let mut wrong_size = decode_device_layout_v1(&layout).unwrap();
+    wrong_size.device_size_bytes += 4096;
+    let mut encoded_wrong_size = layout;
+    encode_device_layout_v1(&wrong_size, &mut encoded_wrong_size);
+    refuse(decode_label(&original).unwrap(), &encoded_wrong_size, "DeviceLayoutV1 device size mismatch");
+
     let exact = json(&mut import(&pool.member));
     assert_eq!(exact["already_owned"], true);
     assert_eq!(exact["pid"], owner["pid"]);
