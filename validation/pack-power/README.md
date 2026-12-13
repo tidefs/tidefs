@@ -564,8 +564,8 @@ The queue checks the result before the Pool probes for verity. When
 `statx` sets the verity bit without advertising it in the mask, the
 seal check requires a successful `FS_IOC_MEASURE_VERITY` on that same
 inode. The Pool still verifies exact bytes. Keep the mount and block
-graph stable. This does not resolve every anonymous filesystem or loop
-backing whose containing filesystem does not expose a block identity.
+graph stable. This does not resolve every anonymous filesystem. Live
+admission now [refuses a loop with an unidentified source](#refuse-an-unidentified-loop-source).
 
 In each of eight cases, a cold boot after a whole-VM kill verified all
 64 MiB of the live volume and all 64 MiB of its saved snapshot and
@@ -596,8 +596,9 @@ The admin thread reads loop backing identities by device, not by opening
 the recorded filename. The serving queue compares the collected block
 identities with its own disk before handing the held directory to the
 Pool. The walk is bounded at 64 links. Keep the mounted backing graph
-stable and independent: a loop backing file can still hide dependencies
-if its containing filesystem has an anonymous device ID.
+stable and independent. If the source device is anonymous, admission
+[refuses the loop](#refuse-an-unidentified-loop-source) instead of
+assuming there are no more dependencies.
 
 On Linux `7.0.0-44-generic` in KVM, a cold boot after each of seven VM kills
 matched all 64 MiB of the live volume and all 64 MiB of the snapshot and
@@ -610,6 +611,31 @@ boundaries. The reader waits for a complete console marker before a cut.
 | Published release CLI | `936b3feb57944c5bc23f40c570eed1a1a732d4e3059e6493de8decf66b241622` |
 | Seven published carrier cases | `7e3ab7209c0d4d23cd6a572cfee38a8d18e4113fbc1f780b11c19d9cddc27e1a` |
 | Published Rocq and generated rule checks | `e29501b61d06c4873894556953e22cef63dce2637be6231bf2e7869d0a763191` |
+
+## Refuse an unidentified loop source
+
+Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL btrfs-loop-backing`
+with the same Btrfs tools and modules as `btrfs-backing`. The fixture
+mounts ext4 on a loop backed by a file inside a Btrfs subvolume on the
+serving ublk disk. `tidefs/tidefs@ad2d79113` timed out during configuration.
+`tidefs/tidefs@6fb0894d1` refused the directory and its bind alias before
+enqueueing the request. The loop source had no block identity. Admission
+does not reopen the recorded filename to guess the underlying device.
+Use a backing directory whose loop source has a verifiable block identity.
+
+With the original descriptor open and the recursive filesystems still
+mounted, the same owner configured an independent loop, moved a pack,
+and completed another synced write. After the whole-VM kill, the cold
+boot matched all 64 MiB of the live volume and all 64 MiB of the saved
+snapshot. The exact build passed eight more controls, including a real
+ext4 reuse allocation and both coalescing selector cuts. No format change.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock write console | `faac69e7ec99e462a7932ba0a2e3a81281ab23a3ae96f2b0f81e8b3f02eead2f` |
+| Published release CLI | `c7aa3318dde38abf57ed522f9253be89dd28f84136415e77cf5e287ade70a4fb` |
+| Nine published carrier cases | `60d91dfcc91aa2bb4adce8808cfc333595c8da70bfb6182a4af526d91fa47b1a` |
+| Rocq and generated rule checks (same rule and caller bodies) | `11f50025c2b8c761515c3043f930f4402f3a8f2902d0b8cc1050c82ea2b56bdc` |
 
 ## Refuse stacked backing that depends on the serving ublk disk
 
