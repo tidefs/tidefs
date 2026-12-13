@@ -379,32 +379,36 @@ def ordinary_ublk_receipt_witness(opts):
         image.truncate(16 << 20)
     boot(opts, 'volume-fence-witness-seed', seed, expect=('M2:ublk-receipt-witness-seed',))
     disk = opts.artifacts / 'singleton.raw'
-    split = opts.artifacts / 'split.raw'
+    cut_image = opts.artifacts / 'between-selectors.raw'
     shutil.copyfile(seed, disk)
-    shutil.copyfile(seed, split)
+    shutil.copyfile(seed, cut_image)
     ack = 'M2:ublk-receipt-witness-acked'
     boot(opts, 'volume-fence-witness-write', disk, cut_when=(ack,))
-    marker = 'M2:mixed-first-member-selected '
-    seen = boot(opts, 'volume-fence-witness-cut-first', split, cut_when=(marker,), forbid=(ack,))
+    marker = 'M2:ublk-witness-before-second-selector '
+    seen = boot(opts, 'volume-fence-witness-cut-between', cut_image, cut_when=(marker,), forbid=(ack,))
     cut = dict(field.split('=') for line in seen if line.startswith(marker)
                for field in line.removeprefix(marker).split())
     # The canonical receipt selectors are separate from the span selectors.
     offsets = (282624, 286720)
     witness = 290816
     length = 80
-    pristine, before, interrupted = (path.read_bytes() for path in (disk, seed, split))
+    pristine, before, interrupted = (path.read_bytes() for path in (disk, seed, cut_image))
     first, second = [pristine[start:start + length] for start in offsets]
     generation, birth = struct.unpack_from('<QQ', first)
     if first != second or first != pristine[witness:witness + length] or not generation or not birth:
         raise RuntimeError('acknowledged seed did not converge its nonempty receipt choices')
     ahead, behind = offsets[generation & 1], offsets[(generation & 1) ^ 1]
     old = before[behind:behind + length]
-    if (int(cut['offset']) != ahead or int(cut['generation']) != generation
+    observed = interrupted[ahead:ahead + length]
+    if (int(cut['offset']) != behind or int(cut['generation']) != generation
             or before[ahead:ahead + length] != old
             or struct.unpack_from('<Q', old)[0] + 1 != generation
-            or interrupted[ahead:ahead + length] != first
-            or interrupted[behind:behind + length] != old):
-        raise RuntimeError('first selector cut did not leave the exact predecessor and successor')
+            or observed not in (old, first)
+            or interrupted[behind:behind + length] != old
+            or interrupted[witness:witness + length] != first):
+        raise RuntimeError('between-selector cut did not leave the exact predecessor and intended successor witness')
+    selected = observed == first
+    print(f'M2-host: between-selector cut preserved {int(selected)} successor normal copies', flush=True)
 
     def write_arm(name, content):
         arm = opts.artifacts / f'{name}.raw'
@@ -414,9 +418,11 @@ def ordinary_ublk_receipt_witness(opts):
             os.fdatasync(image.fileno())
         return arm
 
-    def recover(name, arm):
+    def recover(name, arm, *, selected=True):
+        state = 'live' if selected else 'predecessor'
+        advance = () if selected else ('M2:ublk-receipt-predecessor-advanced',)
         boot(opts, f'volume-fence-witness-cold-{name}', arm, expect=(
-            'M2:ublk-receipt-witness-live-exact', 'M2:ublk-receipt-witness-snapshot-exact'))
+            f'M2:ublk-receipt-witness-{state}-exact', 'M2:ublk-receipt-witness-snapshot-exact', *advance))
 
     def refuse(mode, arm, content, expect, extra_cmdline=''):
         boot(opts, mode, arm, expect=(expect,), extra_cmdline=extra_cmdline)
@@ -438,20 +444,28 @@ def ordinary_ublk_receipt_witness(opts):
     seen = boot(opts, 'volume-fence-witness-clean-body-lost', live,
                 cut_when=('M2:ublk-receipt-witness-clean-body-lost-checked',), expect=(marker,))
     result = next(line.removeprefix(marker).split() for line in seen if line.startswith(marker))
-    selected = int(dict(field.split('=') for field in result)['offset'])
+    damaged_frame = int(dict(field.split('=') for field in result)['offset'])
     damaged = live.read_bytes()
     boot(opts, 'volume-fence-witness-refuse-body', live, console='witness-clean-body-cold-refusal',
-         expect=('M2:ublk-selected-body-damage-refused',), extra_cmdline=f'tidefs_bad_receipt_offset={selected + 96}')
+         expect=('M2:ublk-selected-body-damage-refused',), extra_cmdline=f'tidefs_bad_receipt_offset={damaged_frame + 96}')
     if live.read_bytes() != damaged:
         raise RuntimeError('cold refusal changed the damaged singleton')
     restored = bytearray(damaged)
-    restored[selected + 96 + 76] ^= 0x80
+    restored[damaged_frame + 96 + 76] ^= 0x80
     boot(opts, 'volume-fence-witness-cold-after-witness-clean-body-restored',
          write_arm('witness-clean-body-restored', restored), expect=(
              'M2:ublk-receipt-witness-live-exact', 'M2:ublk-receipt-witness-snapshot-exact',
              'M2:ublk-receipt-clean-advanced'))
 
-    recover('split', split)
+    name = 'cut-successor' if selected else 'cut-predecessor'
+    recover(name, write_arm(name, interrupted), selected=selected)
+    if not selected:
+        # Construct the other allowed persistence outcome with the exact
+        # first normal choice from the acknowledged control. Keep the
+        # original crash image unchanged and identify this arm separately.
+        interrupted = interrupted[:ahead] + first + interrupted[ahead + length:]
+        print('M2-host: constructed split pair on a copy of the cut image', flush=True)
+        recover('constructed-split', write_arm('constructed-split', interrupted))
     live_mate = write_arm('live-mate', before)
     boot(opts, 'volume-fence-witness-live-mate', live_mate,
          cut_when=('M2:ublk-receipt-witness-live-mate-checked',),
@@ -470,7 +484,7 @@ def ordinary_ublk_receipt_witness(opts):
             positions.append(at)
         at = interrupted.find(frame, at + len(frame))
     if len(positions) != 1:
-        raise RuntimeError('could not locate one exact selected receipt frame from the first cut')
+        raise RuntimeError('could not locate one exact selected receipt frame from the split pair')
     damaged = bytearray(interrupted)
     payload_offset = positions[0] + 96
     damaged[payload_offset + 76] ^= 0x80

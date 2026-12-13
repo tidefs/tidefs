@@ -970,6 +970,41 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
             for (;;) pause();
         }
     }
+    if (receipt && !access("/ublk-witness-before-second", F_OK) && !access("/arm", F_OK)) {
+        struct stat target, opened;
+        if (stat("/dev/vda", &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
+            _exit(35);
+        if (opened.st_rdev == target.st_rdev) {
+            unsigned char here[80], peer[80], witness[80];
+            off64_t peer_offset = 282624 + ((offset - 282624) ^ 4096);
+            uint64_t generation = le64_at(buf);
+            const unsigned char *choice = buf;
+            if (!generation || !le64_at(choice + 8) ||
+                pread(fd, here, sizeof(here), offset) != sizeof(here) ||
+                pread(fd, peer, sizeof(peer), peer_offset) != sizeof(peer) ||
+                pread(fd, witness, sizeof(witness), 290816) != sizeof(witness) ||
+                memcmp(witness, choice, sizeof(witness))) _exit(35);
+            off64_t first = 282624 + (off64_t)(generation & 1) * 4096;
+            if (offset == first) {
+                if (selector_fd != -1 || le64_at(here) != generation - 1 ||
+                    memcmp(here, peer, sizeof(here))) _exit(35);
+                selector_fd = fd;
+                selector_offset = offset;
+                memcpy(selector_prior, here, sizeof(here));
+                memcpy(selector_bytes, choice, sizeof(selector_bytes));
+            } else {
+                // No injected barrier: stop the actual second write and let
+                // the host verify which exact bytes survive the abrupt cut.
+                if (fd != selector_fd || peer_offset != selector_offset ||
+                    memcmp(here, selector_prior, sizeof(here)) ||
+                    memcmp(peer, selector_bytes, sizeof(peer)) ||
+                    memcmp(choice, selector_bytes, sizeof(selector_bytes))) _exit(35);
+                mark("ublk-witness-before-second-selector", offset, generation);
+                for (;;) pause();
+            }
+        }
+        return real(fd, buf, count, offset);
+    }
     if (count == sizeof(selector_bytes) && (offset == 282624 || offset == 286720) &&
         access("/cut-selector", F_OK) == 0 && access("/arm", F_OK) == 0) {
         struct stat target, opened;

@@ -913,12 +913,18 @@ python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$UBLK_KO" "$ART
 ```
 
 Kill two guests starting from the same formatted member and snapshot. Cut
-one after a direct volume write and sync, and the other after its first
-new selector is durable but before the second selector is written or the
-write is acknowledged. Both must recover the exact live and snapshot
-bytes. On a copy of the interrupted member, damage only the selected
-receipt body: the previous selector still authenticates, but TideFS must
-refuse rather than fall back to it.
+one after a direct volume write and sync. Cut the other at the second
+normal selector write, before it issues I/O or reaches the shared barrier.
+Read the raw sectors to distinguish two outcomes: if the first write
+survived, recover the successor; if not, recover the predecessor even
+though the successor witness is present. Verify the live volume and snapshot
+in both cases. If the cut preserved no successor normal copy, test the
+split pair separately: copy the cut image and insert only the exact first
+normal selector from the acknowledged control. This is a constructed media
+state, not an observed power-loss outcome.
+
+On copies with a split pair, damage either the selected receipt body or
+its record digest. TideFS must refuse rather than reopen the predecessor.
 
 From the acknowledged member, check the exact live and snapshot bytes
 with either selector erased independently, and then with both erased so

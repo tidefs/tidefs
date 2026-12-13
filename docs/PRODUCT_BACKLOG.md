@@ -23265,15 +23265,19 @@ FUSE rows, the joint-selector ublk row, and both mixed mirror cut rows
 passed on the same installed runtime. No product code or barrier changed.
 Evidence: `2106e11e6a8cb3e31feacbb33d60786bee7edd1318cbbca1f919a5659748c092`.
 
-**Taken — session b851, restore the standalone ublk receipt-witness cut.**
-On unmodified `tidefs/tidefs@b62c91305`, the cut described as after the first
-selector write left both normal selectors and the witness on the successor.
-The old hook observed readback after the joint selection, not the gap between
-writes. Restore the interrupted-choice gate on the actual single-member
-publisher, verify the media observation before testing recovery, and retain
-the acknowledged corruption arms. Control evidence:
-`5de61e785d12a4adab250031061acc5169cfd67d18f099825b64bcc28205be25`.
-Neither repair qualifies physical NVMe power loss.
+**Standalone ublk distinguishes a prepared receipt from a selected receipt.**
+The old hook observed readback after both normal selectors advanced
+(control `5de61e785d12a4adab250031061acc5169cfd67d18f099825b64bcc28205be25`).
+The repaired gate stops the second write without injecting a barrier. On
+installed `tidefs/tidefs@3e0834899` with Linux 7.3.8, the raw cut image retained
+both predecessor normal copies and the successor witness. A fresh ublk
+attachment read the exact predecessor, synced new data, and restored the
+exact snapshot. A separate constructed split pair selected the successor
+and refused cold attach after body or digest damage. The acknowledgement,
+witness-only, all-copies-lost and live refusal arms passed, as did the adjacent
+ublk prefix and ordinary FUSE receipt-damage gates. No product code or
+barriers changed; physical NVMe power-loss acceptance is still open.
+Evidence: `6701cecd224e1cb67c0451cf3c50d3b67145692a9a7abd1f015cd52cd74dd18f`.
 
 [Stage the installed recovery workload for an external boot](../validation/power-cut/PHYSICAL.md).
 The initramfs checks the scratch ext4 UUID before mounting. It reuses the

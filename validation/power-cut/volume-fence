@@ -236,12 +236,11 @@ span-seed|witness-seed|witness-mirror-seed)
     echo M2:ublk-receipt-witness-seed
     exit 0
     ;;
-witness-write|witness-cut-first)
-    if [ "$phase" = witness-cut-first ]; then export LD_PRELOAD=/checkpoint-cut.so; fi
+witness-write|witness-cut-between)
+    if [ "$phase" = witness-cut-between ]; then export LD_PRELOAD=/checkpoint-cut.so; fi
     attach
-    if [ "$phase" = witness-cut-first ]; then
-        : > /cut-selector
-        : > /observe-receipt
+    if [ "$phase" = witness-cut-between ]; then
+        : > /ublk-witness-before-second
         : > /arm
     fi
     m2-consumer volume-sibling-write /dev/ublkb0 M
@@ -410,12 +409,25 @@ witness-cold-*)
         witness-cold-receipt-repair-hole) m2-consumer volume-receipt-repair-cold-hole /dev/ublkb0;;
         witness-cold-final-pair) m2-consumer volume-receipt-final-recovered /dev/ublkb0;;
     esac
-    m2-consumer volume-sibling-check /dev/ublkb0 M
-    echo M2:ublk-receipt-witness-live-exact
+    if [ "$phase" = witness-cold-cut-predecessor ]; then
+        m2-consumer volume-receipt-check /dev/ublkb0 G
+        echo M2:ublk-receipt-witness-predecessor-exact
+        # Make rollback distinguish the preserved snapshot from the live volume.
+        m2-consumer volume-sibling-write /dev/ublkb0 T
+        m2-consumer volume-receipt-check /dev/ublkb0 T
+        echo M2:ublk-receipt-predecessor-advanced
+    else
+        m2-consumer volume-sibling-check /dev/ublkb0 M
+        echo M2:ublk-receipt-witness-live-exact
+    fi
     close_disk
     tidefsctl snapshot rollback "$volume@before" --devices /dev/vda
     attach
-    m2-consumer volume-sibling-check /dev/ublkb0 G
+    if [ "$phase" = witness-cold-cut-predecessor ]; then
+        m2-consumer volume-receipt-check /dev/ublkb0 G
+    else
+        m2-consumer volume-sibling-check /dev/ublkb0 G
+    fi
     echo M2:ublk-receipt-witness-snapshot-exact
     close_disk
     exit 0
