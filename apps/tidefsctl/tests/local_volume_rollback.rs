@@ -550,6 +550,24 @@ fn compile_selector_fault(dir: &Path) -> PathBuf {
 #[test]
 #[ignore = "requires a C compiler and writable TideFS runtime directories"]
 fn offline_snapshot_hold_selector_failure_releases_the_claim_without_export() {
+    check_faulted_offline_snapshot_hold(
+        "TIDEFS_TEST_ROLLBACK_MEMBER",
+        "injected mirrored rollback selector EIO",
+        None,
+    );
+}
+
+#[test]
+#[ignore = "requires a C compiler and writable TideFS runtime directories"]
+fn offline_snapshot_hold_export_label_failure_releases_the_claim_without_export() {
+    check_faulted_offline_snapshot_hold(
+        "TIDEFS_TEST_EXPORT_LABEL_MEMBER",
+        "injected mirrored export label EIO",
+        Some(1),
+    );
+}
+
+fn check_faulted_offline_snapshot_hold(fault_env: &str, marker: &str, expected_holds: Option<u32>) {
     use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
 
@@ -594,16 +612,13 @@ fn offline_snapshot_hold_selector_failure_releases_the_claim_without_export() {
         .args(["snapshot", "hold", &pool, "saved", "--devices"])
         .args(&members)
         .env("LD_PRELOAD", &fault)
-        .env("TIDEFS_TEST_ROLLBACK_MEMBER", &members[1])
+        .env(fault_env, &members[1])
         .output()
         .unwrap();
     assert_eq!(failure.status.code(), Some(1), "{failure:?}");
     assert!(failure.stdout.is_empty(), "{failure:?}");
     let error = String::from_utf8_lossy(&failure.stderr);
-    assert!(
-        error.contains("injected mirrored rollback selector EIO"),
-        "{error}"
-    );
+    assert!(error.contains(marker), "{error}");
     assert!(
         error.contains("Pool not cleanly exported; reopen"),
         "{error}"
@@ -625,6 +640,11 @@ fn offline_snapshot_hold_selector_failure_releases_the_claim_without_export() {
     );
     let reopened = open(RecoveryPolicy::ReadOnly);
     assert_eq!(reopened.list_snapshots_checked().unwrap(), vec![saved]);
+    // A selector failure can leave publication uncertain. The export-label
+    // failure is later and must preserve the already committed hold.
+    if let Some(expected) = expected_holds {
+        assert_eq!(reopened.hold_info("saved").unwrap().hold_count, expected);
+    }
     assert_eq!(
         reopened.read_file("/payload").unwrap(),
         b"retained across hold refusal"
