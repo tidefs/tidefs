@@ -19680,6 +19680,10 @@ with exact bytes. A focused test also checked the same capacity decision
 with and without retention, and confirmed rollback released the charge.
 No runtime change on `master`; matched performance is not yet qualified.
 
+**Taken — Pool cache delivery:** release the mounted allocation union when
+snapshot or clone deletion commits and removes its cached root. Preserve the
+union when another retained entry still owns the same root.
+
 **Shipped — release cached allocation maps when mounted inodes are removed.**
 The Pool-backed filesystem used to retain the authenticated allocation
 map after a closed inode's last unlink. It now drops only the removed
