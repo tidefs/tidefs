@@ -499,6 +499,41 @@ transition. Keep the experiment off `master`.
 | Mounted and focused reclaim checks | `448c430e281b4d0d3a870aef970ffa13a6a7162551bf43cf98cb691011c1a67b` |
 | `ReclaimDebtFold.v` check | `59c23790f64fd4e8dbbd1c6a8801a48f582933679e259fd935894ed47cdd8a60` |
 
+#### Trial the flat-to-debt format transition
+
+The transition reuses the authenticated flat index as the base and
+selects an empty frozen batch and an empty active batch. Before issuing
+the transition, the fixture reads every predecessor page and checks the
+exact entries against the live queue. Under the same Pool owner, the
+publication checks the generation and base digest again. It selects the
+new envelope and Pool-root version together. No base page is rewritten.
+
+On disposable Linux, recovery loaded the same exact rows on both sides
+of that selection. Both CLI builds mounted the flat predecessor
+read-only and writable. The earlier CLI refused both import modes after
+the version change. The trial CLI refused writable import at Pool open,
+before deferred selector and volume recovery, and mounted read-only
+with the unrelated guard intact. A stale generation and a one-byte
+change to a selected base page left the predecessor selection and
+record frontier unchanged. The fixture closes without destructor writes
+after each test. This is not a power-loss test.
+
+The prototype has no public migration command. The new version remains
+read-only, and the native decoder still excludes it. Before enabling
+writable import, make write and retirement paths preserve the selected
+format and test those paths through the normal mount. The
+[model](../../proofs/local-root/ReclaimDebtFold.v) checks queue equality
+across selection and refusal on a damaged base or incompatible reader.
+It does not prove that the underlying device persists the selector.
+
+| Input | Revision or SHA-256 |
+| --- | --- |
+| Prototype and mounted fixture | `1028eb0cbe6d5048c5a14621d1f0cdaee8514a7d` |
+| Trial CLI | `e5075ca1349cd8ce2f0f8e9640bf3d25a83bb6d7e425cf4860c94110ea03dd6a` |
+| Earlier CLI | `d21d2d71fbe36bed18cc3373b99414477a9713b2fe42d7ef64235713ab8eaf7e` |
+| Mounted and focused reclaim checks | `566075a0a43a204386f04f1c8681d921ae32edeb0034b9e4fbf9342381124413` |
+| Rocq transition check | `50a42f93a901ca30c1167e2e22f36739f962dc64ac817384ead7c2ae5cc11f2f` |
+
 #### Preserve file-sync damage refusal
 
 Keep the current foreground check. In the [mounted damage trial](../PRODUCT_BACKLOG.md#reclaim-page-damage-trial),

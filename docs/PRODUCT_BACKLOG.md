@@ -14045,10 +14045,12 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
-**Taken — snajpagent, trial the exact flat-to-debt format transition.**
-Select an equivalent queue under one existing Pool owner. Bind that
-selection to a Pool-root version that old readers reject. Keep writable
-activation fenced until the successor can preserve the new layout.
+**The flat-to-debt transition preserved the exact queue.**
+The [mounted transition trial](design/foreground-storage-redesign.md#trial-the-flat-to-debt-format-transition)
+selected the new Pool-root version together with an empty-debt envelope.
+A stale generation and a damaged predecessor both left the selected
+frontier unchanged. The earlier CLI rejected the new version. The trial
+CLI reopened it read-only and still refuses writable activation.
 
 **Selected reclaim base and ordered debt recovered on a private mount.**
 The [normal import trial](design/foreground-storage-redesign.md#trial-selected-base-and-debt-recovery)

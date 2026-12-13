@@ -196,6 +196,25 @@ Proof.
   now rewrite (proj2 (proj2 (install_fold_keeps_newer_rows _ _ _ _ _ _ H))).
 Qed.
 
+(* The transition selects format and authority together. The old reader
+   cannot continue from the former root after the selector advances. *)
+Definition recover_transition supports_debt selected old_birth (q : Queue) proof :=
+  if selected : bool then
+    if supports_debt : bool then recover_selected (debt old_birth q 0 [] []) proof else None
+  else if base_ok proof then Some q else None.
+
+Theorem verified_transition_preserves_exact_queue selected old_birth q :
+  recover_transition true selected old_birth q (checked true true true) = Some q.
+Proof. now destruct selected. Qed.
+
+Theorem selected_transition_refuses_incompatible_reader old_birth q proof :
+  recover_transition false true old_birth q proof = None.
+Proof. reflexivity. Qed.
+
+Theorem selected_transition_refuses_damaged_base old_birth q frozen active :
+  recover_transition true true old_birth q (checked false frozen active) = None.
+Proof. reflexivity. Qed.
+
 Print Assumptions append_preserves_order.
 Print Assumptions freeze_preserves_effective_debt.
 Print Assumptions install_fold_keeps_newer_rows.
@@ -210,3 +229,6 @@ Print Assumptions retire_removes_only_the_current_exact_lifetime.
 Print Assumptions unselected_fold_cannot_replace_debt.
 Print Assumptions selected_bad_dependency_does_not_fall_back.
 Print Assumptions exact_selected_fold_recovers_live_debt.
+Print Assumptions verified_transition_preserves_exact_queue.
+Print Assumptions selected_transition_refuses_incompatible_reader.
+Print Assumptions selected_transition_refuses_damaged_base.
