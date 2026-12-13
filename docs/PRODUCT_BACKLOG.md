@@ -25743,6 +25743,11 @@ a clustered ublk reader bypass the substituted slot and fetch exact data
 over RXE; it still refused reads in minority. This does not coordinate
 separate policies across mount namespaces.
 
+**Taken — Pool cache delivery:** initialize the Linux host RAM policy
+in one publication, with the full stable slot roster. Refuse an existing
+policy without changing it. Keep count changes, cache admission and
+cluster grants unchanged.
+
 **Integrated — change the host RAM slot count after reservations drain.**
 On Linux, `tidefsctl pool cache-ram-slots COUNT` updates an existing,
 preprovisioned policy without replacing any slot inode. It refuses while
