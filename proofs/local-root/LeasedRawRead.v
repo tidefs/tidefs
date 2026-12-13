@@ -978,6 +978,20 @@ Theorem completed_hole_requires_current_absence owner root births hole len bytes
   owner = true /\ root = true /\ births = true /\ hole = true /\ bytes = repeat 0 len.
 Proof. now destruct owner, root, births, hole; simpl; intros E; inversion E. Qed.
 
+(* A crossing hole requires proof of absence on each side, including
+   any parent that proves a child is absent. *)
+Definition completed_crossing_hole owner root left_birth right_birth left_hole right_hole len :=
+  completed_hole_during_drain owner root (left_birth && right_birth) (left_hole && right_hole) len.
+
+Theorem completed_crossing_hole_needs_both_sides owner root lb rb lh rh len bytes :
+  completed_crossing_hole owner root lb rb lh rh len = Some bytes ->
+  lb = true /\ rb = true /\ lh = true /\ rh = true.
+Proof.
+  unfold completed_crossing_hole. intros H.
+  apply completed_hole_requires_current_absence in H.
+  rewrite !andb_true_iff in H. tauto.
+Qed.
+
 (* An expired reservation may be withdrawn, but not install or revoke.
    The initiating writer makes at most one new admission after its turn. *)
 Definition expire_turn (g : nat) (pins : pin_state) := (OpenTurn, (g, pins)).

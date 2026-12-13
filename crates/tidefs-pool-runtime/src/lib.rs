@@ -4924,13 +4924,15 @@ impl<'a> ResolvedVolumeMapRead<'a> {
 
     /// Finish an all-hole singleton read without admitting another media stage.
     #[must_use]
-    pub fn current_single_leaf_hole_len(&self, runtime: &PoolRuntime) -> Option<usize> {
+    pub fn current_hole_len(&self, runtime: &PoolRuntime) -> Option<usize> {
         let ResolvedVolumePath::Singleton(path) = &self.path else { return None; };
-        let end = self.within + self.len;
-        if end > VOLUME_CHUNK_SIZE
-            || path.leaves[0].as_ref().is_some_and(|(_, spans)| {
-                !overlapping_volume_spans(spans, self.within, end).is_empty()
-            })
+        let first_len = self.len.min(VOLUME_CHUNK_SIZE - self.within);
+        let right_len = self.len - first_len;
+        let has_data = |leaf: &Option<(ObservedMemberNode, Vec<volume_ranges::Span>)>, start, end| {
+            leaf.as_ref().is_some_and(|(_, spans)| !overlapping_volume_spans(spans, start, end).is_empty())
+        };
+        if has_data(&path.leaves[0], self.within, self.within + first_len)
+            || (right_len != 0 && has_data(&path.leaves[1], 0, right_len))
             || self.volume.claim.check_owner(runtime, self.volume.dataset_id).is_err()
             || runtime.publication_requires_reopen()
             || runtime.dataset_root(self.volume.dataset_id) != Some(&self.volume.committed_reference)
@@ -13079,15 +13081,15 @@ mod tests {
         let admission = pool.standalone_checkpoint_admission();
         let _turn = admission.reserve().unwrap();
         let reads = pool.pool().stats().total_read_ops;
-        assert_eq!(data.current_single_leaf_hole_len(&pool), None);
-        assert_eq!(hole.current_single_leaf_hole_len(&pool), Some(BLOCK));
+        assert_eq!(data.current_hole_len(&pool), None);
+        assert_eq!(hole.current_hole_len(&pool), Some(BLOCK));
         assert_eq!(pool.pool().stats().total_read_ops, reads);
         assert!(!pool.standalone_checkpoint_pins_active());
 
         let key = volume.root.map_root.unwrap().object_key;
         let (bytes, _) = pool.pool().get_with_current_receipt(DeviceIoClass::Data, key).unwrap().unwrap();
         pool.pool_mut().put_with_receipt(DeviceIoClass::Data, key, &bytes).unwrap();
-        assert_eq!(hole.current_single_leaf_hole_len(&pool), None);
+        assert_eq!(hole.current_hole_len(&pool), None);
     }
 
     #[test]
