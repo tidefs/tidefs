@@ -1089,6 +1089,11 @@ qualification programs. Extend the linked fixtures where a case is missing.
     `PublicationBudget.Restore` checks the arithmetic, not these prices.
     Extend the single-member test to both pairs, one short member and
     a cut during retry. Verify both possible selections on cold reopen.
+    **Taken — session e384, local mirrored volume rollback:** couple the
+    restored volume root and Pool publication in `tidefs-pool-runtime`.
+    Check per-member refusal before staging and exact cold rollback without
+    consuming sibling grants or the next recovery's space. Existing mount,
+    ublk and offline command authority stay unchanged.
     **Pool admission and reuse:** the first rejected overwrite charge
     remains unknown. Distinguish retained bytes, append headroom and
     pending reclaim. Preserve both synced prefixes on refusal. Require
