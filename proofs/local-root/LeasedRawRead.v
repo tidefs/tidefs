@@ -776,18 +776,33 @@ Theorem mirror_overwrite_drops_stale_layout {A : Type}
 Proof. unfold mirror_overwrite_layout. now rewrite andb_false_r. Qed.
 
 (* The detached manifest is only a layout hint, never a reserved append
-   offset. Only a fresh clean layout with its own aligned EOF can be reused. *)
+   offset. Only a fresh clean layout which fits the append can be reused. *)
 Definition mirror_append_admission {A : Type}
-    (live_eof : nat) clean current aligned (layout : option A) :=
-  (live_eof, if clean && current && aligned then layout else None).
+    (live_eof : nat) clean current fits (layout : option A) :=
+  (live_eof, if clean && current && fits then layout else None).
 
-Theorem mirror_append_uses_live_eof {A : Type} eof clean current aligned (layout : option A) :
-  fst (mirror_append_admission eof clean current aligned layout) = eof.
+Theorem mirror_append_uses_live_eof {A : Type} eof clean current fits (layout : option A) :
+  fst (mirror_append_admission eof clean current fits layout) = eof.
 Proof. reflexivity. Qed.
 
-Theorem mirror_append_drops_changed_predecessor {A : Type} eof clean aligned (layout : option A) :
-  mirror_append_admission eof clean false aligned layout = (eof, None).
+Theorem mirror_append_drops_changed_predecessor {A : Type} eof clean fits (layout : option A) :
+  mirror_append_admission eof clean false fits layout = (eof, None).
 Proof. now destruct clean. Qed.
+
+Definition mirror_append_fits (used grain len : nat) :=
+  (used =? 0) || (len <=? grain - used).
+
+Theorem mirror_append_crossing_tail_stays_guarded {A : Type}
+    eof used grain len clean current (layout : option A) :
+  0 < used -> grain - used < len ->
+  mirror_append_admission eof clean current (mirror_append_fits used grain len) layout = (eof, None).
+Proof.
+  intros Hused Hlen.
+  assert (used =? 0 = false) as E by (apply Nat.eqb_neq; lia).
+  assert (len <=? grain - used = false) as F by (apply Nat.leb_gt; lia).
+  unfold mirror_append_fits, mirror_append_admission.
+  rewrite E, F. now destruct clean, current.
+Qed.
 
 (* An inherited layout can accompany a whole-chunk replacement only.
    Revalidate the dirty image and manifest independently. A prepared

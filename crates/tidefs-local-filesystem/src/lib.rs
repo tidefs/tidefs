@@ -3222,6 +3222,12 @@ impl SharedPoolDatasetOwner {
             let start = if append { record.size } else { *offset };
             start % grain + bytes.len() as u64 <= grain
         };
+        let bounded_append = |eof: u64, grain: u32| {
+            let grain = u64::from(grain);
+            let used = eof % grain;
+            let len = bytes.len() as u64;
+            eof.checked_add(len).is_some() && (used == 0 || len <= grain - used)
+        };
         let prepared = (|| {
             if !self.supports_open_read() || !(2048..=128 * 1024).contains(&bytes.len()) {
                 return None;
@@ -3261,11 +3267,11 @@ impl SharedPoolDatasetOwner {
                 return Some(AdmissionManifest::Singleton(read));
             }
             let grain = u64::from(content_chunk_size());
-            // The mirror append slice starts at a clean aligned EOF. This
-            // is only a speculative read; it does not reserve the offset.
+            // A clean mirror append may start at a boundary or fit in
+            // the old tail. The speculative read does not reserve EOF.
             if small || pending || base.size < grain
                 || if append {
-                    base.size % grain != 0 || base.size.checked_add(bytes.len() as u64).is_none()
+                    !bounded_append(base.size, content_chunk_size())
                 } else {
                     offset.checked_add(bytes.len() as u64).is_none_or(|end| end > base.size)
                 }
@@ -3295,7 +3301,7 @@ impl SharedPoolDatasetOwner {
                     let Ok(record) = owner.inode(inode) else { return false; };
                     return Self::plain_member_file(&owner, &record)
                         && matches!(owner.mounted_content_reader().current_patch_layout(inode, &record, manifest),
-                            Some(ContentLayout::Chunked(layout)) if record.size % u64::from(layout.chunk_size) == 0);
+                            Some(ContentLayout::Chunked(layout)) if bounded_append(record.size, layout.chunk_size));
                 }
                 if !small {
                     return true;
