@@ -1050,7 +1050,7 @@ Proof.
   tauto.
 Qed.
 
-(* The owner selects the preferred target from matching current receipt
+(* The read selects the preferred target from matching current receipt
    copies. The pin protects its exact frame, not the right to return bytes. *)
 Definition mirror_payload_result {A : Type}
     receipts_agree current bound pinned whole_valid (bytes : A) :=
@@ -1069,6 +1069,30 @@ Theorem mirror_bad_whole_allocation_leaves_reply_to_fallback {A : Type}
     receipts current bound pinned (bytes : A) :
   mirror_payload_result receipts current bound pinned false bytes = None.
 Proof. unfold mirror_payload_result. now rewrite andb_false_r. Qed.
+
+(* The owner captures both current births before either receipt read.
+   A detached observation cannot choose a target until the copies agree. *)
+Definition mirror_payload_target current left_pin right_pin agreed (preferred : bool) :=
+  if current && left_pin && right_pin && agreed then Some preferred else None.
+
+Theorem mirror_payload_target_needs_both_pins_and_agreement
+    current left_pin right_pin agreed preferred selected :
+  mirror_payload_target current left_pin right_pin agreed preferred = Some selected ->
+  current = true /\ left_pin = true /\ right_pin = true /\ agreed = true /\ selected = preferred.
+Proof. now destruct current, left_pin, right_pin, agreed; simpl; intros E; try discriminate; inversion E. Qed.
+
+(* The selected pin follows the payload. A refusal retains neither pin
+   when returning to the guarded reader. *)
+Definition mirror_payload_pins (selected : option bool) :=
+  match selected with
+  | Some true => (true, false)
+  | Some false => (false, true)
+  | None => (false, false)
+  end.
+
+Theorem mirror_payload_refusal_drops_both_pins :
+  mirror_payload_pins None = (false, false).
+Proof. reflexivity. Qed.
 
 (* A rejected observation is not permission to use even its healthy
    first path. The guarded split produces one complete reply or no bytes. *)

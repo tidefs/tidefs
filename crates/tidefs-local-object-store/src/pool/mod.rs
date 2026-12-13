@@ -2782,6 +2782,62 @@ impl PreparedMemberMetadata {
     }
 }
 
+struct PinnedMirrorAllocation {
+    lease: crate::store::RawReadLease,
+    accounting: Arc<crate::device::SingleReadAccounting>,
+    payload: crate::store::LeasedRawRecord,
+    receipt: crate::store::LeasedRawRecord,
+}
+
+/// The exact current slots of one immutable allocation on a complete mirror.
+/// Use the ordinary guarded read if either observation refuses.
+#[must_use]
+pub struct PreparedMirrorPayloadRead {
+    members: [PinnedMirrorAllocation; 2],
+    guids: [[u8; 16]; 2],
+    epoch: u64,
+    reserved_through: u64,
+    key: ObjectKey,
+    digest: [u8; 32],
+    len: u64,
+}
+
+impl PreparedMirrorPayloadRead {
+    /// Both copies must agree before reading the preferred payload. No pin
+    /// survives a refusal, and the peer pin is not needed for the payload.
+    pub fn read(self) -> Option<Vec<u8>> {
+        let copy = |member: &PinnedMirrorAllocation| {
+            member.accounting.observe(member.lease.read(&member.receipt)).ok().flatten()
+        };
+        let [left, right] = self.members;
+        let raw = copy(&left)?;
+        if copy(&right)? != raw {
+            return None;
+        }
+        let receipt = decode_strict_receipt(&raw, self.key).ok()?;
+        if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 2 })
+            || receipt.epoch != self.epoch || receipt.generation > self.reserved_through
+            || receipt.payload_len != self.len || receipt.payload_digest != self.digest
+        {
+            return None;
+        }
+        let first = receipt.targets[0].device_guid;
+        let second = receipt.targets[1].device_guid;
+        let member = if [first, second] == self.guids {
+            drop(right);
+            left
+        } else if [second, first] == self.guids {
+            drop(left);
+            right
+        } else {
+            return None;
+        };
+        let payload = member.accounting.observe(member.lease.read(&member.payload)).ok().flatten()?;
+        verify_detached_payload(&payload, &receipt).ok()?;
+        Some(payload)
+    }
+}
+
 /// One bounded selection of immutable, strictly receipted member reads.
 /// A live owner may continue appending, but cannot reuse selected addresses
 /// until this plan is consumed or dropped.
@@ -12880,46 +12936,34 @@ impl Pool {
         )
     }
 
-    /// Select one plain allocation on the first target of an agreed, current
-    /// mirror receipt. Any refusal must return to the ordinary Pool reader.
+    /// Pin the current allocation and receipt slots without reading media.
     pub fn prepare_mirror_payload_read(
         &self, key: ObjectKey, digest: [u8; 32], len: u64,
-    ) -> Result<Option<PreparedMemberReads>> {
+    ) -> Result<Option<PreparedMirrorPayloadRead>> {
         if self.read_only || self.mutation_requires_reopen() || !(1..=64 * 1024).contains(&len) {
             return Ok(None);
         }
         let Some(births) = self.raw_mirror_receipt_identities(IoClass::Data, key) else { return Ok(None); };
-        if births.iter().any(|birth| birth.receipt.payload_len > 4096
-            || birth.payload.payload_len != len)
-        {
-            return Ok(None);
-        }
-        let (Some(receipt), observed) = self.observe_current_placement_receipt_strict(&[0, 1], key, true)? else {
-            return Ok(None);
+        let pin = |index: usize| -> Result<Option<PinnedMirrorAllocation>> {
+            let Device::Single(device) = &self.devices[index] else { return Ok(None); };
+            let member = device.store();
+            let Some(payload) = member.leased_raw_record(key) else { return Ok(None); };
+            let Some(receipt) = member.leased_raw_record(placement_receipt_object_key(key)) else { return Ok(None); };
+            let birth = births[index];
+            if !payload.is_at(birth.payload) || !receipt.is_at(birth.receipt)
+                || payload.stored_len() != len || receipt.stored_len() > 4096
+            {
+                return Ok(None);
+            }
+            let Some(lease) = member.raw_read_source()?.and_then(|source| source.pin_shared()) else { return Ok(None); };
+            Ok(Some(PinnedMirrorAllocation { lease, accounting: device.read_accounting(), payload, receipt }))
         };
-        if observed != 0b11 || receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 2 })
-            || receipt.epoch != self.placement_epoch
-            || receipt.generation > self.reserved_placement_receipt_generation_through
-            || receipt.payload_len != len || receipt.payload_digest != digest
-            || !receipt.targets.iter().all(|target| self.resolve_receipt_target(target).is_some())
-        {
-            return Ok(None);
-        }
-        let Some(index) = self.resolve_receipt_target(&receipt.targets[0]) else { return Ok(None); };
-        let Device::Single(device) = &self.devices[index] else { return Ok(None); };
-        let member = device.store();
-        let Some(payload) = member.leased_raw_record(key) else { return Ok(None); };
-        let Some(copy) = member.leased_raw_record(placement_receipt_object_key(key)) else { return Ok(None); };
-        let birth = births[index];
-        if !payload.is_at(birth.payload) || !copy.is_at(birth.receipt) {
-            return Ok(None);
-        }
-        let Some(lease) = member.raw_read_source()?.and_then(|source| source.pin_shared()) else { return Ok(None); };
-        Ok(Some(PreparedMemberReads {
-            lease, accounting: device.read_accounting(),
-            plans: vec![PreparedMemberRead {
-                payload, copy, receipt: PreparedReadReceipt::Expected { receipt, confirm_after_payload: false },
-            }],
+        let Some(left) = pin(0)? else { return Ok(None); };
+        let Some(right) = pin(1)? else { return Ok(None); };
+        Ok(Some(PreparedMirrorPayloadRead {
+            members: [left, right], guids: births.map(|birth| birth.member),
+            epoch: self.placement_epoch, reserved_through: self.reserved_placement_receipt_generation_through,
+            key, digest, len,
         }))
     }
 

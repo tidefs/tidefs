@@ -28,7 +28,7 @@ use tidefs_dataset_properties::{resolve_access_readonly_for_mount_authority, Pro
 use tidefs_local_object_store::pool::{
     CanonicalRootReplacement, Pool, PoolConfig, PoolProperties, PoolRedundancyPolicy,
     MemberMapWalk, MirrorMapWalk, ObservedMemberNode, ObservedMirrorMapNode, ObservedTwoPaths, PreparedMemberMapPair,
-    PreparedMemberNodeWalk, PreparedMemberReads, PreparedMirrorMapPair,
+    PreparedMemberNodeWalk, PreparedMemberReads, PreparedMirrorMapPair, PreparedMirrorPayloadRead,
     RawCanonicalSelection, RawReceiptIdentity,
     ReplacementCommitAdmission, ReplacementReread,
 };
@@ -4807,8 +4807,8 @@ impl<'a> ResolvedVolumeMapRead<'a> {
                     return Ok(None);
                 }
                 let [left, right] = path.leaves;
-                // Only a range contained in one ordinary span may pin a
-                // payload. Receipt selection still runs under the owner.
+                // Only a range contained in one ordinary span can pin its
+                // two receipt slots for detached payload selection.
                 if first_len == self.len {
                     if let Some((_, spans)) = &left {
                         if let Ok(Some(read)) = PoolVolume::prepare_read_spans(
@@ -4950,8 +4950,25 @@ pub enum CommittedVolumeBlockRead {
 }
 
 struct VolumeReadPlan {
-    plan: PreparedMemberReads,
+    plan: VolumeAllocationRead,
     output: VolumeReadOutput,
+}
+
+enum VolumeAllocationRead {
+    Member(PreparedMemberReads),
+    Mirror(Box<PreparedMirrorPayloadRead>),
+}
+
+impl From<PreparedMemberReads> for VolumeAllocationRead {
+    fn from(read: PreparedMemberReads) -> Self {
+        Self::Member(read)
+    }
+}
+
+impl From<PreparedMirrorPayloadRead> for VolumeAllocationRead {
+    fn from(read: PreparedMirrorPayloadRead) -> Self {
+        Self::Mirror(Box::new(read))
+    }
 }
 
 enum VolumeReadOutput {
@@ -5054,7 +5071,10 @@ impl VolumeReadPlan {
     }
 
     fn read_with_release(self, released: impl FnOnce()) -> Result<Option<Vec<u8>>> {
-        let rows = self.plan.read(None);
+        let rows = match self.plan {
+            VolumeAllocationRead::Member(plan) => plan.read(None),
+            VolumeAllocationRead::Mirror(plan) => plan.read().map(|bytes| vec![Ok(bytes)]),
+        };
         released();
         let Some(rows) = rows else {
             return Ok(None);
@@ -6061,7 +6081,7 @@ impl PoolVolume {
             deferred_range_receipt,
             edit,
             read: VolumeReadPlan {
-                plan,
+                plan: plan.into(),
                 output: VolumeReadOutput::Range {
                     first: first..first + left_end - within,
                     second: Some((gap, second..second + right_len - right_start)),
@@ -6141,7 +6161,7 @@ impl PoolVolume {
             deferred_range_receipt: true,
             edit: None,
             read: VolumeReadPlan {
-                plan,
+                plan: plan.into(),
                 output: VolumeReadOutput::Range {
                     first: first..first + left_end - left_start,
                     second: Some((right_start - left_end, second)),
@@ -6193,7 +6213,7 @@ impl PoolVolume {
             _volume: self,
             deferred_range_receipt: true,
             edit: None,
-            read: VolumeReadPlan { plan, output: VolumeReadOutput::Scatter { len: range.len(), slices } },
+            read: VolumeReadPlan { plan: plan.into(), output: VolumeReadOutput::Scatter { len: range.len(), slices } },
         }))
     }
 
@@ -6234,12 +6254,12 @@ impl PoolVolume {
         Ok(Some(Cow::Owned(volume_leaf_spans(pool, leaf)?)))
     }
 
-    fn prepare_read_spans(
+    fn prepare_read_spans<P: Into<VolumeAllocationRead>>(
         spans: &[volume_ranges::Span],
         within: usize,
         len: usize,
         allow_pair: bool,
-        prepare: impl FnOnce(&[(ObjectKey, [u8; 32], u64)]) -> tidefs_local_object_store::Result<Option<PreparedMemberReads>>,
+        prepare: impl FnOnce(&[(ObjectKey, [u8; 32], u64)]) -> tidefs_local_object_store::Result<Option<P>>,
     ) -> Result<Option<VolumeReadPlan>> {
         use volume_ranges::BLOCK;
         let end = within + len;
@@ -6288,7 +6308,7 @@ impl PoolVolume {
         let Some(plan) = prepare(&keys[..count])? else {
             return Ok(None);
         };
-        Ok(Some(VolumeReadPlan { plan, output: VolumeReadOutput::Range { first, second, padding: None } }))
+        Ok(Some(VolumeReadPlan { plan: plan.into(), output: VolumeReadOutput::Range { first, second, padding: None } }))
     }
 
     fn read_bounds(&self, start_block: u64, block_count: u64) -> Result<(usize, usize)> {
