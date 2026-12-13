@@ -156,12 +156,17 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
     const char *offset_file = getenv("TIDEFS_TEST_STALL_EXACT_READ_OFFSET");
     const char *arm_exact = getenv("TIDEFS_TEST_STALL_ARM");
     const char *member_exact = getenv("TIDEFS_TEST_STALL_MEMBER");
+    const char *exact_peer = getenv("TIDEFS_TEST_EXACT_READ_PEER");
+    if (exact_peer && exact_member(fd, exact_peer)) {
+        member_exact = exact_peer;
+        offset_file = getenv("TIDEFS_TEST_EXACT_READ_PEER_OFFSET");
+    }
     if (offset_file && arm_exact && member_exact && !access(arm_exact, F_OK)
         && exact_member(fd, member_exact)) {
         FILE *target = fopen(offset_file, "r");
         unsigned long long wanted;
         if (!target || fscanf(target, "%llu", &wanted) != 1 || fclose(target)) _exit(197);
-        if ((unsigned long long)offset == wanted && stall_member(fd, 0)) _exit(196);
+        if ((unsigned long long)offset == wanted && stall_member_path(fd, 0, member_exact)) _exit(196);
     }
     const char *manifest = getenv("TIDEFS_TEST_STALL_MANIFEST");
     if (manifest) {

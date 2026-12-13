@@ -129,7 +129,10 @@ def block_io(fd, offset, data, write=False):
 
 
 def check_volume_node(members, disk, offsets, node, split):
-    if split:
+    if node == 'payload':
+        checks = ((3 * BLOCK, SPAN[BLOCK:5 * BLOCK]),)
+        unaffected = (BOUNDARY, bytes(BLOCK))
+    elif split:
         checks = ((split - 2 * BLOCK, PAIR_PREFIX[-2 * BLOCK:] + SPAN[:2 * BLOCK]),
                   (split + len(SPAN), bytes(BLOCK)))
         unaffected = (split - BLOCK, PAIR_PREFIX[-BLOCK:])
@@ -150,7 +153,7 @@ def check_volume_node(members, disk, offsets, node, split):
         try:
             for member, at in zip(members, offsets, strict=True):
                 backing = stack.enter_context(open(member, 'r+b', buffering=0))
-                child = at + (18 if node == 'leaf' else 14)
+                child = at + {'payload': 0, 'leaf': 18, 'map': 14}[node]
                 old = os.pread(backing.fileno(), 1, child)
                 assert len(old) == 1
                 changed.append((backing, child, old))
@@ -503,6 +506,7 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
     edit_pair_hold = mode.startswith('plan-wide-committed-leaf-')
     edit_leaf_hold = edit_pair_hold or mode.startswith('plan-committed-leaf-')
     receipt_hold = mode.startswith('block-read-allocation-receipt-')
+    payload_hold = mode.startswith('block-read-allocation-payload-')
     mapless_read = mode.startswith('block-read-mapless-')
     mapless_staged = mode.startswith('block-read-mapless-staged-')
     mapped_control = mode == 'block-read-mapless-mapped-serial'
@@ -684,6 +688,14 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
                                    TIDEFS_TEST_STALL_RELEASE=str(row / 'release'))
                 if block_read and not pending_read:
                     mounted_env.update(TIDEFS_TEST_STALL_READ='1', TIDEFS_TEST_STALL_READ_MIN=str(len(SPAN)))
+                if payload_hold:
+                    # Scope the stall to the exact allocation, whichever
+                    # replica is first. Keep other reads and syncs unheld.
+                    mounted_env.update(TIDEFS_TEST_STALL_READ_MIN=str(1 << 30),
+                                       TIDEFS_TEST_STALL_EXACT_READ_OFFSET=str(row / 'allocation-offset'))
+                    if mirror:
+                        mounted_env.update(TIDEFS_TEST_EXACT_READ_PEER=members[1],
+                                           TIDEFS_TEST_EXACT_READ_PEER_OFFSET=str(row / 'peer-allocation-offset'))
                 if map_wait or node_hold:
                     mounted_env.update(TIDEFS_TEST_STALL_MANIFEST='volume-leaf' if edit_leaf_hold else f'volume-{node_hold or "map"}',
                                        TIDEFS_TEST_STALL_MAP_OFFSET=str(row / 'map-offset'))
@@ -1412,6 +1424,10 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
                         assert peer_at >= 96 and media[peer_at - 96:peer_at - 88] == b'VLOSREC1'
                         assert media.find(prefix, peer_at + 1) == -1
                     (row / 'peer-map-offset').write_text(str(peer_at))
+            if payload_hold:
+                allocations = [allocation_positions(path)[0] for path in images]
+                for name, allocation_at in zip(('allocation-offset', 'peer-allocation-offset'), allocations):
+                    (row / name).write_text(str(allocation_at))
             if receipt_hold:
                 allocation, receipt = allocation_positions(image)
                 (row / 'receipt-offset').write_text(str(receipt))
@@ -1600,6 +1616,8 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
             if node_hold:
                 offsets = [at, peer_at] if mirror else [at]
                 check_volume_node(members, disks['volume'], offsets, node_hold, split)
+            if payload_hold:
+                check_volume_node(members, disks['volume'], allocations, 'payload', 0)
             if receipt_hold:
                 check_allocation_damage(member, disks['volume'], allocation, receipt)
             export()
@@ -1657,7 +1675,7 @@ def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0, 
                         block_io(fd, 0, PREFIX + bytes(BLOCK))
                         block_io(fd, split - len(PAIR_PREFIX) - BLOCK,
                                  bytes(BLOCK) + PAIR_PREFIX + SPAN + bytes(BLOCK))
-                    elif node_hold or receipt_hold:
+                    elif node_hold or receipt_hold or payload_hold:
                         block_io(fd, 0, PREFIX + bytes(BLOCK) + SPAN + bytes(BLOCK))
                         block_io(fd, BOUNDARY, bytes(BLOCK))
                     elif leaf_read:
@@ -1817,6 +1835,7 @@ if __name__ == '__main__':
                                              'block-read-serial', 'block-read-overlap', 'block-read-dirty',
                                              'block-read-node-map-serial', 'block-read-node-map-overlap',
                                              'block-read-node-leaf-serial', 'block-read-node-leaf-overlap',
+                                             'block-read-allocation-payload-serial', 'block-read-allocation-payload-overlap',
                                              'block-read-allocation-receipt-serial',
                                              'block-read-allocation-receipt-overlap',
                                              'block-read-zero', 'block-read-disjoint-serial',
@@ -1927,7 +1946,9 @@ if __name__ == '__main__':
             parser.error('--read-split requires a clean leaf hold')
         if args.read_map_level and not args.mode.startswith('block-read-node-'):
             parser.error('--read-map-level requires a clean map or leaf hold')
-        if args.mirror and args.mode not in ('block-read-node-map-serial',
+        if args.mirror and args.mode not in ('block-read-allocation-payload-serial',
+                                              'block-read-allocation-payload-overlap',
+                                              'block-read-node-map-serial',
                                               'block-read-node-map-overlap',
                                               'block-read-node-leaf-serial',
                                               'block-read-node-leaf-overlap',
