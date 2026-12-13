@@ -792,6 +792,40 @@ then after detaching it. The clean root filesystem must pass `pool scrub` in
 either case, even when a named-volume scrub fails. Hash both members across
 the scrub calls to rule out repair.
 
+### Installed scrub scope on 29a174f2f
+
+The default package from published `29a174f2fcfb577dea2a078cc314a4da8100ff6d`
+passed all three mirror boots and all five singleton boots on KVM with the
+packaged Linux 7.3.8 kernel. The disconnected receiver verified 28 closure
+paths, refused eight invalid transfers, and passed the three default local
+recovery gates. The same scrub runner stopped on the healthy seed of the
+older installed `ce79635929f89bddcbdf0e6ef603c3ea9e75faa6`: its retained-volume
+snapshot report passed without the expected scope.
+
+On the mirror, a healthy mounted filesystem passed even when a named live
+volume or its retained snapshot failed. The named checks identified the
+failing generation in both formats, with the read-only ublk device attached
+and after detach. The surviving copy supplied the exact live bytes, the disk
+sequence did not change, and neither member changed during scrubs. A request
+for a missing snapshot of a known volume failed with the retained-volume
+scope. A request with an unknown source failed with JSON `scope: null` and
+no text scope. Filesystem snapshots still passed their existing checks.
+The singleton runs also refused the corrupted live page with `EIO` and
+kept the unaffected bytes readable. This is not a whole-Pool verification
+or evidence of repair.
+
+Rocq 9.0.1 checked [`SnapshotScope.v`](../../proofs/local-root/SnapshotScope.v)
+without added assumptions. It models what scope may be reported once the
+source type is known; it does not prove which blocks the mounted code reads.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Offline receiver log | `def60a1c8b98f89e14cebdb32b0fdaa44cf5555c70d2136b8c6f9f48013887bf` |
+| Mirror runner log | `d7bdc1c48a4be4323cdc1efc03b11eaea67fe86f525d23ca8014c07d8196ff1f` |
+| Singleton runner log | `c77c6a6cbcf249f38a1a6847571b313b0b33f719ae1fbe428682662da4029327` |
+| Older seed console | `a65c96a5907e40fa91ace629902538fd328a68ecd3a5c4aa57a0fc99fa7b31a1` |
+| Model check log | `7c3c30c8323cd8f32efdb9a7ea0211b5b29fd5e9548d26bcb983d852233c83bd` |
+
 ## Mixed low-space refusal and reopen
 
 Run `--mixed-pressure` on the default installed CLI. FUSE and named ublk
