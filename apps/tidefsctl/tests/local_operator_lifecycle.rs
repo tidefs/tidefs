@@ -9138,6 +9138,84 @@ fn explicit_dataset_commands_refuse_unsupported_selected_labels() {
 
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
+fn explicit_dataset_commands_refuse_disagreeing_commit_groups_before_owner_routing() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_types_pool_label_core::{
+        decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
+        decode_topology_roster_v1, encode_label_with_all_extensions, seal_label_with_all_extensions,
+        POOL_LABEL_SIZE,
+    };
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "dataset-commit-group");
+    let peer = work.path().join("mirror.img");
+    File::create(&peer).unwrap().set_len(256 << 20).unwrap();
+    let members = [pool.member.as_path(), peer.as_path()];
+    json(pool.create().arg(&peer).args(["--redundancy", "replicated=2", "--no-mount"]));
+    let copies = [work.path().join("copy-0.img"), work.path().join("copy-1.img")];
+    for (member, copy) in members.into_iter().zip(&copies) {
+        fs::copy(member, copy).unwrap();
+    }
+    let mut second = vec![0; POOL_LABEL_SIZE];
+    File::open(&copies[1]).unwrap().read_exact_at(&mut second, 0).unwrap();
+    let mut label = decode_label(&second).unwrap();
+    label.commit_group = label.commit_group.checked_add(1).unwrap();
+    let layout = decode_device_layout_v1_bytes(&second).unwrap();
+    let roster = decode_topology_roster_v1(&second).unwrap().map(|roster| {
+        (0..roster.len()).map(|index| roster.member_guid(index).unwrap()).collect::<Vec<_>>()
+    });
+    let lifecycle = decode_pool_lifecycle_v1(&second).unwrap();
+    let label = seal_label_with_all_extensions(label, layout.as_ref(), roster.as_deref(), lifecycle).unwrap();
+    let mut changed = vec![0; POOL_LABEL_SIZE];
+    encode_label_with_all_extensions(&label, layout.as_ref(), roster.as_deref(), lifecycle, &mut changed).unwrap();
+    let file = File::options().read(true).write(true).open(&copies[1]).unwrap();
+    for offset in [0, file.metadata().unwrap().len() - POOL_LABEL_SIZE as u64] {
+        file.write_all_at(&changed, offset).unwrap();
+    }
+    file.sync_all().unwrap();
+
+    json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).args(members));
+    let claim = Path::new("/run/tidefs/import").join(
+        decode_label(&second).unwrap().pool_guid.iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+    );
+    let held = fs::read(&claim).unwrap();
+    let volume = format!("{}/vol", pool.name);
+    let list = || {
+        let mut command = ctl();
+        command.args(["dataset", "list", "--pool", &pool.name]);
+        command
+    };
+    let create = || {
+        let mut command = ctl();
+        command.args(["volume", "create", &volume, "--size", "1MiB"]);
+        command
+    };
+    let before = json(&mut list())["items"].clone();
+    let fingerprints = || copies.each_ref().map(|path| {
+        blake3::Hasher::new().update_reader(File::open(path).unwrap()).unwrap().finalize()
+    });
+    let hashes = fingerprints();
+    for output in [
+        list().args(["--json", "--devices"]).args(&copies).output().unwrap(),
+        create().args(["--json", "--devices"]).args(&copies).output().unwrap(),
+    ] {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert!(report["error"].as_str().unwrap().contains("stale committed root"), "{report}");
+    }
+    assert_eq!(json(&mut list())["items"], before);
+    assert_eq!(fs::read(&claim).unwrap(), held);
+    assert_eq!(fingerprints(), hashes);
+    json(create().args(["--devices"]).args(members));
+    let exact = json(list().args(["--devices"]).args(members));
+    assert!(exact["items"].as_array().unwrap().iter().any(|row| row["name"] == volume));
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
 fn live_dataset_commands_refuse_unused_supplied_devices() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "dataset-roster");
