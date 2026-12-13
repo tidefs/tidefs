@@ -21,3 +21,14 @@ Proof. destruct claim, source, destination, same; cbn; intuition discriminate. Q
 
 Print Assumptions invalid_clone_operand_cannot_activate.
 Print Assumptions clone_publication_needs_the_admitted_snapshot.
+
+(* Promotion and deletion must also rejoin the checked identity and lineage. *)
+Definition may_publish_clone_change claim valid_target same_clone same_lineage :=
+  claim && valid_target && same_clone && same_lineage.
+
+Theorem clone_change_needs_the_admitted_target claim valid same_clone same_lineage :
+  may_publish_clone_change claim valid same_clone same_lineage = true ->
+  claim = true /\ valid = true /\ same_clone = true /\ same_lineage = true.
+Proof. destruct claim, valid, same_clone, same_lineage; cbn; intuition discriminate. Qed.
+
+Print Assumptions clone_change_needs_the_admitted_target.

@@ -2831,6 +2831,37 @@ impl PoolRuntime {
         Ok(summary)
     }
 
+    /// Resolve and validate an unpromoted clone without publishing any changes.
+    pub fn check_volume_clone_change(
+        &self,
+        path: &str,
+        change: VolumeCloneChange,
+    ) -> Result<VolumeCloneSummary> {
+        self.plan_volume_clone_change(path, change).map(|(summary, _)| summary)
+    }
+
+    fn plan_volume_clone_change(
+        &self,
+        path: &str,
+        change: VolumeCloneChange,
+    ) -> Result<(VolumeCloneSummary, CanonicalPoolRoot)> {
+        let summary = self.open_volume_clone(path)?;
+        let mut next = self.root.clone();
+        match change {
+            VolumeCloneChange::Promote => {
+                self.ensure_volume_not_exported(summary.clone_id, "promoting the volume clone")?;
+                Arc::make_mut(&mut next.catalog).promote_clone(path)?;
+            }
+            VolumeCloneChange::Delete => {
+                self.ensure_volume_not_exported(summary.clone_id, "destroying the volume clone")?;
+                Arc::make_mut(&mut next.catalog).destroy(path)?;
+                next.dataset_roots.remove(&summary.clone_id);
+            }
+        }
+        next.generation = next_generation(next.generation)?;
+        Ok((summary, next))
+    }
+
     /// Atomically sever one volume clone's snapshot lineage.
     pub fn promote_volume_clone(&mut self, path: &str) -> Result<VolumeCloneSummary> {
         self.ensure_publishable()?;
@@ -2839,11 +2870,7 @@ impl PoolRuntime {
                 "pending metadata must publish before volume clone promotion",
             ));
         }
-        let mut summary = self.open_volume_clone(path)?;
-        self.ensure_volume_not_exported(summary.clone_id, "promoting the volume clone")?;
-        let mut next = self.root.clone();
-        Arc::make_mut(&mut next.catalog).promote_clone(path)?;
-        next.generation = next_generation(next.generation)?;
+        let (mut summary, next) = self.plan_volume_clone_change(path, VolumeCloneChange::Promote)?;
         self.publish_root(next)?;
         summary.promoted = true;
         Ok(summary)
@@ -2857,17 +2884,12 @@ impl PoolRuntime {
                 "pending metadata must publish before volume clone destroy",
             ));
         }
-        let summary = self.open_volume_clone(path)?;
-        self.ensure_volume_not_exported(summary.clone_id, "destroying the volume clone")?;
+        let (summary, next) = self.plan_volume_clone_change(path, VolumeCloneChange::Delete)?;
         let released_reference = *self
             .root
             .dataset_roots
             .get(&summary.clone_id)
             .ok_or(PoolRuntimeError::MissingRoot(summary.clone_id))?;
-        let mut next = self.root.clone();
-        Arc::make_mut(&mut next.catalog).destroy(path)?;
-        next.dataset_roots.remove(&summary.clone_id);
-        next.generation = next_generation(next.generation)?;
         let candidate_objects = self.publish_volume_release(released_reference, next)?;
         let reclaim = self.finish_volume_reclaim(candidate_objects);
         Ok(VolumeCloneDestroyResult {
@@ -4049,6 +4071,13 @@ struct PreparedVolumeClone {
 }
 
 /// Operator-visible identity and state of one Pool-backed writable clone.
+/// Catalog edit that requires a published, unpromoted volume clone.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VolumeCloneChange {
+    Promote,
+    Delete,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VolumeCloneSummary {
     pub path: String,

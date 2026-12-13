@@ -20,7 +20,7 @@ use tidefs_local_filesystem::{
 };
 use tidefs_local_object_store::{pool::AdmittedPoolOpen, Pool, PoolRedundancyPolicy, StoreOptions};
 use tidefs_pool_runtime::{
-    PoolRuntime, VolumeCloneDestroyResult, VolumeCloneSummary, VolumeSnapshotDestroyResult,
+    PoolRuntime, VolumeCloneChange, VolumeCloneDestroyResult, VolumeCloneSummary, VolumeSnapshotDestroyResult,
     VolumeSnapshotSummary,
 };
 #[cfg(feature = "remote-snapshot")]
@@ -2102,16 +2102,14 @@ fn handle_clone(cmd: SnapshotCloneCommand) {
     }
 }
 
-fn create_offline_volume_clone(
+fn change_exported_volume_clone<A, R>(
     pool: &str,
     devices: &[PathBuf],
-    clone_name: &str,
-    source_name: &str,
+    operation: &str,
     live_args: LivePoolAdminArgs,
-) -> Result<tidefs_pool_runtime::VolumeCloneSummary, String> {
-    use tidefs_local_object_store::pool::AdmittedPoolOpen;
-
-    let operation = "clone-create";
+    inspect: impl FnOnce(&PoolRuntime) -> Result<A, String>,
+    apply: impl FnOnce(&mut PoolRuntime, A) -> Result<R, String>,
+) -> Result<R, String> {
     let config = scan_device_pool_config(pool, devices, operation);
     super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
         "snapshot", operation, pool, config.pool_uuid,
@@ -2140,10 +2138,10 @@ fn create_offline_volume_clone(
             .map_err(|error| format!("read-only Pool preflight failed: {error}"))?;
         let runtime = PoolRuntime::open(read_only)
             .map_err(|error| format!("read-only catalog open failed: {error}"))?;
-        runtime.check_volume_clone_creation(clone_name, source_name).map_err(|error| error.to_string())
+        inspect(&runtime)
     })();
-    let snapshot = match preflight {
-        Ok(snapshot) => snapshot,
+    let admitted = match preflight {
+        Ok(admitted) => admitted,
         Err(error) => {
             return match owner.export() {
                 Ok(()) => Err(error),
@@ -2162,17 +2160,42 @@ fn create_offline_volume_clone(
         .map_err(|error| recover(format!("activate Pool labels: {error}")))?;
     let mut runtime = PoolRuntime::open(writable)
         .map_err(|error| recover(format!("writable catalog open failed: {error}")))?;
-    let result = runtime.create_volume_clone_from_admitted_snapshot(clone_name, source_name, snapshot)
-        .map_err(|error| error.to_string());
+    let result = apply(&mut runtime, admitted);
     if runtime.publication_requires_reopen() {
-        return Err(recover(result.err().unwrap_or_else(|| "clone creation requires reopen".into())));
+        return Err(recover(result.err().unwrap_or_else(|| "clone change requires reopen".into())));
     }
     drop(runtime);
     match (result, owner.export()) {
         (result, Ok(())) => result,
         (Ok(_), Err(error)) => Err(format!("clone committed but Pool export failed: {error}")),
-        (Err(create), Err(export)) => Err(format!("{create}; Pool export also failed: {export}")),
+        (Err(change), Err(export)) => Err(format!("{change}; Pool export also failed: {export}")),
     }
+}
+
+fn change_offline_volume_clone<R>(
+    pool: &str,
+    devices: &[PathBuf],
+    clone_name: &str,
+    action: VolumeCloneChange,
+    live_args: LivePoolAdminArgs,
+    apply: impl FnOnce(&mut PoolRuntime, &str) -> tidefs_pool_runtime::Result<R>,
+) -> R {
+    let operation = match action {
+        VolumeCloneChange::Promote => "clone-promote",
+        VolumeCloneChange::Delete => "clone-delete",
+    };
+    let inspect = |runtime: &PoolRuntime| {
+        runtime.check_volume_clone_change(clone_name, action)
+            .map(|summary| (summary.clone_id, summary.source_snapshot_id))
+            .map_err(|error| error.to_string())
+    };
+    change_exported_volume_clone(pool, devices, operation, live_args, inspect, |runtime, admitted| {
+        if inspect(runtime)? != admitted {
+            return Err("clone identity or lineage changed during writable recovery".into());
+        }
+        apply(runtime, clone_name).map_err(|error| error.to_string())
+    })
+    .unwrap_or_else(|error| volume_snapshot_exit(operation, error, false))
 }
 
 fn handle_clone_create(args: SnapshotCloneCreateArgs) {
@@ -2187,8 +2210,14 @@ fn handle_clone_create(args: SnapshotCloneCreateArgs) {
         ("source", LivePoolAdminArg::String(source_name.clone())),
     ]);
     let summary = if let Some(devices) = devices.as_deref().filter(|devices| !devices.is_empty()) {
-        create_offline_volume_clone(&pool, devices, &clone_name, &source_name, live_args)
-            .unwrap_or_else(|error| volume_snapshot_exit("clone-create", error, false))
+        change_exported_volume_clone(
+            &pool, devices, "clone-create", live_args,
+            |runtime| runtime.check_volume_clone_creation(&clone_name, &source_name)
+                .map_err(|error| error.to_string()),
+            |runtime, snapshot| runtime.create_volume_clone_from_admitted_snapshot(&clone_name, &source_name, snapshot)
+                .map_err(|error| error.to_string()),
+        )
+        .unwrap_or_else(|error| volume_snapshot_exit("clone-create", error, false))
     } else {
         super::live_owner::route_with_format_and_args(
             "snapshot",
@@ -2215,17 +2244,9 @@ fn handle_clone_delete(args: SnapshotCloneDeleteArgs) {
         LivePoolAdminArg::String(clone_name.clone()),
     )]);
     let result = if let Some(devices) = devices.as_deref().filter(|devices| !devices.is_empty()) {
-        with_offline_volume_snapshot_runtime(
-            &pool,
-            devices,
-            "clone-delete",
-            false,
-            &live_args,
-            |runtime| {
-                runtime
-                    .destroy_volume_clone(&clone_name)
-                    .map_err(|error| error.to_string())
-            },
+        change_offline_volume_clone(
+            &pool, devices, &clone_name, VolumeCloneChange::Delete, live_args,
+            PoolRuntime::destroy_volume_clone,
         )
     } else {
         super::live_owner::route_with_format_and_args(
@@ -2253,17 +2274,9 @@ fn handle_clone_promote(args: SnapshotClonePromoteArgs) {
         LivePoolAdminArg::String(clone_name.clone()),
     )]);
     let summary = if let Some(devices) = devices.as_deref().filter(|devices| !devices.is_empty()) {
-        with_offline_volume_snapshot_runtime(
-            &pool,
-            devices,
-            "clone-promote",
-            false,
-            &live_args,
-            |runtime| {
-                runtime
-                    .promote_volume_clone(&clone_name)
-                    .map_err(|error| error.to_string())
-            },
+        change_offline_volume_clone(
+            &pool, devices, &clone_name, VolumeCloneChange::Promote, live_args,
+            PoolRuntime::promote_volume_clone,
         )
     } else {
         super::live_owner::route_with_format_and_args(
