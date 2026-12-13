@@ -3631,6 +3631,11 @@ changing the member labels. In Linux QA, rollback selector and inventory
 failures left the mirror `ACTIVE`, removed the claim, and preserved the
 expected data on reopen. Neither path reported a clean export.
 
+**Taken — snajpagent deeb, filesystem parents for ordinary volume clones.**
+Check the destination parent in shared clone preparation before a child can
+be published beneath a volume. Preserve top-level clones and the retained
+source snapshot; check live and offline behavior.
+
 **Offline volume clone creation checks both operands before activation.**
 The old CLI issued two member writes before refusing a missing snapshot.
 Linux tracing now shows no member writes for a missing snapshot or occupied
