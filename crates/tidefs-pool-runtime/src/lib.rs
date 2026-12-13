@@ -907,7 +907,7 @@ impl PoolRuntime {
 
     #[must_use]
     pub fn publication_requires_reopen(&self) -> bool {
-        self.publication_requires_reopen || self.pool.mutation_requires_reopen() || self.root.reclaim_debt_format
+        self.publication_requires_reopen || self.pool.mutation_requires_reopen() || (self.root.reclaim_debt_format && !self.pool.is_read_only())
     }
 
     /// Finish a local carrier's final barrier after admission. A failed
@@ -2105,7 +2105,7 @@ impl PoolRuntime {
         self.ensure_publishable()?;
         let id = ROOT_DATASET_ID;
         if self.pool.is_read_only() || !self.can_protect_ordinary_root()
-            || self.pending_metadata.is_some() || self.root.reclaim_debt_format
+            || self.pending_metadata.is_some() || (self.root.reclaim_debt_format && !self.pool.is_read_only())
             || self.root.dataset_roots.len() != 1 || self.root.filesystem_reclaim_indexes.len() != 1
             || !self.root.volume_reclaim_cursors.is_empty()
             || self.raw_canonical_selection.is_none()
