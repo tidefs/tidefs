@@ -3227,6 +3227,10 @@ class, a rejected final edit, and a competing claim leave member bytes
 unchanged. Valid enable and disable operations survive separate reopens;
 success is reported after export. Listing and live routing are unchanged.
 
+**Taken — snajpagent deeb, nonwriting repeat filesystem upgrade.**
+Check the already-enabled result on an exported Pool. Release the existing
+import claim without writable recovery when no supported flags are missing.
+
 **Offline upgrade opens the requested named filesystem.** Both opens use
 that name and recheck the admitted dataset ID before installing features.
 On Linux, upgraded flags survived a cold listing and repeat upgrade on a
