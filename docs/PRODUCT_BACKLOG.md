@@ -811,9 +811,11 @@ qualification programs. Extend the linked fixtures where a case is missing.
     selected state. Require the original readiness checks after export and
     rollback, then finish three clean trials per arm. A retry from `ACTIVE`
     is not a substitute for opening `EXPORTED` media.
-    **Taken — session six:** locate the delay on copies of the interrupted
-    `1fcd0f3c5` import and specify the shared recovery work in the design.
-    No runtime change or new performance trial in this slice.
+    [Interrupted import diagnostics](../validation/sustained-mirror-zvol/README.md#where-the-interrupted-import-spent-its-time)
+    found 1,759 MiB of guest reads before the first block attachment and
+    no further device reads through both attachments.
+    **Taken — session six:** specify what the shared recovery path may
+    reuse across access checks. No change to writable authority or deadlines.
 - **Clustered:** extend [mounted recovery](../validation/clustered-filesystem/README.md#separate-linux-vm-recovery)
   and [block recovery](../validation/clustered-ublk-cut/README.md) with the
   same data, policy, transition and fault oracle, plus minority refusal,

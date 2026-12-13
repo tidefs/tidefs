@@ -104,6 +104,39 @@ the acceptance wait or treat the CLI's import time as time to usable data.
 | TideFS write console | `3d564787b01acd4307d79f71c778fdba8fa17ac8a894aad67a9c79fafca8056e` |
 | TideFS cold console | `b67428cbde4f0d1b51c922ce1a04760d3d46fef53e150b98727bb1a56841be8f` |
 
+#### Where the interrupted import spent its time
+
+Two further boots used separate copies of the failed pair, both starting
+`ACTIVE`. Neither changes the failed clean result. Both used the diagnostic
+wait above and the same installed CLI.
+
+1. **Guest counters.** Sample `/sys/block/vd{a,b}/stat` before launching
+   the owner and when `/mnt` has a FUSE mount and `pool status` succeeds.
+   This took 29.982 s. During that interval the two disks completed 60,566
+   and 560 reads, respectively, transferring 1,080.438 and 678.742 MiB
+   (third field, in 512-byte sectors). Neither read count increased through
+   the two block attachments. The first file check passed 30.363 s after
+   starting import. Live data, saved views and rollback passed. The owner
+   after rollback took another 29.127 s to reach readiness.
+2. **Repeated ranges.** Trace QEMU `blk_co_preadv` and `blk_co_pwritev`
+   from boot through the first export, without rollback. Clip reads to each
+   partition and count every covered sector, splitting the trace at the
+   first pair of 4 KiB writes to partition offset zero. On **each** member
+   the distinct ranges on both sides were identical: `[0, 224)` and
+   `[255.75, 256)` MiB. Every sector in those ranges appeared at least
+   once before the writes and at least twice afterwards.
+
+| Member | Read before first write pair (MiB) | Read afterwards (MiB) | Distinct across both (MiB) |
+| --- | ---: | ---: | ---: |
+| A | 378.504 | 773.211 | 224.250 |
+| B | 231.152 | 451.473 | 224.250 |
+
+The second interval includes verification and shutdown. QEMU counts
+requests, including guest readahead, not distinct Rust calls or physical
+device reads. Equal offsets do not imply equal contents or permission to
+reuse a prior validation. These measurements locate the main delay before
+attachment and establish repeated I/O, not its cost per function.
+
 ## Same-kernel recovery smoke on Linux 7.3.8
 
 Both arms booted the same x86-64 Linux 7.3.8 image with built-in ublk.
