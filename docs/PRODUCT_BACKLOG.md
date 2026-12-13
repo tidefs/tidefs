@@ -2816,6 +2816,12 @@ through rename and export. Verify that a missing or wrong-kind source refuses
 before any member writes. Filesystem and volume rename are in scope; resize,
 destruction, and live-owner mutation are not.
 
+**Taken — snajpagent 326b, offline volume resize source admission.**
+For `volume resize --devices`, refuse a missing or wrong-kind target before
+activating a writer, and keep the admitted members through a valid resize and
+export. Check exact member bytes on refusal and committed geometry on success.
+Mounted resize, mapped-tail protection, and rename remain separate.
+
 **Offline `pool set` holds the exact Pool claim through close and export.**
 The old setter reported success while another process held the claim. The
 Linux regression now refuses in that case on both a fresh and initialized
