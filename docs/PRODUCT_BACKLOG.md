@@ -3775,10 +3775,12 @@ root that failed authentication, and a competing claim left the member's
 bytes and modification time unchanged. The existing rooted and empty-Pool
 setter and the block-only property read still pass.
 
-**Taken — snajpagent 065d, unchanged offline Pool property updates.**
-Skip writable open and label activation when authenticated preflight finds
-that the requested local override is already in effect or already cleared.
-Keep first-time overrides, rooted and named admission, and live routing.
+**Unchanged offline Pool property updates stay read-only.** On Linux,
+repeating a stored override or clearing an absent override issued no
+member writes on a rooted singleton or a named-only mirror. Member bytes
+and modification times stayed unchanged. Setting a local value equal to
+the default still published the override, and clearing it still published.
+Authentication, the import claim, and the fresh-Pool bootstrap still apply.
 
 **Offline Pool property reads respect the import claim.** The previous
 `pool get --devices` could return a value while another process held the
