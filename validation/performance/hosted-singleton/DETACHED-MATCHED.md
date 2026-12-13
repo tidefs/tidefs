@@ -275,3 +275,35 @@ allocation tree, physical power-loss durability, or a tar speedup.
 | CLI | `acfcba7f0c72ce327244ab73366a54d20f4e0767f010be7c53f35f78cd7575c2` |
 | Build and six mounted cases | `31e74c1d7109f32dc3ce4934190c2ed3ff9cd6362c3087dcebc94f87849c98e7` |
 | Twenty closed Rocq theorems | `9142003af0ddfc667b3be918398301beda2b58ef86b659f73c468d6f1ff51d73` |
+
+## Stock tar and the buffered-close fallback
+
+On the 2,994-path source fixture, stock and inline detached mounts
+recovered all 2,483 files and 63,987,953 bytes after explicit file and
+directory sync and an owner kill. The first hosted run extracted the
+archive but returned `EBUSY` on `close(2)` during the later sync sweep.
+This trial could return a busy result from a speculative owner lookup
+before posting a transfer. The fix lets ordinary close decide the
+result when either pre-post lookup is busy. It does not retry an error
+from the provider or from a submitted transfer.
+
+The follow-up used the same binary for all arms, one sparse 2 GiB tmpfs
+member, and a 4,096-slot arena in the detached arms. Both hosted runs and
+both controls passed explicit sync, owner kill, and exact read-only
+reopen. The close fix addresses a false refusal; it does not speed up
+serial tar. These are diagnostic runs, not a paired timing qualification
+or a physical-media comparison with OpenZFS.
+
+| Arm in run order | Extract, s | Owner CPU during extract, s | Later file and directory sync, s |
+| --- | ---: | ---: | ---: |
+| Hosted detached | 7.152 | 4.595 | 1.600 |
+| Stock TideFS | 5.581 | 3.794 | 1.350 |
+| Inline detached | 5.681 | 3.850 | 1.512 |
+| Hosted detached | 6.533 | 4.388 | 1.602 |
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Initial run with hosted close refusal | `4d48c7489fe31f209223ce6113067910fe2ab6c1da3c467fcbab5951a403d36b` |
+| Runtime with close fallback | `6649667b0943c0d92f98e2a50142ef458b6bfe86` |
+| CLI with close fallback | `e8b92fda633e23a113d6f269676b5da3f85e78298dd46097bbaf62533aaa1f29` |
+| Build and four archive runs | `411ef669670598e80f2cdb8b71312459c7c671ba55098cee943f1a5e9f22be5b` |
