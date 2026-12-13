@@ -13745,6 +13745,12 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
+**Taken — snajpagent, price a shared host chunk codec handoff.**
+Try the split encoder on ordinary compressed FUSE writes from two Pool
+processes using one bounded private service. Check worker width, failure
+fallback and exact reopen. Measure the transport and validation cost;
+this trial does not park a live checkpoint or change default dispatch.
+
 **Prepare chunk payloads before binding their filesystem identity.**
 The encoder can choose stored bytes without an inode, version, or chunk
 index. Binding adds those fields and copies the stored bytes into the
