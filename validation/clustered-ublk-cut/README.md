@@ -606,6 +606,42 @@ the only host slot exclusively. The reader must report bypass and fetch
 all three probes over RXE. Both still require fresh voter contact and
 refuse in minority. See [host policy](../mounted-ram-admission/README.md).
 
+### Measure scan pressure on the default peer cache
+
+Run the fixture from `tidefs/tidefs@e80512111` on
+`experiment/default-peer-scan-pressure` with a fresh output directory for
+each arm. Use the unchanged FIFO binary from `tidefs/tidefs@f55ba6505`
+and the CLOCK binary from `tidefs/tidefs@d6f386678`.
+
+```text
+--rxe-root <rxe-root> --blocks 36 --member-mib 192 --warm-minority-read
+--reader-host-ram free --default-peer-scan
+```
+
+Leave the default 32-frame limit in place. Prime 16 blocks. Read block 1
+between groups of four scan reads over blocks 17–36. Then make block 36
+the recurring block and scan blocks 2–21. Time the 50 direct 4 KiB reads
+in the two sequences, excluding priming, warmup, and minority refusal.
+Check exact bytes and voter responses for each probe. Both builds made
+80 peer frame connections for the scans. FIFO made six more for the
+recurring blocks; CLOCK made none. Both refused the final warm block in
+minority without peer payload. This measures a single reader's mixed
+workload, not isolation between datasets or clients.
+
+| Trial on Linux `7.0.0-44-generic` | p95 (ms) | Reads/s | Log SHA-256 |
+| --- | ---: | ---: | --- |
+| 1 — FIFO | 178.807 | 8.225 | `758f87b486cad65a0d5f7103b9139c395c374bf57f9a01c1d789a43196e53987` |
+| 2 — CLOCK | 179.731 | 8.624 | `013f6379535bb954e49a9ca6b0795855297b2cd44d4fd1c0aa4a42b873ddb862` |
+| 3 — CLOCK | 185.575 | 8.335 | `e8ac2e7fc0417a7393f8670ca4d71b913dcf238e72c5f28c8697616ae24d1efc` |
+| 4 — FIFO | 180.015 | 8.356 | `691df38057bc63cdb188b14f9982ea42785d469134a801a3deb4edd733d5475b` |
+| 5 — FIFO | 173.461 | 8.929 | `7f066f39544c59a3dcbf210b76e3a423b22a7c5408a7269d5712aa042d5ab2b6` |
+| 6 — CLOCK | 171.555 | 9.019 | `0755a80b05eeafaca8d2f6b45150e34016456848c8f87e82834ce00b0424a3d0` |
+
+The throughput change is smaller than the control's run-to-run variation.
+This nested software RDMA test does not qualify performance against Ceph.
+The CLOCK implementation and its [focused checks](../../proofs/cluster-delegation/)
+are at `tidefs/tidefs@df91933ee`; the runtime remains experimental.
+
 ### Repeat the experimental cluster RAM timing
 
 Use the runtime from `tidefs/tidefs@3c2ee569d` and runner from

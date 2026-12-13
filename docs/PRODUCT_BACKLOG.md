@@ -41911,10 +41911,16 @@ with two frames admitted. Only the admitted reader skipped RXE on the
 warm probe. All still contacted voters and refused reads in minority.
 This does not change the frame cap or qualify latency or cluster-wide RAM.
 
-**Taken — Pool cache delivery:** measure scan pressure on the default
-32-frame managed ublk peer cache. Check a recurring block during a
-longer scan and after changing the working set, using exact direct
-reads and existing quorum checks. Do not change source or voter transport.
+**Not shipped — second chances for the default 32-frame peer cache.**
+On Linux ublk with software RDMA, FIFO fetched six extra frames for
+recurring blocks during two longer scans. In each of three paired runs,
+CLOCK eliminated those refills and kept the same 80 scan fetches, including
+after a change of recurring block. Both builds returned exact bytes,
+checked voters, and refused the final warm read in minority. Median
+throughput rose from 8.36 to 8.62 reads/s and p95 was essentially unchanged
+(178.8 vs. 179.7 ms). Control throughput varied by 6.9% from its median,
+above the 5% gate. This did not compare against Ceph or qualify a runtime
+change. See the [reproducer and measurements](../validation/clustered-ublk-cut/README.md#measure-scan-pressure-on-the-default-peer-cache).
 
 **Not shipped — protect a reused pair from a cold scan on Linux ublk.**
 With a two-frame reader cap, a one-off cold read evicted a hot pair under
