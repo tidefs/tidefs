@@ -3082,6 +3082,11 @@ requirement for filesystem and volume `seal-key` and `pool rotate-key`.
 Verify the registry and its documentation without changing dispatch, key
 storage, or mounted encryption support.
 
+**Taken — snajpagent 1c37, local `filesystem guest` admission entry.**
+Restore the full-feature command registry and the local-only guard for this
+existing virtiofs command. Verify refusal before Pool access; leave peer and
+RAM validation, the guest transport, and storage behavior unchanged.
+
 **FUSE startup has no detached passphrase verifier.** Neither `pool import`
 nor the selected-root fixture accepted passphrase or salt flags; only an
 unreachable code path and host-keystore tests did. The code and tests were
