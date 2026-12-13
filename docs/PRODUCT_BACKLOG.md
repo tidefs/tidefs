@@ -16324,6 +16324,10 @@ barrier cleared the target inode's markers but not the unrelated inode's.
 This does not park the production callback. Integrated Linux run log
 SHA-256: `b566bdf5eabc6fd6c65af4a64fa649f9681df976e3b376233654a92d8ea6da60`.
 
+**Taken — snajpagent, exercise adapter dirty ownership on mounted selector refusal.**
+Use the real synchronous FUSE callback and the existing Pool root-sync
+fault. Check the client error, preserved dirty cache, and reopen fence.
+
 **A clean `noatime` direct read can bypass the held Pool owner.**
 On a Linux file-backed singleton, the normal VFS engine returned all
 256 KiB through an already open read-only direct handle while the owner
