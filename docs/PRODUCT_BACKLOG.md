@@ -19272,6 +19272,10 @@ the retained member after a pathname replacement. Both label copies stayed
 unchanged; cold recovery verified the successor, sparse file and snapshot.
 The operator command and its failure reporting are not yet exposed.
 
+**Taken — snajpagent, expose one offline signed chunk move.**
+Wire `pool rebake` to the retained exported singleton. Test the command,
+including busy and wrong-key refusals, before claiming operator delivery.
+
 **With a busy peer, CPU locality traded aggregate bandwidth for foreground tail.**
 The [paced-reader comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-under-independent-read-load)
 moved only the foreground client. Across eight loaded pairs, sharing
