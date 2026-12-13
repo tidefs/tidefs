@@ -3239,9 +3239,15 @@ impl SharedPoolDatasetOwner {
             if let Some(read) = reader.prepare_initial_patch_manifest(base).ok().flatten() {
                 return Some(AdmissionManifest::Singleton(read));
             }
-            // Mirror admission is limited to a clean positioned overwrite.
-            if append || small || pending || base.size < u64::from(content_chunk_size())
-                || offset.checked_add(bytes.len() as u64).is_none_or(|end| end > base.size)
+            let grain = u64::from(content_chunk_size());
+            // The mirror append slice starts at a clean aligned EOF. This
+            // is only a speculative read; it does not reserve the offset.
+            if small || pending || base.size < grain
+                || if append {
+                    base.size % grain != 0 || base.size.checked_add(bytes.len() as u64).is_none()
+                } else {
+                    offset.checked_add(bytes.len() as u64).is_none_or(|end| end > base.size)
+                }
             {
                 return None;
             }
@@ -3263,6 +3269,12 @@ impl SharedPoolDatasetOwner {
             result.ok().flatten().filter(|manifest| {
                 if mirror && (owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode)) {
                     return false;
+                }
+                if mirror && append {
+                    let Ok(record) = owner.inode(inode) else { return false; };
+                    return Self::plain_member_file(&owner, &record)
+                        && matches!(owner.mounted_content_reader().current_patch_layout(inode, &record, manifest),
+                            Some(ContentLayout::Chunked(layout)) if record.size % u64::from(layout.chunk_size) == 0);
                 }
                 if !small {
                     return true;

@@ -775,6 +775,20 @@ Theorem mirror_overwrite_drops_stale_layout {A : Type}
   mirror_overwrite_layout drained first payload last false file layout = None.
 Proof. unfold mirror_overwrite_layout. now rewrite andb_false_r. Qed.
 
+(* The detached manifest is only a layout hint, never a reserved append
+   offset. Only a fresh clean layout with its own aligned EOF can be reused. *)
+Definition mirror_append_admission {A : Type}
+    (live_eof : nat) clean current aligned (layout : option A) :=
+  (live_eof, if clean && current && aligned then layout else None).
+
+Theorem mirror_append_uses_live_eof {A : Type} eof clean current aligned (layout : option A) :
+  fst (mirror_append_admission eof clean current aligned layout) = eof.
+Proof. reflexivity. Qed.
+
+Theorem mirror_append_drops_changed_predecessor {A : Type} eof clean aligned (layout : option A) :
+  mirror_append_admission eof clean false aligned layout = (eof, None).
+Proof. now destruct clean. Qed.
+
 (* An inherited layout can accompany a whole-chunk replacement only.
    Revalidate the dirty image and manifest independently. A prepared
    encoding is not the selected checkpoint or an fsync acknowledgement. *)
