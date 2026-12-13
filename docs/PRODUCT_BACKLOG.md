@@ -3089,6 +3089,12 @@ without rows under another claim or a wrong key, and the exact persisted
 `posix_acl` row after release. Both member images and their modification times
 stayed unchanged. The live listing test also passed; strategy writes are unchanged.
 
+**Taken — snajpagent 065d, offline named filesystem strategy listing.**
+`filesystem set-strategy --list --devices` reads the selected named
+filesystem's authenticated flags under the retained read-only claim.
+Verify distinct flags on siblings and no member writes. Keep live routing
+and offline strategy edits unchanged.
+
 **Dataset key sealing requires a live Pool owner.** The previous
 explicit-device `filesystem seal-key` and `volume seal-key` commands reported
 success after writing a separate host keystore; the selected member did not
