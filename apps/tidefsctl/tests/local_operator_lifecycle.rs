@@ -3939,13 +3939,13 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
     use tidefs_types_pool_label_core::{
         decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
         decode_topology_roster_v1, encode_label_with_all_extensions, seal_label_with_all_extensions,
-        POOL_LABEL_SIZE,
+        features, POOL_LABEL_SIZE,
     };
 
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "live-label-features");
     json(pool.create().arg("--no-mount"));
-    let altered = work.path().join("member-with-unknown-feature.img");
+    let altered = work.path().join("member-with-refused-feature.img");
     // Keep the live owner's actual member untouched. Supply a separate member
     // image with the same Pool identity and checksummed feature bits.
     fs::copy(&pool.member, &altered).unwrap();
@@ -3971,7 +3971,13 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
     let synced = b"live owner remains readable";
     fs::write(&payload, synced).unwrap();
     File::open(&payload).unwrap().sync_all().unwrap();
-    for (incompat, ro_compat, compat) in [(1 << 63, 0, 0), (0, 1 << 63, 0), (0, 0, 1 << 63)] {
+    let unknown = "unsupported feature flags 0x8000000000000000";
+    for (incompat, ro_compat, compat, reason) in [
+        (1 << 63, 0, 0, unknown),
+        (0, 1 << 63, 0, unknown),
+        (0, 0, 1 << 63, unknown),
+        (features::ENCRYPTION_INCOMPAT, 0, 0, "device-level encryption is not supported on mounted filesystems"),
+    ] {
         let mut label = decode_label(&original).unwrap();
         label.features_incompat |= incompat;
         label.features_ro_compat |= ro_compat;
@@ -3984,12 +3990,12 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
         }
         file.sync_all().unwrap();
         let output = import(&altered).arg("--json").output().unwrap();
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(output.status.code(), Some(1), "expected {reason}: {output:?}");
         assert!(output.stderr.is_empty(), "{output:?}");
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["ok"], false, "{report}");
         assert!(report.get("pid").is_none() && report.get("already_owned").is_none());
-        assert!(report["error"].as_str().unwrap().contains("unsupported feature flags 0x8000000000000000"), "{report}");
+        assert!(report["error"].as_str().unwrap().contains(reason), "{report}");
         let mut found = vec![0; POOL_LABEL_SIZE];
         for offset in offsets {
             file.read_exact_at(&mut found, offset).unwrap();
