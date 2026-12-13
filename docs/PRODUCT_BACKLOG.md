@@ -4608,10 +4608,13 @@ The regression verified unchanged member copies and import claim, refusal of
 mixed lifecycle records after export, and that agreeing members still reach
 the live owner. This verifies routing and refusal, not successful ublk attach.
 
-**Taken — snajpagent deeb, requested Pool name through standalone block admission.**
-Bind the requested name alongside the UUID through fresh and recovery carrier
-import. Refuse a same-UUID relabeled member before runtime open or label
-activation. Live-owner routing and other import callers are separate.
+**Standalone block admission checks the requested Pool name and UUID.**
+On Linux, the baseline importer accepted a same-UUID member relabeled after
+discovery. The carrier now checks the name both during discovery and on the
+opened members, before runtime access or label activation. The regression
+verified unchanged member bytes, release of a refused fresh claim, and
+continued exclusion after a refused takeover. Live routing is unchanged.
+The name-change regression exercises import admission, not ublk I/O.
 
 **Ordinary block attach refuses explicit members with encrypted labels.**
 On Linux, a selected label advertising device-level encryption previously
