@@ -28,6 +28,26 @@ fn report(output: Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+fn status_refusal(output: Output) -> String {
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let value: Value = serde_json::from_slice(&output.stdout).expect("JSON status refusal");
+    let error = value["error"].as_str().unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "ok": false,
+            "command": "pool",
+            "operation": "status",
+            "pool_name": POOL,
+            "pool_uuid": null,
+            "source:status": "source:unsupported-or-offline",
+            "error": error,
+        })
+    );
+    error.to_owned()
+}
+
 fn metadata_leaf(kind: u16, count: u16, stride: u16) -> Vec<u8> {
     let mut bytes = vec![0; 24];
     bytes[..8].copy_from_slice(b"TIDELEAF");
@@ -155,13 +175,8 @@ fn create_publishes_a_reopenable_genesis_and_never_reformats_a_member() {
     let checksum = blake3::hash(&image[primary..end]);
     image[end..end + 32].copy_from_slice(checksum.as_bytes());
     fs::write(&path, &image).unwrap();
-    let invalid = run(&status_args);
-    assert!(!invalid.status.success(), "{invalid:?}");
-    assert!(invalid.stdout.is_empty(), "{invalid:?}");
-    assert!(
-        String::from_utf8_lossy(&invalid.stderr).contains("InvalidRoot"),
-        "{invalid:?}"
-    );
+    let error = status_refusal(run(&status_args));
+    assert!(error.contains("InvalidRoot"), "{error}");
     assert_eq!(fs::read(&path).unwrap(), image);
 }
 
@@ -205,15 +220,8 @@ fn status_names_the_broken_retained_root_link() {
 
     let above_tip = (tip + 1).to_string();
     let above_tip_status = [&status[..], &["--minimum-generation", &above_tip]].concat();
-    let stale = run(&above_tip_status);
-    assert!(
-        !stale.status.success() && stale.stdout.is_empty(),
-        "{stale:?}"
-    );
-    assert!(
-        String::from_utf8_lossy(&stale.stderr).contains("RootBelowFloor"),
-        "{stale:?}"
-    );
+    let error = status_refusal(run(&above_tip_status));
+    assert!(error.contains("RootBelowFloor"), "{error}");
 
     // Both copies are canonical and agree. Change only the digest of the
     // unchanged lifecycle frame; its older logical revision is not an edit.
@@ -234,12 +242,7 @@ fn status_names_the_broken_retained_root_link() {
     }
     fs::write(&path, &image).unwrap();
     for args in [&status, &above_tip_status] {
-        let refused = run(args);
-        assert!(
-            !refused.status.success() && refused.stdout.is_empty(),
-            "{refused:?}"
-        );
-        let error = String::from_utf8_lossy(&refused.stderr);
+        let error = status_refusal(run(args));
         assert!(
             error.contains(&format!(
                 "retained root generation {tip} does not follow generation {}",
@@ -313,11 +316,7 @@ fn status_names_a_noncanonical_allocator_suffix() {
                 blake3::Hash::from_bytes(stamp.digest).to_hex().as_str()
             );
         } else {
-            assert!(
-                !status.status.success() && status.stdout.is_empty(),
-                "{status:?}"
-            );
-            let error = String::from_utf8_lossy(&status.stderr);
+            let error = status_refusal(status);
             assert!(
                 error.contains(&format!(
                     "generation 1 has invalid allocator suffix at byte {start} with length {bytes}"
@@ -423,11 +422,7 @@ fn status_distinguishes_an_abandoned_slot_from_a_new_append() {
             ],
         );
         if carry_abandoned {
-            assert!(
-                !status.status.success() && status.stdout.is_empty(),
-                "{status:?}"
-            );
-            let error = String::from_utf8_lossy(&status.stderr);
+            let error = status_refusal(status);
             let offset = abandoned.offset;
             assert!(error.contains(&format!("generation 2 references unretained byte {offset} below the previous allocator frontier {previous}")), "{error}");
         } else {
@@ -559,11 +554,7 @@ fn status_checks_the_full_binding_of_a_shared_slot() {
             ],
         );
         if let Some(generation) = conflict_generation {
-            assert!(
-                !status.status.success() && status.stdout.is_empty(),
-                "{status:?}"
-            );
-            let error = String::from_utf8_lossy(&status.stderr).into_owned();
+            let error = status_refusal(status);
             if !error.contains(&format!(
                 "generation {generation} conflicts with the retained binding at byte {}",
                 map.offset
@@ -690,11 +681,7 @@ fn status_distinguishes_relocation_from_rebinding_a_frame_key() {
             ],
         );
         if conflict {
-            assert!(
-                !status.status.success() && status.stdout.is_empty(),
-                "{status:?}"
-            );
-            let error = String::from_utf8_lossy(&status.stderr);
+            let error = status_refusal(status);
             assert!(
                 error.contains(&format!(
                     "generation 2 has conflicting contents for frame revision 1 at byte {}",
@@ -817,7 +804,7 @@ fn offline_dataset_creation_checks_admission_before_takeover() {
     assert!(plain.status.success());
     let text = String::from_utf8(plain.stdout).unwrap();
     assert!(text.contains("Datasets: 2"));
-    assert!(text.contains(&format!("volume {}: 8192 logical bytes", "dd".repeat(16))));
+    assert!(text.contains(&format!("volume {}: 8 KiB logical", "dd".repeat(16))));
     assert!(text.contains(&format!("filesystem {}", "ff".repeat(16))));
 
     // Corrupt only the volume's own metadata frame. Both root descriptors and
@@ -848,8 +835,13 @@ fn offline_dataset_creation_checks_admission_before_takeover() {
             ],
         ]
         .concat());
-        assert!(!output.status.success() && output.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("DigestMismatch"));
+        let error = if opts.contains(&"--json") {
+            status_refusal(output)
+        } else {
+            assert!(!output.status.success() && output.stdout.is_empty(), "{output:?}");
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert!(error.contains("DigestMismatch"), "{error}");
     }
 }
 
@@ -1031,7 +1023,10 @@ fn offline_status_confirms_the_selected_tip_not_just_its_generation() {
         );
     };
     // Same generation, member identity, inventory and free space; different data.
-    refuse(status("right", &exact), "RootDigestMismatch");
+    let error = status_refusal(status("right", &exact));
+    assert!(error.contains("RootDigestMismatch"), "{error}");
+    let error = status_refusal(status("missing", &["--json"]));
+    assert!(error.contains("No such file"), "{error}");
     // A surviving older descriptor is not a request for a historical report.
     let previous = blake3::Hash::from_bytes(retained.digest).to_hex();
     refuse(
@@ -1191,11 +1186,11 @@ fn inspect_torn_append_space_without_taking_ownership() {
                 "post_takeover_append_bytes": expected,
             })
         );
-        let plain = cli(dir.path(), &[&args[..], &["--check-append-space"]].concat());
+        let plain = cli(dir.path(), &[&args[..], &["--check-append-space", "--units=raw"]].concat());
         assert!(plain.status.success());
         let msg = expected.map_or_else(
             || "No room for the takeover allocator".to_owned(),
-            |n| format!("Append space after takeover: {n} bytes"),
+            |n| format!("Append space after takeover: {n} (space check only)"),
         );
         assert!(String::from_utf8_lossy(&plain.stdout).contains(&msg));
         assert_eq!(before, fs::read(&path).unwrap());
@@ -1427,12 +1422,7 @@ fn status_distinguishes_blank_torn_and_whole_first_use_labels() {
                 );
             }
             Err(e) => {
-                assert!(!output.status.success());
-                assert!(
-                    output.stdout.is_empty(),
-                    "a refused root has no status report"
-                );
-                let diagnostic = String::from_utf8_lossy(&output.stderr);
+                let diagnostic = status_refusal(output);
                 assert!(diagnostic.contains(e), "expected {e}: {diagnostic}");
             }
         }
@@ -1567,7 +1557,7 @@ fn offline_volume_status_counts_only_current_mapped_logical_bytes() {
     assert!(plain.status.success());
     assert!(String::from_utf8(plain.stdout)
         .unwrap()
-        .contains("12288 logical bytes (4224 mapped, 8064 holes)"));
+        .contains("12 KiB logical (4.1 KiB mapped, 7.9 KiB holes)"));
     assert!(before == fs::read(&path).unwrap());
 
     // Counts describe authenticated contents, not merely map-row headers.
@@ -1587,8 +1577,13 @@ fn offline_volume_status_counts_only_current_mapped_logical_bytes() {
     let damaged = fs::read(&path).unwrap();
     for suffix in [&[][..], &["--json"][..]] {
         let out = cli(t.path(), &[&args[..], suffix].concat());
-        assert!(!out.status.success() && out.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&out.stderr).contains("DigestMismatch"));
+        let error = if suffix.is_empty() {
+            assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+            String::from_utf8(out.stderr).unwrap()
+        } else {
+            status_refusal(out)
+        };
+        assert!(error.contains("DigestMismatch"), "{error}");
     }
     assert!(damaged == fs::read(&path).unwrap());
 }
@@ -1851,8 +1846,8 @@ fn descriptor_repair_preserves_the_tip_and_refuses_unverified_sources() {
         .unwrap();
     corrupt[pos] ^= 1;
     fs::write(&path, &corrupt).unwrap();
-    let invalid = status(true);
-    assert!(!invalid.status.success() && invalid.stdout.is_empty());
+    let error = status_refusal(status(true));
+    assert!(error.contains("DigestMismatch"), "{error}");
     refused(&digest, "DigestMismatch", &corrupt);
 
     // First repair the tip's primary; Linux then refuses the predecessor's
