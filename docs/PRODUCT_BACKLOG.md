@@ -30972,6 +30972,27 @@ Evidence SHA-256 (on / off):
 `460b0bde8932711a35c87b4173d066c7596a7d3d9015fe5e648329e233560903` /
 `d39d2a90d309bc4cdd158b37d852c0da8fb3aad0dd1563b541e925f65fdda66b`.
 
+The private successor now carries reuse eligibility in the authenticated
+placement selector instead of recovering it from an in-memory flag. On
+Linux loop, both profiles kept the same 61-file cohort through the sixth
+refill, which used a fresh writable owner after a kill. The seventh pass
+had 154 Strict and 161 Writeback synced block writes overlapping `cp`.
+The second owner kill recovered exact file, attribute, and volume bytes;
+read-only import left the member unchanged. The fixture materialized one
+of the two deterministic source cohorts at a time to fit the QA VM.
+
+A separate test on the same CLI stopped the mounted owner before its
+first promoting normal selector write. The two normal copies stayed at
+generation 34 with reuse disabled; only the prepared witness was at 35.
+Both profiles reopened read-only without changing media. A fresh writable
+owner settled all three copies back at 34 and returned the exact 8 MiB
+volume and retained filesystem guard. This cut does not verify each file
+in the interrupted copy or simulate physical power loss. The retirement
+eligibility threshold and private encoding are not enabled in the product.
+Evidence SHA-256 (refill / prepared witness cut):
+`eaf30104958e7c6778239d20120ffd8d3e41afb7c4bdec3d85284411ebbfeccd` /
+`4defe72e3379b895d3dcee865ae8c68cd5187c6d8e7b257a4172b9add457f941`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
