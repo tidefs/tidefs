@@ -32,12 +32,19 @@ FLUSH = {'mounted': 'flush_mounted_volume', 'inner': 'flush_inner17ha1f8952703de
 FLUSH_PARENT = {'mounted': None, 'inner': 'mounted', 'shared': 'inner',
                 'prepare': 'shared', 'select': 'shared', 'verify': 'select',
                 'receipt': 'select', 'sync': 'select'}
+# Both versions of the seal closure have the same linker name in this ELF.
+# The caller uses one for the scoped pair and the other for serial fallback.
+PREPARE = {'pair': 'run_direct_mirror_member_pair17h689de89c362870d4E',
+           'member': (0x1107bf0, 0x1213270),
+           'witness': 'sync_raw_checkpoint_with_receipt_witness',
+           'strict': 'sync_raw_checkpoint_with_reclaim_and_receipt_witness',
+           'prefix': r'load_prepublication_readback17h17582c386cdeabeeE\.llvm\.1443978062441104289'}
 EVENT = re.compile(r'^\s*.+?-(\d+)\s+\[\d+\]\s+\S+\s+(\d+)\.(\d{6}):\s+'
                    r'([a-z]+)_(in|out): ')
 
 
-def probe_offsets(binary, phases=False, flush=False):
-    names = FLUSH if flush else BASE | PHASES if phases else BASE
+def probe_offsets(binary, phases=False, flush=False, prepare=False):
+    names = FLUSH | PREPARE if prepare else FLUSH if flush else BASE | PHASES if phases else BASE
     symbols = sp.check_output(['nm', '--defined-only', str(binary)], text=True, timeout=30)
     headers = sp.check_output(['readelf', '-Wl', str(binary)], text=True, timeout=15)
     loads = [line.split() for line in headers.splitlines() if line.startswith('  LOAD')]
@@ -45,13 +52,24 @@ def probe_offsets(binary, phases=False, flush=False):
                   for row in loads if 'E' in row[6:-1]]
     offsets = []
     for event, name in names.items():
-        if '17h' not in name:
-            name = rf'{len(name)}{name}17h[0-9a-f]{{16}}E'
-        pattern = rf'^([0-9a-f]+) [tT] \S*{name}$'
-        (address,) = map(lambda value: int(value, 16), re.findall(pattern, symbols, re.M))
-        (offset,) = [off + address - base for off, base, size in executable
-                     if base <= address < base + size]
-        offsets.append(f'{event} {offset:#x}\n')
+        if isinstance(name, tuple):
+            symbols_found = {int(value, 16) for value in re.findall(
+                r'^([0-9a-f]+) [tT] \S+prepare_shared_checkpoint28_\S+closure\S+$', symbols, re.M)}
+            if set(name) != symbols_found:
+                raise RuntimeError('installed seal closure addresses changed')
+            addresses = name
+        else:
+            if '17h' not in name:
+                name = rf'{len(name)}{name}17h[0-9a-f]{{16}}E'
+            pattern = rf'^([0-9a-f]+) [tT] \S*{name}$'
+            (address,) = map(lambda value: int(value, 16), re.findall(pattern, symbols, re.M))
+            addresses = (address,)
+        for index, address in enumerate(addresses):
+            (offset,) = [off + address - base for off, base, size in executable
+                         if base <= address < base + size]
+            # Keep both exact call frames distinguishable in tracefs.
+            label = f'{event}{"ab"[index]}' if len(addresses) == 2 else event
+            offsets.append(f'{label} {offset:#x}\n')
     return ''.join(offsets)
 
 
@@ -158,8 +176,9 @@ def read_trace(path, rows, summary, phases=False):
     return result
 
 
-def read_flush_trace(path, rows):
-    trace = unpack_trace(path, 8, 48)
+def read_flush_trace(path, rows, prepare=False):
+    trace = unpack_trace(path, 24 if prepare else 8, 120 if prepare else 48)
+    prepare_names = (PREPARE.keys() - {'member'}) | {'membera', 'memberb'} if prepare else set()
     (cut,) = (int(row.split()[3]) for row in rows if row.startswith('M2:mixed-file-sync '))
     ((count, start, end, _, _),) = (tuple(map(int, row.split()[1:])) for row in rows
                                     if row.startswith('M2:mixed-volume-sync '))
@@ -176,7 +195,7 @@ def read_flush_trace(path, rows):
             windows.append(tuple(map(int, match.groups())))
             continue
         match = EVENT.match(row)
-        if windows or not match or match[4] not in FLUSH:
+        if windows or not match or match[4] not in FLUSH.keys() | prepare_names:
             raise RuntimeError(f'unexpected mounted flush trace record: {row}')
         thread, seconds, micros, event, edge = match.groups()
         tick = int(seconds) * 1_000_000_000 + int(micros) * 1000
@@ -196,8 +215,9 @@ def read_flush_trace(path, rows):
     current = 0
     lower = upper = 0
     previous = 0
+    prepare_frames = []
     for thread, tick, name, edge in events:
-        if thread != tid:
+        if thread != tid or name in prepare_names:
             continue
         if tick < previous:
             raise RuntimeError('unordered mounted flush worker events')
@@ -229,6 +249,8 @@ def read_flush_trace(path, rows):
                 raise RuntimeError(f'mismatched mounted flush return: {begun} -> {name}')
             if scoped:
                 totals[name] += max(0, tick - max(lower, begin))
+                if prepare and name == 'prepare':
+                    prepare_frames.append((begin, tick, lower))
             if name == 'mounted':
                 current += 1
         elif name == 'mounted':
@@ -244,5 +266,86 @@ def read_flush_trace(path, rows):
                  receipt=totals['receipt'], full_sync=totals['sync'])
     if min(parts.values()) < 0 or sum(parts.values()) != tail_sync or not totals['mounted']:
         raise RuntimeError('mounted flush phases do not partition the client time')
-    return dict(mounted_flush_calls=current, mounted_flush_tail_calls=calls,
-                mounted_flush_tail_exclusive_ms={name: ns / 1e6 for name, ns in parts.items()})
+    result = dict(mounted_flush_calls=current, mounted_flush_tail_calls=calls,
+                  mounted_flush_tail_exclusive_ms={name: ns / 1e6 for name, ns in parts.items()})
+    if prepare:
+        result.update(read_prepare_frames(events, tid, prepare_frames, totals['prepare']))
+    return result
+
+
+def read_prepare_frames(events, owner, frames, prepare_total):
+    # Pair entries with returns per task first: a mirror worker need not run
+    # on the owner's CPU, and both seals may be active at the same time.
+    leaves = {'witness', 'strict', 'prefix'}
+    members = {'membera', 'memberb'}
+    open_calls, completed = {}, []
+    for thread, tick, name, edge in events:
+        if name not in leaves | members | {'pair'}:
+            continue
+        key = thread, name
+        if edge == 'in':
+            if key in open_calls:
+                raise RuntimeError(f'reentered mirror preparation probe: {key}')
+            open_calls[key] = tick
+        else:
+            start = open_calls.pop(key, None)
+            if start is None or start > tick:
+                raise RuntimeError(f'unmatched mirror preparation probe: {key}')
+            completed.append((start, tick, thread, name))
+    if open_calls:
+        raise RuntimeError('missing mirror preparation returns')
+    completed.sort()
+    position = 0
+    pair_total = seal_total = prefix_total = barrier_total = pair_count = concurrent = 0
+
+    def elapsed(spans, cut):
+        # Exactly two spans for paired work; one is used for the owner frame.
+        first, *second = sorted((a, b) for a, b, _, _ in spans)
+        if not second:
+            return max(0, first[1] - max(cut, first[0]))
+        ((c, d),) = second
+        a, b = first
+        if b < c:
+            return max(0, b - max(cut, a)) + max(0, d - max(cut, c))
+        return max(0, max(b, d) - max(cut, a))
+
+    for begin, end, lower in frames:
+        while position < len(completed) and completed[position][0] < begin:
+            position += 1
+        start = position
+        while position < len(completed) and completed[position][0] <= end:
+            position += 1
+        # When adjacent trace ticks round to the same microsecond a following
+        # frame can begin at this exit. Its nonempty calls belong there.
+        frame = [v for v in completed[start:position] if v[1] <= end]
+        position = start + sum(v[0] < end for v in completed[start:position])
+        if len(pairs := [v for v in frame if v[2:] == (owner, 'pair')]) != 1:
+            raise RuntimeError('mounted direct mirror prepare needs one joined pair')
+        ((lo, hi, _, _),) = pairs
+        seals = [v for v in frame if v[3] in members and lo <= v[0] <= v[1] <= hi]
+        if (len(seals) != 2 or not any(v[2] == owner for v in seals)
+                or sum(v[3] in members and v[2] == owner for v in frame)
+                != sum(v[2] == owner for v in seals)):
+            raise RuntimeError('mounted joined prepare needs both member seals')
+        matched = {name: [] for name in ('barrier', 'prefix')}
+        for a, b, task, _ in seals:
+            owned = [v for v in frame if v[2] == task and v[3] in leaves and a <= v[0] and v[1] <= b]
+            owned.sort()
+            if len(owned) != 2 or owned[0][3] not in ('witness', 'strict') or owned[1][3] != 'prefix' or owned[0][1] > owned[1][0]:
+                raise RuntimeError(f'mirror seal did not complete barrier then prefix: {owned}')
+            matched['barrier'].append(owned[0])
+            matched['prefix'].append(owned[1])
+        if hi > lower:
+            pair_count += 1
+            concurrent += int(seals[0][2] != seals[1][2])
+        pair_total += elapsed(pairs, lower)
+        seal_total += elapsed(seals, lower)
+        barrier_total += elapsed(matched['barrier'], lower)
+        prefix_total += elapsed(matched['prefix'], lower)
+    if not pair_count or not 0 < seal_total <= pair_total <= prepare_total:
+        raise RuntimeError('joined readback union exceeds the owner preparation frame')
+    return dict(mounted_prepare_pairs=pair_count, mounted_prepare_off_owner_pairs=concurrent,
+                mounted_prepare_tail_ms={name: ns / 1e6 for name, ns in
+                    dict(before_after_pair=prepare_total-pair_total, pair=pair_total,
+                         pair_outside_seals=pair_total-seal_total, seal_union=seal_total,
+                         barrier_routine_union=barrier_total, prefix_readback_union=prefix_total).items()})

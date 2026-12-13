@@ -11,6 +11,7 @@ case "$1" in
         kib=8192
         [ "$(wc -l </mounted-write-offsets)" -eq 2 ] || kib=16384
         [ ! -f /mounted-flush-phases ] || kib=32768
+        [ ! -f /mounted-prepare-phases ] || kib=65536
         echo "$kib" >"$t/buffer_size_kb"
         echo 0 >"$t/events/enable"
         : >"$t/uprobe_events"

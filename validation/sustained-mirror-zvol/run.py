@@ -54,9 +54,11 @@ def stage(opts, power, dst):
             files[HERE / 'mounted-write-trace'] = 'mounted-write-trace'
             trace = runpy.run_path(str(HERE / 'mounted-write-trace.py'))
             (root / 'mounted-write-offsets').write_text(trace['probe_offsets'](
-                opts.cli, opts.mounted_checkpoint_phases, opts.mounted_flush_phases))
-            if opts.mounted_flush_phases:
+                opts.cli, opts.mounted_checkpoint_phases, opts.mounted_flush_phases, opts.mounted_prepare_phases))
+            if opts.mounted_flush_phases or opts.mounted_prepare_phases:
                 (root / 'mounted-flush-phases').touch()
+            if opts.mounted_prepare_phases:
+                (root / 'mounted-prepare-phases').touch()
         for binary in binaries:
             for path in power['elf_runtime_paths'](binary):
                 target = path.relative_to('/')
@@ -119,8 +121,8 @@ def measure(opts, power, dst, arm, run):
         writes = boot('write', 1500, expect=markers)
         cold = boot('reopen', 240, expect=('M2:mixed-sustained-cold-exact',))
         result = dict(arm=arm, trial=run, **power['report_mixed_sync'](writes, cold))
-        if opts.mounted_flush_phases:
-            result.update(trace['read_flush_trace'](capture, writes))
+        if opts.mounted_flush_phases or opts.mounted_prepare_phases:
+            result.update(trace['read_flush_trace'](capture, writes, opts.mounted_prepare_phases))
         elif trace:
             result.update(trace['read_trace'](capture, writes, result, opts.mounted_checkpoint_phases))
     else:
@@ -207,6 +209,8 @@ def main():
     phases = parser.add_mutually_exclusive_group()
     phases.add_argument('--mounted-flush-phases', action='store_true',
                         help='attribute volume fsync on the installed 6c4eb1c3d build')
+    phases.add_argument('--mounted-prepare-phases', action='store_true',
+                        help='attribute both member seals on the installed 6c4eb1c3d build')
     phases.add_argument('--mounted-checkpoint-phases', action='store_true',
                         help='attribute checkpoint subphases on the recorded 29a174f2f build')
     opts = parser.parse_args()
@@ -214,10 +218,10 @@ def main():
         trace = runpy.run_path(str(HERE / 'mounted-write-trace.py'))
         if not opts.mounted_write_trace or opts.cli_sha256 != trace['PHASE_CLI']:
             parser.error('--mounted-checkpoint-phases requires --mounted-write-trace and its recorded CLI')
-    if opts.mounted_flush_phases:
+    if opts.mounted_flush_phases or opts.mounted_prepare_phases:
         trace = runpy.run_path(str(HERE / 'mounted-write-trace.py'))
         if not opts.mounted_write_trace or (opts.revision, opts.cli_sha256) != trace['FLUSH_INSTALL']:
-            parser.error('--mounted-flush-phases requires --mounted-write-trace and its recorded install')
+            parser.error('mounted flush and prepare phases require --mounted-write-trace and the recorded install')
     if opts.mounted_write_trace and opts.profile != 'mixed':
         parser.error('--mounted-write-trace needs --profile mixed')
     if (opts.profile == 'mixed') != bool(opts.zvol_id) or (opts.profile == 'mixed' and opts.phase_breakdown):
