@@ -1960,13 +1960,14 @@ pub struct PendingCanonicalRootSelection {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PoolOpenMode {
     Writable,
+    OfflineRebake,
     ReadOnlyExisting,
     MountAccessProbe,
     StandaloneVolumeProbe,
     MissingMemberRebuild,
 }
 
-/// Open an existing Pool under a standalone volume carrier's import claim.
+/// Open an existing Pool on members retained under an import claim.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AdmittedVolumeOpen {
     /// Resolve access before permitting the writer's recovery.
@@ -1975,6 +1976,8 @@ pub enum AdmittedVolumeOpen {
     ReadOnly,
     /// Recover and serve an admitted writable volume.
     Writable,
+    /// Open an exported raw singleton without startup writeback.
+    OfflineRebake,
 }
 
 /// One exact open raw member and its selected label bytes from import.
@@ -1987,11 +1990,11 @@ pub struct AdmittedVolumeMember {
 
 impl PoolOpenMode {
     const fn has_read_only_namespace(self) -> bool {
-        !matches!(self, Self::Writable)
+        !matches!(self, Self::Writable | Self::OfflineRebake)
     }
 
     const fn opens_writable_devices(self) -> bool {
-        matches!(self, Self::Writable | Self::MissingMemberRebuild)
+        matches!(self, Self::Writable | Self::OfflineRebake | Self::MissingMemberRebuild)
     }
 }
 
@@ -2618,6 +2621,7 @@ pub struct Pool {
     /// Allow strict lifecycle reads of a complete standalone roster without
     /// granting that probe any mutation capability.
     standalone_volume_probe: bool,
+    offline_rebake: bool,
     /// Whether one explicit missing-member rebuild may arm raw mutation.
     missing_member_rebuild_only: bool,
     /// Scoped mutation capability held only by the live rebuild command.
@@ -4527,6 +4531,7 @@ impl Pool {
             #[cfg(target_os = "linux")]
             named_packs: None,
             standalone_volume_probe: false,
+            offline_rebake: false,
             missing_member_rebuild_only: false,
             missing_member_rebuild_active: false,
             classes,
@@ -4681,6 +4686,7 @@ impl Pool {
             AdmittedVolumeOpen::VolumeProbe => PoolOpenMode::StandaloneVolumeProbe,
             AdmittedVolumeOpen::ReadOnly => PoolOpenMode::ReadOnlyExisting,
             AdmittedVolumeOpen::Writable => PoolOpenMode::Writable,
+            AdmittedVolumeOpen::OfflineRebake => PoolOpenMode::OfflineRebake,
         };
         Self::open_with_mode(config, properties, options, mode, Some(members))
     }
@@ -5006,6 +5012,9 @@ impl Pool {
                 label_is_encrypted = true;
             }
 
+            if mode == PoolOpenMode::OfflineRebake && label.pool_state != PoolState::Exported {
+                return Err(StoreError::InvalidOptions { reason: "offline rebake requires an exported Pool" });
+            }
             if !label.pool_state.is_importable() {
                 return Err(StoreError::InvalidOptions {
                     reason: "pool state is not importable",
@@ -5237,7 +5246,7 @@ impl Pool {
                 device_guid: *device_guid,
             })
             .collect();
-        let mut held = if mode == PoolOpenMode::Writable {
+        let mut held = if matches!(mode, PoolOpenMode::Writable | PoolOpenMode::OfflineRebake) {
             if let Some(mut files) = admitted_files.take() {
                 config.devices.iter().map(|config| {
                     files.remove(&config.path).map(Some).ok_or(StoreError::InvalidOptions {
@@ -5268,7 +5277,7 @@ impl Pool {
         // its original handle. Existing block Store replay does not write,
         // and a singleton cannot repair a split receipt ceiling. Keep the
         // separate preflight on other carriers, including path-based opens.
-        let held_plain_singleton = mode == PoolOpenMode::Writable
+        let held_plain_singleton = matches!(mode, PoolOpenMode::Writable | PoolOpenMode::OfflineRebake)
             && admitted_volume
             && !locked
             && !label_is_encrypted
@@ -5281,6 +5290,15 @@ impl Pool {
             && matches!(config.devices.as_slice(), [member]
                 if member.class == DeviceClass::Data
                     && member.encryption.is_none() && member.compression.is_none());
+        if mode == PoolOpenMode::OfflineRebake
+            && (!cfg!(target_os = "linux") || !held_plain_singleton
+                || saved_features_ro_compat != 0
+                || saved_features_incompat & features::DEVICE_ADMIN_OFFLINE_INCOMPAT != 0)
+        {
+            return Err(StoreError::InvalidOptions {
+                reason: "offline rebake requires a plain, settled, retained raw singleton",
+            });
+        }
         let preflight_ceiling = if mode.opens_writable_devices() && !held_plain_singleton {
             let preflight_devices =
                 open_devices_preflight_existing(&config, options, &identities, &held)?;
@@ -5296,7 +5314,7 @@ impl Pool {
         let classes: Vec<DeviceClass> = config.devices.iter().map(|vc| vc.class).collect();
         let class_map = build_class_map(&classes);
         let mut devices = match mode {
-            PoolOpenMode::Writable | PoolOpenMode::MissingMemberRebuild => {
+            PoolOpenMode::Writable | PoolOpenMode::OfflineRebake | PoolOpenMode::MissingMemberRebuild => {
                 open_devices_existing(&config, options, &identities, &mut held)?
             }
             PoolOpenMode::ReadOnlyExisting
@@ -5331,12 +5349,13 @@ impl Pool {
             _ => (receipt_limit, None),
         };
         let next_placement_receipt_generation = match mode {
-            PoolOpenMode::Writable | PoolOpenMode::MissingMemberRebuild if !locked => {
+            PoolOpenMode::Writable | PoolOpenMode::OfflineRebake | PoolOpenMode::MissingMemberRebuild if !locked => {
                 reserved_placement_receipt_generation_through
                     .checked_add(1)
                     .unwrap_or(0)
             }
             PoolOpenMode::Writable
+            | PoolOpenMode::OfflineRebake
             | PoolOpenMode::ReadOnlyExisting
             | PoolOpenMode::MountAccessProbe
             | PoolOpenMode::StandaloneVolumeProbe
@@ -5344,7 +5363,8 @@ impl Pool {
         };
         let raw_store_mutation_allowed = install_pool_raw_mutation_guard(
             &mut devices,
-            mode == PoolOpenMode::Writable && !locked && next_placement_receipt_generation != 0,
+            matches!(mode, PoolOpenMode::Writable | PoolOpenMode::OfflineRebake)
+                && !locked && next_placement_receipt_generation != 0,
         );
         if label_device_layouts.len() != devices.len() {
             return Err(StoreError::InvalidOptions {
@@ -5399,6 +5419,7 @@ impl Pool {
             #[cfg(target_os = "linux")]
             named_packs: None,
             standalone_volume_probe: mode == PoolOpenMode::StandaloneVolumeProbe,
+            offline_rebake: mode == PoolOpenMode::OfflineRebake,
             missing_member_rebuild_only: mode == PoolOpenMode::MissingMemberRebuild,
             missing_member_rebuild_active: false,
             classes,
@@ -5470,6 +5491,11 @@ impl Pool {
             )?;
         }
 
+        if pool.offline_rebake && (!pool.pending_deletions.is_empty() || pool.raw_canonical_selection().is_none()) {
+            return Err(StoreError::InvalidOptions {
+                reason: "offline rebake requires an existing settled root and no pending deletion recovery",
+            });
+        }
         if mode == PoolOpenMode::Writable && !pool.locked {
             pool.reconcile_pending_deletions_on_open()?;
         }
@@ -5493,11 +5519,22 @@ impl Pool {
         Ok(pool)
     }
 
+    /// Whether this Pool was opened for one offline rebake without writeback.
+    #[must_use]
+    pub fn is_offline_rebake(&self) -> bool {
+        self.offline_rebake
+    }
+
     /// Export the pool: write PoolLabelV1 labels to every device root
     /// directory with `PoolState::Exported`.  After a successful export,
     /// the pool can be re-opened via [`Pool::open`] and the labels will
     /// be validated.
     pub fn export(&self) -> Result<()> {
+        if self.offline_rebake {
+            return Err(StoreError::InvalidOptions {
+                reason: "offline rebake releases custody without rewriting exported labels",
+            });
+        }
         self.ensure_writable("pool export")?;
         self.validate_receipt_generation_high_water()?;
         // Flush the log device before export.

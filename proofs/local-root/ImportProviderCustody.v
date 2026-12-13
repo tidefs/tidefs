@@ -48,3 +48,22 @@ Theorem inspection_does_not_follow_replaced_path claimed exported authenticated 
 Proof. intros Admitted path. exact Admitted. Qed.
 
 Print Assumptions inspection_does_not_follow_replaced_path.
+
+(* Synchronous maintenance has an exact claim and no mounted activation
+   or recovery writeback. Release is reported separately from selection. *)
+Definition admits_offline_move claimed exported settled authenticated :=
+  claimed && exported && settled && authenticated.
+
+Theorem offline_move_requires_exported_settled_authority claimed exported settled authenticated :
+  admits_offline_move claimed exported settled authenticated = true ->
+  claimed = true /\ exported = true /\ settled = true /\ authenticated = true.
+Proof. unfold admits_offline_move. now rewrite !andb_true_iff; tauto. Qed.
+
+Definition offline_move_result (selected released : bool) := (selected, released).
+
+Theorem failed_release_preserves_reported_selection :
+  offline_move_result true false = (true, false).
+Proof. reflexivity. Qed.
+
+Print Assumptions offline_move_requires_exported_settled_authority.
+Print Assumptions failed_release_preserves_reported_selection.

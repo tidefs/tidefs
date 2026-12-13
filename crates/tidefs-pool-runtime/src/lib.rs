@@ -721,6 +721,12 @@ impl PoolRuntime {
                     member_next_records: BTreeMap::new(),
                 },
             };
+        if pool.is_offline_rebake() && (pending_selection.is_some() || root.generation == 0
+            || root.pack_directory.is_some() || root.replicated_volume.is_some()
+            || !root.volume_reclaim_cursors.is_empty())
+        {
+            return Err(PoolRuntimeError::InvalidFilesystem("offline rebake requires a settled local composition"));
+        }
         validate_catalog_root_types(&root.catalog, &root.dataset_roots)?;
         pool.verify_raw_member_next_records(&root.member_next_records)?;
         replicated_volume::verify_head(&pool, &root)?;
@@ -767,7 +773,7 @@ impl PoolRuntime {
         if let Some(pending) = pending_selection {
             runtime.pool.finish_canonical_root_open(pending)?;
         }
-        if !runtime.pool.is_read_only() {
+        if !runtime.pool.is_read_only() && !runtime.pool.is_offline_rebake() {
             runtime.last_volume_reclaim =
                 runtime.resume_volume_reclaim(VOLUME_RECLAIM_HANDOFF_LIMIT);
         }

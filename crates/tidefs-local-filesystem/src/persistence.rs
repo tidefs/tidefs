@@ -2396,61 +2396,103 @@ mod prior_manifest_tests {
         if case == RebakeCase::ColdQuote {
             use std::sync::atomic::AtomicBool;
 
-            let inode_key = fs.filesystem.state.committed_inode_keys[&inode];
-            let pool = fs.pool_runtime().pool();
-            let config = pool.config().clone();
-            let properties = pool.properties().clone();
+            use tidefs_pool_import::{pool_export, with_exported_singleton_rebake, ImportError};
+            let pool_guid = fs.pool_runtime().pool().pool_guid();
             drop(fs);
             primary.detach_filesystem(child).unwrap();
             primary.into_inner().close_mounted().unwrap();
 
-            let mut runtime = PoolRuntime::open(Pool::open(config, properties, &StoreOptions::default()).unwrap()).unwrap();
-            assert!(!runtime.pool().has_reserved_replacement_generation());
-            let captured = Arc::new(runtime.capture_filesystem_root_replacement(id).unwrap());
-            let credit = MoveCredit {
-                reads: Grant {
-                    metadata: ReplacementReadCredit { reads: 64, bytes: 2 << 20 },
-                    content: ReplacementReadCredit { reads: 32, bytes: 4 << 20 },
-                    control: ReplacementReadCredit { reads: 256, bytes: 2 << 20 },
-                    final_read: ReplacementReadCredit { reads: 6, bytes: 64 << 10 },
-                },
-                staging: ReplacementCommitCredit {
-                    read: ReplacementReadCredit { reads: 512, bytes: 16 << 20 },
-                    writes: 4, write_bytes: 8 << 20, data_barriers: 4,
-                },
-                commit: ReplacementCommitCredit {
+            let locks = dir.path().join("rebake-locks");
+            let options = StoreOptions::default();
+            let claim = locks.join(pool_guid.iter().map(|b| format!("{b:02x}")).collect::<String>());
+            pool_export(&devices, &locks, false).unwrap();
+            let label_copies = |path: &std::path::Path| {
+                use std::io::{Read, Seek, SeekFrom};
+                let size = tidefs_types_pool_label_core::POOL_LABEL_SIZE;
+                let mut file = std::fs::File::open(path).unwrap();
+                let mut primary = vec![0; size];
+                let mut backup = vec![0; size];
+                file.read_exact(&mut primary).unwrap();
+                file.seek(SeekFrom::End(-(size as i64))).unwrap();
+                file.read_exact(&mut backup).unwrap();
+                (primary, backup)
+            };
+            let labels = label_copies(&devices[0]);
+            let held = dir.path().join("retained.img");
+            let file_backed = std::env::var_os("TIDEFS_TEST_SIGNED_REBAKE_MEMBER").is_none();
+            let result = with_exported_singleton_rebake(&devices[0], &locks, pool_guid, dir.path(), &options, |pool| {
+                assert!(pool.is_offline_rebake());
+                assert!(pool.export().is_err(), "offline rebake must not rewrite labels");
+                assert!(matches!(with_exported_singleton_rebake(
+                    &devices[0], &locks, pool_guid, dir.path(), &options, |_| unreachable!(),
+                ), Err(ImportError::AlreadyImported { .. })));
+                let mut runtime = PoolRuntime::open(pool).unwrap();
+                let (state, root) = crate::recovery::load_canonical_committed_state_for_dataset(&runtime, id, auth).unwrap();
+                let log = crate::intent_log::IntentLog::load_for_dataset(runtime.pool().raw_primary_store(), id).unwrap();
+                assert!(!crate::intent_log::intent_log_requires_commit_after(
+                    &log, &crate::intent_log::IntentLogRootAnchor::from_committed_root_summary(&root.summary()),
+                ));
+                let inode_key = state.committed_inode_keys[&inode];
+                if file_backed {
+                    std::fs::rename(&devices[0], &held).unwrap();
+                    std::fs::write(&devices[0], b"not the held member").unwrap();
+                }
+                assert!(!runtime.pool().has_reserved_replacement_generation());
+                let captured = Arc::new(runtime.capture_filesystem_root_replacement(id).unwrap());
+                let credit = MoveCredit {
+                    reads: Grant {
+                        metadata: ReplacementReadCredit { reads: 64, bytes: 2 << 20 },
+                        content: ReplacementReadCredit { reads: 32, bytes: 4 << 20 },
+                        control: ReplacementReadCredit { reads: 256, bytes: 2 << 20 },
+                        final_read: ReplacementReadCredit { reads: 6, bytes: 64 << 10 },
+                    },
+                    staging: ReplacementCommitCredit {
+                        read: ReplacementReadCredit { reads: 512, bytes: 16 << 20 },
+                        writes: 4, write_bytes: 8 << 20, data_barriers: 4,
+                    },
+                    commit: ReplacementCommitCredit {
+                        read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
+                        writes: 4, write_bytes: 128 << 10, data_barriers: 2,
+                    },
+                };
+                let cancelled = AtomicBool::new(false);
+                let prepared = ExactChunkSource::capture(&runtime, &captured, credit).unwrap()
+                    .prepare(auth, (&old_inode, inode_key), 1, &cancelled).unwrap();
+                let mut marker = ReplacementCommitCredit {
                     read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
-                    writes: 4, write_bytes: 128 << 10, data_barriers: 2,
-                },
-            };
-            let cancelled = AtomicBool::new(false);
-            let prepared = ExactChunkSource::capture(&runtime, &captured, credit).unwrap()
-                .prepare(auth, (&old_inode, inode_key), 1, &cancelled).unwrap();
-            let mut marker = ReplacementCommitCredit {
-                read: ReplacementReadCredit { reads: 32, bytes: 256 << 10 },
-                writes: 1, write_bytes: 4096, data_barriers: 1,
-            };
-            let frontier = runtime.pool().raw_member_next_records();
-            assert!(!prepared.reserve_cold_receipts(&mut runtime, &mut ReplacementCommitCredit {
-                data_barriers: 0, ..marker
-            }).unwrap());
-            assert_eq!(runtime.pool().raw_member_next_records(), frontier);
-            assert!(!runtime.pool().has_reserved_replacement_generation());
-            assert!(prepared.reserve_cold_receipts(&mut runtime, &mut marker).unwrap());
-            assert_eq!((marker.writes, marker.data_barriers), (0, 0));
-            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                    writes: 1, write_bytes: 4096, data_barriers: 1,
+                };
+                let frontier = runtime.pool().raw_member_next_records();
+                assert!(!prepared.reserve_cold_receipts(&mut runtime, &mut ReplacementCommitCredit {
+                    data_barriers: 0, ..marker
+                }).unwrap());
+                assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+                assert!(!runtime.pool().has_reserved_replacement_generation());
+                assert!(prepared.reserve_cold_receipts(&mut runtime, &mut marker).unwrap());
+                assert_eq!((marker.writes, marker.data_barriers), (0, 0));
+                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
 
-            let staged = prepared.seal(&mut runtime).unwrap();
-            let tx = staged.first_transaction().unwrap();
-            let signed = staged.sign(tx).unwrap();
-            let root = signed.stage(&mut runtime).unwrap();
-            assert_eq!(runtime.dataset_root(id), Some(&old_reference));
-            let (validated, _) = root.prepare_validation(&runtime).unwrap().run(&cancelled, || {});
-            assert_eq!(validated.unwrap().select(&mut runtime).unwrap(), FilesystemReplacementOutcome::Selected);
-            assert!(!runtime.pool().has_reserved_replacement_generation(), "all quoted receipts were used");
-            let successor = *runtime.dataset_root(id).unwrap();
-            assert_ne!(successor, old_reference);
-            drop(runtime);
+                let staged = prepared.seal(&mut runtime).unwrap();
+                let tx = staged.first_transaction().unwrap();
+                let signed = staged.sign(tx).unwrap();
+                let root = signed.stage(&mut runtime).unwrap();
+                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                let (validated, _) = root.prepare_validation(&runtime).unwrap().run(&cancelled, || {});
+                assert_eq!(validated.unwrap().select(&mut runtime).unwrap(), FilesystemReplacementOutcome::Selected);
+                assert!(!runtime.pool().has_reserved_replacement_generation(), "all quoted receipts were used");
+                let successor = *runtime.dataset_root(id).unwrap();
+                assert_ne!(successor, old_reference);
+                successor
+
+            }).unwrap();
+            let successor = result.operation;
+            result.release.unwrap();
+            assert!(!claim.exists());
+            if file_backed {
+                assert_eq!(std::fs::read(&devices[0]).unwrap(), b"not the held member");
+                std::fs::rename(&held, &devices[0]).unwrap();
+            }
+            assert_eq!(label_copies(&devices[0]), labels);
 
             let fs = open_child_read_only().unwrap();
             assert_eq!(fs.pool_runtime().dataset_root(id), Some(&successor));

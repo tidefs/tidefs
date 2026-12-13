@@ -395,6 +395,9 @@ impl PoolImportOwner {
         options: &StoreOptions,
         view: AdmittedVolumeOpen,
     ) -> Result<Pool, ImportError> {
+        if view == AdmittedVolumeOpen::OfflineRebake {
+            return Err(ImportError::Assembly { msg: "offline rebake needs an exported Pool claim".into() });
+        }
         let OwnedLabels::PendingActivation { devices, .. } = &self.labels else {
             return Err(ImportError::Assembly {
                 msg: "no pending carrier admission for this volume open".into(),
@@ -1092,28 +1095,85 @@ pub fn with_exported_singleton_pool<T>(
     inspect: impl FnOnce(Pool) -> T,
 ) -> Result<T, ImportError> {
     with_offline_pool_claim(lock_dir, expected_pool, || {
-        let mut member = DeviceHandle::open_ro(path, 0)?;
-        let selected = tidefs_pool_scan::scan_open_labels_with_offsets([(path, &mut member.file)])
-            .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
-        let config = tidefs_pool_scan::PoolAssembler::assemble(&selected.entries, None)
-            .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
-        require_pool_identity(&config, expected_pool)?;
-        if config.device_count != 1 || !config.missing_indices.is_empty() {
-            return Err(ImportError::Assembly { msg: "inspection requires one complete Pool member".into() });
-        }
-        if config.state != tidefs_types_pool_label_core::PoolState::Exported {
-            return Err(ImportError::BadPoolState { state: config.state.to_string() });
-        }
-        member.label_offset = *selected.offsets.get(path).ok_or_else(|| ImportError::Assembly {
-            msg: "inspection requires a selected member label".into(),
-        })?;
-        let mut members = [member];
-        let report = build_label_agreement_report_for_devices(&mut members, true)?;
-        verify_label_agreement(&report)?;
-        verify_opened_roster(&config, &report)?;
-        let pool = open_retained_pool(&config, &members, metadata_dir, options, AdmittedVolumeOpen::ReadOnly)?;
+        let (config, member) = admit_exported_singleton(path, expected_pool, false)?;
+        let pool = open_retained_pool(&config, &[member], metadata_dir, options, AdmittedVolumeOpen::ReadOnly)?;
         Ok(inspect(pool))
     })
+}
+
+/// The operation result and claim-release result are separate: a failed
+/// release must not hide an already selected successor.
+#[must_use]
+pub struct OfflineRebakeResult<T> {
+    pub operation: T,
+    pub release: Result<(), ImportError>,
+}
+
+/// Run one synchronous rebake under the exact local claim, with the member
+/// opened once. The operation must consume the Pool and finish all member
+/// activity before returning. Do not mount, export, or delegate this Pool.
+pub fn with_exported_singleton_rebake<T>(
+    path: &Path,
+    lock_dir: &Path,
+    expected_pool: [u8; 16],
+    metadata_dir: &Path,
+    options: &StoreOptions,
+    operate: impl FnOnce(Pool) -> T,
+) -> Result<OfflineRebakeResult<T>, ImportError> {
+    let claim_path = lock_dir.join(hex_uuid(&expected_pool));
+    let claim = acquire_import_lock(&claim_path, expected_pool, ImportClaim::Ordinary)?;
+    let result = (|| {
+        let (config, member) = admit_exported_singleton(path, expected_pool, true)?;
+        let pool = open_retained_pool(&config, &[member], metadata_dir, options, AdmittedVolumeOpen::OfflineRebake)?;
+        Ok(operate(pool))
+    })();
+    let release = (|| {
+        let _admission = lock_import_directory(lock_dir)?;
+        let current = File::open(&claim_path)
+            .map_err(|error| import_lock_error(&claim_path, "open current rebake claim", error))?;
+        let identity = |file: &File| file.metadata().map(|m| (m.dev(), m.ino()))
+            .map_err(|error| import_lock_error(&claim_path, "inspect exact rebake claim", error));
+        if identity(&current)? != identity(&claim)? {
+            return Err(import_lock_error(&claim_path, "release rebake claim", "claim was replaced"));
+        }
+        lock_import_record(&claim, &claim_path, expected_pool, FlockOperation::NonBlockingLockExclusive)?;
+        fs::remove_file(&claim_path)
+            .map_err(|error| import_lock_error(&claim_path, "release rebake claim", error))
+    })();
+    match result {
+        Ok(operation) => Ok(OfflineRebakeResult { operation, release }),
+        Err(error) => match release {
+            Ok(()) => Err(error),
+            Err(release) => Err(ImportError::Assembly {
+                msg: format!("offline rebake admission refused: {error}; claim release failed: {release}"),
+            }),
+        },
+    }
+}
+
+fn admit_exported_singleton(path: &Path, expected_pool: [u8; 16], writable: bool) -> Result<(PoolConfig, DeviceHandle), ImportError> {
+    let mut member = if writable { DeviceHandle::open_rw(path, 0)? } else { DeviceHandle::open_ro(path, 0)? };
+    let selected = tidefs_pool_scan::scan_open_labels_with_offsets([(path, &mut member.file)])
+        .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&selected.entries, None)
+        .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
+    require_pool_identity(&config, expected_pool)?;
+    if config.device_count != 1 || !config.missing_indices.is_empty() {
+        return Err(ImportError::Assembly { msg: "offline open requires one complete Pool member".into() });
+    }
+    if config.state != tidefs_types_pool_label_core::PoolState::Exported {
+        return Err(ImportError::BadPoolState { state: config.state.to_string() });
+    }
+    member.label_offset = *selected.offsets.get(path).ok_or_else(|| ImportError::Assembly {
+        msg: "offline open requires a selected member label".into(),
+    })?;
+    let report = build_label_agreement_report_for_devices(std::slice::from_mut(&mut member), true)?;
+    verify_label_agreement(&report)?;
+    verify_opened_roster(&config, &report)?;
+    if report.members[0].pool_state != config.state {
+        return Err(ImportError::BadPoolState { state: report.members[0].pool_state.to_string() });
+    }
+    Ok((config, member))
 }
 
 fn with_offline_pool_claim<T>(

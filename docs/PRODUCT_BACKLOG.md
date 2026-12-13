@@ -19265,11 +19265,12 @@ and final canonical root and receipt before reserving generations. The
 Linux file and loop-backed tests refused a missing marker barrier without
 an append, then used the last reserved receipt to select the successor.
 Cold read-only recovery found the same file bytes, hole, and snapshot.
-The fixture does not yet run under the exported Pool's import claim.
 
-**Taken — snajpagent, run the signed cold move under exported singleton custody.**
-Open the retained member without mount activation or startup writeback.
-Exercise the signed move on that owner before exposing an operator command.
+**The signed cold move now runs under the exported Pool's import claim.**
+On Linux, the signed fixture refused a competing import and finished on
+the retained member after a pathname replacement. Both label copies stayed
+unchanged; cold recovery verified the successor, sparse file and snapshot.
+The operator command and its failure reporting are not yet exposed.
 
 **With a busy peer, CPU locality traded aggregate bandwidth for foreground tail.**
 The [paced-reader comparison](../validation/auxiliary-pack-zvol/README.md#share-one-guest-cpu-under-independent-read-load)

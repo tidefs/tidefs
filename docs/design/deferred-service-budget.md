@@ -271,9 +271,16 @@ verify marker admission and fencing, not the authenticated offline move.
 The signed fixture now derives the bound from the prepared encodings and
 the Runtime's canonical successor size. It reserves a receipt for every
 potentially new object, including both roots. A cold test used the whole
-reservation without a priming write. This test opens the fixture directly;
-the operator path still needs exported Pool custody through selection and
-release. Each stage still checks its own I/O grant before it writes.
+reservation without a priming write. Each stage still checks its own I/O
+grant before it writes.
+
+The signed fixture now runs under the ordinary import claim on an exported
+singleton. The retained writer skips mount activation, label publication and
+startup writeback. It refuses pending Pool deletion recovery or an unsettled
+selector rather than repairing them. The fixture authenticates the committed
+filesystem, checks that its intent log needs no replay, then runs the move.
+The import helper reports release separately from the move result. The
+operator command still needs to enforce these checks and report both results.
 
 Test this path through the real import owner on a disposable Linux
 member. Try it while another owner holds the Pool, and replace the
