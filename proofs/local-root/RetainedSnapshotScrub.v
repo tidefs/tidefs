@@ -82,6 +82,24 @@ Proof.
   destruct (verify_root captured); intro H; [inversion H; auto | discriminate].
 Qed.
 
+(* Select fields only after authenticating the captured root and its generation. *)
+Definition volume_snapshot_property {A : Type} (bound_generation : nat)
+    (verified_generation : option nat) (select : nat -> A) : option A :=
+  match verified_generation with
+  | Some generation => if generation =? bound_generation then Some (select generation) else None
+  | None => None
+  end.
+
+Theorem volume_property_requires_the_captured_generation {A : Type}
+    bound verified (select : nat -> A) row :
+  volume_snapshot_property bound verified select = Some row ->
+  verified = Some bound /\ row = select bound.
+Proof.
+  destruct verified as [generation|]; cbn; try discriminate.
+  destruct (generation =? bound) eqn:E; try discriminate.
+  apply Nat.eqb_eq in E; subst. intro H; inversion H; auto.
+Qed.
+
 (* Report a selected scope independently of the verification result, but
    only return evidence for a completed scan. Catalog refusal has no scope. *)
 Inductive SnapshotScope := FilesystemSnapshot | VolumeSnapshot.

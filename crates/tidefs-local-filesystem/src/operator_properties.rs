@@ -441,21 +441,29 @@ pub fn snapshot_properties(
             return Err("expected one source and one snapshot".into());
         }
         let catalog = runtime.dataset_catalog();
-        let id = catalog.snapshot_lookup(target).map_err(|error| error.to_string())?;
-        let source_id = catalog.lookup(source_path).map_err(|error| error.to_string())?;
         let source_type = catalog.dataset_type(source_path).map_err(|error| error.to_string())?;
-        let root = runtime.load_snapshot_root(id).map_err(|error| error.to_string())?;
-        if root.source_reference.dataset_id != source_id {
-            return Err("captured source does not match the catalog identity".into());
-        }
-        let kind = match (source_type, root.source_reference.kind) {
-            (DatasetType::Filesystem, DatasetRootKind::Filesystem) => {
+        let (id, source_id, kind, source_generation, snapshot_generation, geometry) = match source_type {
+            DatasetType::Filesystem => {
+                let id = catalog.snapshot_lookup(target).map_err(|error| error.to_string())?;
+                let source_id = catalog.lookup(source_path).map_err(|error| error.to_string())?;
+                let root = runtime.load_snapshot_root(id).map_err(|error| error.to_string())?;
+                if root.source_reference.dataset_id != source_id {
+                    return Err("captured source does not match the catalog identity".into());
+                }
+                if root.source_reference.kind != DatasetRootKind::Filesystem {
+                    return Err("captured source has the wrong dataset type".into());
+                }
                 runtime.load_root_reference(root.source_reference)
                     .map_err(|error| format!("could not verify the captured filesystem root: {error}"))?;
-                "filesystem"
+                (id, source_id, "filesystem", root.source_reference.semantic_generation, root.snapshot_generation, None)
             }
-            (DatasetType::Volume, DatasetRootKind::Volume) => "volume",
-            _ => return Err("captured source has the wrong dataset type".into()),
+            DatasetType::Volume => {
+                let summary = runtime.volume_snapshot_summary_at(target)
+                    .map_err(|error| format!("could not verify the captured volume root: {error}"))?;
+                (summary.snapshot_id, summary.source_dataset_id, "volume", summary.source_generation,
+                    summary.snapshot_generation, Some(summary.geometry))
+            }
+            DatasetType::Snapshot => return Err("captured source has the wrong dataset type".into()),
         };
         let mut rows = PropertyRows::default();
         for (name, ty, value) in [
@@ -463,15 +471,14 @@ pub fn snapshot_properties(
             ("snapshot.source", Text, PropertyValue::String(tidefs_dataset_lifecycle::qualified_dataset_name(pool, source_path))),
             ("snapshot.source_guid", Text, PropertyValue::String(source_id.to_string())),
             ("snapshot.source_type", Text, PropertyValue::String(kind.to_string())),
-            ("snapshot.source_generation", U64, PropertyValue::U64(root.source_reference.semantic_generation)),
-            ("state.generation", U64, PropertyValue::U64(root.snapshot_generation)),
+            ("snapshot.source_generation", U64, PropertyValue::U64(source_generation)),
+            ("state.generation", U64, PropertyValue::U64(snapshot_generation)),
         ] {
             rows.measured(property, name, ty, Some(value), "committed-snapshot");
         }
-        if kind == "volume" && VOLUME_GEOMETRY.iter().any(|name| PropertyRows::wants(property, name)) {
-            let summary = runtime.volume_snapshot_summary_at(target).map_err(|error| error.to_string())?;
-            rows.measured(property, VOLUME_GEOMETRY[0], Size, Some(PropertyValue::Size(summary.geometry.capacity_bytes)), "committed-snapshot");
-            rows.measured(property, VOLUME_GEOMETRY[1], Size, Some(PropertyValue::Size(summary.geometry.block_size_bytes.into())), "committed-snapshot");
+        if let Some(geometry) = geometry {
+            rows.measured(property, VOLUME_GEOMETRY[0], Size, Some(PropertyValue::Size(geometry.capacity_bytes)), "committed-snapshot");
+            rows.measured(property, VOLUME_GEOMETRY[1], Size, Some(PropertyValue::Size(geometry.block_size_bytes.into())), "committed-snapshot");
         }
         Ok(rows)
     })();
