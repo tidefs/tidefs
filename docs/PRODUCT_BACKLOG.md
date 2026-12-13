@@ -23613,12 +23613,35 @@ needs its matched performance gate and named virtiofs remains open.
 
 ### M5: refuse replacement after an abrupt clustered ublk writer loss
 
-**Taken — session b851, signed host ublk writer loss and drained return.**
-Use the unchanged `tidefs/tidefs@67e854024` package on separate Linux
-7.3.8 KVM guests. Distinguish a writer killed while its disk and grant are
-held from a holder that saved a drain checkpoint before losing the return
-or its reply. Run the existing packaged carrier cases without inventing
-fence evidence or changing grant admission.
+**Signed package: abrupt writer loss refuses; a saved drain can recover.**
+After installing `tidefs/tidefs@67e854024` into an empty offline Nix store,
+three unchanged cases used its Linux 7.3.8 kernel and built-in ublk on
+separate KVM guests, with three independent voter journals and members.
+
+- The writer flushed and read back two 4 KiB blocks. The host killed QEMU
+  with the Linux block descriptor and grant still live. Two enrolled
+  successors received quorum-confirmed busy refusals, one before and one
+  after all three voters restarted on their original media. Neither exposed
+  a disk or managed socket. The original holder, incarnation and serial
+  remained charged at applied indices 4, 5 and 6.
+- When the writer had saved its drain checkpoint, the test withheld its
+  return request and cut both writer and leader. The old grant remained
+  charged. A fresh boot on the writer's original state renewed the saved
+  return against the new leader and confirmed the same index (8) twice.
+- When only the committed return reply was lost, a fresh boot confirmed
+  the same index (6) twice. Both saved-drain cases refused an invalid
+  checkpoint before confirming the exact return. In each, a distinct
+  writer checked the two original blocks, synced and checked a third, and
+  returned its own grant.
+
+Guest b851 `m5-signed-ublk-holder-loss.TgZ0r8` retains the combined runner
+logs and tested input hashes, not individual guest consoles or disk images.
+Evidence manifest SHA-256:
+`102b3fd5475e40cb54d1e51c9f622faf7dd85b46132978ac6b547c6a1f2b65a3`.
+The saved-return path does not retire a grant without proof of drain. There
+is still no implemented external fence for a holder lost before drain;
+`volume-retire-holder` refuses an outstanding grant. These guests shared
+one physical host and did not verify physical fencing or power loss.
 
 The installed default package from `tidefs/tidefs@a5f0cdfc1` flushed two
 4 KiB blocks and read them back directly through Linux ublk. The fixture
