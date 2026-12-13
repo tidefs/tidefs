@@ -3679,6 +3679,10 @@ changing the member labels. In Linux QA, rollback selector and inventory
 failures left the mirror `ACTIVE`, removed the claim, and preserved the
 expected data on reopen. Neither path reported a clean export.
 
+**Taken — snajpagent deeb, destination parent identity across offline volume clone recovery.**
+Check the admitted filesystem parent alongside the retained source snapshot
+before publishing an offline clone. Preserve live and top-level clones.
+
 **Ordinary volume clone creation requires a filesystem destination parent.**
 On Linux, live and offline clone creation both previously accepted a volume
 as the parent. Shared clone preparation now refuses that destination. The
