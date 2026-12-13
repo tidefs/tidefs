@@ -208,6 +208,15 @@ succeeded, and reopen recovered the new earlier file and the old later file.
 The private receiver tracks this interrupt by request ID; ordinary daemon
 routing still needs its own test.
 
+The [native Linux receive-loop test](../../validation/mounted-successor-ingress/README.md#collect-deferred-replies-without-another-request)
+collected a parked reply without waiting for another kernel request.
+A lost completion source still let `close()` receive its `FLUSH` error.
+The daemon does not use this route yet. To do so, split its existing
+file-sync dirty capture from storage and terminal settlement. Keep
+same-inode write and close ordering without holding the inode gate or
+engine mutex across the parked wait. A completion source may notify the
+receiver; it must not select roots or retire dirty ranges.
+
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
 selection, and the first `fsync` returned while the worker was still held.

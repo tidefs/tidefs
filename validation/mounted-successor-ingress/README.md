@@ -331,3 +331,31 @@ build and fresh disposable members.
 Only the private FUSE session enables this write interrupt registration.
 The test does not cover interrupts after buffer installation, daemon close
 handling, or loss of the owner process.
+
+## Collect deferred replies without another request
+
+The native Linux FUSE loop can wait on a completion descriptor alongside
+`/dev/fuse`. The mounted test uses the ordinary session entry point. A
+parked `fsync` stays pending after the result is queued and returns after
+the completion source wakes the receiver. A second test request reads
+exact bytes from another inode while `fsync` waits.
+
+Closing the completion source must not stop kernel dispatch. An early
+version exited the receive loop and left a client blocked in the `FLUSH`
+from `close()`. The revised loop reports the loss once and keeps serving
+kernel requests. In the fixture, the parked `fsync`, a subsequent `fsync`,
+and `close()` all report `EIO`. Unmount calls filesystem teardown once.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Experiment (`experiment/pool-close-cohort`) | `d5f92ce3139ebc805b33d48e67740da0d5ccdb56` |
+| Linux executable without the test receive gate | `616f48e505f18622f8ec5d7643b28c81fe0ccb2d8672cda842b5b31495f39255` |
+| Three mounted repeats without the test receive gate | `42d3d4f170c4c7ab4d84c6a91d7fba4348dddb46f3584f8b223e08858a4db27b` |
+| FUSE library tests without the test receive gate | `dd79ad1ab2bca1c46690d28ec3099ae45f7e2c079922367b1617e63e80a41e61` |
+
+The library suite passed 1,737 tests; the ignored mounted test also passed
+when run separately. Tests ran on Linux `7.0.0-44-generic`. This validates
+the receive loop and reply lifetime with a fixture, not a TideFS member
+operation or daemon routing. The daemon still runs `FLUSH` and `FSYNC`
+inline. It must preserve its own close errors and dirty-range settlement
+when it starts using deferred replies.
