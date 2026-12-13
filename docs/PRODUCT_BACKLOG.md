@@ -8006,17 +8006,18 @@ it does not prove the Rust implementation or cross-host exclusion. Scope:
 ordinary explicit-device filesystem verification, not the separate
 canonical-member verifier or whole-Pool scrub.
 
-**Taken — snajpagent 065d, filesystem scope in ordinary Pool integrity reports.**
-Identify which filesystem dataset the live or offline verifier checked in
-text and JSON. Do not imply whole-Pool coverage or change the existing
-verdict, carrier admission, or canonical member verifier.
-
 | Artifact | SHA-256 |
 | --- | --- |
 | Release `tidefsctl` | `7f6758c8c23d771296e2332b62d6a0c9c11ed616f0292569159c3d0b87aa4792` |
 | Candidate Linux log | `cc003c791ec90187d842c572140c582368b044b58ae0c54861f9e7b3e0f7aadd` |
 | Control carrier log | `f7152ed63bbad2f7094b1881548273fd57181f40008e9c5e0e2e7e73a654f95b` |
 | Rocq recheck log | `696ea74fb086848b222392ca206b8617a16c7ad1ad32390901c80608c00ddb03` |
+
+**Ordinary Pool integrity reports identify the filesystem they cover.**
+On Linux, `pool integrity-check` named the exported root filesystem and, on
+the live carrier, the mounted named filesystem. Text states that the report
+does not cover the whole Pool; JSON adds `scope` and `dataset_path`. Early
+refusals still report no filesystem evidence, and verifier verdicts are unchanged.
 
 **Shipped — explicit-device Pool status honors local import exclusion
 (`a23759b1c`).** With live routing hidden, the control reported `EXPORTED`
