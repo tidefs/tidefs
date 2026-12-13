@@ -73,3 +73,24 @@ Theorem rejected_assignment_never_opens_writable {Media : Type}
 Proof. reflexivity. Qed.
 
 Print Assumptions rejected_assignment_never_opens_writable.
+
+(* An offline update can enter writable recovery only while holding the
+   exact claim and the roster admitted under it. A known refusal can release
+   the claim without activating the Pool. *)
+Definition offline_open {Media : Type} (valid claim roster : bool)
+    (open_write : Media -> Media) (before : Media) : bool * Media :=
+  admit_open (if valid then if claim then roster else false else false) open_write before.
+
+Theorem unowned_offline_assignment_preserves_media {Media : Type}
+    valid roster (open_write : Media -> Media) before :
+  offline_open valid false roster open_write before = (false, before).
+Proof. destruct valid; reflexivity. Qed.
+
+Theorem offline_assignment_opens_only_under_exact_custody {Media : Type}
+    valid claim roster (open_write : Media -> Media) before :
+  fst (offline_open valid claim roster open_write before) = true ->
+  valid = true /\ claim = true /\ roster = true.
+Proof. destruct valid, claim, roster; cbn; intuition discriminate. Qed.
+
+Print Assumptions unowned_offline_assignment_preserves_media.
+Print Assumptions offline_assignment_opens_only_under_exact_custody.

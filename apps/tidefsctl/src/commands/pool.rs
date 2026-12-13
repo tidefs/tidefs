@@ -1989,33 +1989,80 @@ fn route_pool_property_devices<'a>(
     (devs, config)
 }
 
-fn open_writable_pool_property_filesystem(
+fn update_offline_pool_properties(
     pool: &str,
     devices: Option<&[PathBuf]>,
     live_args: LivePoolAdminArgs,
-) -> LocalFileSystem {
-    let operation = "set";
-    let (devs, config) = route_pool_property_devices(pool, devices, operation, false, &live_args);
-    let metadata_dir = super::offline_pool::metadata_dir("pool", operation, &config.pool_uuid);
+    change: impl FnOnce(&mut LocalFileSystem) -> Result<(), String>,
+) -> Result<(), String> {
+    use tidefs_local_object_store::pool::AdmittedPoolOpen;
 
-    let root_auth_key = super::root_authentication_key_or_exit(&format!("pool {operation}"));
-    match LocalFileSystem::open_with_block_devices_and_recovery_policy(
-        &metadata_dir,
-        devs,
-        pool,
-        PoolRedundancyPolicy::from_label_policy(config.redundancy_policy),
-        StoreOptions::default(),
-        root_auth_key,
-        RecoveryPolicy::default(),
+    let (devs, config) = route_pool_property_devices(pool, devices, "set", false, &live_args);
+    let metadata_dir = super::offline_pool::metadata_dir("pool", "set", &config.pool_uuid);
+    let key = super::required_root_authentication_key("pool set")?;
+    let options = StoreOptions::default();
+    let mut owner = match tidefs_pool_import::pool_import_owned_for_fixed_roster(
+        devs, std::path::Path::new("/run/tidefs/import"), config.pool_uuid,
     ) {
-        Ok(fs) => fs,
-        Err(err) => {
-            eprintln!(
-                "tidefsctl pool {operation}: failed to open block-device-backed pool '{pool}' at {}: {err}",
-                metadata_dir.display()
-            );
-            process::exit(1);
+        Ok(owner) => owner,
+        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+            super::live_owner::route_imported_with_format_and_args(
+                "pool", "set", pool, pool_uuid, false, live_args,
+            )
         }
+        Err(error) => return Err(format!("offline Pool import refused: {error}")),
+    };
+    let mut needs_reopen = false;
+    let result = (|| {
+        let admitted = &owner.imported().config;
+        if admitted.pool_name != pool || admitted.state != tidefs_types_pool_label_core::PoolState::Exported {
+            return Err("opened member name or export state no longer matches the requested Pool".into());
+        }
+        // Check the existing filesystem key without activating the claim.
+        // An unpublished root is allowed to bootstrap on the writable path.
+        let probe = owner.open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::OfflineInspection)
+            .map_err(|error| format!("read-only Pool probe failed: {error}"))?;
+        let runtime = tidefs_pool_runtime::PoolRuntime::open(probe)
+            .map_err(|error| format!("read-only Pool probe failed: {error}"))?;
+        if runtime.dataset_catalog().contains("root") {
+            LocalFileSystem::inspect_read_only_pool(runtime.into_pool(), options.clone(), key)
+                .map_err(|error| format!("read-only filesystem probe failed: {error}"))?;
+        } else {
+            drop(runtime);
+        }
+
+        needs_reopen = true;
+        let writable = owner.open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::Writable)
+            .map_err(|error| format!("writable Pool open failed: {error}"))?;
+        owner.activate_admitted_labels()
+            .map_err(|error| format!("activate Pool labels: {error}"))?;
+        let mut fs = LocalFileSystem::open_mounted_on_pool(
+            writable, "root", options, Default::default(), key, RecoveryPolicy::default(),
+        ).map_err(|error| format!("writable filesystem open failed: {error}"))?;
+        let changed = change(&mut fs);
+        if fs.mutation_requires_reopen() {
+            return Err(changed.err().unwrap_or_else(|| "filesystem requires reopen".into()));
+        }
+        let closed = fs.close_mounted();
+        needs_reopen = closed.is_err();
+        match (changed, closed) {
+            (result, Ok(())) => result,
+            (Ok(()), Err(error)) => Err(format!("property committed but Pool close failed: {error}")),
+            (Err(update), Err(error)) => Err(format!("{update}; Pool close also failed: {error}")),
+        }
+    })();
+    if needs_reopen {
+        let release = owner.release_for_recovery();
+        let error = result.expect_err("uncertain Pool close cannot report success");
+        return Err(match release {
+            Ok(()) => format!("{error}; Pool not cleanly exported; reopen to establish the outcome"),
+            Err(release) => format!("{error}; Pool not cleanly exported; claim release also failed: {release}"),
+        });
+    }
+    match (result, owner.export()) {
+        (result, Ok(())) => result,
+        (Ok(()), Err(error)) => Err(format!("property committed but Pool export failed: {error}")),
+        (Err(update), Err(error)) => Err(format!("{update}; Pool export also failed: {error}")),
     }
 }
 
@@ -2115,30 +2162,28 @@ fn handle_pool_set(pool: &str, devices: Option<&[PathBuf]>, assignment: &str) {
         process::exit(1);
     }
 
-    let mut fs = open_writable_pool_property_filesystem(
+    let result = update_offline_pool_properties(
         pool,
         devices,
         super::live_owner::live_admin_args([(
             "assignment",
             LivePoolAdminArg::String(assignment.to_string()),
         )]),
+        |fs| {
+            let existing = fs.pool_properties();
+            tidefs_dataset_properties::validate_set(&key, &value, def, existing)
+                .map_err(|error| format!("validation failed: {error}"))?;
+            let mut props = existing.clone();
+            if is_clear {
+                props.remove_local_override(&key);
+            } else {
+                props.set_local(key, value.clone());
+            }
+            fs.replace_pool_properties(props).map_err(|error| error.to_string())
+        },
     );
-
-    let existing = fs.pool_properties();
-    if let Err(verr) = tidefs_dataset_properties::validate_set(&key, &value, def, existing) {
-        eprintln!("tidefsctl pool set: validation failed: {verr}");
-        process::exit(1);
-    }
-
-    let mut props = existing.clone();
-    if is_clear {
-        props.remove_local_override(&key);
-    } else {
-        props.set_local(key.clone(), value.clone());
-    }
-
-    if let Err(e) = fs.replace_pool_properties(props) {
-        eprintln!("tidefsctl pool set: {e}");
+    if let Err(error) = result {
+        eprintln!("tidefsctl pool set: {error}");
         process::exit(1);
     }
 
