@@ -173,6 +173,11 @@ With `--flush-map-level 2 --bottom-flush-width 3`, the three edits are
 Require overlap on the current build. Use `--bottom-flush-width 4` without
 `--require-overlap` to check the guarded path.
 
+With `--flush-map-level 4 --bottom-flush-width 3`, the edits are 256 MiB
+apart. The three bottom nodes share three ancestors below the root, so
+the sibling write can sync during the hold. Use `--flush-map-level 5`
+without `--require-overlap` for the seven-node control.
+
 For a four-level map, combine `--flush-map-level 3` with
 `--flush-pair-boundary branch` to stage an 8 KiB overwrite across 256 MiB
 and hold its second bottom map node. Use `--flush-pair-boundary outer`
