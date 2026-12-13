@@ -2142,10 +2142,15 @@ def main():
             with member.open('xb') as image:
                 image.truncate(128 << 20)
         def scrub_boot(arm, fault=''):
-            boot(opts, f'volume-fence-snapshot-scrub-{arm}', disk,
-                 expect=(f'M2:volume-snapshot-scrub-{arm}-standalone',
-                         f'M2:volume-snapshot-scrub-{arm}-fuse'), members=members,
-                 extra_cmdline=fault)
+            markers = (f'M2:volume-snapshot-scrub-{arm}-standalone',
+                       f'M2:volume-snapshot-scrub-{arm}-fuse')
+            if members:
+                markers += (f'M2:mirror-scrub-scopes-{arm}-attached',
+                            f'M2:mirror-scrub-scopes-{arm}-detached')
+                if arm == 'seed':
+                    markers += ('M2:snapshot-scrub-scope-refused-exact',)
+            boot(opts, f'volume-fence-snapshot-scrub-{arm}', disk, expect=markers,
+                 members=members, extra_cmdline=fault)
         scrub_boot('seed')
         # Locate the exact payload on every member before damaging one copy.
         import mmap

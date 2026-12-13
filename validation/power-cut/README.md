@@ -786,7 +786,11 @@ Use `--volume-scrub-mirror` for the intact and two payload-damage boots on a two
 Damage the retained payload on the first member and, in a separate boot, the
 live payload on the second member. Only the affected generation may fail
 scrub; a direct block read must still return exact live bytes from the
-surviving copy. Hash both members across each scrub to rule out repair.
+surviving copy. With the root filesystem mounted, check all three scope labels
+and exit codes in text and JSON, first with the volume attached read-only and
+then after detaching it. The clean root filesystem must pass `pool scrub` in
+either case, even when a named-volume scrub fails. Hash both members across
+the scrub calls to rule out repair.
 
 ## Mixed low-space refusal and reopen
 

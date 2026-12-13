@@ -709,39 +709,62 @@ snapshot-scrub-*)
         export_fs
     fi
     scrub() {
-        expect=$1; shift
-        if tidefsctl "$@" --json > /scrub.out 2>/scrub.err; then code=0; else code=$?; fi
-        $bb cat /scrub.out /scrub.err
+        expect=$1; scope=$2; scope_text=$3; shift 3
+        code=0; tidefsctl "$@" --json >/scrub.out 2>/scrub.err || code=$?
+        text_code=0; tidefsctl "$@" >/scrub-text.out 2>&1 || text_code=$?
+        $bb cat /scrub.out /scrub.err /scrub-text.out
+        [ "$code" = "$text_code" ]
+        $bb grep -Eq '"scope"[[:space:]]*:[[:space:]]*"'"$scope"'"' /scrub.out
+        $bb grep -Fxq "$scope_text" /scrub-text.out
         $bb grep -Eq '"state_source"[[:space:]]*:[[:space:]]*"live-owner"' /scrub.out
         $bb grep -Eq '"repair_attempted"[[:space:]]*:[[:space:]]*false' /scrub.out
         if [ "$expect" = pass ]; then
             [ "$code" = 0 ]; $bb grep -Eq '"pass"[[:space:]]*:[[:space:]]*true' /scrub.out
-            $bb grep -Eq '"payloads"[[:space:]]*:[[:space:]]*[1-9]' /scrub.out
-            $bb grep -Eq '"volume_generation"[[:space:]]*:[[:space:]]*[1-9]' /scrub.out
+            $bb grep -Eq '^[[:space:]]+pass:[[:space:]]+yes([[:space:]]|$)' /scrub-text.out
+            if [ "$1" != pool ]; then
+                $bb grep -Eq '"payloads"[[:space:]]*:[[:space:]]*[1-9]' /scrub.out
+                $bb grep -Eq '"volume_generation"[[:space:]]*:[[:space:]]*[1-9]' /scrub.out
+            fi
         else
             [ "$code" = 1 ]; $bb grep -Eq '"pass"[[:space:]]*:[[:space:]]*false' /scrub.out
             case "$arm" in
                 *-receipt-damaged) $bb grep -Eqi 'checksum|placement receipt' /scrub.out;;
                 *) $bb grep -Eqi 'checksum|corrupt|digest|replicated placement target' /scrub.out;;
             esac
-            if tidefsctl "$@" >/scrub-text.out 2>&1; then exit 1; fi
-            $bb grep -q 'pass: no' /scrub-text.out
+            $bb grep -Eq '^[[:space:]]+pass:[[:space:]]+no$' /scrub-text.out
         fi
     }
     scrub_both() {
-        if [ "$arm" = damaged ] || [ "$arm" = retained-receipt-damaged ]; then
-            scrub fail snapshot scrub "$target"
-        else
-            scrub pass snapshot scrub "$target"
-        fi
+        retained=pass; live=pass
+        case "$arm" in damaged|retained-receipt-damaged) retained=fail;; esac
+        case "$arm" in live-damaged|live-receipt-damaged) live=fail;; esac
+        scrub "$retained" retained-volume-snapshot '  scope: retained volume snapshot' snapshot scrub "$target"
         if [ -f /check-live-volume ]; then
-            if [ "$arm" = live-damaged ] || [ "$arm" = live-receipt-damaged ]; then
-                scrub fail volume scrub "$volume"
-            else
-                scrub pass volume scrub "$volume"
+            scrub "$live" committed-volume '  scope: committed volume' volume scrub "$volume"
+            if [ "$live" = pass ]; then
                 $bb grep -Eq '"snapshot_generation"[[:space:]]*:[[:space:]]*null' /scrub.out
             fi
         fi
+    }
+    scrub_snapshot_refusals() {
+        code=0; tidefsctl snapshot scrub "$volume@missing" --json >/scrub.out || code=$?
+        [ "$code" = 1 ]
+        $bb grep -Eq '"scope"[[:space:]]*:[[:space:]]*"retained-volume-snapshot"' /scrub.out
+        code=0; tidefsctl snapshot scrub "$pool/unknown@missing" --json >/scrub.out || code=$?
+        [ "$code" = 1 ]
+        $bb grep -Eq '"scope"[[:space:]]*:[[:space:]]*null' /scrub.out
+        code=0; tidefsctl snapshot scrub "$pool/unknown@missing" >/scrub-text.out 2>&1 || code=$?
+        [ "$code" = 1 ]
+        if $bb grep -q 'scope:' /scrub-text.out; then exit 1; fi
+        echo M2:snapshot-scrub-scope-refused-exact
+    }
+    scrub_mounted_mirror() {
+        before=$(member_hash)
+        scrub pass mounted-filesystem-content '  scope:       current mounted filesystem content (not the whole Pool)' pool scrub "$pool"
+        $bb grep -Eq '"blocks_scanned"[[:space:]]*:[[:space:]]*[1-9]' /scrub.out
+        scrub_both
+        [ "$before" = "$(member_hash)" ]
+        echo "M2:mirror-scrub-scopes-$arm-$1"
     }
     receipt_offset=; original=
     case "$arm" in
@@ -790,8 +813,29 @@ snapshot-scrub-*)
     echo "M2:volume-snapshot-scrub-$arm-standalone"
     mount_fs --read-only
     if [ -n "$receipt_offset" ]; then set_receipt_byte /damaged-receipt-byte; fi
+    if [ -n "$scrub_peer" ]; then
+        tidefsctl volume attach "$volume" --queue-depth 8 >/sibling.log 2>&1 & attached=$!
+        tries=0
+        until [ -b /dev/ublkb0 ] && tidefsctl pool status "$pool" --json | $bb grep -q '"device"[[:space:]]*:[[:space:]]*"/dev/ublkb0"'; do
+            if ! kill -0 "$attached"; then wait "$attached"; fi
+            tries=$((tries+1)); [ "$tries" -lt 400 ]; $bb sleep 0.05
+        done
+        [ "1" = "$($bb cat /sys/class/block/ublkb0/ro)" ]
+        seq=$($bb cat /sys/class/block/ublkb0/diskseq)
+        scrub_mounted_mirror attached
+        [ "$seq" = "$($bb cat /sys/class/block/ublkb0/diskseq)" ]
+        m2-consumer volume-scrub-check /dev/ublkb0 M
+        tidefsctl volume detach "$volume"
+        wait "$attached"
+        [ ! -e /dev/ublkb0 ] && [ ! -e /dev/ublkc0 ]
+        scrub_mounted_mirror detached
+        if [ "$arm" = seed ]; then scrub_snapshot_refusals; fi
+    else
+        before=$(member_hash)
+        scrub_both
+        [ "$before" = "$(member_hash)" ]
+    fi
     before=$(member_hash)
-    scrub_both
     tidefsctl snapshot scrub "$pool@fs-guard" --json > /scrub-fs.out
     $bb grep -Eq '"pass"[[:space:]]*:[[:space:]]*true' /scrub-fs.out
     $bb grep -q 'source_transaction_id' /scrub-fs.out
