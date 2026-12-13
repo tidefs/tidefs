@@ -1054,6 +1054,35 @@ fn named_filesystem_mounts_cycle_under_the_same_imported_owner() {
     assert_eq!(mount_child()["mountpoint"], mount.to_string_lossy().as_ref());
     let payload = mount.join("data");
     fs::write(&payload, b"owned child filesystem").unwrap();
+    let other = work.path().join("other");
+    fs::create_dir(&other).unwrap();
+    let invalid = format!("{child}/");
+    let reason = "object path must be relative and must not contain empty components";
+    for (subcommand, operation) in [("mount", "mount"), ("umount", "unmount")] {
+        let surface = format!("filesystem {operation}");
+        let request = || {
+            let mut cmd = ctl();
+            cmd.args(["fs", subcommand, &invalid]);
+            if subcommand == "mount" {
+                cmd.arg(&other);
+            }
+            cmd
+        };
+        let text = request().output().unwrap();
+        assert_eq!(text.status.code(), Some(1), "{text:?}");
+        assert!(text.stdout.is_empty(), "{text:?}");
+        assert_eq!(text.stderr, format!("tidefsctl {surface}: {reason}\n").as_bytes());
+        let out = request().arg("--json").output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let report: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|error| panic!("expected a JSON {subcommand} refusal ({error}): {out:?}"));
+        assert_eq!(report, serde_json::json!({
+            "ok": false, "command": surface, "operation": operation, "error": reason,
+        }));
+        assert!(out.stderr.is_empty(), "{out:?}");
+    }
+    assert_eq!(fs::read(&payload).unwrap(), b"owned child filesystem");
+    assert_eq!(Command::new("mountpoint").arg("-q").arg(other).status().unwrap().code(), Some(32));
     let held = File::open(&payload).unwrap();
     held.sync_all().unwrap();
     let busy = ctl().args(["fs", "umount", &child]).output().unwrap();
