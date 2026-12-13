@@ -118,3 +118,31 @@ Print Assumptions unjoined_write_cannot_select.
 Print Assumptions provider_completion_alone_cannot_select.
 Print Assumptions wrong_binding_cannot_select.
 Print Assumptions verified_exact_write_can_select.
+
+(* Before the write reply, each proposal has a physical reservation but
+   contributes no edits to the live inode or the selected filesystem root.
+   This models that boundary, not the general mutable dirty overlay. *)
+Definition include_fresh b r :=
+  Root (b :: mappings r) (retained r) (b :: occupied r).
+
+Theorem one_ready_write_can_select_without_the_held_write old held ready :
+  covers old -> free_address old (address held) ->
+  address ready <> address held ->
+  let visible := publish_write old (include_fresh ready old) Verified true true true in
+  In ready (mappings visible) /\ ~ In held (mappings visible) /\
+  ~ may_issue visible [held] (address held).
+Proof.
+  intros Covered Free Distinct. cbn. split; [now left|]. split.
+  - intros [E | H].
+    + subst ready. contradiction.
+    + apply (Free held); [apply Covered, in_or_app; now left|reflexivity].
+  - apply outstanding_read_excludes_slot. now left.
+Qed.
+
+Theorem discarded_held_write_leaves_the_peer_selected old held ready :
+  let peer := include_fresh ready old in
+  publish_write peer (include_fresh held peer) Verified false true true = peer.
+Proof. reflexivity. Qed.
+
+Print Assumptions one_ready_write_can_select_without_the_held_write.
+Print Assumptions discarded_held_write_leaves_the_peer_selected.
