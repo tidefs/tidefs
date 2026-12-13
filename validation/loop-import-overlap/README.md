@@ -12,7 +12,11 @@ The fixture creates a two-member 96 MiB mirror, acknowledges a file and its
 directory with `fsync`, and exports. It copies the members into two windows
 of one backing file. The windows overlap by 2 MiB, but both members' labels
 are valid and preserve distinct identities. Discovery must report both
-labels. A writable foreground import, then a read-only foreground import with reversed inputs,
+labels. While the Pool is mounted on the original disjoint members, a
+background `pool import --json` must refuse the overlapping paths in either
+order without replacing the owner, changing its claim, or writing to the
+overlapping image. Supplying the original paths must return the same owner.
+A writable foreground import, then a read-only foreground import with reversed inputs,
 must refuse the overlap without mounting, publishing an import claim, or
 changing the whole backing image. Adjacent windows containing the original
 members must import, return the exact acknowledged bytes, and export. A second

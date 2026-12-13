@@ -159,6 +159,34 @@ def test(row):
         claim = Path('/run/tidefs/import') / pool_guid
         assert not claim.exists(), claim
         before = digest(merged)
+
+        # Keep the owner on the original, disjoint members while supplying
+        # the overlapping copies to the background import.
+        old = loop(separate, 0)
+        survivor = loop(shared, MEMBER)
+        settle()
+        mount('live-owner-overlap-control', (old, survivor), '--read-only')
+        held = claim.read_bytes()
+        exact = json.loads(ctl('pool', 'import', pool, '--json', '--read-only',
+                               '--devices', old, survivor).stdout)
+        assert exact['already_owned'] is True and exact['pid'] == owner.pid, exact
+        for paths in ((first, second), (second, first)):
+            proc = sp.run([cli, 'pool', 'import', pool, '--json', '--read-only',
+                           '--devices', *paths],
+                          env=env, text=True, capture_output=True, timeout=30)
+            assert proc.returncode == 1 and not proc.stderr, proc
+            report = json.loads(proc.stdout)
+            assert report['ok'] is False and report['command'] == 'pool import', report
+            assert 'overlapping Pool member media ranges' in report['error'], report
+            assert all(p in report['error'] for p in paths), report
+            assert not {'pid', 'already_owned', 'state'} & report.keys(), report
+            assert owner.poll() is None and os.path.ismount(mnt)
+            assert claim.read_bytes() == held and digest(merged) == before
+        print('LIVE-OWNER-OVERLAP-REFUSED-UNCHANGED', flush=True)
+        export()
+        detach(survivor)
+        detach(old)
+
         for phase, paths, flags in (
             ('writable-overlap', (first, second), ()),
             ('read-only-overlap', (second, first), ('--read-only',)),
