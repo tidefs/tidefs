@@ -6921,6 +6921,46 @@ fn pre_publish_sync_failure_rolls_back_live_state() {
 }
 
 #[test]
+fn mounted_commit_preserves_durable_intent_and_schedule_after_preselection_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fs = LocalFileSystem::open_with_options(dir.path(), options()).unwrap();
+    fs.stop_background_scheduler();
+    fs.set_auto_commit(false).unwrap();
+    let inode = fs.create_file("/f", 0o644).unwrap().inode_id;
+    fs.write_file("/f", 0, b"baseline").unwrap();
+    fs.sync_all().unwrap();
+    let predecessor = fs.selected_committed_root_summary().unwrap();
+    let bytes = b"durable intent replaces the baseline";
+    assert_eq!(
+        fs.sync_write_intent(inode, 0, bytes.len() as u64, checksum64(bytes), bytes).unwrap(),
+        IntentLogReplyState::IntentDurable,
+    );
+    let prior_version = fs.filesystem.state.inodes[&inode].data_version;
+    let schedule = |fs: &LocalFileSystem| {
+        let group = &fs.filesystem.commit_group;
+        (group.phase, group.phase_start, group.trigger, group.backpressure_active)
+    };
+    let prior_schedule = schedule(&fs);
+    inject_next_sync_failure_after_boundary(FilesystemCommitBoundary::TransactionObjectsWritten);
+    assert!(matches!(fs.do_commit(), Err(FileSystemError::Store(StoreError::Io { .. }))));
+    assert!(!fs.mutation_requires_reopen());
+    assert_eq!(schedule(&fs), prior_schedule);
+    assert_eq!(fs.selected_committed_root_summary().unwrap(), predecessor);
+    assert_eq!(fs.filesystem.state.inodes[&inode].data_version, prior_version);
+    assert_eq!(fs.filesystem.intent_log.len(), 1);
+    assert_eq!(IntentLog::load(fs.store.pool().raw_primary_store()).unwrap().len(), 1);
+
+    fs.sync_inode(inode).unwrap();
+    assert_ne!(fs.selected_committed_root_summary().unwrap(), predecessor);
+    assert!(fs.filesystem.intent_log.is_empty());
+    fs.recovery_policy = RecoveryPolicy::ReadOnly;
+    drop(fs);
+    let reopened = LocalFileSystem::open_with_options(dir.path(), options()).unwrap();
+    assert_eq!(reopened.read_file("/f").unwrap(), bytes);
+    assert!(reopened.filesystem.intent_log.is_empty());
+}
+
+#[test]
 fn root_sync_failure_requires_reopen_before_further_mutation() {
     let root = tempfile::tempdir().unwrap();
     let key = RootAuthenticationKey::demo_key();

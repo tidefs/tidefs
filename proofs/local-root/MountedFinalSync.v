@@ -174,3 +174,24 @@ Proof. unfold collect_checkpoint. now rewrite Nat.eqb_refl. Qed.
 Print Assumptions foreign_wave_preserves_pending.
 Print Assumptions select_needs_current_owner_boundaries.
 Print Assumptions stale_wave_cannot_report_damage.
+
+(* Preparation and completion share the same undo. An already fenced
+   owner must not restore it; a selected root can only be fenced. *)
+Inductive commit_failure := AlreadyFenced | FenceSelected | RestorePreparation.
+
+Definition settle_commit_error (owner_fenced pool_fenced selected : bool) :=
+  if owner_fenced then AlreadyFenced else
+  if selected then FenceSelected else
+  if pool_fenced then AlreadyFenced else RestorePreparation.
+
+Theorem restore_requires_unselected_unfenced owner pool selected :
+  settle_commit_error owner pool selected = RestorePreparation ->
+  owner = false /\ pool = false /\ selected = false.
+Proof. destruct owner, pool, selected; simpl; intros H; try discriminate; auto. Qed.
+
+Theorem postselection_failure_fences pool :
+  settle_commit_error false pool true = FenceSelected.
+Proof. reflexivity. Qed.
+
+Print Assumptions restore_requires_unselected_unfenced.
+Print Assumptions postselection_failure_fences.

@@ -16038,9 +16038,14 @@ and intent replay tests. Production dispatch and commit ordering are
 unchanged. The fixture still stages its own candidate and does not carry
 the full commit continuation or clean the adapter's dirty ranges.
 
-**Taken — snajpagent, split synchronous filesystem commit preparation.**
-Carry the schedule, replay undo, and exact successor accounting across
-the preparation boundary without changing publication or intent order.
+**Synchronous filesystem commit separates preparation from completion.**
+One exclusive owner turn keeps the schedule and replay undo with the
+attempt and passes successor accounting to completion. The selecting
+write still owns the staged claim; production dispatch and intent
+clearing are unchanged. An injected preselection failure after a real
+intent fold leaves the predecessor, prior inode version, schedule, and
+durable intent intact; a subsequent file sync commits the exact bytes.
+The parked FUSE trial does not yet use this preparation boundary.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed

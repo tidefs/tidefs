@@ -2221,6 +2221,33 @@ pub struct PoolDatasetOwner {
     worker_budget: WorkerBudget,
 }
 
+// Lives in one exclusive owner turn. The preparation can change live state;
+// do not drop the undo on an early return or let another mutator run first.
+struct MountedCommitAttempt {
+    prior_schedule: (
+        CommitGroupPhase,
+        Instant,
+        Option<commit_group::CommitGroupTrigger>,
+        bool,
+    ),
+    replay_undo: Option<intent_log::LivePoolReplayUndo>,
+    published: bool,
+}
+
+struct PreparedMountedCommit {
+    checkpoint: Option<PreparedMountedCheckpoint>,
+    had_intent_log_entries: bool,
+    protect_snapshot_append: bool,
+}
+
+struct PreparedMountedCheckpoint {
+    transaction_id: u64,
+    accounting: SpaceAccounting,
+    replayed_data_inodes: Vec<InodeId>,
+    queue_with_root: bool,
+    checkpoint_retirement: bool,
+}
+
 /// Membership through a set of exact, immutable, canonical roots. Never
 /// caches a candidate's mutable placement or pending deletion authority.
 #[derive(Debug)]
@@ -18285,27 +18312,31 @@ impl PoolDatasetOwner {
 
     fn do_commit_with_snapshot_admission(&mut self, protect_snapshot_append: bool) -> Result<()> {
         let group = &self.filesystem.commit_group;
-        let prior_schedule = (
-            group.phase,
-            group.phase_start,
-            group.trigger,
-            group.backpressure_active,
-        );
-        let mut published = false;
-        let mut replay_undo = None;
-        let result = self.do_commit_inner(&mut published, &mut replay_undo, protect_snapshot_append);
+        let mut attempt = MountedCommitAttempt {
+            prior_schedule: (
+                group.phase,
+                group.phase_start,
+                group.trigger,
+                group.backpressure_active,
+            ),
+            replay_undo: None,
+            published: false,
+        };
+        let result = self
+            .prepare_mounted_commit(&mut attempt, protect_snapshot_append)
+            .and_then(|prepared| self.complete_mounted_commit(&mut attempt, prepared));
         if result.is_err() && !self.filesystem.mutation_requires_reopen {
-            if published {
+            if attempt.published {
                 // A selected root is not subject to rollback, even if a later readback fails.
                 self.arm_mutation_reopen_fence();
             } else if !self.mutation_requires_reopen() {
-                if let Some(undo) = replay_undo {
+                if let Some(undo) = attempt.replay_undo {
                     undo.restore(&mut self.filesystem.state, &mut self.filesystem.extent_allocator);
                 }
                 // Keep accepted work in the same group without signaling durability.
                 let group = &mut self.filesystem.commit_group;
                 (group.phase, group.phase_start, group.trigger, group.backpressure_active) =
-                    prior_schedule;
+                    attempt.prior_schedule;
             }
         }
         result
@@ -18383,12 +18414,11 @@ impl PoolDatasetOwner {
         Ok(publication.root)
     }
 
-    fn do_commit_inner(
+    fn prepare_mounted_commit(
         &mut self,
-        published: &mut bool,
-        replay_undo: &mut Option<intent_log::LivePoolReplayUndo>,
+        attempt: &mut MountedCommitAttempt,
         protect_snapshot_append: bool,
-    ) -> Result<()> {
+    ) -> Result<PreparedMountedCommit> {
         self.ensure_mutation_allowed("commit mounted filesystem state")?;
         #[cfg(not(feature = "data-policy"))]
         if feature_flags_select_data_policy(&self.filesystem.feature_flags) {
@@ -18429,7 +18459,7 @@ impl PoolDatasetOwner {
                 &committed_base,
                 &mut self.filesystem.extent_allocator,
             )?;
-            *replay_undo = replay.undo;
+            attempt.replay_undo = replay.undo;
             replayed_usage = replay.usage_delta;
             replayed_data_inodes = replay.data_inodes;
         }
@@ -18494,7 +18524,7 @@ impl PoolDatasetOwner {
                 self.filesystem.commit_group.begin_sync();
             }
         }
-        if must_persist {
+        let checkpoint = if let Some(transaction_id) = transaction_id {
             self.sync_extent_allocator_to_state()?;
             let queue_with_root = canonical_reclaim_evidence_enabled(self.store.pool());
             let checkpoint_retirement = checkpoint_retirement_enabled(self.store.pool());
@@ -18502,17 +18532,48 @@ impl PoolDatasetOwner {
                 // Keep the existing order on paths that cannot couple preflight.
                 self.persist_local_reclaim_queue(false)?;
             }
-            let transaction_id = transaction_id.ok_or(FileSystemError::CorruptState {
-                reason: "mounted commit lost its selected transaction identity",
-            })?;
+            Some(PreparedMountedCheckpoint {
+                transaction_id,
+                accounting: self.prepare_checkpoint_accounting(replayed_usage)?,
+                replayed_data_inodes,
+                queue_with_root,
+                checkpoint_retirement,
+            })
+        } else {
+            None
+        };
+        Ok(PreparedMountedCommit {
+            checkpoint,
+            had_intent_log_entries,
+            protect_snapshot_append,
+        })
+    }
+
+    fn complete_mounted_commit(
+        &mut self,
+        attempt: &mut MountedCommitAttempt,
+        prepared: PreparedMountedCommit,
+    ) -> Result<()> {
+        let PreparedMountedCommit {
+            checkpoint,
+            had_intent_log_entries,
+            protect_snapshot_append,
+        } = prepared;
+        if let Some(PreparedMountedCheckpoint {
+            transaction_id,
+            accounting,
+            replayed_data_inodes,
+            queue_with_root,
+            checkpoint_retirement,
+        }) = checkpoint
+        {
             let retain_reclaim_evidence = canonical_reclaim_evidence_enabled(self.store.pool());
-            let successor_accounting = self.prepare_checkpoint_accounting(replayed_usage)?;
             // Prepare from the exact ledger selected with this root. On a
             // failed attempt keep its unconsumed live delta for rollback or
             // recovery; an uncertain selection still fences the owner.
             let previous_accounting = std::mem::replace(
                 &mut self.filesystem.state.space_accounting,
-                successor_accounting,
+                accounting,
             );
             // Only our own checkpoint can spend this row. Keep peer claims
             // visible while the exclusive owner prices the actual closure.
@@ -18541,7 +18602,7 @@ impl PoolDatasetOwner {
             };
             // The Pool selected this root before returning success. Revoke
             // rollback before the extra filesystem readback can fail.
-            *published = true;
+            attempt.published = true;
             self.install_selected_filesystem_root(publication, replayed_data_inodes)?;
         }
         // The snapshot changes neither accounting nor the derivative tables.
