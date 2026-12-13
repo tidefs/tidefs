@@ -8426,10 +8426,20 @@ FPGA acceptance still require hardware.
 
 [original-mirror and split-selection checks]: ../validation/split-replacement-root/README.md
 
-**Taken — session b851, M4 guest handoffs on the signed pending-alias package.**
-Repeat the local named virtiofs and vhost-user-blk sync, reset and recovery
-histories on the exact signed `tidefs/tidefs@149c5fa8f` install. This covers
-held requests and successor RAM reuse, not a physical cluster fence.
+**The signed `149c5fa8f` package passes the local M4 guest handoffs.**
+The offline-installed CLI and virtiofs worker passed all seven guest
+histories. The ARM64 Linux guest synced a file; clean detach and abrupt
+VMM loss both allowed exact cold host FUSE readback. A reset with a held
+request preserved the last synced file, and a replacement guest could
+sync new data using the same scrubbed RAM. The x86 Linux guest flushed a
+named volume; after reset, ublk read back the acknowledged contents.
+Read-only checks, reset with an in-flight write, and explicit `EIO` on
+failed barriers and selectors passed, with exact successor recovery.
+
+Guest b851 `m4-signed-pending-alias-guest.fgar8m` evidence manifest:
+`e97156d864ab5d64bcb37821c222f28b67426302d75f7c3e29e1d5611bbe59ce`.
+The fixture disabled mounted read-cache retention (`EXDEV`). These are
+local guest checks, not independent cluster fencing or hardware DMA tests.
 
 **The signed `149c5fa8f` package passes the ordinary M3 host handoffs.**
 An empty, disconnected Nix store installed the same signed package as the
