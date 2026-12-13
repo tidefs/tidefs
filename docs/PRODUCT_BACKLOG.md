@@ -39058,6 +39058,13 @@ three final journal cuts and the 0, 24 and 96 missed-write controls
 completed. Trace the sync barrier during a leadership change before
 attributing this failure or comparing admission times.
 
+**Taken — session 6952, clustered FUSE sync through an election.**
+Check `fsync` on a retained descriptor immediately after leader loss.
+Keep the final barrier within a bounded wait for a fresh majority and
+refuse a minority. Scope: the filesystem holder queue, its proof and
+`validation/clustered-filesystem`. No voter election changes, block
+routes or retries of unknown mutations.
+
 **Open — clustered FUSE follower replay capacity.** The
 [reserve](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)
 is not renewed after a cut. Before renewing any limit, bind its replacement
