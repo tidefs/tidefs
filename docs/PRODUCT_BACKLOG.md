@@ -23415,6 +23415,11 @@ sources returned their grants. This validates the fixed-slot handoff in
 this fixture, not latency isolation, a package release, or parity. No
 runtime changes landed.
 
+**Taken — Pool cache delivery:** restart a promoted voter with an incompatible
+peer RAM limit while the original reader holds a committed charge. Check
+that the wrong configuration cannot reopen the voter journal or restore a
+majority, then restore the admitted configuration on the same media.
+
 The experimental peer RAM status test (`tidefs/tidefs@1217c0d6f`) kept a
 Linux ublk reader attached after a drained voter replacement and restarted
 the promoted voter on its original journal. The writer and operator saw
