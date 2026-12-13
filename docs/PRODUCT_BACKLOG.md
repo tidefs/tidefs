@@ -42225,11 +42225,22 @@ suite passed. These are service shutdown measurements, not write parity.
 | Old carrier, held GET | `d3f1027a8748f06aa28e8c648083a36a3dc4ac3f691a558caf263f8447c346a1` |
 | Integrated carrier | `f8809efe22534e3dca23b5ff3232a451df80bf4eb45a55341800cbc9bdd9fc3e` |
 
-**Taken — Pool cache delivery: guard auxiliary node policy changes.**
-Try a local-only command that creates the node limit and resizes its same
-inode after following attachments drain. Guard missing-policy admission
-as well as configured admission and outstanding leases. Verify refusal,
-return, refill and cold recovery on independent Linux ublk owners.
+**Experimental — guarded auxiliary node policy initialization and resize.**
+The prototype at `tidefs/tidefs@2dda2454a` adds a local-only
+`pool cache-pack-pages` command. Following attachments and their pack
+leases hold a shared guard on `/run`, even before a policy exists. The
+command takes the exclusive guard before initialization and resizes the
+same policy inode after the old attachments drain.
+
+On Linux ublk with two independent Pools, initialization refused while an
+unconfigured follower was active. Shrink, growth and a same-count request
+also refused while configured owners were active. Once both drained,
+growing from three to six pages let both refill verified packs. Setting
+zero after a second drain retained nothing and preserved exact foreground,
+cold live and snapshot data. Retirement sync failure and owner-loss refill
+regressions passed. The runtime remains on `experiment/auxiliary-node-policy`.
+This guards cooperating commands on one shared `/run` mount, not out-of-band
+root edits, older binaries, cluster accounting, or cache performance.
 
 **Experimental — one Linux node limit for auxiliary pack custody.**
 The prototype at `tidefs/tidefs@bc069441d` reserves an exclusive page
