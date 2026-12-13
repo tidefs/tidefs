@@ -829,6 +829,24 @@ descriptors must sync in the requested order. Check the surviving volume
 name, every created filesystem, both writes, guards, holes and geometry
 live and after export and a fresh boot. This tests low space, not a crash.
 
+<a id="staged-pressure-on-offline-50bbd0af"></a>
+
+All four trials passed with the CLI and Linux `7.3.8` from
+[offline-verified `tidefs/tidefs@50bbd0af`](../offline-transfer/README.md#offline-verified-50bbd0af).
+The 16 MiB singleton and the two-member mirror (10 MiB per member) each
+passed both sync orders. After the initial growing rename, filesystem
+creation and another rename were refused without writing member sectors.
+The original file and volume descriptors then both synced. A fresh guest
+verified the exact selected names, bytes, holes, guards, and volume size.
+These were clean exports, not power cuts or sustained refill tests.
+Rocq checked all nine `PublicationBudget.v` properties before the trials;
+the model checks supplied bounds, not the physical cost of the closure.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Model check log | `dab35e12ad894f8235e5d94338850654671390026e67668e8620337db59eca7a` |
+| Trial log with per-arm hashes | `b3c6692f994e6a95d0a05859da30acec849409c972a86ceda1aade6e53be4df0` |
+
 Run `--mixed-hold-pressure property` to first select a Pool worker limit,
 then change it repeatedly while holding a FUSE write and after write-time
 ublk `ENOSPC`. The property refusal must write no member sectors. Live
