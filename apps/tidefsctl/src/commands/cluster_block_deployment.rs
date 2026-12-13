@@ -287,6 +287,9 @@ pub struct StatusArgs {
     /// Current DER reissue for the same operator key and CA
     #[arg(long, requires = "operator")]
     operator_certificate: Option<PathBuf>,
+    /// Current DER reissue for the same enrolled writer key and CA
+    #[arg(long, requires = "holder", conflicts_with = "operator")]
+    holder_certificate: Option<PathBuf>,
     /// Owner-only PKCS#8 private key (DER) for the selected credential
     #[arg(long)]
     private_key: PathBuf,
@@ -310,7 +313,10 @@ pub struct RecallArgs {
 pub struct CancelWriterTicketArgs {
     #[command(flatten)]
     identity: HolderIdentityArgs,
-    /// Exact ticket logged by the stopped writer; never a grant serial
+    /// Current DER reissue for the same enrolled writer key and CA
+    #[arg(long)]
+    holder_certificate: Option<PathBuf>,
+    /// Exact pending ticket or a retained cancellation receipt; never a grant serial
     #[arg(long)]
     ticket: NonZeroU64,
 }
@@ -893,8 +899,33 @@ impl Validated {
     }
 
     fn holder_key(&self, enrollment: &Enrollment, private_key: &Path) -> io::Result<HolderIdentity> {
+        self.holder_key_for_leaf(enrollment, enrollment.holder.leaf.clone(), private_key)
+    }
+
+    fn recovery_holder_identity(
+        &self,
+        enrollment: &Enrollment,
+        private_key: &Path,
+        reissued: Option<&Path>,
+    ) -> io::Result<HolderIdentity> {
+        let Some(path) = reissued else { return self.holder_identity(enrollment, private_key) };
+        let selected = leaf(path)?;
+        self.clients.verify_client_cert(&selected, &[], UnixTime::now())
+            .map_err(|e| configuration_error("selected holder certificate", e))?;
+        if !matches_client_reissue(&enrollment.holder.leaf, &selected) {
+            return Err(bad("selected holder certificate does not match the enrolled holder identity"));
+        }
+        self.holder_key_for_leaf(enrollment, selected, private_key)
+    }
+
+    fn holder_key_for_leaf(
+        &self,
+        enrollment: &Enrollment,
+        selected: CertificateDer<'static>,
+        private_key: &Path,
+    ) -> io::Result<HolderIdentity> {
         let private_key = key(private_key)?;
-        let chain = vec![enrollment.holder.leaf.clone()];
+        let chain = vec![selected];
         let provider = rustls::crypto::ring::default_provider();
         rustls::sign::CertifiedKey::from_der(chain.clone(), private_key.clone_key(), &provider)
             .and_then(|cert| cert.keys_match())
@@ -990,8 +1021,10 @@ pub(in crate::commands::cluster) fn status(args: StatusArgs) -> io::Result<bool>
     } else {
         let holder = args.holder.as_deref()
             .ok_or_else(|| bad("select an enrolled writer or --operator"))?;
-        let HolderIdentity { scope, chain, key } =
-            deploy.holder(holder, &args.private_key, Access::Write)?;
+        let enrollment = deploy.enrollment(holder, Access::Write)?;
+        let HolderIdentity { scope, chain, key } = deploy.recovery_holder_identity(
+            enrollment, &args.private_key, args.holder_certificate.as_deref(),
+        )?;
         (
             deploy.client(chain, key)?,
             Some(scope),
@@ -1128,8 +1161,9 @@ pub(in crate::commands::cluster) fn cancel_writer_ticket(args: CancelWriterTicke
 
     let _local = crate::commands::authz::require_local_only("cluster volume-cancel-writer-ticket");
     let deploy = validate(&args.identity.deployment)?;
-    let HolderIdentity { scope, chain, key } = deploy.holder(
-        &args.identity.holder, &args.identity.private_key, Access::Write,
+    let enrollment = deploy.enrollment(&args.identity.holder, Access::Write)?;
+    let HolderIdentity { scope, chain, key } = deploy.recovery_holder_identity(
+        enrollment, &args.identity.private_key, args.holder_certificate.as_deref(),
     )?;
     let roster = deploy.block_roster()?.seal();
     let client = deploy.client(chain, key)?;
@@ -1204,21 +1238,9 @@ pub(in crate::commands::cluster) fn recover_return(args: RecoverReturnArgs) -> i
     let _local = crate::commands::authz::require_local_only("cluster volume-recover-return");
     let deploy = validate(&args.identity.deployment)?;
     let enrollment = deploy.enrolled(&args.identity.holder)?;
-    let id = if let Some(path) = args.holder_certificate {
-        let selected = leaf(&path)?;
-        deploy.clients.verify_client_cert(&selected, &[], UnixTime::now())
-            .map_err(|e| configuration_error("selected holder certificate", e))?;
-        if !matches_client_reissue(&enrollment.holder.leaf, &selected) {
-            return Err(bad("selected holder certificate does not match the enrolled holder identity"));
-        }
-        HolderIdentity {
-            scope: enrollment.holder.scope,
-            chain: vec![selected],
-            key: key(&args.identity.private_key)?,
-        }
-    } else {
-        deploy.holder_identity(enrollment, &args.identity.private_key)?
-    };
+    let id = deploy.recovery_holder_identity(
+        enrollment, &args.identity.private_key, args.holder_certificate.as_deref(),
+    )?;
     let roster = deploy.block_roster()?.seal();
     let scope = id.scope;
     let (client, permit) = deploy

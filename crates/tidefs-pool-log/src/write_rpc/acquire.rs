@@ -117,6 +117,10 @@ impl Op {
         }
     }
 }
+fn reissued_ticket_call(opcode: u8, len: usize) -> bool {
+    len == ROSTER_REQUEST && (opcode == wait_status::VOLUME_QUERY || opcode == Op::Cancel.byte())
+}
+
 fn digest(h: &[u8; HEADER], b: &[u8]) -> [u8; 32] {
     let mut d = blake3::Hasher::new();
     d.update(b"TIDEFS:TRY-GRANT:v1\0");
@@ -164,8 +168,8 @@ impl Server {
         } else if let Some(e) = e {
             e.holder.scope
         } else if direct && self.domain.canonical_volume() {
-            // A reissued block holder may learn the historical route, not use
-            // holder operations. Check the claimed scope against enrollment.
+            // A reissue claims its original scope. The operation allowlist
+            // below still requires the live leaf to match that enrollment.
             Scope {
                 pool: self.domain.pool,
                 dataset: self.domain.dataset,
@@ -200,11 +204,20 @@ impl Server {
         {
             return Err(bad());
         }
-        if !is_operator && e.is_none()
-            && (b[40] != PUBLISHED_ROUTE || self.reissued_block_holder(scope, leaf).is_none())
-        {
-            return Err(denied());
-        }
+        let e = if !is_operator && e.is_none() {
+            let original = self.reissued_block_holder(scope, leaf).ok_or_else(denied)?;
+            // A reissued writer may inspect or cancel its original ticket.
+            // The same scope, sealed roster and barrier checks still run below.
+            // Route discovery remains available to both holder roles.
+            if b[40] != PUBLISHED_ROUTE
+                && !(original.maximum == Access::Write && reissued_ticket_call(b[40], len))
+            {
+                return Err(denied());
+            }
+            Some(original)
+        } else {
+            e
+        };
         let hash = digest(&h, &b);
         if b[40] == PUBLISHED_ROUTE {
             if len != ROSTER_REQUEST || n(&b, 32) != 0 || v.block_genesis_seal() != Some(b[REQUEST..].try_into().unwrap()) {
@@ -741,5 +754,19 @@ impl Client {
         })
         .await
         .map_err(|_| io::ErrorKind::TimedOut)?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reissued_writer_ticket_calls_require_the_sealed_block_shape() {
+        for opcode in u8::MIN..=u8::MAX {
+            assert!(!reissued_ticket_call(opcode, REQUEST));
+            assert_eq!(reissued_ticket_call(opcode, ROSTER_REQUEST),
+                matches!(opcode, wait_status::VOLUME_QUERY) || opcode == Op::Cancel.byte());
+        }
     }
 }

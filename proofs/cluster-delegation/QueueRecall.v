@@ -70,6 +70,30 @@ Theorem own_ticket_status_without_barrier_is_unknown q caller :
  inspect_ticket q caller false = None.
 Proof. reflexivity. Qed.
 
+(* The canonical block acquisition stream authenticates the current direct
+   TLS leaf and checks the sealed roster. A same-key reissue resolves to
+   the original writer, never to a new enrollment. *)
+Inductive recovery_call := InspectOwnTicket | CancelExactTicket | OtherHolderCall.
+Definition ticket_reissue_admitted op current_direct same_writer sealed : bool :=
+ match op with
+ | InspectOwnTicket | CancelExactTicket => current_direct && same_writer && sealed
+ | OtherHolderCall => false
+ end.
+
+Theorem ticket_reissue_never_admits_other_holder_calls tls identity sealed :
+ ticket_reissue_admitted OtherHolderCall tls identity sealed = false.
+Proof. reflexivity. Qed.
+
+Theorem expiry_recovery_removes_only_original_pending q w t tls identity sealed majority :
+ waiter q <> None ->
+ waiter (recover_ticket q w t (ticket_reissue_admitted CancelExactTicket tls identity sealed) majority) = None ->
+ tls = true /\ identity = true /\ sealed = true /\ majority = true /\ waiter q = Some (w,t).
+Proof.
+ intros H R. apply ticket_recovery_removes_only_exact_pending in R as (A & M & T); auto.
+ simpl in A. apply andb_true_iff in A as (TI & S).
+ apply andb_true_iff in TI as (E & I). auto.
+Qed.
+
 Theorem queued_writer_still_needs_each_release b w t h g es : holds b h g ->
  Forall (fun e => ~discards h g e) es ->
  let after := fold_left (waiting_step w) es (reservations (enqueue b w t)) in

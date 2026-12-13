@@ -42,6 +42,7 @@ set -- "$@" pending_limits_fund_either append_renewal_gain append_renewal_total 
 set -- "$@" maintenance_enter_never_removes_reservations held_maintenance_blocks_both_acquisition_paths \
   maintenance_wrong_resume_preserves_hold delayed_enter_cannot_reopen_after_resume
 set -- "$@" own_ticket_status_is_exact own_ticket_status_without_barrier_is_unknown
+set -- "$@" ticket_reissue_never_admits_other_holder_calls expiry_recovery_removes_only_original_pending
 set -- "$@" ticket_recovery_removes_only_exact_pending ticket_recovery_preserves_grants \
   ticket_recovery_without_pending_is_inert
 set -- "$@" unsupported_discard_does_not_change_volume ack_requires_writable_commit exact_cold_zero_and_guards

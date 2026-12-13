@@ -75,7 +75,7 @@ either edit changes the roster seal.
 A stopped writer can leave a ticket in the quorum even if no device ever
 attached and `volume-status` reports no grants. Confirm that the waiting
 process has stopped. If its `queued writer ticket` message is lost, query
-with that writer’s original, still-valid credential:
+with that writer’s enrolled credential:
 
 ```sh
 tidefsctl cluster volume-status --deployment /secure/deployment.toml \
@@ -105,8 +105,19 @@ check fresh reservation status. Exit `1` reports invalid local inputs.
 Cancellation does not undo recalls, return any grant, reset a holder's
 activation marker, or fence a host. Do not retry the old attachment; use a
 new enrolled holder after all existing grants have drained and returned.
-Cancellation still requires the exact ticket and the original, still-valid
-credential. It cannot use a reissued writer leaf.
+If the original writer leaf expired, issue a current holder leaf from the
+original writer request with the original CA. Keep the sealed deployment and
+its original leaf unchanged:
+
+```sh
+tidefsctl cluster volume-credentials issue /secure/writer-reissue \
+  --ca /secure/offline-ca --request /secure/writer.request.der \
+  --role holder --days 90
+```
+
+Pass `--holder-certificate /secure/writer-reissue/leaf.der` to both commands
+with the original writer key. This reissue does not permit attachment,
+acquisition, or retirement. A different key or CA cannot recover the ticket.
 
 ### Recover an expired operator certificate
 
