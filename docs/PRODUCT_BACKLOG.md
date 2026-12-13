@@ -44124,6 +44124,12 @@ This repeated across four Linux runs. The
 [carrier regression](../validation/standalone-volume-read-progress/README.md#hold-the-span-leaf)
 and checked turn model landed without changing runtime behavior.
 
+**Taken — preserve a pin-free standalone checkpoint turn against a late clean FLUSH (snajpagent).**
+After the last read pin drops, a new clean local ublk FLUSH should wait
+for an already reserved, ready checkpoint. Check the original write
+and clean FLUSH on Linux without changing the existing barrier, the
+while-pinned path, or the timeout of the reserved writer.
+
 **A verified standalone ublk hole can cross two leaves during checkpoint drain.**
 The detached map must still prove absence in both parts of the range.
 The Linux probe issued one 8 KiB cross-leaf read. It returned exact
