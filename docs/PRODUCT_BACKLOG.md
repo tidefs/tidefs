@@ -2473,6 +2473,11 @@ backup still supplied the exact member identity when the primary was blank.
 This checks regular-file members with injected read errors, not a physical
 device, an unreadable label recovery path, or a full integrity scan.
 
+**Taken — snajpagent bb61, invalid Pool labels in discovery.** Report
+readable copies with TideFS magic but invalid checksums separately from blank
+media. Do not expose unverified identity or change the selection of valid
+copies, import admission, or repair. Check both text and JSON on the CLI.
+
 **Taken — snajpagent 841f, exact Pool identity during offline export.**
 Carry the UUID chosen by `tidefsctl pool export --devices` into the offline
 claim and opened-label admission. Refuse mismatched media before any export
