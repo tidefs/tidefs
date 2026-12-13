@@ -7083,11 +7083,31 @@ rollover planning, mount admission and signed filesystem traversal. They
 do not replace the non-instrumented medians. Counter run manifest:
 `081a0edd1d00092455dad56133a8e85a888e0e9c54d2a0a0175820fd423b96bc`.
 
-**Taken — session b851, establish the matched native OpenZFS reference.**
-Build the independent reference against the TideFS development kernel and
-run a native namespace workload at the same persistence boundary. Report
-throughput and p95. This claims the native comparison only, not incremental
-manifest updates or general FUSE and volume baselines.
+**Native TideFS misses OpenZFS parity for durable same-directory rename.**
+Three fresh pairs each ran 544 `renameat` calls on 32 pre-seeded nonempty
+files, alternating between vacant names in one directory. The caller had
+one operation in flight. OpenZFS 2.4.5 ran with `sync=always`, `atime=off`
+and compression off; TideFS used ordinary native named VFS, where each
+successful rename publishes its namespace before returning. Both arms used
+the same Linux 7.3.8 test kernel with DEFLATE enabled, a fresh 2 GiB virtual
+member on tmpfs, and QEMU `cache=none`. Creation, cold verification and
+export were outside the timing boundary. All six guest cuts recovered the
+32 final names and file bytes and confirmed the old names were absent.
+
+| Pair | TideFS ops/s | OpenZFS ops/s | TideFS p95 (ms) | OpenZFS p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 265.5 | 4065.4 | 3.982 | 0.317 |
+| 2 | 265.8 | 4063.0 | 3.959 | 0.309 |
+| 3 | 266.4 | 4002.7 | 3.947 | 0.308 |
+| Median | 265.8 | 4063.0 | 3.959 | 0.309 |
+
+TideFS delivered 6.54% of the OpenZFS throughput at
+12.81× the p95. The test used the native module from
+`tidefs/tidefs@a3cd4531b`, rebuilt against the same test kernel as OpenZFS,
+and the earlier fixture CLI. This is a guest reset on a memory-backed
+member, not physical power-loss evidence, an installable release, or a
+comparison of cross-directory rename, FUSE, or block volumes.
+Evidence manifest: `037a3465c5974fa586652471845edad6feae9e89f5a0ccb2f749ac0968fec415`.
 
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
