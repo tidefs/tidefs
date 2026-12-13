@@ -311,6 +311,61 @@ fn selected_overwrites_reuse_grains_without_consuming_the_retained_birth() {
 }
 
 #[test]
+fn persisted_subset_requires_prepare_before_normal_selection() {
+    use super::writer::Writer;
+    let dir = tempfile::tempdir().unwrap();
+    let (path, file) = fixture(dir.path());
+    install(&file, Graph::Healthy);
+    let locks = dir.path().join("locks");
+    let mut member = Some(admit(&path, &locks, ID, false).unwrap());
+    let mut writer = Writer::start(&mut member, &KEY).unwrap();
+    let key = (InodeKey(2, 1), 0);
+    let old = writer.state().live.mappings[&key];
+    let read = |offset| {
+        let mut bytes = [0; FRAME_BYTES];
+        file.read_exact_at(&mut bytes, offset).unwrap();
+        bytes
+    };
+    let predecessor = read(SELECTOR_OFFSETS[0]);
+    let work = writer.reserve(key, vec![61; GRAIN_BYTES as usize].into_boxed_slice()).unwrap().unwrap();
+    let placed = writer.collect(work.run()).unwrap().unwrap();
+    writer.select_overwrite(key, placed, 1).unwrap();
+    let successor = read(SELECTOR_OFFSETS[0]);
+    let choice = Choice::decode(&KEY, ID, &successor).unwrap().unwrap().choice();
+    let root_at = Geometry::page_offset(choice.root.slot).unwrap();
+    let root = read(root_at);
+    let logical_at = Geometry::page_offset(writer.state().root.logical.reference.slot).unwrap();
+    let logical = read(logical_at);
+    writer.export().unwrap();
+
+    // Materialize the exact bytes that survived, not a process interruption
+    // whose dirty pages might still reach the backing file after restart.
+    for survives in 0u8..32 {
+        let survives_bit = |bit| survives & (1u8 << bit) != 0;
+        let zero = [0; FRAME_BYTES];
+        for (index, offset) in SELECTOR_OFFSETS.into_iter().enumerate() {
+            file.write_all_at(if survives_bit(index) { &successor } else { &predecessor }, offset).unwrap();
+        }
+        file.write_all_at(if survives_bit(3) { &root } else { &zero }, root_at).unwrap();
+        file.write_all_at(if survives_bit(4) { &logical } else { &zero }, logical_at).unwrap();
+        file.sync_data().unwrap();
+        let reopened = admit(&path, &locks, ID, true).unwrap();
+        let observed = reopened.inspect_metadata(&KEY);
+        let newer = survives_bit(0) || survives_bit(1);
+        if !newer || survives_bit(3) && survives_bit(4) {
+            let state = observed.unwrap().state;
+            assert_eq!(state.live.mappings[&key], if newer { placed } else { old }, "cut {survives:05b}");
+            assert_eq!(state.retained.unwrap().files.mappings[&key].grain, 0);
+        } else {
+            let error = observed.err().expect("partial selected successor must refuse");
+            assert!(error.to_string().contains(if survives_bit(3) { "arena metadata" } else { "arena root" }),
+                    "cut {survives:05b}: {error}");
+        }
+        reopened.export().unwrap();
+    }
+}
+
+#[test]
 fn late_body_damage_refuses_selection_and_fences_further_placement() {
     use super::writer::Writer;
     let dir = tempfile::tempdir().unwrap();
