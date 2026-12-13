@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d "${TMPDIR:-/tmp}/tidefs-dma.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-for top in tx_seal rx_seal frame_drain frame_choice file_exchange file_control file_header queue_dma queue_commit function_state queue_beat block_span file_span queue_interrupt block_plan block_control ddr_layout payload_control volume_control link_control mac_capture; do
+for top in dma_arbiter dma_window dma_control tx_seal rx_seal frame_drain frame_choice file_exchange file_control file_header queue_dma queue_commit function_state queue_beat block_span file_span queue_interrupt block_plan block_control ddr_layout payload_control volume_control link_control mac_capture; do
     python3 -B gateware/frame/rtl/build.py "$top" "$work/$top.v"
 done
 check() {
@@ -16,6 +16,11 @@ check() {
 dma="$work/queue_dma.v $work/queue_commit.v proofs/guest-queue/CardDma.sv"
 check dma_step cold_reset "$dma"
 check publish_step clear "$dma"
+requester=proofs/guest-queue/Requester.sv
+check arbiter_step cold_reset "$work/dma_arbiter.v $requester"
+check lane_step cold_reset "$work/dma_control.v $requester"
+yosys -p "read_verilog -sv $work/dma_window.v $requester;
+    prep -flatten -top window_check; check -assert; sat -verify -prove invariant 1"
 for step in slot_step tx_seal_step rx_seal_step drain_step; do
     check "$step" cold_reset "$work/tx_seal.v $work/rx_seal.v $work/frame_drain.v proofs/guest-queue/MacClock.sv"
 done

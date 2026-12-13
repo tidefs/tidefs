@@ -9,6 +9,7 @@ from files import FileService
 from file_link import FileLink
 from link import StorageLink
 from mac import MacBridge
+from requester import Requester
 from virtqueue import BlockSpan, SplitQueue, table_ranges
 
 
@@ -125,9 +126,9 @@ class VirtioFunction(LiteXModule):
             read.update({0x300: int.from_bytes(b'tide', 'little'),
                          0x304: int.from_bytes(b'fs', 'little'), 0x324: 1})
 
-        configured, drained = C(1, 1), C(1, 1)
-        self.storage_fault = Signal()
-        failed, completion = self.storage_fault, C(0, 1)
+        self.storage_fault, self.quarantine = Signal(), Signal()
+        configured, drained = ~self.quarantine, ~self.quarantine
+        failed, completion = self.storage_fault | self.quarantine, C(0, 1)
         for number, r in enumerate(regs):
             protected = [] if block else regs[1 - number].ranges()
             q = SplitQueue(protected)
@@ -208,11 +209,13 @@ class VirtioCard(LiteXModule):
             setattr(self, prefix + '_flr', f.control.flr)
             for field in ('base', 'limit', 'irq', 'reset_done'):
                 setattr(self, prefix + '_' + field, getattr(f, field))
-        # Keep DMA channels separate until the endpoint assigns its own tags.
-        for prefix, q in zip(('blk', 'hip', 'fs'), blk.queues + fs.queues):
-            for field in ('dma_valid', 'dma_ready', 'dma_write', 'dma_address', 'dma_size',
-                          'dma_data', 'ack_valid', 'ack_failed', 'ack_data'):
-                setattr(self, prefix + '_' + field, getattr(q, field))
+        self.requester = port = Requester(blk.queues + fs.queues)
+        self.comb += [port.cold_reset.eq(self.cold_reset), blk.quarantine.eq(port.blk_quarantine),
+                      fs.quarantine.eq(port.fs_quarantine)]
+        for field in ('dma_valid', 'dma_ready', 'dma_write', 'dma_address', 'dma_be', 'dma_data',
+                      'dma_function', 'dma_tag', 'cpl_valid', 'cpl_function', 'cpl_tag',
+                      'cpl_failed', 'cpl_data', 'blk_quarantine', 'fs_quarantine'):
+            setattr(self, field, getattr(port, field))
         self.layout = layout = DdrLayout()
         self.ddr_region = layout.region
         stores, services = [], []

@@ -26,6 +26,7 @@ python3 -B "$here/build.py" join_slot "$work/join.v"
 iverilog -g2012 -Wall -o "$work/join" -s verify_io_test "$work/join.v" "$here/verify_io_tb.sv"
 cargo run --quiet --locked -p tidefs-frame-rtl-replay --example rtl_join -- "$work/join" --card "$work/bar" >"$work/bar-log" || { cat "$work/bar-log" >&2; exit 1; }
 cat "$work/bar-log"
+grep -qx 'PASSED shared DMA stalls, split read failure, posted writes and quarantine' "$work/bar-log"
 grep -qx 'PASSED split FUSE headers, unused reply bytes and short grant refusal' "$work/bar-log"
 grep -qx 'PASSED file DDR staging, wrong ID, corruption and reset drain' "$work/bar-log"
 grep -qx 'PASSED virtio BAR, three queues, IRQ suppression, isolation and reset' "$work/bar-log"

@@ -10,11 +10,15 @@
 #include <unistd.h>
 
 struct Completion {
-    bool valid;
+    bool valid = false, function = false;
+    unsigned tag = 0;
     uint8_t bytes[16]{};
-    void retire(CData &ack, VlWide<4> &data) const {
-        ack = valid;
-        if (valid) memcpy(&data[0], bytes, 16);
+    void drive(Card &c) const {
+        c.cpl_valid = valid;
+        if (!valid) return;
+        c.cpl_function = function;
+        c.cpl_tag = tag;
+        memcpy(&c.cpl_data[0], bytes, 16);
     }
 };
 
@@ -23,7 +27,7 @@ struct Endpoint {
     uint8_t config[256]{};
     bool function, asserted = false;
     int irq = -1, resample = -1;
-    unsigned interrupts = 0;
+    unsigned interrupts = 0, reads = 0, writes = 0, drains = 0;
     uint8_t *ram = nullptr;
     struct stat identity{};
 
@@ -105,19 +109,38 @@ struct Endpoint {
         }
         require(found, "missing fixed 256 MiB PC memory");
     }
-    Completion transfer(bool valid, bool write, uint64_t at, unsigned n, const VlWide<4> &data) {
-        Completion result{valid};
-        if (!valid) return result;
-        require(ram && (config[4] & 4) && n && n <= 16 && at >= first && at <= limit-n,
-                "DMA without grant");
-        auto *p = ram + (at-first);
-        if (write) {
+    // One accepted decoded request. Writes become visible immediately in
+    // this model. Only reads (including ordering reads) return a completion.
+    Completion transfer(const Card &c) {
+        if (!c.dma_valid || !c.dma_ready) return {};
+        uint64_t at = c.dma_address;
+        unsigned be = c.dma_be;
+        require(c.dma_tag < 3 && (c.dma_tag != 0) == function, "wrong DMA context");
+        require(ram && (config[4] & 4) && at >= first && at < limit, "DMA without grant");
+        Completion result{!c.dma_write, function, c.dma_tag};
+        if (!be) {
+            require(!c.dma_write && !(at & 3) && at <= limit-4, "bad DMA drain");
+            __atomic_thread_fence(__ATOMIC_SEQ_CST);
+            ++drains;
+            return result;
+        }
+        unsigned lane = __builtin_ctz(be), n = __builtin_popcount(be);
+        require(!(at & 15) && at <= limit-16 && be == ((1u << n)-1) << lane,
+                "non-contiguous DMA window");
+        auto *p = ram + (at-first) + lane;
+        if (c.dma_write) {
+            ++writes;
+            auto *bytes = reinterpret_cast<const uint8_t *>(&c.dma_data[0]) + lane;
             // Preserve a naturally aligned 16-bit release store as one store.
-            if (n == 2 && !(at & 1))
-                __atomic_store_n(reinterpret_cast<uint16_t *>(p), data[0], __ATOMIC_RELEASE);
-            else memcpy(p, &data[0], n);
+            if (n == 2 && !(lane & 1)) {
+                uint16_t value;
+                memcpy(&value, bytes, 2);
+                __atomic_store_n(reinterpret_cast<uint16_t *>(p), value, __ATOMIC_RELEASE);
+            } else memcpy(p, bytes, n);
         } else {
-            memcpy(result.bytes, p, n);
+            ++reads;
+            memset(result.bytes, 0xa5, 16);
+            memcpy(result.bytes + lane, p, n);
             __atomic_thread_fence(__ATOMIC_ACQUIRE);
         }
         return result;

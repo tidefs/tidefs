@@ -153,14 +153,31 @@ with a reset case and an inductive step for each module.
 - `dma_step` checks the exclusive upper address bound without wrapping,
   compares the accepted command with the held offer, and accounts for one
   outstanding transfer until its acknowledgment. A stop cannot erase an
-  outstanding offer or response. The endpoint must retire each transfer
-  once and in order. A cold reset requires an already isolated endpoint.
+  outstanding offer or response. The command stays stable even after
+  acceptance, while the requester issues fragments or waits for a drain.
+  Cold reset requires an already isolated endpoint.
 - `publish_step` checks the order in [Completion.v](Completion.v) with a
   counter for payload bytes and no status store on a file queue. Each
   `advance` denotes one successful retirement. The check tracks the used
   length from admission through publication. It includes the status byte
   only when no gap separates it from the initialized prefix. `clear`
   cancels publication. A DMA fault cannot authorize a shorter reply.
+
+[Requester.sv](Requester.sv) checks three parts of the shared port:
+
+- `window_check` compares both 16-byte windows with the authorized byte
+  interval for every valid command. It checks address carry, byte enables,
+  zeroing of unused lanes, and the order of the reassembled read data.
+- `arbiter_step` checks the rotating grant and its priority on a stall,
+  matching by function and tag, and quarantine on an unexpected response.
+- `lane_step` checks when a fragment can retire the queue command, when a
+  read needs a saved prefix, and when a posted store still needs an
+  ordering read. A failed drain cannot retire or return to idle on its own.
+
+The two clocked checks cover reset and an inductive step. They assume the
+queue holds the command and the endpoint never confuses a reused tag with
+an older transaction. The [card replay](../../gateware/frame/README.md#connect-the-shared-dma-requester)
+checks the wiring, including cancellation while the port is stalled.
 
 These are control proofs, not a proof of the descriptor walker, service
 semantics or host memory ordering. The [split-ring replay](../../gateware/frame/README.md#own-a-guest-split-ring)

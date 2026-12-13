@@ -133,7 +133,8 @@ struct Board {
         c.net_rx_keep = c.file_rx_keep = 255;
         c.blk_base = c.fs_base = Endpoint::first;
         c.blk_limit = c.fs_limit = Endpoint::limit;
-        c.blk_dma_ready = c.fs_dma_ready = c.hip_dma_ready = 1;
+        c.dma_ready = 1;
+        c.cpl_valid = c.cpl_failed = 0;
         c.ddr_region = region;
     }
     void attach() {
@@ -204,14 +205,12 @@ struct Board {
         c.p##_rdata_valid, c.p##_rdata_ready, c.p##_rdata_data)
         DDR(volume, ddr); DDR(hip, hip_ddr); DDR(ordinary, fs_ddr);
 #undef DDR
-#define DMA(endpoint, p) endpoint.transfer(c.p##_dma_valid, c.p##_dma_write, c.p##_dma_address, \
-        c.p##_dma_size, c.p##_dma_data)
-        auto b = DMA(block, blk), h = DMA(fs, hip), f = DMA(fs, fs);
-#undef DMA
+        require(!c.blk_quarantine && !c.fs_quarantine, "DMA quarantine");
+        // Sample this offer before the edge. Drive the return only after
+        // the edge so the DUT cannot consume it in the requesting cycle.
+        auto completion = (c.dma_function ? fs : block).transfer(c);
         c.clk = 1; c.eval();
-        b.retire(c.blk_ack_valid, c.blk_ack_data);
-        h.retire(c.hip_ack_valid, c.hip_ack_data);
-        f.retire(c.fs_ack_valid, c.fs_ack_data);
+        completion.drive(c);
         c.bar_valid = c.blk_flr = c.fs_flr = 0;
         require(!(c.net_online && c.net_fenced) && !(c.file_online && c.file_fenced && !resetting_file),
                 "storage session fenced");
@@ -262,6 +261,11 @@ struct Board {
         cerr << "IRQ " << block.interrupts << '/' << fs.interrupts << ", MAC frames "
              << net.packets << '/' << file.packets << ", DDR words " << volume.total << '/'
              << ordinary.total << '/' << hip.total << endl;
+        for (auto *port : {&block, &fs}) {
+            require(port->reads && port->drains && port->drains <= port->writes, "missing DMA");
+            cerr << "DMA function " << port->function << " reads/writes/drains "
+                 << port->reads << '/' << port->writes << '/' << port->drains << endl;
+        }
         c.final();
     }
 };

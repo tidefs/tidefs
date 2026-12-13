@@ -19,11 +19,13 @@ from link import LinkControl, MacCapture
 from mac import FrameDrain, MacBridge, RxSeal, TxSeal
 from payload import PayloadControl, PayloadStore
 from ports import RingCursor, StageReader
+from requester import DmaArbiter, DmaControl, DmaWindow
 from virtio import DdrLayout, FunctionState, VirtioCard
 from virtqueue import BlockSpan, FileSpan, QueueBeat, QueueCommit, QueueDma, QueueInterrupt, SplitQueue
 
 
-TOPS = dict(mac_bridge=MacBridge, tx_seal=TxSeal, rx_seal=RxSeal, frame_drain=FrameDrain,
+TOPS = dict(dma_arbiter=DmaArbiter, dma_control=DmaControl, dma_window=DmaWindow,
+            mac_bridge=MacBridge, tx_seal=TxSeal, rx_seal=RxSeal, frame_drain=FrameDrain,
             frame_choice=FrameChoice, file_exchange=FileExchange,
             file_control=FileControl, file_header=FileHeader,
             link_control=LinkControl, mac_capture=MacCapture,
@@ -46,7 +48,7 @@ def build(top, path):
         if isinstance(signal, Signal) and not name.startswith('_'):
             signal.name_override = name
             ports.add(signal)
-    if top not in ('ddr_layout', 'frame_check', 'file_header', 'queue_beat',
+    if top not in ('dma_window', 'ddr_layout', 'frame_check', 'file_header', 'queue_beat',
                    'block_span', 'file_span', 'block_plan'):
         module.cd_sys = ClockDomain('sys', reset_less=True)
         module.cd_sys.clk.name_override = 'clk'

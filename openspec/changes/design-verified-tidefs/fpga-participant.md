@@ -56,6 +56,48 @@ and remote commit latency can each limit throughput; bound in-flight work
 rather than assuming more DDR removes either limit. The software participant
 must remain usable without a card or a change to the durable format.
 
+### Share one PCIe requester
+
+At `tidefs/tidefs@f40d9eb71` the endpoint accepts three independent byte
+streams and returns an ordered acknowledgment even for a write. PCIe memory
+writes are posted. Sending a write into a FIFO doesn't retire it. A single
+shared transfer slot would make a missing block response stop both file
+queues. Instead give each queue one tag and arbitrate each request, not
+each completion. Advance priority on transfer and hold a stalled choice.
+Use a separate return stream. A slow tag must not monopolize either stream.
+
+Keep the endpoint external. Model decoded memory requests, not the raw
+AXI4-Stream pins. Use the two physical functions of the Virtex-7 Gen3
+profile (Xilinx PG023). Use one 128-bit little-endian window per request.
+Split an unaligned access into at most two aligned windows. Enable only
+the bytes the queue validated. A window never crosses a page.
+Keep the checked command in the existing queue registers until retirement.
+Save only the first word of a split read. Wait for its completion before
+issuing the second read. Fail the whole read on either error.
+
+After the final write fragment, issue a one-dword read with all bytes
+disabled, on the readable available-ring page. Require one traffic class,
+the same requester identity, strict ordering and a coherent host memory
+destination. See Intel VT-d architecture specification rev. 5.0 §3.14.
+Use its successful completion to drain the posted writes, not to infer
+that a write reached storage or to detect silent loss. Require valid
+mappings and independent platform error handling. Prefer a round trip per
+store over a queue of unretired writes until this cost is measured.
+
+A failed drain quarantines the function. An unowned completion or wrong
+function compromises routing, so quarantine both. Don't release a mapping
+on a missing return, timeout or function reset. Only isolated cold reset
+clears quarantine. Require the endpoint to deliver each read result once,
+with the right tag and bytes, and never alias a late result to a reused
+tag. A canceled command can still change RAM. Never retry it on the card.
+
+Check the arbitration, byte placement and retirement rules against the
+generated controls. Exercise out-of-order responses, backpressure, read
+failure, posted stores, reset and reuse through the BARs. Repeat Linux
+with both functions. Report cycle and area differences, not PCIe latency.
+The endpoint still has to provide two function contexts and bridge its
+user clock. Neither capability follows from a choice of datapath width.
+
 ### Cross the MAC clocks at frame boundaries
 
 At `tidefs/tidefs@e4464ebcf` the storage engines and the external MACs
@@ -382,11 +424,11 @@ any bytes to a service. A guest changing its table later cannot redirect an
 output. Keep payload addresses in the queue, not in the service. Reserve
 disjoint mappings or protect every other live queue's tables at integration.
 
-Use a 128-bit logical DMA port with one outstanding transfer. The endpoint
-must split unaligned accesses as needed and report an ordered retirement
-for every accepted read and write, not just FIFO space. Don't retire a
-posted write until it can no longer reach a reassigned mapping. This is a
-strong interface requirement, not a property of a PCIe transmit handshake.
+Use a 128-bit logical DMA port with one outstanding transfer per queue.
+The shared requester splits unaligned accesses and reports an ordered
+retirement for every accepted read and write, not just FIFO space. Don't
+retire a posted write until it can no longer reach a reassigned mapping.
+A PCIe transmit handshake alone doesn't provide that guarantee.
 Stop must wait for both endpoint and service to drain. If a release may
 have reached the host, don't replay the operation on reset.
 

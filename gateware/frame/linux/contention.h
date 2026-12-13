@@ -50,7 +50,7 @@ static void disconnect(Board &b) {
     auto step = [&] {
         require(++clocks < 30000, "stuck TX drain");
         b.tick();
-        require(!(c.blk_dma_valid && c.blk_dma_write) && !(c.fs_dma_valid && c.fs_dma_write) &&
+        require(!(c.dma_valid && c.dma_write) &&
                 !c.blk_irq && !c.fs_irq, "link loss published a result");
         if (c.blk_reset_done) require(b.net.packets == 1, "block released live TX");
         if (c.fs_reset_done) require(b.file.packets == 1, "file released live TX");
@@ -112,8 +112,7 @@ static void contention() {
                 c.fs_flr = fs_stop = true;
             b.tick();
             require(!c.blk_irq && !c.fs_irq && !c.net_tx_valid && !c.file_tx_valid &&
-                    !(c.blk_dma_write && c.blk_dma_valid) &&
-                    !(c.fs_dma_write && c.fs_dma_valid) && !(c.hip_dma_write && c.hip_dma_valid),
+                    !(c.dma_valid && c.dma_write),
                     "cancelled request escaped");
             blk_done |= c.blk_reset_done;
             fs_done |= c.fs_reset_done;

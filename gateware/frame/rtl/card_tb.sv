@@ -48,12 +48,15 @@ module card_test;
   reg [63:0] sectors;
   reg blk_flr=0, fs_flr=0;
   wire blk_irq, fs_irq, blk_reset_done, fs_reset_done, flush_negotiated;
-  wire [2:0] offer, writing;
-  wire [63:0] address[0:2];
-  wire [4:0] size[0:2];
-  wire [127:0] data[0:2];
-  reg [2:0] ack=0, hold_dma=0;
-  reg [127:0] response[0:2];
+  wire dma_valid, dma_function, dma_write, blk_quarantine, fs_quarantine;
+  wire [1:0] dma_tag;
+  wire [63:0] dma_address;
+  wire [15:0] dma_be;
+  wire [127:0] dma_data;
+  reg dma_ready=0, cpl_valid=0, cpl_failed=0, cpl_function=0;
+  reg [1:0] cpl_tag=0;
+  reg [127:0] cpl_data;
+  wire [2:0] offer=dma_valid ? 3'b001<<dma_tag : 0;
   reg [159:0] vol_serial;
   wire [47:0] net_mac_local=48'h010000000002, net_mac_peer=48'h020000000002;
   wire [63:0] net_attachment=64'h42;
@@ -111,26 +114,85 @@ module card_test;
   `MEMORY(hip_ddr,0,1'b0,1'b0)
   `MEMORY(fs_ddr,1,file_hold,file_damage)
 `undef MEMORY
-`define DMA(p,i) \
-  .p``_dma_valid(offer[i]), .p``_dma_write(writing[i]), .p``_dma_ready(1'b1), \
-  .p``_dma_address(address[i]), .p``_dma_size(size[i]), .p``_dma_data(data[i]), \
-  .p``_ack_valid(ack[i]), .p``_ack_failed(1'b0), .p``_ack_data(response[i])
   // Keep the directed fault edges aligned. The Linux and standalone
   // bridge tests exercise independent clock edges and rates.
   wire net_tx_reset=cold_reset, net_rx_reset=cold_reset;
   wire file_tx_reset=cold_reset, file_rx_reset=cold_reset;
   wire net_rx_drop, file_rx_drop;
   tidefs_virtio_card dut(.net_tx_clk(clk), .net_rx_clk(clk), .file_tx_clk(clk),
-                         .file_rx_clk(clk), `DMA(blk,0), `DMA(hip,1), `DMA(fs,2), .*);
-`undef DMA
+                         .file_rx_clk(clk), .*);
 
   reg [7:0] ram[0:12287];
-  reg [2:0] pending=0, store, admitted=0;
-  reg [127:0] value[0:2];
-  integer offset[0:2], count[0:2], releases[0:2];
-  integer resets=0, cycles=0;
+  reg [2:0] pending=0, admitted=0, hold_dma=0, drain=0;
+  reg [127:0] response[0:2];
+  integer posted[0:2], releases[0:2];
+  reg cross_page=0;
+  reg [127:0] value[0:2][0:1];
+  reg [15:0] lanes[0:2][0:1];
+  integer offset[0:2][0:1];
+  integer resets=0, cycles=0, stalls=0, drains=0;
+  reg dma_stalled=0, stop_dma=0, fail_next=0, wrong_function=0;
+  wire [211:0] command={dma_function,dma_tag,dma_write,dma_address,dma_be,dma_data};
+  reg [211:0] held_command;
+
+  // Model posted writes, not write acknowledgments. Delay all stores
+  // until the associated ordering read completes. Return at most one
+  // result per clock, even with multiple independent live tags.
+  task return_dma;
+    integer q,j,k,a;
+    begin
+      cpl_valid=0; cpl_data='x;
+      for(q=2;q>=0;q=q-1) begin
+        if(cold_reset) begin pending[q]=0; posted[q]=0; end
+        if(!cpl_valid && pending[q] && !hold_dma[q]) begin
+          cpl_valid=1; cpl_tag=q; cpl_function=(q!=0)^wrong_function;
+          cpl_failed=fail_next; cpl_data=response[q];
+          if(drain[q] && !cpl_failed) begin
+            for(k=0;k<posted[q];k=k+1) begin
+              a=offset[q][k];
+              for(j=0;j<16;j=j+1) if(lanes[q][k][j]) ram[a+j]=value[q][k][8*j+:8];
+              if(a%4096==512 && lanes[q][k][2]) begin
+                if(lanes[q][k]!==16'h000c) $fatal(1,"split release index");
+                releases[q]=releases[q]+1;
+              end
+            end
+            posted[q]=0; drains=drains+1;
+          end
+        end
+      end
+    end
+  endtask
+  task accept_dma;
+    integer q,j,k,a;
+    begin
+      if(dma_stalled && (!dma_valid || command!==held_command)) $fatal(1,"lost DMA offer");
+      dma_stalled=dma_valid && !dma_ready;
+      if(dma_stalled) begin stalls=stalls+1; held_command=command; end
+      if(dma_valid && dma_ready) begin
+        q=dma_tag; a=dma_address-BASE;
+        if(q>2 || dma_function!==(q!=0) || pending[q] || !admitted[q] ||
+           dma_address<BASE+4096*q || dma_address>=(cross_page ? blk_limit : BASE+4096*(q+1)) ||
+           (dma_be ? dma_address[3:0]!=0 : dma_address[1:0]!=0))
+          $fatal(1,"unowned DMA tag %0d addr %h",q,dma_address);
+        if(dma_write) begin
+          k=posted[q];
+          if(k==2 || !dma_be || (k==1 && a!=offset[q][0]+16)) $fatal(1,"bad posted write");
+          if(expect_refusal && q==2) $fatal(1,"file fault leaked guest bytes");
+          offset[q][k]=a; lanes[q][k]=dma_be; value[q][k]=dma_data; posted[q]=k+1;
+          for(j=0;j<16;j=j+1) if(!dma_be[j] && dma_data[8*j+:8]!==0)
+            $fatal(1,"data outside byte mask");
+        end else begin
+          if((!dma_be)!=(posted[q]!=0) || (!dma_be && a!=(cross_page ? 260 : 4096*q+256)))
+            $fatal(1,"missing DMA drain");
+          drain[q]=!dma_be; response[q]='x; pending[q]=1;
+          for(j=0;j<16;j=j+1) if(dma_be[j]) response[q][8*j+:8]=ram[a+j];
+        end
+      end
+      if(cpl_valid) pending[cpl_tag]=0;
+    end
+  endtask
   task tick;
-    integer q,j,a;
+    integer j;
     begin
       cycles=cycles+1;
       if(cycles>150000) $fatal(1,"card timeout DDR %0d/%0d %0d/%0d",stored,issued,returned,reads);
@@ -139,15 +201,8 @@ module card_test;
       ddr_rdata_valid=returned<reads && cycles%3!=2 && !(hold_return && returned==extent_words-1);
       ddr_rdata_data=ddr_rdata_valid ? memory[returned] : 'x;
       if(corrupt && returned==extent_words-1) ddr_rdata_data[255]=~ddr_rdata_data[255];
-      ack=pending & ~hold_dma;
-      for(q=0;q<3;q=q+1) if(ack[q]) begin
-        a=offset[q]; response[q]=0;
-        for(j=0;j<count[q];j=j+1) begin
-          if(store[q]) ram[a+j]=value[q][8*j+:8];
-          else response[q][8*j+:8]=ram[a+j];
-        end
-        if(store[q] && a%4096==514) releases[q]=releases[q]+1;
-      end
+      dma_ready=!stop_dma && cycles%5!=2;
+      return_dma;
       #1;
       if(!cold_reset) begin
         if(!ddr_rdata_ready || ddr_wdata_valid!==(stored<issued)) $fatal(1,"unserved native data");
@@ -179,19 +234,11 @@ module card_test;
       end
       if(blk_reset_done) begin
         if(stalled || issued!=stored || returned!=reads) $fatal(1,"DDR reuse before drain");
-        if(pending[0] || net_tx_valid) $fatal(1,"reset acknowledged before drain");
+        if(pending[0] || posted[0] || net_tx_valid) $fatal(1,"reset acknowledged before drain");
         resets=resets+1;
       end
-      for(q=0;q<3;q=q+1) begin
-        if(offer[q]) begin
-          a=address[q]-BASE;
-          if(pending[q] || !admitted[q] || address[q]<BASE+4096*q ||
-             address[q]+size[q]>BASE+4096*(q+1) || size[q]==0 || size[q]>16)
-            $fatal(1,"unowned DMA queue %0d addr %h",q,address[q]);
-          offset[q]=a; count[q]=size[q]; value[q]=data[q]; store[q]=writing[q];
-        end
-      end
-      if(expect_refusal && offer[2] && writing[2]) $fatal(1,"file fault leaked guest bytes");
+      if(fs_reset_done && (pending[2:1] || posted[1] || posted[2])) $fatal(1,"file DMA released");
+      accept_dma;
       if(file_stalled && (!file_tx_valid || {file_tx_last,file_tx_data}!==file_held))
         $fatal(1,"changed stalled file frame");
       file_stalled=file_tx_valid && !file_tx_ready;
@@ -200,9 +247,8 @@ module card_test;
         $fatal(1,"changed stalled TX");
       tx_stalled=net_tx_valid && !net_tx_ready;
       tx_held={net_tx_last,net_tx_data};
-      pending=cold_reset ? 0 : (pending & ~ack) | offer;
       clk=1;
-      #1; clk=0; ack=0; #1;
+      #1; clk=0; cpl_valid=0; #1;
     end
   endtask
   task wr(input bit f, input [11:0] a, input [3:0] be, input [31:0] d);
@@ -239,6 +285,7 @@ module card_test;
       wr(f,24,3,8);
       for(i=0;i<3;i=i+1) begin
         ptr=BASE+page*4096+i*256;
+        if(cross_page && i==1) ptr=ptr+2;
         wr(f,32+i*8,15,ptr[31:0]); wr(f,36+i*8,15,ptr[63:32]);
       end
       wr(f,28,3,1); rd(f,28,(number<<16)+1);
@@ -604,6 +651,83 @@ module card_test;
       $display("FUSE op=%0d input=%0d reply=%0d clocks=%0d",op,n,capacity,cycles-start);
     end
   endtask
+  // These cases use only queue-local commands. No storage peer is active.
+  task page_boundary;
+    integer j,start;
+    begin
+      // Give block all three pages. Cross the first boundary with a
+      // readable header and the second with the writable serial number.
+      cold_reset=1; tick; cold_reset=0; admitted=1; cross_page=1;
+      blk_limit=BASE+12288; setup(0);
+      put(0,8,BASE+4093); put(4093,16,8);
+      put(16,8,BASE+8185); put(24,4,21);
+      for(j=8184;j<=8206;j=j+1) ram[j]='hcd;
+      // A 2-byte-aligned avail ring at +258 needs the dword at +260
+      // for ordering reads. The preceding dword would start outside it.
+      put(258,4,32'h10000); negotiate(0); ring(0,0,0);
+      start=drains; wr(0,20,1,15); wr(0,'h100,3,0);
+      while(!blk_irq) tick;
+      rd(0,'h200,1);
+      if(drains!=start+5 || releases[0]!=1 || ram[520]!==21 || ram[8205]!==0 ||
+         ram[8184]!=='hcd || ram[8206]!=='hcd) $fatal(1,"cross-page release");
+      for(j=0;j<20;j=j+1) if(ram[8185+j]!==vol_serial[8*j+:8]) $fatal(1,"cross-page ID");
+      blk_flr=1; tick; blk_flr=0; repeat(6) tick; rd(0,20,0);
+      cross_page=0; blk_limit=BASE+4096;
+    end
+  endtask
+  task dma_faults;
+    integer before_reset;
+    begin
+      cold_reset=1; tick; cold_reset=0; admitted=1;
+      setup(0); negotiate(0); ring(0,0,0);
+      // A split header: fail the second read. The first byte cannot be
+      // delivered alone or authorize any guest write.
+      put(0,8,BASE+767); put(767,16,8);
+      wr(0,20,1,15); wr(0,'h100,3,0);
+      while(!(offer[0] && dma_address==BASE+768)) tick;
+      while(!pending[0]) tick;
+      fail_next=1; tick; fail_next=0;
+      while(!blk_irq) tick;
+      rd(0,'h200,2); rd(0,20,79);
+      if(releases[0] || posted[0] || blk_quarantine) $fatal(1,"failed read escaped");
+      blk_flr=1; tick; blk_flr=0; repeat(6) tick; rd(0,20,0);
+
+      // Stall the first posted write across FLR, then withhold its drain.
+      setup(0); put(768,4,8); negotiate(0); ring(0,0,0);
+      wr(0,20,1,15); wr(0,'h100,3,0);
+      while(!(dma_valid && dma_write)) tick;
+      stop_dma=1; before_reset=resets; blk_flr=1; tick; blk_flr=0;
+      repeat(21) tick; stop_dma=0; hold_dma[0]=1;
+      while(!pending[0]) tick;
+      repeat(21) tick;
+      if(posted[0]!=1 || resets!=before_reset || ram[1024]!==8'hff || blk_irq)
+        $fatal(1,"released before drain");
+      hold_dma[0]=0; tick; repeat(6) tick; rd(0,20,0);
+      if(resets!=before_reset+1 || ram[1024]!==8'd1 || releases[0]) $fatal(1,"late store");
+
+      // A failed ordering read cannot establish that the store retired.
+      setup(0); put(768,4,8); negotiate(0); ring(0,0,0);
+      wr(0,20,1,15); wr(0,'h100,3,0);
+      while(!(pending[0] && drain[0])) tick;
+      fail_next=1; tick; fail_next=0;
+      while(!blk_irq) tick;
+      rd(0,'h200,2); before_reset=resets;
+      blk_flr=1; tick; blk_flr=0; repeat(20) tick;
+      if(!blk_quarantine || fs_quarantine || resets!=before_reset || releases[0])
+        $fatal(1,"failed drain released");
+      // Only destructive isolation can recover. A wrong-function return
+      // makes the shared endpoint suspect, not just the requesting queue.
+      cold_reset=1; tick; cold_reset=0;
+      setup(0); negotiate(0); ring(0,0,0); wr(0,20,1,15);
+      while(!pending[0]) tick;
+      wrong_function=1; tick; wrong_function=0;
+      if(!blk_quarantine || !fs_quarantine) $fatal(1,"misrouted completion");
+      blk_flr=1; fs_flr=1; tick; blk_flr=0; fs_flr=0; repeat(6) tick;
+      if(!blk_quarantine || !fs_quarantine || blk_reset_done || fs_reset_done || !stalls || !drains)
+        $fatal(1,"quarantine cleared");
+      $display("PASSED shared DMA stalls, split read failure, posted writes and quarantine");
+    end
+  endtask
   integer saved;
   initial begin
     if(!$fgets(line,32'h80000000) || $sscanf(line,"attach %h %h %h",sectors,net_minimum_generation,vol_serial)!=3)
@@ -750,7 +874,7 @@ module card_test;
           end
         end
         while(!fs_irq) begin
-          if(file_tx_valid || (saved==8 && offer[2] && address[2]>=BASE+IN))
+          if(file_tx_valid || (saved==8 && offer[2] && dma_address>=BASE+IN))
             $fatal(1,"serviced a rejected file request");
           tick;
         end
@@ -779,6 +903,7 @@ module card_test;
       if(ram[OUT+27+saved]!==((saved*13+19)&255)) $fatal(1,"reopened byte %0d",saved);
     file_call(38,40,16);
     fs_flr=1; tick; fs_flr=0; repeat(6) tick; rd(1,20,0);
+    page_boundary; dma_faults;
     $display("PASSED file fence, stale response and recovered read through both MAC and DDR");
     $display("PASSED split FUSE headers, unused reply bytes and short grant refusal");
     $display("PASSED file DDR staging, wrong ID, corruption and reset drain");

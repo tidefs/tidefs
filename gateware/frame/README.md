@@ -156,10 +156,58 @@ These are the [guest reference](../../openspec/changes/design-verified-tidefs/gu
 request layouts, not a claim that arbitrary descriptor layouts work.
 
 To reset one function, write zero to device status or assert its `flr` input.
-Wait for status zero or `reset_done` before releasing the mapping. A fault
-raises a configuration interrupt and fences that function until reset. A
-queue interrupt comes from the flags read after used-index retirement.
-The other function retains its own queues and interrupt state.
+Unless the function is quarantined, wait for status zero or `reset_done`
+before releasing the mapping. A queue fault raises a configuration interrupt
+and fences the function until reset. A queue interrupt comes from the flags
+read after used-index retirement. The other function retains its own queues
+and interrupt state.
+
+### Connect the shared DMA requester
+
+The [requester](rtl/requester.py) presents decoded transactions in the
+system clock domain. Use a two-function endpoint such as the Virtex-7
+Gen3 integrated block (Xilinx PG023). The port is not a raw AXI4-Stream
+interface. The external endpoint handles configuration, packet encoding,
+wire tags, completion validation, and error reporting.
+
+- Accept one request on each `dma_valid && dma_ready` edge. Route tag 0
+  to function 0 (block), and tags 1 and 2 to function 1 (priority and
+  ordinary file requests). Preserve `dma_function` and `dma_tag` through
+  tag translation. Arbitration rotates after each accepted request.
+- For a nonzero `dma_be`, bit *i* selects byte `dma_address + i` in a
+  16-byte aligned window. Lane zero is the low byte. Encode the contiguous
+  mask using the first enabled dword's address, the number of dwords it
+  spans, and the first and last byte enables. Set the last enable to zero
+  for a single dword. Never expand a partial write to a full dword.
+- For `dma_write`, post the enabled bytes of `dma_data`. Don't send a
+  completion. After one or two fragments, the requester sends an ordering
+  read with `dma_be = 0`. Issue a real one-dword memory read with both byte
+  enables zero at the supplied **dword** address in the readable available
+  ring. Don't skip it or answer it locally. Keep all traffic strictly
+  ordered in one traffic class to coherent host RAM, with the same
+  requester ID for a function's stores and reads.
+- Return exactly one `cpl_valid` edge per read, strictly after acceptance.
+  Supply `cpl_function`, `cpl_tag`, `cpl_failed`, and `cpl_data` in the
+  original window lanes. Data is ignored for ordering reads. There is no
+  completion backpressure. Tags can return in any order. Never reuse a
+  wire tag while an old completion can still arrive. The card can detect
+  an unowned tag, not a stale result mislabeled as a current read.
+
+A successful ordering read drains posted writes. It doesn't establish
+storage durability or detect a lost write. Keep mappings valid, handle
+platform errors independently, and let accepted traffic drain across
+function reset. If the endpoint can't do that, isolate the card before
+reassigning memory. A missing return prevents reset completion. A failed
+data read faults its function. A failed ordering read asserts that
+function's `blk_quarantine` or `fs_quarantine`. A completion without a
+matching function and outstanding tag asserts both. In quarantine, don't
+release the mapping even if status was already zero. Isolate the endpoint,
+resolve all old DMA, then apply `cold_reset` to the whole card.
+
+The [BAR replay](rtl/card_tb.sv) delays posted writes until the drain
+and checks page crossings, a split read error, and reset with a stalled
+write. The Linux model instead applies writes on acceptance. Neither
+model verifies a host bridge's ordering or the PCIe link.
 
 ### Boot Linux against the LiteX card
 
@@ -490,8 +538,9 @@ engine, not a PCIe endpoint or a storage backend.
    for `stopped` before unmapping. The service must drain on `service_flush`
    and signal `service_idle`. Don't use `cold_reset` with live transfers.
 
-The endpoint accepts `dma_valid && dma_ready` and must report exactly one
-later `ack_valid` per accepted command. It transfers `dma_size` bytes at
+At the standalone queue boundary, the [shared requester](#connect-the-shared-dma-requester)
+or its test substitute accepts `dma_valid && dma_ready` and reports one
+later `ack_valid` per logical command. It transfers `dma_size` bytes at
 `dma_address`, including unaligned accesses, and preserves byte order. A
 write acknowledgment means ordered retirement, not acceptance into a FIFO.
 An `ack_failed` store may have changed RAM. A lost acknowledgment prevents

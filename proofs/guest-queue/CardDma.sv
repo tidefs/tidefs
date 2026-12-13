@@ -27,7 +27,7 @@ module dma_step(input clk, cold_reset, stop, request, write,
         command <= accepted ? {write,address,size,data} : {dma_write,dma_address,dma_size,dma_data};
     end
     assign transition = reset_edge ? idle : (dma_valid == next_valid && waiting == next_waiting &&
-        (!dma_valid || {dma_write,dma_address,dma_size,dma_data} == command));
+        (!debt || {dma_write,dma_address,dma_size,dma_data} == command));
 endmodule
 
 // Refine Completion.v's successful prefix, with repeated payload stores and

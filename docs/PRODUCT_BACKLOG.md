@@ -44455,11 +44455,18 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: share the PCIe DMA interface.**
-Replace the three independent DMA handshakes at the card boundary with a
-shared LiteX requester for the modeled endpoint. Preserve function context,
-byte enables, completion order and reset ownership. Exercise contention,
-failed transfers and Linux through that interface. Keep the PCIe IP external.
+**Taken — FPGA gateware maintainer: cross the PCIe user clock.**
+Move the decoded endpoint interface to an independent clock. Preserve BAR
+order, DMA ownership, interrupts, and function reset across stalls and
+clock changes. Exercise both functions through Linux. Keep the IP external.
+
+The [shared DMA requester](../gateware/frame/README.md#connect-the-shared-dma-requester)
+now serves all three rings. Each queue has a tag. An ordered read drains
+posted stores before the queue can retire a write. The BAR replay checked
+cross-page requests, a split read error, a stalled write across reset,
+and quarantine after a failed drain or misrouted return. Linux drove both
+functions through that port. The [formal checks](../proofs/guest-queue/README.md#card-dma-and-publication)
+cover byte placement, arbitration, and retirement, not host bridge ordering.
 
 The [MAC bridges](../gateware/frame/README.md#connect-the-storage-mac)
 now transfer whole frames between the system and four independent TX and
@@ -44511,8 +44518,9 @@ session. The new session rejected a delayed acknowledgment and read all
 513 written bytes back through the card. The replay checked the root at
 every takeover. It doesn't boot a guest or exercise a production server.
 
-With both MAC bridges, Yosys 0.33 mapped the card core to 99 RAMB36E1
-blocks, 21,234 flip-flops and an estimated 41,316 logic cells for `xc7`.
+With the shared requester, Yosys 0.33 mapped the card core to 99 RAMB36E1
+blocks, 21,615 flip-flops and an estimated 44,010 logic cells for `xc7`.
+The requester added 381 flip-flops and 2,694 estimated logic cells.
 This excludes the external controller, MACs and PCIe endpoint. The replay
 ran on generated RTL, not the mapped card. Timing closure and board
 qualification remain open.
@@ -44538,8 +44546,9 @@ retry and one storage mutation. Dropping both replies fenced the attachment
 and returned an error, but the committed data survived reopen. Losing the
 link after a write prefix left the volume unchanged. Losing it during a
 read left the guest buffer unchanged. Reordered two-sector transfers took
-2,582 clocks for write and 2,670 for read with all clocks aligned, up
-from 2,364 and 2,449 before the bridges. Counts include injected delays.
+2,739 clocks for write and 2,804 for read with the shared requester and
+all clocks aligned, up from 2,582 and 2,670 with separate ports. The
+shared port also stalls one clock in five. Counts include injected delays.
 The simulated peer runs between clock edges. These aren't latency estimates.
 
 The [block DDR path](../gateware/frame/README.md#stage-block-payloads-in-ddr)
