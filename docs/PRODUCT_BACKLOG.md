@@ -13318,6 +13318,12 @@ aggregate runner staged raw slots rather than selecting a Pool checkpoint.
 This does not qualify physical power loss or the remaining raw-slot-only
 development assertions; the runtime audit and recovery paths are unchanged.
 
+**Taken — snajpagent ba0690, raw-slot-only reopen.** Check that a
+development Pool with raw filesystem root-slot records but no selected
+filesystem cannot be mistaken for an empty Pool on writable reopen.
+Check refusal without member writes and preserve ordinary blank creation
+and canonical reopen. The mounted receipt-cut harness is unchanged.
+
 For sequential closes, reuse the exact dataset/inode/version/size predecessor
 layout within one exclusive patch rewrite: planning, replacement accounting,
 and placement all consume one strict Pool read. Keep chunk receipt checks,
