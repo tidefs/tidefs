@@ -89,6 +89,14 @@ impl Cleanup {
     }
 }
 
+// Arm only the healthy, late-interrupt attempt, not the earlier damage
+// and saturation controls that share the same kernel mount.
+struct LateInterruptCut {
+    armed: Receiver<()>,
+    ready: SyncSender<()>,
+    proceed: Receiver<()>,
+}
+
 struct ReclaimMount {
     fs: SharedPoolDatasetOwner,
     read_inode: InodeId,
@@ -99,6 +107,8 @@ struct ReclaimMount {
     budget: WorkerBudget,
     lane: PreparationLane<WorkResult>,
     hold_collection: Option<(SyncSender<()>, Receiver<()>)>,
+    late_interrupt_cut: Option<LateInterruptCut>,
+    collect_after_receive: bool,
     settled: SyncSender<Result<crate::CommittedRootSummary>>,
     interrupted: Option<SyncSender<()>>,
     next_fh: u64,
@@ -342,6 +352,11 @@ impl ReclaimMount {
                 // still owns the worker slot and import claim.
                 self.lane.cancel();
             }
+            if std::mem::take(&mut self.collect_after_receive) {
+                self.collect(!receive)?;
+                self.drain_cleanup();
+                continue;
+            }
             let mut fds = [
                 PollFd::new(
                     &fuse,
@@ -365,7 +380,10 @@ impl ReclaimMount {
                 // with receive credit exhausted.
                 return Ok(());
             }
-            let request_ready = receive && fds[0].revents().is_some_and(|flags| !flags.is_empty());
+            let mut request_ready = receive
+                && fds[0]
+                    .revents()
+                    .is_some_and(|flags| flags.contains(PollFlags::POLLIN));
             if fds[1].revents().is_some_and(|flags| !flags.is_empty()) {
                 let mut wake = [0];
                 self.wake.recv(&mut wake)?;
@@ -376,11 +394,38 @@ impl ReclaimMount {
                     self.lane.is_finished(),
                     "worker wakes only after sending its result"
                 );
+                if self
+                    .late_interrupt_cut
+                    .as_ref()
+                    .is_some_and(|cut| cut.armed.try_recv().is_ok())
+                {
+                    let cut = self.late_interrupt_cut.take().unwrap();
+                    cut.ready.try_send(()).map_err(io::Error::other)?;
+                    cut.proceed.recv_timeout(WAIT).map_err(io::Error::other)?;
+                    // The client signalled its exact fsync thread after we
+                    // had a terminal result. Require real kernel readiness.
+                    let mut input = [PollFd::new(&fuse, PollFlags::POLLIN)];
+                    poll(&mut input, WAIT.as_millis().try_into().unwrap())?;
+                    request_ready = input[0]
+                        .revents()
+                        .is_some_and(|flags| flags.contains(PollFlags::POLLIN));
+                    assert!(
+                        request_ready && receive,
+                        "interrupt must be readable with receive credit"
+                    );
+                }
                 if !receive || self.parked.as_ref().is_some_and(|p| p.abort.is_aborted()) {
                     if let Some((ready, proceed)) = self.hold_collection.take() {
                         ready.try_send(()).map_err(io::Error::other)?;
                         proceed.recv_timeout(WAIT).map_err(io::Error::other)?;
                     }
+                }
+                if request_ready && !self.parked.as_ref().is_some_and(|p| p.abort.is_aborted()) {
+                    // The ready result gets at most one intervening kernel
+                    // frame. On return, observe its abort bit before using
+                    // evidence; ordinary input cannot defer collection again.
+                    self.collect_after_receive = true;
+                    return Ok(());
                 }
                 self.collect(!receive)?;
                 self.drain_cleanup();
@@ -624,9 +669,16 @@ fn mounted_reclaim_shutdown_drains_before_releasing_custody() {
     mounted_checked_reclaim_page(false, ParkedExit::Shutdown);
 }
 
+#[test]
+#[ignore = "requires /dev/fuse, a private mount namespace, and hold-reclaim-page.so"]
+fn mounted_reclaim_observes_ready_interrupt_before_selection() {
+    mounted_checked_reclaim_page(false, ParkedExit::LateInterrupt);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ParkedExit {
     Saturated,
+    LateInterrupt,
     Interrupt,
     Shutdown,
 }
@@ -804,6 +856,9 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
     let (cleanup_events, events) = mpsc::channel();
     let (refused_truncate, refused) = mpsc::sync_channel(1);
     let (teardown_started, teardown) = mpsc::sync_channel(1);
+    let (arm_late_interrupt, armed) = mpsc::sync_channel(1);
+    let (late_ready, late_result) = mpsc::sync_channel(1);
+    let (allow_receive, late_proceed) = mpsc::sync_channel(1);
     let fixture = ReclaimMount {
         fs: fs.clone(),
         read_inode,
@@ -814,6 +869,12 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
         budget: budget.clone(),
         lane,
         hold_collection: Some((delivered, proceed)),
+        late_interrupt_cut: (exit == ParkedExit::LateInterrupt).then_some(LateInterruptCut {
+            armed,
+            ready: late_ready,
+            proceed: late_proceed,
+        }),
+        collect_after_receive: false,
         settled,
         interrupted: Some(interrupted),
         next_fh: LOOKUP_ONLY,
@@ -1108,7 +1169,8 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
     assert!(matches!(closed.try_recv(), Err(mpsc::TryRecvError::Empty)));
     assert!(budget.try_reserve(1).is_none());
     assert_custody(true);
-    let expected_errno = if exit == ParkedExit::Saturated {
+    let saturated = matches!(exit, ParkedExit::Saturated | ParkedExit::LateInterrupt);
+    let expected_errno = if saturated {
         pthread_kill(sync_task.as_pthread_t(), Signal::SIGUSR1).unwrap();
         assert!(matches!(
             intrusion.try_recv(),
@@ -1125,7 +1187,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
     assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
     assert!(budget.try_reserve(1).is_none());
     assert_custody(true);
-    if exit == ParkedExit::Saturated {
+    if saturated {
         assert!(matches!(
             intrusion.try_recv(),
             Err(mpsc::TryRecvError::Empty)
@@ -1165,7 +1227,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
     assert!(
         matches!(selected.recv_timeout(WAIT).unwrap(), Err(FileSystemError::Store(tidefs_local_object_store::StoreError::Io { source, .. })) if source.raw_os_error() == Some(expected_errno))
     );
-    if exit == ParkedExit::Saturated {
+    if saturated {
         eprintln!("receive saturation returned EAGAIN without observing the client interrupt");
     }
     {
@@ -1184,6 +1246,43 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
     assert!(budget.try_reserve(1).is_some());
     assert_custody(false);
     eprintln!("import record stayed locked while the cancelled read was running and ready; collection released worker credit and member custody");
+
+    if exit == ParkedExit::LateInterrupt {
+        // Unlike saturation, this attempt has no pending cleanup. Let the
+        // worker finish on healthy media before signalling the client.
+        arm_late_interrupt.send(()).unwrap();
+        let (sync_task, reply) = start_sync();
+        late_result.recv_timeout(WAIT).unwrap();
+        assert_custody(true);
+        assert!(budget.try_reserve(1).is_none());
+        assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        pthread_kill(sync_task.as_pthread_t(), Signal::SIGUSR1).unwrap();
+        allow_receive.send(()).unwrap();
+        intrusion.recv_timeout(WAIT).unwrap();
+        assert_eq!(
+            reply
+                .recv_timeout(WAIT)
+                .unwrap()
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::EINTR)
+        );
+        sync_task.join().unwrap();
+        assert!(selected
+            .recv_timeout(WAIT)
+            .unwrap()
+            .unwrap_err()
+            .to_string()
+            .contains("Interrupted system call"));
+        assert_eq!(
+            fs.borrow().store.pool().raw_canonical_selection(),
+            Some(before)
+        );
+        assert_eq!(fs.borrow().store.pool().stats().total_write_ops, writes);
+        assert!(fs.borrow().inode_has_pending_sync_work(sync_inode));
+        assert_custody(false);
+        eprintln!("readable FUSE interrupt beat the ready worker result without selection");
+    }
 
     // Retry through the same file descriptor, without another write. The
     // accepted overwrite was materialized before the failed page check.

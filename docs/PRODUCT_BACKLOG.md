@@ -16569,9 +16569,12 @@ observed an interrupt before collection. Retry and both cold imports
 verified the overwrite; the ordinary `EINTR` and shutdown cases passed.
 Production dispatch is unchanged.
 
-**Taken — snajpagent, arbitrate a ready reclaim result and ready FUSE input.**
-Exercise a real interrupt already readable when the worker result is
-ready. Service bounded input before selection without starving collection.
+**Private FUSE handles an already-readable interrupt before collection.**
+When input and worker completion were both ready, the fixture dispatched
+one kernel frame before collecting. The interrupt returned `EINTR` without
+selection, retained the dirty overwrite, and left both cold imports exact
+after retry. At most one frame can delay collection. This does not promise
+priority for interrupts that are not yet readable or change production dispatch.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed

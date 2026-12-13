@@ -203,6 +203,15 @@ worker slot remain held. After export a read-only import selects the
 same predecessor and returns the original bytes through both names.
 These are private fixture checks, not production admission or shutdown.
 
+When completion and kernel input are both ready and the cleanup queue has
+room, the fixture receives at most one frame before collecting. In three
+runs the client was signalled after the healthy read result was ready;
+the kernel interrupt was readable before collection and `fsync` returned
+`EINTR` without changing the selected root. The worker slot and import
+claim stayed held until collection. The same descriptor retried and both
+cold imports verified the overwrite. Saturation still returns `EAGAIN`
+when intake cannot observe an interrupt.
+
 Run only in a disposable private Linux mount namespace with `/dev/fuse`
 and Python 3 for the mapping helper:
 
@@ -235,6 +244,11 @@ Receive saturation, ordinary interrupt, and shutdown run log SHA-256:
 To run the shutdown case, use
 `mounted_reclaim_shutdown_drains_before_releasing_custody` and a fresh
 empty scratch directory.
+
+Ready completion and interrupt run log SHA-256:
+`e2a428b86db2ff10681981f3b1a5c47c78a96ccc40936a477bc0319ebc6a730e`.
+To run that case, use `mounted_reclaim_observes_ready_interrupt_before_selection`
+and a fresh empty scratch directory.
 
 On the experiment branch, use the same command with
 `mounted_checked_reclaim_page_replays_a_retained_intent_on_retry` and
