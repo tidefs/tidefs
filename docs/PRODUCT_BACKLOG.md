@@ -30890,6 +30890,16 @@ and checkpoint selection with session three. Mounted admission needs the raw
 planner to distinguish clean no-fit from an uncertain write, and to account
 for control records separately from the space held for ordinary data writes.
 
+**Mounted `generic/077` — refresh parent link counts.**
+After the first copy, Writeback reported two directories with link count 2
+although their child directories required counts of 3 and 14. `mkdir` and
+`rmdir` now evict the parent's cached attributes after success. Both FUSE
+profiles reported the correct counts at the same fill level. After a later
+replacement wrote 2,752,512 bytes, its next write was refused. The harness
+synced the open file and killed the owner before close; cold import matched
+all 231 checked entries, including the accepted prefix and ACLs. This does
+not qualify sustained refill or device power-loss recovery.
+
 **Mounted `generic/077` — report the headroom for a growing claim.**
 A refused 128 KiB write asked for 131,873 framed bytes. Strict and Writeback
 now report the 122,640 bytes left after paying for the same file's buffered

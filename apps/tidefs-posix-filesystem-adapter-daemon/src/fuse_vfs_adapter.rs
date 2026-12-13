@@ -35348,6 +35348,26 @@ mod tests {
     }
 
     #[test]
+    fn writeback_getattr_refreshes_parent_after_mkdir_and_rmdir() {
+        let fixture = adapter_fixture();
+        let adapter = fixture.adapter
+            .with_coherency_profile(crate::coherency_profile::CoherencyProfile::Writeback)
+            .with_timestamp_policy(TimestampPolicy::NoAtime);
+        assert!(!adapter.dentry_policy.positive_attr_ttl.is_zero());
+        let ctx = root_ctx();
+        let parent = adapter.dispatch_mkdir(&ctx, 1, b"parent", 0o755).unwrap().inode_id;
+        let read = || adapter.dispatch_getattr(&ctx, parent.get(), 1, None).unwrap().attr.nlink;
+        assert_eq!(read(), 2);
+        adapter.dispatch_mkdir(&ctx, parent.get(), b"child", 0o755).unwrap();
+        assert_eq!(adapter.engine.lock().unwrap().getattr(parent, None, &ctx).unwrap().posix.nlink, 3);
+        assert_eq!(read(), 3);
+        assert_eq!(adapter.dispatch_mkdir(&ctx, parent.get(), b"child", 0o755).unwrap_err(), Errno::EEXIST);
+        assert_eq!(read(), 3);
+        adapter.dispatch_rmdir(&ctx, parent.get(), b"child").unwrap();
+        assert_eq!(read(), 2);
+    }
+
+    #[test]
     fn mkdir_returns_eexist_on_duplicate() {
         let fixture = adapter_fixture();
         let ctx = root_ctx();
