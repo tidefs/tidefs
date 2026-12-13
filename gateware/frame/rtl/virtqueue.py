@@ -157,7 +157,10 @@ class SplitQueue(LiteXModule):
         # No client reset can reuse DMA addresses or release a service lease.
         self.comb += [
             dma.stop.eq(cancel), commit.clear.eq(cancel | dma.failed),
-            self.service_flush.eq(cancel | dma.failed),
+            # A rejected address already blocks the handshake via active.
+            # Flush it on the registered fault, not combinationally through
+            # the service's own output_valid. Failed returns cancel at once.
+            self.service_flush.eq(cancel | (self.ack_valid & (~dma.waiting | self.ack_failed))),
             self.stopped.eq((state == off) & ~stopping & ~self.fault & dma.idle),
             self.ready.eq((state == ready) & active),
         ]

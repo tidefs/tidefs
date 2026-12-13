@@ -56,6 +56,34 @@ and remote commit latency can each limit throughput; bound in-flight work
 rather than assuming more DDR removes either limit. The software participant
 must remain usable without a card or a change to the durable format.
 
+### Execute a stable block operation
+
+At `de6092afc` the card replay can complete a flush without contacting
+storage. Put the decision in the device, between the block queue and a
+single exclusive volume attachment. Follow `stable_request` in
+`tidefs-guest-volume`: check the sector and both lengths before requesting
+storage. Return the attachment's serial locally. Require a stable receipt
+for every successful write, even if the driver declines flush.
+
+Use a single outstanding command and a non-repeating operation number
+within a cold session. Keep that number across function reset. The
+storage side owns request staging and the complete read result. Stream
+write spans into its reservation instead of duplicating a 128 KiB buffer
+in the block parser. A result commits the full byte count or fails before
+any read data reaches the queue. After acceptance of a successful read,
+the storage side must retain exactly those bytes until consumed or reset.
+It must bind the attachment, operation and data to any remote receipt.
+A raw network response is not a storage result.
+
+Cancellation discards the local request. It cannot revoke a committed
+write. Don't release the attachment until storage drains, and reject a
+stale result even after rebinding. Compare against the software planner
+and exercise the BAR path with a real file-backed member. Reject missing
+or early stable writes, changed bytes after reopening, successful short
+reads and stale completions. Measure logic cost against the three-queue
+front end. Single-flight DMA and synchronous storage limit progress;
+this test does not measure storage throughput on the eventual card.
+
 ### Drive two modern virtio functions
 
 At `057038626` the split-ring owner still takes a trusted setup pulse.

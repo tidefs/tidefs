@@ -120,8 +120,8 @@ checks the handshakes independently of the memory contents.
 [The LiteX card front end](rtl/virtio.py) drives one virtio-blk queue on
 function 0 and two virtio-fs queues on function 1. Filesystem queue 0 handles
 priority requests and queue 1 handles ordinary requests. The [BAR replay](rtl/card_tb.sv)
-drives all three engines through the decoded PCIe interface. It supplies
-scripted service replies, not a filesystem or a volume.
+drives all three engines through the decoded PCIe interface. Block requests
+reach a file-backed volume. Filesystem replies are scripted.
 
 To elaborate the front end in a scratch directory, run:
 
@@ -160,6 +160,45 @@ Wait for status zero or `reset_done` before releasing the mapping. A fault
 raises a configuration interrupt and fences that function until reset. A
 queue interrupt comes from the flags read after used-index retirement.
 The other function retains its own queues and interrupt state.
+
+### Execute a block request
+
+[BlockService](rtl/block.py) handles one operation at a time for an
+exclusive writable attachment. Set `sectors` and `vol_serial` from the
+same attachment before enabling the function. The card returns the
+20-byte serial locally. It checks lengths, direction, capacity, and the
+negotiated flush policy before issuing a storage command. Invalid requests
+return an error status. Invalid descriptor chains fence the function.
+
+The `vol_` signals connect the block queue to storage. Transfer each item
+on a clock edge with both `valid` and `ready` asserted.
+
+1. Accept `vol_command_id`, `vol_op` (0 read, 1 write, 2 flush),
+   `vol_sector` in 512-byte units, and `vol_length` in bytes. Reserve
+   storage for the whole operation before accepting it.
+2. For a write, accept the low `vol_sink_size` bytes of `vol_sink_data`
+   through `vol_sink_last`. Beats can be short at descriptor boundaries.
+3. Return `vol_result_id`, `vol_result_ok`, `vol_result_bytes`, and
+   `vol_result_stable`. The card discards stale IDs. A successful result
+   must cover the exact command length. Writes and flushes also require
+   a stable receipt. A write error doesn't prove the write didn't commit.
+4. For a successful read, keep the full checked result available until
+   consumed. Supply the low `vol_source_size` bytes of `vol_source_data`
+   on each handshake. Don't release the buffer on a stall.
+
+On `vol_cancel`, stop delivery and drain the reserved operation. Assert
+`vol_storage_idle` only when no old operation can use the attachment or
+produce more bytes. A function reset preserves the operation counter.
+Exhaustion refuses further storage requests. Use `cold_reset` only with
+the entire path quiescent and a fresh storage session.
+
+Run `gateware/frame/rtl/check-queue.sh` from the repository root. The
+[volume replay](replay/card_volume.rs) compares local decisions with
+`stable_request`, executes the card's storage commands against an
+`AttachedVolume`, and checks the entire 8 KiB volume after reopening it.
+It also tests split buffers, short reads, stale completions, missing
+stability, and a write without negotiated flush. This checks the storage
+interface, not the provenance of a remote receipt or power-loss recovery.
 
 ### Own a guest split ring
 

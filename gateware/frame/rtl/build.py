@@ -8,6 +8,7 @@ from pathlib import Path
 from litex.gen.fhdl import verilog
 from migen import ClockDomain, Signal
 
+from block import BlockControl, BlockPlan
 from dram import DramControl, DramFrame
 from frame import FrameCheck, FrameHash
 from join import JoinSlot
@@ -16,7 +17,9 @@ from virtio import FunctionState, VirtioCard
 from virtqueue import BlockSpan, QueueCommit, QueueDma, QueueInterrupt, SplitQueue
 
 
-TOPS = dict(queue_interrupt=QueueInterrupt, block_span=BlockSpan, virtio_card=VirtioCard, function_state=FunctionState,
+TOPS = dict(block_plan=BlockPlan, block_control=BlockControl,
+            queue_interrupt=QueueInterrupt, block_span=BlockSpan,
+            virtio_card=VirtioCard, function_state=FunctionState,
             split_queue=SplitQueue, queue_dma=QueueDma, queue_commit=QueueCommit,
             dram_control=DramControl, dram_frame=DramFrame, join_slot=JoinSlot,
             frame_hash=FrameHash, frame_check=FrameCheck,
@@ -30,7 +33,7 @@ def build(top, path):
         if isinstance(signal, Signal) and not name.startswith('_'):
             signal.name_override = name
             ports.add(signal)
-    if top not in ('frame_check', 'block_span'):
+    if top not in ('frame_check', 'block_span', 'block_plan'):
         module.cd_sys = ClockDomain('sys', reset_less=True)
         module.cd_sys.clk.name_override = 'clk'
         ports.add(module.cd_sys.clk)

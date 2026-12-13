@@ -177,3 +177,19 @@ covers all binary inputs.
 The proof treats setup validity, drain and retirement as inputs. The
 [BAR replay](../../gateware/frame/README.md#connect-the-virtio-functions)
 checks the wiring. Neither check exercises a PCIe link or a guest driver.
+
+### Block service
+
+`card.sh` also runs [BlockService.ys](BlockService.ys) on the generated
+planner and controller. In [BlockService.sv](BlockService.sv),
+`block_plan_check` compares the sector calculation against widened byte
+arithmetic for every binary input. Its predicates follow `read_exact`,
+`id_exact`, `flush_exact`, and `write_exact` for a writable attachment.
+`block_step` checks reset and an inductive step. The controller reserves
+a nonrepeating command number, ignores mismatched results, and requires
+exact byte counts and stable write or flush confirmation for success.
+
+The model takes the parsed header, lengths, and storage result as inputs.
+It doesn't prove the validity of the attachment, the contents of the read
+stream, or the storage receipt. The [file-backed replay](../../gateware/frame/README.md#execute-a-block-request)
+checks the wiring and compares reopened bytes with the guest writes.

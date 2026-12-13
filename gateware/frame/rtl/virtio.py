@@ -4,6 +4,7 @@
 from litex.gen import LiteXModule
 from migen import C, Case, Cat, If, Mux, Signal
 
+from block import BlockService
 from virtqueue import BlockSpan, SplitQueue, table_ranges
 
 
@@ -193,9 +194,20 @@ class VirtioCard(LiteXModule):
         # Keep DMA channels separate until the endpoint assigns its own tags.
         for prefix, q in zip(('blk', 'hip', 'fs'), blk.queues + fs.queues):
             for field in ('dma_valid', 'dma_ready', 'dma_write', 'dma_address', 'dma_size',
-                          'dma_data', 'ack_valid', 'ack_failed', 'ack_data', 'service_flush',
-                          'service_idle', 'request_valid', 'request_ready', 'request_data',
-                          'request_size', 'request_last', 'input_bytes', 'capacity', 'reply_valid',
-                          'reply_ready', 'reply_length', 'reply_status', 'output_valid',
-                          'output_ready', 'output_size', 'output_data'):
+                          'dma_data', 'ack_valid', 'ack_failed', 'ack_data'):
                 setattr(self, prefix + '_' + field, getattr(q, field))
+        for prefix, q in zip(('hip', 'fs'), fs.queues):
+            for field in ('service_flush', 'service_idle', 'request_valid', 'request_ready',
+                          'request_data', 'request_size', 'request_last', 'input_bytes',
+                          'capacity', 'reply_valid', 'reply_ready', 'reply_length', 'reply_status',
+                          'output_valid', 'output_ready', 'output_size', 'output_data'):
+                setattr(self, prefix + '_' + field, getattr(q, field))
+        self.volume = volume = BlockService(blk.queues[0], self.sectors, self.flush_negotiated)
+        for field in ('serial', 'sector', 'sink_data', 'sink_size', 'sink_last',
+                      'source_data', 'source_size'):
+            setattr(self, 'vol_' + field, getattr(volume, field))
+        for field in ('cancel', 'storage_idle', 'command_valid', 'command_ready', 'command_id',
+                      'op', 'length', 'sink_valid', 'sink_ready', 'result_valid', 'result_ready',
+                      'result_id', 'result_ok', 'result_stable', 'result_bytes',
+                      'source_valid', 'source_ready'):
+            setattr(self, 'vol_' + field, getattr(volume.control, field))

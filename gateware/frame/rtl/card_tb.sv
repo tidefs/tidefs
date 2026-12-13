@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 `timescale 1ns/1ps
-// Decoded endpoint, host memory and scripted service. No PCI link or disk.
+// Decoded endpoint, host memory, a live volume and scripted filesystem replies.
 module card_test;
   reg clk=0, cold_reset=1, bar_valid=0, bar_write=0, bar_function=0;
   reg [11:0] bar_address=0;
@@ -9,7 +9,7 @@ module card_test;
   wire [31:0] bar_result;
   localparam [63:0] BASE=64'h180000000;
   reg [63:0] blk_base=BASE, blk_limit=BASE+4096, fs_base=BASE+4096, fs_limit=BASE+12288;
-  reg [63:0] sectors=64'h100000007;
+  reg [63:0] sectors;
   reg blk_flr=0, fs_flr=0;
   wire blk_irq, fs_irq, blk_reset_done, fs_reset_done, flush_negotiated;
   wire [2:0] offer, writing, flush, request, last, reply_ready;
@@ -18,10 +18,28 @@ module card_test;
   wire [127:0] data[0:2], payload[0:2];
   reg [2:0] ack=0, idle=7, reply=0, hold_dma=0, hold_service=0;
   reg [127:0] response[0:2];
-`define PORT(p,i) \
+  reg [159:0] vol_serial;
+  wire [63:0] vol_sector, vol_command_id;
+  wire [17:0] vol_length;
+  wire [2:0] vol_op;
+  wire vol_cancel, vol_command_valid, vol_sink_valid, vol_sink_last;
+  wire vol_result_ready, vol_source_ready;
+  wire [4:0] vol_sink_size, vol_source_size;
+  wire [127:0] vol_sink_data;
+  reg vol_command_ready=0, vol_sink_ready=0, vol_result_valid=0, vol_source_valid=0;
+  reg vol_result_ok=0, vol_result_stable=0;
+  reg [63:0] vol_result_id=0, previous_id=0;
+  reg [17:0] vol_result_bytes=0;
+  reg [4095:0] stage;
+  wire [127:0] vol_source_data=stage[127:0];
+  wire vol_storage_idle=idle[0];
+  reg [8*1100-1:0] line;
+  integer sent=0, consumed=0;
+`define DMA(p,i) \
   .p``_dma_valid(offer[i]), .p``_dma_write(writing[i]), .p``_dma_ready(1'b1), \
   .p``_dma_address(address[i]), .p``_dma_size(size[i]), .p``_dma_data(data[i]), \
-  .p``_ack_valid(ack[i]), .p``_ack_failed(1'b0), .p``_ack_data(response[i]), \
+  .p``_ack_valid(ack[i]), .p``_ack_failed(1'b0), .p``_ack_data(response[i])
+`define PORT(p,i) `DMA(p,i), \
   .p``_service_idle(idle[i]), .p``_service_flush(flush[i]), \
   .p``_request_valid(request[i]), .p``_request_ready(!hold_service[i]), \
   .p``_request_last(last[i]), .p``_request_size(bytes[i]), .p``_request_data(payload[i]), \
@@ -29,8 +47,9 @@ module card_test;
   .p``_reply_length(18'd0), .p``_reply_status(8'd0), \
   .p``_capacity(), .p``_input_bytes(), .p``_output_ready(), .p``_output_size(), \
   .p``_output_valid(1'b0), .p``_output_data(128'd0)
-  tidefs_virtio_card dut(`PORT(blk,0), `PORT(hip,1), `PORT(fs,2), .*);
+  tidefs_virtio_card dut(`DMA(blk,0), `PORT(hip,1), `PORT(fs,2), .*);
 `undef PORT
+`undef DMA
 
   reg [7:0] ram[0:12287];
   reg [2:0] pending=0, store, admitted=0;
@@ -41,7 +60,7 @@ module card_test;
     integer q,j,a;
     begin
       cycles=cycles+1;
-      if(cycles>1800) $fatal(1,"card timeout");
+      if(cycles>9000) $fatal(1,"card timeout");
       ack=pending & ~hold_dma;
       for(q=0;q<3;q=q+1) if(ack[q]) begin
         a=offset[q]; response[q]=0;
@@ -64,17 +83,28 @@ module card_test;
             $fatal(1,"unowned DMA queue %0d addr %h",q,address[q]);
           offset[q]=a; count[q]=size[q]; value[q]=data[q]; store[q]=writing[q];
         end
-        if(request[q] && !hold_service[q]) begin
+        if(q!=0 && request[q] && !hold_service[q]) begin
           if(flush[q]) $fatal(1,"request during reset");
           for(j=0;j<bytes[q];j=j+1)
             if(payload[q][8*j+:8]!==ram[4096*q+768+received[q]+j]) $fatal(1,"service data");
           received[q]=received[q]+bytes[q];
-          if(last[q] && received[q]!=(q==0?16:q==1?48:40)) $fatal(1,"service length");
+          if(last[q] && received[q]!=(q==1?48:40)) $fatal(1,"service length");
         end
+      end
+      if(vol_sink_valid && vol_sink_ready) begin
+        if(sent+vol_sink_size>512 || !vol_sink_size) $fatal(1,"write overflow");
+        for(j=0;j<vol_sink_size;j=j+1) stage[(sent+j)*8+:8]=vol_sink_data[j*8+:8];
+        sent=sent+vol_sink_size;
+        if(vol_sink_last!==(sent==512)) $fatal(1,"wrong write boundary");
+      end
+      if(vol_source_valid && vol_source_ready) begin
+        consumed=consumed+vol_source_size;
+        if(consumed>512 || !vol_source_size) $fatal(1,"read overflow");
+        stage<=stage>>(vol_source_size*8);
       end
       pending=cold_reset ? 0 : (pending & ~ack) | offer;
       clk=1;
-      for(q=0;q<3;q=q+1) begin
+      for(q=1;q<3;q=q+1) begin
         if(flush[q] || (reply[q] && reply_ready[q])) begin reply[q]<=0; received[q]=0; end
         else if(request[q] && !hold_service[q] && last[q]) reply[q]<=1;
       end
@@ -94,12 +124,13 @@ module card_test;
       tick; bar_valid=0;
     end
   endtask
+  reg enable_flush=1;
   task negotiate(input bit f);
     begin
       wr(f,20,1,1); wr(f,20,1,3); rd(f,16,f?32'h2ffff:32'h1ffff);
       rd(f,4,f?0:32'h206); wr(f,0,15,1); rd(f,4,19);
       wr(f,0,15,2); rd(f,4,0);
-      wr(f,12,15,f?0:32'h206); wr(f,8,15,1); wr(f,12,15,19);
+      wr(f,12,15,f?0:enable_flush?32'h206:6); wr(f,8,15,1); wr(f,12,15,19);
       wr(f,20,1,11); rd(f,20,11);
       wr(f,12,15,0); rd(f,12,19); // sealed at FEATURES_OK
       wr(f,20,1,15); rd(f,20,11); // cannot run unconfigured
@@ -141,10 +172,106 @@ module card_test;
       end
     end
   endtask
+  // Split at seven bytes so storage beats and guest segments don't align.
+  task post(input integer kind, input [63:0] sector, input integer n, input bit write);
+    integer j;
+    begin
+      put(768,4,kind); put(776,8,sector); ram[1024]='hff;
+      if(n!=0) begin
+        put(16,8,BASE+1280); put(24,4,7); put(28,4,write?'h20001:'h20003);
+        put(32,8,BASE+1287); put(40,4,n-7); put(44,4,write?'h30001:'h30003);
+        put(48,8,BASE+1024); put(56,4,1); put(60,2,2);
+        for(j=0;j<n;j=j+1) ram[1280+j]=write ? j*13+1 : 'hcd;
+      end else begin
+        put(16,8,BASE+1024); put(24,4,1); put(28,4,2);
+      end
+      put(258,2,releases[0]+1); wr(0,'h100,3,0);
+    end
+  endtask
+  task check_local(input integer kind, input [63:0] sector, input integer n, input bit write,
+                   input integer code, input integer returned);
+    begin
+      post(kind,sector,n,write);
+      complete_block(code,returned);
+      $display("local %d %d %d %d %d %d %d",kind,sector,write?n:0,write?0:n,
+               flush_negotiated,ram[1024],returned);
+    end
+  endtask
+  task complete_block(input integer code, input integer n);
+    integer loc,j;
+    begin
+      while(!blk_irq) begin
+        if(vol_command_valid) $fatal(1,"unexpected storage request");
+        tick;
+      end
+      loc=520+8*((releases[0]-1)%8);
+      if(ram[1024]!==code || {ram[loc+3],ram[loc+2],ram[loc+1],ram[loc]}!==n+1 ||
+         ram[514]!==ram[258]) $fatal(1,"bad completion status %h length %h",ram[1024],ram[loc]);
+      for(j=0;j<n;j=j+1) begin
+        if(n==20 && ram[1280+j]!==vol_serial[8*j+:8]) $fatal(1,"wrong ID byte %0d",j);
+        if(n==512 && ram[1280+j]!==((j*13+1)&255)) $fatal(1,"wrong read at %0d",j);
+      end
+      rd(0,'h200,1); rd(0,'h200,0);
+    end
+  endtask
+  localparam LIVE=0, SHORT=1, UNSTABLE=2, CANCEL=3;
+  task volume(input integer op, input integer cut);
+    integer n;
+    begin
+      n=op==2 ? 0 : 512;
+      while(!vol_command_valid) tick;
+      repeat(3) tick;
+      if(!vol_command_valid || vol_op!==op || vol_length!==n ||
+         vol_sector!==(n==0 ? 0 : enable_flush ? 15 : 14) || vol_command_id!==previous_id+1)
+        $fatal(1,"wrong volume command %0d, id %0d",vol_op,vol_command_id);
+      vol_command_ready=1; tick; vol_command_ready=0; idle[0]=0;
+      sent=0; consumed=0; stage=0;
+      while(!vol_result_ready) begin
+        vol_sink_ready=cycles%3!=0; tick;
+      end
+      vol_sink_ready=0;
+      if(sent!==(op==1 ? n : 0)) $fatal(1,"short write");
+      // A stale successful result, including across function reset, must not
+      // advance to reply or issue DMA. Keep the current result backpressured.
+      vol_result_valid=1; vol_result_bytes=n; vol_result_ok=1; vol_result_stable=1;
+      vol_result_id=previous_id; tick; vol_result_valid=0;
+      previous_id=vol_command_id;
+      repeat(6) begin
+        if(!vol_result_ready || offer[0] || blk_irq || ram[1024]!=='hff) $fatal(1,"early reply");
+        tick;
+      end
+      if(cut==CANCEL) begin
+        blk_flr=1; tick; blk_flr=0;
+        if(!vol_cancel || vol_result_ready) $fatal(1,"no storage cancellation");
+        repeat(5) tick; rd(0,20,15);
+        idle[0]=1; repeat(5) tick; rd(0,20,0);
+        if(blk_irq || ram[1024]!=='hff) $fatal(1,"published after reset");
+      end else begin
+        if(cut==LIVE) begin
+          $display("volume %d %d %d %d %01024h",vol_op,vol_sector,vol_length,flush_negotiated,stage); $fflush();
+          if(!$fgets(line,32'h80000000) || $sscanf(line,"done %h",stage)!=1)
+            $fatal(1,"lost member result");
+        end
+        vol_result_id=previous_id; vol_result_valid=1;
+        vol_result_bytes=cut==SHORT ? n-1 : n; vol_result_stable=cut!=UNSTABLE;
+        tick; vol_result_valid=0;
+        if(op==0 && cut==LIVE) begin
+          while(consumed<n) begin
+            vol_source_valid=cycles%4!=0; tick;
+          end
+          vol_source_valid=0;
+        end
+        idle[0]=1;
+        complete_block(cut==LIVE ? 0 : 1, (op==0 && cut==LIVE) ? n : 0);
+      end
+    end
+  endtask
   integer saved;
   initial begin
+    if(!$fgets(line,32'h80000000) || $sscanf(line,"attach %h %h",sectors,vol_serial)!=2)
+      $fatal(1,"no attachment");
     setup(0); setup(1); setup(2); tick; cold_reset=0;
-    rd(0,20,0); rd(1,20,0); rd(0,'h300,7); rd(0,'h304,1);
+    rd(0,20,0); rd(1,20,0); rd(0,'h300,16); rd(0,'h304,0);
     rd(0,'h308,4096); rd(0,'h30c,32);
     rd(1,'h300,32'h65646974); rd(1,'h304,32'h7366); rd(1,'h324,1);
     wr(0,20,1,1); wr(0,20,1,3); wr(0,12,15,32'h10000206);
@@ -153,9 +280,22 @@ module card_test;
     negotiate(0); ring(0,0,0); negotiate(1); ring(1,0,1); ring(1,1,2);
     wr(0,20,1,15); admitted[0]=1; wr(0,'h100,3,0);
     if(!flush_negotiated) $fatal(1,"lost flush feature");
-    while(!blk_irq) tick;
-    if(ram[514]!==1 || ram[1024]!==0 || ram[520]!==1) $fatal(1,"block DMA");
-    rd(0,'h200,1); rd(0,'h200,0);
+    volume(2,LIVE);
+    post(1,15,512,1); volume(1,LIVE);
+    post(4,0,0,0); volume(2,LIVE);
+    post(0,15,512,0); volume(0,LIVE);
+    check_local(8,0,20,0,0,20);
+    post(0,15,512,0); volume(0,SHORT);
+    if(ram[1280]!=='hcd) $fatal(1,"short result changed payload");
+    post(1,15,512,1); volume(1,UNSTABLE);
+    check_local(0,64'hffffffffffffffff,512,0,1,0);
+    check_local(1,15,511,1,1,0);
+    check_local(1,15,512,0,1,0);
+    check_local(7,0,0,0,2,0);
+    check_local(4,1,0,0,1,0);
+    post(4,0,0,0); volume(2,CANCEL);
+    setup(0); negotiate(0); ring(0,0,0); wr(0,20,1,15); wr(0,'h100,3,0);
+    volume(2,LIVE);
     // Withhold the next block retirement and a service lease independently.
     hold_dma[0]=1; idle[0]=0; wr(0,'h100,3,0); while(!pending[0]) tick;
     saved=resets; wr(0,20,1,0); rd(0,20,15);
@@ -178,6 +318,13 @@ module card_test;
     if(releases[2]!=1 || blk_irq) $fatal(1,"cross-ring alias");
     fs_flr=1; tick; fs_flr=0; repeat(4) tick;
     rd(1,20,0); rd(1,28,0);
+    // A guest declining FLUSH is still owed a stable completion. No later
+    // flush or read on this attachment can make this write durable for it.
+    enable_flush=0; setup(0); negotiate(0); ring(0,0,0); wr(0,20,1,15);
+    if(flush_negotiated) $fatal(1,"flush unexpectedly enabled");
+    admitted[0]=1; check_local(4,0,0,0,2,0);
+    post(1,14,512,1); volume(1,LIVE);
+    wr(0,20,1,0); repeat(5) tick; rd(0,20,0);
     // With the file function detached, extend the block aperture. A span
     // one byte over size_max must fail even when all of it is mapped.
     admitted=0; blk_limit=BASE+8192; setup(0);
@@ -185,7 +332,7 @@ module card_test;
     put(32,8,BASE+1024); put(40,4,1); put(44,2,2);
     negotiate(0); ring(0,0,0); wr(0,20,1,15); admitted[0]=1; wr(0,'h100,3,0);
     while(!blk_irq) begin
-      if(request[0]) $fatal(1,"admitted a span larger than size_max");
+      if(vol_command_valid) $fatal(1,"admitted a span larger than size_max");
       tick;
     end
     rd(0,'h200,2); rd(0,20,79);
