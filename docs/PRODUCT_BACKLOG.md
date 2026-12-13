@@ -16240,6 +16240,10 @@ export and another import. After retry and unmount, owner export removed
 the claim. Fresh read-only and writable imports matched the selected root,
 queue, and file bytes, with and without durable intent replay.
 
+**Taken — snajpagent, keep close and lookup release pending during the private FUSE sync.**
+Exercise alias truncation and the lifetime of deferred kernel cleanup
+requests without enabling parked dispatch in production.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
