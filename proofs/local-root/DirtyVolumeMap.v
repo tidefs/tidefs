@@ -894,3 +894,16 @@ Proof.
   unfold bounded_bottom_flush. rewrite !andb_true_iff, Nat.eqb_eq, Nat.leb_le, forallb_forall.
   tauto.
 Qed.
+
+(* Each touched bottom node consumes one slot; each distinct parent
+   consumes another, including possible absences priced before media I/O. *)
+Definition three_level_flush_fits standalone bottom parents :=
+  standalone && (bottom =? 3) && (bottom + parents <=? 6).
+
+Theorem three_level_flush_counts_parent_slots standalone bottom parents :
+  three_level_flush_fits standalone bottom parents = true ->
+  standalone = true /\ bottom = 3 /\ parents <= 3 /\ bottom + parents <= 6.
+Proof.
+  unfold three_level_flush_fits. rewrite !andb_true_iff, Nat.eqb_eq, Nat.leb_le.
+  intros H. repeat split; try tauto; lia.
+Qed.

@@ -2417,13 +2417,38 @@ impl PreparedMemberNodeWalk {
         Some((root, self.read_selected_children(select_children(&bytes)?, &[])?))
     }
 
-    /// Verify up to the interior budget of direct children of an authenticated root under one pin.
-    pub fn read_direct_children(
+    /// Verify a bounded set of map descendants under one pin. The selector
+    /// assigns each edge a logical prefix and may only select from this node.
+    pub fn read_map_descendants(
         self,
-        select_children: impl FnOnce(&[u8]) -> Option<[Option<(ObjectKey, [u8; 32])>; Self::MAX_PATH_INTERIOR]>,
-    ) -> Option<(ObservedMemberNode, [Option<(ObservedMemberNode, Vec<u8>)>; Self::MAX_PATH_INTERIOR])> {
+        level: u8,
+        mut select: impl FnMut(&[u8], u8, u64, (ObjectKey, [u8; 32]))
+            -> Option<[Option<(u64, ObjectKey, [u8; 32])>; Self::MAX_PATH_INTERIOR]>,
+    ) -> Option<(ObservedMemberNode, [Option<ObservedMemberNode>; Self::MAX_PATH_INTERIOR])> {
+        if !(1..=2).contains(&level) { return None; }
         let (root, bytes) = self.read_node(self.root, self.digest).ok()??;
-        Some((root, self.read_selected_children(select_children(&bytes)?, &[])?))
+        let mut pending = Vec::with_capacity(Self::MAX_PATH_INTERIOR);
+        let mut observations: [Option<ObservedMemberNode>; Self::MAX_PATH_INTERIOR] = std::array::from_fn(|_| None);
+        let mut count = 0;
+        let mut children = select(&bytes, level, 0, (self.root.payload.key, self.digest))?;
+        let mut depth = level;
+        loop {
+            for edge in children.into_iter().rev().flatten() {
+                if depth == 0 || count + pending.len() == observations.len() { return None; }
+                pending.push((depth - 1, edge));
+            }
+            let Some((child_level, (prefix, key, digest))) = pending.pop() else {
+                return Some((root, observations));
+            };
+            if observations[..count].iter().flatten().any(|node| node.birth.payload.key == key) {
+                return None; // A captured node cannot be consumed by two edits.
+            }
+            let (node, bytes) = self.read_edge(key, digest)?;
+            observations[count] = Some(node);
+            count += 1;
+            depth = child_level;
+            children = select(&bytes, depth, prefix, (key, digest))?;
+        }
     }
 
     fn read_selected_children<const N: usize>(

@@ -4772,36 +4772,38 @@ impl PinnedLocalFlushMap {
     pub fn read(self) -> Option<ReadLocalFlushMap> {
         let [first, second, third, ..] = self.paths;
         if third.is_some() {
-            debug_assert_eq!(self.level, 1);
             let mut node = None;
-            let (root, observed) = self.read.read_direct_children(|bytes| {
-                let root = decode_volume_map_at_level(bytes, 1).ok()?;
-                let references = self.paths.map(|index| {
-                    index.and_then(|index| root.children.get(&volume_map_digit(index, 1)).copied())
-                });
-                // The rewrite would consume the same captured node twice.
-                for (i, reference) in references.iter().enumerate() {
-                    if reference.is_some_and(|r| references[..i].iter().flatten().any(|other| other.object_key == r.object_key)) {
-                        return None;
-                    }
-                }
-                node = Some((root, references));
-                Some(references.map(|r| r.map(|r| (r.object_key, r.digest))))
-            })?;
-            let (node, references) = node?;
-            let mut observations = std::array::from_fn(|_| None);
             let mut children = Vec::new();
-            for (slot, (reference, observed)) in references.into_iter().zip(observed).enumerate() {
-                if let Some((birth, bytes)) = observed {
-                    observations[slot] = Some(birth);
-                    children.push((reference?, decode_volume_map_at_level(&bytes, 0).ok()?));
-                }
-            }
+            let (root, observations) = self.read.read_map_descendants(self.level,
+                |bytes, level, prefix, (object_key, digest)| {
+                    let map = decode_volume_map_at_level(bytes, level).ok()?;
+                    let mut edges = [None; PreparedMemberNodeWalk::MAX_PATH_INTERIOR];
+                    if level != 0 {
+                        let parent_shift = 8 * (level + 1);
+                        let child_shift = 8 * level;
+                        let mut last = None;
+                        let mut slots = edges.iter_mut();
+                        for index in self.paths.into_iter().flatten().filter(|index| index >> parent_shift == prefix) {
+                            let child = index >> child_shift;
+                            if last == Some(child) { continue; }
+                            last = Some(child);
+                            if let Some(reference) = map.children.get(&(child as u8)) {
+                                *slots.next()? = Some((child, reference.object_key, reference.digest));
+                            }
+                        }
+                    }
+                    if level == self.level {
+                        node = Some(map);
+                    } else {
+                        children.push((ImmutableObjectRef { object_key, digest }, map));
+                    }
+                    Some(edges)
+                })?;
             return Some(ReadLocalFlushMap {
                 predecessor: PinnedFlushPredecessor {
                     owner: self.owner, root: self.root, key: self.key, node: root, children: observations,
                 },
-                node, children,
+                node: node?, children,
             });
         }
         let mut node = None;
@@ -6109,10 +6111,10 @@ impl PoolVolume {
     // Each distinct ancestor prefix can require one node below the root,
     // whether authenticated from the predecessor or encoded for the successor.
     fn local_flush_map_fits(&self, level: u8) -> bool {
-        if level <= 1 {
-            // Both callers have already admitted at most eight dirty leaves.
-            return self.dirty_ranges.len() <= 8;
-        }
+        if level <= 1 { self.dirty_ranges.len() <= 8 } else { self.local_flush_map_fits_budget(level, 8) }
+    }
+
+    fn local_flush_map_fits_budget(&self, level: u8, budget: usize) -> bool {
         let mut nodes = 0;
         for depth in 1..=level {
             let mut last = None;
@@ -6120,7 +6122,7 @@ impl PoolVolume {
                 let prefix = Some(leaf >> (8 * depth));
                 if last != prefix {
                     nodes += 1;
-                    if nodes > 8 {
+                    if nodes > budget {
                         return false;
                     }
                     last = prefix;
@@ -6152,7 +6154,11 @@ impl PoolVolume {
                 return Ok(None);
             }
             // Count dirty prefixes even when the committed edge may be absent.
-            let width = if standalone && level == 1 { paths.len() } else { 2 };
+            let width = match (standalone, level) {
+                (true, 1) => paths.len(),
+                (true, 2) => 3,
+                _ => 2,
+            };
             let mut selected = paths[..width].iter_mut();
             let mut last = None;
             for prefix in self.dirty_ranges.keys().map(|leaf| leaf & !0xff) {
@@ -6162,11 +6168,9 @@ impl PoolVolume {
                     last = Some(prefix);
                 }
             }
-            if width == 2 {
-                let budget = if standalone { PreparedMemberNodeWalk::MAX_PATH_INTERIOR } else { 4 };
-                if map_interior_bound(level, paths[0].expect("dirty range"), paths[1]) > budget {
-                    return Ok(None);
-                }
+            let budget = if standalone { PreparedMemberNodeWalk::MAX_PATH_INTERIOR } else { 4 };
+            if !self.local_flush_map_fits_budget(level, budget) {
+                return Ok(None);
             }
         }
         self.check_flush_predecessor(runtime, false)?;
@@ -12296,6 +12300,41 @@ mod tests {
         assert_eq!(owner.pool().raw_member_next_records(), frontier);
         assert_eq!(volume.dirty_ranges.len(), 1);
         volume.write_blocks(&owner, 256 * 256 * u64::from(BLOCKS), &[3; BLOCK]).unwrap();
+        assert!(volume.can_capture_local_flush_map());
+        assert!(volume.pin_standalone_flush_map(&owner).unwrap().is_none());
+    }
+
+    #[test]
+    fn prepared_committed_three_level_flush_counts_parents_and_rechecks_last_child() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = DatasetId::from_bytes([6; 16]);
+        let branch = 256 * 256 * u64::from(BLOCKS);
+        owner.create_volume("vol", id, 4 * branch * BLOCK as u64, Vec::new(),
+                            DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+        let mut volume = owner.open_volume_export("vol").unwrap();
+        assert_eq!(volume.root.geometry.map_level(), 2);
+        for start in [0, branch, 2 * branch] {
+            volume.write_blocks(&owner, start, &[1; BLOCK]).unwrap();
+        }
+        volume.flush(&mut owner).unwrap();
+        for start in [0, branch, 2 * branch] {
+            volume.write_blocks(&owner, start, &[2; BLOCK]).unwrap();
+        }
+        assert!(volume.pin_local_flush_map(&owner).unwrap().is_none());
+        let read = volume.pin_standalone_flush_map(&owner).unwrap().unwrap().read().unwrap();
+        assert_eq!(read.children.len(), 6);
+        let bottom = read.children.last().filter(|(_, node)| node.level == 0).unwrap().0.object_key;
+        let prepared = read.prepare(&mut volume).unwrap();
+        owner.pool_mut().put_with_receipt(DeviceIoClass::Data, bottom, b"other bytes").unwrap();
+        let root = *owner.dataset_root(id).unwrap();
+        let frontier = owner.pool().raw_member_next_records();
+        assert!(matches!(prepared.flush_standalone(&mut owner), Err(PoolRuntimeError::CorruptRoot(_))));
+        assert_eq!(*owner.dataset_root(id).unwrap(), root);
+        assert_eq!(owner.pool().raw_member_next_records(), frontier);
+        assert_eq!(volume.dirty_ranges.len(), 3);
+        volume.write_blocks(&owner, 3 * branch, &[3; BLOCK]).unwrap();
         assert!(volume.can_capture_local_flush_map());
         assert!(volume.pin_standalone_flush_map(&owner).unwrap().is_none());
     }
