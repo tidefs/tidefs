@@ -1846,6 +1846,84 @@ fn automatic_mount_directory_survives_owner_loss_for_read_only_import() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn read_only_import_reports_how_to_attach_a_renamed_filesystem() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "renamed-readonly");
+    json(pool.create().arg("--no-mount"));
+    pool.mount_again(&[]);
+    let old_name = format!("{}/old", pool.name);
+    let new_name = format!("{}/renamed", pool.name);
+    let created = json(ctl().args(["filesystem", "create", &old_name]));
+    let old_mount = pool.mount.join("old");
+    let file = old_mount.join("file");
+    fs::write(&file, b"named filesystem contents").unwrap();
+    File::open(&file).unwrap().sync_all().unwrap();
+    File::open(&old_mount).unwrap().sync_all().unwrap();
+    json(ctl().args(["filesystem", "umount", &old_name]));
+    success(
+        ctl()
+            .args(["filesystem", "rename", &old_name, &new_name])
+            .output()
+            .unwrap(),
+    );
+    assert!(!pool.mount.join("renamed").exists());
+    pool.export();
+    assert!(pool.child.take().unwrap().wait().unwrap().success());
+
+    let digest = || blake3::hash(&fs::read(&pool.member).unwrap());
+    let before = digest();
+    let refusal = ctl()
+        .args(["pool", "import", &pool.name, "--read-only", "--mountpoint"])
+        .arg(&pool.mount)
+        .arg("--devices")
+        .arg(&pool.member)
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&refusal.stderr);
+    assert!(!refusal.status.success(), "{refusal:?}");
+    let (_, log) = error.rsplit_once("; log: ").expect("owner startup log");
+    let error = fs::read_to_string(log.trim()).unwrap();
+    assert!(
+        error.contains(&new_name) && error.contains("automatic mount directory"),
+        "{error}"
+    );
+    assert!(
+        error.contains("--read-only --no-mount") && error.contains("filesystem mount"),
+        "{error}"
+    );
+    assert_eq!(digest(), before);
+
+    let explicit = work.path().join("explicit");
+    fs::create_dir(&explicit).unwrap();
+    json(ctl()
+        .args(["pool", "import", &pool.name, "--read-only", "--no-mount", "--devices"])
+        .arg(&pool.member));
+    json(ctl().args(["filesystem", "mount", &new_name]).arg(&explicit));
+    let listed = json(ctl().args(["dataset", "list", "--pool", &pool.name]));
+    assert!(
+        listed["items"].as_array().unwrap().iter().any(|row| {
+            row["name"] == new_name
+                && row["id"] == created["id"]
+                && row["mountpoint"] == explicit.to_str().unwrap()
+        }),
+        "{listed}"
+    );
+    assert_eq!(
+        fs::read(explicit.join("file")).unwrap(),
+        b"named filesystem contents"
+    );
+    assert_eq!(
+        File::create(explicit.join("must-not-write"))
+            .unwrap_err()
+            .raw_os_error(),
+        Some(libc::EROFS)
+    );
+    pool.export();
+    assert_eq!(digest(), before);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn dataset_names_preserve_exact_children_and_expose_the_pool_root() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "names");
