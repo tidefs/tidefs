@@ -806,6 +806,10 @@ evidence that it used combined file preparation.
      volume check beside it, then repair and reopen. Check both formats,
      a late result for the old root and unknown coverage after restart.
      Compare status cost with and without retained observations.
+     **Taken — session six:** specify the mixed one-copy and mirrored
+     capacity report and check its joint space bound in `TargetBatch.v`.
+     Cover FUSE free space and named volume geometry, not raw append
+     placement or runtime changes.
      **Existing scrub reports name their scope.** The [offline install of
      `29a174f2f`](../validation/power-cut/README.md#installed-scrub-scope-on-29a174f2f)
      passed with the named volume attached and detached. A passing root
