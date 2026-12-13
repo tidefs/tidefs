@@ -13727,11 +13727,12 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
-**Taken — snajpagent, cut after the first held publication acknowledges.**
-Extend the private hosted checkpoint prepare fixture. After the later
-ordinary write makes progress in the shared lane, cut after the first
-file sync acknowledges and before asking the later file to sync. Check
-that recovery selects only the first file. No production dispatch change.
+**The private hosted checkpoint did not select a later unsynced write.**
+The shared write worker completed the later file's body during the hold.
+After release, the first `fsync` and the later `write` returned. An owner
+cut before the later `fsync` recovered the first file and guard, with the
+later file empty. See the [three cut boundaries](../validation/performance/hosted-singleton/CHECKPOINT-PREPARE.md#cut-after-only-the-first-file-sync-returns).
+This tests the existing private carrier; production dispatch is unchanged.
 
 **Ready file-sync grouping found no extra root selections to remove.**
 In twelve ordinary Linux FUSE runs at one to eight clients, no sampled

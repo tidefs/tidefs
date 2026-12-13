@@ -51,6 +51,45 @@ of selector submission. That label covers the whole continuation. The
 final fixture checked the provider's actual selector write instead. These
 are process cuts, not power cuts.
 
+## Cut after only the first file sync returns
+
+The fixture repeats the ordinary Linux FUSE scenario above. It holds A's
+checkpoint record batch at the shared host write worker. B submits its
+ordinary 64 KiB write on the same mount. The worker completes the body
+barrier and readback while both selector copies still name the predecessor.
+Neither A's `fsync` nor B's `write` has returned. A second Pool using the
+same worker service writes and syncs during the hold.
+
+| Owner cut | Exact files on fresh read-only import |
+| --- | --- |
+| Before releasing A's checkpoint | A and B empty; guard unchanged |
+| After A's `fsync` and B's `write` returned, before B's `fsync` | A new, B empty; guard unchanged |
+| After explicitly syncing both files | A and B new; guard unchanged |
+
+In the middle row, both normal selector copies agreed on one successor and
+stayed unchanged across the cut. The test kept B's descriptor open. It did
+not send B's `fsync`, a directory sync, or an export before killing the
+owner. Both repetitions checked the recovered files and guard twice. The
+separate Pool recovered its acknowledged data in each row. These are
+process cuts on the existing private runtime, not a power-loss test or
+an acceptance test for a new in-memory successor buffer. They do not
+qualify the performance or adoption of this carrier.
+
+Build the two binaries from the fixture's parent using
+`cargo build --release --locked -p tidefsctl --bin tidefsctl
+-p tidefs-local-object-store --bin tidefs-host-io`. Use the fixture revision
+below and the `detached-file-mounted-selector-prepare-first-ack` scenario
+in a private mount namespace with a private `/run/tidefs` tmpfs. Point
+`QA_SCRATCH` at disposable mounted storage.
+
+| Input | Revision or SHA-256 |
+| --- | --- |
+| Runtime source | `b7704e6710393a53420e122dbfcdf996352409e0` |
+| Fixture on `validate/first-publication-cut` | `4bff9d089a9c3fd0108e6088047f2702b4d0acb2` |
+| Release CLI | `99a6f62eb80df35649754d01ad429ed104bc14883548a307b990faefa61e32d8` |
+| Shared I/O provider | `1e359723974e8b9d6b9d36a6990aa48e4df9c54e0e7cfe51d7a106943a5ec5c4` |
+| Qualified run log | `5e5c85305a6f50b7f5c04f0c37e763d2979baa66ab1a5affb4719d9741ade3c2` |
+
 ## Matched performance
 
 The existing four-client workload used 16 precreated files on a fresh
