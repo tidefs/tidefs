@@ -307,3 +307,30 @@ or a physical-media comparison with OpenZFS.
 | Runtime with close fallback | `6649667b0943c0d92f98e2a50142ef458b6bfe86` |
 | CLI with close fallback | `e8b92fda633e23a113d6f269676b5da3f85e78298dd46097bbaf62533aaa1f29` |
 | Build and four archive runs | `411ef669670598e80f2cdb8b71312459c7c671ba55098cee943f1a5e9f22be5b` |
+
+## Reuse a checked detached parent edge
+
+The publisher can reuse an edge when the new authenticated manifest
+names the same parent checksum and exact child birth, and the same live
+owner still observes the checked receipt and payload records. The test
+counted no new parent reads for an unrelated file or a snapshot of the
+same version. Replacing the live file required one strict parent read.
+Live and snapshot reads returned their distinct expected contents.
+
+Four archive runs and six mounted cases passed on the candidate. The
+archive reopened after explicit sync and an owner kill with all 2,483
+files and the expected payload digest. The wide directory case reused
+slot 256 after releasing its snapshot and recovered all 274 files. The
+held close, timeout, owner loss, fsync, and ingress controls also passed.
+
+The hosted arms still trailed stock TideFS: 6.585 and 6.330 s to extract,
+versus 5.631 s on stock and 5.932 s inline. This experiment proves the
+specific read elimination. It does not bound the number of tracked edges
+the publisher visits, and it still writes the flat allocation directory.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Implementation | `85f0f4b305790444dba37df1ee036a12efa29fc0` |
+| CLI | `7306fd4675c0d9e49c5732768e29c56162e25cbdf121bee362de161e47435363` |
+| Release build, archive, mounted and Rust tests | `555f3d59b99238ff1f9122abfa14b4f6391fd26482ea9c8578984dc7c9a16886` |
+| Rocq, 21 closed theorems | `b41143a9215b0bec7c9871e15722bf31a8ebc2c6b5434851243ca7d07cc2eb7f` |

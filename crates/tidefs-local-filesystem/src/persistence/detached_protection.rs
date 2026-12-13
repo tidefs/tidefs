@@ -322,6 +322,41 @@ mod tests {
     }
 
     #[test]
+    fn mounted_commit_reuses_only_exact_detached_parent_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member.img");
+        std::fs::File::create(&member).unwrap().set_len(128 << 20).unwrap();
+        let mut fs = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+            dir.path(), std::slice::from_ref(&member), "tidefs", Default::default(),
+            StoreOptions::default(), RootAuthenticationKey::demo_key(), RecoveryPolicy::default(),
+        ).unwrap();
+        fs.stop_background_scheduler();
+        fs.enable_idle_reclaim();
+        fs.set_auto_commit(false).unwrap();
+        fs.create_file("/file", crate::DEFAULT_FILE_PERMISSIONS).unwrap();
+        fs.sync_all().unwrap();
+        fs.enable_detached_filesystem_trial(32).unwrap();
+        let inode = fs.stat("/file").unwrap().inode_id;
+        let first = vec![0x21; 128 * 1024];
+        fs.write_file("/file", 0, &first).unwrap();
+        fs.sync_inode(inode).unwrap();
+        let evidence = |fs: &LocalFileSystem| fs.filesystem.publication_chunk_evidence.detached_parents.strict_checks;
+        let checked = evidence(&fs);
+        assert!(checked > 0);
+        fs.create_file("/unrelated", crate::DEFAULT_FILE_PERMISSIONS).unwrap();
+        fs.sync_all().unwrap();
+        assert_eq!(evidence(&fs), checked, "an unchanged signed edge incurred a strict read");
+        fs.create_snapshot("hold").unwrap();
+        assert_eq!(evidence(&fs), checked, "same parent and birth in the snapshot incurred a strict read");
+        let second = vec![0x47; 128 * 1024];
+        fs.write_file("/file", 0, &second).unwrap();
+        fs.sync_inode(inode).unwrap();
+        assert_eq!(evidence(&fs), checked + 1, "the changed live parent must be read exactly once");
+        assert_eq!(fs.read_file("/file").unwrap(), second);
+        assert_eq!(fs.extract_snapshot_file_from_open_pool("hold", "/file").unwrap(), first);
+    }
+
+    #[test]
     fn detached_pts_file_sync_selects_snapshot_and_reuse() {
         let dir = tempfile::tempdir().unwrap();
         let member = dir.path().join("member.img");
