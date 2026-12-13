@@ -3116,6 +3116,12 @@ or encryption envelope it did not use. Linux checks now verify JSON refusal
 with and without explicit members, unchanged member bytes, and reuse of the
 same owner when the standard lock directory is specified.
 
+**Taken — snajpagent 1c37, userspace filesystem mount preflight JSON.**
+Honor `--json` when the CLI refuses userspace `--range-writes` or an
+unrepresentable mountpoint before contacting the owner. Verify that no mount
+is created and an exact request still works. Keep Pool import, kernel mount,
+and the shared dataset discovery work separate.
+
 **Userspace Pool import reports `--range-writes` refusal as JSON.** The flag
 still requires the kernel owner. Linux checks with and without explicit
 members verified exit status 1, no owner receipt, and unchanged media and
