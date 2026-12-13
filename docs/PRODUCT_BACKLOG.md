@@ -8903,12 +8903,35 @@ with admission, publication, rotation, and teardown included.
 Guest b851 `m3-signed-pending-alias-cpu.xiPrK0` accounting manifest:
 `5333df60084b780c2cfb3f60200c460afdadae8c24a5776852f1dff0efe0e5a7`.
 
-**Taken — session b851, measure native rename cost with unrelated inodes.**
-On the signed native mount, keep the same two parent directories, file,
-and rename sequence while adding files in an unrelated directory. Measure
-foreground member reads, writes, flushes, and caller CPU. Reopen through
-host FUSE and check exact data and names. This is the before measurement
-for the bounded manifest edit, not a new layout or a release timing row.
+**Unrelated files increase the CPU cost of a native file move.**
+On the exact signed `tidefs/tidefs@149c5fa8f` install, each fresh Pool
+ran the same batch of 33 cross-directory renames between vacant names.
+FUSE seeded all live files; only the number of small nonempty files in a
+third directory varied. The moved inode stayed open across the batch.
+Each move advanced the selected Pool generation once, with no span
+rotation. A fresh guest reopened through FUSE and checked the final name,
+inode, contents, both parent sentinels, and every unrelated file.
+
+| Unrelated files | Wall ms/move | Caller CPU ms/move | Member KiB written/move |
+| ---: | ---: | ---: | ---: |
+| 0 | 1.377 | 0.948 | 29.09 |
+| 16 | 2.707 | 2.316 | 31.94 |
+| 32 | 4.119 | 3.713 | 34.61 |
+
+Each entry is the median of two fresh histories. Each batch completed
+35–36 member reads, 231 writes and 99 flushes (three per move). These
+are device counters, not counts of logical cached reads or caller wait.
+CPU includes kernel time charged to the calling process, not just manifest
+verification. The larger live set also created a longer predecessor log;
+compare both against the bounded implementation. This is not a timing gate.
+Guest b851 `m3-signed-native-rename-locality-repeat.2XcDxD` evidence:
+`eb85dab7d82fbc2fd7e2c89b691cda2389f33ca3f2877566e035090fb05cdb5a`.
+
+The first run also tried 128 unrelated files. FUSE seeded and exported
+successfully, but `pool import --owner kernel --range-writes` returned
+`EOPNOTSUPP` before the native mount. No rename timing or root cause is
+established at that size. Guest b851 `m3-signed-native-rename-locality.rmZ1qo`:
+`7a92cbbd43db2bf4b14bbf0817ceaaefbb36c07abbfc664dceee97ea8d3e1afc`.
 
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)

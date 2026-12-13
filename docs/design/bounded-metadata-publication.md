@@ -353,6 +353,18 @@ before the first write. This is a staging bound, not a balance, placement,
 or runtime guarantee.
 
 [split model]: ../../proofs/local-namespace/NativeManifestSplit.v
+For the native before/after comparison, seed two fixed parents through
+FUSE, hold the moved inode open, and run 33 alternating vacant-destination
+moves. Put 0, 16, or 32 nonempty files in a third directory and check every
+file through a cold FUSE reopen. On `tidefs/tidefs@149c5fa8f`, median caller
+CPU cost grew from 0.948 to 3.713 ms per move, with three device flushes
+per move and no span rotation. Record encoded and hashed bytes, checked
+page and object reads, staged credit, and caller CPU on the successor.
+The current benchmark varies both the live set and the predecessor log.
+To distinguish their costs, vary them separately and repeat with rotation.
+The 128-file seed was refused at native Pool import: resolve admission
+before treating that size as part of the performance comparison.
+
 [the move accounting model]: ../../proofs/local-namespace/NativeMoveAccounting.v
 [name path model]: ../../proofs/local-namespace/NativeMovePaths.v
 [namespace model]: ../../proofs/local-namespace/NativeCrossRename.v
