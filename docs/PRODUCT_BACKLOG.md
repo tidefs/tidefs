@@ -8446,6 +8446,13 @@ FPGA acceptance still require hardware.
 
 [original-mirror and split-selection checks]: ../validation/split-replacement-root/README.md
 
+**Taken — session b851, clustered FUSE voter-machine cuts on the signed pending-alias package.**
+Repeat clustered FUSE fixed-size overwrite under a lost committed reply
+and minority on exact signed `tidefs/tidefs@149c5fa8f`, using the actual
+Linux voter kernels and raw scratch members. Check exact replay and a
+fresh holder after committed return. This does not claim independent
+hardware, filesystem component lengths, or block voter restart work.
+
 **The signed `149c5fa8f` package passes the local M4 guest handoffs.**
 The offline-installed CLI and virtiofs worker passed all seven guest
 histories. The ARM64 Linux guest synced a file; clean detach and abrupt
