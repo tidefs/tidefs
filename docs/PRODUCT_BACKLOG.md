@@ -3362,11 +3362,12 @@ with an unsupported feature bit. All three now refuse before routing, with
 unchanged images and import claim. Name-only and supported-device requests
 still work, and a supported update persists across export.
 
-**Taken — snajpagent 1c37, selected device layouts before live Pool inspection and properties.**
-Check ordinary explicit status, integrity and Pool properties when a same-Pool
-member has an invalid or mismatched selected layout. Refuse before accepting
-live owner reports or changes, preserving valid explicit and name-only routes.
-Leave background import, export, datasets, and offline admission separate.
+**Live Pool inspection and properties validate selected device layouts.**
+On Linux, status, integrity and property commands previously accepted a copy
+of a member with a corrupt layout checksum; `pool set` changed the live
+worker setting. All five commands now refuse a corrupt checksum or a capacity
+mismatch before routing, preserving both images and the import claim.
+Supported explicit paths and name-only requests still work.
 
 **Live dataset listing refuses overlapping explicit member ranges.** On Linux,
 ordinary dataset, filesystem and volume listing previously returned success
