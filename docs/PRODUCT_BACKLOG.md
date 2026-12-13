@@ -10091,11 +10091,25 @@ manifest SHA-256 `8c8853f2de73c60822b5e6a2853d545f57452bd76d2405e8aa1df275c364af
 and `29bdd65751a7946f2f5c4fd6a409681624525fe0ffc28fcd29866aac4cfbb00e`.
 These are ordinary VM cases, not clustered fencing or physical power loss.
 
-**Taken — session b851, M2 correspondence on the installed `921ccfd9df` package.**
-Repeat the expanded installed VM recovery rows and the exact-source offline
-formal and software–circuit checks using this package and its locked vendor
-closure. Physical power loss, real board integration and newer mirror
-changes are outside this run.
+**The signed `921ccfd9df` package passes the expanded M2 VM replay.**
+An offline reinstall into an empty store used the same QA-signed manifest,
+CLI and Linux 7.3.8 kernel as the M3–M5 runs below. All seven recovery
+rows passed: emulated NVMe cuts and wrong-device refusal; FUSE predecessor
+and first-publication cuts and damaged-receipt refusal; ublk witness recovery
+and missing-witness refusal; and mirror replacement before its first write
+and after 16 candidate syncs. Both mirror runs refused the wrong target
+without changing the media, retained the candidate GUID and cold-verified
+live and snapshot data with the original target.
+
+The exact source and locked vendor closure also passed the rotation and
+acknowledgement-floor proofs, the Verus refusal controls, and software to
+Kôika and clocked RTL correspondence for frame, receipt and publication
+histories (26 comparator cases, four hash traces, five verifier traces and
+file-backed receipt histories). Guest b851
+`m2-current-expanded-correspondence.eRIOqI` retains the logs and seven
+compressed cut images. Evidence manifest SHA-256:
+`9abdf0b7266280a9bbfbbd26818b233e0333ec259c196e7ef7bf578f5a6e0db4`.
+This run does not cover later mirror changes, the [physical NVMe test](../validation/power-cut/PHYSICAL.md), or live FPGA acceptance.
 
 **The signed `921ccfd9df` package passes the ordinary M3 host handoffs.**
 The empty offline Nix store installed the same signed manifest as the M4
