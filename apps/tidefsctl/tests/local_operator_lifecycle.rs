@@ -1931,7 +1931,7 @@ fn offline_filesystem_upgrade_holds_the_exact_claim_and_requires_an_existing_roo
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
-fn offline_snapshot_list_includes_named_filesystems_without_root() {
+fn snapshot_list_qualifies_named_filesystems_before_and_after_export() {
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "named-snapshot-list");
     assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
@@ -1954,6 +1954,16 @@ fn offline_snapshot_list_includes_named_filesystems_without_root() {
                 .output()
                 .unwrap(),
         );
+        for explicit in [false, true] {
+            let mut list = ctl();
+            list.args(["snapshot", "list", &pool.name]);
+            if explicit {
+                list.arg("--devices").arg(&pool.member);
+            }
+            let rows = String::from_utf8(success(list.output().unwrap())).unwrap();
+            assert!(rows.starts_with(&format!("snapshot '{path}@saved' (source tx=")), "{rows}");
+            assert_eq!(rows.lines().count(), 1, "{rows}");
+        }
         pool.export();
     }
     let list = || {
