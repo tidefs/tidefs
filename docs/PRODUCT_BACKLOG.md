@@ -871,12 +871,12 @@ evidence that it used combined file preparation.
     the exact new volume from either original member. All four fresh
     ublk boots verified the full live volume and its empty snapshot.
     See the [two installed controls](../validation/split-replacement-root/README.md#controls-before-replacement-selection-and-after-acknowledgement).
-  - **Taken — session 926a, rebuild either survivor after sustained ublk writes.**
-    Extend the acknowledged control to the sustained 12,288-write
-    workload. Check that the selected inventory has turned over, then
-    independently rebuild each survivor and verify the full acknowledged
-    volume and a populated predecessor snapshot. Do not count this as
-    parity or change the recovery outcome to match the fixture.
+  - **Both survivors rebuilt after sustained ublk writes.** After a VM cut
+    at 12,288 acknowledged writes and inventory generation 18, each
+    original member independently rebuilt to an empty replacement. Each
+    cold boot matched the live volume and the populated snapshot. The
+    [recovery result](../validation/split-replacement-root/README.md#rebuild-from-either-member-after-12288-writes)
+    does not qualify performance or physical power loss.
   - **Compact selected overwrite trial did not qualify.** The [real ublk
     experiment](../validation/sustained-mirror-zvol/README.md#compact-selected-overwrite-trial)
     used the ordinary two-stage mirror publisher and delayed map updates.

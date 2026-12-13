@@ -93,3 +93,28 @@ above the shadowing prepare at birth 443. Both prior-volume and both
 acknowledged-volume checks read all 16,384 pages, plus the 64 MiB snapshot.
 Evidence and cut image manifest, `m2-signed-restore-control.9Av8sV`:
 `69b09be2cfebbc123bbc648087c64e849385d2ca7ad8f82cdbbbab2a2ecc4953`.
+
+## Rebuild from either member after 12,288 writes
+
+Append `sustained` instead of `controls` to test the acknowledged cut
+with the sustained 4 KiB QD1 workload. The fixture takes the volume
+snapshot after seeding, so the snapshot contains data and a guard.
+The whole-VM cut leaves the original descriptor open after its last
+`fdatasync`. The seed has inventory generation 1; both selected
+inventories reached generation 18 at the cut.
+
+The release CLI from `tidefs/tidefs@99419bb2d` ran on Linux
+`7.0.0-44-generic` in KVM. Read-only inspection left each isolated
+survivor's disk unchanged. Each rebuild to a blank member verified
+49,323 receipts before committing the replacement. Separate cold boots
+using the rebuilt pairs checked every page of the 64 MiB live volume,
+then rolled back to the snapshot and checked every page of the seeded
+64 MiB image. The existing `controls` run also passed. This is a VM
+recovery test, not a physical power cut or an OpenZFS timing result.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Release CLI | `936b3feb57944c5bc23f40c570eed1a1a732d4e3059e6493de8decf66b241622` |
+| Fixture and eight guest console manifest | `1a391ecb7251b870a77011a18a60077df1f08abe973327ee5dc61a4a4e6f8363` |
+| Sustained recovery log | `22d76158be95ab2bb45f61d5ed633309ed9eebe4cefe390c311271f3521c43ab` |
+| Short recovery controls log | `47cd5b8ba2cd0c12f5312df4cd4802c2b488df8bda8efc3112d6d8454963992f` |
