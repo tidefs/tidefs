@@ -443,6 +443,43 @@ mirror timing, recovery ordering, or the on-disk format.
 | Fixed release CLI on the tested revision | `a771c6e2ca71f2884bf90c825dca6548dc08b262d388f08e5c15ff01f0fdd90f` |
 | Nine integrated cases | `b41ac6fa5d247097e4ecd2887e635e2341367ee20c5fbdfe502ee5f97800e6a5` |
 
+## Reclaim a leaf with more than four source packs
+
+Run `validation/pack-power/live-owner/run.sh NEW_DIRECTORY TIDEFSCTL KERNEL subset`.
+The live 1 MiB leaf names five 64 KiB packs. Four retain one page each;
+the fifth retains all 16 pages. On `tidefs/tidefs@3539d5541`, a new
+64 KiB allocation failed with backing `ENOSPC` and coalescing returned
+no candidates. On `tidefs/tidefs@9ac2ef785`, the owner selected the four
+sparse sources and compacted them into one 16 KiB pack. Retirement raised
+free 4 KiB backing blocks from 663 to 729. The same allocation then
+succeeded, leaving 711. The original ublk descriptor stayed open
+through readback at disk sequence 12. The fifth pack and a separate
+snapshot pack still refused retirement.
+
+The `subset-before` and `subset-after` modes kill the VM before the
+first raw selector write and after its first sync, respectively. Before
+selection, the old sources remained live and only the unselected compacted
+pack could retire. After selection, the four old sources could retire;
+the compacted pack and the omitted source could not. All three modes
+recovered the complete 64 MiB live volume and 64 MiB snapshot exactly on
+a separate boot and refused the stale attachment instance. `coalesce`,
+`distinct-over-limit`, and `shared-wide` passed on the same release CLI
+on Linux `7.0.0-44-generic` in KVM.
+
+[VolumeHandleRetirement](../../proofs/local-root/VolumeHandleRetirement.v)
+checks the source-prefix count and capacity and the rule that leaves
+omitted keys unchanged. The owner still verifies each chosen allocation
+and charges the actual output slice before staging. The root publication
+and retirement guards are unchanged. This test does not qualify mirror
+performance, native packs, or S3.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Stock refusal log | `99c2cfd205c3d68a016e223d3d5d4c46b3a6bd8b1b11436e9e6376da82dabd71` |
+| Tested release CLI | `3639a9a52d9b7dd872e4f581ce0831f1b6f11bf24418f13ce48ce482389dc325` |
+| Six integrated cases | `91f0331d9f502f19e85f4bb23bb0efd3695b311fd37ffcb6d14439a83bd9a1b8` |
+| Rocq check and generated rule comparison | `b05925b5bace827831ebda6bc18a174ca042d425e1fc21c9302c6c8376cdc362` |
+
 ## Exercise a Pool-selected local pack on ordinary named ublk
 
 The ignored `storage_backend::pack_ublk_test::selected_local_pack_funds_a_new_write_on_original_named_ublk_fd`

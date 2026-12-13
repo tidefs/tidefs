@@ -1544,10 +1544,12 @@ also refused retirement without unlinking at 135,121 bytes. Both cases
 recovered exact live and snapshot volumes. The fast replacement limit
 and foreground durability rules did not change.
 
-**Taken — session 926a, bounded coalescing in a leaf with excess source packs.**
-Check the raw singleton ublk owner's live reclaim after a leaf accumulates five
-pack keys. Keep the four-source and 256 KiB bounds, and leave all omitted
-source spans, pins, and recovery authority intact.
+**Coalescing can reclaim part of a leaf with more than four source packs.**
+The raw singleton ublk owner coalesced the four sparse packs and left
+an omitted fifth pack untouched. [Live and cold tests](../validation/pack-power/README.md#reclaim-a-leaf-with-more-than-four-source-packs)
+reused the freed space on the original descriptor and recovered exact
+live and snapshot data on both sides of selection. The four-source and
+256 KiB output limits are unchanged.
 
 **Coalescing counts the bytes it will actually pack.** Nine live ranges
 that share one 32 KiB slice now compact on the raw singleton ublk owner,

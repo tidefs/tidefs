@@ -288,9 +288,11 @@ recover the Pool before issuing another mutation. `moved: false` means no
 eligible raw allocation remained in that chunk.
 
 `coalesce` gathers the surviving packed ranges of one chunk into a new pack.
-It skips chunks with more than four source packs or 256 KiB of retained
-packed data. It requires space for the new pack and leaves raw ranges and
-holes unchanged. The returned `retirement_candidates` are the former pack
+One turn reads at most four source packs and writes at most 256 KiB. If
+more than four packs remain, the owner starts with the packs that have
+the fewest distinct retained bytes and only takes those that fit. It
+requires space for the new pack and leaves omitted packs, raw ranges,
+and holes unchanged. The returned `retirement_candidates` are the former pack
 keys, not a guarantee that you can retire them. An empty list means no
 coalescing took place.
 
