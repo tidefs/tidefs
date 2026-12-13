@@ -102,21 +102,21 @@ Proof. destruct parent as [[]|]; simpl; intuition congruence. Qed.
 
 Print Assumptions rename_under_nonfilesystem_preserves_catalog.
 
-(* Names are not identities. The offline writer may move a dataset beneath
-   the same parent that passed inspection, but not a same-name replacement. *)
-Definition offline_rename {A : Type} (admitted recovered : option nat) (before proposed : A) :=
+(* After validating the parent kind, offline create and rename can publish
+   beneath that same parent, but not a same-name replacement. *)
+Definition offline_edit_beneath_parent {A : Type} (admitted recovered : option nat) (before proposed : A) :=
   match admitted, recovered with
   | Some a, Some r => if Nat.eqb a r then proposed else before
   | None, None => proposed
   | _, _ => before
   end.
 
-Theorem offline_rename_replaced_parent_preserves_catalog {A : Type}
+Theorem offline_edit_replaced_parent_preserves_catalog {A : Type}
     admitted recovered (before proposed : A) :
-  admitted <> recovered -> offline_rename admitted recovered before proposed = before.
+  admitted <> recovered -> offline_edit_beneath_parent admitted recovered before proposed = before.
 Proof.
   destruct admitted as [a|], recovered as [r|]; cbn; try congruence.
   destruct (Nat.eqb_spec a r); congruence.
 Qed.
 
-Print Assumptions offline_rename_replaced_parent_preserves_catalog.
+Print Assumptions offline_edit_replaced_parent_preserves_catalog.

@@ -1387,19 +1387,33 @@ fn require_create_admission(
     catalog: &DatasetCatalog,
     path: &str,
     parent: &str,
-) -> Result<(), String> {
-    if path.contains('/') {
+) -> Result<Option<DatasetId>, String> {
+    let parent_id = if path.contains('/') {
         match catalog.dataset_type(parent) {
-            Ok(DatasetType::Filesystem) => {}
+            Ok(DatasetType::Filesystem) => Some(catalog.lookup(parent).map_err(|error| error.to_string())?),
             Ok(_) => return Err(format!("parent object '{parent}' is not a filesystem in the catalog")),
             Err(CatalogError::NotFound) => {
                 return Err(format!("parent object '{parent}' does not exist in the catalog"));
             }
             Err(error) => return Err(format!("cannot inspect parent object '{parent}': {error}")),
         }
-    }
+    } else {
+        None
+    };
     if catalog.contains(path) {
         return Err(format!("object '{path}' already exists in the catalog"));
+    }
+    Ok(parent_id)
+}
+
+fn recheck_create_admission(
+    catalog: &DatasetCatalog,
+    path: &str,
+    parent: &str,
+    admitted_parent: Option<DatasetId>,
+) -> Result<(), String> {
+    if require_create_admission(catalog, path, parent)? != admitted_parent {
+        return Err("create parent identity changed during writable recovery".into());
     }
     Ok(())
 }
@@ -1670,21 +1684,22 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
                 .map_err(|error| format!("read-only Pool preflight failed: {error}"))?;
             let runtime = PoolRuntime::open(read_only)
                 .map_err(|error| format!("read-only catalog open failed: {error}"))?;
-            require_create_admission(runtime.dataset_catalog(), &full_path, &parent)?;
-            match object_type {
+            let parent_id = require_create_admission(runtime.dataset_catalog(), &full_path, &parent)?;
+            let key = match object_type {
                 DatasetTypeArg::Filesystem => {
                     let key = super::required_root_authentication_key(command)?;
                     if canonical_root {
                         tidefs_local_filesystem::check_canonical_root_bootstrap(&runtime, key)
                             .map_err(|error| error.to_string())?;
                     }
-                    Ok(Some(key))
+                    Some(key)
                 }
-                DatasetTypeArg::Volume => Ok(None),
-            }
+                DatasetTypeArg::Volume => None,
+            };
+            Ok((parent_id, key))
         })();
-        let key = match preflight {
-            Ok(key) => key,
+        let (admitted_parent, key) = match preflight {
+            Ok(admitted) => admitted,
             Err(error) => return match owner.export() {
                 Ok(()) => Err(error),
                 Err(release) => Err(format!("{error}; release refused import claim: {release}")),
@@ -1710,7 +1725,7 @@ fn handle_create(args: DatasetCreateArgs, object_type: DatasetTypeArg, command: 
             Err(error) => return Err(recover(owner, format!("writable catalog open failed: {error}"))),
         };
         let created = (|| {
-            require_create_admission(runtime.dataset_catalog(), &full_path, &parent)?;
+            recheck_create_admission(runtime.dataset_catalog(), &full_path, &parent, admitted_parent)?;
             let dataset_id = if canonical_root {
                 tidefs_pool_runtime::ROOT_DATASET_ID
             } else {
