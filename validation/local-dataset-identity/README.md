@@ -78,6 +78,47 @@ a successful create. Those simulations do not establish owner behavior.
 When placement ships, replace the blanket refusal for supported inputs
 with the bound policy and payload checks above.
 
+## Edit placement after an ordinary create
+
+The create check still reported 20 unexpected successes on `7d833d48e`.
+A separate Linux library caller found **eight unexpected edits** after
+creating the datasets without placement. Both results repeated on fresh
+media. These calls use the public owner APIs, not `tidefsctl`.
+
+Use the same singleton, mirror and pending `held` write as the create
+check. For each width create two filesystems and two 1 MiB volumes with
+local sync and empty property blobs. For each kind try `single` on one
+dataset and `replicated=2` on the other. Save the ID, typed root and its
+full metadata receipt before editing. The caller staged the change with:
+
+```rust
+let mut props = fs.dataset_catalog().get_properties(name).unwrap();
+let key = PropertyKey::new("layout.placement");
+props.set_local(key, PropertyValue::String(value.to_owned()));
+fs.dataset_catalog_mut()?.set_properties(name, &props).unwrap();
+```
+
+`get_properties` immediately returned the new string, but the Pool
+generation and member hashes had not changed. Discarding the candidate
+with `PoolRuntime::discard_metadata_candidate` restored absence without
+changing capacity, generation or member hashes. Repeating the edit and
+calling `fs.persist_dataset_catalog()` advanced the generation by one and
+changed every member hash.
+
+After flushing `held`, closing and reopening, `get_properties` returned
+all eight strings. `get_properties_with_inheritance` omitted the key in
+all eight cases. Every ID, typed root and receipt matched its pre-edit
+value. The pending write reopened exactly on both Pools. This measures
+metadata publication, not the placement of a later payload.
+
+**Build condition.** With Rust 1.88.0 and an external target directory,
+the frozen build ran the [dependency check](../../crates/tidefs-local-filesystem/build.rs)
+on writable sources. Its nested `cargo tree` reordered `rustix` before
+`rustls` in `Cargo.lock` for `tidefs-delegation-rpc`. With the original
+lockfile and read-only sources the edit diagnostic failed to build at that
+step (exit 101). Keep this separate from the owner failures (exit 1).
+Require the dependency check to run without updating the lockfile.
+
 ## Where mounted writes landed after owner creation
 
 On the Linux install of `67ef41f22`, FUSE and ublk followed the Pool width after

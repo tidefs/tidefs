@@ -955,10 +955,13 @@ evidence that it used combined file preparation.
      original fields, including identical repetitions and a valid value
      after a malformed one. Keep the unrelated volume write payable
      through every refusal and reopen.
-     **Taken — session six:** check the direct owner property edit after
-     ordinary file and volume creation. Specify refusal and reopen tests
-     for placement changes through the mutable catalog. No changes to
-     runtime, CLI or offline admission.
+     [Reject generic placement edits](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#keep-generic-property-edits-out-of-placement).
+     On `7d833d48e` all eight direct edits survived reopen without
+     changing a typed root or its receipt. Test set, clear and replacement
+     after an ordinary create. Require a specific refusal with unchanged
+     generation, member hashes and capacity. Publish a valid unrelated
+     edit and flush the held write. Reopen and verify both succeeded
+     without carrying the refused change into the selected catalog.
      **Check the payload after import.** On `67ef41f22` [mounted writes](../validation/local-dataset-identity/README.md#where-mounted-writes-landed-after-owner-creation)
      followed the Pool width in all 12 datasets, including both conflicting
      settings. At cutover keep the roster fixed and exchange the file and

@@ -263,6 +263,32 @@ previous generation, name vacancy, pending grants and member bytes. Test
 successful creates against the bound revision and actual receipts after
 reopen, not against a property round trip.
 
+#### Keep generic property edits out of placement
+
+A create check alone leaves a second write path. On `7d833d48e` the
+[direct edit check](../validation/local-dataset-identity/README.md#edit-placement-after-an-ordinary-create)
+persisted `replicated=2` on a singleton after an ordinary create. Reading
+only registered properties hid the field. Comparing just the typed root
+also missed the change. The catalog moved to a new Pool generation while
+the dataset root and receipt stayed the same.
+
+Have the owner check the edit before requesting a mutable catalog. For a
+generic set or clear, reject the reserved key even when clearing an absent
+value. For a [whole property set](../crates/tidefs-dataset-catalog/src/lib.rs),
+check both the selected row and the proposed replacement. Omission from a
+replacement must not silently erase unbound text on disk. Refuse an edit
+to such a row and report the unsupported field. A typed placement change
+must use the [policy transition](#change-policy-without-rewriting-history).
+
+Keep the last check at the [Pool publication boundary](../crates/tidefs-pool-runtime/src/lib.rs).
+Check the actual changed rows against the pinned parent, not a caller's
+list or a freshly resolved property map. Use the complete comparison until
+the [changed ranges are proved complete](design/bounded-metadata-publication.md#check-the-catalog-without-joining-it-all-again).
+Keep candidate reads private to the transaction. An operator query must
+see the selected row. On clean refusal remove only this edit's staged
+state. An unrelated sync must not publish the rejected edit or lose its
+own grant. If selection is uncertain, fence the owner and reopen.
+
 #### Which create won?
 
 A dataset ID identifies a selected dataset, not an attempt. At `d032e539e`
