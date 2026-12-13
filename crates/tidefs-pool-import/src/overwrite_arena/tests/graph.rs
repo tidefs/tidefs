@@ -81,6 +81,10 @@ fn install(file: &File, graph: Graph) -> (Choice, Root, [u8; FRAME_BYTES]) {
 }
 
 fn install_pair(file: &File) {
+    install_pair_as(file, ID);
+}
+
+fn install_pair_as(file: &File, identity: Identity) {
     let mut frame = [0; FRAME_BYTES];
     let namespace = encode_namespace(DATASET, reference(1), &[
         Name { inode: InodeKey(2, 1), name: b"alpha" },
@@ -112,9 +116,9 @@ fn install_pair(file: &File) {
         retained: leaf(file, 6, Tree::Retained, &[]),
     };
     let mut choice = Choice { generation: 1, root: reference(7), predecessor: [0; 32] };
-    choice.root = root.encode(ID, geometry, choice, &mut frame).unwrap();
+    choice.root = root.encode(identity, geometry, choice, &mut frame).unwrap();
     store(file, choice.root, &frame);
-    choice.encode(&KEY, ID, &mut frame).unwrap();
+    choice.encode(&KEY, identity, &mut frame).unwrap();
     for offset in SELECTOR_OFFSETS { file.write_all_at(&frame, offset).unwrap(); }
     file.sync_data().unwrap();
 }
@@ -472,3 +476,6 @@ fn cancellation_keeps_custody_and_corruption_cannot_return_a_clipped_slice() {
     assert!(matches!(writer.collect_read(damaged.run()), Err(error) if error.to_string().contains("arena grain digest differs")));
     writer.export().unwrap();
 }
+
+#[cfg(target_os = "linux")]
+mod host;
