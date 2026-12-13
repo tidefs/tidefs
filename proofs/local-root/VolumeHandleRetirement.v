@@ -730,6 +730,27 @@ Theorem named_pack_projection_omits_raw_key {Key : Type} (key : Key) :
   pack_graph_row true (key, false) = (Some key, None).
 Proof. now split. Qed.
 
+(* A raw move independently charges each newly opened full allocation.
+   Skipping an oversized source leaves the remaining credit available. The
+   input list omits already authenticated entries and gives their full sizes. *)
+Fixpoint raw_pack_read_charge (remaining : nat) (sources : list nat) : nat :=
+  match sources with
+  | nil => 0
+  | count :: rest =>
+      if count <=? remaining then count + raw_pack_read_charge (remaining - count) rest
+      else raw_pack_read_charge remaining rest
+  end.
+
+Theorem sparse_raw_move_full_reads_bounded sources remaining :
+  raw_pack_read_charge remaining sources <= remaining.
+Proof.
+  revert remaining. induction sources as [|count rest IH]; intro remaining; cbn; [lia|].
+  destruct (count <=? remaining) eqn:fit; [|apply IH].
+  apply Nat.leb_le in fit. specialize (IH (remaining - count)). lia.
+Qed.
+
+Print Assumptions sparse_raw_move_full_reads_bounded.
+
 (* A single-key retirement needs membership in tagged retained rows,
    not their range inventory. Non-target rows cannot hide a later hit. *)
 Definition pack_target_matches target (row : nat * bool) :=

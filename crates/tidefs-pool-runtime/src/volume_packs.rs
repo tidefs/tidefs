@@ -4,6 +4,42 @@
 use super::*;
 
 const COALESCING_SOURCE_LIMIT: usize = include!("named_pack_source_limit.inc");
+const PACK_BYTES: usize = volume_map_wire::MAX_PACK_BLOCKS as usize * volume_ranges::BLOCK;
+
+type PlacedSlices = BTreeMap<(ObjectKey, usize, usize), (u16, [u8; 32])>;
+
+// Both callers authenticate the complete allocation before passing it here.
+// A duplicate slice can reuse a destination, even when the pack is full.
+fn place_retained_slice(
+    bytes: &mut Vec<u8>, placed: &mut PlacedSlices, span: &mut volume_ranges::Span,
+    first: usize, allocation: &[u8],
+) -> Result<bool> {
+    let block = volume_ranges::BLOCK;
+    let begin = usize::from(span.offset) * block;
+    let end = begin + usize::from(span.count) * block;
+    let retained = include!("named_pack_retained_slice.inc").ok_or(PoolRuntimeError::CorruptRoot(
+        "pack source slice exceeds its allocation",
+    ))?;
+    let identity = include!("named_pack_slice_identity.inc");
+    let capacity = PACK_BYTES;
+    let (page, digest) = match placed.entry(identity) {
+        std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+        std::collections::btree_map::Entry::Vacant(entry) => {
+            if !include!("named_pack_slice_fits.inc") {
+                return Ok(false);
+            }
+            let page = (bytes.len() / block) as u16;
+            bytes.extend_from_slice(retained);
+            *entry.insert((page, *blake3::hash(retained).as_bytes()))
+        }
+    };
+    span.pack_page = Some(page);
+    span.offset = 0;
+    span.object_blocks = span.count;
+    span.reference.digest = digest;
+    Ok(true)
+}
+
 
 // Charge distinct retained slices against the output limit even when
 // all source packs would fit the read budget. This only nominates sources;
@@ -93,38 +129,41 @@ impl PoolVolume {
     pub fn move_named_pack(&mut self, runtime: &mut PoolRuntime, chunk: u64) -> Result<bool> {
         let Some(mut spans) = self.named_pack_leaf_for_update(runtime, chunk)? else { return Ok(false); };
         let mut bytes = Vec::new();
-        let mut pages = BTreeMap::new();
+        let mut remaining = PACK_BYTES;
+        let mut sources = BTreeMap::new();
+        let mut placed = BTreeMap::new();
         let mut moved = Vec::new();
-        for (index, span) in spans.iter().copied().enumerate() {
+        for (index, span) in spans.iter_mut().enumerate() {
             if span.pack_page.is_some() {
                 continue;
             }
             let binding = (span.reference.object_key, span.reference.digest, span.object_blocks);
-            let page = if let Some(&page) = pages.get(&binding) {
-                page
-            } else {
-                let page = (bytes.len() / volume_ranges::BLOCK) as u16;
-                if page + span.object_blocks > volume_map_wire::MAX_PACK_BLOCKS {
-                    continue;
+            let allocation = match sources.entry(binding) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    // Read at most one pack's worth of full raw allocations;
+                    // shrinking the output must not enlarge the read budget.
+                    let count = usize::from(span.object_blocks) * volume_ranges::BLOCK;
+                    let Some(left) = include!("named_pack_source_charge.inc") else { continue; };
+                    remaining = left;
+                    let (payload, receipt) = runtime.pool
+                        .get_with_current_receipt(DeviceIoClass::Data, span.reference.object_key)?
+                        .ok_or(PoolRuntimeError::CorruptRoot("pack source has no current receipt"))?;
+                    if receipt.payload_digest != span.reference.digest {
+                        return Err(PoolRuntimeError::CorruptRoot("pack source digest differs"));
+                    }
+                    entry.insert(check_volume_span_length(*span, payload)?)
                 }
-                let (payload, receipt) = runtime.pool
-                    .get_with_current_receipt(DeviceIoClass::Data, span.reference.object_key)?
-                    .ok_or(PoolRuntimeError::CorruptRoot("pack source has no current receipt"))?;
-                if receipt.payload_digest != span.reference.digest {
-                    return Err(PoolRuntimeError::CorruptRoot("pack source digest differs"));
-                }
-                bytes.extend(check_volume_span_length(span, payload)?);
-                pages.insert(binding, page);
-                page
             };
-            moved.push((index, page));
+            if place_retained_slice(&mut bytes, &mut placed, span, 0, allocation)? {
+                moved.push(index);
+            }
         }
         if moved.is_empty() {
             return Ok(false);
         }
         let pack = runtime.pool.named_pack_content_key(&bytes);
-        for (index, page) in moved {
-            spans[index].pack_page = Some(page);
+        for index in moved {
             spans[index].reference.object_key = pack;
         }
         self.publish_named_pack(runtime, chunk, &spans, &bytes, pack)?;
@@ -145,7 +184,6 @@ impl PoolVolume {
         for &key in &candidates {
             source.insert(key, runtime.pool.read_complete_named_pack(key)?);
         }
-        let capacity = usize::from(volume_map_wire::MAX_PACK_BLOCKS) * volume_ranges::BLOCK;
         let mut bytes = Vec::new();
         let mut verified = BTreeSet::new();
         let mut placed = BTreeMap::new();
@@ -162,29 +200,9 @@ impl PoolVolume {
             if verified.insert(binding) && blake3::hash(allocation).as_bytes() != &span.reference.digest {
                 return Err(PoolRuntimeError::CorruptRoot("coalescing source digest differs"));
             }
-            let begin = usize::from(span.offset) * block;
-            let end = begin + usize::from(span.count) * block;
-            let retained = include!("named_pack_retained_slice.inc").ok_or(PoolRuntimeError::CorruptRoot(
-                "coalescing source slice exceeds its allocation",
-            ))?;
-            // Match only the same slice of the same authenticated source.
-            // Logical spans remain separate even when their bytes share a page.
-            let identity = include!("named_pack_slice_identity.inc");
-            let (page, digest) = match placed.entry(identity) {
-                std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    if !include!("named_pack_slice_fits.inc") {
-                        return Ok(Vec::new());
-                    }
-                    let page = (bytes.len() / block) as u16;
-                    bytes.extend_from_slice(retained);
-                    *entry.insert((page, *blake3::hash(retained).as_bytes()))
-                }
-            };
-            span.pack_page = Some(page);
-            span.offset = 0;
-            span.object_blocks = span.count;
-            span.reference.digest = digest;
+            if !place_retained_slice(&mut bytes, &mut placed, span, first, allocation)? {
+                return Ok(Vec::new());
+            }
         }
         if candidates.len() == 1 && source.values().any(|pack| pack.len() <= bytes.len()) {
             return Ok(Vec::new());
