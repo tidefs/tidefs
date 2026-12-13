@@ -15085,7 +15085,7 @@ mod tests {
         assert_eq!(owner.pool().raw_data_append_credit().unwrap(), Some(0));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
     #[test]
     #[ignore = "requires the gated member barrier in validation/mounted-successor-ingress"]
     fn parked_checkpoint_transfers_slot_while_member_sync_waits() {
@@ -15106,16 +15106,14 @@ mod tests {
             semantic_generation: 2, bytes: b"checkpoint", unwritten_bytes: 0,
         };
         let key = ObjectKey::from_name(b"parked member barrier probe");
-        let mut body = vec![0x31; 8192];
-        let marker = b"tidefs-parked-checkpoint-member-sync";
-        body[..marker.len()].copy_from_slice(marker);
-        let transaction = [(key, body)];
+        let transaction = [(key, vec![0x31; 8192])];
         let cost = owner.canonical_root_append_cost() + 8192;
         let selected = owner.generation();
         let (parked, slot) = owner.try_park_filesystem_checkpoint(&update, None, &transaction, cost)
             .unwrap().expect("funded singleton");
         let ledger = Arc::clone(&owner.pending_payload);
         let held = ledger.total();
+        std::fs::File::create_new(dir.join("arm")).unwrap();
         let (owner, successor) = std::thread::scope(|scope| {
             let publishing = scope.spawn(move || {
                 let result = owner.publish_parked_filesystem_checkpoint(parked);
@@ -15133,7 +15131,7 @@ mod tests {
             let during = ledger.total();
             std::fs::write(dir.join("release"), b"release").unwrap();
             let (owner, result) = publishing.join().unwrap();
-            assert!(entered && !finishing, "the actual member barrier must be waiting");
+            assert!(entered && !finishing, "the member submission must be gated: {result:?}");
             let successor = successor.expect("slot transfer during the member barrier");
             assert_eq!(during, held, "neither closure nor file credit was released");
             if fail {

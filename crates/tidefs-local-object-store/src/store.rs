@@ -8624,6 +8624,31 @@ impl LocalObjectStore {
         Ok(())
     }
 
+    /// Test custody across a single-attempt member barrier. Linux rustix
+    /// goes directly to the kernel, so libc interception cannot hold it.
+    #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+    fn before_prepared_receipt_witness_sync_for_test(&self) -> io::Result<()> {
+        let Some(dir) = std::env::var_os("TIDEFS_PARK_DIR").map(PathBuf::from) else { return Ok(()); };
+        if self.root != dir.join("device.img") { return Ok(()); }
+        let Some(mode) = std::env::var_os("TIDEFS_PARK_RESULT") else { return Ok(()); };
+        let armed = dir.join("arm");
+        match std::fs::remove_file(armed) {
+            Ok(()) => {},
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        }
+        std::fs::File::create_new(dir.join("entered"))?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !dir.join("release").is_file() {
+            if std::time::Instant::now() >= deadline {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "parked checkpoint test gate"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if mode == "eio" { return Err(io::Error::from_raw_os_error(5)); }
+        Ok(())
+    }
+
     /// Name the exact staged receipt in its disjoint sector before the
     /// bounded prepare barrier. The new sector cannot select over either
     /// live copy. A matching token survives only successful prepare I/O.
@@ -8641,6 +8666,10 @@ impl LocalObjectStore {
             self.flush_prepublication_append_bytes(once)?;
             self.verify_block_device_tail_terminator_with_read(tail, once)?;
             self.prepublication_tail_verification_deferred = false;
+            #[cfg(all(target_os = "linux", feature = "root-sync-fault"))]
+            self.before_prepared_receipt_witness_sync_for_test().map_err(|source| {
+                io_error("sync prepared raw receipt and witness", &self.root, source)
+            })?;
             once.sync_data(&self.current_file).map_err(|source| {
                 io_error("sync prepared raw receipt and witness", &self.root, source)
             })?;
