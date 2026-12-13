@@ -6014,6 +6014,35 @@ mod tests {
     }
 
     #[test]
+    fn pool_export_refuses_a_different_pool_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let member = dir.path().join("member");
+        write_test_label(&mut File::create(&member).unwrap(), "tank");
+        let before = fs::read(&member).unwrap();
+        let devices = std::slice::from_ref(&member);
+        let locks = dir.path().join("locks");
+        let expected = [0xBB; 16];
+        for force in [false, true] {
+            assert!(matches!(
+                pool_export(devices, &locks, expected, force),
+                Err(ImportError::Assembly { msg }) if msg == format!(
+                    "devices no longer identify Pool {}", hex_uuid(&expected)
+                )
+            ));
+            assert_eq!(fs::read(&member).unwrap(), before);
+            assert_eq!(fs::read_dir(&locks).unwrap().count(), 0);
+        }
+
+        pool_export(devices, &locks, [0xAA; 16], true).unwrap();
+        let after = fs::read(&member).unwrap();
+        assert_ne!(after, before);
+        let label = tidefs_types_pool_label_core::decode_label(&after[..POOL_LABEL_SIZE]).unwrap();
+        assert_eq!(label.pool_guid, [0xAA; 16]);
+        assert_eq!(label.pool_state, PoolState::Exported);
+        assert_eq!(fs::read_dir(&locks).unwrap().count(), 0);
+    }
+
+    #[test]
     fn pool_export_force_on_already_exported() {
         let dir = tempfile::tempdir().unwrap();
         let dev_path = dir.path().join("device0");
