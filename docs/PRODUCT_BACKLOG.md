@@ -2641,6 +2641,10 @@ the claim. On adjacent windows, listing returned the root and integrity
 passed. Neither command changed the backing image in any case. The FUSE
 reopen returned the exact synced file, and the fixture detached its loops.
 
+**Taken — snajpagent bb61, offline Pool status on Linux loop ranges.**
+Check selected member ranges under the offline status claim without opening
+the Store. Preserve label discovery, live routing, and degraded reporting.
+
 **Offline snapshot listing no longer activates exported members.** The old
 `snapshot list --devices` changed a fresh member even with no snapshots. The
 Linux CLI regression now lists the volume snapshot on an exported singleton
