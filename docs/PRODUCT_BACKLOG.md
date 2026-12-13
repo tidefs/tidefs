@@ -39832,11 +39832,12 @@ them. The candidate selected two generations per member; the singleton
 baseline selected three. All four volumes reopened byte-for-byte. Live
 authority and credit checks still decide whether the pair can publish.
 
-**Taken — keep the two-path pin after an early standalone FLUSH pack (snajpagent).**
-On a plain singleton, pack at the 1 EiB split during a sibling's member
-barrier, then hold the real second bottom-node read. Let unrelated writes
-sync during that second hold. Retain the serial permit, guarded refusal,
-and live predecessor, credit, and selection checks.
+**Standalone singleton FLUSH can verify the map outside the Pool lock after packing early.**
+At the 1 EiB split on Linux, both builds packed during a held member sync.
+Only the new build let a sibling write sync during the subsequent hold
+on the second bottom node. Neither build selected during the first hold
+or replied early. Both volumes reopened byte-for-byte. The existing serial
+permit, guarded fallback, and live publication checks are unchanged.
 
 **Serial FLUSHes can pack bounded dirty leaves beyond the map-node budget.**
 On Linux a sibling write synced during packing for four sparse edits on

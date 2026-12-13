@@ -313,6 +313,14 @@ replace `--write-sibling` with `--pack-during-sync`. With `--require-overlap`,
 the candidate must reach packing while the sync is held. Releasing packing
 must not select a root or complete either FLUSH before the sync is released.
 
+With `flush-pack` instrumentation, run `--hold-serial-pack --pack-during-sync
+--flush-primary --flush-map-level 5 --flush-pair-boundary top` on a plain
+singleton. Both builds must pack during the held member sync without
+selecting a root. The fixture then holds the real second bottom-node read
+and starts a sibling write and sync. Add `--require-overlap` for the build
+that reuses the leaf pack after verifying the map outside the lock. Check
+both volumes' data and the adjacent holes after reopen.
+
 Add `--pair-mirror` to the serial packing comparison and the guarded map
 read control to run on two raw members. Omit `--require-overlap` for the
 guarded map read. Use `--flush-pair fault --pair-mirror` for the mirrored
