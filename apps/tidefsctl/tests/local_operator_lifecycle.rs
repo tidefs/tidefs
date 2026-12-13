@@ -8792,7 +8792,7 @@ fn explicit_dataset_commands_refuse_unsupported_selected_labels() {
     use tidefs_types_pool_label_core::{
         decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
         decode_topology_roster_v1, encode_label_with_all_extensions, seal_label_with_all_extensions,
-        POOL_LABEL_SIZE,
+        features, POOL_LABEL_SIZE,
     };
 
     let work = tempfile::tempdir().unwrap();
@@ -8821,19 +8821,26 @@ fn explicit_dataset_commands_refuse_unsupported_selected_labels() {
         command.args(["volume", "create", &volume, "--size", "1MiB"]);
         command
     };
-    let refuse = |output: Output, command, operation| {
+    let refuse = |output: Output, command, operation, reason| {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(output.stderr.is_empty(), "{output:?}");
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report, serde_json::json!({
             "ok": false, "command": command, "operation": operation,
-            "error": "unsupported feature flags 0x8000000000000000 require a different importer",
+            "error": reason,
         }));
     };
     json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
     let before = json(&mut list())["items"].clone();
     let unknown = 1 << 63;
-    for (incompat, ro_compat, compat) in [(unknown, 0, 0), (0, unknown, 0), (0, 0, unknown)] {
+    let unsupported = "unsupported feature flags 0x8000000000000000 require a different importer";
+    let encrypted = "ordinary dataset commands do not support device-level encryption";
+    for (incompat, ro_compat, compat, reason) in [
+        (unknown, 0, 0, unsupported),
+        (0, unknown, 0, unsupported),
+        (0, 0, unknown, unsupported),
+        (features::ENCRYPTION_INCOMPAT, 0, 0, encrypted),
+    ] {
         let mut label = decode_label(&original).unwrap();
         label.features_incompat |= incompat;
         label.features_ro_compat |= ro_compat;
@@ -8847,8 +8854,8 @@ fn explicit_dataset_commands_refuse_unsupported_selected_labels() {
         file.sync_all().unwrap();
         let inventory = list().args(["--json", "--devices"]).arg(&altered).output().unwrap();
         let mutation = create().args(["--json", "--devices"]).arg(&altered).output().unwrap();
-        refuse(inventory, "dataset list", "list");
-        refuse(mutation, "volume create", "create");
+        refuse(inventory, "dataset list", "list", reason);
+        refuse(mutation, "volume create", "create", reason);
         let mut found = vec![0; POOL_LABEL_SIZE];
         for offset in offsets {
             file.read_exact_at(&mut found, offset).unwrap();
@@ -8862,8 +8869,17 @@ fn explicit_dataset_commands_refuse_unsupported_selected_labels() {
     pool.export();
     refuse(
         list().args(["--json", "--devices"]).arg(&altered).output().unwrap(),
-        "dataset list", "list",
+        "dataset list", "list", encrypted,
     );
+    let digest = || {
+        blake3::Hasher::new().update_reader(File::open(&altered).unwrap()).unwrap().finalize()
+    };
+    let before = digest();
+    refuse(
+        create().args(["--json", "--devices"]).arg(&altered).output().unwrap(),
+        "volume create", "create", encrypted,
+    );
+    assert_eq!(digest(), before);
 }
 
 #[test]
