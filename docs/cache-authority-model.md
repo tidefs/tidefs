@@ -1165,7 +1165,8 @@ At `tidefs/tidefs@740f3fe61` a refused window could miss for as long
 as a sibling held cold payloads. At `tidefs/tidefs@5cfbe8435`, alternating
 refusals for two files erased each other's demand. At
 `tidefs/tidefs@08bc3137b`, a rotation of five whole files displaced each
-refusal before it could repeat. Keep four inline groups per mount, most recently used first.
+refusal before it could repeat. Keep four inline groups per mount,
+most recently used first.
 A whole-file group covers one aligned block of 32 inode numbers with
 the same generation and length. Set one bit per refused inode. A window
 uses a slot of its own with the exact inode, page, generation and length.
@@ -1176,13 +1177,21 @@ range or generation for the same inode, remove its old membership. An
 invalidation clears that file alone. Drop empty groups and evict the
 least recently used group only when a new one needs its slot. A hit on
 a group can keep other members longer, but never qualifies them without
-their own refusal. A successful fill or cache clear still removes all
-hints. Keep the 128-byte history on the 64-bit owner. Don't allocate,
-reserve credit or consult the history on a payload hit.
+their own refusal. Keep the 128-byte history on the 64-bit owner. Don't
+allocate, reserve credit or consult the history on a payload hit.
 
-Check a rotation of equal-sized neighboring files at the Pool limit.
-The first pass must not move any charge. Compare later hits, refusals
-and transferred credit with the four-file policy. Keep distinct ranges,
+At `tidefs/tidefs@6cc368db8`, each successful fill cleared every hint.
+Eight neighboring whole files needed 36 deferrals and nine passes to
+warm up. When a sibling funds a repeated whole file, keep only the
+other refused files in its group. The repeat moved that group to the
+front. Consume the funded bit and discard the other groups. At most
+31 bits survive. A local fill, a window fill or a cache reset clears
+all groups. A failed transfer leaves the repeat eligible for a retry.
+The hints confer no credit. Price each fill and check its donor again.
+
+Compare eight files from one group at the Pool limit. The first pass
+must not move any charge. On the second pass, check for the same total
+credit and donor losses as the nine-pass warmup. Check distinct ranges,
 group boundaries, invalidation and a partial-read rotation as controls.
 
 For a window, skip cold victims larger than twice the

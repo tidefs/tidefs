@@ -1678,26 +1678,33 @@ Paced-run log SHA-256:
 
 ### Rotate whole files at the Pool limit
 
-With eight consecutive files, the owner served 128 of 128 warm reads
-from cache, up from zero. Use `run.py --file-pressure control` with
-`tidefs/tidefs@08bc3137b` and `--file-pressure rotate` with grouped
-refusals. Both runs use the three-dataset setup from `--pool-payload`.
-Keep the eight 92 KiB files open on the third dataset. Before each read,
-drop clean Linux pages and check the returned bytes against that file's
-pattern.
+The owner warmed eight consecutive files in two passes instead of nine.
+Both policies took eight cold 96 KiB entries from siblings. Pool status
+reported 754,400 bytes of credit in each run, including table growth.
 
-Neither first pass moved any credit. On the next eight passes the
-four-file owner kept forgetting each refusal before it could repeat.
-The grouped owner admitted one file per pass. Each success cleared the
-remaining hints. Pool status showed 36 deferrals and eight grants for
-754,400 bytes, including tables. Donors gave up eight cold 96 KiB files.
+Use the three-dataset setup from `--pool-payload`. Keep eight 92 KiB
+files open on the third dataset, all in one aligned block of 32 inode
+numbers. Before each read, drop clean Linux pages and check the returned
+bytes against that file's pattern. Run `run.py --file-pressure` with the
+mode for each build:
 
-The next 16 passes took 383 ms before and 101 ms after in one pair of
-debug builds. Other build work overlapped the runs. Use the hit counts,
-not these timings, to assess admission. The grouped owner served eight
-more hits after a sibling unmounted. All eight files matched after a
-read-only reimport. The separate `--window-pressure alternate` check
-still reported three deferrals, two grants and 35 hits.
+| Mode | Owner | Deferrals in passes 1–9 | Hits in passes 2–9 | Next 128 reads |
+| --- | --- | ---: | ---: | ---: |
+| `control` | `tidefs/tidefs@08bc3137b`, four files | 72 | 0 | 0 hits |
+| `reset` | `tidefs/tidefs@06e1ed4a7`, clear all groups on each fill | 36 | 28 | 128 hits |
+| `rotate` | Keep other refused files in the funded group | 8 | 56 | 128 hits |
+
+No first pass moved any credit. The four-file owner forgot each refusal
+before the file could repeat. Clearing all groups on success allowed one
+grant per pass. Keeping the rest of the group allowed eight grants on
+pass two, one for each repeated read.
+
+Passes 2–9 took 242 ms with `reset` and 130 ms with `rotate` in one
+pair of debug builds. Build work overlapped the runs. Use the hit counts
+to assess admission. Both owners served eight more hits after a sibling
+unmounted. All eight files matched after a read-only reimport. The
+separate `--window-pressure alternate` check still reported three
+deferrals, two grants and 35 hits.
 
 ### Track refill pressure by dataset
 

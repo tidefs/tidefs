@@ -570,6 +570,11 @@ impl RefusalGroup {
     }
 }
 
+enum FillFunding {
+    Local,
+    Sibling,
+}
+
 #[derive(Debug, Default)]
 struct RefusalHistory([Option<RefusalGroup>; 4]);
 
@@ -624,6 +629,19 @@ impl RefusalHistory {
         self.0[index..].rotate_left(1);
         self.0[self.0.len() - 1] = None;
         Some(old)
+    }
+
+    fn after_fill(&mut self, ino: u64, funding: FillFunding) {
+        match funding {
+            FillFunding::Local => self.clear(),
+            FillFunding::Sibling => {
+                // repeat() promoted this file's group. Consume its bit,
+                // keeping only other refusals from that group. A window
+                // occupies a slot alone, so it leaves no hints behind.
+                self.0[1..].fill(None);
+                self.forget(ino);
+            }
+        }
     }
 
     fn clear(&mut self) {
@@ -1619,8 +1637,8 @@ impl ReadCache {
         data: &[u8],
         generation: u64,
     ) {
-        if self.try_insert(ino, window, data, generation) {
-            self.denied.clear();
+        if let Some(funding) = self.try_insert(ino, window, data, generation) {
+            self.denied.after_fill(ino, funding);
             self.stats.fills = self.stats.fills.saturating_add(1);
             self.stats.fill_bytes = self.stats.fill_bytes.saturating_add(data.len() as u64);
             if window.is_some() {
@@ -1856,14 +1874,14 @@ impl ReadCache {
         window: Option<u32>,
         data: &[u8],
         generation: u64,
-    ) -> bool {
+    ) -> Option<FillFunding> {
         let entry_len = data.len();
         if self.bound == 0 || !self.can_admit_len(entry_len) {
-            return false;
+            return None;
         }
         if let Some(page) = window {
             if let Some(funded) = self.try_extend_windows(ino, page, data, generation) {
-                return funded;
+                return funded.then_some(FillFunding::Local);
             }
         }
         let limit = self.entry_limit();
@@ -1872,19 +1890,18 @@ impl ReadCache {
                 self.recent_fills = 0;
                 self.install_copy(ino, window, data, generation, Some(tables));
                 self.stats.slot_expansions = self.stats.slot_expansions.saturating_add(1);
-                return true;
+                return Some(FillFunding::Local);
             }
             // Normal replacement can still succeed without growing.
             self.stats.slot_fallbacks = self.stats.slot_fallbacks.saturating_add(1);
         }
         let tables = if self.budget.is_some() {
-            let Some(tables) = self.prepare_tables(ino) else { return false };
-            Some(tables)
+            Some(self.prepare_tables(ino)?)
         } else {
             None
         };
         let table_bytes = tables.as_ref().map_or(0, |tables| tables.bytes);
-        let Some(remaining) = self.max_bytes.checked_sub(table_bytes + entry_len) else { return false };
+        let remaining = self.max_bytes.checked_sub(table_bytes + entry_len)?;
         // A byte-limited mount can need victims before running out of
         // entry slots. Include any table growth in the pressure test.
         if window.is_none()
@@ -1892,7 +1909,7 @@ impl ReadCache {
             && self.bypass_cold_file(ino, generation, entry_len)
         {
             self.stats.scan_bypasses = self.stats.scan_bypasses.saturating_add(1);
-            return false;
+            return None;
         }
         // Fund the final payload and both tables before evicting any victim.
         // A refused refill leaves the current queue and second chances intact.
@@ -1906,6 +1923,7 @@ impl ReadCache {
         let victims = self.refill_victim_bytes(ino, remaining);
         let after = self.current_bytes - victims + entry_len + table_bytes;
         let growth = after.saturating_sub(before);
+        let mut funding = FillFunding::Local;
         if growth != 0 {
             if let Some(ReadCacheBudget(governor, dataset)) = &self.budget {
                 if governor
@@ -1917,7 +1935,7 @@ impl ReadCache {
                     let key = RefusedFill { ino, generation, window, bytes: entry_len };
                     if !self.denied.repeat(key) {
                         self.stats.pressure_deferrals = self.stats.pressure_deferrals.saturating_add(1);
-                        return false;
+                        return None;
                     }
                     let request = FundingRequest {
                         recipient: *dataset,
@@ -1930,8 +1948,9 @@ impl ReadCache {
                     });
                     if !funded {
                         self.stats.pressure_retry_failures = self.stats.pressure_retry_failures.saturating_add(1);
-                        return false;
+                        return None;
                     }
+                    funding = FillFunding::Sibling;
                     self.stats.sibling_grants = self.stats.sibling_grants.saturating_add(1);
                     self.stats.sibling_grant_bytes = self.stats.sibling_grant_bytes.saturating_add(growth as u64);
                 }
@@ -1960,7 +1979,7 @@ impl ReadCache {
             // A disagreement must not let a copy spend unreserved credit.
             self.release(removed + growth);
             debug_assert_eq!(removed, victims);
-            return false;
+            return None;
         }
         if let (Some(history), Some(passed)) = (&mut self.file_returns, rotated) {
             if passed != 0 || self.data.len() + 1 != limit {
@@ -1980,7 +1999,7 @@ impl ReadCache {
         };
         self.install_copy(ino, window, data, generation, tables);
         self.release(before.saturating_sub(after));
-        true
+        Some(funding)
     }
 
     fn install_copy(
@@ -2270,7 +2289,34 @@ mod tests {
     }
 
     #[test]
-    fn only_a_success_or_clear_forgets_all_pressure_hints() {
+    fn sibling_grant_consumes_one_file_and_drops_unrelated_groups() {
+        let mut history = RefusalHistory::default();
+        let file = |ino| RefusedFill { ino, generation: 1, window: None, bytes: 4096 };
+        let window = RefusedFill { window: Some(0), ..file(5) };
+        for key in [file(1), file(2), file(31), file(32), window] {
+            assert!(!history.repeat(key));
+        }
+        assert!(history.repeat(file(1)));
+        history.after_fill(1, FillFunding::Sibling);
+        assert_eq!(history.index(1), None);
+        assert_eq!(history.index(32), None);
+        assert_eq!(history.index(5), None);
+        assert!(history.repeat(file(2)));
+        history.after_fill(2, FillFunding::Sibling);
+        assert_eq!(history.index(2), None);
+        assert!(history.repeat(file(31)));
+        history.after_fill(31, FillFunding::Sibling);
+        assert!(history.0.iter().all(Option::is_none));
+
+        assert!(!history.repeat(window));
+        assert!(!history.repeat(file(1)));
+        assert!(history.repeat(window));
+        history.after_fill(5, FillFunding::Sibling);
+        assert!(history.0.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn local_fill_or_clear_forgets_all_pressure_hints() {
         let mut cache = ReadCache::new(1);
         let a = RefusedFill { ino: 1, generation: 3, window: Some(2), bytes: 4096 };
         let b = RefusedFill { ino: 2, ..a };

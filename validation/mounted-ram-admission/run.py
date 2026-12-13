@@ -1603,15 +1603,23 @@ def pool_payload_budget(cli, scratch, refill=False, window=None, rotation=None):
                 rotate()
                 pool.activity(hits=0, refused_fills=copies, **pressure_counts(deferred=copies))
                 assert retained(charges) == before
-                # Each successful fill clears the other hints. A group can
-                # admit one more file per pass, never the entire group at once.
+                # The control forgets files before they repeat. The reset
+                # policy forgets the other seven after the first grant.
+                elapsed = 0
                 for turn in range(1, copies + 1):
+                    begin = time.perf_counter_ns()
                     rotate()
-                    grants = 0 if rotation == 'control' else turn
-                    initial_hits = grants * (grants - 1) // 2
+                    elapsed += time.perf_counter_ns() - begin
+                    if rotation == 'rotate':
+                        grants = copies
+                        initial_hits = (turn - 1) * copies
+                    else:
+                        grants = 0 if rotation == 'control' else turn
+                        initial_hits = grants * (grants - 1) // 2
                     refused = (turn + 1) * copies - grants - initial_hits
                     pool.activity(hits=initial_hits, refused_fills=refused, pressure_deferrals=refused,
                                   pressure_retry_failures=0, sibling_grants=grants, sibling_evictions=grants)
+                print('After first pass: hits, reads, ns:', initial_hits, copies * copies, elapsed, flush=True)
                 begin = time.perf_counter_ns()
                 for _ in range(16):
                     rotate()
@@ -2879,7 +2887,7 @@ if __name__ == '__main__':
                       help='check repeated scans at the recent/frequent inode boundary')
     mode.add_argument('--table-charge', choices=('funded', 'control'),
                       help='measure retained table charge and release on a mounted dataset')
-    mode.add_argument('--file-pressure', choices=('control', 'rotate'),
+    mode.add_argument('--file-pressure', choices=('control', 'reset', 'rotate'),
                       help='rotate whole-file reads at the mounted Pool payload limit')
     mode.add_argument('--pool-payload', action='store_true',
                       help='verify the aggregate payload ceiling across three mounted datasets')

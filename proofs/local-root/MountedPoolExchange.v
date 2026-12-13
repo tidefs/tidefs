@@ -140,6 +140,35 @@ Print Assumptions another_member_preserves_first.
 Print Assumptions invalidation_forgets_refusal.
 Print Assumptions repeat_requires_latest_refusal.
 
+(* The repeat promoted its group. A funded file consumes its own bit.
+   No older group contributes hints. Windows are singletons. *)
+Definition after_fill (sibling : bool) (r : refusal) (front : list refusal) :=
+  if sibling && negb (partial r) then forget (ino (failed r)) front else nil.
+
+Theorem grant_retains_only_neighbors sibling r front candidate :
+  In candidate (after_fill sibling r front) <->
+  sibling = true /\ partial r = false /\ In candidate front /\
+  ino (failed candidate) <> ino (failed r).
+Proof.
+  unfold after_fill. destruct sibling, (partial r); simpl; try intuition discriminate.
+  unfold forget. rewrite filter_In, negb_true_iff, Nat.eqb_neq. intuition.
+Qed.
+
+Theorem grant_reduces_pending r front :
+  In r front -> length (after_fill true r front) < length front.
+Proof.
+  intro Present. unfold after_fill. destruct (partial r).
+  - destruct front; [contradiction | simpl; lia].
+  - simpl. unfold forget. induction front as [|a rest IH]; [contradiction |].
+    simpl. destruct (ino (failed a) =? ino (failed r)) eqn:Same.
+    + simpl. apply Nat.lt_succ_r. apply filter_length_le.
+    + simpl. apply (proj1 (Nat.succ_lt_mono _ _)). apply IH. destruct Present as [Equal|Later].
+      * subst a. now rewrite Nat.eqb_refl in Same.
+      * assumption.
+Qed.
+Print Assumptions grant_retains_only_neighbors.
+Print Assumptions grant_reduces_pending.
+
 (* One requesting mount, after ordinary admission denied net growth.
    No repeated hint means no exchange attempt. A busy or absent registry
    and a failed search all give None. The donor accounts separately. *)
