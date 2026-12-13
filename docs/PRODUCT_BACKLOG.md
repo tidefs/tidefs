@@ -15505,6 +15505,10 @@ grant without reads. A short page grant spent only the index read cost;
 an exact grant checked every page without writing. This is an owner-held
 test, not mounted dispatch, retirement admission, or a speedup.
 
+**Taken — snajpagent, detach one funded selected reclaim read wave.**
+Keep its exact member and record identities through collection. Reject
+the result if the owner selected another root. No mounted dispatch.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
