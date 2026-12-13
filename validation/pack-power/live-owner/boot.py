@@ -1,4 +1,4 @@
-import re, subprocess as sp, sys, time
+import mmap, re, subprocess as sp, sys, time
 from pathlib import Path
 
 pack_case = sys.argv[2]
@@ -41,10 +41,12 @@ try:
             break
         if m := re.search(r'(?m)^PACK-LIVE-CUT diskseq=(\d+)$', log):
             assert not pack_case.endswith('-cut') and not selector and 'PACK-LIVE-EXIT' not in log
-            if pack_case == 'retirement':
+            if pack_case in ('retirement', 'large-root'):
                 assert re.search(r'PACK-REUSE before=\d+ freed=\d+ after=\d+', log)
             if pack_case in ('shared-slice', 'shared-wide'):
                 assert 'PACK-SHARED-REUSE before=' in log
+            if pack_case == 'retirement-over-budget':
+                assert 'PACK-RETIRE-OVER-BUDGET' in log
             if pack_case == 'distinct-over-limit':
                 assert 'PACK-DISTINCT-LIMIT' in log
             if pack_case == 'seal-before-name':
@@ -67,6 +69,29 @@ try:
 finally:
     if vm.poll() is None:
         vm.kill(); vm.wait(10)
+if pack_case in ('large-root', 'retirement-over-budget'):
+    # Inspect the settled raw selector after the write guest is dead, before
+    # any cold owner can replace it. The fixture's partition starts at 1 MiB.
+    with open('member.raw', 'rb') as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as media:
+        partition = 1 << 20
+        selectors = [media[partition + x:partition + x + 80] for x in (282624, 286720, 290816)]
+        assert selectors[0] == selectors[1] == selectors[2]
+        birth = int.from_bytes(selectors[0][8:16], 'little')
+        sizes = []
+        pos = partition
+        while (pos := media.find(b'TFSPOOL1', pos)) != -1:
+            header = media[pos - 96:pos]
+            pos += 8
+            if header[:8] == b'VLOSREC1' and int.from_bytes(header[16:24], 'little') + 1 == birth:
+                assert header[15] == 0  # plain canonical frame
+                sizes.append(int.from_bytes(header[24:32], 'little'))
+        assert len(sizes) == 1, (birth, sizes)
+        size = sizes[0]
+        if pack_case == 'large-root':
+            assert 64 * 1024 < size < 128 * 1024, size
+        else:
+            assert size > 128 * 1024, size
+        print(f'PACK-SELECTED-ROOT bytes={size} receipt_birth={birth}', flush=True)
 vm, file = start('cold')
 try:
     rc = vm.wait(90)
@@ -78,6 +103,8 @@ try:
         assert f'PACK-COALESCE-CUT-RECOVERED {pack_case}' in log
     elif pack_case in ('shared-slice', 'shared-wide'):
         assert 'PACK-SHARED-COLD-OK' in log
+    elif pack_case == 'retirement-over-budget':
+        assert 'PACK-RETIRE-OVER-BUDGET-COLD' in log
     elif pack_case == 'distinct-over-limit':
         assert 'PACK-DISTINCT-COLD-OK' in log
     elif pack_case == 'seal-before-name':

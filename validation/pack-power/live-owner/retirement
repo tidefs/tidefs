@@ -17,6 +17,20 @@ attach_pack_fixture() {
     detach
     # Seed a pack-backed snapshot before the continuously attached operation.
     ctl snapshot create "$target@saved" --devices /dev/vda1
+    case "$pack_case" in
+        large-root) count=217;;
+        retirement-over-budget) count=320;;
+        *) count=0;;
+    esac
+    if [ "$count" -gt 0 ]; then
+        tag=$(printf '%0230d' 0 | tr 0 n)
+        n=0
+        while [ "$n" -lt "$count" ]; do
+            n=$((n+1))
+            ctl snapshot create "$target@$tag$n" --devices /dev/vda1 >/tmp/catalog
+        done
+        echo "PACK-LARGE-CATALOG snapshots=$count"
+    fi
     attach
     exec 3<>/dev/ublkb0
     seq1=$(cat /sys/block/ublkb0/diskseq)
@@ -66,6 +80,17 @@ write_retirement() {
     cat /tmp/refused; grep -q 'No space left on device' /tmp/refused
     [ "$(ls /backing/packs/.selected | wc -l)" = 2 ]
     case "$pack_case" in
+        retirement-over-budget)
+            if packs retire "$retired" --instance "$inst" >/tmp/refused 2>&1; then exit 55; fi
+            grep -q 'cannot verify the selected raw Pool root for pack retirement' /tmp/refused
+            test_named_pack_preserved "$retired" "$snapshot_pack"
+            cmp /tmp/old "/backing/packs/.selected/$retired"
+            fd-check read 2097152 /tmp/new
+            fd-check read 1048576 /tmp/first-live
+            [ "$(cat /sys/block/ublkb0/diskseq)" = "$seq1" ]
+            rm /backing/fill
+            echo PACK-RETIRE-OVER-BUDGET
+            return;;
         staging-cut|custody-cut)
             printf '%s\n%s\n' "$pack_case" "$retired" >/arm-pack-retirement
             packs retire "$retired" --instance "$inst" >/result 2>&1 &
@@ -226,7 +251,7 @@ prepare_retirement_oracle() {
         staging-cut)
             [ "$(stat -c %h "/backing/packs/.selected/$victim")" = 1 ]
             expected=true;;
-        custody-cut|retirement)
+        custody-cut|retirement|large-root)
             [ ! -e "/backing/packs/.selected/$victim" ]
             expected=false;;
     esac
@@ -234,4 +259,10 @@ prepare_retirement_oracle() {
     grep -q "\"retired\":[[:space:]]*$expected" /tmp/recovered
     [ ! -e "/backing/packs/.selected/$victim" ]
     echo "PACK-RETIRE-RECOVERED $pack_case retired=$expected"
+}
+
+# A budget refusal must not unlink an alias or drop capture of the snapshot.
+test_named_pack_preserved() {
+    test "/backing/packs/$1" -ef "/backing/packs/.selected/$1"
+    test -f "/backing/packs/.selected/$2"
 }

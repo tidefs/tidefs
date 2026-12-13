@@ -126,6 +126,9 @@ cold)
         [ "$(stat -c %s "/backing/packs/.selected/$(cat /backing/shared.pack)")" = 32768 ]
         test -f "/backing/packs/.selected/$(cat /backing/snapshot.pack)"
         echo PACK-SHARED-COLD-OK
+    elif [ "$pack_case" = retirement-over-budget ]; then
+        test_named_pack_preserved "$(cat /backing/victim)" "$(cat /backing/snapshot.pack)"
+        echo PACK-RETIRE-OVER-BUDGET-COLD
     elif [ "$pack_case" = coalesce ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 3 ]
         echo PACK-COALESCE-COLD-OK
