@@ -3521,12 +3521,14 @@ regression now expects `16 KiB` in the default human report and checks exact
 bytes and resize generation in JSON. Reopening confirms the resized geometry
 and then the removal of the destroyed volume. No production behavior changed.
 
-**Taken — snajpagent 841f, snapshot protection before offline volume destroy.**
-Check the selected volume for retained snapshots on the read-only roster
-before opening a writer, and keep the writer check after recovery. Verify
-that `volume destroy --devices`, with or without `--force`, leaves both
-members of an exported mirror unchanged when a snapshot protects it.
-After snapshot removal, verify the ordinary destroy and cold reopen.
+**Offline volume destroy checks snapshot protection before opening a writer.**
+On Linux, `volume destroy --devices` refused with and without `--force`
+when a retained snapshot protected the volume. The syscall trace showed
+no writes to either mirror member, and both hashes stayed unchanged.
+After snapshot removal, the same tracer saw member writes on success;
+a cold catalog read found the volume absent and Pool status was `EXPORTED`.
+The writer still checks snapshot protection after recovery. Live routing
+and reclaim behavior are unchanged; no power-loss cut was tested.
 
 **Offline volume destroy checks the target before opening a writer.** With
 explicit devices, `volume destroy` resolves the volume on the retained
