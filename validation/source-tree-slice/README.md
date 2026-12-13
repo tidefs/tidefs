@@ -299,3 +299,27 @@ gain to ship. Keep the trial off `master`.
 | --- | --- |
 | Root-key trial | `tidefs/tidefs@c367aa576` |
 | Matched cross-build reopen log | `68f576acc9cdbc016ae82b949a4bc4145fcbee288fb9e8af6ddcbb802c587320` |
+
+
+## Stock tar with a wider detached arena
+
+The 4,096-slot trial fit the complete 2,994-path TideFS source fixture.
+The first hosted run extracted the archive, then returned `EBUSY` on close
+in the explicit file-sync sweep. The corrected trial falls back to
+ordinary close if a speculative owner lookup is busy before a transfer
+starts. It does not retry an error from a submitted transfer.
+
+With the correction, both hosted runs and both controls passed explicit
+file and directory sync and recovered all 2,483 files and 63,987,953 bytes
+after killing the owner. Stock and inline detached extraction took 5.581
+and 5.681 s. Hosted extraction took 7.152 and 6.533 s. The hosted owner
+also used more CPU in both runs: 4.595 and 4.388 s versus 3.794 s on stock
+and 3.850 s inline. These diagnostic runs used one tmpfs-backed member.
+They qualify archive recovery under this process cut, not throughput or
+physical disk parity with OpenZFS.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Experiment report | `tidefs/tidefs@2b79b7743` |
+| Original refusal log | `4d48c7489fe31f209223ce6113067910fe2ab6c1da3c467fcbab5951a403d36b` |
+| Build and four archive runs | `411ef669670598e80f2cdb8b71312459c7c671ba55098cee943f1a5e9f22be5b` |
