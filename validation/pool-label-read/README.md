@@ -1,0 +1,15 @@
+# Pool label read errors
+
+In a disposable Linux guest with a C compiler and Python 3.11 or newer,
+run the fixture with a dynamically linked `tidefsctl` build:
+
+```sh
+sudo python3 validation/pool-label-read/run.py /path/to/tidefsctl
+```
+
+The fixture creates two private regular-file members and labels one through
+`tidefsctl pool create --no-mount`. It injects an I/O error at the primary
+label prefix, its extension, and the backup label prefix. Both text and JSON
+scans must fail without printing a partial inventory or changing either image.
+A readable blank member and a valid backup with a blank primary are controls.
+The fixture does not test a physical device or a failed write.
