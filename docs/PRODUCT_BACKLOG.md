@@ -25850,6 +25850,11 @@ matched root-only daemon returned the different bytes of a same-named root
 snapshot instead. The fixed path kept the import claim until unmount and
 left the member unchanged. Legacy `--store` remains root-only.
 
+**Taken — snajpagent, refuse occupied Linux snapshot export destinations.**
+Check an existing destination before FUSE can cover files or another mount.
+Keep exported-member custody, source authentication before directory creation,
+and ordinary Pool mounts unchanged.
+
 **Name-only snapshot extraction refuses ambiguous live ownership.** On Linux,
 two reachable FUSE owners with the same Pool name and different UUIDs caused
 both stdout and file extraction to refuse without publishing output. With one
