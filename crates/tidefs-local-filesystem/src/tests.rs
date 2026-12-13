@@ -11594,9 +11594,19 @@ fn mounted_committed_root_repair_authority_routes_probe_audit_verifier_and_reten
         fs.write_file("/stable.txt", 0, b"stable committed root")
             .expect("write file");
         fs.sync_all().expect("sync committed root");
-        fs.stats().filesystem_generation
+        // Supply a raw-slot candidate backed by the same authenticated
+        // transaction and receipts. Ordinary commits only select a typed root.
+        let bytes = fs.store.load_dataset_root(
+            tidefs_pool_runtime::ROOT_DATASET_ID,
+            tidefs_pool_runtime::DatasetRootKind::Filesystem,
+        ).expect("read typed root fixture");
+        let selected = decode_root_commit(&bytes).expect("decode typed root fixture");
+        let pool = fs.store.pool_mut();
+        pool.put(DeviceIoClass::Data, root_slot_object_key(selected.slot), &bytes)
+            .expect("seed the raw slot inspected by the repair authority");
+        pool.sync_all().expect("sync raw slot fixture");
+        selected.generation
     };
-
     {
         let mut store = LocalFileSystem::default_development_pool(&root, &options(), None, None)
             .expect("open pool");
@@ -11634,7 +11644,7 @@ fn mounted_committed_root_repair_authority_routes_probe_audit_verifier_and_reten
         let verifier = repair_authority
             .online_verifier_report()
             .expect("verify online through repair authority");
-        assert_eq!(verifier.outcome, OnlineVerifierOutcome::Clean);
+        assert_eq!(verifier.outcome, OnlineVerifierOutcome::Clean, "{verifier:#?}");
         assert!(verifier.passed());
 
         let plan = repair_authority
