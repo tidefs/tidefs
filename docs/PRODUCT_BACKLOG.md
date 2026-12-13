@@ -15484,6 +15484,10 @@ a fresh observation of the page. Bound the total selected base and delta,
 then test the same reads off the owner for a single publication. No writer
 change or measured speedup.
 
+**Taken — snajpagent, price one selected reclaim check on a raw singleton.**
+Quote the index before reading it, then quote all selected pages before
+reading any page. Exercise the boundary without changing mounted dispatch.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
