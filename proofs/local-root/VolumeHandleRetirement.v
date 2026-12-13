@@ -497,6 +497,42 @@ Print Assumptions pack_retirement_requires_exact_unreachable_graph.
 Print Assumptions no_staging_alias_without_custody.
 Print Assumptions durable_pack_retirement_releases_both_names.
 
+(* A staging-only file never supplied selected custody. The caller has
+   checked the exact retained graph under the locked owner. A successful
+   unlink must also have one authenticated, sealed local name. This models
+   directory observations, not concurrent updates by external writers. *)
+Definition unbound_pack_retirement_allowed selected scanned reachable
+    (custody sealed exact : bool) (links : nat) :=
+  pack_retirement_allowed selected scanned reachable && negb custody &&
+  sealed && exact && Nat.eqb links 1.
+
+Theorem unbound_pack_retirement_requires_only_owned_staging
+    selected scanned reachable custody sealed exact links :
+  unbound_pack_retirement_allowed selected scanned reachable custody sealed exact links = true ->
+  selected = scanned /\ reachable = false /\ custody = false /\
+  sealed = true /\ exact = true /\ links = 1.
+Proof.
+  unfold unbound_pack_retirement_allowed.
+  rewrite !andb_true_iff, Nat.eqb_eq, negb_true_iff.
+  intros [[[[Hgraph Hcustody] Hsealed] Hexact] Hlinks].
+  apply pack_retirement_requires_exact_unreachable_graph in Hgraph.
+  tauto.
+Qed.
+
+(* Before the staging directory sync, the unlink can be replayed. A
+   staging-only removal never writes or creates a custody name. *)
+Definition recover_unbound_pack_names staging_synced unlink_persisted :=
+  (negb (staging_synced || unlink_persisted), false).
+
+Theorem confirmed_unbound_pack_retirement_leaves_no_name persisted :
+  recover_unbound_pack_names true persisted = (false, false).
+Proof. reflexivity. Qed.
+
+Redirect "named-pack-unbound-link" Eval vm_compute in
+  "if held.nlink() != 1 {"%string.
+Print Assumptions unbound_pack_retirement_requires_only_owned_staging.
+Print Assumptions confirmed_unbound_pack_retirement_leaves_no_name.
+
 From Stdlib Require Import micromega.Lia.
 
 Section PackedSpan.

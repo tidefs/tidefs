@@ -173,6 +173,12 @@ with tempfile.TemporaryDirectory() as work:
         code = here.parents[1] / 'crates' / code_path
         if not rendered or code.read_text() != header + rendered[1] + '\n':
             raise SystemExit(f'{rule} differs from checked rules')
+    sole_link = re.fullmatch(r'\s*= "([^"]+)"(?:%string)?\s*:\s*string\s*',
+                             Path(work, 'named-pack-unbound-link.out').read_text())
+    pack_store = here.parents[1] / 'crates/tidefs-local-object-store/src/pool/sealed_pack.rs'
+    unbound = pack_store.read_text().split('        if !bound {\n', 1)[1].split('            fs::unlinkat', 1)[0]
+    if not sole_link or not unbound.lstrip().startswith('//') or sole_link[1] not in unbound:
+        raise SystemExit('unbound named pack link check differs from checked rules')
     expression = re.fullmatch(r'\s*= "([^"]+)"\s*:\s*string\s*', Path(work, 'redo-publish.out').read_text())
     code = here.parents[1] / 'crates/tidefs-canonical-frame/src/redo_publish.inc'
     header = ('// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note\n'
