@@ -4516,8 +4516,20 @@ impl<'a> ResolvedVolumeMapRead<'a> {
         }
         let [left, right] = self.leaves;
         let first_len = self.len.min(VOLUME_CHUNK_SIZE - self.within);
+        let large = self.len > volume_ranges::PAYLOAD_BLOCKS * volume_ranges::BLOCK;
         if first_len != self.len {
             let right_len = self.len - first_len;
+            if large {
+                let (Some((_, left)), Some((_, right))) = (left, right) else { return Ok(None); };
+                if !defer_pair_receipt { return Ok(None); }
+                let [left] = overlapping_volume_spans(&left, self.within, VOLUME_CHUNK_SIZE)
+                else { return Ok(None); };
+                let [right] = overlapping_volume_spans(&right, 0, right_len)
+                else { return Ok(None); };
+                return self.volume.prepare_padded_pair(
+                    pool, self.within..self.within + self.len, [left, right], VOLUME_CHUNK_SIZE,
+                ).map(|read| read.map(LocalExportBlockRead::Detached));
+            }
             let read = match (left, right) {
                 (Some((_, left)), Some((_, right))) => self.volume.prepare_two_leaf_payload(
                     pool, self.within, right_len, [&left, &right], [None, None], defer_pair_receipt,
@@ -4532,7 +4544,6 @@ impl<'a> ResolvedVolumeMapRead<'a> {
             };
             return Ok(read.map(LocalExportBlockRead::Detached));
         }
-        let large = self.len > volume_ranges::PAYLOAD_BLOCKS * volume_ranges::BLOCK;
         let Some((_, spans)) = left else {
             return Ok((!large).then(|| LocalExportBlockRead::Complete(vec![0; self.len])));
         };
@@ -4603,6 +4614,13 @@ struct VolumeReadPlan {
 struct ReadPadding {
     before: usize,
     after: usize,
+}
+
+fn overlapping_volume_spans(spans: &[volume_ranges::Span], start: usize, end: usize) -> &[volume_ranges::Span] {
+    use volume_ranges::BLOCK;
+    let first = spans.partition_point(|span| usize::from(span.end()) * BLOCK <= start);
+    let spans = &spans[first..];
+    &spans[..spans.partition_point(|span| usize::from(span.start) * BLOCK < end)]
 }
 
 fn volume_span_read_binding(span: &volume_ranges::Span) -> Option<(ObjectKey, [u8; 32], u64)> {
@@ -5061,8 +5079,8 @@ impl PoolVolume {
         self.claim.check_owner(runtime, self.dataset_id)?;
         let (offset, len) = self.read_bounds(start_block, block_count)?;
         let within = offset % VOLUME_CHUNK_SIZE;
-        let spans_one_leaf = len <= VOLUME_CHUNK_SIZE - within;
-        if len == 0 || (len > PAYLOAD_BLOCKS * BLOCK && !(standalone && spans_one_leaf)) {
+        let limit = if standalone { VOLUME_CHUNK_SIZE } else { PAYLOAD_BLOCKS * BLOCK };
+        if len == 0 || len > limit {
             return Ok(None);
         }
         let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
@@ -5530,9 +5548,8 @@ impl PoolVolume {
     ) -> Result<Option<PreparedLocalVolumeRead<'_>>> {
         use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
         let end = within + len;
-        let spans = &spans[spans.partition_point(|span| usize::from(span.end()) * BLOCK <= within)..];
-        let spans = &spans[..spans.partition_point(|span| usize::from(span.start) * BLOCK < end)];
-        match *spans {
+        let spans = overlapping_volume_spans(spans, within, end);
+        match spans {
             [span] => {
                 let start = within.max(usize::from(span.start) * BLOCK);
                 let stop = end.min(usize::from(span.end()) * BLOCK);
@@ -5543,31 +5560,45 @@ impl PoolVolume {
                 )
             }
             [left, right] if len > PAYLOAD_BLOCKS * BLOCK => {
-                let (Some(a), Some(b)) = (volume_span_read_binding(&left), volume_span_read_binding(&right))
-                else { return Ok(None); };
-                if a.0 == b.0 { return Ok(None); }
-                let Some(plan) = pool.prepare_published_member_reads_by_digest(&[a, b])?
-                else { return Ok(None); };
-                let left_start = within.max(usize::from(left.start) * BLOCK);
-                let left_end = usize::from(left.end()) * BLOCK;
-                let right_start = usize::from(right.start) * BLOCK;
-                let right_end = end.min(usize::from(right.end()) * BLOCK);
-                let l = usize::from(left.offset) * BLOCK + left_start - usize::from(left.start) * BLOCK;
-                let r = usize::from(right.offset) * BLOCK;
-                Ok(Some(PreparedLocalVolumeRead {
-                    _volume: self,
-                    deferred_range_receipt: true,
-                    edit: None,
-                    read: VolumeReadPlan {
-                        plan,
-                        first: l..l + left_end - left_start,
-                        second: Some((right_start - left_end, r..r + right_end - right_start)),
-                        padding: Some(ReadPadding { before: left_start - within, after: end - right_end }),
-                    },
-                }))
+                self.prepare_padded_pair(pool, within..end, [left, right], 0)
             }
             _ => Ok(None),
         }
+    }
+
+    fn prepare_padded_pair(
+        &self,
+        pool: &Pool,
+        range: std::ops::Range<usize>,
+        [left, right]: [&volume_ranges::Span; 2],
+        right_leaf: usize,
+    ) -> Result<Option<PreparedLocalVolumeRead<'_>>> {
+        use volume_ranges::BLOCK;
+        let (Some(a), Some(b)) = (volume_span_read_binding(left), volume_span_read_binding(right))
+        else { return Ok(None); };
+        if a.0 == b.0 { return Ok(None); }
+        let Some(plan) = pool.prepare_published_member_reads_by_digest(&[a, b])?
+        else { return Ok(None); };
+        // Both ordered, disjoint spans overlap the request. Translate the
+        // right span from its leaf coordinates before placing the holes.
+        let left_origin = usize::from(left.start) * BLOCK;
+        let left_start = range.start.max(left_origin);
+        let left_end = usize::from(left.end()) * BLOCK;
+        let right_start = right_leaf + usize::from(right.start) * BLOCK;
+        let right_end = range.end.min(right_leaf + usize::from(right.end()) * BLOCK);
+        let first = usize::from(left.offset) * BLOCK + left_start - left_origin;
+        let second = usize::from(right.offset) * BLOCK;
+        Ok(Some(PreparedLocalVolumeRead {
+            _volume: self,
+            deferred_range_receipt: true,
+            edit: None,
+            read: VolumeReadPlan {
+                plan,
+                first: first..first + left_end - left_start,
+                second: Some((right_start - left_end, second..second + right_end - right_start)),
+                padding: Some(ReadPadding { before: left_start - range.start, after: range.end - right_end }),
+            },
+        }))
     }
 
     fn prepare_single_padded_payload(
@@ -6870,10 +6901,7 @@ fn copy_volume_spans(
     let end = within + output.len();
     let block = volume_ranges::BLOCK;
     // Leaf validation and dirty edits preserve increasing, disjoint ranges.
-    let first = spans.partition_point(|span| usize::from(span.end()) * block <= within);
-    let spans = &spans[first..];
-    let stop = spans.partition_point(|span| usize::from(span.start) * block < end);
-    let spans = &spans[..stop];
+    let spans = overlapping_volume_spans(spans, within, end);
     let mut grouped = Vec::new();
     let mut ordered = spans.iter();
     if spans.len() > 2 {
@@ -11791,7 +11819,9 @@ mod tests {
         volume.write_blocks(&pool, count + 1, &[7; BLOCK]).unwrap();
         volume.flush(&mut pool).unwrap();
         assert!(volume.prepare_volume_map_read(&pool, count, count, false).unwrap().is_none());
-        assert!(volume.prepare_volume_map_read(&pool, count + 1, count, true).unwrap().is_none());
+        let map = volume.prepare_volume_map_read(&pool, count + 1, count, true)
+            .unwrap().unwrap().read().unwrap();
+        assert!(map.finish(&pool, true).unwrap().is_none());
         assert!(volume.prepare_volume_map_read(&pool, count, count + 1, true).unwrap().is_none());
         let map = volume.prepare_volume_map_read(&pool, count, count, true).unwrap().unwrap().read().unwrap();
         let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
@@ -11809,6 +11839,34 @@ mod tests {
         volume.write_blocks(&pool, 2 * count - 2, &[9; 2 * BLOCK]).unwrap();
         volume.flush(&mut pool).unwrap();
         let map = volume.prepare_volume_map_read(&pool, count, count, true).unwrap().unwrap().read().unwrap();
+        assert!(map.finish(&pool, true).unwrap().is_none());
+    }
+
+    #[test]
+    fn prepared_volume_read_full_cross_leaf_pair_requires_one_span_in_each_leaf() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let count = u64::from(BLOCKS);
+        let start = count / 2;
+        // Clip the first and last allocations without changing what is verified.
+        volume.write_blocks(&pool, start - 1, &[7; 2 * BLOCK]).unwrap();
+        volume.write_blocks(&pool, start + count - 1, &[8; 2 * BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        assert!(volume.prepare_volume_map_read(&pool, start, count, false).unwrap().is_none());
+        let map = volume.prepare_volume_map_read(&pool, start, count, true)
+            .unwrap().unwrap().read().unwrap();
+        let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+            panic!("expected a pinned cross-leaf pair");
+        };
+        assert!(read.defers_range_receipt());
+        assert_eq!(read.read().unwrap().unwrap(), volume.read_blocks(&pool, start, count).unwrap());
+        volume.write_blocks(&pool, count + 1, &[9; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        let map = volume.prepare_volume_map_read(&pool, start, count, true)
+            .unwrap().unwrap().read().unwrap();
         assert!(map.finish(&pool, true).unwrap().is_none());
     }
 

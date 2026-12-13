@@ -1008,3 +1008,13 @@ Proof.
   intros H. inversion H; subst. exists l, r. repeat split.
   rewrite !app_length, !repeat_length. lia.
 Qed.
+
+(* Translate the right-leaf coordinates before computing the reply gap.
+   Two disjoint leaf slices charge the same bytes as their joined reply. *)
+Theorem cross_leaf_padding_preserves_length (start left_start left_end boundary right_start right_end stop : nat) :
+  start <= left_start -> left_start <= left_end -> left_end <= boundary ->
+  right_start <= right_end -> boundary + right_end <= stop ->
+  (left_start - start) + (left_end - left_start) +
+  (boundary + right_start - left_end) + (right_end - right_start) +
+  (stop - (boundary + right_end)) = stop - start.
+Proof. lia. Qed.
