@@ -3306,12 +3306,12 @@ mod prior_manifest_tests {
                 .flatten()
                 .next()
                 .expect("attached detached view");
-            assert_eq!(view.read.record, old_inode);
+            assert_eq!(view.read.file, (&old_inode).into());
             // Admit under the same lock as read_open_range, but defer the
             // receipt and payload lookups until after root selection.
             (
                 view.read.source.pin().expect("pin old raw generation"),
-                view.read.record.clone(),
+                view.read.file,
             )
         };
         let has_view = || {
@@ -3831,9 +3831,9 @@ mod prior_manifest_tests {
             primary.publish_open_read(sibling, 10, 1);
             let views = primary.open_file_reads.lock().unwrap();
             let view = views.iter().flatten().find(|view| view.dataset == *ROOT_DATASET_ID.as_bytes()
-                && view.read.record.inode_id == sibling).expect("sibling detached view");
+                && view.read.file.inode == sibling).expect("sibling detached view");
             let pin = view.read.source.pin().expect("admit the sibling read before selection");
-            (sibling, pin, view.read.record.clone())
+            (sibling, pin, view.read.file)
         });
         let write_fault = std::env::var_os("TIDEFS_TEST_SELECTOR_WRITE_ERROR_MARKER");
         let runtime_fault = std::env::var_os("TIDEFS_TEST_SELECTOR_RUNTIME_ERROR").is_some();
@@ -3924,7 +3924,7 @@ mod prior_manifest_tests {
                         assert!(child.read_open_range(inode, 9, 1, offset, len).unwrap().is_none());
                         assert!(primary.read_open_range(sibling, 10, 1, 0, len).unwrap().is_none());
                         let plan = MemberReadPlan::prepare_detached(pin,
-                            FilesystemObjectKeyspace::new(ROOT_DATASET_ID), sibling, &record, 0, len)
+                            FilesystemObjectKeyspace::new(ROOT_DATASET_ID), record, 0, len)
                             .unwrap().expect("pre-admitted sibling read");
                         assert_eq!(plan.read(None).unwrap().unwrap(), selector_guard);
                         eprintln!("signed-funded-rebake: held selector refused new pins; existing sibling pin read exact bytes");
@@ -3978,7 +3978,7 @@ mod prior_manifest_tests {
             drop(old_read);
         } else {
             let plan =
-                MemberReadPlan::prepare_detached(old_read.0, keyspace, inode, &old_read.1, offset, len)
+                MemberReadPlan::prepare_detached(old_read.0, keyspace, old_read.1, offset, len)
                     .unwrap()
                     .expect("admitted old mapping still readable");
             assert_eq!(plan.read(None).unwrap().unwrap(), read_expected);
@@ -3995,8 +3995,8 @@ mod prior_manifest_tests {
                     .next()
                     .unwrap()
                     .read
-                    .record,
-                new_inode
+                    .file,
+                (&new_inode).into()
             );
             assert_eq!(
                 child

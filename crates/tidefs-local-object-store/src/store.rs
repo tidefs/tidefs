@@ -863,6 +863,10 @@ pub(crate) struct RawReadSource {
 }
 
 impl RawReadSource {
+    pub(crate) fn path_capacity(&self) -> usize {
+        self.path.capacity()
+    }
+
     pub(crate) fn pin_shared(&self) -> Option<RawReadLease> {
         self.pin(1)
     }

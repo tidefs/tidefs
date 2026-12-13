@@ -437,6 +437,39 @@ release, both writes must succeed and both files must match after clean
 export and reopen. `--placement overlap` requires B's member write before
 A is released. It is not expected to pass on the serialized baseline.
 
+## Check the mounted inode budget for detached views
+
+Run the same child read with a private `/run` on a disposable Linux guest.
+Use a zero-slot policy to deny retention. The child read must wait for the
+held parent writer, then return exact bytes. With one slot it must finish
+before the writer is released. Both arms check the files after export and
+reopen.
+
+```sh
+unshare --mount --propagation private sh -ec '
+  mount -t tmpfs -o mode=0755,size=4m tmpfs /run
+  mkdir -p /run/tidefs/cache-ram
+  printf "%s\n" "$1" >/run/tidefs/cache-ram/limit
+  if [ "$1" = 1 ]; then touch /run/tidefs/cache-ram/slot-0; fi
+  shift
+  exec python3 validation/local-read-progress/run.py "$@"
+' sh 0 "$tidefsctl" "$scratch" child --nonzero-offset --view-policy deny --expect-wait
+```
+
+For the admitted control, pass `1` and replace `--view-policy deny
+--expect-wait` with `--view-policy admit --require-overlap`. Add
+`--second-child --replace-child-before-write` to check that the rewritten
+file waits but the quiet sibling still reads before release.
+
+On Linux `6.8.0-147-generic`, the unchanged CLI at
+`tidefs/tidefs@4998709ae` reported zero retained inode bytes and still
+returned the child read before release (`--view-policy deny
+--require-overlap`). With accounting, the zero-slot read waited; the
+single-slot read overlapped. Rewriting the first child withdrew its
+view without delaying the quiet sibling. All four runs recovered exact
+state after export and reopen. This checks an enforced residency limit
+and a concurrency boundary, not comparative latency or process RSS.
+
 ## Shared worker admission
 
 Run the child case with the reader held and a limit of `2` or `0`:

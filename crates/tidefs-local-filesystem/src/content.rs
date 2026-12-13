@@ -1854,12 +1854,11 @@ impl MemberReadPlan {
     pub(crate) fn prepare_detached(
         reader: tidefs_local_object_store::pool::DetachedMemberRead,
         keyspace: FilesystemObjectKeyspace,
-        inode_id: InodeId,
-        record: &InodeRecord,
+        file: FileContentIdentity,
         offset: u64,
         len: usize,
     ) -> Result<Option<Self>> {
-        let clipped = record.size.saturating_sub(offset).min(len as u64) as usize;
+        let clipped = file.size.saturating_sub(offset).min(len as u64) as usize;
         let short = len == Self::MIN_DETACHED_BYTES;
         // A shorter reply can still require two full payload reads. Keep
         // at least half the request useful on the short path.
@@ -1867,18 +1866,18 @@ impl MemberReadPlan {
         if !Self::detached_request_size(len) || clipped < min_reply {
             return Ok(None);
         }
-        let key = keyspace.scope(content_object_key_for_version(inode_id, record.data_version));
+        let key = keyspace.scope(content_object_key_for_version(file.inode, file.data_version));
         let Some(bytes) = reader.read_metadata(key)? else {
             return Ok(None);
         };
-        let Some(manifest) = decode_detached_manifest_window(inode_id, record, &bytes, offset, clipped)? else {
+        let Some(manifest) = decode_detached_manifest_window(file, &bytes, offset, clipped)? else {
             return Ok(None);
         };
         // A short request reads at most two payload rows, regardless of alignment.
         if short && manifest.chunk_size as usize != len {
             return Ok(None);
         }
-        Self::prepare_window(manifest, keyspace, inode_id, offset, clipped, |keys| reader.prepare(keys))
+        Self::prepare_window(manifest, keyspace, file.inode, offset, clipped, |keys| reader.prepare(keys))
     }
 
     fn prepare_layout(
@@ -2094,31 +2093,48 @@ impl ContentLayout {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct FileContentIdentity {
+    pub(super) inode: InodeId,
+    pub(super) data_version: u64,
+    pub(super) size: u64,
+}
+
+impl From<&InodeRecord> for FileContentIdentity {
+    fn from(record: &InodeRecord) -> Self {
+        Self { inode: record.inode_id, data_version: record.data_version, size: record.size }
+    }
+}
+
 pub(crate) fn validate_content_layout(
     inode_id: InodeId,
     record: &InodeRecord,
     layout: &ContentLayout,
 ) -> Result<()> {
+    validate_layout_identity(FileContentIdentity { inode: inode_id, ..record.into() }, layout)
+}
+
+fn validate_layout_identity(file: FileContentIdentity, layout: &ContentLayout) -> Result<()> {
     match layout {
         ContentLayout::Inline(content) => {
-            if content.inode_id != inode_id {
+            if content.inode_id != file.inode {
                 return Err(FileSystemError::CorruptState {
                     reason: "content object belongs to a different inode",
                 });
             }
-            if content.data_version != record.data_version {
+            if content.data_version != file.data_version {
                 return Err(FileSystemError::CorruptState {
                     reason: "content object data version does not match inode",
                 });
             }
-            if u64::try_from(content.bytes.len()).unwrap_or(u64::MAX) != record.size {
+            if u64::try_from(content.bytes.len()).unwrap_or(u64::MAX) != file.size {
                 return Err(FileSystemError::CorruptState {
                     reason: "content object size does not match inode",
                 });
             }
         }
         ContentLayout::Chunked(manifest) => {
-            validate_content_manifest(inode_id, record, manifest)?;
+            validate_manifest(file, manifest)?;
         }
     }
     Ok(())
@@ -2129,7 +2145,11 @@ pub(crate) fn validate_content_manifest(
     record: &InodeRecord,
     manifest: &ContentManifestObject,
 ) -> Result<()> {
-    let expected = validate_manifest_header(inode_id, record, manifest, manifest.chunks.len())?;
+    validate_manifest(FileContentIdentity { inode: inode_id, ..record.into() }, manifest)
+}
+
+fn validate_manifest(file: FileContentIdentity, manifest: &ContentManifestObject) -> Result<()> {
+    let expected = validate_manifest_header(file, manifest, manifest.chunks.len())?;
     let mut previous = None;
     for chunk in &manifest.chunks {
         validate_manifest_row(manifest, expected, previous, chunk)?;
@@ -2139,22 +2159,21 @@ pub(crate) fn validate_content_manifest(
 }
 
 fn validate_manifest_header(
-    inode_id: InodeId,
-    record: &InodeRecord,
+    file: FileContentIdentity,
     manifest: &ContentManifestObject,
     count: usize,
 ) -> Result<u64> {
-    if manifest.inode_id != inode_id {
+    if manifest.inode_id != file.inode {
         return Err(FileSystemError::CorruptState {
             reason: "content manifest belongs to a different inode",
         });
     }
-    if manifest.data_version != record.data_version {
+    if manifest.data_version != file.data_version {
         return Err(FileSystemError::CorruptState {
             reason: "content manifest data version does not match inode",
         });
     }
-    if manifest.file_size != record.size {
+    if manifest.file_size != file.size {
         return Err(FileSystemError::CorruptState {
             reason: "content manifest size does not match inode",
         });
@@ -2165,10 +2184,10 @@ fn validate_manifest_header(
             reason: "content manifest chunk size is invalid (must be power of two, 512..1048576)",
         });
     }
-    let expected_chunks = if record.size == 0 {
+    let expected_chunks = if file.size == 0 {
         0
     } else {
-        (record.size - 1) / manifest.chunk_size as u64 + 1
+        (file.size - 1) / manifest.chunk_size as u64 + 1
     };
     if count as u64 > expected_chunks {
         return Err(FileSystemError::CorruptState {
@@ -2239,18 +2258,17 @@ fn validate_manifest_row(
 }
 
 fn decode_detached_manifest_window(
-    inode: InodeId,
-    record: &InodeRecord,
+    file: FileContentIdentity,
     bytes: &[u8],
     offset: u64,
     len: usize,
 ) -> Result<Option<ContentManifestObject>> {
     if !(bytes.starts_with(&CONTENT_MANIFEST_MAGIC) || bytes.starts_with(&CONTENT_MANIFEST_SPARSE_MAGIC)) {
-        decode_and_validate_content_layout(inode, record, bytes)?;
+        validate_layout_identity(file, &decode_content_layout(bytes)?)?;
         return Ok(None);
     }
     let (mut decoder, mut manifest, count) = decode_manifest_header(bytes)?;
-    let expected = validate_manifest_header(inode, record, &manifest, count)?;
+    let expected = validate_manifest_header(file, &manifest, count)?;
     let size = u64::from(manifest.chunk_size);
     let first = offset / size;
     let last = (offset + len as u64 - 1) / size;
@@ -5911,7 +5929,7 @@ mod tests {
         };
         let offset = 2 * u64::from(chunk_size);
         let bytes = encode_content_manifest_sparse(&manifest);
-        let read = |bytes: &[u8], len| decode_detached_manifest_window(record.inode_id, &record, bytes, offset, len);
+        let read = |bytes: &[u8], len| decode_detached_manifest_window((&record).into(), bytes, offset, len);
         let projected = read(&bytes, 4 * chunk_size as usize).unwrap().unwrap();
         let expected = decode_content_manifest(&bytes).unwrap();
         validate_content_manifest(record.inode_id, &record, &expected).unwrap();

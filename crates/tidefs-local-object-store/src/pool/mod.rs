@@ -2255,6 +2255,12 @@ pub struct DetachedMemberRead {
 }
 
 impl DetachedMemberSource {
+    /// Heap capacity of the source's owned path, not its shared owner state.
+    #[must_use]
+    pub fn path_capacity(&self) -> usize {
+        self.raw.path_capacity()
+    }
+
     /// Attempt acquisition without the Pool owner; fail after raw reuse.
     pub fn pin(self: &Arc<Self>) -> Option<DetachedMemberRead> {
         Some(DetachedMemberRead { source: Arc::clone(self), lease: self.raw.pin_shared()? })
