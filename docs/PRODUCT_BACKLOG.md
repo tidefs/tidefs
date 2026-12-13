@@ -5076,10 +5076,11 @@ now passes the exact bytes to the existing storage path. The regression
 checks `readlink`, the link size, and traversal before and after directory
 sync, export, and read-only reopen. Directory entry naming is unchanged.
 
-**Taken — snajpagent, Linux mounted symlink mode.**
-Match ordinary Linux symlink mode without applying a file-creation umask.
-Check `lstat` before and after read-only reopen without changing file or
-directory mode handling, symlink ownership, or existing links.
+**New Linux FUSE symlinks report mode `0777` regardless of umask.**
+The old build reported `0755` under both `000` and `077`. The Linux
+regression matches the host filesystem under both umasks, checks that
+regular files still honor the umask, and verifies the modes after read-only
+reopen. Existing symlinks are not rewritten.
 
 **Batch short symlink targets and manifests on complete local mirrors.**
 The [mounted trial](../validation/source-tree-slice/README.md#batch-the-target-and-manifest-on-a-local-mirror)
