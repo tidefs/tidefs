@@ -769,6 +769,12 @@ old blocks, synced and read back a third, and returned its grant. Recovery
 still needs the original, valid writer credential and matching CLI and voter
 builds. See [the operator procedure](CLUSTERED_BLOCK_OPERATIONS.md#cancel-an-abandoned-writer-ticket).
 
+**Taken — session nine, recover a pending clustered block ticket after writer certificate expiry:**
+Allow `volume-status` and exact `volume-cancel-writer-ticket` with a current
+same-key reissue of the original enrolled writer leaf, without modifying the
+sealed roster or permitting attachment, acquisition, or retirement. Verify
+stopped-writer recovery and refusal across independent installed Linux kernels.
+
 ### Shared storage implementation
 
 Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
