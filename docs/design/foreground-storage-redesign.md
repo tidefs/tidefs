@@ -623,6 +623,38 @@ path selection and price that path before qualifying performance.
 | Mounted and focused reclaim checks | `dfcce44436d511a6dbe125838cd89a0275c5b9d39b08e37bea182e3eb0eeed2b` |
 | `ReclaimDebtFold.v` and `ReclaimFoldRouting.v` | `9142003af0ddfc667b3be918398301beda2b58ef86b659f73c468d6f1ff51d73` |
 
+#### Trial routing the fold to touched base pages
+
+The routed base index authenticates each page's key prefix, row count,
+and digest. The migration reads the flat base once and checks its order
+and prefixes before selecting the routed index. It does not rewrite base
+pages. Fold preparation charges the affected prefixes before reading any
+base-page payload. The cold reader still checks all pages, including
+that each decoded key belongs to its authenticated prefix.
+
+The private singleton trial read four of 53 base pages, including two
+under one prefix. The exact grant covered four reads and 43,134 payload
+bytes. A grant short by one page or one payload byte refused without
+reading a base page or advancing the member frontier. The Store counted
+21 reads for the successful preparation and nine for the one-byte-short
+case. Those counts include metadata and receipts. The grant itself does
+not cover that overhead or place a limit on physical I/O.
+
+The previous experimental reader mounted a flat-base successor but
+refused the routed base. The new reader accepted both. After installing
+the routed fold with a newer active batch, read-only FUSE import
+refused a byte change in an inherited page. Restoring that byte recovered
+the guard file. Writable import remains fenced. The current route reads
+all pages in an affected prefix and does not qualify performance under
+sustained or skewed load. Keep the prototype off `master`.
+
+| Input | Revision or SHA-256 |
+| --- | --- |
+| Prototype and mounted fixture | `73594271b8f493d49179886965311ebee371443c` |
+| Trial CLI | `fec86003da1a01ee7589977511ec663057be857ea386353bdb3415ab88fc3e68` |
+| Mounted and focused reclaim checks | `5cdf53371dca08033f11a9ddc70b709f1bcc0b7fc71e3c73e8a4f455fd5d9dc1` |
+| Rocq fold, route and quote checks | `ce2cd03e43cfa2a303cc35200b76da55fc24c690f86534806f3ec92b0bdf3608` |
+
 #### Preserve file-sync damage refusal
 
 Keep the current foreground check. In the [mounted damage trial](../PRODUCT_BACKLOG.md#reclaim-page-damage-trial),

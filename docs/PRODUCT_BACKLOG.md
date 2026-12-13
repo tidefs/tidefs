@@ -14225,9 +14225,11 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
-**Taken — snajpagent, trial routed reclaim fold reads.**
-Authenticate page routes in the selected base. Charge the touched pages
-before reading them and keep full validation on cold reopen.
+**Routed fold preparation read four of 53 base pages.**
+The [private routed trial](design/foreground-storage-redesign.md#trial-routing-the-fold-to-touched-base-pages)
+refused a grant short by one page or one payload byte before reading any
+base page. Cold mount still verified inherited pages and refused damage.
+The runtime remains experimental; writable import stays fenced.
 
 **The frozen debt fold preserved a newer active batch.**
 The [private fold trial](design/foreground-storage-redesign.md#trial-folding-frozen-debt-with-a-newer-active-batch)
