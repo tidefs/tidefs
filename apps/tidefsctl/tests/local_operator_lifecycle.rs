@@ -1716,6 +1716,17 @@ fn offline_strategy_edits_the_selected_named_filesystem_without_bootstrapping_ro
         blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize()
     };
     let before = digest();
+    let mut cancelled = strategy(&selected, &[
+        "--enable", "org.tidefs:xattr_support", "--disable", "org.tidefs:xattr_support",
+    ]);
+    let modified = fs::metadata(&pool.member).unwrap().modified().unwrap();
+    let output = String::from_utf8(success(cancelled.output().unwrap())).unwrap();
+    assert!(output.contains("enabled feature 'org.tidefs:xattr_support'"), "{output}");
+    assert!(output.contains("disabled feature 'org.tidefs:xattr_support'"), "{output}");
+    assert_eq!(fs::metadata(&pool.member).unwrap().modified().unwrap(), modified,
+        "strategy edits that cancel must not write members");
+    assert_eq!(digest(), before);
+    assert_eq!(success(strategy(&selected, &["--list"]).output().unwrap()), rows);
     assert_refused(strategy(&selected, &["--enable", "org.tidefs:xattr_support",
         "--disable", "org.tidefs:snapshot_v2"]).output().unwrap(), "failed to disable");
     assert_refused(strategy(&selected, &["--disable", feature]).env(KEY, "43".repeat(32))
