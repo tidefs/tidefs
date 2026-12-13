@@ -542,6 +542,9 @@ evidence that it used combined file preparation.
      without a second decrement. Contrast a cut before the handoff sync
      and a missing receipt on the rebuilt pair. Neither permits treating
      the queue as clean. Compare the quote with physical writes and reuse.
+     **Taken — session six:** specify how to distinguish a necessary
+     capacity shortfall from an avoidable refusal in mixed refills. Model
+     and design only. Session three retains the allocator and Linux trial.
   5. **Recurring page:** [resolve a split retirement](design/foreground-storage-redesign.md#reuse-an-immutable-page-after-a-split-retirement)
      before publishing the same page again. Extend the [mirror inventory
      cut](../validation/power-cut/README.md#physical-reuse-after-mounted-named-volume-release)
