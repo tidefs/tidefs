@@ -46,3 +46,43 @@ pub fn rows(bytes: &[u8]) -> Result<impl Iterator<Item = (usize, &[u8; 32])>> {
     }
     Ok(rows)
 }
+
+/// Experimental selected envelope. The canonical root names this object in
+/// the same slot as a flat index; the two layouts are mutually exclusive.
+pub const DEBT_MAGIC: &[u8; 8] = b"VLFSRQD2";
+pub const MAX_DEBT_ROWS: usize = 64;
+pub const MAX_DEBT_BASE_PAGES: usize = 64;
+
+pub struct DebtIndex<'a> {
+    pub base: &'a [u8; 32],
+    // Each batch contains entries in commit order, not key order.
+    pub frozen: Option<(usize, &'a [u8; 32])>,
+    pub active: Option<(usize, &'a [u8; 32])>,
+}
+
+pub fn debt_index(bytes: &[u8]) -> Result<DebtIndex<'_>> {
+    const LEN: usize = 8 + 32 + 2 * ROW_BYTES;
+    fn batch(bytes: &[u8]) -> Result<Option<(usize, &[u8; 32])>> {
+        let count = u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
+        let digest: &[u8; 32] = bytes[2..].try_into().expect("fixed batch reference width");
+        match (count, *digest == [0; 32]) {
+            (0, true) => Ok(None),
+            (1..=MAX_DEBT_ROWS, false) => Ok(Some((count, digest))),
+            _ => Err(PoolRuntimeError::CorruptRoot("invalid selected reclaim debt batch")),
+        }
+    }
+    if bytes.len() != LEN || !bytes.starts_with(DEBT_MAGIC) {
+        return Err(PoolRuntimeError::CorruptRoot("invalid selected reclaim debt envelope"));
+    }
+    let base = bytes[8..40].try_into().expect("fixed base reference width");
+    Ok(DebtIndex { base, frozen: batch(&bytes[40..74])?, active: batch(&bytes[74..])? })
+}
+
+/// Batch keys cannot alias flat pages, even if they contain identical rows.
+/// Both slots use this domain so freeze can move a reference unchanged.
+pub fn debt_batch_key(id: DatasetId, digest: &[u8; 32]) -> ObjectKey {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"tidefs:fs-reclaim-debt:v2\0");
+    hasher.update(digest);
+    filesystem_object_key(id, ObjectKey::from_bytes32(*hasher.finalize().as_bytes()))
+}

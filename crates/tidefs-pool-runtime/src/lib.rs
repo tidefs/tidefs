@@ -2137,12 +2137,7 @@ impl PoolRuntime {
         let Some((key, digest)) = self.filesystem_reclaim_index_reference(id) else {
             return Ok(None);
         };
-        let (bytes, receipt) = self.pool.get_with_current_receipt(DeviceIoClass::Data, key)?
-            .ok_or(PoolRuntimeError::CorruptRoot("selected filesystem reclaim index is missing"))?;
-        if receipt.payload_digest != digest {
-            return Err(PoolRuntimeError::CorruptRoot("selected filesystem reclaim index digest differs"));
-        }
-        Ok(Some(bytes))
+        read_filesystem_reclaim_index(&self.pool, key, digest).map(Some)
     }
 
     fn publish_with_dependencies(
@@ -6964,6 +6959,22 @@ fn filesystem_reclaim_index_key(id: DatasetId, digest: &[u8; 32]) -> ObjectKey {
     hasher.update(id.as_bytes());
     hasher.update(digest);
     ObjectKey::from_bytes32(*hasher.finalize().as_bytes())
+}
+
+fn read_filesystem_reclaim_index(pool: &Pool, key: ObjectKey, digest: [u8; 32]) -> Result<Vec<u8>> {
+    let (bytes, receipt) = pool.get_with_current_receipt(DeviceIoClass::Data, key)?
+        .ok_or(PoolRuntimeError::CorruptRoot("selected filesystem reclaim index is missing"))?;
+    if receipt.payload_digest != digest {
+        return Err(PoolRuntimeError::CorruptRoot("selected filesystem reclaim index digest differs"));
+    }
+    Ok(bytes)
+}
+
+impl PoolRuntime {
+    /// A selected envelope names an immutable flat base, not another envelope.
+    pub fn filesystem_reclaim_base(&self, id: DatasetId, digest: [u8; 32]) -> Result<Vec<u8>> {
+        read_filesystem_reclaim_index(&self.pool, filesystem_reclaim_index_key(id, &digest), digest)
+    }
 }
 
 fn append_reclaim_update<'a>(

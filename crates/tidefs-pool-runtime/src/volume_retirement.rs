@@ -371,7 +371,22 @@ impl DatasetRetirementGraph {
             };
             // A selected index marks every page, even a page shared across
             // many publications. Only exact receipt-backed pairs can be omitted.
-            for (_, digest) in filesystem_reclaim_index::rows(&index)? {
+            let base;
+            let flat = if index.starts_with(filesystem_reclaim_index::DEBT_MAGIC) {
+                let debt = filesystem_reclaim_index::debt_index(&index)?;
+                for (_, digest) in [debt.frozen, debt.active].into_iter().flatten() {
+                    self.nominate(filesystem_reclaim_index::debt_batch_key(id, digest))?;
+                }
+                let base_key = filesystem_reclaim_index_key(id, debt.base);
+                let Some(bytes) = self.metadata(pool, base_key, *debt.base, historical)? else {
+                    continue;
+                };
+                base = bytes;
+                base.as_slice()
+            } else {
+                index.as_slice()
+            };
+            for (_, digest) in filesystem_reclaim_index::rows(flat)? {
                 self.nominate(filesystem_reclaim_index::page_key(id, digest))?;
             }
         }

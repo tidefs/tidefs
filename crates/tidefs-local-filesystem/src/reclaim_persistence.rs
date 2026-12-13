@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use tidefs_pool_runtime::filesystem_reclaim_index::{
-    MAGIC as INDEX_MAGIC, MAX_PAGE_ENTRIES as PAGE_ENTRIES, page_key, rows as index_rows,
+    DEBT_MAGIC, MAGIC as INDEX_MAGIC, MAX_DEBT_BASE_PAGES, MAX_PAGE_ENTRIES as PAGE_ENTRIES,
+    debt_batch_key, debt_index, page_key, rows as index_rows,
 };
 use tidefs_pool_runtime::{FilesystemReclaimQueueUpdate, PoolRuntime};
 
@@ -41,7 +42,45 @@ pub(crate) fn load(
     let Some(index) = runtime.filesystem_reclaim_index(keyspace.dataset_id())? else {
         return crate::load_legacy_filesystem_reclaim_queue(runtime.pool(), keyspace);
     };
-    let mut rows = index_rows(&index)?;
+    if index.starts_with(DEBT_MAGIC) {
+        return load_debt(runtime, keyspace, &index);
+    }
+    load_flat(runtime, keyspace, &index)
+}
+
+fn load_debt(runtime: &PoolRuntime, keyspace: FilesystemObjectKeyspace, index: &[u8]) -> Result<BPlusTreeReclaimQueue> {
+    let debt = debt_index(index)?;
+    let id = keyspace.dataset_id();
+    let base = runtime.filesystem_reclaim_base(id, *debt.base)?;
+    if base.len() > tidefs_pool_runtime::filesystem_reclaim_index::encoded_len(MAX_DEBT_BASE_PAGES).unwrap() {
+        return Err(corrupt("selected reclaim base exceeds its page bound"));
+    }
+    let mut queue = load_flat(runtime, keyspace, &base)?;
+    for (count, digest) in [debt.frozen, debt.active].into_iter().flatten() {
+        let (bytes, receipt) = runtime.pool()
+            .get_with_current_receipt(DeviceIoClass::Data, debt_batch_key(id, digest))?
+            .ok_or_else(|| corrupt("selected reclaim debt batch is missing"))?;
+        if receipt.payload_digest != *digest || bytes.len() != count * ENTRY_BYTES {
+            return Err(corrupt("selected reclaim debt batch differs from its reference"));
+        }
+        for row in bytes.chunks_exact(ENTRY_BYTES) {
+            let entry = ReclaimQueueEntry::decode(row.try_into().expect("fixed reclaim row width"))
+                .map_err(|_| corrupt("selected reclaim debt entry is invalid"))?;
+            queue.insert(entry);
+        }
+    }
+    queue.validate().map_err(|_| corrupt("selected reclaim debt failed B+tree validation"))?;
+    if !runtime.pool().is_read_only() {
+        return Err(FileSystemError::Unsupported {
+            operation: "open selected reclaim debt writable",
+            reason: "the selected reclaim debt experiment does not implement mutation",
+        });
+    }
+    Ok(queue)
+}
+
+fn load_flat(runtime: &PoolRuntime, keyspace: FilesystemObjectKeyspace, index: &[u8]) -> Result<BPlusTreeReclaimQueue> {
+    let mut rows = index_rows(index)?;
     let mut page = Vec::<u8>::new();
     let mut offset = 0;
     let entries = std::iter::from_fn(|| {
