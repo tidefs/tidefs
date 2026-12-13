@@ -652,6 +652,13 @@ enrollment, and restart with the wrong source key still refused. This
 neither returns an outstanding source grant nor changes source scheduling.
 See [operator recovery](CLUSTERED_BLOCK_OPERATIONS.md#reopen-a-voter-with-an-expired-optional-frame-route).
 
+**Taken — session nine, recover a saved block frame-source return after expiry:**
+Issue a client-only leaf matching the original frame-source subject and
+key. Complete only that source's existing authenticated saved drain under
+live quorum. Verify on installed Linux after RXE and a cut between source
+drain and return submission. No changes to the RDMA scheduler, live source
+authentication, voter transport, or fencing.
+
 ### Shared storage implementation
 
 Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
