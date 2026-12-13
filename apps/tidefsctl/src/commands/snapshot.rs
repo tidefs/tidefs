@@ -1693,7 +1693,7 @@ fn handle_snapshot_restore(target: NamedSnapshotTarget, devices: Option<&[PathBu
     let live_args =
         super::live_owner::live_admin_args([("target", LivePoolAdminArg::String(target.clone()))]);
     let Some(devices) = devices.filter(|devices| !devices.is_empty()) else {
-        super::live_owner::route_with_format_and_args(
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
             "snapshot", "rollback", &pool, false, live_args,
         );
     };
@@ -1984,7 +1984,7 @@ fn handle_snapshot_destroy(target: NamedSnapshotTarget, devices: Option<&[PathBu
             |runtime, admitted| runtime.destroy_admitted_volume_snapshot(&target, admitted),
         )
     } else {
-        super::live_owner::route_with_format_and_args(
+        super::live_owner::route_unique_reachable_owner_with_format_and_args(
             "snapshot", "destroy", &pool, false, live_args,
         )
     };
