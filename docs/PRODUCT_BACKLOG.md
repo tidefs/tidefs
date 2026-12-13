@@ -2994,6 +2994,12 @@ A wrong key, missing snapshot, wrong Pool name, and competing claim all refuse.
 The test observed no member writes on successful or refused queries. This
 reports committed snapshot properties; it does not scrub file data.
 
+**Taken — session e384, retained filesystem snapshot scrub on exported Pools.**
+Use the existing authenticated filesystem scrub under the exact read-only Pool
+claim, without mounting or repairing anything. In Linux QA, distinguish
+retained-only damage from a healthy same-named snapshot on another filesystem.
+Live scrub and offline volume snapshot scrub remain separate.
+
 **Manual offline pruning requires exclusive Pool ownership.** The previous
 `snapshot prune --devices` deleted a snapshot while another process held the
 import claim. Linux FUSE now verifies refusal under that claim and with a
