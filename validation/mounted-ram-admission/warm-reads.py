@@ -59,17 +59,18 @@ def arc():
     return {row[0]: int(row[2]) for row in rows if row and row[0] in ('demand_data_hits', 'demand_data_misses')}
 
 
-def read_batch(fd, drop, count):
+def read_batch(fd, drop, count, offsets=OFFSETS, expected=EXPECTED):
+    width = len(offsets)
     durations = [0] * count
     begin = time.perf_counter_ns()
     for i in range(count):
-        pos = OFFSETS[i % 2]
+        pos = offsets[i % width]
         if drop:
             os.posix_fadvise(fd, pos, PAGE, os.POSIX_FADV_DONTNEED)
         start = time.perf_counter_ns()
         data = os.pread(fd, PAGE, pos)
         durations[i] = time.perf_counter_ns() - start
-        assert data == EXPECTED[i % 2], (i, pos)
+        assert data == expected[i % width], (i, pos)
     elapsed = time.perf_counter_ns() - begin
     return dict(count=count, elapsed_ns=elapsed, reads_per_second=round(1e9 * count / elapsed),
                 pread_p95_ns=sorted(durations)[(95 * count - 1) // 100])
@@ -123,6 +124,45 @@ def compare(pool, other, non_root):
                     print(json.dumps(dict(run=run, fs=name, drop=drop, non_root=non_root, activity=changed, **result)), flush=True)
         pool.payload_residency(windows=2, window_bytes=2 * PAGE)
     assert pool.file.read_bytes() == other.read_bytes() == PAYLOAD
+
+
+def compare_cycle(pool, other, expect_hits):
+    offsets = (*OFFSETS, 61 * PAGE)
+    expected = tuple(PAYLOAD[pos:pos + PAGE] for pos in offsets)
+    with pool.file.open('rb', buffering=0) as tide, other.open('rb', buffering=0) as zfs:
+        readers = [('fuse', tide.fileno()), ('zfs', zfs.fileno())]
+        for _, fd in readers:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)
+            with reader_identity(True):
+                read_batch(fd, True, 6, offsets, expected)
+        windows = 3 if expect_hits else 0
+        pool.activity(window_fills=windows, window_hits=0, misses=6)
+        pool.payload_residency(windows=windows, window_bytes=windows * PAGE)
+        for run in range(4):
+            for name, fd in readers[::1 if run % 2 == 0 else -1]:
+                before = pool.activity() if name == 'fuse' else arc()
+                with reader_identity(True):
+                    result = read_batch(fd, True, 384, offsets, expected)
+                after = pool.activity() if name == 'fuse' else arc()
+                if name == 'fuse':
+                    assert after['window_hits'] - before['window_hits'] == (384 if expect_hits else 0)
+                    assert after['misses'] - before['misses'] == (0 if expect_hits else 384)
+                    assert after['fills'] == windows
+                else:
+                    assert after['demand_data_misses'] == before['demand_data_misses']
+                    assert after['demand_data_hits'] - before['demand_data_hits'] == 384
+                changed = {k: v - before[k] for k, v in after.items() if before[k] != v}
+                print(json.dumps(dict(run=run, fs=name, activity=changed, **result)), flush=True)
+    with pool.file.open('r+b', buffering=0) as writer:
+        assert os.pwrite(writer.fileno(), b'new', offsets[1]) == 3
+        os.fsync(writer.fileno())
+    pool.payload_residency()
+    changed = PAYLOAD[:offsets[1]] + b'new' + PAYLOAD[offsets[1] + 3:]
+    assert pool.file.read_bytes() == changed
+    pool.export()
+    pool.mount('new-view', '--read-only')
+    assert pool.file.read_bytes() == changed
+    pool.export()
 
 
 def reopen_batch(path, count):
@@ -184,7 +224,7 @@ def compare_reopens(pool, other, expect_owner):
     pool.export()
 
 
-def main(cli, scratch, non_root, reopen):
+def main(cli, scratch, non_root, reopen, cycle):
     if not __debug__:
         raise ValueError('run with assertions enabled')
     require_private_runtime()
@@ -200,6 +240,10 @@ def main(cli, scratch, non_root, reopen):
         pool.payload = PAYLOAD
         pool.seed()
         other = stack.enter_context(reference(work, read_only=bool(reopen)))
+        if cycle:
+            pool.mount('cycle', '--options', 'noatime,allow_other')
+            compare_cycle(pool, other, cycle == 'cache')
+            return
         if reopen:
             compare_reopens(pool, other, reopen == 'owner')
             return
@@ -213,8 +257,10 @@ if __name__ == '__main__':
     parser.add_argument('cli', type=Path)
     parser.add_argument('scratch', type=Path)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--cycle', choices=('engine', 'cache'),
+                      help='check three interior ranges as UID/GID 65534')
     mode.add_argument('--reopen', choices=('owner', 'kernel'),
                       help='check who serves clean reopens on a read-only import')
     mode.add_argument('--non-root', action='store_true', help='read both open files as UID/GID 65534')
     args = parser.parse_args()
-    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.non_root, args.reopen)
+    main(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.non_root, args.reopen, args.cycle)

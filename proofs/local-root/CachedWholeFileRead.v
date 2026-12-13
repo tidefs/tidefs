@@ -651,3 +651,46 @@ Proof.
   rewrite (Fixed eq_refl). now destruct (elapsed <? profile).
 Qed.
 Print Assumptions fixed_lookup_keeps_identity_and_owner_time.
+
+(* Three interior windows at the same generation. Each gap is a nonzero
+   byte, measured in 4 KiB units. The highest page stays in the slot. *)
+Definition third_page_hint previous oldest :=
+  if previous <=? oldest then oldest - previous else previous - oldest.
+Theorem third_hint_exact previous oldest :
+  (previous <= oldest -> previous + third_page_hint previous oldest = oldest) /\
+  (oldest < previous -> previous - third_page_hint previous oldest = oldest).
+Proof.
+  unfold third_page_hint. destruct (previous <=? oldest) eqn:Order.
+  - apply Nat.leb_le in Order. lia.
+  - apply Nat.leb_gt in Order. lia.
+Qed.
+Theorem triple_gaps_round_trip a b c :
+  a < b -> b < c -> b - a <= 255 -> c - b <= 255 ->
+  let packed := (b - a) * 256 + (c - b) in
+  packed < 256 * 256 /\ c - packed mod 256 = b /\
+  c - packed mod 256 - packed / 256 = a.
+Proof.
+  intros AB BC Low High. cbn zeta.
+  pose proof (Nat.div_mod ((b - a) * 256 + (c - b)) 256 ltac:(lia)).
+  pose proof (Nat.mod_upper_bound ((b - a) * 256 + (c - b)) 256 ltac:(lia)). lia.
+Qed.
+Theorem packed_windows_keep_exact_bytes (a b c : list nat) n :
+  length a = n -> length b = n -> length c = n ->
+  let packed := a ++ b ++ c in
+  length packed = 3 * n /\ firstn n packed = a /\
+  firstn n (skipn n packed) = b /\ skipn n (skipn n packed) = c.
+Proof.
+  intros A B C. cbn zeta.
+  rewrite firstn_app, skipn_app, <- A, firstn_all, skipn_all, Nat.sub_diag.
+  rewrite firstn_O, skipn_O, app_nil_r, app_nil_l, A.
+  rewrite firstn_app, skipn_app, <- B, firstn_all, skipn_all, Nat.sub_diag.
+  rewrite firstn_O, skipn_O, app_nil_r, app_nil_l. repeat rewrite length_app. intuition lia.
+Qed.
+Theorem third_window_fits_only_with_credit used limit n :
+  2 * n <= used -> n <= limit -> used <= limit - n ->
+  used + n <= limit /\ 3 * n <= used + n.
+Proof. lia. Qed.
+Print Assumptions third_hint_exact.
+Print Assumptions triple_gaps_round_trip.
+Print Assumptions packed_windows_keep_exact_bytes.
+Print Assumptions third_window_fits_only_with_credit.

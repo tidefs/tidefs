@@ -29,6 +29,9 @@ struct WindowMiss {
     ino: u64,
     body: u32,
     previous_body: u32,
+    // Relative to previous_body. Zero means no older compatible miss.
+    older_delta: i16,
+    cycle: bool,
     header: bool,
     size: NonZeroU32,
     generation: u64,
@@ -39,7 +42,7 @@ const MAX_CHANCES: u8 = 2;
 
 /// Bounded non-authoritative clock cache keyed by inode ID.
 ///
-/// Each inode holds a whole file or up to two verified windows.
+/// Each inode holds a whole file or up to three verified windows.
 /// Writes, truncates, and other content-modifying operations invalidate
 /// the corresponding cache entries via `invalidate`.
 ///
@@ -246,6 +249,7 @@ enum CopyLayout {
     // Encode the preferred half in the layout byte, not a larger slot.
     PairPreferLower,
     PairPreferHigher,
+    Triple,
 }
 
 impl CopyLayout {
@@ -289,6 +293,48 @@ impl ReadCacheEntry {
             Some(0)
         } else {
             self.page.checked_sub(u32::from(self.back_pages))
+        }
+    }
+
+    // Pack the two distances in the same space as a pair's back_pages.
+    // Return the new highest page, packed gaps and byte insertion point.
+    fn triple_plan(&self, page: u32, len: usize) -> Option<(u32, u16, usize)> {
+        if self.bytes.len() != len.checked_mul(2)? || len == 0 {
+            return None;
+        }
+        let low = self.lower_page()?;
+        let high = self.page;
+        let (a, b, c, at) = if page < low {
+            (page, low, high, 0)
+        } else if page < high {
+            (low, page, high, len)
+        } else {
+            (low, high, page, self.bytes.len())
+        };
+        let left = u8::try_from(b - a).ok()?;
+        let right = u8::try_from(c - b).ok()?;
+        if a == 0 || u64::from(left.min(right)) * WINDOW_UNIT < len as u64 {
+            return None;
+        }
+        Some((c, u16::from_be_bytes([left, right]), at))
+    }
+
+    fn triple_source(&self, offset: u64) -> Option<(u64, &[u8])> {
+        let [left, right] = self.back_pages.to_be_bytes();
+        let high = u64::from(self.page) * WINDOW_UNIT;
+        let middle = high.checked_sub(u64::from(right) * WINDOW_UNIT)?;
+        let low = middle.checked_sub(u64::from(left) * WINDOW_UNIT)?;
+        let len = self.bytes.len() / 3;
+        if offset >= high {
+            return Some((high, &self.bytes[2 * len..]));
+        }
+        let end = if middle + len as u64 == high { 3 * len } else { 2 * len };
+        if offset >= middle {
+            Some((middle, &self.bytes[len..end]))
+        } else if low + len as u64 == middle {
+            Some((low, &self.bytes[..end]))
+        } else {
+            Some((low, &self.bytes[..len]))
         }
     }
 
@@ -427,7 +473,11 @@ impl ReadCache {
                 residency.whole_files += 1;
                 residency.whole_file_bytes += bytes;
             } else {
-                residency.windows += if entry.layout.paired() { 2 } else { 1 };
+                residency.windows += match entry.layout {
+                    CopyLayout::Triple => 3,
+                    CopyLayout::PairPreferLower | CopyLayout::PairPreferHigher => 2,
+                    _ => 1,
+                };
                 residency.window_bytes += bytes;
             }
             // Paired ranges share an eviction decision. Count both halves
@@ -560,6 +610,8 @@ impl ReadCache {
                 } else {
                     (base, higher)
                 }
+            } else if entry.layout == CopyLayout::Triple {
+                entry.triple_source(offset)?
             } else {
                 (base, entry.bytes.as_ref())
             };
@@ -626,18 +678,30 @@ impl ReadCache {
         let index = self.window_hint(ino).unwrap_or(WINDOW_HINTS - 1);
         let mut miss = self.window_misses[index]
             .filter(|m| m.ino == ino && m.generation == generation && m.size == size)
-            .unwrap_or(WindowMiss { ino, generation, size, header: false, body: 0, previous_body: 0 });
+            .unwrap_or(WindowMiss {
+                ino, generation, size, header: false, body: 0, previous_body: 0,
+                older_delta: 0, cycle: false,
+            });
+        miss.cycle = false;
         let repeat = if page == 0 {
             std::mem::replace(&mut miss.header, true)
         } else if page == miss.body {
             true
         } else {
-            let repeat = page == miss.previous_body;
-            miss.previous_body = if pair_distance(page, miss.body, u64::from(size.get())).is_some() {
-                miss.body
+            miss.cycle = miss.older_delta != 0
+                && miss.previous_body.checked_add_signed(i32::from(miss.older_delta)) == Some(page);
+            let repeat = page == miss.previous_body || miss.cycle;
+            if pair_distance(page, miss.body, u64::from(size.get())).is_some() {
+                miss.older_delta = if miss.previous_body == 0 || page == miss.previous_body {
+                    0
+                } else {
+                    i16::try_from(i64::from(miss.previous_body) - i64::from(miss.body)).unwrap_or(0)
+                };
+                miss.previous_body = miss.body;
             } else {
-                0
-            };
+                miss.older_delta = 0;
+                miss.previous_body = 0;
+            }
             miss.body = page;
             repeat
         };
@@ -671,43 +735,58 @@ impl ReadCache {
 
     // Adding the other half costs one window, no queue or table growth.
     // None means use ordinary replacement. On refusal keep the first half.
-    fn try_pair(&mut self, ino: u64, page: u32, data: &[u8], generation: u64) -> Option<bool> {
+    fn try_extend_windows(&mut self, ino: u64, page: u32, data: &[u8], generation: u64) -> Option<bool> {
         let tables = if self.budget.is_some() { self.table_bytes() } else { 0 };
         let entry = self.data.get_mut(&ino)?;
         let len = data.len();
         if entry.generation != generation || entry.layout == CopyLayout::Complete {
             return None;
         }
-        if entry.layout.paired() {
-            return entry.replace_partner(page, data);
-        }
-        if entry.bytes.len() != len {
-            return None;
-        }
-        let back_pages = pair_distance(page, entry.page, len as u64)?;
+        let paired = entry.layout.paired();
+        let (highest, back_pages, at, layout) = if paired {
+            let cycle = self.window_misses[0].is_some_and(|hint| {
+                hint.cycle && hint.ino == ino && hint.generation == generation
+                    && hint.body == page && hint.size.get() as usize == len
+            });
+            if !cycle {
+                return entry.replace_partner(page, data);
+            }
+            let Some((high, gaps, at)) = entry.triple_plan(page, len) else {
+                return entry.replace_partner(page, data);
+            };
+            (high, gaps, at, CopyLayout::Triple)
+        } else {
+            if entry.layout != CopyLayout::Window || entry.bytes.len() != len {
+                return None;
+            }
+            let distance = pair_distance(page, entry.page, len as u64)?;
+            let lower = page < entry.page;
+            (page.max(entry.page), distance, if lower { 0 } else { len }, CopyLayout::pair(lower))
+        };
+        let total = entry.bytes.len().checked_add(len)?;
+        let fallback = |entry: &mut ReadCacheEntry| {
+            if paired { entry.replace_partner(page, data) } else { Some(false) }
+        };
         if self.current_bytes + tables > self.max_bytes - len {
-            return Some(false);
+            return fallback(entry);
         }
         if let Some(ReadCacheBudget(governor, dataset)) = &self.budget {
             if governor.admit_for_partition(*dataset, BudgetCategory::DataCache, len as u64).is_err() {
-                return Some(false);
+                return fallback(entry);
             }
         }
         let mut bytes = Vec::new();
-        if bytes.try_reserve_exact(2 * len).is_err() {
+        if bytes.try_reserve_exact(total).is_err() {
+            let result = fallback(entry);
             self.release(len);
-            return Some(false);
+            return result;
         }
-        let (lower, higher) = if page < entry.page {
-            (data, entry.bytes.as_ref())
-        } else {
-            (entry.bytes.as_ref(), data)
-        };
-        bytes.extend_from_slice(lower);
-        bytes.extend_from_slice(higher);
+        bytes.extend_from_slice(&entry.bytes[..at]);
+        bytes.extend_from_slice(data);
+        bytes.extend_from_slice(&entry.bytes[at..]);
         entry.bytes = bytes.into_boxed_slice();
-        entry.layout = CopyLayout::pair(page < entry.page);
-        entry.page = page.max(entry.page);
+        entry.layout = layout;
+        entry.page = highest;
         entry.back_pages = back_pages;
         self.current_bytes += len;
         Some(true)
@@ -725,7 +804,7 @@ impl ReadCache {
             return false;
         }
         if let Some(page) = window {
-            if let Some(funded) = self.try_pair(ino, page, data, generation) {
+            if let Some(funded) = self.try_extend_windows(ino, page, data, generation) {
                 return funded;
             }
         }
@@ -1211,6 +1290,60 @@ mod tests {
         cache.fill(1, Some(0), &data[..len - 1], 4);
         cache.fill(1, Some(1), &data[len + 1..], 4);
         assert_eq!(cache.get_through_eof(1, WINDOW_UNIT - 2, 4, 4), None);
+    }
+
+    fn interior_cycle(pages: [u32; 3], limit: usize) -> ReadCache {
+        let mut cache = ReadCache::with_byte_limit(1, limit);
+        for page in pages {
+            assert_eq!(cache.repeated_window(1, u64::from(page) * WINDOW_UNIT, 4096, 9), None);
+        }
+        assert_eq!(cache.used_bytes(), 0);
+        for page in pages {
+            let repeat = cache.repeated_window(1, u64::from(page) * WINDOW_UNIT, 4096, 9);
+            assert_eq!(repeat, Some(page));
+            cache.fill(1, repeat, &[page as u8; 4096], 9);
+        }
+        cache
+    }
+
+    #[test]
+    fn three_interiors_share_a_slot_without_covering_gaps_or_proving_eof() {
+        assert_eq!(size_of::<Option<WindowMiss>>(), 32);
+        assert_eq!(size_of::<ReadCacheEntry>(), 32);
+        for pages in [[1, 2, 257], [257, 1, 2], [2, 257, 1], [257, 2, 1]] {
+            let mut cache = interior_cycle(pages, 12288);
+            assert_eq!(cache.used_bytes(), 12288);
+            assert_eq!(cache.order, [1]);
+            assert_eq!(cache.sample().residency.windows, 3);
+            for page in pages {
+                let offset = u64::from(page) * WINDOW_UNIT;
+                assert_eq!(cache.get_through_eof(1, offset, 4096, 9), Some(vec![page as u8; 4096]));
+                assert_eq!(cache.get_range(1, offset, 4096, 9), None);
+                assert_eq!(cache.get_through_eof(1, offset, 4096, 10), None);
+            }
+            assert_eq!(cache.get_through_eof(1, 8190, 4, 9), Some(vec![1, 1, 2, 2]));
+            assert_eq!(cache.get_through_eof(1, 12287, 2, 9), None);
+            assert_eq!(cache.get_through_eof(1, 257 * WINDOW_UNIT, 4097, 9), None);
+            assert_eq!(cache.stats.window_hits, 4);
+            cache.invalidate(1);
+            assert_eq!(cache.used_bytes(), 0);
+            assert_eq!(cache.repeated_window(1, WINDOW_UNIT, 4096, 9), None);
+        }
+    }
+
+    #[test]
+    fn cycle_requires_bounded_gaps_and_fresh_credit() {
+        for (pages, cap) in [([1, 2, 258], 12288), ([3, 5, 7], 12287)] {
+            let cache = interior_cycle(pages, cap);
+            assert_eq!(cache.used_bytes(), 8192);
+            assert_eq!(cache.sample().residency.windows, 2);
+        }
+        let mut cache = interior_cycle([4, 3, 2], 12288);
+        let all = cache.get_through_eof(1, 2 * WINDOW_UNIT, 12288, 9).unwrap();
+        assert_eq!(all, [vec![2; 4096], vec![3; 4096], vec![4; 4096]].concat());
+        cache.fill(1, Some(4), b"new", 10);
+        assert_eq!(cache.sample().residency.windows, 1);
+        assert_eq!(cache.get_through_eof(1, 2 * WINDOW_UNIT, 4096, 10), None);
     }
 
     #[test]

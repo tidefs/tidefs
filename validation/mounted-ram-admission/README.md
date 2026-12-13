@@ -721,6 +721,44 @@ spread limits estimates of the speedup.
 | Before | TideFS paired | 1707.0 | 871.1000 | 258.620, 231.328, 231.856, 253.169, 388.822, 674.619, 594.430, 357.016 | 1980, 2213, 2208, 2022, 1317, 759, 861, 1434 | 680.530, 542.664, 539.278, 768.998, 973.202, 1996.689, 1618.958, 1012.957 |
 | After | TideFS paired | 1941.0 | 711.6415 | 197.489, 202.855, 217.329, 198.286, 613.969, 505.754, 2708.507, 335.486 | 2593, 2524, 2356, 2582, 834, 1012, 189, 1526 | 451.213, 557.661, 556.368, 499.107, 1557.230, 1487.747, 11239.008, 865.622 |
 
+### Three interior windows
+
+A reader cycled through pages 23, 37 and 61 of the same 2 MiB file.
+At `tidefs/tidefs@b39bb9f39`, the owner missed all 3,072 timed reads.
+With three windows it served all 3,072 from one cache entry. Median
+throughput rose from 1,533 to 10,755.5 reads/s and p95 fell from 718 to
+100 µs. OpenZFS reached 69,019.5 reads/s in the comparison with the new
+build. The separate two-window control showed little change.
+
+Run the current `warm-reads.py` in the same disposable guest and private
+runtime. Pass `--cycle engine` for the previous release build and
+`--cycle cache` for the new build. Repeat in reverse order. Both use
+UID/GID 65534 for reads and advise `DONTNEED` on the requested page
+before each read. After six warmup reads, run four batches of 384 reads
+on each filesystem, alternating the order. The script checks exact bytes
+and compares owner counters or OpenZFS ARC demand counters outside the
+timers. It then overwrites part of the middle page, checks that the
+owner released all three windows and verifies the file before and after
+reimport. The two-window control alternates the same builds on separate
+Pools as in the paired governor comparison.
+
+The first three reads fill nothing. The next three pack the windows in
+file order. These fills copy 4, 8 and 12 KiB into successive buffers,
+including the retained ranges. The final buffer holds 12 KiB. The hint
+and entry still take 32 bytes each on this guest. Each hit uses the
+existing reply buffer. A third window requires new credit and two gaps
+of at most 255 pages between consecutive starts. Otherwise the owner
+can still replace one half of a compatible pair.
+
+| Build, case | Filesystem | Median reads/s | Median p95 µs | Batch ms, runs 1–8 | Reads/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---:|---|---|---|
+| Before, three | TideFS FUSE | 1533.0 | 717.8865 | 254.112, 273.868, 276.090, 253.625, 241.604, 247.348, 245.782, 244.453 | 1511, 1402, 1391, 1514, 1589, 1552, 1562, 1571 | 731.383, 982.810, 899.992, 704.390, 679.508, 735.843, 680.306, 668.649 |
+| Before, three | OpenZFS | 79083.5 | 19.8400 | 4.996, 3.977, 5.667, 3.972, 5.383, 4.946, 4.769, 4.139 | 76868, 96560, 67764, 96683, 71330, 77641, 80526, 92775 | 9.736, 11.202, 22.099, 10.527, 25.743, 20.277, 20.033, 19.647 |
+| After, three | TideFS FUSE | 10755.5 | 99.7825 | 32.863, 37.979, 34.196, 34.464, 37.033, 33.204, 39.405, 42.084 | 11685, 10111, 11229, 11142, 10369, 11565, 9745, 9125 | 87.520, 110.210, 90.343, 94.352, 105.213, 93.796, 123.617, 122.038 |
+| After, three | OpenZFS | 69019.5 | 21.3705 | 5.499, 4.485, 5.674, 5.630, 4.850, 4.497, 11.865, 9.816 | 69833, 85611, 67677, 68206, 79179, 85387, 32364, 39120 | 20.987, 20.779, 21.754, 29.847, 19.941, 20.333, 43.488, 34.441 |
+| Before, two | TideFS paired | 10879.5 | 105.6030 | 351.584, 369.304, 376.636, 376.331, 376.655, 385.874, 397.088, 341.877 | 11650, 11091, 10875, 10884, 10875, 10615, 10315, 11981 | 93.587, 109.861, 108.139, 102.926, 103.067, 109.922, 120.098, 87.594 |
+| After, two | TideFS paired | 10972.0 | 106.1770 | 393.826, 381.231, 362.107, 365.698, 386.932, 441.527, 364.345, 347.373 | 10401, 10744, 11312, 11200, 10586, 9277, 11242, 11791 | 122.567, 111.740, 98.401, 100.875, 110.461, 117.439, 101.893, 92.057 |
+
 ## Compare retention under a synced writer
 
 Run `compare.py` in the same private mount namespace and tmpfs as `run.py`:

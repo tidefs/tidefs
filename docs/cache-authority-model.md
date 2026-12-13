@@ -339,7 +339,8 @@ heap allocation or extra work on a hit. The fifth distinct miss drops
 the oldest hint. A new length or generation replaces both
 parts of this inode's hint. At the same length and generation, remember
 whether the header missed and the last two distinct nonzero pages
-when their ranges can share a slot.
+when their ranges can share a slot. A signed difference can also identify
+the preceding interior page.
 Only a repeat can fill a window. Require a full reply, check the generation
 again, and use the same charged table, queue and copy as a whole file.
 Each inode can hold one entry. A first refusal leaves siblings untouched.
@@ -402,6 +403,21 @@ another entry or take sibling credit. It costs a copy of the old range
 when the pair forms, but no second table lookup on hits. Compare the
 same alternating requests with the one-window owner and check the gap,
 reimport, the byte limit and the old single-window cost.
+
+At `tidefs/tidefs@b39bb9f39`, a cycle of three interior pages never
+filled a window. The owner forgot the first page before it returned.
+Keep a signed page difference in the hint's spare bytes. A match two
+positions back can now establish demand. Do not retain scan data on a
+first visit. A size or generation change still discards the hint.
+
+For a repeated three-page cycle, store the three equal-size ranges in
+file order. Encode both distances in the two bytes of the pair distance
+field. Require disjoint interior ranges, each start at most 255 address
+units from its neighbor. Require fresh credit for the third range. If
+the distance, byte limit or governor prevents growth, keep the existing
+pair turnover path. Only join consecutive byte ranges for a hit. Count
+three windows, charge all their bytes and invalidate them together.
+Compare the cost of packing the ranges once with repeated engine reads.
 
 At `tidefs/tidefs@740f3fe61` a refused window could miss for as long
 as a sibling held cold payloads. At `tidefs/tidefs@5cfbe8435`, alternating

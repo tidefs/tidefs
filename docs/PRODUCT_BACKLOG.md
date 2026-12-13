@@ -19880,10 +19880,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, recognize three-region read cycles.**
-Teach the mounted owner to recognize repeated interior reads when two
-other regions intervene. Keep the per-Pool charge and scan resistance.
-Check generation changes, sparse gaps and mounted activity.
+**The mounted owner recognizes three-region cycles.** Three interior
+4 KiB reads shared one slot and 12 KiB of Pool credit. After six warmup
+reads, the owner served [3,072 hits instead of 3,072 misses](../validation/mounted-ram-admission/README.md#three-interior-windows).
+Median throughput rose from 1,533 to 10,755.5 reads/s on this workload.
 
 **Read-only local imports reuse stable names.** In a trace of 64 warm
 reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
