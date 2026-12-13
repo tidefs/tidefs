@@ -22476,6 +22476,15 @@ or near-full rebuild performance evidence.
 | Interrupted and final member image hashes | `49454136a2d8b9f6e785a16a0d2bb9e750141c796d25f2a1f4ee7ae1d979de65` |
 | Guest consoles and per-phase member hash lists | `f6b00143484b4d7d0e005b654edc2a6f8b9342855f434137431e13fd723359b0` |
 
+### M3: ordinary named host-carrier handoffs on the M2 package
+
+**Taken — session b851, ordinary named host-carrier handoffs on the M2 package.**
+Use the unchanged `tidefs/tidefs@67e854024` archive and its signed Linux 7.3.8
+install. Check native VFS on the FUSE-created named filesystem, held inode
+identity through rename, native block flush and cold ublk reopen, and errors
+on pending FUSE and ublk requests after owner loss. This does not take over
+mirror rebuild or replace the separate matched performance gate.
+
 ### M3: host-carrier handoff on the installed guest-carrier package
 
 The archived `598684abd0773b4a650c16e15181009df7646042` source resolved to
