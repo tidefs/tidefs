@@ -13109,10 +13109,13 @@ close spent more owner CPU than either control in both runs. Keep the
 format off `master`. Reusing an exact checked parent edge eliminated
 rereads for unrelated commits and snapshots of an unchanged file. A
 replacement still required a fresh check (tidefs/tidefs@fad79d378).
-The publisher still visits all tracked edges and encodes a flat
-allocation directory. Bound both costs to changed groups and their
-protection edges. Existing carrier, allocator, repair and membership
-claims keep their current owners.
+The paged allocation trial rewrote only the affected group when a
+snapshot released one slot. Both selector cuts recovered the correct
+slot ownership, and damage to a selected group refused import
+(tidefs/tidefs@5a7d61db1). Stock tar still finished faster. The publisher
+still visits all tracked rows to find changes. Bound that scan to the
+changed groups and their protection edges. Existing carrier, allocator,
+repair and membership claims keep their current owners.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)

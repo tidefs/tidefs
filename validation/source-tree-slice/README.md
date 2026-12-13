@@ -336,3 +336,16 @@ but still visits the tracked edge set and writes a flat directory.
 | --- | --- |
 | Exact parent-edge trial | `tidefs/tidefs@fad79d378` |
 | Linux build, archive, mounted and Rust tests | `555f3d59b99238ff1f9122abfa14b4f6391fd26482ea9c8578984dc7c9a16886` |
+
+The paged allocation trial wrote only one of nine occupied groups when
+releasing a snapshot. A process cut before selection kept slot 256
+protected; a cut after selection allowed reuse at a new birth. Damage
+to a selected group refused import. All four archive runs reopened with
+the exact tree after sync and owner loss. Hosted extraction took 6.633 s
+in both runs, versus 5.530 s on stock TideFS and 5.681 s inline. The trial
+limits page writes; it still scans the tracked rows for changes.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Paged directory trial | `tidefs/tidefs@5a7d61db1` |
+| Linux build, cuts, corruption, mounted controls and archive runs | `b4b331140bb13a25d57414c12b1181aeb70be0e522a4706ead4aba0b545c7895` |
