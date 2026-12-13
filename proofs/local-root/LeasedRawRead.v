@@ -756,6 +756,25 @@ Proof.
   split; [apply drop_of_two|apply release_of_one_does_not_allow_reuse].
 Qed.
 
+(* Both mirror payloads and both receipt observations must agree before
+   the plan can lend a layout. Admission compares that exact birth pair
+   and the dataset/inode version again after the pins have drained. *)
+Definition mirror_overwrite_layout {A : Type}
+    pins_drained first_receipts both_payloads last_receipts same_births same_file (layout : A) :=
+  if pins_drained && first_receipts && both_payloads && last_receipts && same_births && same_file
+  then Some layout else None.
+
+Theorem mirror_overwrite_needs_current_pair_and_file {A : Type}
+    drained first payload last births file (layout : A) :
+  mirror_overwrite_layout drained first payload last births file layout = Some layout ->
+  drained = true /\ first = true /\ payload = true /\ last = true /\ births = true /\ file = true.
+Proof. now destruct drained, first, payload, last, births, file. Qed.
+
+Theorem mirror_overwrite_drops_stale_layout {A : Type}
+    drained first payload last file (layout : A) :
+  mirror_overwrite_layout drained first payload last false file layout = None.
+Proof. unfold mirror_overwrite_layout. now rewrite andb_false_r. Qed.
+
 (* Second-pass FUSE verification uses one slot unless an online checkpoint
    is due. Only its admission changes, not what the pinned reads verify. *)
 Definition acquire_predecessor (checkpoint_due : bool) (pins : pin_state) :=

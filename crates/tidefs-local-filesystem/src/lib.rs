@@ -3184,6 +3184,10 @@ impl SharedPoolDatasetOwner {
         timestamp: tidefs_inode_attributes::timestamp::TimestampPolicy,
     ) -> Result<()> {
         use tidefs_inode_attributes::timestamp::TimestampUpdate;
+        enum AdmissionManifest {
+            Singleton(InitialPatchManifestRead),
+            Mirror(Box<MirrorWriteManifestRead>),
+        }
         let mut owner = SharedPoolOwnerGuard {
             owner: self.lock_selected(),
             open_reads: &self.open_file_reads,
@@ -3231,18 +3235,35 @@ impl SharedPoolDatasetOwner {
             if !eligible {
                 return None;
             }
-            owner.mounted_content_reader().prepare_initial_patch_manifest(base).ok().flatten()
+            let reader = owner.mounted_content_reader();
+            if let Some(read) = reader.prepare_initial_patch_manifest(base).ok().flatten() {
+                return Some(AdmissionManifest::Singleton(read));
+            }
+            // Mirror admission is limited to a clean positioned overwrite.
+            if append || small || pending || base.size < u64::from(content_chunk_size())
+                || offset.checked_add(bytes.len() as u64).is_none_or(|end| end > base.size)
+            {
+                return None;
+            }
+            reader.prepare_mirror_write_manifest(base).ok().flatten()
+                .map(|read| AdmissionManifest::Mirror(Box::new(read)))
         })();
         let retained = if let Some(read) = prepared {
             // This read does not reserve dirty space or select a write base.
             // If it fails, ordinary guarded admission reports the live error.
             drop(owner);
-            let result = read.read_for_direct_io().ok().flatten();
+            let (result, mirror) = match read {
+                AdmissionManifest::Singleton(read) => (read.read_for_direct_io(), false),
+                AdmissionManifest::Mirror(read) => (read.read(), true),
+            };
             owner = SharedPoolOwnerGuard {
                 owner: self.lock_selected(),
                 open_reads: &self.open_file_reads,
             };
-            result.filter(|manifest| {
+            result.ok().flatten().filter(|manifest| {
+                if mirror && (owner.has_buffered_file_state(inode) || owner.inode_has_pending_sync_work(inode)) {
+                    return false;
+                }
                 if !small {
                     return true;
                 }

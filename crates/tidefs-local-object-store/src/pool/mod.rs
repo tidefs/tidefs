@@ -2789,52 +2789,90 @@ struct PinnedMirrorAllocation {
     receipt: crate::store::LeasedRawRecord,
 }
 
+impl PinnedMirrorAllocation {
+    fn read_receipt(&self) -> Option<Vec<u8>> {
+        self.accounting.observe(self.lease.read(&self.receipt)).ok().flatten()
+    }
+
+    fn read_payload(&self, receipt: &PlacementReceipt) -> Option<Vec<u8>> {
+        let payload = self.accounting.observe(self.lease.read(&self.payload)).ok().flatten()?;
+        verify_detached_payload(&payload, receipt).ok()?;
+        Some(payload)
+    }
+}
+
+struct PinnedMirrorAllocationPair {
+    members: [PinnedMirrorAllocation; 2],
+    births: [RawReceiptIdentity; 2],
+    reserved_through: u64,
+}
+
+impl PinnedMirrorAllocationPair {
+    fn observe_receipts(&self) -> Option<(Vec<u8>, PlacementReceipt)> {
+        let [left, right] = &self.members;
+        let [a, b] = self.births;
+        let wire = left.read_receipt()?;
+        if right.read_receipt()? != wire {
+            return None;
+        }
+        let receipt = decode_strict_receipt(&wire, a.payload.key).ok()?;
+        if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 2 })
+            || receipt.epoch != a.topology || receipt.generation > self.reserved_through
+            || receipt.payload_len != a.payload.payload_len || receipt.payload_len != b.payload.payload_len
+        {
+            return None;
+        }
+        let first = receipt.targets[0].device_guid;
+        let second = receipt.targets[1].device_guid;
+        ([(a.member, b.member), (b.member, a.member)].contains(&(first, second)))
+            .then_some((wire, receipt))
+    }
+}
+
 /// The exact current slots of one immutable allocation on a complete mirror.
 /// Use the ordinary guarded read if either observation refuses.
 #[must_use]
 pub struct PreparedMirrorPayloadRead {
-    members: [PinnedMirrorAllocation; 2],
-    guids: [[u8; 16]; 2],
-    epoch: u64,
-    reserved_through: u64,
-    key: ObjectKey,
+    pair: PinnedMirrorAllocationPair,
     digest: [u8; 32],
-    len: u64,
 }
 
 impl PreparedMirrorPayloadRead {
     /// Both copies must agree before reading the preferred payload. No pin
     /// survives a refusal, and the peer pin is not needed for the payload.
     pub fn read(self) -> Option<Vec<u8>> {
-        let copy = |member: &PinnedMirrorAllocation| {
-            member.accounting.observe(member.lease.read(&member.receipt)).ok().flatten()
-        };
-        let [left, right] = self.members;
-        let raw = copy(&left)?;
-        if copy(&right)? != raw {
+        let (_, receipt) = self.pair.observe_receipts()?;
+        if receipt.payload_digest != self.digest {
             return None;
         }
-        let receipt = decode_strict_receipt(&raw, self.key).ok()?;
-        if receipt.policy != (PoolRedundancyPolicy::Replicated { copies: 2 })
-            || receipt.epoch != self.epoch || receipt.generation > self.reserved_through
-            || receipt.payload_len != self.len || receipt.payload_digest != self.digest
+        let [left, right] = self.pair.members;
+        let member = if receipt.targets[0].device_guid == self.pair.births[0].member {
+            drop(right);
+            left
+        } else {
+            drop(left);
+            right
+        };
+        member.read_payload(&receipt)
+    }
+}
+
+/// Exact mirror slots for metadata whose guarded reader requires both
+/// payloads and a second receipt observation on each target.
+#[must_use]
+pub struct PreparedMirrorMetadata(PinnedMirrorAllocationPair);
+
+impl PreparedMirrorMetadata {
+    pub fn read(self) -> Option<Vec<u8>> {
+        let (wire, receipt) = self.0.observe_receipts()?;
+        let [left, right] = &self.0.members;
+        let bytes = left.read_payload(&receipt)?;
+        if right.read_payload(&receipt)? != bytes
+            || left.read_receipt()? != wire || right.read_receipt()? != wire
         {
             return None;
         }
-        let first = receipt.targets[0].device_guid;
-        let second = receipt.targets[1].device_guid;
-        let member = if [first, second] == self.guids {
-            drop(right);
-            left
-        } else if [second, first] == self.guids {
-            drop(left);
-            right
-        } else {
-            return None;
-        };
-        let payload = member.accounting.observe(member.lease.read(&member.payload)).ok().flatten()?;
-        verify_detached_payload(&payload, &receipt).ok()?;
-        Some(payload)
+        Some(bytes)
     }
 }
 
@@ -12940,19 +12978,40 @@ impl Pool {
     pub fn prepare_mirror_payload_read(
         &self, key: ObjectKey, digest: [u8; 32], len: u64,
     ) -> Result<Option<PreparedMirrorPayloadRead>> {
-        if self.read_only || self.mutation_requires_reopen() || !(1..=64 * 1024).contains(&len) {
+        if !(1..=64 * 1024).contains(&len) {
+            return Ok(None);
+        }
+        Ok(self.pin_mirror_allocation_pair(key, |birth| birth.payload.payload_len == len)?
+            .map(|pair| PreparedMirrorPayloadRead { pair, digest }))
+    }
+
+    /// Capture strict metadata evidence without reading media. The caller
+    /// must compare its current protection identity before reusing the bytes.
+    pub fn prepare_current_mirror_metadata(
+        &self, key: ObjectKey,
+    ) -> Result<Option<(RawProtectionIdentity, PreparedMirrorMetadata)>> {
+        Ok(self.pin_mirror_allocation_pair(key, |birth| {
+            (1..=DETACHED_MEMBER_METADATA_LIMIT).contains(&birth.payload.payload_len)
+        })?.map(|pair| (RawProtectionIdentity::Mirror(Box::new(pair.births)), PreparedMirrorMetadata(pair))))
+    }
+
+    fn pin_mirror_allocation_pair(
+        &self, key: ObjectKey, eligible: impl Fn(&RawReceiptIdentity) -> bool,
+    ) -> Result<Option<PinnedMirrorAllocationPair>> {
+        if self.read_only || self.mutation_requires_reopen() {
             return Ok(None);
         }
         let Some(births) = self.raw_mirror_receipt_identities(IoClass::Data, key) else { return Ok(None); };
+        if !births.iter().all(|birth| eligible(birth) && birth.receipt.payload_len <= 4096) {
+            return Ok(None);
+        }
         let pin = |index: usize| -> Result<Option<PinnedMirrorAllocation>> {
             let Device::Single(device) = &self.devices[index] else { return Ok(None); };
             let member = device.store();
             let Some(payload) = member.leased_raw_record(key) else { return Ok(None); };
             let Some(receipt) = member.leased_raw_record(placement_receipt_object_key(key)) else { return Ok(None); };
             let birth = births[index];
-            if !payload.is_at(birth.payload) || !receipt.is_at(birth.receipt)
-                || payload.stored_len() != len || receipt.stored_len() > 4096
-            {
+            if !payload.is_at(birth.payload) || !receipt.is_at(birth.receipt) {
                 return Ok(None);
             }
             let Some(lease) = member.raw_read_source()?.and_then(|source| source.pin_shared()) else { return Ok(None); };
@@ -12960,10 +13019,8 @@ impl Pool {
         };
         let Some(left) = pin(0)? else { return Ok(None); };
         let Some(right) = pin(1)? else { return Ok(None); };
-        Ok(Some(PreparedMirrorPayloadRead {
-            members: [left, right], guids: births.map(|birth| birth.member),
-            epoch: self.placement_epoch, reserved_through: self.reserved_placement_receipt_generation_through,
-            key, digest, len,
+        Ok(Some(PinnedMirrorAllocationPair {
+            members: [left, right], births, reserved_through: self.reserved_placement_receipt_generation_through,
         }))
     }
 

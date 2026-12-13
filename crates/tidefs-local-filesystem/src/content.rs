@@ -11,7 +11,7 @@ use tidefs_dataset_lifecycle::DatasetId;
 #[cfg(feature = "data-policy")]
 use tidefs_dedup::{decide_inline_dedup, InlineDedupDecision};
 use tidefs_local_object_store::pool::{
-    PlacementReceipt, PoolStoreMut, PreparedMemberMetadata, PreparedMemberReads, PrepublicationLeaf, PrepublicationParent, RawReceiptIdentity,
+    PlacementReceipt, PoolStoreMut, PreparedMemberMetadata, PreparedMemberReads, PrepublicationLeaf, PrepublicationParent, PreparedMirrorMetadata, RawProtectionIdentity, RawReceiptIdentity,
     DETACHED_MEMBER_METADATA_LIMIT,
 };
 use tidefs_local_object_store::worker_budget::{WorkerBudget, WorkerPermit};
@@ -750,7 +750,7 @@ pub(crate) struct MountedPatchPredecessor {
 
 pub(crate) struct RetainedPatchManifest {
     predecessor: MountedPatchPredecessor,
-    birth: RawReceiptIdentity,
+    birth: RawProtectionIdentity,
     resize_confirmed: bool,
     resize_tail: Option<VerifiedBoundaryRow>,
     cold_allocation: Option<VerifiedColdAllocation>,
@@ -857,7 +857,7 @@ impl ConfirmedManifestRowsRead {
 }
 
 pub(crate) struct PatchManifestRead {
-    birth: RawReceiptIdentity,
+    birth: RawProtectionIdentity,
     keyspace: FilesystemObjectKeyspace,
     record: InodeRecord,
 }
@@ -865,6 +865,17 @@ pub(crate) struct PatchManifestRead {
 pub(crate) struct InitialPatchManifestRead {
     manifest: PatchManifestRead,
     read: PreparedMemberMetadata,
+}
+
+pub(crate) struct MirrorWriteManifestRead {
+    manifest: PatchManifestRead,
+    read: PreparedMirrorMetadata,
+}
+
+impl MirrorWriteManifestRead {
+    pub(crate) fn read(self) -> Result<Option<RetainedPatchManifest>> {
+        self.read.read().map(|bytes| self.manifest.verify_layout(&bytes)).transpose()
+    }
 }
 
 impl InitialPatchManifestRead {
@@ -1221,7 +1232,7 @@ impl<'a> MountedContentReadAuthority<'a> {
             return None;
         }
         let key = self.keyspace.scope(content_object_key_for_version(inode, record.data_version));
-        (self.pool.raw_receipt_identity(DeviceIoClass::Data, key) == Some(retained.birth))
+        (self.pool.raw_protection_identity(DeviceIoClass::Data, key).as_ref() == Some(&retained.birth))
             .then_some(&predecessor.layout)
     }
 
@@ -1270,6 +1281,17 @@ impl<'a> MountedContentReadAuthority<'a> {
         let key = self.keyspace.scope(content_object_key_for_version(base.inode_id, base.data_version));
         let Some((birth, read)) = self.pool.prepare_current_member_metadata(key)? else { return Ok(None); };
         Ok(Some(InitialPatchManifestRead {
+            manifest: PatchManifestRead { birth: RawProtectionIdentity::Singleton(birth), keyspace: self.keyspace, record: base.clone() },
+            read,
+        }))
+    }
+
+    pub(crate) fn prepare_mirror_write_manifest(
+        &self, base: &InodeRecord,
+    ) -> Result<Option<MirrorWriteManifestRead>> {
+        let key = self.keyspace.scope(content_object_key_for_version(base.inode_id, base.data_version));
+        let Some((birth, read)) = self.pool.prepare_current_mirror_metadata(key)? else { return Ok(None); };
+        Ok(Some(MirrorWriteManifestRead {
             manifest: PatchManifestRead { birth, keyspace: self.keyspace, record: base.clone() },
             read,
         }))
@@ -1457,7 +1479,7 @@ impl<'a> MountedContentReadAuthority<'a> {
             let key = self.keyspace.scope(manifest_key);
             let birth = self.pool.raw_receipt_identity(DeviceIoClass::Data, key)?;
             Some((receipt, PatchManifestRead {
-                birth, keyspace: self.keyspace, record: base.clone(),
+                birth: RawProtectionIdentity::Singleton(birth), keyspace: self.keyspace, record: base.clone(),
             }))
         };
         if let Some(second) = second {
