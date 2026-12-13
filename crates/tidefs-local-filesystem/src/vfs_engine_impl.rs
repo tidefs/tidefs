@@ -10667,6 +10667,19 @@ mod tests {
 
     #[test]
     fn live_strategy_persistence_error_preserves_confirmed_flags_and_fences_writes() {
+        assert_live_feature_persistence_error_fences_writes("set-strategy", json!({
+            "name": "root", "type": "filesystem", "enable": ["org.tidefs:posix_acl"],
+        }));
+    }
+
+    #[test]
+    fn live_upgrade_persistence_error_preserves_confirmed_flags_and_fences_writes() {
+        assert_live_feature_persistence_error_fences_writes("upgrade", json!({
+            "name": "root", "type": "filesystem",
+        }));
+    }
+
+    fn assert_live_feature_persistence_error_fences_writes(operation: &str, request: Value) {
         let (engine, _td, _devices) = temp_fs_with_block_devices(1);
         let update = |feature| live_dataset_admin(&engine, "set-strategy", json!({
             "name": "root", "type": "filesystem", "enable": [feature], "class": "auto",
@@ -10681,7 +10694,7 @@ mod tests {
         fault.write_failure_probability = 1.0;
         engine.fs.borrow_mut().store.pool_mut().raw_primary_store_mut()
             .enable_fault_injection(fault);
-        let failed = update("org.tidefs:posix_acl");
+        let failed = live_dataset_admin(&engine, operation, request.clone());
         engine.fs.borrow_mut().store.pool_mut().raw_primary_store_mut()
             .disable_fault_injection();
         assert_eq!(failed["ok"], false, "{failed}");
@@ -10689,10 +10702,9 @@ mod tests {
         assert_eq!(list(), before, "failed publication leaked the candidate into live listing");
         assert!(engine.fs.borrow().mutation_requires_reopen());
         assert!(failed.to_string().contains("reopen"), "{failed}");
-        let mut retry = LivePoolAdminRequest::new(LivePoolAdminCommand::DatasetSetStrategy, "tank");
-        retry.args = live_admin_args_from_json(json!({
-            "name": "root", "type": "filesystem", "enable": ["org.tidefs:posix_acl"],
-        }));
+        let command = LivePoolAdminCommand::from_parts("dataset", operation).unwrap();
+        let mut retry = LivePoolAdminRequest::new(command, "tank");
+        retry.args = live_admin_args_from_json(request);
         assert!(engine.handle_live_pool_admin_request(&retry).is_err());
         assert_eq!(list(), before);
         drop(engine);
