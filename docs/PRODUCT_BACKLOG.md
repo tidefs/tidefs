@@ -599,6 +599,12 @@ a synced write and grant return. Loss of the live majority still refused
 fresh status. This does not discover an unsaved route without any original
 service, proxy a follower to the leader or renew credentials.
 
+**Taken — session nine, live block promotion:** verify that the same slot 4
+process can lead once the final replacement commits and the old leader is
+lost, without restarting the promoted kernel or counting it as a candidate
+before final. Scope: canonical block election lifecycle and installed ublk
+replacement/failover.
+
 ### Shared storage implementation
 
 Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
