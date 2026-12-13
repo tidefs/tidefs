@@ -11,6 +11,7 @@ module management_step(
     input valid_map, output invariant, transition);
     wire mgmt_ack, mgmt_err, waiting, locked, net_load, file_load, net_retire, file_retire;
     wire [31:0] mgmt_dat_r;
+    wire net_read_only;
     wire [5:0] cursor;
     wire [959:0] resources;
     wire [383:0] grant;
@@ -26,7 +27,7 @@ module management_step(
     wire stage = write && locked && ((a>=32 && a<=43) || (a>=48 && a<=59)) &&
         (cursor==0 ? a==32 || a==48 : a==cursor);
     wire command = write && locked && mgmt_dat_w==1;
-    wire nl = command && cursor==44 && a==44;
+    wire nl = write && locked && cursor==44 && a==44 && (mgmt_dat_w==1 || mgmt_dat_w==2);
     wire fl = command && cursor==60 && a==60;
     wire nr = command && !cursor && a==45;
     wire fr = command && !cursor && a==61;
@@ -40,12 +41,16 @@ module management_step(
         {net_load,file_load,net_retire,file_retire}=={nl,fl,nr,fr} &&
         (locked ? !cursor || (cursor>=33 && cursor<=44) || (cursor>=49 && cursor<=60) : cursor<=30) &&
         ((locked && cursor!=0) || !grant);
-    reg next_locked, next_waiting;
+    reg next_locked, next_waiting, next_read_only;
     reg [5:0] next_cursor;
     reg [959:0] next_resources;
     reg [383:0] next_grant;
     integer i;
     always @(posedge clk) begin
+        // Only a successful block install may enable writes. A failed
+        // install, guest reset, or file handoff cannot change the mode.
+        next_read_only <= cold_reset || (nr && net_removed) ? 1 :
+            (nl && net_installed) ? mgmt_dat_w==2 : net_read_only;
         next_locked <= !cold_reset && (locked || seal);
         next_waiting <= request && !waiting;
         next_cursor <= cold_reset ? 0 : boot || stage ? a+1 : fire && !read ? 0 : cursor;
@@ -56,5 +61,5 @@ module management_step(
                 stage && (a==32+i || a==48+i) ? mgmt_dat_w : grant[i*32+:32];
     end
     assign transition = locked==next_locked && waiting==next_waiting && cursor==next_cursor &&
-        resources==next_resources && grant==next_grant;
+        resources==next_resources && grant==next_grant && net_read_only==next_read_only;
 endmodule

@@ -260,6 +260,10 @@ planner and controller. In [BlockService.sv](BlockService.sv),
 `block_plan_check` compares the sector calculation against widened byte
 arithmetic for every binary input. Its predicates follow `read_exact`,
 `id_exact`, `flush_exact`, and `write_exact` for a writable attachment.
+For a read-only grant every OUT selects a local I/O error, as required by
+[ReadOnlyBlock.write_refused](ReadOnlyBlock.v). The [card test](../../gateware/frame/linux/contention.h)
+posts an OUT after negotiating read-only and checks that no command reaches
+the MAC or the DDR buffer.
 `block_step` checks reset and an inductive step. The controller reserves
 a nonrepeating command number, ignores mismatched results, and requires
 exact byte counts and stable write or flush confirmation for success.
@@ -318,7 +322,9 @@ checks the storage effects through a file-backed attachment.
 `card.sh` checks reset and one inductive step for `management_step` in
 [Management.sv](Management.sv) against the generated [Wishbone slave](../../gateware/frame/rtl/management.py).
 The model checks the response edge, every resource and grant word, order,
-owner selection and the lock. A rejected transfer discards grant staging.
+owner selection and the lock. Only an accepted block install can enable
+writes. Retirement or cold reset returns the block mode to read-only.
+A rejected transfer discards grant staging without changing a live mode.
 Reads return only status and generation inputs. An error returns zero.
 
 The model takes map validity and attachment decisions as inputs. The

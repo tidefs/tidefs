@@ -42,7 +42,7 @@ def disconnect(peer, cli):
             stack.callback(stop, child)
             local.close()
             manager.settimeout(120)
-            if len(receive(manager, 68)) != 68:
+            if len(receive(manager, 69)) != 69:
                 _, errors = child.communicate(timeout=120)
                 sys.stderr.buffer.write(errors)
                 raise SystemExit(f'{kind}: no grant before disconnect')

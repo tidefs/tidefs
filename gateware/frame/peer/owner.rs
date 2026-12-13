@@ -40,7 +40,7 @@ fn main() -> std::io::Result<()> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     enum Export {
-        Volume,
+        Volume { read_only: bool },
         Filesystem { uid: u32, gid: u32 },
     }
     if std::env::args_os().len() != 1 {
@@ -69,11 +69,12 @@ fn main() -> std::io::Result<()> {
     grant(s.minimum_generation)?;
     let ready = |manager: &mut UnixStream, generation: u64, geometry: Option<Geometry>| {
         let admitted = grant(generation)?;
-        let mut reply = [0; 36];
+        let mut reply = [0; 37];
         reply[..8].copy_from_slice(&generation.to_le_bytes());
         if let Some(g) = geometry {
             reply[8..16].copy_from_slice(&(g.capacity / 512).to_le_bytes());
-            reply[16..].copy_from_slice(&g.serial);
+            reply[16..36].copy_from_slice(&g.serial);
+            reply[36] = u8::from(g.read_only);
         }
         manager.write_all(&reply)?;
         Ok(admitted)
@@ -96,8 +97,9 @@ fn main() -> std::io::Result<()> {
     // operation classes, independent of the lifetime of the attachment.
     let mut counts = [0u64; 5];
     let closed = match s.export {
-        Export::Volume => target.serve_volume(
+        Export::Volume { read_only } => target.serve_volume(
             link,
+            read_only,
             |geometry, generation| ready(&mut manager, generation, Some(geometry)),
             |op, _, _| counts[op as usize] += 1,
         )?,

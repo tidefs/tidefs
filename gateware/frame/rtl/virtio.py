@@ -86,8 +86,13 @@ class VirtioFunction(LiteXModule):
         features, platform = Signal(32), Signal(32)
         # Bound segment count and size. FLUSH is optional:
         # the service still owes stable writes when the driver declines it.
-        offered = 0x206 if block else 0
-        required = 6 if block else 0
+        # Access belongs to the installed grant, not the driver's feature mask.
+        if block:
+            self.read_only = Signal()
+            required = Mux(self.read_only, C(0x26, 32), C(6, 32))
+            offered = required | 0x200
+        else:
+            required = offered = C(0, 32)
         address, data = self.address, self.data
         lo = data[:16]
         self.bound = Signal()
@@ -97,7 +102,7 @@ class VirtioFunction(LiteXModule):
         self.comb += [
             ctrl.status_write.eq(write & (address == 0x14) & (self.enable == 1)),
             ctrl.value.eq(data[:8]),
-            ctrl.supported.eq((platform == PLATFORM) & ((features & ~C(offered, 32)) == 0) &
+            ctrl.supported.eq((platform == PLATFORM) & ((features & ~offered) == 0) &
                               ((features & required) == required)),
             ctrl.read_isr.eq(self.valid & ~self.write & (address == 0x200) & self.enable[0]),
             self.irq.eq(ctrl.isr != 0), self.reset_done.eq(ctrl.clear & ~ctrl.cold_reset),
@@ -218,7 +223,8 @@ class VirtioCard(LiteXModule):
         self.file_owner = file = Attachment()
         self.file_link = files = FileLink(self.cold_reset | file.install, *services)
         self.comb += [fs.storage_fault.eq(files.fenced), blk.storage_fault.eq(0)]
-        self.volume = volume = BlockService(blk.queues[0], blk.sectors, self.flush_negotiated, net.install)
+        self.volume = volume = BlockService(
+            blk.queues[0], blk.sectors, blk.read_only, self.flush_negotiated, net.install)
         self.staging = staging = StagedVolume(volume)
         self.link = link = StorageLink(b'TIDEBLK1')
         link.connect_volume(volume, staging, self.flush_negotiated)

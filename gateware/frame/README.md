@@ -339,7 +339,11 @@ Look for `PASSED identical terminal write retries on both MACs`.
   changes only the requested bytes and publishes the volume before replying.
   The [sector model](../../proofs/guest-queue/SectorWindow.v) assumes one
   exclusive writer. The board checks write extents and the initial write,
-  flush and read sequence. The guest compares all 128 KiB on reopen.
+  flush and read sequence. Before the next attachment the manager runs
+  `tidefsctl volume set cardblk/disk access.readonly=on` on the exported
+  member. A stale writer must fail before grant. Linux checks `BLKROGET`,
+  attempts a direct write and compares all 128 KiB. The read-only session
+  must leave the generation, member digest and modification time unchanged.
 - Filesystem exports `cardfs/home` as `tidefs`. Linux creates a directory
   and file, writes 8,193 bytes, renames the open file, adds and removes a
   hard link and deletes a second inode to exercise the priority queue.
@@ -364,8 +368,8 @@ substitutes an older clean copy of the same Pool and filesystem. A new
 worker must refuse that generation before offering a grant. Another worker
 then serves the current copy. The guest checks the surviving name,
 mode, link count, size, missing temporary name and both payloads. Neither
-replacement may dispatch a write. Both mounts must finish `DESTROY`. The board must report
-that both MACs drained. A dropped connection without that confirmation
+replacement may dispatch a write. Both mounts must finish `DESTROY`.
+The board must report that both MACs drained. A dropped connection without that confirmation
 is an error. Expect `PASSED Linux` from both owners and the guest, and a
 zero exit status.
 
@@ -391,12 +395,14 @@ allocate session numbers or expose a management command.
    without a vnet header. Only this owner may use the descriptors.
 2. Set `Target` to the admitted Pool UUID, roster, lock and metadata
    directories, dataset path and ID, and minimum generation. Use the same
-   import lock directory as other owners. `serve_volume` requires an
-   exclusive writable 4 KiB volume. `serve_filesystem` takes a root
+   import lock directory as other owners. `serve_volume` requires a 4 KiB
+   volume and an expected `read_only` value. The worker checks the effective
+   property before and after opening the serving view. A read-only session
+   doesn't activate writer labels. `serve_filesystem` takes a root
    authentication key and a fixed local UID and GID. Each call owns one
    standalone Pool import for one session. These aren't clustered exports.
 3. In `ready`, use the checked generation and, for block, the exact
-   capacity and serial. [Program the card](#provision-the-card-from-litex)
+   capacity, serial and access mode. [Program the card](#provision-the-card-from-litex)
    over a trusted path. Return the matching `Grant` with a fresh key,
    session, attachment and distinct unicast addresses. Never transmit
    grant material on the storage link. The test passes it through a local
@@ -421,9 +427,10 @@ to stderr. The [test manager](linux/storage.py) shows the startup sequence:
   filesystem, its 32-byte root authentication key. Prepare the metadata
   directory under `/run/tidefs/pools` using the lowercase Pool UUID without
   dashes. Never pass the root key to the card.
-- Wait for a 36-byte ready record: two little-endian 64-bit values for
-  generation and sector count, then the 20-byte serial. The filesystem
-  leaves the last 28 bytes zero. Only then can the manager install the grant.
+- Wait for a 37-byte ready record: two little-endian 64-bit values for
+  generation and sector count, the 20-byte serial and a byte for read-only
+  block access (1 for read-only, 0 for writable). The filesystem leaves the
+  last 29 bytes zero. Only then can the manager install the grant.
 - After `D`, read six little-endian 64-bit values: closing generation and
   five dispatch counts. Block counts reads, writes and flushes followed by
   two zeros. File counts successful `WRITE`, `FSYNC`, `FSYNCDIR`, `SYNCFS`
@@ -439,13 +446,20 @@ parser or durable session allocation.
 ### Execute a block request
 
 [BlockService](rtl/block.py) handles one operation at a time for an
-exclusive writable attachment. [Program the capacity and serial](#provision-the-card-from-litex)
+exclusive volume pin. [Program the capacity and serial](#provision-the-card-from-litex)
 from the same attachment before enabling the function. The card returns the
 20-byte serial locally. It checks lengths, direction, capacity, and the
 negotiated flush policy before issuing a storage command. Invalid requests
 return an error status. Invalid descriptor chains fence the function.
 
-The card sends checked writes and flushes to the [storage peer](peer/src/block.rs).
+On a read-only grant the card offers and requires `VIRTIO_BLK_F_RO`.
+The [queue test](linux/contention.h) first omits the feature, then negotiates
+it and submits a valid OUT. The card must return `IOERR` without staging
+payload in DDR or sending a frame. The [storage peer](peer/src/block.rs)
+independently rejects writes before accepting the first sector. Read-only
+flush acknowledges no writes and never calls the backend's flush method.
+
+The card sends admitted writes and flushes to the storage peer.
 It accepts read sectors into DDR only after authentication. It publishes
 read data only after the whole request passes the DDR check. A timeout
 can mean that a write committed and the reply was lost.
@@ -559,7 +573,7 @@ queues share one grant. Select one column for the entire transaction.
 | Operation | Block word | File word |
 | --- | --- | --- |
 | Write session, generation and key, in that order | 32–43 | 48–59 |
-| Write 1 to install | 44 | 60 |
+| Install | 44: write 1 for writable or 2 for read-only | 60: write 1 |
 | Write 1 to retire | 45 | 61 |
 | Read accepted generation, low then high, while drained | 46–47 | 62–63 |
 
@@ -567,6 +581,8 @@ Read word 31 for status. Bit 0 indicates lock. Bits 1–2 indicate bound,
 3–4 fenced, 5–6 synchronized DMA quarantine, and 7–8 online. Block comes
 first in each pair. A status read doesn't change the pending sequence.
 Writing zero to word 31 discards any pending sequence, not a live grant.
+A block driver reset doesn't change the mode. To switch modes without
+changing the serial or capacity, retire the grant and install a new one.
 
 For the first grant after lock, start at step 3. To replace one session:
 

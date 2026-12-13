@@ -6,7 +6,7 @@
 static void configure(Board &b, bool file, unsigned epoch) {
     auto wr = [&](unsigned at, unsigned n, unsigned value) { b.bar(file, true, at, n, value); };
     wr(20, 1, 1); wr(20, 1, 3);
-    wr(12, 4, file ? 0 : 6); wr(8, 4, 1); wr(12, 4, 19); wr(20, 1, 11);
+    wr(12, 4, file ? 0 : b.net.read_only ? 0x26 : 6); wr(8, 4, 1); wr(12, 4, 19); wr(20, 1, 11);
     for (unsigned q = 0; q <= unsigned(file); ++q) {
         constexpr unsigned bytes = 8192;
         unsigned offset = q * 16384, base = Endpoint::first + offset;
@@ -77,6 +77,32 @@ static void disconnect(Board &b) {
     cerr << "PASSED independent MAC drain after link loss and function reset" << endl;
 }
 
+// A driver must acknowledge RO, but the queue must enforce it even for
+// a driver that negotiates correctly and posts an otherwise valid OUT.
+static void reject_write(Board &b) {
+    b.net.read_only = true;
+    b.power_on(512);
+    auto wr = [&](unsigned at, unsigned n, unsigned value) { b.bar(false, true, at, n, value); };
+    require(b.bar(false, false, 4, 4, 0) == 0x226, "missing RO feature");
+    wr(20, 1, 1); wr(20, 1, 3);
+    wr(12, 4, 6); wr(8, 4, 1); wr(12, 4, 19); wr(20, 1, 11);
+    require(b.bar(false, false, 20, 1, 0) == 3, "ignored missing RO negotiation");
+    wr(20, 1, 0);
+    require(!b.bar(false, false, 20, 1, 0), "reset before RO retry");
+    b.block.put(4, 2, 0x404); // mask INTx, keep bus mastering enabled
+    configure(b, false, 4);
+    wr(0x100, 2, 0);
+    for (unsigned n = 0; n < 30000 && !b.c.blk_irq; ++n) b.tick();
+    auto *ram = b.block.ram;
+    require(b.c.blk_irq && ram[2048] == 1 && ram[514] == 1 && ram[520] == 1,
+            "missing read-only IOERR completion");
+    require(!b.net.packets && b.net.request.empty() && !b.volume.stores && !b.c.net_fenced,
+            "read-only OUT reached storage");
+    wr(20, 1, 0);
+    b.net.read_only = false;
+    cerr << "PASSED read-only negotiation and local OUT refusal without DDR or TX" << endl;
+}
+
 static void contention() {
     Board b;
     for (Endpoint *e : {&b.block, &b.fs}) {
@@ -87,7 +113,9 @@ static void contention() {
         e->put(4, 2, 4); // bus master
     }
     auto &c = b.c;
+    reject_write(b);
     b.power_on(512);
+    b.block.put(4, 2, 4);
     auto &v = b.volume, &h = b.hip, &f = b.ordinary;
     // Reset each function during write demand while its neighbour keeps
     // running. Then make all three drain a burst across a bank boundary.

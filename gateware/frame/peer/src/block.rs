@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::{io, wide, word, Cache, Frame, Grant, Response, HEADER, SECTOR, TAG};
 use tidefs_guest_ring::{Reply, Request};
-use tidefs_guest_volume::{stable_request, StableIo};
+use tidefs_guest_volume::{mediated_request, StableIo};
 
 /// Exclusive pin. `write_at` includes publication, even without FLUSH.
 pub trait Volume: StableIo {
+    fn read_only(&self) -> bool;
     fn capacity(&self) -> u64;
     fn generation(&self) -> u64;
 }
@@ -86,6 +87,11 @@ impl Block {
         let part = u16::from_le_bytes(body[60..62].try_into().unwrap()) as usize;
         let op = body[62];
         let flush = body[63] == 4;
+        let read_only = disk.read_only();
+        if read_only && op == 1 {
+            // Fail before buffering or acknowledging even the first sector.
+            return Err(io::Error::other("write on a read-only attachment"));
+        }
         let count = length / SECTOR;
         let valid = match op {
             0 | 1 => {
@@ -136,13 +142,18 @@ impl Block {
                 input: std::mem::take(&mut self.data),
                 output_len: if op == 0 { length } else { 0 },
             };
-            let Reply::Ok(data) =
-                stable_request(request, disk.capacity(), self.serial, flush, disk)
-            else {
+            let Reply::Ok(data) = mediated_request(
+                request,
+                disk.capacity(),
+                self.serial,
+                flush,
+                !read_only,
+                disk,
+            ) else {
                 return Err(io::Error::other("volume operation failed"));
             };
             if disk.generation() < self.grant.generation
-                || (op == 0 && disk.generation() != self.grant.generation)
+                || ((read_only || op == 0) && disk.generation() != self.grant.generation)
             {
                 return Err(io::Error::other("invalid volume publication"));
             }
@@ -157,5 +168,70 @@ impl Block {
         }
         self.cache.sign(&self.grant);
         Ok(operation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct ReadOnly;
+    impl Volume for ReadOnly {
+        fn read_only(&self) -> bool {
+            true
+        }
+        fn capacity(&self) -> u64 {
+            4096
+        }
+        fn generation(&self) -> u64 {
+            1
+        }
+    }
+    impl StableIo for ReadOnly {
+        fn read_at(&mut self, _: u64, _: usize) -> io::Result<Vec<u8>> {
+            unreachable!()
+        }
+        fn write_at(&mut self, _: u64, _: &[u8]) -> io::Result<()> {
+            panic!("read-only write")
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            panic!("read-only publication")
+        }
+    }
+
+    #[test]
+    fn read_only_flush_and_write_refusal() {
+        let card = [2, 0, 0, 0, 0, 1];
+        let owner = [2, 0, 0, 0, 0, 2];
+        let key = [7; 32];
+        let serial = [9; 20];
+        let mut block = Block::new(Grant::new(card, owner, 1, 1, 1, key).unwrap(), serial);
+        let mut packet = [0u8; HEADER + SECTOR + TAG];
+        packet[..6].copy_from_slice(&owner);
+        packet[6..12].copy_from_slice(&card);
+        packet[12..16].copy_from_slice(&[0x88, 0xb5, 1, 1]);
+        packet[16..24].copy_from_slice(b"TIDEBLK1");
+        for offset in [24, 32, 40, 96] {
+            packet[offset] = 1;
+        }
+        packet[104..124].copy_from_slice(&serial);
+        packet[62] = 2;
+        packet[63] = 4;
+        let tag = blake3::keyed_hash(&key, &packet[..HEADER]);
+        packet[HEADER..HEADER + TAG].copy_from_slice(tag.as_bytes());
+        let reply = block
+            .exchange(&mut ReadOnly, &packet[..HEADER + TAG])
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.operation, Some((2, 0, 0)));
+        assert_ne!(reply.bytes[63] & 2, 0);
+        packet[40] = 2;
+        packet[62] = 1;
+        packet[56..60].copy_from_slice(&1024u32.to_le_bytes());
+        let tag = blake3::keyed_hash(&key, &packet[..HEADER + SECTOR]);
+        packet[HEADER + SECTOR..].copy_from_slice(tag.as_bytes());
+        assert!(block.exchange(&mut ReadOnly, &packet).is_err());
+        assert!(block.data.is_empty() && !block.drained());
+        assert!(block.exchange(&mut ReadOnly, &packet).is_err());
     }
 }

@@ -42,8 +42,25 @@ int main(int argc, char **argv) {
     CHECK(getppid() == 1 && getpid() != 1);
     int readback = argc == 2 && !strcmp(argv[1], "readback");
     CHECK(argc == 1 || readback);
-    int disk = open("/dev/vda", O_RDWR | O_DIRECT);
+    int disk = open("/dev/vda", (readback ? O_RDONLY : O_RDWR) | O_DIRECT);
     CHECK(disk >= 0);
+    int ro = -1;
+    CHECK(ioctl(disk, BLKROGET, &ro) == 0 && ro == readback);
+    if (readback) {
+        // Linux can defer refusal until the first write to the block device.
+        int writer = open("/dev/vda", O_RDWR | O_DIRECT);
+        if (writer >= 0) {
+            memset(page, 0x37, sizeof page);
+            CHECK(pwrite(writer, page, sizeof page, 4096) == -1);
+            CHECK(errno == EROFS || errno == EACCES || errno == EPERM ||
+                  errno == EIO || errno == EOPNOTSUPP);
+            CHECK(close(writer) == 0);
+            puts("Linux: read-only virtio-blk refused direct write");
+        } else {
+            CHECK(errno == EROFS || errno == EACCES || errno == EPERM);
+            puts("Linux: read-only virtio-blk refused writable open");
+        }
+    }
     CHECK(ioctl(disk, BLKGETSIZE64, &bytes) == 0 && bytes == 128 * 1024);
     for (unsigned i = 0; i < sizeof page; ++i) page[i] = i * 37 + 13;
     if (!readback) {

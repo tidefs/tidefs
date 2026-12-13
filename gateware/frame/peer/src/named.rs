@@ -32,6 +32,7 @@ pub struct Target<'a> {
 /// Delivered to local management only after checking the actual pin.
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub struct Geometry {
+    pub read_only: bool,
     pub capacity: u64,
     pub serial: [u8; 20],
 }
@@ -46,6 +47,9 @@ struct Disk {
 }
 
 impl Volume for Disk {
+    fn read_only(&self) -> bool {
+        self.volume.export_read_only()
+    }
     fn capacity(&self) -> u64 {
         self.volume.geometry().capacity_bytes
     }
@@ -73,7 +77,7 @@ impl StableIo for Disk {
     fn write_at(&mut self, at: u64, data: &[u8]) -> io::Result<()> {
         let first = at / BLOCK as u64;
         let skip = at as usize % BLOCK;
-        // stable_request has checked the whole sector range. The private
+        // mediated_request has checked the whole sector range. The private
         // export pin excludes another writer between the read and publish.
         let mut window;
         let payload = if skip == 0 && data.len() % BLOCK == 0 {
@@ -123,11 +127,10 @@ impl Target<'_> {
         self.check(&runtime)?;
         let volume = runtime.open_volume_export(self.name).map_err(error)?;
         if volume.dataset_id().as_bytes() != &self.dataset
-            || volume.export_read_only()
             || volume.geometry().block_size_bytes != BLOCK as u32
             || linux_block_sectors(volume.geometry().capacity_bytes).is_none()
         {
-            return Err(error("expected a writable 4 KiB volume"));
+            return Err(error("expected a 4 KiB volume"));
         }
         Ok(Disk { volume, runtime })
     }
@@ -137,6 +140,7 @@ impl Target<'_> {
     pub fn serve_volume(
         &self,
         link: Link<'_>,
+        read_only: bool,
         ready: impl FnOnce(Geometry, u64) -> io::Result<Grant>,
         mut observe: impl FnMut(u8, u64, usize),
     ) -> io::Result<u64> {
@@ -144,16 +148,36 @@ impl Target<'_> {
             .map_err(error)?;
         let result = (|| {
             let probe = self.disk(&mut owner, AdmittedPoolOpen::VolumeProbe)?;
+            if probe.read_only() != read_only {
+                return Err(error("wrong volume access mode"));
+            }
             let capacity = probe.capacity();
             let floor = probe.generation();
             drop(probe);
-            let mut disk = self.disk(&mut owner, AdmittedPoolOpen::Writable)?;
-            if disk.capacity() != capacity || disk.generation() < floor {
+            let view = if read_only {
+                AdmittedPoolOpen::ReadOnly
+            } else {
+                AdmittedPoolOpen::Writable
+            };
+            let mut disk = self.disk(&mut owner, view)?;
+            if disk.read_only() != read_only
+                || disk.capacity() != capacity
+                || disk.generation() < floor
+            {
                 return Err(error("volume changed during open"));
             }
-            owner.activate_admitted_labels().map_err(error)?;
+            if !read_only {
+                owner.activate_admitted_labels().map_err(error)?;
+            }
             let serial = volume_serial(self.pool, DatasetId(self.dataset));
-            let grant = ready(Geometry { capacity, serial }, disk.generation())?;
+            let grant = ready(
+                Geometry {
+                    read_only,
+                    capacity,
+                    serial,
+                },
+                disk.generation(),
+            )?;
             if grant.generation != disk.generation() {
                 return Err(error("wrong volume grant"));
             }

@@ -49609,12 +49609,21 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: expose read-only volumes on virtio-blk.**
-The named card owner refuses read-only volumes. In `gateware/frame` carry
-the admitted mode through the storage worker and the LiteX device. Check
-that Linux sees a read-only disk, reads committed data and cannot change
-it. Cover write refusal at both boundaries, preserve writable service and
-keep virtio-fs available. Don't change the software guest commands.
+**Taken — FPGA gateware maintainer: expose read-only filesystems on virtio-fs.**
+The named card worker doesn't yet accept a read-only mount request. In
+`gateware/frame`, carry that restriction through the existing TideFS mount
+path. Exercise readback and failed mutations from a writable Linux guest
+mount. Respect inherited read-only access and keep the block function live.
+Don't change the software guest commands.
+
+The [block function](../gateware/frame/README.md#execute-a-block-request)
+now takes the access mode from each installed grant. On rebind after
+`access.readonly=on`, Linux couldn't overwrite the volume and read all
+128 KiB back. The Pool member was unchanged. The card refused an OUT
+despite successful RO negotiation and the owner separately refused a
+write before acknowledging a sector. [Management](../proofs/guest-queue/Management.sv)
+and [request](../proofs/guest-queue/BlockService.sv) checks cover the
+mode latch and planner, not the manager or the physical card.
 
 The [Linux boot](../gateware/frame/README.md#boot-linux-against-the-litex-card)
 now uses `tidefsctl` for both Pools and named datasets. Each driver rebind

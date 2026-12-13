@@ -27,7 +27,7 @@ struct Mac {
     int ethernet = -1, manager = -1;
     array<uint32_t, 8> key{};
     vector<uint8_t> lost, saved;
-    bool writing = false, retried = false;
+    bool writing = false, retried = false, read_only = false;
     deque<vector<uint8_t>> sent;
     unsigned withheld = 0;
     uint64_t sync_id = 0;
@@ -43,8 +43,8 @@ struct Mac {
 
     void grant(bool files, uint64_t &generation, uint64_t &sectors, array<uint32_t, 5> &serial,
                bool initial) {
-        // Test harness only: little-endian generation, sectors, serial, session key.
-        uint8_t bytes[68];
+        // Test harness only: little-endian generation, sectors, serial, mode, session key.
+        uint8_t bytes[69];
         for (size_t i = 0; i < sizeof bytes;) {
             auto n = read(manager, bytes+i, sizeof bytes-i);
             require(n > 0, "lost management grant");
@@ -61,8 +61,10 @@ struct Mac {
             sectors = size;
             memcpy(serial.data(), bytes+16, 20);
         }
-        require(memcmp(key.data(), bytes+36, 32), "reused session key");
-        memcpy(key.data(), bytes+36, 32);
+        require(bytes[36] <= 1 && (!files || !bytes[36]), "bad access mode");
+        read_only = bytes[36];
+        require(memcmp(key.data(), bytes+37, 32), "reused session key");
+        memcpy(key.data(), bytes+37, 32);
     }
     void drain() const {
         require(drained() && retried && lost.empty(), "missing MAC retry or unfinished handback");
@@ -301,7 +303,7 @@ struct Board {
         program(start+2, generation[files]); program(start+3, generation[files] >> 32);
         auto &port = files ? file : net;
         for (int i = 0; i < 8; ++i) program(start+4+i, port.manager < 0 ? 1 : port.key[i]);
-        program(start+12, 1);
+        program(start+12, port.read_only ? 2 : 1);
         uint64_t seen = read_word(start+14);
         seen |= uint64_t(read_word(start+15)) << 32;
         require((read_word(31) & (2u << files)) && seen == generation[files] &&
@@ -309,6 +311,7 @@ struct Board {
         (files ? c.file_online : c.net_online) = 1;
     }
     void power_on(uint32_t timeout = 32768) {
+        c.net_online = c.file_online = 0;
         c.bar_reply_ready = 1;
         c.net_tx_reset = c.net_rx_reset = c.file_tx_reset = c.file_rx_reset = c.cold_reset = c.pcie_reset = 1;
         for (int level : {0, 1, 0}) {

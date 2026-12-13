@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Test manager for one MAC. Only tidefsctl creates the backing objects."""
 
+import hashlib
 import json
 import os
 import select
@@ -55,7 +56,7 @@ def provision(cli, directory, files):
                      name=name, dataset=list(UUID(dataset['id']).bytes), minimum_generation=1,
                      card=[2, 0, 0, 0, 0, base], owner=[2, 0, 0, 0, 0, base + 1],
                      attachment=0x42 + files,
-                     export={'Filesystem': dict(uid=0, gid=0)} if files else 'Volume')
+                     export={'Filesystem': dict(uid=0, gid=0)} if files else {'Volume': dict(read_only=False)})
     # Both admission probes need the supervisor's runtime directory before
     # writable activation. Never reuse another test's metadata directory.
     runtime = Path('/run/tidefs/pools') / UUID(label['pool_guid']).hex
@@ -93,6 +94,11 @@ def refusal(child, errors, expected):
         raise SystemExit('wrong owner refusal')
 
 
+def member_state(member):
+    with member.open('rb') as disk:
+        return member.stat().st_mtime_ns, hashlib.file_digest(disk, 'sha256').digest()
+
+
 def manage(peer, cli, directory, kind):
     files = kind == 'file'
     selection, root, member = provision(cli, directory, files)
@@ -102,6 +108,19 @@ def manage(peer, cli, directory, kind):
     counts = [0] * 5
     with socket.socket(fileno=1) as board:
         for session in (1, 2):
+            read_only = not files and session == 2
+            if read_only:
+                # No worker holds the Pool while the operator changes access.
+                command = [cli, 'volume', 'set', 'cardblk/disk', 'access.readonly=on',
+                           '--json', '--devices', member]
+                result = json.loads(sp.check_output(command, stdin=sp.DEVNULL, timeout=120,
+                                                    env=dict(os.environ, TMPDIR=str(directory))))
+                require(result['ok'], 'failed to make volume read-only')
+                before = member_state(member)
+                with worker(peer, selection, root, session) as (child, control, _, errors):
+                    require(not control.recv(1), 'granted a stale writer')
+                    refusal(child, errors, b'wrong volume access mode')
+                selection['export']['Volume']['read_only'] = True
             if files and session == 2:
                 # The previous worker is gone. Keep both identities, but
                 # substitute the pre-write member at exactly the same path.
@@ -114,14 +133,14 @@ def manage(peer, cli, directory, kind):
                 current.replace(member)
                 print('PASSED pre-write filesystem refused before grant', file=sys.stderr)
             with worker(peer, selection, root, session) as (child, control, key, errors):
-                ready = receive(control, 36)
-                if len(ready) != 36:
+                ready = receive(control, 37)
+                if len(ready) != 37:
                     child.wait(timeout=120)
                     errors.seek(0)
                     sys.stderr.buffer.write(errors.read())
                     raise SystemExit('missing ready record')
                 opened, sectors = struct.unpack_from('<QQ', ready)
-                require(opened >= selection['minimum_generation'] and
+                require(ready[36] == read_only and opened >= selection['minimum_generation'] and
                         sectors == (0 if files else 256), 'bad attachment')
                 board.sendall(ready + key)
                 # Worker EOF or output before D is a failure, never a new grant.
@@ -143,6 +162,10 @@ def manage(peer, cli, directory, kind):
                 writes = ops[0 if files else 1]
                 require(session == 1 or writes == 0, 'replacement replayed a write')
                 counts = [a + b for a, b in zip(counts, ops)]
+                if read_only:
+                    require(opened == closed and before == member_state(member),
+                            'read-only service changed the Pool')
+                    print('PASSED stale writer refused, read-only member unchanged', file=sys.stderr)
                 selection['minimum_generation'] = closed
             print(f'{kind} worker {child.pid}: session {session} generation {opened} -> {closed}, '
                   f'writes {writes}', file=sys.stderr)

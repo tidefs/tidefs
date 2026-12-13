@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-"""One exclusive, stable-on-write volume behind the virtio-blk ring."""
+"""One read-only or stable-on-write volume behind the virtio-blk ring."""
 
 from litex.gen import LiteXModule
 from migen import C, Cat, If, Mux, Signal
@@ -16,7 +16,7 @@ class BlockPlan(LiteXModule):
     def __init__(self):
         self.kind, self.sector, self.sectors = Signal(32), Signal(64), Signal(64)
         self.input_len, self.output_len = Signal(18), Signal(18)
-        self.flush_negotiated, self.action = Signal(), Signal(3)
+        self.read_only, self.flush_negotiated, self.action = Signal(), Signal(), Signal(3)
         write = self.kind == 1
         size = Mux(write, self.input_len, self.output_len)
         # Sector arithmetic avoids a 73-bit byte offset. Keep the final carry.
@@ -27,7 +27,7 @@ class BlockPlan(LiteXModule):
         self.comb += If(self.kind == 0,
             self.action.eq(Mux(fits & (self.input_len == 0), READ, IO_ERROR))
         ).Elif(write,
-            self.action.eq(Mux(fits & (self.output_len == 0), WRITE, IO_ERROR))
+            self.action.eq(Mux(~self.read_only & fits & (self.output_len == 0), WRITE, IO_ERROR))
         ).Elif((self.kind == 4) & self.flush_negotiated,
             self.action.eq(Mux(empty & (self.output_len == 0), FLUSH, IO_ERROR))
         ).Elif(self.kind == 8,
@@ -99,7 +99,7 @@ class BlockControl(LiteXModule):
 class BlockService(LiteXModule):
     """The queue strips the status byte and delivers a complete header first."""
 
-    def __init__(self, q, sectors, flush_negotiated, install):
+    def __init__(self, q, sectors, read_only, flush_negotiated, install):
         self.plan = plan = BlockPlan()
         self.control = ctrl = BlockControl()
         self.serial = Signal(160)
@@ -111,7 +111,7 @@ class BlockService(LiteXModule):
         self.comb += [
             plan.kind.eq(q.request_data[:32]), plan.sector.eq(q.request_data[64:]),
             plan.input_len.eq(q.input_bytes - 16), plan.output_len.eq(q.capacity),
-            plan.sectors.eq(sectors), plan.flush_negotiated.eq(flush_negotiated),
+            plan.sectors.eq(sectors), plan.read_only.eq(read_only), plan.flush_negotiated.eq(flush_negotiated),
             ctrl.action.eq(plan.action), ctrl.input_len.eq(plan.input_len),
             ctrl.output_len.eq(plan.output_len), ctrl.cold_reset.eq(q.cold_reset | install),
             ctrl.cancel.eq(q.service_flush), q.service_idle.eq(ctrl.idle),

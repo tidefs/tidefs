@@ -15,6 +15,7 @@ class Management(LiteXModule):
         self.resources, self.grant, self.cursor = Signal(30*32), Signal(12*32), Signal(6)
         self.status, self.net_generation, self.file_generation = Signal(8), Signal(64), Signal(64)
         self.net_load, self.file_load, self.net_retire, self.file_retire = (Signal() for _ in range(4))
+        self.net_read_only = Signal(reset=1)
         self.net_installed, self.file_installed = Signal(), Signal()
         self.net_removed, self.file_removed = Signal(), Signal()
 
@@ -30,9 +31,10 @@ class Management(LiteXModule):
         cancel = write & (addr == 31) & (bus.dat_w == 0)
         stage = write & locked & addr[5] & (addr[:4] < 12) & Mux(cursor == 0, addr[:4] == 0, addr == cursor)
         command = write & locked & (bus.dat_w == 1)
+        read_only = write & locked & (bus.dat_w == 2)
         read = full & ~bus.we & ((addr == 31) | (addr[5] & (addr[:4] >= 14)))
         self.comb += [
-            self.net_load.eq(command & (addr == 44) & (cursor == 44)),
+            self.net_load.eq((command | read_only) & (addr == 44) & (cursor == 44)),
             self.file_load.eq(command & (addr == 60) & (cursor == 60)),
             self.net_retire.eq(command & (addr == 45) & (cursor == 0)),
             self.file_retire.eq(command & (addr == 61) & (cursor == 0)),
@@ -48,6 +50,8 @@ class Management(LiteXModule):
         ]
         self.sync += [
             self.waiting.eq(request & ~self.waiting),
+            If(self.cold_reset | (self.net_retire & self.net_removed), self.net_read_only.eq(1))
+                .Elif(self.net_load & self.net_installed, self.net_read_only.eq(read_only)),
             If(self.cold_reset, locked.eq(0)).Elif(seal, locked.eq(1)),
             If(self.cold_reset, cursor.eq(0)).Elif(boot | stage, cursor.eq(addr + 1))
                 .Elif(fire & ~read, cursor.eq(0)),
@@ -67,7 +71,7 @@ class Management(LiteXModule):
 
         self.comb += [
             region.eq(words(0)[:9]), sectors.eq(Mux(self.locked, words(1, 2), 0)),
-            serial.eq(words(3, 5)),
+            serial.eq(words(3, 5)), blk.read_only.eq(self.net_read_only),
             self.status.eq(Cat(net.bound, file.bound, net_fenced, file_fenced,
                                blk.quarantine, fs.quarantine, net.online, file.online)),
         ]

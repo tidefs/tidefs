@@ -14,6 +14,9 @@ pub(super) struct Member<'a> {
     pub generation: u64,
 }
 impl Volume for Member<'_> {
+    fn read_only(&self) -> bool {
+        false
+    }
     fn capacity(&self) -> u64 {
         self.volume.capacity()
     }

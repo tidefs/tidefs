@@ -598,6 +598,30 @@ survive its own restart. Keep setup and teardown off the data path and
 retain at most one live owner per link, not a server per request. Expect
 startup and import cost on each handoff, not on ordinary packets.
 
+### Admit a read-only named volume
+
+The Pool decides whether the named export is writable. Require the manager's
+selection to agree with the probe before opening the serving view. Check
+the pin again before readiness. A read-only probe selects a read-only open,
+never writer activation. Even an authenticated block write on this link
+must fail before accepting payload or acknowledging a sector. Apply the
+same read-only policy as the software guest; flush has no dirty data.
+
+Capacity and serial stay fixed. Access can change only on a fresh block
+grant, after detach, never by changing driver features or a guest reset.
+Install a single mode bit with the grant: write 1 for writable or 2 for
+read-only to management word 44. Reject other values. Changing a file
+grant cannot change this bit. Offer and require `VIRTIO_BLK_F_RO` on a
+read-only grant. Reject every OUT with IOERR, consuming its descriptors
+without starting a storage command. Retain the normal read and ID paths.
+Use the pinned mode without another catalog lookup or round trip per read.
+
+Exercise a driver replacement with the same serialized disk after the
+operator sets `access.readonly=on`. Compare the complete member before
+and after read-only service. Separately post an OUT below the driver and
+try a write at the peer boundary. A guest `BLKROGET` check alone tests
+neither. Keep the mounted file device available throughout the switch.
+
 ### Stage a block payload before release
 
 At `149b51cbc` the storage test holds a whole read result on behalf of
