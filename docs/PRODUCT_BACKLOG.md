@@ -19441,6 +19441,13 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, measure warm mounted payload reads against OpenZFS.**
+Compare repeated reads of two interior pages through one buffered local
+FUSE handle and a same-guest OpenZFS filesystem. Separate warm application
+reads from reads after dropping clean file pages. Check exact data and
+owner counters to identify the next read-path fix. This excludes ublk,
+source-tree extraction, allocation accounting and release qualification.
+
 **A mounted read can span two adjacent windows.** In the
 [mounted check](../validation/mounted-ram-admission/README.md), a single
 8 KiB read across two warm pages hit instead of missing as it did on
