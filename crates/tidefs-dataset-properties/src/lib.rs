@@ -1339,6 +1339,43 @@ pub fn validate_set(
     def: &PropertyDefinitionV1,
     current_set: &PropertySet,
 ) -> Result<(), ValidationError> {
+    validate_set_value(property_key, proposed_value, def)?;
+
+    // Cross-property constraints.
+    for constraint in &def.cross_constraints {
+        let depends_on_key = &constraint.property_name;
+        let dep_value = if depends_on_key == property_key {
+            proposed_value
+        } else if let Some(entry) = current_set.get(depends_on_key) {
+            &entry.value
+        } else {
+            &PropertyValue::None
+        };
+
+        let satisfied = match constraint.requirement {
+            CrossPropertyRequirement::MustNotBe(ref disc) => !discriminant_matches(dep_value, disc),
+            CrossPropertyRequirement::MustEqual(ref disc) => discriminant_matches(dep_value, disc),
+        };
+
+        if !satisfied {
+            return Err(ValidationError::CrossProperty {
+                property: property_key.clone(),
+                depends_on: depends_on_key.clone(),
+                message: constraint.error_message,
+            });
+        }
+    }
+
+    Ok(())
+}
+
+/// Validate an assignment's type and range without loading current properties.
+/// Call [`validate_set`] before applying the assignment to a property set.
+pub fn validate_set_value(
+    property_key: &PropertyKey,
+    proposed_value: &PropertyValue,
+    def: &PropertyDefinitionV1,
+) -> Result<(), ValidationError> {
     // Type check (skip for None — it means "clear override").
     if proposed_value.is_some() {
         let actual_type = proposed_value.property_type();
@@ -1371,31 +1408,6 @@ pub fn validate_set(
                     max,
                 });
             }
-        }
-    }
-
-    // Cross-property constraints.
-    for constraint in &def.cross_constraints {
-        let depends_on_key = &constraint.property_name;
-        let dep_value = if depends_on_key == property_key {
-            proposed_value
-        } else if let Some(entry) = current_set.get(depends_on_key) {
-            &entry.value
-        } else {
-            &PropertyValue::None
-        };
-
-        let satisfied = match constraint.requirement {
-            CrossPropertyRequirement::MustNotBe(ref disc) => !discriminant_matches(dep_value, disc),
-            CrossPropertyRequirement::MustEqual(ref disc) => discriminant_matches(dep_value, disc),
-        };
-
-        if !satisfied {
-            return Err(ValidationError::CrossProperty {
-                property: property_key.clone(),
-                depends_on: depends_on_key.clone(),
-                message: constraint.error_message,
-            });
         }
     }
 

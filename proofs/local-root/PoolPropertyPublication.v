@@ -60,3 +60,16 @@ End Publication.
 Print Assumptions refusal_does_not_expose_or_carry_candidate.
 Print Assumptions success_installs_the_properties_for_later_writers.
 Print Assumptions uncertain_is_fenced_until_recovery.
+
+(* Writable open can itself recover or bootstrap a Pool. An assignment
+   rejected by checks that do not depend on Pool state must not reach it. *)
+Definition admit_open {Media : Type} (valid : bool) (open_write : Media -> Media)
+    (before : Media) : bool * Media :=
+  if valid then (true, open_write before) else (false, before).
+
+Theorem rejected_assignment_never_opens_writable {Media : Type}
+    (open_write : Media -> Media) before :
+  admit_open false open_write before = (false, before).
+Proof. reflexivity. Qed.
+
+Print Assumptions rejected_assignment_never_opens_writable.

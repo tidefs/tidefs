@@ -2048,18 +2048,6 @@ fn handle_pool_get(pool: &str, devices: Option<&[PathBuf]>, property: &str, json
 fn handle_pool_set(pool: &str, devices: Option<&[PathBuf]>, assignment: &str) {
     let _guard = super::authz::require_local_only("pool set");
 
-    let mut fs = open_pool_property_filesystem_with_live_args(
-        pool,
-        devices,
-        "set",
-        RecoveryPolicy::default(),
-        false,
-        super::live_owner::live_admin_args([(
-            "assignment",
-            LivePoolAdminArg::String(assignment.to_string()),
-        )]),
-    );
-
     let (prop_name, prop_val_str) = match assignment.split_once('=') {
         Some((k, v)) => (k.trim(), v.trim()),
         None => {
@@ -2093,6 +2081,25 @@ fn handle_pool_set(pool: &str, devices: Option<&[PathBuf]>, assignment: &str) {
     } else {
         tidefs_dataset_properties::PropertySet::parse_value_from_str(prop_val_str)
     };
+
+    // Writable offline open can recover metadata or create the root
+    // filesystem. Reject assignments independent of Pool state first.
+    if let Err(verr) = tidefs_dataset_properties::validate_set_value(&key, &value, def) {
+        eprintln!("tidefsctl pool set: validation failed: {verr}");
+        process::exit(1);
+    }
+
+    let mut fs = open_pool_property_filesystem_with_live_args(
+        pool,
+        devices,
+        "set",
+        RecoveryPolicy::default(),
+        false,
+        super::live_owner::live_admin_args([(
+            "assignment",
+            LivePoolAdminArg::String(assignment.to_string()),
+        )]),
+    );
 
     let existing = fs.pool_properties();
     if let Err(verr) = tidefs_dataset_properties::validate_set(&key, &value, def, existing) {
