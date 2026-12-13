@@ -1098,11 +1098,40 @@ fn offline_snapshot_list_reads_exported_members_without_activation() {
         assert!(text.contains("volume snapshot 'vol@vol-saved'"), "{text}");
         assert_eq!(text.contains("snapshot entry 'fs-saved'"), mixed, "{text}");
         assert_eq!(digest(), before);
+        let unused = work.path().join(format!("{suffix}-unused.img"));
+        File::create(&unused).unwrap().set_len(64 << 20).unwrap();
+        let unused_digest = || {
+            blake3::Hasher::new()
+                .update_reader(File::open(&unused).unwrap())
+                .unwrap()
+                .finalize()
+        };
+        let unused_before = unused_digest();
+        for extra_first in [false, true] {
+            let mut supplied = members.clone();
+            let position = if extra_first { 0 } else { supplied.len() };
+            supplied.insert(position, unused.clone());
+            let refused = ctl()
+                .args(["snapshot", "list", &pool.name, "--devices"])
+                .args(&supplied)
+                .output()
+                .unwrap();
+            assert_eq!(refused.status.code(), Some(1), "unused device: {refused:?}");
+            assert!(refused.stdout.is_empty(), "{refused:?}");
+            assert!(
+                String::from_utf8_lossy(&refused.stderr).contains("every supplied device"),
+                "{refused:?}"
+            );
+        }
+        assert_eq!(digest(), before);
+        assert_eq!(unused_digest(), unused_before);
         let labels = json(ctl()
             .args(["pool", "status", &pool.name, "--devices"])
             .args(&members));
         assert_eq!(labels["state"], "EXPORTED");
         let uuid = labels["pool_uuid"].as_str().unwrap().replace('-', "");
+        assert!(!Path::new("/run/tidefs/import").join(&uuid).exists());
+        assert_eq!(success(list().output().unwrap()), text.as_bytes());
         let mut pool_guid = [0; 16];
         for (index, pair) in uuid.as_bytes().chunks_exact(2).enumerate() {
             pool_guid[index] = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
