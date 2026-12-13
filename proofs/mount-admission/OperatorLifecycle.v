@@ -303,14 +303,26 @@ Print Assumptions encrypted_selected_feature_denies_launch.
    match the layout produced by its declared policy, and contain the
    selected label's nonempty committed-root extent in its system area.
    This does not add a layout requirement to labels without the extension. *)
+Definition selected_layout_usable present decoded capacity_matches policy_matches root_in_system : bool :=
+  negb present || (decoded && capacity_matches && policy_matches && root_in_system).
+
 Definition may_reuse_selected_layout owner present decoded capacity_matches policy_matches root_in_system : bool :=
-  owner && (negb present || (decoded && capacity_matches && policy_matches && root_in_system)).
+  owner && selected_layout_usable present decoded capacity_matches policy_matches root_in_system.
+
+Theorem invalid_selected_layout_denies_launch decoded capacity_matches policy_matches root_in_system :
+  decoded = false \/ capacity_matches = false \/ policy_matches = false \/ root_in_system = false ->
+  selected_layout_usable true decoded capacity_matches policy_matches root_in_system = false.
+Proof. destruct decoded, capacity_matches, policy_matches, root_in_system; cbn; intuition discriminate. Qed.
 
 Theorem invalid_selected_layout_denies_reuse owner decoded capacity_matches policy_matches root_in_system :
   decoded = false \/ capacity_matches = false \/ policy_matches = false \/ root_in_system = false ->
   may_reuse_selected_layout owner true decoded capacity_matches policy_matches root_in_system = false.
-Proof. destruct owner, decoded, capacity_matches, policy_matches, root_in_system; cbn; intuition discriminate. Qed.
+Proof.
+  intro Invalid. unfold may_reuse_selected_layout.
+  rewrite (invalid_selected_layout_denies_launch _ _ _ _ Invalid). apply andb_false_r.
+Qed.
 
+Print Assumptions invalid_selected_layout_denies_launch.
 Print Assumptions invalid_selected_layout_denies_reuse.
 
 (* A nonempty selection agrees on a transaction group exactly when its
