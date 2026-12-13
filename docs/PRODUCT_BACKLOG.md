@@ -22493,12 +22493,22 @@ or near-full rebuild performance evidence.
 
 ### M3: ordinary named host-carrier handoffs on the M2 package
 
-**Taken — session b851, ordinary named host-carrier handoffs on the M2 package.**
-Use the unchanged `tidefs/tidefs@67e854024` archive and its signed Linux 7.3.8
-install. Check native VFS on the FUSE-created named filesystem, held inode
-identity through rename, native block flush and cold ublk reopen, and errors
-on pending FUSE and ublk requests after owner loss. This does not take over
-mirror rebuild or replace the separate matched performance gate.
+**Ordinary named host handoffs passed on the same installed M2 package.**
+Reimported the signed `tidefs/tidefs@67e854024` transfer into an empty
+store and matched the CLI, Linux 7.3.8 kernel and both module hashes.
+The ordinary native VFS matrix passed 286 guest boots. It reopened the
+FUSE-created filesystem without conversion, checked held inode identity
+through rename, and verified native and FUSE recovery after cuts. The
+ordinary native block row refused a live writer, acknowledged a flush,
+and cold ublk checked all 2,048 blocks of the same volume after the VM cut.
+After owner loss, the pending FUSE `fsync` returned `ECONNABORTED` and the
+pending ublk write returned `EIO`. Fresh attachments read the prior synced
+bytes; the failed ublk write left a hole.
+
+This does not qualify mirror rebuild, full native POSIX behavior, the
+matched performance gate, or physical power loss. Evidence manifest
+(`m3-exact-ordinary-host.Dl7hvx`):
+`1b77d4324745bb7214234acb09efd2f4f036d278982655e0df5ebeb4a2880237`.
 
 ### M3: host-carrier handoff on the installed guest-carrier package
 
