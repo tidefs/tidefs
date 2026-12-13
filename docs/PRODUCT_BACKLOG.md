@@ -2816,6 +2816,12 @@ Two distinct block nodes for the same read-only Linux loop also refuse;
 one alias remains usable and backing bytes are unchanged. This check is
 not a change to overlap geometry, distinct cloned media, or held custody.
 
+**Taken — snajpagent ba0690, repeated member labels at Pool assembly.**
+Refuse duplicate member indices or GUIDs in the selected Pool roster.
+Check an exported Pool status request with a separate clone of one
+member and retain the genuine complete and degraded controls. Label-only
+inventory and backing range detection are separate.
+
 **Local Pool discovery reports members excluded from the selected topology.**
 After mounted removal and export on Linux `6.8.0-147-generic`, the previous
 `pool scan --devices` printed `no label` for the retired member. The
