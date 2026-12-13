@@ -6,7 +6,7 @@
 //! escape hatch; if a live owner has published an interface for those devices,
 //! the command must use that owner instead of opening storage directly.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
 
 use clap::{Args, Subcommand};
@@ -783,43 +783,112 @@ fn open_filesystem_with_live_args(
     json: bool,
     live_args: LivePoolAdminArgs,
 ) -> LocalFileSystem {
-    if let Some(devs) = devices.filter(|devs| !devs.is_empty()) {
-        let config = scan_device_pool_config(pool, devs, surface);
-        super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
-            "dataset",
-            operation,
+    let (devs, config) = route_dataset_devices(pool, devices, operation, surface, json, live_args);
+    let metadata_dir =
+        super::offline_pool::metadata_dir("dataset", operation, &config.pool_uuid);
+
+    let root_auth_key = super::root_authentication_key_or_exit(surface);
+    match LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        &metadata_dir,
+        devs,
+        pool,
+        PoolRedundancyPolicy::from_label_policy(config.redundancy_policy),
+        StoreOptions::default(),
+        root_auth_key,
+        recovery_policy,
+    ) {
+        Ok(fs) => fs,
+        Err(err) => {
+            eprintln!(
+                "tidefsctl {surface}: failed to open block-device-backed pool '{pool}' at {}: {err}",
+                metadata_dir.display()
+            );
+            process::exit(1);
+        }
+    }
+}
+
+fn route_dataset_devices<'a>(
+    pool: &str,
+    devices: Option<&'a [PathBuf]>,
+    operation: &str,
+    surface: &str,
+    json: bool,
+    live_args: LivePoolAdminArgs,
+) -> (&'a [PathBuf], tidefs_pool_scan::PoolConfig) {
+    let Some(devs) = devices.filter(|devs| !devs.is_empty()) else {
+        super::live_owner::route_with_format_and_args("dataset", operation, pool, json, live_args);
+    };
+    let config = scan_device_pool_config(pool, devs, surface);
+    super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
+        "dataset",
+        operation,
+        pool,
+        config.pool_uuid,
+        config.state == tidefs_types_pool_label_core::PoolState::Active,
+        json,
+        live_args,
+    );
+    (devs, config)
+}
+
+fn read_dataset_properties(
+    target: &DatasetTarget,
+    devices: Option<&[PathBuf]>,
+    operation: &str,
+    object_type: DatasetTypeArg,
+    selector: &str,
+    json: bool,
+    live_args: LivePoolAdminArgs,
+) -> tidefs_local_filesystem::operator_properties::PropertyRows {
+    let pool = &target.pool;
+    let surface = object_type.command(operation);
+    let read = |mut fs: LocalFileSystem| {
+        require_catalog_object_type(fs.dataset_catalog(), &target.dataset, object_type)?;
+        fs.operator_dataset_properties(&target.dataset, selector, false)
+    };
+    if object_type == DatasetTypeArg::Volume {
+        return read(open_filesystem_with_live_args(
             pool,
-            config.pool_uuid,
-            config.state == tidefs_types_pool_label_core::PoolState::Active,
+            devices,
+            operation,
+            surface,
+            RecoveryPolicy::ReadOnly,
             json,
             live_args,
-        );
-
-        let metadata_dir =
-            super::offline_pool::metadata_dir("dataset", operation, &config.pool_uuid);
-
-        let root_auth_key = super::root_authentication_key_or_exit(surface);
-        return match LocalFileSystem::open_with_block_devices_and_recovery_policy(
-            &metadata_dir,
-            devs,
-            pool,
-            PoolRedundancyPolicy::from_label_policy(config.redundancy_policy),
-            StoreOptions::default(),
-            root_auth_key,
-            recovery_policy,
-        ) {
-            Ok(fs) => fs,
-            Err(err) => {
-                eprintln!(
-                    "tidefsctl {surface}: failed to open block-device-backed pool '{pool}' at {}: {err}",
-                    metadata_dir.display()
-                );
-                process::exit(1);
-            }
-        };
+        ))
+        .unwrap_or_else(|error| exit_dataset_error(surface, error, json));
     }
 
-    super::live_owner::route_with_format_and_args("dataset", operation, pool, json, live_args)
+    let (devs, config) =
+        route_dataset_devices(pool, devices, operation, surface, json, live_args.clone());
+    let metadata_dir = super::offline_pool::metadata_dir("dataset", operation, &config.pool_uuid);
+    let root_auth_key = super::root_authentication_key_or_exit(surface);
+    let options = StoreOptions::default();
+    match tidefs_pool_import::with_exported_read_only_pool(
+        devs,
+        Path::new("/run/tidefs/import"),
+        config.pool_uuid,
+        &metadata_dir,
+        &options,
+        |read_only| {
+            if &read_only.config().name != pool {
+                return Err("opened member name no longer matches the requested Pool".into());
+            }
+            let fs = LocalFileSystem::inspect_read_only_pool(read_only, options.clone(), root_auth_key)
+                .map_err(|error| format!("read-only filesystem open failed: {error}"))?;
+            read(fs)
+        },
+    ) {
+        Ok(Ok(rows)) => rows,
+        Ok(Err(error)) => exit_dataset_error(surface, error, json),
+        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+            super::live_owner::route_imported_with_format_and_args(
+                "dataset", operation, pool, pool_uuid, json, live_args,
+            )
+        }
+        Err(error) => exit_dataset_error(surface, format!("offline Pool inspection refused: {error}"), json),
+    }
 }
 
 fn scan_device_pool_config(
@@ -2280,12 +2349,12 @@ fn handle_get(args: DatasetGetArgs, object_type: DatasetTypeArg) {
     let command = object_type.command("get");
     let (raw_target, property) = crate::output::property_operands(&args.target, &args.property, tidefs_local_filesystem::operator_properties::known_dataset_property);
     let target = parse_target_or_exit(raw_target, command, args.json, object_type);
-    let mut fs = open_filesystem_with_live_args(
-        &target.pool,
+    let rows = read_dataset_properties(
+        &target,
         args.devices.as_deref(),
         "get",
-        command,
-        RecoveryPolicy::ReadOnly,
+        object_type,
+        property,
         args.json,
         super::live_owner::live_admin_args([
             ("target", LivePoolAdminArg::String(raw_target.to_string())),
@@ -2297,12 +2366,6 @@ fn handle_get(args: DatasetGetArgs, object_type: DatasetTypeArg) {
             ("property", LivePoolAdminArg::String(property.to_string())),
         ]),
     );
-
-    require_catalog_object_type(fs.dataset_catalog(), &target.dataset, object_type)
-        .unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
-
-    let rows = fs.operator_dataset_properties(&target.dataset, property, false)
-        .unwrap_or_else(|error| exit_dataset_error(command, error, args.json));
     crate::output::print_property_report(rows.render(
         &target.pool, &target.dataset, object_type.label(), property, args.json, crate::output::units(),
     ), args.json);
@@ -2426,12 +2489,12 @@ fn handle_set(args: DatasetSetArgs, object_type: DatasetTypeArg) {
 fn handle_list_props(args: DatasetListPropsArgs, object_type: DatasetTypeArg) {
     let command = object_type.command("list-props");
     let target = parse_target_or_exit(&args.target, command, false, object_type);
-    let mut fs = open_filesystem_with_live_args(
-        &target.pool,
+    let rows = read_dataset_properties(
+        &target,
         args.devices.as_deref(),
         "list-props",
-        command,
-        RecoveryPolicy::ReadOnly,
+        object_type,
+        "all",
         false,
         super::live_owner::live_admin_args([
             ("name", LivePoolAdminArg::String(target.dataset.clone())),
@@ -2445,16 +2508,6 @@ fn handle_list_props(args: DatasetListPropsArgs, object_type: DatasetTypeArg) {
             ),
         ]),
     );
-
-    require_catalog_object_type(fs.dataset_catalog(), &target.dataset, object_type).unwrap_or_else(
-        |error| {
-            eprintln!("tidefsctl {} list-props: {error}", object_type.label());
-            process::exit(1);
-        },
-    );
-
-    let rows = fs.operator_dataset_properties(&target.dataset, "all", false)
-        .unwrap_or_else(|error| exit_dataset_error(command, error, false));
     crate::output::print_property_report(rows.list(command, args.family.as_deref(), crate::output::units()), false);
 }
 fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
