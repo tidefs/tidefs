@@ -42534,6 +42534,12 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
+**Taken — detach both predecessor chunks for one crossing mirrored FUSE sync (snajpagent).**
+For one unchanged-EOF dirty extent crossing two adjacent materialized plain
+chunks, verify both exact seeds off-lock. On Linux, hold the second seed's
+peer read while an unrelated file syncs. Leave wider, sparse and growing
+edits, dispatch and ordered publication unchanged.
+
 **Mirrored FUSE sync prepares one partial-chunk overwrite off-lock.**
 On mounted Linux, the root file synced while a child fsync held the exact
 peer predecessor chunk read; the matched baseline waited. The plan checks
