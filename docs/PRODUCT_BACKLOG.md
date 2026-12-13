@@ -36370,6 +36370,11 @@ zero-range operation still retried after pin release and returned `ENOSPC`
 when the pin stayed held. Reopen verified exact bytes in both cases.
 Clustered staging and publication order are unchanged.
 
+**Taken — read staged blocks and known holes in mapped standalone exports without the Pool lock (snajpagent).**
+Use the base map already authenticated for the dirty leaf. A request that
+needs any unstaged committed payload or an uncaptured leaf still enters the
+guarded path. Verify the distinction during a held sibling member sync.
+
 **A mapless standalone export serves staged blocks and holes without the Pool lock.**
 On Linux, a read across two leaves returned both staged blocks and the
 intervening zeros during a held sibling member sync; the baseline waited.
