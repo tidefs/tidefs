@@ -780,6 +780,44 @@ pub fn create_filesystem_dataset_in_pool_runtime(
     )
 }
 
+/// Admit detached destruction without mounting or replaying the target.
+/// The caller must hold the exported Pool claim throughout preflight and
+/// publication, and recheck this filesystem after opening the writer.
+pub fn check_detached_filesystem_destroy(
+    runtime: &PoolRuntime,
+    dataset_id: DatasetId,
+    root_authentication_key: RootAuthenticationKey,
+) -> Result<()> {
+    if !matches!(runtime.dataset_catalog().get_by_id(&dataset_id),
+        Some((_, _, DatasetType::Filesystem, _, _, lifecycle)) if lifecycle.to_u8() == 0)
+    {
+        return Err(FileSystemError::CorruptState {
+            reason: "offline filesystem destroy requires an active filesystem",
+        });
+    }
+    if !runtime.dataset_catalog().contains("root") {
+        require_no_raw_filesystem_root_slots(runtime.pool())?;
+    }
+    recovery::load_canonical_committed_state_for_dataset(
+        runtime, dataset_id, root_authentication_key,
+    )?;
+    let keys = FilesystemObjectKeyspace::new(dataset_id);
+    let raw = runtime.pool().raw_primary_store();
+    if raw.location_of(keys.intent_log_head()).is_some()
+        || raw.location_of(keys.orphan_index()).is_some()
+    {
+        return Err(FileSystemError::CorruptState {
+            reason: "offline filesystem destroy requires an empty intent log and orphan index; recover the target first",
+        });
+    }
+    if !runtime.pool().pending_replicated_repair_recovery_evidence_all(DeviceIoClass::Data)?.is_empty() {
+        return Err(FileSystemError::CorruptState {
+            reason: "offline filesystem destroy refuses an unfinished replicated repair transition",
+        });
+    }
+    Ok(())
+}
+
 fn publish_initial_filesystem(
     runtime: &mut PoolRuntime,
     path: &str,

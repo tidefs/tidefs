@@ -1396,7 +1396,7 @@ fn validate_create_capacity(
 fn destroy_admission_from_catalog(
     catalog: &DatasetCatalog,
     path: &str,
-    mounted_dataset_id: [u8; 16],
+    mounted_dataset_id: Option<DatasetId>,
 ) -> Result<DestroyAdmission, String> {
     let target_id = catalog
         .lookup(path)
@@ -1416,7 +1416,7 @@ fn destroy_admission_from_catalog(
             snapshot_count += 1;
         }
     }
-    let live_mount = *target_id.as_bytes() == mounted_dataset_id;
+    let live_mount = mounted_dataset_id == Some(target_id);
     Ok(DestroyAdmission {
         child_count: children.len(),
         snapshot_count,
@@ -2849,24 +2849,30 @@ fn handle_destroy(args: DatasetDestroyArgs, object_type: DatasetTypeArg) {
         return;
     }
 
-    let admit = |fs: &LocalFileSystem| {
-        let id = require_catalog_object_type(fs.dataset_catalog(), &name, object_type)?;
-        let admission = destroy_admission_from_catalog(fs.dataset_catalog(), &name, fs.mounted_dataset_id())?;
+    let Some(devices) = args.devices.as_deref().filter(|devices| !devices.is_empty()) else {
+        super::live_owner::route_with_format_and_args(
+            "dataset", "destroy", &target.pool, args.json, live_args,
+        );
+    };
+    let authenticate_leaf = |runtime: &PoolRuntime| {
+        let catalog = runtime.dataset_catalog();
+        let id = require_catalog_object_type(catalog, &name, object_type)?;
+        let admission = destroy_admission_from_catalog(catalog, &name, None)?;
         require_destroy_admission(&name, &admission, args.force)?;
         if admission.has_hazards() {
             return Err("recursive or live filesystem destruction is not implemented; destroy snapshots and children and unmount the target first".into());
         }
-        Ok((id, admission))
+        let key = super::required_root_authentication_key(command)?;
+        tidefs_local_filesystem::check_detached_filesystem_destroy(runtime, id, key)
+            .map_err(|error| error.to_string())?;
+        Ok::<_, String>(admission)
     };
-    let admission = with_offline_filesystem_mutation(
-        (&target.pool, "root"), args.devices.as_deref(), "destroy", args.json, live_args,
-        |fs| admit(fs).map(|(id, _)| ControlFlow::Continue(id)),
-        |fs, expected| {
-            let (id, admission) = admit(fs)?;
-            if id != expected {
-                return Err("filesystem identity changed during writable recovery".into());
-            }
-            fs.destroy_filesystem_dataset(&name).map_err(|error| error.to_string())?;
+    let admission = edit_offline_dataset(
+        &target, object_type, "destroy", devices, args.json, live_args,
+        |runtime| authenticate_leaf(runtime).map(|_| ()),
+        |runtime| {
+            let admission = authenticate_leaf(runtime)?;
+            runtime.destroy_filesystem(&name).map_err(|error| error.to_string())?;
             Ok(admission)
         },
     )
@@ -3227,7 +3233,7 @@ mod dataset_lifecycle_command_tests {
             .unwrap();
 
         let admission =
-            destroy_admission_from_catalog(&catalog, "data", mounted_dataset_id).unwrap();
+            destroy_admission_from_catalog(&catalog, "data", Some(DatasetId::from_bytes(mounted_dataset_id))).unwrap();
         assert_eq!(admission.snapshot_count, 1);
         assert!(admission.has_hazards());
         let err = require_destroy_admission("data", &admission, false).unwrap_err();
