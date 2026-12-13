@@ -614,9 +614,28 @@ pub fn inspect_mount_directory(path: &Path, require_empty: bool) -> Result<(), S
 }
 
 #[cfg(target_os = "linux")]
-fn prepare_namespace_mount_dir(path: &Path, require_empty: bool) -> Result<(), String> {
+#[derive(Clone, Copy)]
+enum AutomaticMountPurpose {
+    Create,
+    RestoreWritable,
+    RestoreReadOnly,
+}
+
+#[cfg(target_os = "linux")]
+fn prepare_namespace_mount_dir(
+    path: &Path,
+    require_empty: bool,
+    purpose: AutomaticMountPurpose,
+) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if matches!(purpose, AutomaticMountPurpose::RestoreReadOnly) {
+                return Err(format!(
+                    "automatic mount directory {} is missing; retry import with --read-only --no-mount \
+                     instead of --mountpoint, then use filesystem mount with an existing empty host directory",
+                    path.display()
+                ));
+            }
             fs::create_dir(path).map_err(|e| format!("create mount directory {}: {e}", path.display()))?;
         }
         Err(error) => return Err(format!("inspect mount directory {}: {error}", path.display())),
@@ -939,7 +958,11 @@ impl SecondaryFilesystemMounts {
             && root.unmount.is_visible()
     }
 
-    fn automatic_mountpoint(&self, dataset: &str, sync_namespace: bool) -> Result<Option<PathBuf>, String> {
+    fn automatic_mountpoint(
+        &self,
+        dataset: &str,
+        purpose: AutomaticMountPurpose,
+    ) -> Result<Option<PathBuf>, String> {
         let (parent, leaf) = dataset.rsplit_once('/').unwrap_or(("root", dataset));
         let normal = |component: &str| !matches!(component, "" | "." | "..") && !component.contains('\0');
         if !dataset.split('/').all(normal) || dataset == "root" {
@@ -960,11 +983,11 @@ impl SecondaryFilesystemMounts {
         if parent == "root" && dataset.contains('/') {
             // Explicit root/child and direct child are distinct catalog paths.
             directory.push("root");
-            prepare_namespace_mount_dir(&directory, false)?;
+            prepare_namespace_mount_dir(&directory, false, purpose)?;
         }
         let path = directory.join(leaf);
-        prepare_namespace_mount_dir(&path, true)?;
-        if sync_namespace {
+        prepare_namespace_mount_dir(&path, true, purpose)?;
+        if matches!(purpose, AutomaticMountPurpose::Create) {
             // The new catalog entry must not outlive the path that a
             // read-only reimport needs in order to mount it.
             sync_mount_parent(&directory)?;
@@ -998,8 +1021,13 @@ impl SecondaryFilesystemMounts {
                 })
                 .collect()
         };
+        let purpose = if manifest.read_only {
+            AutomaticMountPurpose::RestoreReadOnly
+        } else {
+            AutomaticMountPurpose::RestoreWritable
+        };
         for path in paths {
-            let mount = self.automatic_mountpoint(&path, false).and_then(|mountpoint| {
+            let mount = self.automatic_mountpoint(&path, purpose).and_then(|mountpoint| {
                 let Some(mountpoint) = mountpoint else { return Ok(None); };
                 SecondaryFilesystemMount::open(&self.primary, manifest, &path, &mountpoint, manifest.read_only, None).map(Some)
             });
@@ -3991,7 +4019,7 @@ fn create_dataset_request(
         ) {
             return live_admin_malformed("only filesystems can be mounted on create");
         }
-        let mountpoint = match mounts.automatic_mountpoint(dataset, true) {
+        let mountpoint = match mounts.automatic_mountpoint(dataset, AutomaticMountPurpose::Create) {
             Ok(Some(path)) => path,
             Ok(None) => return LivePoolAdminResponse::error(1, "parent filesystem is not mounted; mount it first or use --no-mount"),
             Err(error) => return LivePoolAdminResponse::error(1, error),

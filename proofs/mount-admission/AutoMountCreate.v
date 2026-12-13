@@ -45,3 +45,15 @@ Theorem new_catalog_entry_has_recoverable_parent valid leaf_synced needs_ancesto
   named_create (parent_namespace_ready valid leaf_synced needs_ancestor ancestor_synced) true mounted ->
   valid = true /\ leaf_synced = true /\ (needs_ancestor = true -> ancestor_synced = true).
 Proof. destruct valid, leaf_synced, needs_ancestor, ancestor_synced; cbn; intros H; inversion H; auto. Qed.
+
+(* Restore can check the same existing directories in either mode, but
+   only writable restore may create a missing directory. Explicit attach
+   uses an existing host directory instead of this namespace preparation. *)
+Inductive directory_action := CheckExisting | CreateMissing | RefuseMissing.
+Definition restore_directory read_only present :=
+  if present : bool then CheckExisting
+  else if read_only : bool then RefuseMissing else CreateMissing.
+
+Theorem read_only_restore_does_not_create_directory present :
+  restore_directory true present <> CreateMissing.
+Proof. destruct present; discriminate. Qed.
