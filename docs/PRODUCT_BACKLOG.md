@@ -47670,6 +47670,12 @@ reply stayed pending through 12 failed connections. Sync recovered the
 committed write without publishing it twice. A separate intermittent
 inode-check failure remains unexplained.
 
+**Taken — session four, common command baseline before the FUSE send cut.**
+Make the installed `voter.py --cut-edit-connect` fixture require the same
+exact committed and uncommitted command sequence on all three voters
+before enabling the first cut. Keep the two post-cut comparisons strict.
+Repeat both signed arms; no mounted protocol or timing-policy change.
+
 **Clustered FUSE resize after leader loss.** The mount now rechecks the
 inode through a bounded election wait before deciding whether to resize.
 It does not retry the mutation. In [mounted trials](../validation/clustered-filesystem/README.md#resize-during-a-leader-election),
