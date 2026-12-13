@@ -268,3 +268,31 @@ write from the set of ready changes that the publisher may select.
 | detached-slot-tests log | `34e26e03f33a05691364e7134644debe201e6415e49b7d521c8e1b54ac62db8c` |
 | detached-slot-mounted log | `2931ebcf97dd31efc9eeaa9b968d756e56d9b7172ce367d400cfe720120c01fa` |
 | detached-slot-opposite-lanes log | `1c49ede5ed0d81d2cd9b5125236524fa1d8a5083cce122a277975cc45ae8fb82` |
+
+### Two fresh writes on one mount
+
+Run `mounted-detached-file-allocation.py` with the instrumented WRITE
+provider and `--write-ingress success`, `--write-ingress owner-loss`, and
+`--write-ingress width-one`. The fixture enables the experimental WRITE
+at ingress rather than waiting until `fsync` has a dirty buffer to drain.
+It holds A at a known member offset and uses a different inode for B.
+
+With one shared WRITE worker, B waited. With two, B completed its write
+and `fsync` at offset 129892352 while A's write was still pending at
+129757184. A still appeared empty and neither file used the other's slot.
+After a process cut, a new import refused while A's worker still held
+custody. When the worker finished, read-only import recovered only B's
+new bytes. In the success case, both files reopened with exact bytes.
+
+This path covers one plain 128 KiB write at offset zero into each of two
+previously synced empty files. It does not isolate a write already
+acknowledged into the ordinary dirty buffer. Other writes, power loss,
+and matched OpenZFS performance remain unverified for this path.
+
+| Artifact | Revision or SHA-256 |
+| --- | --- |
+| Linux implementation | `4a092678cf00bdf3a2a27642a186981d27b958b8` |
+| Linux mounted log | `4a63354c9600b409495820eb88185865fbdc36929cbf0a902a475c520b34cd70` |
+| Linux CLI | `0f6caee6cd6a3d1483f25e68f36b19d937a88f802a40542362084721f8e924f9` |
+| Instrumented WRITE provider | `0db9afdb835bc74f49ad49d3eee0469978f6978d8d67be1b74a4df4dc718ff72` |
+| Linux runner | `052978ab59f1313db4e0b43cdd3c78d7c05806fa4ad69bd62c7acdaa55f5b2cf` |

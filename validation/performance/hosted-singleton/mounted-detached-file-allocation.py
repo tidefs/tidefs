@@ -64,6 +64,19 @@ if len(sys.argv) == 3 and sys.argv[1] == '--write-actor':
         print('synced', flush=True)
     sys.exit(0)
 
+if len(sys.argv) == 4 and sys.argv[1] == '--ingress-actor':
+    fd = os.open(sys.argv[2], os.O_RDWR)
+    try:
+        data = hashlib.shake_256(sys.argv[3].encode()).digest(128 << 10)
+        print('issued', flush=True)
+        assert os.write(fd, data) == len(data)
+        print('written', flush=True)
+        os.fsync(fd)
+        print('synced', flush=True)
+    finally:
+        os.close(fd)
+    sys.exit(0)
+
 parser = argparse.ArgumentParser(description="Exercise exact slot turnover on disposable FUSE media.")
 parser.add_argument('cli', type=Path)
 parser.add_argument('scratch', type=Path)
@@ -73,12 +86,13 @@ cases.add_argument('--scrub', action='store_true')
 cases.add_argument('--held-read', choices=['stale', 'timeout'])
 cases.add_argument('--read-width', type=int, choices=[1, 2])
 cases.add_argument('--held-write', choices=['success', 'owner-loss', 'timeout'])
+cases.add_argument('--write-ingress', choices=['width-one', 'success', 'owner-loss'])
 parser.add_argument('--provider', type=Path)
 parser.add_argument('--shim', type=Path)
 args = parser.parse_args()
 if args.cut and (not args.shim or not args.shim.is_absolute() or not args.shim.is_file()):
     parser.error('--cut requires an absolute --shim path to the selector interposer')
-if (args.held_read or args.read_width or args.held_write) and not args.provider:
+if (args.held_read or args.read_width or args.held_write or args.write_ingress) and not args.provider:
     parser.error('hosted cases require --provider')
 cli, scratch = args.cli.resolve(), args.scratch.resolve()
 root = scratch / ('filesystem-' + secrets.token_hex(4))
@@ -262,6 +276,112 @@ def cross_pool_read(first, A, B):
                 process.wait(timeout=5)
         if os.path.ismount(point_b):
             sp.run(['umount', '--lazy', '--no-canonicalize', point_b], timeout=10, check=True)
+
+
+def hosted_ingress(first, A, B, C):
+    global owner
+    runtime = root / 'host'
+    held, peer, release = (root / mark for mark in ('held', 'peer', 'release'))
+    runtime.mkdir(mode=0o700)
+    os.mkfifo(release, 0o600)
+    gate = os.open(release, os.O_RDWR | os.O_NONBLOCK)
+    worker = a = b = None
+    a_offset = first[0] + 132 * 1024
+    b_offset = a_offset + 132 * 1024
+    width = '1' if args.write_ingress == 'width-one' else '2'
+
+    def until(check, process, timeout=3):
+        deadline = time.monotonic() + timeout
+        while not check():
+            assert process.poll() is None and time.monotonic() < deadline, 'provider rendezvous timed out'
+            time.sleep(.005)
+
+    def line(process, expected):
+        assert select([process.stdout], [], [], 3)[0], expected
+        line = process.stdout.readline().strip()
+        assert line == expected, (expected, line, process.poll())
+
+    def actor(path, tag):
+        return sp.Popen([sys.executable, __file__, '--ingress-actor', path, tag], stdout=sp.PIPE, bufsize=0)
+
+    def selectors():
+        with member.open('rb') as f:
+            return [os.pread(f.fileno(), 80, offset) for offset in (282624, 286720)]
+
+    try:
+        write('target', b'')
+        write('other', b'')
+        export()
+        marks = dict(QA_APPEND_A=str(member), QA_APPEND_B=str(member), QA_APPEND_OFFSET=str(a_offset),
+                     QA_APPEND_HELD=str(held), QA_APPEND_PEER=str(peer), QA_APPEND_RELEASE=str(release))
+        with (root / 'provider.log').open('xb') as log:
+            worker = sp.Popen([args.provider.resolve(strict=True), runtime, width], env=dict(env, **marks),
+                              stdout=log, stderr=sp.STDOUT)
+        until((runtime / 'append-write').is_socket, worker)
+        env['TIDEFS_EXPERIMENT_HOST_APPEND_WRITE'] = str(runtime)
+        env['TIDEFS_QA_DETACHED_WRITE_INGRESS'] = '1'
+        mount('hosted-ingress')
+        baseline = selectors()
+        waiting = Path(f'/sys/fs/fuse/connections/{os.minor(point.stat().st_dev)}/waiting')
+        a = actor(point / 'target', 'b')
+        line(a, b'issued')
+        until(lambda: held.is_file() and held.stat().st_size != 0, a)
+        assert int(held.read_text()) == a_offset and locations(B) == [] and selectors() == baseline
+        assert (point / 'target').stat().st_size == 0
+        b = actor(point / 'other', 'c')
+        line(b, b'issued')
+        if width == '1':
+            until(lambda: int(waiting.read_text()) >= 2, b)
+            assert not select([b.stdout], [], [], .2)[0] and not peer.exists() and selectors() == baseline
+            os.write(gate, b'g')
+        line(b, b'written')
+        line(b, b'synced')
+        assert b.wait(timeout=5) == 0
+        assert int(peer.read_text()) == b_offset and locations(C)[0][0] == b_offset
+        assert sum(x != y for x, y in zip(selectors(), baseline)) == 2
+        if width == '2':
+            assert not select([a.stdout], [], [], 0)[0] and a.poll() is None
+            assert locations(B) == [] and (point / 'target').stat().st_size == 0
+            assert (point / 'other').read_bytes() == C
+            print('width=2: B fsync selected its own slot before A write replied', a_offset, b_offset, flush=True)
+        else:
+            print('width=1: B waited at the shared worker queue until A was released', flush=True)
+        if args.write_ingress == 'owner-loss':
+            selected_b = selectors()
+            owner.kill()
+            assert owner.wait(timeout=5) == -9
+            owner = None
+            assert a.wait(timeout=5) != 0 and b'written' not in a.stdout.read()
+            if mounted():
+                sp.run(['umount', '--lazy', '--no-canonicalize', point], timeout=10, check=True)
+            takeover = sp.run([cli, 'pool', 'import', name, '--foreground', '--no-mount',
+                               '--read-only', '--devices', member], env=env, capture_output=True, timeout=5)
+            assert takeover.returncode != 0 and b'delegated member I/O in flight' in takeover.stderr, takeover.stderr
+            os.write(gate, b'g')
+            until(lambda: bool(locations(B)), worker)
+            assert selectors() == selected_b
+        else:
+            if width == '2':
+                os.write(gate, b'g')
+            line(a, b'written')
+            line(a, b'synced')
+            assert a.wait(timeout=5) == 0
+            assert locations(B)[0][0] == a_offset
+            export()
+        del env['TIDEFS_EXPERIMENT_HOST_APPEND_WRITE'], env['TIDEFS_QA_DETACHED_WRITE_INGRESS']
+        mount('ingress-reopen', '--read-only')
+        assert (point / 'file').read_bytes() == A
+        assert (point / 'target').read_bytes() == (b'' if args.write_ingress == 'owner-loss' else B)
+        assert (point / 'other').read_bytes() == C
+        export()
+        print('exact cold root and payloads:', args.write_ingress, flush=True)
+    finally:
+        os.write(gate, b'g' * 8)
+        os.close(gate)
+        for process in (a, b, worker):
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
 
 
 def hosted_write(first, A, B):
@@ -457,6 +577,9 @@ try:
     first, first_birth = result[0]
     print('first', first, first_birth, flush=True)
     assert (point / 'file').read_bytes() == A
+    if args.write_ingress:
+        hosted_ingress(result[0], A, B, C)
+        sys.exit(0)
     if args.held_write:
         hosted_write(result[0], A, B)
         sys.exit(0)

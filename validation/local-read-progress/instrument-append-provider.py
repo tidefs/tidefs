@@ -15,11 +15,14 @@ after = '''        if from == count as u64 {
             use std::os::fd::AsRawFd;
             let device = std::fs::read_link(format!("/proc/self/fd/{}", member.as_raw_fd()))?;
             let mark = |key| std::env::var_os(key).map(std::path::PathBuf::from);
-            if mark("QA_APPEND_A").as_ref() == Some(&device) {
+            let hold_offset = std::env::var("QA_APPEND_OFFSET").ok();
+            if mark("QA_APPEND_A").as_ref() == Some(&device)
+                && hold_offset.as_ref().is_none_or(|value| *value == offset.to_string())
+            {
                 std::fs::write(mark("QA_APPEND_HELD").expect("held marker"), offset.to_string())?;
                 File::open(mark("QA_APPEND_RELEASE").expect("release gate"))?.read_exact(&mut [0])?;
             } else if mark("QA_APPEND_B").as_ref() == Some(&device) {
-                File::create(mark("QA_APPEND_PEER").expect("peer marker"))?;
+                std::fs::write(mark("QA_APPEND_PEER").expect("peer marker"), offset.to_string())?;
             }
         }
 '''
