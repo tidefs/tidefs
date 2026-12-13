@@ -30043,6 +30043,24 @@ also saw split body refusals in other placements. Exact Linux captures:
 `7dbd86b2729166bf294804aaf84c88be48a6a7ba6f9f41e1b8e8bd9d4c41c2a9`; prefix-settle repeat:
 `4190888d6e8ac5d6e292baa32dbecd9b6f8db1b8d3460811347d77eb6dffb3eb`.
 
+**Exact terminal selection moved the refusal, not the refill limit.**
+With the same 256 MiB carrier and protected floor, the private writer
+used the quote directly: each two-pass arm durably selected an incoming
+128 KiB write that buffered admission would have refused. The next file
+still came up 8,192 bytes short of the floor. The six-pass repeat kept the
+full first fill and exact cold recovery of all acknowledged filesystem
+and block bytes, but every refill still lacked 128 KiB. Strict completed
+646 overlapping flushes. In Writeback, the shared block writer refused a
+write after 91 overlapping flushes and then made no further progress.
+Keep this candidate private; it is worse than detached placement alone
+in that arm. The largest observed exact floor deficit was 49,152 bytes,
+separate from any sibling headroom requirement. Reduce live metadata or
+retire an independently released dependency without borrowing it before
+selection. Two-pass archive SHA-256:
+`285b4e909605e7bdcb466735cbf33d15f067bb311f66fcdf74eaafee2d64b095`;
+six-pass archive SHA-256:
+`49f43d362b91867a9781809880fcf77bb3d9d8cded8c592e1870e765fea3bc7f`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
