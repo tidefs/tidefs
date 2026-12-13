@@ -87,6 +87,14 @@ three or more paths share the eight-descendant limit. Verify that FLUSH
 does not reply early in the hold modes and check exact FUSE and ublk
 bytes after reopen.
 
+Add `--mirror` to `flush-map-five-level-two-branches-serial` on the
+baseline and to `flush-map-five-level-two-branches-overlap` on the
+candidate. On the candidate, repeat with `--short-peer-map` to check
+guarded fallback. Use `flush-map-six-level-last-branches-serial --mirror`
+as the ten-descendant control. In the overlap cases, the FUSE sync must
+finish while the FLUSH is still held; all cases verify exact FUSE and
+ublk bytes after export and reopen.
+
 For read requests, use `block-read-node-map-overlap` and
 `block-read-node-leaf-overlap` with an ordinary installed build. Each
 case holds one exact member read for a clean direct ublk request under a

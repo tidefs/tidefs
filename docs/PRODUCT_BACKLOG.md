@@ -40797,10 +40797,12 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
-**Taken — verify bounded mounted mirror FLUSH maps outside the Pool lock (snajpagent).**
-Use the mounted ublk preparation credit and existing two-copy verifier. Hold a
-named volume's bottom map read while an unrelated FUSE file syncs. No change
-to the shared publisher, refill policy, or foreground worker ownership.
+**Mounted mirror FLUSH verifies bounded predecessor maps outside the Pool lock.**
+On Linux, an unrelated FUSE file synced while a named volume's second bottom
+map read was held on a two-member mirror. The baseline waited; neither FLUSH
+replied early. Both carriers reopened byte-for-byte, also after guarded
+fallback on a short peer read. A ten-descendant mirror still waited. The
+mounted preparation credit, publisher and refill policy are unchanged.
 
 **Taken — session 926a, matched sustained serial FLUSH after off-lock reads.**
 Backvalidate the ordinary named ublk path on the unchanged sustained
