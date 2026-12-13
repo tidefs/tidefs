@@ -7011,14 +7011,27 @@ The matched ext4 run was 19.01 s. The row still misses its 1.25× limit;
 authenticated incremental filesystem closure and repeated matched baselines
 remain open.
 
-**Taken — session b851, measure matched native metadata references.**
-Repeat the unchanged native and ext4 `generic/001` on fresh identical 2 GiB
-members in one Linux 7.3.8 guest configuration. Report medians and the
-wall-time ratio, not the best pass. Prepare the separate namespace workload
-against a supported OpenZFS release on the same kernel and persistence
-boundary; do not treat the ext4 row as OpenZFS evidence. This claims the
-native comparison only, not incremental manifest updates or general FUSE
-and volume baselines.
+**Native `generic/001` passes but misses the matched ext4 median limit.**
+The Linux 7.3.8 frontier-retention build (`ddb0e6d3e`) passed all six
+runs of unchanged `generic/001`, each on a fresh 2 GiB member under the
+same guest configuration. The arms ran in order ext4, TideFS, TideFS,
+ext4, ext4, TideFS:
+
+| Filesystem | Pair 1 | Pair 2 | Pair 3 | Median |
+| --- | ---: | ---: | ---: | ---: |
+| ext4 | 19.179 s | 18.910 s | 19.570 s | 19.179 s |
+| native TideFS | 117.622 s | 118.598 s | 117.485 s | 117.622 s |
+
+TideFS took 6.13× the ext4 median, above the 1.25× (23.974 s) limit.
+The run manifest is
+`2bd99117f17a0998729f0484368ba40ddd94d64eda0dd6b23ad1726432532715`.
+This compares the modules in the same fixture, not an installed release.
+
+**Taken — session b851, establish the matched native OpenZFS reference.**
+Build the independent reference against the TideFS development kernel and
+run a native namespace workload at the same persistence boundary. Report
+throughput and p95. This claims the native comparison only, not incremental
+manifest updates or general FUSE and volume baselines.
 
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
