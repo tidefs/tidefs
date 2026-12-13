@@ -14151,9 +14151,11 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
-**Taken — snajpagent, trial freezing the selected debt reference.**
-Move the active reference without rewriting its payload. Verify that a
-fresh active batch can add newer rows while both batches stay protected.
+**The Pool froze reclaim debt without rewriting the batch.**
+The [private freeze trial](design/foreground-storage-redesign.md#trial-frozen-debt-and-a-fresh-active-batch)
+kept the same batch receipt and record history. Cold recovery kept
+untouched frozen rows and applied newer active rows in order. A damaged
+frozen batch refused read-only mount. Writable import remains fenced.
 
 **The migrating owner selected an active batch at the exact limit.**
 The [private trial](design/foreground-storage-redesign.md#trial-bounded-active-debt-append)

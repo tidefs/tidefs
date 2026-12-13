@@ -563,6 +563,36 @@ folding debt without losing newer rows or releasing selected objects.
 | Mounted and focused reclaim checks | `651af671f100e186808ce5ff59b7bcf5630c7e7bb28f8fd9aa13e2b3dc185707` |
 | `ReclaimDebtFold.v` and `ReclaimFoldAdmission.v` | `fc446b26fbe56184e9f3f8d249de2aba2eae41ba67740f9025bd8d85b83c85b9` |
 
+#### Trial frozen debt and a fresh active batch
+
+The migrating owner moved the selected reference from active to frozen
+when active was nonempty and frozen was empty. It verified the selected
+batch and published the new envelope and Pool root together. The
+batch kept the same content key, placement receipt and record history.
+The fixture then published three new active rows, including two updates
+to the same key. Cold reopen returned the exact effective queue. The
+protection walk covered the envelope, base index, base pages and both
+batches, and the filesystem semantic root stayed unchanged.
+
+The stale and occupied freeze attempts left the selected root and member
+record frontier unchanged. A byte change to the active batch before
+freeze refused selection at that same frontier. After a successful
+freeze and fresh append, read-only FUSE import refused a byte change to
+the frozen batch. Restoring the byte let the mount return the guard file.
+
+The private owner can now freeze and reuse one active slot. It cannot
+yet fold a frozen batch into a successor base or reclaim its storage.
+Ordinary writable import remains fenced. The next trial must install
+only the captured base and frozen coverage, preserve the current active
+suffix, and read back the inherited base on cold reopen.
+
+| Input | Revision or SHA-256 |
+| --- | --- |
+| Prototype and mounted fixture | `c9ca0e570111fd130ee6e5e5e89120846eb5f8bb` |
+| Trial CLI | `d4c5e5f1a6670e257e00e698c6a284197a898c45719eff119efff1a3e4179bbb` |
+| Mounted and focused reclaim checks | `95c4a880166e21fc263dd585736de934d5944493499eca475ad451bdb8801eff` |
+| `ReclaimDebtFold.v` freeze check | `50a42f93a901ca30c1167e2e22f36739f962dc64ac817384ead7c2ae5cc11f2f` |
+
 #### Preserve file-sync damage refusal
 
 Keep the current foreground check. In the [mounted damage trial](../PRODUCT_BACKLOG.md#reclaim-page-damage-trial),
