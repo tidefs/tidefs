@@ -30186,6 +30186,12 @@ roles when file metadata fits. Compare the 24-slot control through drain
 against the installed publisher and matched zvol. The checked decision
 does not establish that the mounted owner supplies its inputs.
 
+**Taken — session four, installed shared singleton whole-guest recovery.**
+On `tidefs/tidefs@c70a3f29f`, repeat the named ublk preparation and
+selector cuts, then the fixed-working-set FUSE/ublk durability trial.
+Use the disconnected CLI and packaged kernel. This is not the near-full
+refill, intent-tail design, or OpenZFS performance comparison.
+
 **Landed — two barriers for bounded singleton shared publication.**
 The shared Pool publisher writes its existing receipt witness with the
 append and verifies that prefix before publishing the two ordinary
