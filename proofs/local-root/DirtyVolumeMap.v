@@ -972,3 +972,20 @@ Proof.
   - cbn [empty_export_read map]. f_equal; [|exact IH].
     destruct (staged block), (committed block); cbn in Hblock; congruence.
 Qed.
+
+(* Verify one allocation slice first; only the authenticated map can say
+   that the prefix and suffix are holes. Padding never masks failed I/O. *)
+Definition padded_volume_read {Block : Type} (zero : Block) before after payload :=
+  option_map (fun bytes => repeat zero before ++ bytes ++ repeat zero after) payload.
+
+Theorem padded_volume_read_requires_verified_slice {Block : Type} (zero : Block)
+    before after slice result :
+  padded_volume_read zero before after slice = Some result ->
+  exists bytes, slice = Some bytes /\
+    result = repeat zero before ++ bytes ++ repeat zero after /\
+    length result = before + length bytes + after.
+Proof.
+  destruct slice as [bytes|]; cbn [padded_volume_read option_map]; try discriminate.
+  intros H. inversion H; subst. exists bytes. repeat split.
+  rewrite !app_length, !repeat_length. lia.
+Qed.

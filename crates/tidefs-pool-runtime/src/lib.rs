@@ -4532,13 +4532,18 @@ impl<'a> ResolvedVolumeMapRead<'a> {
             };
             return Ok(read.map(LocalExportBlockRead::Detached));
         }
+        let large = self.len > volume_ranges::PAYLOAD_BLOCKS * volume_ranges::BLOCK;
         let Some((_, spans)) = left else {
-            return Ok(Some(LocalExportBlockRead::Complete(vec![0; self.len])));
+            return Ok((!large).then(|| LocalExportBlockRead::Complete(vec![0; self.len])));
         };
         if defer_pair_receipt {
             if let Some(read) = self.volume.prepare_mapped_padding(pool, &spans, self.within, self.len)? {
                 return Ok(Some(LocalExportBlockRead::Detached(read)));
             }
+        }
+        // Large replies may only use the single allocation plus holes plan.
+        if large {
+            return Ok(None);
         }
         self.volume
             .select_clean_export_spans(pool, &spans, self.within, self.len, true, defer_pair_receipt)
@@ -5055,10 +5060,11 @@ impl PoolVolume {
         use volume_ranges::{BLOCK, PAYLOAD_BLOCKS};
         self.claim.check_owner(runtime, self.dataset_id)?;
         let (offset, len) = self.read_bounds(start_block, block_count)?;
-        if len == 0 || len > PAYLOAD_BLOCKS * BLOCK {
+        let within = offset % VOLUME_CHUNK_SIZE;
+        let spans_one_leaf = len <= VOLUME_CHUNK_SIZE - within;
+        if len == 0 || (len > PAYLOAD_BLOCKS * BLOCK && !(standalone && spans_one_leaf)) {
             return Ok(None);
         }
-        let within = offset % VOLUME_CHUNK_SIZE;
         let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
         let second_chunk = (within + len > VOLUME_CHUNK_SIZE).then_some(chunk + 1);
         let pool = runtime.pool();
@@ -11747,6 +11753,31 @@ mod tests {
         let map = volume.prepare_volume_map_read(&pool, 2, 3, false)
             .unwrap().unwrap().read().unwrap();
         assert!(matches!(map.finish(&pool, false).unwrap(), Some(LocalExportBlockRead::Complete(_))));
+    }
+
+    #[test]
+    fn prepared_volume_read_full_padding_keeps_the_single_allocation_limit() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let count = u64::from(BLOCKS);
+        volume.write_blocks(&pool, count + 1, &[7; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        assert!(volume.prepare_volume_map_read(&pool, count, count, false).unwrap().is_none());
+        assert!(volume.prepare_volume_map_read(&pool, count + 1, count, true).unwrap().is_none());
+        assert!(volume.prepare_volume_map_read(&pool, count, count + 1, true).unwrap().is_none());
+        let map = volume.prepare_volume_map_read(&pool, count, count, true).unwrap().unwrap().read().unwrap();
+        let Some(LocalExportBlockRead::Detached(read)) = map.finish(&pool, true).unwrap() else {
+            panic!("expected one pinned allocation with padding");
+        };
+        assert!(read.defers_range_receipt());
+        assert_eq!(read.read().unwrap().unwrap(), volume.read_blocks(&pool, count, count).unwrap());
+        volume.write_blocks(&pool, count + 4, &[8; BLOCK]).unwrap();
+        volume.flush(&mut pool).unwrap();
+        let map = volume.prepare_volume_map_read(&pool, count, count, true).unwrap().unwrap().read().unwrap();
+        assert!(map.finish(&pool, true).unwrap().is_none());
     }
 
     #[test]
