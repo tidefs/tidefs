@@ -6993,6 +6993,15 @@ The matched ext4 run was 19.01 s. The row still misses its 1.25× limit;
 authenticated incremental filesystem closure and repeated matched baselines
 remain open.
 
+**Taken — session b851, measure matched native metadata references.**
+Repeat the unchanged native and ext4 `generic/001` on fresh identical 2 GiB
+members in one Linux 7.3.8 guest configuration. Report medians and the
+wall-time ratio, not the best pass. Prepare the separate namespace workload
+against a supported OpenZFS release on the same kernel and persistence
+boundary; do not treat the ext4 row as OpenZFS evidence. This claims the
+native comparison only, not incremental manifest updates or general FUSE
+and volume baselines.
+
 **M3 native VFS removes empty directories.**
 Native `rmdir` removes the parent entry, the child's inode and empty table,
 and the allocation bit in one publication. The parent loses one link and
