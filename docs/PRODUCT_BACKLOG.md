@@ -865,8 +865,8 @@ evidence that it used combined file preparation.
      before granting if unfunded. Otherwise fill and recover the complete
      range. Keep the successful balanced control and vary member order.
      **With a named ublk writer:** [run both `--file-grant` cases](../validation/local-volume-snapshot-identity/README.md#spend-a-file-reservation-beside-a-named-volume).
-     On `0c2830283` the balanced control recovered 80 MiB. The uneven
-     Pool granted 80 MiB but stopped at 68 MiB. Preserve the source
+     On `67ef41f22` the balanced control recovered 80 MiB. The uneven
+     Pool granted 80 MiB but stopped at 62 MiB. Preserve the source
      overwrite and the clone's old page through refusal or full conversion.
      **Keep grants payable as workers spend them.** Implement the
      [shared target check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#which-targets-keep-the-remaining-grants-payable)

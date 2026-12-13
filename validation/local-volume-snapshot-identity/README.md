@@ -44,15 +44,21 @@ must then remain empty with zero blocks through both imports. The volume
 and clone checks still run. A refusal alone does not establish that the
 allocator used all available space.
 
-| Members (MiB) | Installed `0c2830283` | Verified after final import |
-| --- | --- | --- |
-| 256, 192, 192 | Granted and filled 80 MiB | 80 MiB exact |
-| 512, 64, 64 | Granted 80 MiB, `pwrite` returned `ENOSPC` at 71,303,168 | 68 MiB exact, 12 MiB zero |
+Both installed builds granted 80 MiB on both layouts. The second run used
+the default offline Nix package and fixture from the same commit, `67ef41f22`.
 
-Both runs preserved the volume, snapshot identity and clone. The
+| Build | Members (MiB) | First `pwrite` error (byte offset) | Verified after final import |
+| --- | --- | --- | --- |
+| `0c2830283` | 256, 192, 192 | None | 80 MiB exact |
+| `0c2830283` | 512, 64, 64 | `ENOSPC` at 71,303,168 | 68 MiB exact, 12 MiB zero |
+| `67ef41f22` | 256, 192, 192 | None | 80 MiB exact |
+| `67ef41f22` | 512, 64, 64 | `ENOSPC` at 65,011,712 | 62 MiB exact, 18 MiB zero |
+
+All four cases preserved the volume, snapshot identity and clone. The
 [file-only run](../local-fuse-quota/README.md#where-the-second-copy-went)
-also failed on uneven members. The differing offsets do not isolate the
-cost of the volume. This checks clean reopen, not crash recovery or
+also failed on uneven members. Each run created a fresh Pool. The offsets
+do not isolate the cost of the volume or show a regression between builds.
+This checks clean reopen, not crash recovery or
 independent placement policies.
 
 ## Scrub equal file and volume pages
