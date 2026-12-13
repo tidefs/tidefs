@@ -15152,6 +15152,10 @@ refuses anything else before selecting a source. Linux live and offline
 tests checked refusal without a destination file. Both supported formats
 and the VFSSEND1 default are unchanged.
 
+**Taken — snajpagent, snapshot send destination admission.**
+Refuse sends without an output destination before source discovery or owner
+routing. Keep the optional remote destination and local file output modes.
+
 **Incremental snapshot send now uses the open Pool.** Installed
 `4c37c22ac8168f8228eafe6b91cc181d6275d349` refused a base the live FUSE
 snapshot list still showed. Both send callers now resolve the exact root
