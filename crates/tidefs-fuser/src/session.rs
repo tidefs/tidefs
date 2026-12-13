@@ -42,7 +42,7 @@ const BUFFER_SIZE: usize = MAX_WRITE_SIZE + 4096;
 #[cfg(target_os = "linux")]
 enum SessionWork {
     Receive,
-    ReceiveThenCollect,
+    ReceiveWithCompletionReady,
     Collect,
 }
 
@@ -320,15 +320,23 @@ impl<FS: Filesystem> Session<FS> {
     }
 
     #[cfg(target_os = "linux")]
-    fn wait_for_session_work(&self) -> io::Result<SessionWork> {
+    fn wait_for_session_work(&self, prefer_completion: bool) -> io::Result<SessionWork> {
         use std::os::fd::AsRawFd;
 
         let Some(completion) = self.dispatch.filesystem.completion_fd() else {
             return Ok(SessionWork::Receive);
         };
         let mut fds = [
-            libc::pollfd { fd: self.ch.as_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 },
-            libc::pollfd { fd: completion.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd {
+                fd: self.ch.as_fd().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: completion.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
         ];
         loop {
             // SAFETY: both descriptors and the two poll slots stay live for the call.
@@ -345,10 +353,14 @@ impl<FS: Filesystem> Session<FS> {
                 return Ok(SessionWork::Receive);
             }
             if fds[1].revents & terminal != 0 {
-                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "FUSE completion source closed"));
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "FUSE completion source closed",
+                ));
             }
             match (fds[0].revents & libc::POLLIN != 0, fds[1].revents & libc::POLLIN != 0) {
-                (true, true) => return Ok(SessionWork::ReceiveThenCollect),
+                (true, true) if prefer_completion => return Ok(SessionWork::Collect),
+                (true, true) => return Ok(SessionWork::ReceiveWithCompletionReady),
                 (true, false) => return Ok(SessionWork::Receive),
                 (false, true) => return Ok(SessionWork::Collect),
                 (false, false) => continue,
@@ -370,24 +382,20 @@ impl<FS: Filesystem> Session<FS> {
             std::mem::align_of::<abi::fuse_in_header>(),
         );
         #[cfg(target_os = "linux")]
-        let mut collect_after_receive = false;
+        let mut prefer_completion = false;
         loop {
-            #[cfg(target_os = "linux")]
-            if std::mem::take(&mut collect_after_receive) {
-                // One already-ready kernel frame had priority. Do not let
-                // another frame be received before servicing this wake.
-                let _demand = demand.as_deref().map(DispatchDemand::enter);
-                self.dispatch.filesystem.collect_completions()?;
-            }
             #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
             if let Some(gate) = receive_gate {
                 gate(&mut self.dispatch.filesystem, self.ch.as_fd())?;
             }
             #[cfg(target_os = "linux")]
-            match self.wait_for_session_work()? {
-                SessionWork::Receive => {}
-                SessionWork::ReceiveThenCollect => collect_after_receive = true,
+            match self.wait_for_session_work(prefer_completion)? {
+                SessionWork::Receive => prefer_completion = false,
+                // A request may withdraw or replace its completion source.
+                // Poll again after the callback instead of using stale readiness.
+                SessionWork::ReceiveWithCompletionReady => prefer_completion = true,
                 SessionWork::Collect => {
+                    prefer_completion = false;
                     let _demand = demand.as_deref().map(DispatchDemand::enter);
                     self.dispatch.filesystem.collect_completions()?;
                     continue;
