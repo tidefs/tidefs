@@ -24849,6 +24849,11 @@ not yet explain why the source did not begin its handshake. The same
 fixture also completed cleanly with exact RXE data and committed return.
 No runtime fix, retries, or timeout changes landed.
 
+**Taken — Pool cache delivery:** kill a charged managed reader while its
+neighbor remains attached on the same host. Verify local cell release,
+committed charge retention, and exact reads through both datasets. Keep
+this validation on the experimental cap; do not change grant recovery.
+
 **Experimental — separate block datasets retain separate peer RAM charges.**
 On `tidefs/tidefs@9df2fdd21`, Linux ublk readers for two separate Pools
 shared one host policy. With two free host cells each held its own 128 KiB
