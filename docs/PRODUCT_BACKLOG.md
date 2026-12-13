@@ -16621,6 +16621,11 @@ the full member digest and the original envelope, and creates no second
 envelope. Fresh encrypted creation, plaintext retry, and internal same-key
 bootstrap still pass. This does not add an operator resume path.
 
+**Taken — snajpagent ba0690, envelope without encryption.** Refuse
+`pool create --encryption-envelope` without explicit encryption before
+creating or zeroing a plaintext member. Preserve valid plaintext and
+exported encrypted creation.
+
 Mounted reads and scrub now size their decoded chunk buffer from the verified
 manifest length. Zstd must end cleanly without producing an extra byte;
 LZ4 must declare and produce the exact length. Receipt, encoded checksum,
