@@ -21362,10 +21362,12 @@ without writeback caching: pathname and descriptor setters apply the exact
 atime without changing mtime, and a separate read advances atime without
 changing ctime. The explicitly set timestamps survive read-only reopen.
 
-**Taken — snajpagent, local Linux writeback close and explicit atime.**
-Closing an unread, read-capable descriptor can overwrite an explicitly set
-atime. Separate close from read evidence, and check the exact timestamp after
-close and reopen without losing atime updates for actual reads.
+**Linux `strictatime` writeback close preserves explicit atime.** The old
+build replaced the timestamp when two unread handles closed. After a successful
+setter, close alone no longer updates atime for that open inode. The Linux
+regression verifies the exact timestamp after sync, export, and read-only
+reopen. An observed read still advances atime without changing ctime. A read
+served entirely from the kernel page cache was not isolated by this test.
 
 **Mounted timestamp updates report the writer's I/O error.** After a
 failed final member barrier, the FUSE adapter returns the engine's `EIO`
