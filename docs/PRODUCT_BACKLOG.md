@@ -25627,6 +25627,12 @@ both stdout and file extraction to refuse without publishing output. With one
 owner reachable, extraction returned that Pool's saved bytes. Explicit exported
 members, send, and other owner routing are unchanged.
 
+**Taken — snajpagent 326b, live extraction from a named mounted filesystem.**
+Route `snapshot extract POOL/FILESYSTEM@SNAP` to the exact mounted child by
+dataset identity; never read the same-named root snapshot on a miss. Preserve
+same-mount output writes and the bare `POOL@SNAP` route. No changes to offline
+extraction or routing of other commands.
+
 **Taken — session e384, unique live owner for name-only snapshot holds.**
 Refuse `snapshot hold`, `release`, and `holds` when two reachable Pools
 share a name. Keep explicit-member and legacy backing paths unchanged.
