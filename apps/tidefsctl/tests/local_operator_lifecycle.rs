@@ -1039,11 +1039,34 @@ fn named_filesystem_mounts_cycle_under_the_same_imported_owner() {
 fn pool_import_no_mount_keeps_a_live_owner_until_export() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "headless");
-    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
     let short = work.path().join("short-member.img");
     let full_size = fs::copy(&pool.member, &short).unwrap();
     let short_size = full_size / 2;
     File::options().write(true).open(&short).unwrap().set_len(short_size).unwrap();
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let manifest = Path::new("/run/tidefs/pools").join(&uuid).join("owner.json");
+    let digest_short = || blake3::Hasher::new().update_reader(File::open(&short).unwrap()).unwrap().finalize();
+    let short_before = digest_short();
+    let short_error = format!("member has {short_size} bytes, label declares {full_size}");
+    for read_only in [None, Some("--read-only")] {
+        let output = ctl().args(["pool", "import", &pool.name, "--no-mount", "--json", "--devices"])
+            .arg(&short).args(read_only).output().unwrap();
+        if output.status.success() {
+            pool.export();
+            panic!("shortened member started a fresh owner: {output:?}");
+        }
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
+        assert!(report["error"].as_str().unwrap().contains(&short_error), "{report}");
+        assert!(!claim.exists() && !manifest.exists());
+        assert_eq!(digest_short(), short_before);
+    }
     let imported = json(ctl()
         .args(["pool", "import", &pool.name, "--no-mount", "--devices"])
         .arg(&pool.member));
@@ -1059,7 +1082,7 @@ fn pool_import_no_mount_keeps_a_live_owner_until_export() {
     assert_eq!(report["ok"], false, "{report}");
     assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
     let error = report["error"].as_str().unwrap();
-    assert!(error.contains(&format!("member has {short_size} bytes, label declares {full_size}")), "{report}");
+    assert!(error.contains(&short_error), "{report}");
     let pid = imported["pid"].as_u64().unwrap();
     for fd in fs::read_dir(format!("/proc/{pid}/fd")).unwrap() {
         match fs::read_link(fd.unwrap().path()) {
