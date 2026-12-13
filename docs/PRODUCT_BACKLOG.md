@@ -3719,6 +3719,10 @@ checks the opened backing and refuses without a receipt. Both mirror input
 orders and single-member Pools are covered. Full-size inputs still reuse
 their owner, and offline status keeps the same capacity check.
 
+**Taken — snajpagent bb61, shortened backing before fresh background Pool import.**
+Check whether a retained member shorter than its selected label can start a
+new userspace owner. Keep genuine live reuse and offline administration separate.
+
 **Explicit live Pool commands reject shortened members before contacting the owner.**
 On Linux, a shortened mirror copy with an intact label previously obtained
 status and integrity reports, changed a property, and shut down the genuine
