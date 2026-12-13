@@ -134,6 +134,7 @@ impl Group {
                 roots.clone(),
                 vec![creds[i].cert.clone()],
                 creds[i].key.clone_key(),
+                None,
             )
             .unwrap();
             let journal = dir.join(format!("voter-{id}"));

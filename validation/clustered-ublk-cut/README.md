@@ -650,6 +650,16 @@ change the roster, or establish that a quorum is available. The Linux scenario
 `--block-replace --rebuild-promoted-member --blocks 2` exercises this after
 promotion.
 
+Run `--block-replace --saved-successor-route --promoted-consensus-reissue
+--blocks 2 --member-mib 112` to renew slot 4's consensus leaf after expiry.
+The candidate and an original voter refuse renewal configuration before
+final replacement. After final, the fixture checks wrong identity, route,
+role, CA and original digest. A renewed slot 4 cannot confirm status or attach
+a writer alone or with an original voter that lacks the original slot 4 DER.
+With that exact DER on the surviving original, both nodes must lead in turn,
+forcing both TLS directions. The renewed leader resumes the exact hold, reads
+old ublk data, syncs and verifies a new block, and commits grant return.
+
 Run `--block-replace --saved-successor-route --promoted-service-reissue
 --blocks 2 --member-mib 112` to renew slot 4's holder service. The fixture
 first refuses the reissue before final replacement. It then advances the

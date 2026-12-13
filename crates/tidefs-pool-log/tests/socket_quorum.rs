@@ -127,7 +127,7 @@ async fn shared_pins_cannot_exchange_consensus_messages_across_block_rosters() {
         let roster = BlockRoster::new(d.clone(), peers, services, holders, None).unwrap();
         VoterNet::for_block(
             &roster, slot as u64 + 1, roots.clone(),
-            vec![creds[slot].cert.clone()], creds[slot].key.clone_key(),
+            vec![creds[slot].cert.clone()], creds[slot].key.clone_key(), None,
         ).unwrap()
     };
     let receiver = net(1, peers.clone(), services.clone(), vec![]);
@@ -845,6 +845,7 @@ async fn canonical_write_retry_recall_and_full_replay_keep_exact_bytes_and_resul
                     roots.clone(),
                     vec![c[i].cert.clone()],
                     c[i].key.clone_key(),
+                    None,
                 )
                 .unwrap();
                 let path = tmp.path().join(format!("voter-{id}"));

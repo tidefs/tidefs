@@ -211,6 +211,7 @@ def stage(opts, report, tmp):
                      'v3' if opts.consensus_expiry or opts.credential_preflight or opts.live_consensus_expiry else
                      'v1' if opts.live_consensus_leader_expiry else 's3' if opts.service_expiry else
                      's1' if opts.live_service_expiry or opts.client_service_expiry or opts.service_reissue else
+                     'l1' if opts.promoted_consensus_reissue else
                      'ls1' if opts.replacement_expiry or opts.promoted_service_reissue else None)
     expiring_leaves = ('v1', 'v2', 'v3') if opts.consensus_reissue else ((expiring_leaf,) if expiring_leaf else ())
     host_credentials = block_credentials(opts.cli, certs, reader_count, operator=operator,
@@ -250,22 +251,24 @@ def stage(opts, report, tmp):
                   '--ca', ca, '--request', offline / f'{request}.request.der',
                   '--role', role, '--name', dns, '--days', '4')
 
-    if opts.promoted_service_reissue:
+    if opts.promoted_service_reissue or opts.promoted_consensus_reissue:
         offline = certs / 'offline'
         other_ca = offline / 'other-ca'
         quiet(opts.cli, 'cluster', 'volume-credentials', 'init-ca', other_ca,
               '--name', 'TideFS isolated block cut', '--days', '7')
-        for name, request, role, dns, ca in (
-            ('current', 'ls1', 'service', 'ls1', offline / 'ca'),
-            ('alternate-original', 'ls1', 'service', 'ls1', offline / 'ca'),
-            ('other-key', 's1', 'service', 'ls1', offline / 'ca'),
-            ('other-name', 'ls1', 'service', 'ls7', offline / 'ca'),
-            ('other-role', 'ls1', 'consensus', 'ls1', offline / 'ca'),
-            ('other-ca', 'ls1', 'service', 'ls1', other_ca),
+        consensus = opts.promoted_consensus_reissue
+        original, role, dns = ('l1', 'consensus', 'learner') if consensus else ('ls1', 'service', 'ls1')
+        for name, request, usage, name_on_cert, ca in (
+            ('current', original, role, dns, offline / 'ca'),
+            ('alternate-original', original, role, dns, offline / 'ca'),
+            ('other-key', 'l2' if consensus else 's1', role, dns, offline / 'ca'),
+            ('other-name', original, role, 'other-learner' if consensus else 'ls7', offline / 'ca'),
+            ('other-role', original, 'service' if consensus else 'consensus', dns, offline / 'ca'),
+            ('other-ca', original, role, dns, other_ca),
         ):
             quiet(opts.cli, 'cluster', 'volume-credentials', 'issue', offline / f'promoted-{name}',
                   '--ca', ca, '--request', offline / f'{request}.request.der',
-                  '--role', role, '--name', dns, '--days', '4')
+                  '--role', usage, '--name', name_on_cert, '--days', '4')
 
     if opts.operator_expiry:
         offline = certs / 'offline'
@@ -383,12 +386,15 @@ def stage(opts, report, tmp):
                 shutil.copyfile(certs / 'ls1.der', role / 'cert/ls1.der')
                 if slot == 6:
                     stage_key('ls1', role / 'cert/ls1.key')
-            if opts.promoted_service_reissue and slot == 6:
+            if (opts.promoted_service_reissue or opts.promoted_consensus_reissue) and slot == 6:
                 for name in ('current', 'alternate-original', 'other-key', 'other-name', 'other-role', 'other-ca'):
                     shutil.copyfile(certs / 'offline' / f'promoted-{name}' / 'leaf.der',
                                     role / 'cert' / f'promoted-{name}.der')
             if slot == 6:
                 (role / 'seed-report.json').write_text(json.dumps(report))
+        if opts.promoted_consensus_reissue and slot == 1:
+            shutil.copyfile(certs / 'l1.der', role / 'cert/promoted-original.der')
+            shutil.copyfile(certs / 'offline/promoted-alternate-original/leaf.der', role / 'cert/promoted-alternate-original.der')
         (role / 'role.env').write_text(f'slot={slot}\npool={pool}\ndataset={dataset}\ncount={opts.blocks}\n'
                                       f'writer_holder={WRITERS[slot - 4] if slot > 3 else ""}\n'
                                       f'rxe={int(bool(opts.rxe_root))}\n'
@@ -396,7 +402,7 @@ def stage(opts, report, tmp):
                                       f'block_replace={int(opts.block_replace)}\n'
                                       f'saved_successor_route={int(opts.saved_successor_route)}\n'
                                       f'live_block_promotion={int(opts.live_block_promotion)}\n'
-                                      f'promoted_service_reissue={int(opts.promoted_service_reissue)}\n'
+                                      f'promoted_reissue_probe={int(opts.promoted_service_reissue or opts.promoted_consensus_reissue)}\n'
                                       f'replacement_expiry={int(opts.replacement_expiry)}\n'
                                       f'live_consensus_expiry={int(opts.live_consensus_expiry)}\n'
                                       f'live_consensus_leader_expiry={int(opts.live_consensus_leader_expiry)}\n'
@@ -548,6 +554,7 @@ class Lab:
         self.cut_original_service = False
         self.dropped_original_service = Counter()
         self.block_original_campaigns = None
+        self.block_promoted_campaigns = False
         self.isolated_voters = set()
         self.split_raft_source = None
         self.renewed_service_only = False
@@ -593,7 +600,7 @@ class Lab:
             serial_input |= self.opts.live_consensus_expiry and mode in ('create', 'probe', 'write-after-recovery')
             serial_input |= (self.opts.live_service_expiry or self.opts.live_consensus_leader_expiry) and mode in ('create', 'write-after-recovery')
             serial_input |= (self.opts.client_service_expiry or self.opts.saved_successor_route) and mode == 'write-after-recovery'
-            serial_input |= self.opts.promoted_service_reissue and mode == 'probe'
+            serial_input |= (self.opts.promoted_service_reissue or self.opts.promoted_consensus_reissue) and mode == 'probe'
             p = sp.Popen(args, pass_fds=(guest.fileno(),), stdin=sp.PIPE if serial_input else sp.DEVNULL,
                          stdout=sp.PIPE, stderr=sp.STDOUT)
         if p.stdin:
@@ -854,8 +861,9 @@ class Lab:
                                  (dest in (4, 5) and slot <= 3 and tcp[0] == 19202))):
                             self.dropped_original_service[slot, dest] += 1
                             continue
-                        # Permit slot 4 to dial the survivor, not campaigns in the reverse direction.
-                        if (slot, dest) == (self.block_original_campaigns, 6) and segment and segment[1] == 19201:
+                        # Gate new Raft connections without blocking their replies.
+                        if segment and segment[1] == 19201 and ((slot, dest) == (self.block_original_campaigns, 6)
+                                or (self.block_promoted_campaigns and (slot, dest) == (6, 1))):
                             continue
                         if self.cut_candidate_service and dest == 6 and slot <= 3 and tcp and tcp[1] == 19202:
                             self.dropped_candidate_service += 1
@@ -1275,13 +1283,23 @@ def block_learner(lab, votes, elected, expiry_window):
         lab.wait('interrupted replacement did not confirm',
                  lambda: lab.has(4, unconfirmed), 40, holders=(4,))
         for slot in votes:
-            lab.spawn(slot, 'reopen-joint')
+            if not (lab.opts.promoted_consensus_reissue and slot == 1):
+                lab.spawn(slot, 'reopen-joint')
         if lab.opts.promoted_service_reissue:
             lab.spawn(6, 'learner-probe-reissue-before-final')
             lab.wait('a renewed service refused before the final replacement', lambda: 6 not in lab.vm,
                      90, holders=(4, 6))
             require(lab.has(6, 'CUT-PROMOTED-REISSUE-BEFORE-FINAL-REFUSED'),
                     'candidate accepted reissue before replacement')
+        if lab.opts.promoted_consensus_reissue:
+            for slot, mode, marker in ((6, 'learner-consensus-before-final', 'CUT-PROMOTED-CONSENSUS-PREMATURE'),
+                                       (1, 'reopen-promoted-original-before-final', 'CUT-PROMOTED-ORIGINAL-REFUSED')):
+                # Neither local journal has applied the final entry yet.
+                lab.spawn(slot, mode)
+                lab.wait(f'{mode} while joint', lambda: slot not in lab.vm, 90, holders=(4, slot))
+                require(lab.has(slot, marker), f'{mode} did not refuse before final')
+                if slot == 1:
+                    lab.spawn(slot, 'reopen-joint')
         lab.spawn(6, 'learner-joint')
         lab.wait('reopened original and candidate journals after the joint cut',
                  lambda: all(lab.has(s, 'holder service on') for s in (*votes, 6)), 90)
@@ -1371,28 +1389,69 @@ def block_learner(lab, votes, elected, expiry_window):
             lab.wait('promoted voter restarts with its recorded identities',
                      lambda: lab.has(6, 'holder service on'), 90, holders=(4,))
         if lab.opts.saved_successor_route:
-            if lab.opts.promoted_service_reissue:
+            if lab.opts.promoted_service_reissue or lab.opts.promoted_consensus_reissue:
                 journal, = [line for line in lab.lines[6] if 'journal ID ' in line]
                 for slot in (*votes, 6):
                     lab.take_down(slot, cut=True)
                 lab.isolated_voters.clear()
                 lab.guest_expiry_window = expiry_window
-                lab.spawn(6, 'learner-promoted-service-reissue')
+                consensus = lab.opts.promoted_consensus_reissue
+                mode = 'learner-promoted-consensus-reissue' if consensus else 'learner-promoted-service-reissue'
+                lab.spawn(6, mode)
                 lab.wait('promoted listener with renewed certificate and original journal',
                          lambda: lab.has(6, 'holder service on'), 90, holders=(4,))
-                require(journal in lab.lines[6] and lab.has(6, 'CUT-PROMOTED-SERVICE-REISSUE-ACTIVE'),
+                marker = 'CUT-PROMOTED-CONSENSUS-REISSUE-ACTIVE' if consensus else 'CUT-PROMOTED-SERVICE-REISSUE-ACTIVE'
+                require(journal in lab.lines[6] and lab.has(6, marker),
                         'promoted listener changed journal or skipped the active credential')
-                lab.spawn(5, 'probe')
-                lab.wait('lone promoted voter awaits its saved route',
-                         lambda: lab.has(5, 'CUT-NEED-SUCCESSOR-ROUTE'), 40, holders=(4, 5))
-                lab.vm[5].stdin.write((saved + '\n').encode())
-                lab.vm[5].stdin.flush()
-                lab.wait('one renewed promoted voter cannot grant a writer or confirm status',
-                         lambda: 5 not in lab.vm, 90, holders=(4, 5))
-                require(lab.has(5, 'CUT-LONE-REFUSED'), 'the renewed endpoint alone reported authority')
-                lab.block_original_campaigns = 1
+
+                def require_no_authority(label):
+                    lab.spawn(5, 'probe', log_label=label)
+                    lab.wait('probe awaits its saved route', lambda: lab.has(5, 'CUT-NEED-SUCCESSOR-ROUTE'),
+                             40, holders=(4, 5))
+                    lab.vm[5].stdin.write((saved + '\n').encode())
+                    lab.vm[5].stdin.flush()
+                    lab.wait('cannot grant a writer or confirm status', lambda: 5 not in lab.vm,
+                             90, holders=(4, 5))
+                    require(lab.has(5, 'CUT-LONE-REFUSED'), 'probe found unexpected authority')
+
+                require_no_authority('probe-renewed-lone')
                 lab.cut_original_service = True
-                lab.spawn(1, 'reopen-minority', log_label='reopen-promoted-survivor')
+                survivor_journal = None
+                if consensus:
+                    lab.spawn(1, 'reopen-minority', log_label='reopen-promoted-survivor-without-original')
+                    lab.wait('survivor without the promoted DER is listening',
+                             lambda: lab.has(1, 'holder service on'), 90, holders=(4,))
+                    survivor_journal, = [line for line in lab.lines[1] if 'journal ID ' in line]
+                    require_no_authority('probe-renewed-without-original')
+                    require(not any(lab.has(s, 'confirmed a fresh majority') for s in (1, 6)),
+                            'an original without the original slot 4 DER counted its renewal')
+                    lab.take_down(1, cut=True)
+                    lab.spawn(1, 'reopen-promoted-original-wrong')
+                    lab.wait('wrong old DER refused against final original journal',
+                             lambda: 1 not in lab.vm, 90, holders=(4, 1))
+                    require(lab.has(1, 'CUT-PROMOTED-ORIGINAL-REFUSED'), 'peer accepted another old DER')
+                    # A blocked dial does not stop the local Raft term from
+                    # increasing. Stop slot 4 so slot 1 can advance its term
+                    # before we let the renewed slot 4 rejoin as a follower.
+                    lab.take_down(6, cut=True)
+                    lab.block_promoted_campaigns = True
+                    lab.spawn(1, 'reopen-promoted-original', log_label='reopen-promoted-survivor-as-leader')
+                    lab.wait('original starts without the promoted peer',
+                             lambda: lab.has(1, 'holder service on'), 60, holders=(4,))
+                    # No wire to slot 4 exists yet. Pump the switch while
+                    # slot 1 advances past several election timeouts.
+                    advance = time.monotonic() + 8
+                    lab.wait('give the original several election timeouts',
+                             lambda: time.monotonic() >= advance, 15, holders=(4,))
+                    lab.spawn(6, mode, log_label='learner-promoted-consensus-follower')
+                    lab.wait('original leader authenticates the renewed slot 4 TLS server',
+                             lambda: lab.has(1, 'confirmed a fresh majority'), 60, holders=(4,))
+                    require(survivor_journal in lab.lines[1] and journal in lab.lines[6],
+                            'the original leader or its promoted follower changed journal')
+                    lab.take_down(1, cut=True)
+                    lab.block_promoted_campaigns = False
+                lab.block_original_campaigns = 1
+                lab.spawn(1, 'reopen-promoted-original' if consensus else 'reopen-minority', log_label='reopen-promoted-survivor')
             else:
                 # Wait until final has reached the pair before forcing which of
                 # them leads. Only the promoted service should be reachable.
@@ -1419,7 +1478,11 @@ def block_learner(lab, votes, elected, expiry_window):
             lab.isolated_voters.add(1)
             command('REPLACEMENT-SAVED-MINORITY', 'CUT-SAVED-SUCCESSOR-MINORITY-REFUSED')
             lab.wait('operator node stopped', lambda: 4 not in lab.vm, 30, holders=(4,))
-            if lab.opts.promoted_service_reissue:
+            if lab.opts.promoted_consensus_reissue:
+                require(set(lab.vm) == {1, 6} and len(lab.boot_ids) == 29,
+                        'unexpected membership or missing promoted consensus renewal boot')
+                print('PASS: renewed promoted consensus authenticated in both directions; no DER or no quorum refused', flush=True)
+            elif lab.opts.promoted_service_reissue:
                 require(set(lab.vm) == {1, 6} and len(lab.boot_ids) == 23,
                         'unexpected membership or missing promoted renewal boot')
                 print('PASS: renewed promoted service through the same published route and original journal', flush=True)
@@ -3518,6 +3581,8 @@ def main():
                         help='require the promoted voter to reopen with exactly its committed holder service')
     parser.add_argument('--check-promoted-consensus', action='store_true',
                         help='require the promoted voter to reopen with exactly its committed consensus route')
+    parser.add_argument('--promoted-consensus-reissue', action='store_true',
+                        help='with --block-replace --saved-successor-route, renew the final promoted consensus leaf after expiry')
     parser.add_argument('--promoted-service-reissue', action='store_true',
                         help='with --block-replace --saved-successor-route, renew the final promoted service after expiry')
     parser.add_argument('--saved-successor-route', action='store_true',
@@ -3623,8 +3688,10 @@ def main():
                 '--hold-source-recall requires RXE, --switch-trace and two blocks without other scenario or cache options')
     require(not opts.rebuild_promoted_member or opts.block_replace,
             '--rebuild-promoted-member requires --block-replace')
-    require(not opts.promoted_service_reissue or (opts.block_replace and opts.saved_successor_route
-            and not opts.consensus_reissue), '--promoted-service-reissue requires the separate saved replacement route scenario')
+    if opts.promoted_service_reissue or opts.promoted_consensus_reissue:
+        require(opts.block_replace and opts.saved_successor_route and not opts.consensus_reissue
+                and not (opts.promoted_service_reissue and opts.promoted_consensus_reissue),
+                'promoted reissue checks require separate saved replacement route scenarios')
     if opts.saved_successor_route or opts.live_block_promotion:
         require(opts.block_replace and not (opts.replacement_expiry or opts.rebuild_promoted_member or opts.replacement_reader
                 or opts.check_promoted_service or opts.check_promoted_consensus
@@ -3793,7 +3860,7 @@ def main():
         selected = offline_check
         allowed = {selected, 'rebuild_promoted_member', 'replacement_reader', 'replacement_expiry',
                    'check_promoted_service', 'check_promoted_consensus', 'saved_successor_route',
-                   'live_block_promotion', 'consensus_reissue', 'promoted_service_reissue'} if selected == 'block_replace' else {selected}
+                   'live_block_promotion', 'consensus_reissue', 'promoted_service_reissue', 'promoted_consensus_reissue'} if selected == 'block_replace' else {selected}
         conflicting = {name for name, value in vars(opts).items()
                        if type(value) is bool and value and name not in allowed}
         require(opts.blocks == 2 and not conflicting and (opts.service_reissue or bool(opts.rxe_root) == opts.replacement_reader) and

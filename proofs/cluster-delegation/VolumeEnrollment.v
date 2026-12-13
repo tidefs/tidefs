@@ -589,3 +589,33 @@ Proof. unfold accepts_promoted_reissue, accepts_service. simpl. rewrite !andb_tr
 Theorem renewed_promoted_endpoint_alone_cannot_confirm final_ route live direct key identity role :
   original_majority false false (accepts_promoted_reissue final_ route live direct key identity role) = false.
 Proof. reflexivity. Qed.
+
+
+(* Each receiving journal supplies its own phase and pin. The local DER
+   is only a preimage of that pin, not an additional membership source. *)
+Definition accepts_promoted_consensus final_ exact_route original_digest frontier exact mutual direct key identity dns dual :=
+  exact_route && consensus_identity (final_ && original_digest && negb frontier)
+    exact mutual direct key identity dns dual.
+
+Theorem no_promoted_consensus_reissue_before_final route digest frontier mutual direct key identity dns dual :
+  accepts_promoted_consensus false route digest frontier false mutual direct key identity dns dual = false.
+Proof. unfold accepts_promoted_consensus, consensus_identity. now destruct route, mutual. Qed.
+
+Theorem promoted_consensus_reissue_does_not_prove_frontier final_ route digest mutual direct key identity dns dual :
+  accepts_promoted_consensus final_ route digest true false mutual direct key identity dns dual = false.
+Proof. unfold accepts_promoted_consensus, consensus_identity. now destruct final_, route, digest, mutual. Qed.
+
+Theorem promoted_consensus_reissue_requires_committed_digest final_ route digest frontier mutual direct key identity dns dual :
+  accepts_promoted_consensus final_ route digest frontier false mutual direct key identity dns dual = true ->
+  final_ = true /\ route = true /\ digest = true /\ frontier = false /\ mutual = true /\ direct = true /\
+  key = true /\ identity = true /\ dns = true /\ dual = true.
+Proof.
+  unfold accepts_promoted_consensus, consensus_identity. simpl. rewrite !andb_true_iff.
+  rewrite negb_true_iff. intuition.
+Qed.
+
+Theorem renewed_promoted_consensus_alone_cannot_confirm final_ route digest frontier mutual direct key identity dns dual now local_end peer_end :
+  original_majority false false
+    (consensus_exchange (accepts_promoted_consensus final_ route digest frontier false mutual direct key identity dns dual)
+      now local_end peer_end) = false.
+Proof. reflexivity. Qed.

@@ -222,7 +222,7 @@ credential-check|credential-check-expired|credential-check-local-expired)
     echo "CUT-PREFLIGHT $mode"
     poweroff -f
     ;;
-create|seed-interrupt|reopen|reopen-joint|reopen-minority|reopen-expired-source-route|reopen-service-reissue|reopen-consensus-reissue|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-*|probe-expired-replacement-service)
+create|seed-interrupt|reopen|reopen-joint|reopen-minority|reopen-expired-source-route|reopen-service-reissue|reopen-consensus-reissue|reopen-promoted-original*|probe-expired-consensus|probe-expired-service|source|reject-roster|reordered-roster|rebuild-cut|rebuild-resume|learner-*|probe-expired-replacement-service)
     [ -b /dev/vdb ] || fail pool-disk
     if [ "$mode" = create ] || [ "$mode" = seed-interrupt ] || [ "$mode" = learner-create ] || [ "$mode" = learner-wrong ]; then
         [ -b /dev/vdc ] || fail offline-seed-disk
@@ -289,10 +289,43 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|reopen-expired-source-
         fi
         peer_address=192.0.2.6:19201
         [ "$mode" != learner-wrong-consensus-route ] || peer_address=192.0.2.6:19211
+        cert_path="/cert/$leaf.der"
         serve() { exec tidefsctl cluster volume-learner --deployment /deployment.toml serve \
-            --address "$peer_address" --name learner --certificate "/cert/$leaf.der" \
+            --address "$peer_address" --name learner --certificate "$cert_path" \
             --private-key "/cert/$leaf.key" --state-dir /state/private/learner --devices /dev/vdb "$@"; }
         case "$mode" in
+        learner-consensus-before-final|learner-promoted-consensus-reissue)
+            refuse_consensus() {
+                label=$1 expected=$2
+                shift 2
+                rc=0
+                (serve "$@" --service-certificate /cert/ls1.der) >/refusal 2>&1 || rc=$?
+                cat /refusal
+                [ "$rc" = 1 ] && grep -Eq "$expected" /refusal || fail "promoted consensus did not refuse $label"
+                ! grep -Eq 'listening on|holder service on|journal ID' /refusal || fail 'wrong promoted consensus went live'
+                echo "CUT-PROMOTED-CONSENSUS-REFUSED $label"
+            }
+            if [ "$mode" = learner-consensus-before-final ]; then
+                refuse_consensus premature 'requires the final replacement in this journal' "$@" \
+                    --consensus-certificate-reissue /cert/promoted-current.der
+                echo CUT-PROMOTED-CONSENSUS-PREMATURE
+                poweroff -f
+                exit 0
+            fi
+            refuse_consensus expired 'certificate expired' "$@"
+            refuse_consensus expired-override 'certificate expired' "$@" --consensus-certificate-reissue /cert/l1.der
+            for name in other-key other-name other-role; do
+                refuse_consensus "$name" 'expected the original consensus key and subject with client and server authentication' "$@" \
+                    --consensus-certificate-reissue "/cert/promoted-$name.der"
+            done
+            refuse_consensus other-ca 'BadSignature|UnknownIssuer' "$@" --consensus-certificate-reissue /cert/promoted-other-ca.der
+            peer_address=192.0.2.6:19211
+            refuse_consensus changed-address 'requires the committed learner consensus identity' "$@" \
+                --consensus-certificate-reissue /cert/promoted-current.der
+            peer_address=192.0.2.6:19201
+            set -- "$@" --consensus-certificate-reissue /cert/promoted-current.der
+            echo CUT-PROMOTED-CONSENSUS-REISSUE-ACTIVE
+            ;;
         learner-probe-reissue-before-final)
             rc=0
             (serve "$@" --service-certificate /cert/ls1.der --service-certificate-reissue /cert/promoted-current.der) >/refusal 2>&1 || rc=$?
@@ -381,6 +414,22 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|reopen-expired-source-
         --slot "$slot" --deployment "$deployment" --private-key /cert/peer.key \
         --holder-service-key /cert/service.key; }
     case "$mode" in
+    reopen-promoted-original-before-final|reopen-promoted-original-wrong)
+        suffix=original
+        [ "$mode" != reopen-promoted-original-wrong ] || suffix=alternate-original
+        rc=0
+        (voter "$@" --promoted-consensus-original "/cert/promoted-$suffix.der") >/refusal 2>&1 || rc=$?
+        cat /refusal
+        [ "$rc" = 1 ] && grep -Fq 'expected the original promoted consensus certificate from the final replacement in this journal' /refusal ||
+            fail 'unvalidated promoted consensus original was not refused'
+        ! grep -Eq 'listening on|holder service on|journal ID' /refusal || fail 'voter went live with unvalidated original'
+        echo CUT-PROMOTED-ORIGINAL-REFUSED
+        poweroff -f
+        exit 0
+        ;;
+    reopen-promoted-original)
+        set -- "$@" --promoted-consensus-original /cert/promoted-original.der
+        ;;
     reopen-consensus-reissue)
         [ "$slot" = 1 ] || fail 'wrong consensus reissue probe slot'
         check_consensus() { tidefsctl cluster volume-voter --check "$@" --slot "$slot" \
@@ -815,12 +864,11 @@ write|write-return-crash|write-after-recovery|write-leader-cut|write-minority|wr
     [ -c /dev/ublk-control ] || fail 'missing ublk control character device'
     echo "CUT-UBLK-DRIVER $ublk_driver"
     socket=/state/private/block.sock
-    if { [ "$service_reissue" = 1 ] || [ "$consensus_reissue" = 1 ] || [ "$promoted_service_reissue" = 1 ]; } && [ "$mode" = probe ]; then
-        writer_state=/state/private/lone-probe
-        mkdir -m 0700 "$writer_state" || fail 'fresh minority probe state'
+    if { [ "$service_reissue" = 1 ] || [ "$consensus_reissue" = 1 ] || [ "$promoted_reissue_probe" = 1 ]; } && [ "$mode" = probe ]; then
+        writer_state=$(mktemp -d /state/private/lone-probe.XXXXXX) || fail 'fresh minority probe state'
     fi
     if [ "$saved_successor_route" = 1 ] && { [ "$mode" = write-after-recovery ] ||
-            { [ "$promoted_service_reissue" = 1 ] && [ "$mode" = probe ]; }; }; then
+            { [ "$promoted_reissue_probe" = 1 ] && [ "$mode" = probe ]; }; }; then
         echo CUT-NEED-SUCCESSOR-ROUTE
         IFS= read -r saved </dev/ttyS0 || fail 'missing saved successor route'
         printf '%s' "$saved" | busybox base64 -d >/deployment.toml.successor || fail 'invalid saved successor route'

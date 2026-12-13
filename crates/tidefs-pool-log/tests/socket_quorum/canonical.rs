@@ -130,6 +130,7 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
                     roots.clone(),
                     vec![creds[i].cert.clone()],
                     creds[i].key.clone_key(),
+                    None,
                 )
                 .unwrap();
                 let journal = dir.join(format!("voter-{i}"));
