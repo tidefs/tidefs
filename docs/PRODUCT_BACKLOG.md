@@ -3194,11 +3194,12 @@ pruning removes the eligible snapshot and cleanly exports the Pool. A fresh
 read-only mount returns the exact live, newest, and held snapshot bytes.
 Scheduled pruning and bookmark changes are unchanged.
 
-**Taken — session e384, manual offline pruning with no eligible snapshots.**
-Return the authenticated retention report without activating the exported
-Pool when the policy selects no deletion, including an all-held selection.
-Keep the existing writable path for real removals and leave live and
-scheduled pruning and hold changes separate.
+**Manual offline pruning does not activate a Pool for a no-op.** In Linux
+FUSE QA, the old command wrote to members even when there was nothing to
+delete. Both an empty selection and an all-held selection now return the
+authenticated report without member writes. A real deletion still runs under
+exclusive writable ownership and cold reopen preserves the newest and held
+snapshots. Live and scheduled pruning are unchanged.
 
 **Offline dataset rename checks the source before writer activation.** The
 old CLI issued two member writes even though a missing volume made rename
