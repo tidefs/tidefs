@@ -28,9 +28,18 @@ dm_path() {
     [ -b "/dev/${node##*/}" ]
     printf '/dev/%s\n' "${node##*/}"
 }
+attach_loop() {
+    loop_node=$(losetup -f)
+    losetup "$loop_node" "$1"
+    printf '%s\n' "$loop_node"
+}
 if [ "$pack_case" = stacked-backing ]; then
     dm_linear independent /dev/vdb "$(cat /sys/block/vdb/size)"
     mount -t ext4 "$(dm_path independent)" /backing
+elif [ "$pack_case" = loop-backing ]; then
+    mkdir /loopbase
+    mount -t ext4 /dev/vdb /loopbase
+    mount -t ext4 "$(attach_loop /loopbase/independent.img)" /backing
 else
     mount -t ext4 /dev/vdb /backing
 fi
@@ -68,7 +77,7 @@ write)
     mkdir -m 700 /backing/packs
     ctl pool create "$pool" --no-mount --devices /dev/vda1
     ctl volume create "$target" --size 67108864 --devices /dev/vda1
-    if [ "$pack_case" != placement ] && [ "$pack_case" != self-backing ] && [ "$pack_case" != stacked-backing ]; then
+    if [ "$pack_case" != placement ] && [ "$pack_case" != self-backing ] && [ "$pack_case" != stacked-backing ] && [ "$pack_case" != loop-backing ]; then
         case "$pack_case" in
             coalesce-single-fit) write_single_fit;;
             coalesce*) write_coalescing;;
@@ -105,7 +114,9 @@ write)
     if ctl block local-packs "$pool/other" status >/tmp/refused 2>&1; then exit 32; fi
     grep -q 'original attachment only' /tmp/refused
     move_chunk=2
-    if [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ]; then
+    reject_mount=/self
+    bad_loop=
+    if [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ]; then
         move_chunk=20
         # Put a writable verity-enabled ext4 on this exact attachment, not
         # on the virtio backing device. Keep the original descriptor open.
@@ -121,11 +132,20 @@ write)
             echo PACK-STACKED-MOUNT
         fi
         mount -t ext4 "$self_disk" /self
-        [ "$(stat -c %d /self/packs)" = "$(stat -c %d /self)" ]
+        if [ "$pack_case" = loop-backing ]; then
+            mkdir /loopself
+            bad_loop=$(attach_loop /self/backing.img)
+            mount -t ext4 "$bad_loop" /loopself
+            mkdir -m 700 /loopself/packs
+            reject_mount=/loopself
+            [ "$(stat -c %d "$reject_mount")" != "$(stat -c %d /self)" ]
+            echo PACK-LOOP-MOUNT
+        fi
+        [ "$(stat -c %d "$reject_mount/packs")" = "$(stat -c %d "$reject_mount")" ]
         mkdir /alias
-        mount -o bind /self/packs /alias
+        mount -o bind "$reject_mount/packs" /alias
         echo PACK-SELF-BACKING-TRY
-        for candidate in /self/packs /alias; do
+        for candidate in "$reject_mount/packs" /alias; do
             if packs configure "$candidate" --instance "$inst" >/tmp/refused 2>&1; then
                 cat /tmp/refused
                 exit 69
@@ -133,7 +153,7 @@ write)
             cat /tmp/refused
             grep -q 'pack directory depends on the serving ublk attachment' /tmp/refused
         done
-        [ -z "$(ls -A /self/packs)" ]
+        [ -z "$(ls -A "$reject_mount/packs")" ]
         packs status | grep -q '"directory":[[:space:]]*null'
         echo PACK-SELF-BACKING-REFUSED
     fi
@@ -153,8 +173,12 @@ write)
     fi
     head -c 4096 /dev/urandom >/tmp/third
     fd-check write "$(((move_chunk+1)*1048576))" /tmp/third
-    if [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ]; then
+    if [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ]; then
         umount /alias
+        if [ -n "$bad_loop" ]; then
+            umount /loopself
+            losetup -d "$bad_loop"
+        fi
         umount /self
         if [ "$pack_case" = stacked-backing ]; then
             dmsetup --noudevsync --noudevrules remove outer
@@ -173,7 +197,7 @@ cold)
     inst=$(packs status | instance); [ "${#inst}" = 32 ]; [ "$inst" != "$(cat /backing/old.instance)" ]
     if packs move 2 --instance "$(cat /backing/old.instance)" >/tmp/refused 2>&1; then exit 33; fi
     grep -q 'stale attachment instance' /tmp/refused
-    if [ "$pack_case" = placement ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ]; then
+    if [ "$pack_case" = placement ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
     elif [ "$pack_case" = seal-before-name ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 3 ]

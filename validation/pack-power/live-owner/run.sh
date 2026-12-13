@@ -2,12 +2,12 @@
 set -euo pipefail
 # Run only on a disposable Linux host with KVM and a matching ublk module.
 if [[ ($# != 3 && $# != 4) || $(id -u) != 0 ]]; then
-    echo "usage (as root in disposable Linux QA): $0 NEW_DIRECTORY TIDEFSCTL KERNEL [placement|self-backing|stacked-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after]" >&2
+    echo "usage (as root in disposable Linux QA): $0 NEW_DIRECTORY TIDEFSCTL KERNEL [placement|self-backing|stacked-backing|loop-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after]" >&2
     exit 2
 fi
 pack_case=${4:-placement}
 case "$pack_case" in
-    placement|self-backing|stacked-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after) ;;
+    placement|self-backing|stacked-backing|loop-backing|retirement|staging-cut|custody-cut|coalesce|coalesce-before|coalesce-after|coalesce-late|unbound|seal-before-name|shared-slice|shared-before|shared-after|shared-wide|shared-wide-before|shared-wide-after|distinct-over-limit|coalesce-single-fit|large-root|retirement-over-budget|raw-key-budget|pack-range-budget|sparse-move|sparse-before|sparse-after|output-subset|output-subset-before|output-subset-after|subset|subset-before|subset-after) ;;
     *) exit 2;;
 esac
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -46,10 +46,23 @@ if [[ $pack_case == self-backing || $pack_case == stacked-backing ]]; then
     truncate -s16M root/self.raw
     mkfs.ext4 -q -b4096 -m 0 -O verity -E lazy_itable_init=0,lazy_journal_init=0 -d inner root/self.raw
 fi
+if [[ $pack_case == loop-backing ]]; then
+    mkdir inner
+    truncate -s8M inner/backing.img
+    mkfs.ext4 -q -b4096 -m 0 -O verity -E lazy_itable_init=0,lazy_journal_init=0 inner/backing.img
+    truncate -s16M root/self.raw
+    mkfs.ext4 -q -b4096 -m 0 -O verity -E lazy_itable_init=0,lazy_journal_init=0 -d inner root/self.raw
+fi
 (cd root; find . -print0 | cpio --null --quiet -o -H newc | gzip -1) > boot.gz
 truncate -s272M member.raw
 truncate -s128M backing.raw
 printf 'label: gpt\nunit: sectors\n\nstart=2048, size=524288, type=linux\n' | sfdisk --quiet member.raw
 mkfs.ext4 -q -b4096 -m 0 -O verity backing.raw
+if [[ $pack_case == loop-backing ]]; then
+    # Keep the independent loop's image below a separate virtio filesystem.
+    truncate -s32M independent.img
+    mkfs.ext4 -q -b4096 -m 0 -O verity -E lazy_itable_init=0,lazy_journal_init=0 independent.img
+    debugfs -w -R 'write independent.img /independent.img' backing.raw
+fi
 python3 "$here/boot.py" "$kernel" "$pack_case"
 sha256sum write.console cold.console
