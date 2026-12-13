@@ -21459,10 +21459,19 @@ regression verifies the exact timestamp after sync, export, and read-only
 reopen. An observed read still advances atime without changing ctime. A read
 served entirely from the kernel page cache was not isolated by this test.
 
-**Taken — snajpagent, Linux strictatime on kernel-cached FUSE reads.**
-Observe the atime and FUSE requests for a warmed read after an explicit
-setter on a writeback mount. Compare an unread close and a daemon-observed
-read; keep explicit timestamps intact on unread close.
+**Open — kernel-cached reads can leave `strictatime` unchanged on Linux FUSE.**
+On Linux 6.8.0-147 with writeback caching, three traced runs retested the
+close fix (`a80b7285e`) after setting an exact atime. Closing without reading
+preserved that value. A 4 KiB `pread` from pages warmed by a read or a write
+returned the exact bytes without sending a FUSE request and left atime
+unchanged. An evicted-page read and an aligned `O_DIRECT` read each sent
+`FUSE_READ` and advanced atime. All values survived sync, export, and
+read-only reopen.
+
+Aligned direct I/O recorded the access in these runs. Updating atime on every
+close is not a fix: an unread close and a kernel-only read are indistinguishable
+to the current adapter at that boundary. Keep the gap open until cached
+accesses can be observed or the cache policy changes.
 
 **Mounted timestamp updates report the writer's I/O error.** After a
 failed final member barrier, the FUSE adapter returns the engine's `EIO`
