@@ -6378,7 +6378,7 @@ impl PoolVolume {
 
     /// Whether a published predecessor fits the mounted two-path pin.
     /// A pin still requires a supported live member and preparation credit.
-    pub fn can_pin_local_flush_map(&self) -> bool {
+    pub fn can_pin_two_path_flush_map(&self) -> bool {
         let level = self.root.geometry.map_level();
         if self.root.map_root.is_none() || level > PreparedMemberNodeWalk::MAX_PATH_LEVEL {
             return false;
@@ -6395,15 +6395,6 @@ impl PoolVolume {
     /// Select a bounded published map without reading member bytes.
     /// If this refuses, the caller retains its existing guarded fallback.
     pub fn pin_local_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
-        self.pin_flush_map(runtime, false)
-    }
-
-    /// Standalone serial FLUSH can observe both bottom paths at any supported depth.
-    pub fn pin_standalone_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
-        self.pin_flush_map(runtime, true)
-    }
-
-    fn pin_flush_map(&self, runtime: &PoolRuntime, standalone: bool) -> Result<Option<PinnedLocalFlushMap>> {
         if !self.can_prepare_local_flush() {
             return Ok(None);
         }
@@ -6416,8 +6407,7 @@ impl PoolVolume {
                 return Ok(None);
             }
             // Count dirty prefixes even when the committed edge may be absent.
-            let width = if standalone { paths.len() } else { 2 };
-            let mut selected = paths[..width].iter_mut();
+            let mut selected = paths.iter_mut();
             let mut last = None;
             for prefix in self.dirty_ranges.keys().map(|leaf| leaf & !0xff) {
                 if last != Some(prefix) {
@@ -12931,8 +12921,8 @@ mod tests {
             volume.flush(&mut owner).unwrap();
             volume.write_blocks(&owner, 0, &[2; BLOCK]).unwrap();
         }
-        let left_read = left.pin_standalone_flush_map(&owner).unwrap().unwrap().read().unwrap();
-        let right_read = right.pin_standalone_flush_map(&owner).unwrap().unwrap().read().unwrap();
+        let left_read = left.pin_local_flush_map(&owner).unwrap().unwrap().read().unwrap();
+        let right_read = right.pin_local_flush_map(&owner).unwrap().unwrap().read().unwrap();
         let left_key = left_read.predecessor.key;
         let right_key = right_read.predecessor.key;
         let first = left_read.prepare(&mut left).unwrap();
@@ -13015,13 +13005,7 @@ mod tests {
         volume.flush(&mut owner).unwrap();
         volume.write_blocks(&owner, 0, &[3; BLOCK]).unwrap();
         volume.write_blocks(&owner, other_branch, &[4; BLOCK]).unwrap();
-        let pinned = if standalone {
-            assert!(volume.pin_local_flush_map(&owner).unwrap().is_some());
-            volume.pin_standalone_flush_map(&owner)
-        } else {
-            volume.pin_local_flush_map(&owner)
-        };
-        let read = pinned.unwrap().unwrap().read().unwrap();
+        let read = volume.pin_local_flush_map(&owner).unwrap().unwrap().read().unwrap();
         assert_eq!(read.children.len(), usize::from(level + split));
         let mut bottom = read.children.iter().filter(|(_, node)| node.level == 0);
         let left = bottom.next().unwrap().0.object_key;
@@ -13070,7 +13054,7 @@ mod tests {
             assert_eq!(volume.dirty_ranges.len(), 1);
             volume.write_blocks(&owner, second_prefix, &[3; BLOCK]).unwrap();
             assert_eq!(volume.can_capture_local_flush_map(), level == 4);
-            assert!(volume.can_pin_local_flush_map());
+            assert!(volume.can_pin_two_path_flush_map());
             assert!(volume.pin_local_flush_map(&owner).unwrap().is_some());
         }
     }
@@ -13087,7 +13071,7 @@ mod tests {
         volume.write_blocks(&owner, 0, &[1; BLOCK]).unwrap();
         volume.flush(&mut owner).unwrap();
         volume.write_blocks(&owner, 0, &[2; BLOCK]).unwrap();
-        let read = volume.pin_standalone_flush_map(&owner).unwrap().unwrap().read().unwrap();
+        let read = volume.pin_local_flush_map(&owner).unwrap().unwrap().read().unwrap();
         assert_eq!(read.children.len(), 5);
         let bottom = read.children.iter().find(|(_, node)| node.level == 0).unwrap().0.object_key;
         let prepared = read.prepare(&mut volume).unwrap();
@@ -13101,13 +13085,13 @@ mod tests {
         volume.write_blocks(&owner, 256 * 256 * 256 * 256 * u64::from(BLOCKS), &[3; BLOCK]).unwrap();
         assert!(!volume.can_capture_local_flush_map());
         assert!(!volume.can_offer_standalone_flush_pair());
-        assert!(volume.pin_standalone_flush_map(&owner).unwrap().is_some());
+        assert!(volume.pin_local_flush_map(&owner).unwrap().is_some());
         volume.write_blocks(&owner, 256 * u64::from(BLOCKS), &[4; BLOCK]).unwrap();
-        assert!(volume.pin_standalone_flush_map(&owner).unwrap().is_none());
+        assert!(volume.pin_local_flush_map(&owner).unwrap().is_none());
     }
 
     #[test]
-    fn prepared_committed_flush_counts_shared_ancestors_at_maximum_budget() {
+    fn prepared_committed_mounted_flush_counts_shared_ancestors_at_maximum_budget() {
         use volume_ranges::{BLOCK, BLOCKS};
         let branch = 256 * u64::from(BLOCKS);
         for level in [4, 5] {
@@ -13125,12 +13109,11 @@ mod tests {
             for start in [0, branch, 2 * branch] {
                 volume.write_blocks(&owner, start, &[2; BLOCK]).unwrap();
             }
-            assert!(volume.pin_local_flush_map(&owner).unwrap().is_none());
-            let pin = volume.pin_standalone_flush_map(&owner).unwrap();
+            let pin = volume.pin_local_flush_map(&owner).unwrap();
             let read = pin.unwrap().read().unwrap();
             assert_eq!(read.children.len(), usize::from(level + 2));
             assert_eq!(read.children.iter().filter(|(_, node)| node.level == 0).count(), 3);
-            read.prepare(&mut volume).unwrap().flush_standalone(&mut owner).unwrap();
+            read.prepare(&mut volume).unwrap().flush(&mut owner).unwrap();
             drop(volume);
             let after = owner.open_volume_export("vol").unwrap();
             for start in [0, branch, 2 * branch] {
@@ -13157,8 +13140,7 @@ mod tests {
         for start in [0, branch, 2 * branch] {
             volume.write_blocks(&owner, start, &[2; BLOCK]).unwrap();
         }
-        assert!(volume.pin_local_flush_map(&owner).unwrap().is_none());
-        let read = volume.pin_standalone_flush_map(&owner).unwrap().unwrap().read().unwrap();
+        let read = volume.pin_local_flush_map(&owner).unwrap().unwrap().read().unwrap();
         assert_eq!(read.children.len(), 6);
         let bottom = read.children.last().filter(|(_, node)| node.level == 0).unwrap().0.object_key;
         let prepared = read.prepare(&mut volume).unwrap();
@@ -13171,9 +13153,9 @@ mod tests {
         assert_eq!(volume.dirty_ranges.len(), 3);
         volume.write_blocks(&owner, 3 * branch, &[3; BLOCK]).unwrap();
         assert!(volume.can_capture_local_flush_map());
-        assert!(volume.pin_standalone_flush_map(&owner).unwrap().is_some());
+        assert!(volume.pin_local_flush_map(&owner).unwrap().is_some());
         volume.write_blocks(&owner, 4 * branch, &[4; BLOCK]).unwrap();
-        assert!(volume.pin_standalone_flush_map(&owner).unwrap().is_none());
+        assert!(volume.pin_local_flush_map(&owner).unwrap().is_none());
     }
 
     #[test]
@@ -13193,8 +13175,7 @@ mod tests {
         for start in (0..8).map(|i| i * branch) {
             volume.write_blocks(&owner, start, &[2; BLOCK]).unwrap();
         }
-        assert!(volume.pin_local_flush_map(&owner).unwrap().is_none());
-        let read = volume.pin_standalone_flush_map(&owner).unwrap().unwrap().read().unwrap();
+        let read = volume.pin_local_flush_map(&owner).unwrap().unwrap().read().unwrap();
         assert_eq!(read.children.len(), 8);
         let last = read.children[7].0.object_key;
         let prepared = read.prepare(&mut volume).unwrap();
@@ -13206,7 +13187,7 @@ mod tests {
         assert_eq!(owner.pool().raw_member_next_records(), frontier);
         assert_eq!(volume.dirty_ranges.len(), 8);
         volume.write_blocks(&owner, 8 * branch, &[3; BLOCK]).unwrap();
-        assert!(volume.pin_standalone_flush_map(&owner).unwrap().is_none());
+        assert!(volume.pin_local_flush_map(&owner).unwrap().is_none());
     }
 
     #[test]
@@ -13223,7 +13204,7 @@ mod tests {
         volume.flush(&mut owner).unwrap();
         let bytes = [[3; BLOCK], [4; BLOCK]].concat();
         volume.write_blocks(&owner, split - 1, &bytes).unwrap();
-        let read = volume.pin_standalone_flush_map(&owner).unwrap().unwrap().read().unwrap();
+        let read = volume.pin_local_flush_map(&owner).unwrap().unwrap().read().unwrap();
         assert_eq!(read.children.len(), 6);
         let mut bottoms = read.children.iter().filter(|(_, node)| node.level == 0);
         let right = bottoms.nth(1).expect("second bottom node").0.object_key;

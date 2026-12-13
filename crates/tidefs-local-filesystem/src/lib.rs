@@ -3650,7 +3650,7 @@ impl SharedPoolDatasetOwner {
             let _permit = permit.unwrap_or_else(|| credits.wait(ticket));
             // This callback holds the volume exclusively through the wait.
             let can_capture = volume.can_capture_local_flush_map();
-            let prepared = if can_capture || volume.can_pin_local_flush_map() {
+            let prepared = if can_capture || volume.can_pin_two_path_flush_map() {
                 let mut owner = self.lock_selected();
                 let runtime = owner.pool_runtime_mut("flush Pool volume").inspect_err(|_| withdraw())?;
                 let pinned = volume.pin_local_flush_map(runtime)

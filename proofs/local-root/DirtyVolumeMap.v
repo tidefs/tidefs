@@ -624,6 +624,24 @@ Theorem mounted_flush_two_paths_fit depth shared :
   depth <= 5 -> 2 * depth - shared <= mounted_pinned_flush_descendants.
 Proof. unfold mounted_pinned_flush_descendants. lia. Qed.
 
+(* With three bottom paths, count the depths added by the second and
+   third paths after their last shared ancestor. Keep the existing
+   capture budget; only the two-path verifier gets the larger bound. *)
+Definition mounted_pin_budget paths :=
+  if paths <=? 2 then mounted_pinned_flush_descendants else mounted_guarded_flush_descendants.
+
+Theorem mounted_deep_three_path_pin_limit second third :
+  (5 + second + third <= mounted_pin_budget 3 <-> second + third <= 3).
+Proof. change (5 + second + third <= 8 <-> second + third <= 3). lia. Qed.
+
+Theorem mounted_wide_pin_preserves_capture_budget paths descendants :
+  2 < paths -> descendants <= mounted_pin_budget paths ->
+  descendants <= mounted_guarded_flush_descendants.
+Proof.
+  intros H Hfit. unfold mounted_pin_budget in Hfit.
+  apply Nat.leb_gt in H. now rewrite H in Hfit.
+Qed.
+
 Inductive mounted_flush_source := PinnedMap | GuardedCapture | PackedLeaves.
 
 Definition mounted_flush_pick (pinned : bool) (descendants : nat) :=
