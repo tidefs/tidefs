@@ -156,3 +156,17 @@ Theorem offline_extract_cannot_publish_after_read_or_release_failure read_comple
 Proof. destruct read_complete, claim_released, free; simpl; intuition discriminate. Qed.
 
 Print Assumptions offline_extract_cannot_publish_after_read_or_release_failure.
+
+(* Route only with supported feature words from the very same selected
+   labels that identify the Pool. Name-only routing has no supplied labels. *)
+Definition route_explicit_snapshot_with_features supported reachable disjoint supplied selected :=
+  supported && route_explicit_snapshot reachable disjoint supplied selected.
+
+Theorem unsupported_selected_snapshot_features_deny_routing reachable disjoint supplied selected :
+  route_explicit_snapshot_with_features false reachable disjoint supplied selected = false.
+Proof. reflexivity. Qed.
+
+Theorem supported_snapshot_features_preserve_existing_admission reachable disjoint supplied selected :
+  route_explicit_snapshot_with_features true reachable disjoint supplied selected =
+  route_explicit_snapshot reachable disjoint supplied selected.
+Proof. reflexivity. Qed.

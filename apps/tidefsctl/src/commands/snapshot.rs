@@ -975,9 +975,9 @@ fn read_snapshot_pool_config(
     pool_name: &str,
     devices: &[PathBuf],
 ) -> Result<tidefs_pool_scan::PoolConfig, String> {
-    let entries = tidefs_pool_scan::scan_labels(devices)
+    let selected = tidefs_pool_scan::scan_labels_with_offsets(devices)
         .map_err(|error| format!("pool label scan failed for '{pool_name}': {error}"))?;
-    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&selected.entries, None)
         .map_err(|error| format!("pool assembly failed for '{pool_name}': {error}"))?;
     if pool_name != "<unnamed>" && config.pool_name != pool_name {
         return Err(format!("devices belong to pool '{}', not '{pool_name}'", config.pool_name));
@@ -986,6 +986,8 @@ fn read_snapshot_pool_config(
     if config.device_tree.leaf_count() != devices.len() {
         return Err("every supplied device must be a selected Pool member".into());
     }
+    tidefs_pool_import::verify_selected_label_features(&selected.features)
+        .map_err(|error| error.to_string())?;
     #[cfg(target_os = "linux")]
     tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
         .map_err(|error| error.to_string())?;
