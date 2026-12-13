@@ -7088,6 +7088,16 @@ mod receipt_validation_tests {
         assert_eq!(report.root_slot_candidates_seen, 1);
         assert_eq!(report.selected_generation, None);
         assert_eq!(report.valid_committed_roots_seen, 0);
+        let audit = crate::audit_recovery_with_root_authentication_key(
+            dir.path(),
+            StoreOptions::default(),
+            key,
+        )
+        .unwrap();
+        assert_eq!(audit.outcome, RecoveryAuditOutcome::ExplicitIntegrityOrMediaError);
+        assert_eq!(audit.invalid_root_candidates, 1);
+        assert!(audit.selected_root.is_none());
+        assert!(audit.valid_committed_roots.is_empty());
         assert_eq!(blake3::hash(&std::fs::read(&member).unwrap()), before);
         assert!(crate::LocalFileSystem::open_with_root_authentication_key(
             dir.path(),

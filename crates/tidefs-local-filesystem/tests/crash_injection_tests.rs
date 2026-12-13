@@ -1691,11 +1691,10 @@ fn enospc_during_txg_commit_preserves_committed_root_chain() {
         audit1.mountable_without_operator_repair(),
         "filesystem must be mountable after txg 1"
     );
-    let roots_after_txg1 = audit1.valid_committed_roots.len();
-    assert!(
-        roots_after_txg1 >= 1,
-        "must have at least one committed root after txg 1"
-    );
+    let txg1_generation = audit1
+        .selected_root
+        .expect("root selected after txg 1")
+        .generation;
 
     // -- Txg 2: multi-object writes under ENOSPC pressure -----------------
     // Each file creation requires multiple object-store puts: content object,
@@ -1731,7 +1730,7 @@ fn enospc_during_txg_commit_preserves_committed_root_chain() {
     }
 
     // -- Reopen clean: verify recovery integrity --------------------------
-    {
+    let reopened_generation = {
         let fs = LocalFileSystem::open_with_options(&root, store_opts.clone())
             .expect("reopen fs after ENOSPC");
 
@@ -1742,10 +1741,10 @@ fn enospc_during_txg_commit_preserves_committed_root_chain() {
             "epoch-1-data-survives-enospc",
             "epoch 1 data must survive ENOSPC during txg 2 commit"
         );
-        drop(fs);
-    }
+        fs.stats().filesystem_generation
+    };
 
-    // Audit after ENOSPC recovery -- committed root chain must be intact
+    // Audit must agree with the reopened filesystem, not count old slots.
     let audit_after = tidefs_local_filesystem::audit_recovery(&root, store_opts.clone())
         .expect("audit after ENOSPC recovery");
     assert!(
@@ -1753,14 +1752,9 @@ fn enospc_during_txg_commit_preserves_committed_root_chain() {
         "filesystem must be mountable after ENOSPC recovery"
     );
 
-    // The number of valid committed roots must not have decreased
-    // (ENOSPC must not have corrupted the existing committed root chain).
-    let roots_after_recovery = audit_after.valid_committed_roots.len();
-    assert!(
-        roots_after_recovery >= roots_after_txg1,
-        "committed root chain must not shrink: had {roots_after_txg1} after txg 1, \
-         got {roots_after_recovery} after ENOSPC recovery"
-    );
+    let selected = audit_after.selected_root.expect("root selected after reopen");
+    assert_eq!(selected.generation, reopened_generation);
+    assert!(selected.generation >= txg1_generation);
 
     // New writes after ENOSPC recovery must succeed
     {

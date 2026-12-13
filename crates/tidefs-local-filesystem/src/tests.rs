@@ -6793,7 +6793,8 @@ fn missing_manifest_newer_root_is_skipped_without_operator_repair() {
         audit_recovery(&root, options()).expect("audit recovery with missing manifest candidate");
     assert_eq!(report.outcome, RecoveryAuditOutcome::SelectedCommittedRoot);
     assert!(!report.production_fsck_required);
-    assert!(report.invalid_root_candidates >= 1);
+    assert_eq!(report.root_candidates_seen, 1);
+    assert_eq!(report.invalid_root_candidates, 0);
     assert_eq!(
         report.selected_root.expect("selected root").generation,
         committed_generation
@@ -8225,7 +8226,8 @@ fn unreachable_inode_committed_root_is_skipped_before_mount_without_fsck() {
 
     let audit = audit_recovery(&root, options()).expect("audit recovery");
     assert_eq!(audit.outcome, RecoveryAuditOutcome::SelectedCommittedRoot);
-    assert!(audit.invalid_root_candidates >= 1);
+    assert_eq!(audit.root_candidates_seen, 1);
+    assert_eq!(audit.invalid_root_candidates, 0);
     assert!(!audit.production_recovery_requires_operator_repair());
     cleanup(&root);
 }
