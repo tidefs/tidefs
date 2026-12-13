@@ -621,21 +621,21 @@ Theorem four_level_flush_map_budget shared :
   shared <= 3 -> (1 + (6 - shared) <= 5 <-> 2 <= shared).
 Proof. lia. Qed.
 
-(* The mounted pin covers one root plus up to five descendants. One
-   deepest path fits; a second path at depth four needs three shared
-   descendants, and any second path at depth five exceeds the bound. *)
-Definition mounted_flush_descendants := 5.
+(* The mounted pin covers one root plus up to six descendants. At
+   depth five, two paths fit only if all four possible descendants
+   are shared. Counting an absent edge cannot weaken this bound. *)
+Definition mounted_flush_descendants := 6.
 
 Theorem mounted_flush_one_path_fits depth :
   depth <= 5 -> depth <= mounted_flush_descendants.
 Proof. unfold mounted_flush_descendants. auto. Qed.
 
 Theorem mounted_flush_five_level_two_paths shared :
-  (8 - shared <= mounted_flush_descendants <-> 3 <= shared).
+  (8 - shared <= mounted_flush_descendants <-> 2 <= shared).
 Proof. unfold mounted_flush_descendants. lia. Qed.
 
 Theorem mounted_flush_six_level_two_paths shared :
-  shared <= 4 -> mounted_flush_descendants < 10 - shared.
+  shared <= 4 -> (10 - shared <= mounted_flush_descendants <-> shared = 4).
 Proof. unfold mounted_flush_descendants. lia. Qed.
 
 (* The turn observes an event before checking the pin count. If the check
