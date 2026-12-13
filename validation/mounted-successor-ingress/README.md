@@ -142,3 +142,43 @@ compatibility check, not a throughput or power-loss result.
 | Ordinary FUSE log | `6b6bd920d41f34cd5d1b99f9bd24a98da08b3a5578b23b704baa84a7964a5fe8` |
 | Raw checkpoint fault log | `8fac77d31809c093f216e0e9ca6b292252226cde64c9b560569155887b12726e` |
 | Parked reclaim log | `19359ae6aa856e229d63f34a3fd4da0177da1c4e8bad8db2caad8d82eeeb623b` |
+
+## Measure the reclaim read ticket on ordinary FUSE
+
+The Pool owner retains the selected root and index. The read job carries
+only page quotes and their read and byte credit. The owner checks that the
+result belongs to this attempt and that the root and record identities
+still match before using it. The private parked tests reject foreign and
+stale results and preserve refusal on page damage. They also cover
+interruption, receive saturation and shutdown.
+
+The first release trial allowed two pages, 16 reads and 32 KiB. No combined
+checkpoint used the ticket in either mounted workload. The diagnostic
+build confirmed that the combined path had a suitable read source and
+usually a selected index. A second trial allowed 32 pages, 99 reads and
+256 KiB. The ordinary four-client, 24-file `fsync` run saw selected
+indexes with 5–32 pages and used seven tickets. After killing the owner,
+a read-only import recovered every file and the guard. The overwrite
+fault runs saw selected indexes as wide as 254 pages. The trial used
+8 tickets in the short-descriptor run and 5 in the staged-readback run.
+The first run still retried under the same owner. The second still fenced
+and recovered the earlier selection. These counts describe the runs, not
+whether the injected failure struck a ticket-backed call.
+
+The instrumented release runs executed the quotes on the owner thread.
+They do not measure throughput or qualify host-wide routing. Keep the
+prototype off `master`. A two-page fixture does not size the normal
+path, and a larger cap alone leaves the common path paying for predecessor
+history. Test the [bounded base and new debt](../performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#next-design-check)
+with damage refusal and admission under sustained overwrite pressure.
+
+| Input | Revision or SHA-256 |
+| --- | --- |
+| Control source | `97dee0acb1b4d5a3e7a99db2ac2bcacd42cc0e44` |
+| Two-page trial | `49feb6eb1f11003b2a3b2066ef1717c32f2f582d` |
+| 32-page trial | `d5aeaf8aa2f0e6b201c52e0ff497e149be85a28e` |
+| Formal model on the experiment branch | `70879edf66f7adc5fe814e910498948338fcb4ef` |
+| Two-page ordinary FUSE log | `7a9a34c96424e5eed1d2e285285c7de275d863d8633f8c2ade9d123433ce20e1` |
+| 32-page ordinary FUSE log | `51c88f775a3d76b260e2b6091993242bd555aa015aaadccb2f91b46dd3637840` |
+| 32-page regular-file fault log | `54e3a754d118b1acf0bee9e52586733ff13908937fa599a3b5aa73ba918dcbe6` |
+| Private reclaim tests | `2659c1609133a21eec91bd6dec63248a940ae60673896af6ab8a12d3961b1c78` |

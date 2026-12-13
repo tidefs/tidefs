@@ -13894,10 +13894,13 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
-**Taken — snajpagent, split reclaim read work from its owner ticket.**
-Give the worker only bounded page quotes. Keep the selected root, index,
-and exact-result check with the owner. Evaluate the handoff in the normal
-combined checkpoint path without changing who can select a root.
+**Two reclaim pages did not cover one ordinary selecting sync.**
+The [mounted ticket trial](../validation/mounted-successor-ingress/README.md#measure-the-reclaim-read-ticket-on-ordinary-fuse)
+measured 5–32 selected pages in a short workload and up to 254 during
+sustained overwrites. A 32-page trial reached the normal checkpoint path
+and preserved exact recovery. It still performed the checks synchronously.
+Keep the runtime trial off `master`; use the measured widths to test the
+bounded base and debt design, including its refusal and drain behavior.
 
 **The synchronous publisher can take an owned checkpoint candidate.**
 The normal combined path receives its staged root, metadata and tentative
