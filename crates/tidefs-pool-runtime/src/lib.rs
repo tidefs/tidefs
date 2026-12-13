@@ -2386,6 +2386,40 @@ impl PoolRuntime {
     /// monotonic snapshot-generation successor.
     pub fn create_volume_snapshot(&mut self, path: &str) -> Result<VolumeSnapshotSummary> {
         self.ensure_publishable()?;
+        let VolumeSnapshotCreatePlan { next, snapshot, source, summary } =
+            self.plan_volume_snapshot_create(path)?;
+        let (snapshot_key, snapshot_bytes) = snapshot;
+        let (volume_key, volume_bytes) = source;
+        if let Some(protected) = self.protected_coupled_raw_root_bytes()? {
+            let entries = [
+                (snapshot_key, snapshot_bytes.as_slice()),
+                (volume_key, volume_bytes.as_slice()),
+            ];
+            self.publish_root_with_required_dependencies(next, &entries, Some(protected))?;
+        } else {
+            self.pool.put(
+                DeviceIoClass::Data,
+                snapshot_key,
+                &snapshot_bytes,
+            )?;
+            self.pool.put(
+                DeviceIoClass::Data,
+                volume_key,
+                &volume_bytes,
+            )?;
+            self.pool.sync_all()?;
+            self.publish_root(next)?;
+        }
+
+        Ok(summary)
+    }
+
+    /// Check snapshot creation against the selected catalog without writing it.
+    pub fn check_volume_snapshot_create(&self, path: &str) -> Result<()> {
+        self.plan_volume_snapshot_create(path).map(drop)
+    }
+
+    fn plan_volume_snapshot_create(&self, path: &str) -> Result<VolumeSnapshotCreatePlan> {
         if self.pending_metadata.is_some() {
             return Err(PoolRuntimeError::CorruptRoot(
                 "pending metadata must publish before volume snapshot creation",
@@ -2449,35 +2483,13 @@ impl PoolRuntime {
 
         // A local snapshot advances the source volume root without moving
         // the voter history. Refuse an enrolled source before staging either root.
-        self.validate_root_publication(&next)?;
-        if let Some(protected) = self.protected_coupled_raw_root_bytes()? {
-            let entries = [
-                (snapshot_reference.object_key, snapshot_bytes.as_slice()),
-                (volume_reference.object_key, volume_bytes.as_slice()),
-            ];
-            self.publish_root_with_required_dependencies(next, &entries, Some(protected))?;
-        } else {
-            self.pool.put(
-                DeviceIoClass::Data,
-                snapshot_reference.object_key,
-                &snapshot_bytes,
-            )?;
-            self.pool.put(
-                DeviceIoClass::Data,
-                volume_reference.object_key,
-                &volume_bytes,
-            )?;
-            self.pool.sync_all()?;
-            self.publish_root(next)?;
-        }
-
-        Ok(volume_snapshot_summary(
-            path,
-            snapshot_id,
-            source_path,
-            &snapshot_root,
-            &volume.root,
-        ))
+        self.validate_root_candidate(&next)?;
+        Ok(VolumeSnapshotCreatePlan {
+            next,
+            snapshot: (snapshot_reference.object_key, snapshot_bytes),
+            source: (volume_reference.object_key, volume_bytes),
+            summary: volume_snapshot_summary(path, snapshot_id, source_path, &snapshot_root, &volume.root),
+        })
     }
 
     /// Inspect one named committed volume snapshot and its captured geometry.
@@ -2669,6 +2681,24 @@ impl PoolRuntime {
     /// then hand its unreachable immutable graph to Pool deletion.
     pub fn destroy_volume_snapshot(&mut self, path: &str) -> Result<VolumeSnapshotDestroyResult> {
         self.ensure_publishable()?;
+        let (snapshot_reference, next, summary) = self.plan_volume_snapshot_destroy(path)?;
+        let candidate_objects = self.publish_volume_release(snapshot_reference, next)?;
+        let reclaim = self.finish_volume_reclaim(candidate_objects);
+        Ok(VolumeSnapshotDestroyResult {
+            snapshot: summary,
+            reclaim,
+        })
+    }
+
+    /// Check the exact snapshot and catalog lineage without writing the Pool.
+    pub fn check_volume_snapshot_destroy(&self, path: &str) -> Result<()> {
+        self.plan_volume_snapshot_destroy(path).map(drop)
+    }
+
+    fn plan_volume_snapshot_destroy(
+        &self,
+        path: &str,
+    ) -> Result<(DatasetRootRef, CanonicalPoolRoot, VolumeSnapshotSummary)> {
         if self.pending_metadata.is_some() {
             return Err(PoolRuntimeError::CorruptRoot(
                 "pending metadata must publish before volume snapshot destroy",
@@ -2689,12 +2719,7 @@ impl PoolRuntime {
         Arc::make_mut(&mut next.catalog).destroy(path)?;
         next.dataset_roots.remove(&snapshot_id);
         next.generation = next_generation(next.generation)?;
-        let candidate_objects = self.publish_volume_release(snapshot_reference, next)?;
-        let reclaim = self.finish_volume_reclaim(candidate_objects);
-        Ok(VolumeSnapshotDestroyResult {
-            snapshot: summary,
-            reclaim,
-        })
+        Ok((snapshot_reference, next, summary))
     }
 
     /// Atomically create one writable volume clone from a canonical snapshot.
@@ -3762,6 +3787,10 @@ impl PoolRuntime {
 
     fn validate_root_publication(&self, next: &CanonicalPoolRoot) -> Result<()> {
         self.ensure_publishable()?;
+        self.validate_root_candidate(next)
+    }
+
+    fn validate_root_candidate(&self, next: &CanonicalPoolRoot) -> Result<()> {
         if next.pack_directory.is_some() && next.replicated_volume.is_some() {
             return Err(PoolRuntimeError::InvalidVolume(
                 "local pack custody cannot be combined with a voter binding",
@@ -4163,6 +4192,13 @@ impl SnapshotRoot {
     pub fn encode(self) -> Vec<u8> {
         encode_snapshot_root(&self)
     }
+}
+
+struct VolumeSnapshotCreatePlan {
+    next: CanonicalPoolRoot,
+    snapshot: (ObjectKey, Vec<u8>),
+    source: (ObjectKey, Vec<u8>),
+    summary: VolumeSnapshotSummary,
 }
 
 #[derive(Clone, Debug)]
