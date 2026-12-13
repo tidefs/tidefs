@@ -933,6 +933,78 @@ Its unfilled width matched the largest shortage over all eight disk sets
 and the shortage on the reachable set. These are model cases, not observed
 write failures or a performance comparison.
 
+### How much space can each dataset use?
+
+At `7513560c8`, [`raw_data_append_credit`](../crates/tidefs-local-object-store/src/pool/mod.rs)
+uses the Pool width. For replication with more eligible disks than copies,
+it starts with the sum of their remaining payload credits divided by the
+width. This is an upper bound. [PoolRuntime](../crates/tidefs-pool-runtime/src/lib.rs)
+limits available space by that credit and subtracts outstanding claims.
+The [filesystem owner](../crates/tidefs-local-filesystem/src/lib.rs) uses
+the same physical limit for several datasets in `publish_dataset_space`.
+`project_statfs` also applies logical limits and reserves. Changing just
+the width in the division would still overstate what fits on uneven disks.
+
+**One exact case.** Start with the same eligible disks for every new unit.
+Use equal, interchangeable slots after charging existing claims and funding
+the [whole publication](design/pool-writeback-and-reuse.md#keep-every-accepted-write-payable).
+Each mirror needs two distinct disks. If separation is by site instead,
+sum slots per site first, but only when any slot there is interchangeable
+and each disk belongs to just one site. Let `T` be the total and `L` the
+largest disk or site balance (zero for an empty roster). A batch of `s`
+single-copy units and `m` mirrored units fits exactly when:
+
+```text
+s + 2m <= T       all copies fit
+m <= T - L        each mirror can put a copy outside the largest domain
+```
+
+For `8, 1, 1`, the single-copy filesystem alone can use ten units. The
+mirrored volume alone can use two, not five. Together they can use six
+and two respectively, not seven and two. Those individual ceilings are
+alternatives, not reservations. Once a grant takes one small disk's last
+slot, the second mirror no longer fits. Recompute from the actual debit,
+not from a hypothetical rearrangement of accepted writes.
+
+[`MixedSpace.joint_limit`](../proofs/local-root/TargetBatch.v) proves both
+directions for these slot balances. At each domain, start as many remaining
+pairs as fit, then fill spare slots with singles. In subsequent domains
+the missing halves of those pairs now count as singles. An independent
+search assigned each pair to two different disks and each single to one.
+For four disks with 0–4 slots each, 0–17 singles and 0–9 pairs, it agreed
+in all 112,500 cases. Of these, 16,709 fit. The total alone admitted 88
+more. This checks neither the price of a slot nor real device behavior.
+
+**Compute once per eligible set, not per mount.** For a few domains scan
+the balances once, keeping a checked sum and maximum. For frequent queries
+on large rosters, [update the existing index](#refresh-only-the-paths-a-debit-changes)
+with `(sum, max)` at each branch. A balanced tree takes `O(log D)` work per
+changed domain and `O(1)` to read the pair for `D` domains. Group by exact
+eligibility, separation rule and slot class, not by dataset name. Bound
+the number of cached groups. Include the cost of updating every affected
+group. Fall back to the scan if maintenance costs more. A change in epoch,
+eligibility or grants invalidates stale results. Use the [batch planner](#place-several-datasets-against-the-same-free-slots)
+for different eligibility and [actual ranges](#when-a-count-cannot-decide)
+for unequal charges. Do not divide raw free bytes into imaginary slots.
+
+**Report one view through each carrier.** The Pool owner supplies the
+physical balances and the projection for each binding. Keep common metadata
+and replay reserves out of all free balances. Account for each outstanding
+grant once. A failed capacity query is unknown, not zero or permission to
+reuse stale credit. Preserve the [status error](../README.md) and fail a
+`statfs` query that cannot establish its input.
+
+- For FUSE and dataset listing, cap new logical space by the dataset's
+  placement, then apply quota and caller reserves. Round down to whole
+  blocks. Keep `bavail <= bfree <= blocks`. A measured value is not a
+  guarantee that an arbitrary future write fits.
+- For ublk, keep the selected volume length and sector size. Less room for
+  new allocations does not resize a live disk. Report allocation headroom
+  separately from geometry and from free space inside a guest filesystem.
+- Recheck actual placements and acquire grants at admission. A zero balance
+  for new work cannot revoke an accepted write's funding. A missing required
+  site, an exhausted quota and a full member need distinct explanations.
+
 ### When a count cannot decide
 
 - **Different roles.** If parity can go only on A but data fits A or B,

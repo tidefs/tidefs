@@ -85,3 +85,50 @@ Qed.
 Print Assumptions batch_bound.
 Print Assumptions move_unissued_file.
 Print Assumptions unavoidable_site_shortage.
+
+Module MixedSpace.
+(* One row per distinct domain, with identical eligibility and equal
+   funded slots. Each pair needs two different rows. At the first row,
+   place x first copies and y singletons. The x missing copies are now
+   ordinary singletons on the remaining rows. Each can use any of them. *)
+Fixpoint feasible (rows : list nat) (singles pairs : nat) : Prop :=
+  match rows with
+  | [] => singles = 0 /\ pairs = 0
+  | c :: tail => exists x y,
+      x <= pairs /\ y <= singles /\ x + y <= c /\
+      feasible tail (singles - y + x) (pairs - x)
+  end.
+
+Definition space := fold_right Nat.add 0.
+Definition largest := fold_right Nat.max 0.
+
+Lemma largest_bound rows : largest rows <= space rows.
+Proof.
+  unfold largest, space. induction rows; cbn [fold_right]; lia.
+Qed.
+
+(* Each pair consumes at least one slot outside the largest row. Both
+   bounds suffice: start a pair before placing a singleton at each row. *)
+Theorem joint_limit rows singles pairs :
+  feasible rows singles pairs <->
+  singles + 2 * pairs <= space rows /\ pairs + largest rows <= space rows.
+Proof.
+  unfold space, largest. revert singles pairs.
+  induction rows as [|c tail IH]; intros singles pairs; cbn [feasible fold_right].
+  - lia.
+  - split.
+    + intros (x & y & X & Y & C & rest). apply IH in rest. lia.
+    + intros [room outside].
+      exists (Nat.min pairs c), (Nat.min singles (c - pairs)).
+      repeat split; try lia. apply IH.
+      pose proof (largest_bound tail) as B. unfold largest, space in B. lia.
+Qed.
+
+Example not_additive :
+  feasible [8; 1; 1] 10 0 /\ feasible [8; 1; 1] 0 2 /\
+  ~ feasible [8; 1; 1] 0 3 /\ ~ feasible [8; 1; 1] 7 2 /\
+  feasible [8; 1; 1] 6 2.
+Proof. repeat rewrite joint_limit. cbv. lia. Qed.
+
+Print Assumptions joint_limit.
+End MixedSpace.
