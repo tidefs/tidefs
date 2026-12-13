@@ -1443,6 +1443,30 @@ that this Linux election and authenticated connection make progress.
 | Corrected signed renewal run | `4259f2d515707ffae0435baa9f5ee073197119973670dbffcf2044af9b3848c1` |
 | Combined Rocq check | `61b9d0f7c28090ac799018c2a995ad282fadca14a9bafd3bf441d18c09f3990e` |
 
+#### Installed Linux comparison: election after renewal
+
+On December 13, 2026 UTC, a separate Nix-installed CLI (`5d572e27f34122c078d33b9504d8d5296a65876b4561dce51d1a1af18d42f6d7`,
+Linux `7.0.0-44-generic`) passed the unchanged 29-boot fixture. Each voter
+confirmed a fresh majority in turn. The successor read both old ublk blocks,
+synced and read back a third, and returned its grant at index 22.
+
+A diagnostic run on the same CLI first elected a leader using both originals,
+then booted renewed slot 4 and stopped the other original. With slot 4's
+outbound Raft connections still cut, the operator could not confirm status.
+The two journals shared committed index 15, but their final votes were
+uncommitted, in terms 77 and 150. A separate diagnostic left both directions
+open after renewal and slot 4 confirmed a fresh majority. That run stopped
+at quorum, before mounted I/O. Cutting outbound connections does not stop
+local campaigns. These observations do not establish the cause of the
+signed timeout or qualify the signed build.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Unchanged fixture and mounted I/O | `647d0f48fa748f2c489b1c98d05e83328fe6c19fba00d40623b9bbbdb9137a70` |
+| Original-led diagnostic with dial cut | `eceb8ad376949ec33da136487cfd2a2387ee29c4444f560a1b534bda20f48b43` |
+| Unrestricted quorum diagnostic | `737955f4d05afbb5dd825eb60b9c9f766e20442c98e6b1d20d2d0a4ec6938765` |
+| Grant receipts, journal boundaries and switch-trace hashes | `33ca27fce1082de9939883e3ad23bf3a1378f25d8155c8f37f11b5e20b9aae2a` |
+
 ### Signed promoted service renewal and full restart
 
 On December 13, 2026 UTC, the independently signed receiver for
