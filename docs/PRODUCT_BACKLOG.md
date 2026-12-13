@@ -1238,6 +1238,9 @@ evidence that it used combined file preparation.
      shortages. Check every assigned disk through reopen. Vary width and
      query frequency independently. Include refresh, RAM, network bytes
      and sync p95 when deciding whether to keep the counts.
+     **Taken — session six:** check whether those counts can cover mixed
+     copy counts on one shared tree. Specify the common admission check
+     and failure cases for file and volume grants. No allocator changes.
      [Price the batch before counting slots](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#price-the-batch-before-counting-slots).
      Leave a member one byte short of the marker it needs, with no
      payload or receipt due there. Exercise both carriers. The last
