@@ -240,14 +240,18 @@ struct FileReturns {
 }
 
 impl FileReturns {
-    fn remember(&mut self, ino: u64) {
+    // Report the number of identities a different group displaced.
+    fn remember(&mut self, ino: u64) -> u64 {
         let group = ino / 64;
         let slot = &mut self.groups[group as usize % FILE_RETURN_GROUPS];
+        let mut lost = 0;
         if slot.0 != group {
+            lost = u64::from(slot.1.count_ones());
             *slot = (group, 0);
         }
         slot.1 |= 1 << (ino % 64);
         self.displaced = (self.displaced + 1).min(FIRST_READ_SLOTS);
+        lost
     }
 
     fn take(&mut self, ino: u64) -> bool {
@@ -318,6 +322,7 @@ pub(crate) struct ReadCacheStats {
     scan_bypasses: u64,
     slot_expansions: u64,
     slot_fallbacks: u64,
+    file_history_losses: u64,
     evictions: u64,
     evicted_bytes: u64,
     sibling_evictions: u64,
@@ -355,6 +360,7 @@ impl ReadCacheStats {
             scan_bypasses: self.scan_bypasses.saturating_add(other.scan_bypasses),
             slot_expansions: self.slot_expansions.saturating_add(other.slot_expansions),
             slot_fallbacks: self.slot_fallbacks.saturating_add(other.slot_fallbacks),
+            file_history_losses: self.file_history_losses.saturating_add(other.file_history_losses),
             evictions: self.evictions.saturating_add(other.evictions),
             evicted_bytes: self.evicted_bytes.saturating_add(other.evicted_bytes),
             sibling_evictions: self.sibling_evictions.saturating_add(other.sibling_evictions),
@@ -388,8 +394,8 @@ impl fmt::Display for ReadCacheStats {
         write!(f, " window_trims={} window_trim_bytes={}", self.window_trims, self.window_trim_bytes)?;
         write!(f, " window_summary_repeats={} window_summary_replacements={}",
             self.window_summary_repeats, self.window_summary_replacements)?;
-        write!(f, " scan_bypasses={} slot_expansions={} slot_fallbacks={}",
-            self.scan_bypasses, self.slot_expansions, self.slot_fallbacks)
+        write!(f, " scan_bypasses={} slot_expansions={} slot_fallbacks={} file_history_losses={}",
+            self.scan_bypasses, self.slot_expansions, self.slot_fallbacks, self.file_history_losses)
     }
 }
 
@@ -1885,7 +1891,8 @@ impl ReadCache {
             if passed != 0 || self.data.len() + 1 != limit {
                 *history = FileReturns::default();
             } else if let Some(id) = cold_file {
-                history.remember(id);
+                let lost = history.remember(id);
+                self.stats.file_history_losses = self.stats.file_history_losses.saturating_add(lost);
             }
         }
         // If we are still full after an eviction, this refill had exactly
@@ -4018,6 +4025,40 @@ mod tests {
         assert_eq!(cache.stats.refused_fills, 0);
         assert_eq!(governor.total_used(), 2 * home);
         assert_eq!(cache.get_range(1, 0, 3, 8), Some(b"new".to_vec()));
+    }
+
+    #[test]
+    fn file_history_losses_count_only_remaining_identities_on_collision() {
+        let mut history = FileReturns::default();
+        for ino in 0..64 {
+            assert_eq!(history.remember(ino), 0);
+        }
+        assert_eq!(history.remember(0), 0);
+        assert!(history.take(63));
+        assert_eq!(history.remember(1024), 63);
+        assert!(history.take(1024));
+        assert_eq!(history.remember(0), 0);
+
+        let (mut cache, _) = displaced_files();
+        assert_eq!(cache.stats.file_history_losses, 0);
+        cache.invalidate(1);
+        // Evict the remaining residents and then inode 1024. It conflicts
+        // with group zero, whose only pending identities are now 2..=63.
+        for ino in 1024..=1280 {
+            cache.insert(ino, b"new", 7);
+        }
+        assert_eq!(cache.stats.file_history_losses, 62);
+        cache.clear();
+        let combined = cache.stats.plus(cache.stats);
+        assert!(combined.to_string().contains(" file_history_losses=124"));
+        assert_eq!(combined.file_history_losses, 124);
+        let (mut cache, _) = displaced_files();
+        cache.stats.file_history_losses = u64::MAX - 1;
+        for ino in 1024..=1280 {
+            cache.insert(ino, b"new", 7);
+        }
+        assert_eq!(cache.stats.file_history_losses, u64::MAX);
+        assert_eq!(cache.stats.plus(combined).file_history_losses, u64::MAX);
     }
 
     #[test]

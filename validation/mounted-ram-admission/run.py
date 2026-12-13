@@ -608,6 +608,49 @@ def read_after_writes(cli, scratch):
         pool.export()
 
 
+def check_single_dataset_activity(pool, want):
+    cache = pool.status()['mounted_read_cache']
+    [row] = cache['datasets']
+    for counters in (cache['activity'], row['mount_activity']):
+        assert all(counters[key] == value for key, value in want.items()), (counters, want)
+    text = pool.status(text=True).splitlines()
+    for label in ('activity since import:', 'active mounts:'):
+        [line] = [line for line in text if label in line]
+        for key, value in want.items():
+            assert f'{key}={value}' in line.split(), line
+
+
+def file_history_loss(pool, paths, contents, bound):
+    # The first two evictions share a group. The third victim replaces
+    # both identities in that slot without changing the resident count.
+    first, second, distant = (paths[i].stat().st_ino for i in (0, 1, 1024))
+    assert first // 64 == second // 64 and distant == first + 1024, (first, second, distant)
+    with ExitStack() as stack:
+        def read(i):
+            handle = stack.enter_context(paths[i].open('rb', buffering=0))
+            want = contents(i)
+            assert handle.read(len(want)) == want, i
+
+        def check(evictions, lost):
+            want = dict(file_history_losses=lost, evictions=evictions, slot_fallbacks=0,
+                        slot_expansions=0, refused_fills=0, fills=bound + evictions)
+            check_single_dataset_activity(pool, want)
+            pool.payload_residency(files=bound, file_bytes=bound * len(contents(0)))
+            print('Pool and dataset:', want, flush=True)
+
+        for i in (0, 1, 1024, *range(2, bound + 1)):
+            read(i)
+        check(2, 0)
+        read(bound + 1)
+        check(3, 2)
+    pool.export()
+    pool.mount('reopen')
+    pool.activity(file_history_losses=0, evictions=0)
+    pool.payload_residency()
+    assert paths[0].read_bytes() == contents(0)
+    pool.export()
+
+
 def returning_files(pool, paths, contents, bound, mode):
     size = len(contents(0))
     expand = mode in ('returning', 'slot-stats', 'long-rotation')
@@ -615,16 +658,8 @@ def returning_files(pool, paths, contents, bound, mode):
     additional = len(paths) - bound
 
     def check_activity(expansions, fallbacks):
-        cache = pool.status()['mounted_read_cache']
-        [row] = cache['datasets']
         want = dict(slot_expansions=expansions, slot_fallbacks=fallbacks, refused_fills=0)
-        for counters in (cache['activity'], row['mount_activity']):
-            assert all(counters[key] == value for key, value in want.items()), (counters, want)
-        text = pool.status(text=True).splitlines()
-        for label in ('activity since import:', 'active mounts:'):
-            [line] = [line for line in text if label in line]
-            for key, value in want.items():
-                assert f'{key}={value}' in line.split(), line
+        check_single_dataset_activity(pool, want)
         print('Pool and dataset slot decisions:', want, flush=True)
 
     with ExitStack() as stack:
@@ -784,7 +819,8 @@ def replacement(cli, scratch, expected):
     if expected in ('slot-fallback', 'slot-fallback-before'):
         # Room for the current 256 files and tables, but not a 257th copy.
         regular = PAYLOAD_LIMIT // 2 // bound - 128
-    cold_scan = returns or byte_scan or expected.startswith(('hot-scan', 'mixed-scan'))
+    history_loss = expected == 'file-history-loss'
+    cold_scan = returns or byte_scan or history_loss or expected.startswith(('hot-scan', 'mixed-scan'))
     if byte_scan:
         regular = 128 << 10
         bound = PAYLOAD_LIMIT // 2 // regular - 1
@@ -798,7 +834,9 @@ def replacement(cli, scratch, expected):
             f.truncate(256 << 20)
         pool.ctl('pool', 'create', pool.name, '--file-devices', '--no-mount', '--devices', pool.member)
         pool.mount('seed')
-        count = bound * 4 if long_rotation else bound * 2 if cold_scan else bound + 1
+        count = bound * 2 if cold_scan else bound + 1
+        if long_rotation or history_loss:
+            count = 1025 if history_loss else 1024
         paths = [pool.mnt / f'entry-{i}' for i in range(count)]
         def contents(i):
             if cold_scan:
@@ -831,6 +869,9 @@ def replacement(cli, scratch, expected):
             assert observed == (zero, one, two), now
 
         pool.mount('replacement')
+        if history_loss:
+            file_history_loss(pool, paths, contents, bound)
+            return
         if returns:
             returning_files(pool, paths, contents, bound, expected)
             return
@@ -2560,7 +2601,7 @@ if __name__ == '__main__':
                                                 'returning', 'returning-before',
                                                 'slot-stats', 'slot-fallback', 'slot-fallback-before',
                                                 'long-rotation', 'long-rotation-before', 'read-fences',
-                                                'last-close', 'last-close-before'],
+                                                'last-close', 'last-close-before', 'file-history-loss'],
                         help='test for the selected eviction victim on a live mount')
     mode.add_argument('--attributes', action='store_true',
                       help='verify that expiring attribute replies releases their inode weight')

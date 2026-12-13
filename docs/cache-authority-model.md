@@ -549,6 +549,21 @@ cache, so it need not increase `refused_fills`. Saturate both counters
 on update and aggregation. Compare Pool and dataset text and JSON for
 512 small files and for 512 files that fit only by replacement.
 
+### Count forgotten file identities
+
+At `tidefs/tidefs@617839b72`, an operator could see how many attempts
+to grow the cache failed but could not tell when a collision removed
+evidence of reuse before the owner could attempt growth.
+
+When a cold whole-file eviction replaces a history group, add the
+number of set bits in the old group to `file_history_losses`. Do not
+count ordinary returns, invalidation, resets, or additions to the same
+group. This counts identities, not individual collisions or lost hits.
+Report the saturating count alongside slot decisions for the active
+dataset and the Pool since import. Do not change replacement or charge
+for the forgotten files. Test a collision that loses multiple identities
+and a full run with no collisions. Check both status formats and reset.
+
 ### Pay for returning whole files
 
 At `tidefs/tidefs@b48cc6f7a` the mounted queue replaces one of 256

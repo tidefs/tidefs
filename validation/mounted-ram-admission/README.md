@@ -1654,6 +1654,19 @@ and hit the cache. Application time includes the advice and byte checks.
 | 2 | After | 1,024 | 4,280 | 146.716 |
 | 2 | After | 1,025 | 3,536 | 142.390 |
 
+### Count forgotten inode numbers
+
+Run `--replacement file-history-loss` to distinguish a history collision
+from a shortage of credit. Read two files with inode numbers in the same
+group of 64. Read a third file whose inode number is 1,024 higher than
+the first. Keep the files open and read 256 more files of 8 KiB each.
+
+After the first two evictions, `pool status` showed zero
+`file_history_losses`. The third eviction replaced both numbers in
+one history slot. The Pool and dataset each reported two losses in
+text and JSON. Both samples showed 256 resident files, no attempts to
+expand and no refused fills. Reimport reset the count to zero.
+
 ### Check slot decisions
 
 Run the [512-file rotation](#reread-512-small-files) with `--replacement

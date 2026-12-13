@@ -314,3 +314,23 @@ Print Assumptions slot_decisions_exclusive.
 Print Assumptions no_slot_attempt_unchanged.
 Print Assumptions slot_merge_preserves_fill_bound.
 Print Assumptions slot_fallback_without_refusal.
+
+(* One tagged group. The bitmap has one Boolean per inode. Replacement
+   of a different tag discards all the remaining set bits, not one event
+   per group. Returns, invalidations and resets do not record victims. *)
+Definition file_history_losses old incoming (bits : list bool) :=
+  if Nat.eqb old incoming then 0 else length (filter (fun b => b) bits).
+Theorem same_group_preserves_history tag bits : file_history_losses tag tag bits = 0.
+Proof. unfold file_history_losses. now rewrite Nat.eqb_refl. Qed.
+Theorem replacement_counts_pending old incoming bits : old <> incoming ->
+  file_history_losses old incoming bits = count_occ Bool.bool_dec bits true.
+Proof.
+  intro H. unfold file_history_losses. rewrite (proj2 (Nat.eqb_neq _ _) H).
+  induction bits as [|[|] rest IH]; simpl; congruence.
+Qed.
+Theorem history_loss_merge cap left right delta :
+  Nat.min cap (left + Nat.min cap (right + delta)) = Nat.min cap (left + right + delta).
+Proof. lia. Qed.
+Print Assumptions same_group_preserves_history.
+Print Assumptions replacement_counts_pending.
+Print Assumptions history_loss_merge.
