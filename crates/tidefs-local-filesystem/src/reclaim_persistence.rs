@@ -380,7 +380,7 @@ pub(super) mod tests {
         );
         for name in ["before", "after", "damaged", "appended", "frozen"] {
             let member = area.join(name);
-            let raw = std::fs::File::create(&member).unwrap();
+            let raw = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&member).unwrap();
             raw.set_len(64 << 20).unwrap();
             let mut fs = open(&member, RecoveryPolicy::default()).unwrap();
             fs.stop_background_scheduler();
