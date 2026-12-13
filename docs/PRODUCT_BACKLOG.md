@@ -13714,11 +13714,13 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
-**Taken — snajpagent, check the exact selector seal for file `fdatasync`.**
-Try the existing mounted file `fsync` seal check after the data-only
-root commit. Check the real Linux FUSE reply, dirty-tail fallback, exact
-reopen and matched durable-write cost. Keep directory, mount and volume
-barriers unchanged.
+**Keep the final barrier for mounted file `fdatasync`.** Reusing the
+fresh selector seal removed 16 member `fsync` calls from 16 file syncs
+in the single-client trace. Owner-loss cuts and a final reread fault
+recovered exact expected bytes. Four-client throughput was unchanged
+within the run spread, while median file p95 rose from 29.23 to 38.05 ms
+against OpenZFS at 4.99 ms. No runtime change landed. See the
+[matched mounts and fault evidence](../validation/performance/hosted-singleton/MOUNTED-DATA-SYNC-SEAL.md).
 
 **Final scoped sync on the current raw singleton, private:** a fresh,
 unchanged selector covered the clean file-sync tail in both mounted
