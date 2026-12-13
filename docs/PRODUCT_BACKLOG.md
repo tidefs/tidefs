@@ -26022,6 +26022,11 @@ same-named root snapshot, both to stdout and to a new file on the child mount.
 Unmounting the child caused both forms to refuse without output, while bare
 `POOL@SNAP` still returned the root snapshot. Offline extraction is unchanged.
 
+**Taken — snajpagent 326b, live snapshot inventory for secondary FUSE mounts.**
+Include qualified snapshot names from visible secondary filesystems in the
+Pool inventory. Preserve root names and the existing volume rows. Do not
+attach unmounted children or change offline inventory.
+
 **Name-only snapshot holds require a unique live Pool.** Linux reproduced
 `snapshot holds` listing one of two same-name Pools. Listing, placing, and
 releasing holds now refuse that ambiguity without changing either count.
