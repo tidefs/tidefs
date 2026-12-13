@@ -40785,9 +40785,33 @@ the old build waited; the candidate published exact warm, bypassed, and
 verified-zero replies. Recall still refused publication without changing
 the destination. A three-voter Linux socket test rechecked the witness,
 served exact warm bytes without a fetch, and refused a witness in minority.
-The delegation proof audit passed. No ublk or RDMA carrier run, performance
-comparison, or budget change is claimed. The runtime remains on
-`experiment/peer-private-reply-gate`.
+The delegation proof audit passed. The runtime remains on
+`experiment/peer-private-reply-gate`; it does not change any RAM limit.
+
+The matched Linux ublk smoke test passed on `7.0.0-44-generic` with software
+RDMA for the candidate and the unmodified `tidefs/tidefs@0361c8166` control.
+Both returned exact bytes, used no peer datagrams on a warm read, fetched
+again after eviction, and refused the cached block in minority. These were
+Cargo-built binaries on nested KVM, not an installed-package test or the
+pinned validation kernel.
+
+For the timing diagnostic, each completed run used two batches of 16 warm
+4 KiB direct reads with one outstanding request. Both readers used the same
+node RAM policy and dataset. The bypassed reader kept fetching, the reserved
+reader used no peer payload on repeats, and the next writer made progress
+after the readers returned. Run order was control, candidate, repeated three
+times. The rate uses only the timed warm reads; p95 is the nearest-rank
+sample in each run.
+
+| Build | Warm reads/s by run | Warm p95 (ms) by run |
+| --- | --- | --- |
+| Control | 131.64 / 126.85 / 136.30 | 10.491 / 10.333 / 10.298 |
+| Candidate | 129.15 / 153.39 / not timed | 9.323 / 7.889 / not timed |
+
+The third candidate run failed with `EIO` on the first cold read. The source
+logged a TLS disconnect before SEND. This does not isolate a cause and is
+not a passing run. The comparison does not establish a speedup or qualify
+OpenZFS, Ceph, or physical RDMA.
 
 **Managed Linux ublk defers peer-cache backing storage until an admitted
 fill.** A zero-frame reader or a reader denied by the host RAM policy
