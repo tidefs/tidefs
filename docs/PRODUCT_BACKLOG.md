@@ -36792,12 +36792,22 @@ more tightly helps only if admission leaves the gained space usable for
 the next turn. Comparative evidence:
 `f0376a1f935fde376555f05fd11bc673251e6919c99ecae9ecdf06d0b02a41c3`.
 
-**Taken — session three, agree on the ordinary integrity trailer.**
-Make the shared decoder refuse nonzero unused trailer bytes, so a selected
-frame cannot pass ordinary userspace verification and fail native verification
-on the same bytes. Check a synced file on a Linux loop member before damage,
-after damage, and after restoration. Do not remove either production digest,
-change frame widths, or claim a capacity gain from this prerequisite.
+**Landed — refuse nonzero ordinary integrity-trailer padding.**
+The shared decoder checks bytes 84–111 before accepting a frame. Both
+production digests and the frame width are unchanged; native still checks
+its four shard fields separately. On Linux FUSE, matched `89b8c5377`
+builds tested a single altered padding byte on a 64 MiB loop member in
+Strict and Writeback. Stock returned the exact file despite the damage;
+the patched build refused the read-only import. Restoring the byte brought
+back both complete files. Whole-member hashes stayed unchanged during all
+read-only attempts. The ten focused trailer tests and the
+[record model](../proofs/local-root/SharedRawRecordDigestPrefix.v) passed.
+See the [carrier fixture](../validation/ordinary-record-padding/README.md).
+The native module was not rebuilt on this VM. This is not a capacity fix.
+The integrated Linux CLI built from `f233b91ec` repeated both cold checks
+with the same result. Evidence: matched
+`f783fa6edfa6f20389bfb1b1527ae8b8661a5b794351a307edbfa98603c61eab`;
+integrated `11914db6d7c8d48458025e989ac92eaae290765292274d75f8a3cffc48f3e8f6`.
 
 **Measured — no stock append window fits the captured fuller pool.**
 On a trace-only build of `0695b160f`, Strict and Writeback both completed

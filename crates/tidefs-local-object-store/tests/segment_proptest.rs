@@ -243,7 +243,7 @@ fn trailer_payload_digest_corruption_preserves_decode_but_value_differs() {
     );
 }
 
-/// Corrupt reserved bytes (offset 14..16) — must be detected as non-zero.
+/// Refuse nonzero bytes in both reserved ranges, without touching either digest.
 #[test]
 fn trailer_reserved_bytes_corruption_is_detected() {
     let trailer = IntegrityTrailerV2 {
@@ -257,11 +257,15 @@ fn trailer_reserved_bytes_corruption_is_detected() {
         ec_m: 0,
     };
 
-    let mut encoded = encode_integrity_trailer_v2(&trailer);
-    // reserved at bytes 14..16 — set byte 14 to non-zero
-    encoded[14] = 0x01;
-    let result = decode_integrity_trailer_v2(&encoded);
-    assert!(result.is_err(), "non-zero reserved bytes must be detected");
+    let encoded = encode_integrity_trailer_v2(&trailer);
+    for offset in (14..16).chain(84..INTEGRITY_TRAILER_V2_LEN) {
+        let mut damaged = encoded;
+        damaged[offset] = 1;
+        assert!(
+            decode_integrity_trailer_v2(&damaged).is_err(),
+            "nonzero reserved byte at {offset} must be detected"
+        );
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

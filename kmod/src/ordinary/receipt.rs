@@ -82,7 +82,7 @@ pub(crate) fn verify_record(
         record.format_version,
     )
     .map_err(|reason| corrupt(at, reason))?;
-    if bytes[80..] != [0; INTEGRITY_TRAILER_V2_LEN - 80] {
+    if [trailer.shard_count, trailer.shard_index, trailer.ec_k, trailer.ec_m] != [0; 4] {
         pr_info!(
             "ordinary member: unsupported record trailer flags at {}\n",
             at

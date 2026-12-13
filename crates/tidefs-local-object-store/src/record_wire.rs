@@ -486,6 +486,9 @@ pub(crate) fn decode_trailer(
             "production integrity trailer reserved bytes are not zero",
         ));
     }
+    if src[84..] != [0; INTEGRITY_TRAILER_V2_LEN - 84] {
+        return Err((84, "production integrity trailer padding is not zero"));
+    }
     let payload_digest = src[16..48].try_into().unwrap();
     let record_digest = src[48..80].try_into().unwrap();
     let shard_count = src[80];

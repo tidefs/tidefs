@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import List.
+From Stdlib Require Import Arith Bool List.
 Import ListNotations.
 
 Section RecordDigests.
@@ -40,3 +40,36 @@ Section RecordDigests.
     verify wanted (separate d prefix payload framing_head framing_tail).
   Proof. now rewrite shared_prefix_keeps_both_digests. Qed.
 End RecordDigests.
+
+(* Framing supplies exactly the reserved suffix, not the four shard fields.
+   The existing header and digest checks and native shard policy are inputs. *)
+Definition padding_zero := forallb (Nat.eqb 0).
+Definition ordinary_frame (padding : list nat) (digest_checks : bool) :=
+  padding_zero padding && digest_checks.
+
+Theorem ordinary_frame_accepts_only_zero_padding padding digest_checks :
+  ordinary_frame padding digest_checks = true <->
+    Forall (fun byte => byte = 0) padding /\ digest_checks = true.
+Proof.
+  unfold ordinary_frame, padding_zero.
+  rewrite Bool.andb_true_iff, forallb_forall, Forall_forall.
+  split; intros [Hz Hd]; split; auto; intros b Hb.
+  - symmetry; apply Nat.eqb_eq, Hz, Hb.
+  - apply Nat.eqb_eq; symmetry; apply Hz, Hb.
+Qed.
+
+Theorem ordinary_frame_preserves_checks_on_zero_padding n digest_checks :
+  ordinary_frame (repeat 0 n) digest_checks = digest_checks.
+Proof.
+  unfold ordinary_frame, padding_zero.
+  induction n; simpl; auto.
+Qed.
+
+Theorem native_frame_keeps_its_shard_policy padding shard_fields_ok digest_checks :
+  shard_fields_ok && ordinary_frame padding digest_checks =
+    (shard_fields_ok && padding_zero padding) && digest_checks.
+Proof. unfold ordinary_frame; now rewrite Bool.andb_assoc. Qed.
+
+Print Assumptions ordinary_frame_accepts_only_zero_padding.
+Print Assumptions ordinary_frame_preserves_checks_on_zero_padding.
+Print Assumptions native_frame_keeps_its_shard_policy.
