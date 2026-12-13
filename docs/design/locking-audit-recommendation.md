@@ -217,11 +217,12 @@ owner again. Mounted singleton reads keep the flat-map and single-leaf
 limits.
 
 If a clean mirror range fits inside one plain allocation of at most
-64 KiB, the owner checks both current receipt copies and pins the first
-target. Outside the lock, recheck its receipt and verify the entire
-allocation before copying the requested slice. If the read refuses,
-drop the pin and retry through the ordinary guarded reader, which may
-select the peer. Keep cross-allocation and packed reads guarded.
+64 KiB, the owner pins the exact current receipt and allocation slots on
+both members without reading media. Outside the lock, require both
+receipts to agree and match the allocation binding. Keep only the first
+target's pin and verify the entire allocation before copying the slice.
+On refusal, drop all pins and retry through the ordinary guarded reader,
+which may select the peer. Keep cross-allocation and packed reads guarded.
 
 Before a bounded mounted or standalone edit, verify both copies of the committed map
 paths and their leaves. The existing limit is two paths and five levels

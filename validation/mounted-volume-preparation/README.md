@@ -140,6 +140,11 @@ flat map. The fixture checks that damage to both second-leaf copies
 refuses the whole read without changing its buffer, while the first
 leaf still reads correctly.
 
+For the peer receipt hold, run `block-read-allocation-receipt-serial
+--mirror` on the baseline and `block-read-allocation-receipt-overlap
+--mirror` on the candidate. A damaged peer receipt must fall back to the
+guarded reader. The fixture restores it and checks exact bytes after reopen.
+
 For a payload hold, run `block-read-allocation-payload-serial --mirror`
 on the baseline and `block-read-allocation-payload-overlap --mirror` on
 the candidate. The fixture stalls the exact allocation offset on either

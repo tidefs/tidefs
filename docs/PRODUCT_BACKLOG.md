@@ -41997,15 +41997,16 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
-**Taken — verify both receipts for one plain mirror allocation off-lock (snajpagent).**
-Pin exact current slots and read both receipt copies before using the preferred
-payload. On mounted Linux, hold the second receipt while a FUSE file syncs.
-Keep the single-allocation bounds and guarded fallback.
+**Both receipts for one plain mirror allocation can read outside the Pool lock.**
+On mounted Linux, FUSE synced during the held peer receipt read; the
+matched baseline waited. The owner pins both exact slots without reading
+media. The reader requires agreement before reading the preferred copy
+and drops the other pin. A damaged peer receipt used the guarded reader;
+both carriers reopened with exact bytes.
 
 **A bounded plain mirror allocation can read outside the Pool lock.**
 On mounted Linux, FUSE synced during the held member payload read; the
-matched baseline waited. The owner checks both receipt copies before
-pinning the first target. The reader verifies the whole allocation before
+matched baseline waited. The reader verifies the whole allocation before
 returning the slice. Damage outside that slice used guarded peer fallback;
 damage on both copies refused without filling the caller buffer. Both
 carriers reopened with exact bytes. Packed and cross-allocation payloads
