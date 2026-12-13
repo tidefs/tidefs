@@ -1722,7 +1722,7 @@ fn prepare_mount(
         fs::create_dir_all(&config.backing_dir)
             .map_err(|e| format!("create backing dir {}: {e}", config.backing_dir.display()))?;
     }
-    if mount {
+    if mount && !snapshot_export {
         #[cfg(target_os = "linux")]
         if managed_root {
             // Revalidate in the child before admitting labels or starting FUSE.
@@ -1783,6 +1783,10 @@ fn prepare_mount(
         let admission = read_cache_budget.mounted_read_cache_host_status();
         let session = filesystem.into_snapshot_export(snapshot_name, read_cache_budget)
             .map_err(|error| format!("open snapshot export `{snapshot_name}`: {error}"))?;
+        if mount {
+            prepare_mountpoint_directory(&config.mountpoint)
+                .map_err(|e| format!("create mountpoint {}: {e}", config.mountpoint.display()))?;
+        }
         eprintln!("snapshot export: cache host admission {admission}");
         let summary = session.summary().clone();
         eprintln!(

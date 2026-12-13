@@ -90,3 +90,15 @@ Proof. reflexivity. Qed.
 
 Print Assumptions mounted_export_excludes_writer.
 Print Assumptions finished_export_releases_claim.
+
+(* A requested export may prepare its mount directory only once the mounted
+   source's authentication and retained snapshot lookup have succeeded. *)
+Definition prepare_export_directory mounting authenticated retained : bool :=
+  mounting && authenticated && retained.
+
+Theorem refused_snapshot_export_keeps_directory mounting authenticated retained :
+  authenticated = false \/ retained = false ->
+  prepare_export_directory mounting authenticated retained = false.
+Proof. destruct mounting, authenticated, retained; simpl; intuition discriminate. Qed.
+
+Print Assumptions refused_snapshot_export_keeps_directory.
