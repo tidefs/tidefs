@@ -470,6 +470,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
     clean_env = dict(os.environ)
     clean_env.pop("LD_PRELOAD", None)
     env = dict(clean_env, TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="53" * 32)
+    pack_then_map = pack_during_sync and pair_boundary is not None
     row = Path(tempfile.mkdtemp(prefix="standalone-read-progress-", dir=scratch))
     images = [row / "member"]
     if pair_mirror:
@@ -1238,7 +1239,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             assert published == [list(range(previous + 1, previous + steps + 1)) for previous in before]
             return
 
-        if hold_receipt or check_receipt or hold_map or hold_leaf or hold_payload_assembly or short_flush_map:
+        if hold_receipt or check_receipt or hold_map or hold_leaf or hold_payload_assembly or short_flush_map or pack_then_map:
             seeded = payload('primary-right' if pair_boundary and absent_neighbor != 'right' else 'primary')
             if bottom_flush_width:
                 seeded = payload(f'wide-{wide_offsets[-1]}')
@@ -1263,7 +1264,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             probed_env.update(TIDEFS_TEST_STALL_MANIFEST='receipt',
                               TIDEFS_TEST_STALL_RECEIPT_OFFSET=str(receipt_offset))
         held_read = 'allocation receipt' if hold_receipt else 'payload'
-        if hold_map or hold_leaf or short_flush_map:
+        if hold_map or hold_leaf or short_flush_map or pack_then_map:
             map_at, leaf_at = map_positions(image, allocation, edit_map_level, leaf_only=hold_leaf and bool(pair_boundary),
                                             bottom=bool(interior_read or (flush_primary and edit_map_level != 0)))
             node = leaf_at if hold_leaf else map_at
@@ -1274,7 +1275,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             held_read = ('second volume leaf' if pair_boundary and hold_leaf else 'volume leaf' if hold_leaf
                          else 'bottom volume map' if interior_read or (flush_primary and edit_map_level) else 'volume map')
         if hold_edit_copy or unseeded_primary or hold_serial_pack:
-            if short_flush_map:
+            if pack_then_map:
+                probed_env['TIDEFS_QA_VOLUME_PREPARE'] = str(row)
+            elif short_flush_map:
                 probed_env.update(TIDEFS_QA_VOLUME_PREPARE=str(row),
                                   TIDEFS_TEST_STALL_ARM=str(row / 'short-map-arm'),
                                   TIDEFS_TEST_SHORT_MAP_MARKER=str(row / 'short-map'))
@@ -1292,6 +1295,17 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                               TIDEFS_TEST_STALL_ARM=str(sync / 'arm'),
                               TIDEFS_TEST_STALL_READY=str(sync / 'held'),
                               TIDEFS_TEST_STALL_RELEASE=str(sync / 'release'))
+            if pack_then_map:
+                map_gate = row / 'map'
+                map_gate.mkdir()
+                os.mkfifo(map_gate / 'release', 0o600)
+                followup_gate = os.open(map_gate / 'release', os.O_RDWR | os.O_NONBLOCK)
+                probed_env.update(TIDEFS_TEST_SYNC_ARM=str(sync / 'arm'),
+                                  TIDEFS_TEST_SYNC_READY=str(sync / 'held'),
+                                  TIDEFS_TEST_SYNC_RELEASE=str(sync / 'release'),
+                                  TIDEFS_TEST_STALL_ARM=str(map_gate / 'arm'),
+                                  TIDEFS_TEST_STALL_READY=str(map_gate / 'held'),
+                                  TIDEFS_TEST_STALL_RELEASE=str(map_gate / 'release'))
         if hold_payload_assembly:
             allocation_offset = row / 'allocation-offset'
             allocation_offset.write_text(str(allocation))
@@ -1376,6 +1390,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 os.write(gate, b'g')
                 assert not select([first.stdout, blocker.stdout], [], [], .25)[0], 'early FLUSH reply after packing'
             assert [max(pool_root_generations(path)) for path in images] == before, 'selected during held sync'
+            if pack_then_map:
+                assert overlap, 'serial pack did not run during member sync'
+                (map_gate / 'arm').touch(exist_ok=False)
             os.write(extra_sync_gate, b'g')
             os.close(extra_sync_gate)
             extra_sync_gate = None
@@ -1386,16 +1403,38 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     time.sleep(.01)
                 assert held.exists(), 'baseline never packed after release'
                 os.write(gate, b'g')
+            print('packing ' + ('overlapped the held member sync' if overlap else 'waited'), flush=True)
+            if pack_then_map:
+                deadline = time.monotonic() + 5
+                while not (map_gate / 'held').exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                assert (map_gate / 'held').exists(), 'second bottom map was not held'
+                assert [max(pool_root_generations(path)) for path in images] == before
+                second = start_actor('sibling', devices['sibling'], 1, ALLOCATION, 'write')
+                start(second)
+                overlap = bool(select([second.stdout], [], [], 1.5)[0])
+                if overlap:
+                    synced(second)
+                assert not select([first.stdout], [], [], 0)[0], 'FLUSH replied while its map was held'
+                os.write(followup_gate, b'g')
+                if not overlap:
+                    synced(second)
+                print('sibling sync ' + ('overlapped the second bottom map read' if overlap else 'waited'), flush=True)
             synced(first)
             stop(devices)
             devices = attach(env, 'reopen')
             expected = bytearray(primary_seed)
-            expected[OFFSET:OFFSET + BLOCK] = payload('primary-overwrite')[:BLOCK]
-            direct_check(devices['primary'], expected)
+            start_at = offset - primary_seed_at
+            length = primary_blocks * BLOCK
+            expected[start_at:start_at + length] = payload('primary-overwrite')[:length]
+            direct_check(devices['primary'], expected, primary_seed_at)
+            if pack_then_map:
+                direct_check(devices['primary'], bytes(BLOCK), primary_seed_at - BLOCK)
+                direct_check(devices['primary'], bytes(BLOCK), pair_boundary + ALLOCATION)
+                direct_check(devices['sibling'], payload('sibling-append')[:BLOCK], ALLOCATION)
             check_wide(devices['primary'])
             direct_check(devices['sibling'], payload('sibling'))
             stop(devices)
-            print('packing ' + ('overlapped the held member sync' if overlap else 'waited'), flush=True)
             print('both volumes reopened byte-for-byte', flush=True)
             assert overlap == require_overlap
             return
@@ -1781,7 +1820,7 @@ if __name__ == "__main__":
         parser.add_argument('--expect-generations', type=int, choices=(2, 3),
                             help='expected Pool generations from two narrow and one wide FLUSH')
         parser.add_argument('--pack-during-sync', action='store_true',
-                            help='hold a sibling member sync before issuing the wide serial FLUSH')
+                            help='hold a sibling member sync before issuing a wide or deepest two-path serial FLUSH')
         parser.add_argument('--wide-flush-map', action='store_true',
                             help='edit four sparse leaves across distinct 64 GiB branches')
         hold.add_argument("--hold-volume-map", action="store_true",
@@ -2062,9 +2101,9 @@ if __name__ == "__main__":
                                    or args.flush_pair_boundary or args.fault_flush_map or args.short_flush_map
                                    or args.unseeded_primary or (args.hold_volume_map and args.pair_mirror)):
             parser.error('--wide-flush-map requires a populated five-level serial FLUSH probe')
-        if args.pack_during_sync and (not args.hold_serial_pack or not args.wide_flush_map
-                                     or args.primary_blocks != 1 or args.write_sibling):
-            parser.error('--pack-during-sync needs the wide serial packing hold without a sibling write')
+        if args.pack_during_sync and (not args.hold_serial_pack or args.primary_blocks != 1 or args.write_sibling
+                or not (args.wide_flush_map or (args.flush_pair_boundary == 'top' and not args.pair_mirror))):
+            parser.error('--pack-during-sync needs a wide or deepest singleton serial packing hold')
         if args.hold_serial_pack and (not args.flush_primary or not (args.flush_pair_boundary or args.short_flush_map or args.wide_flush_map)
                                       or args.fault_flush_map or args.unseeded_primary):
             parser.error('--hold-serial-pack needs a populated split --flush-primary without map fault injection')
