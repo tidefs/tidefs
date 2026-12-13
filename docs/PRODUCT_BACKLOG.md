@@ -7715,14 +7715,25 @@ not test independent physical nodes or an external fence for a dead,
 undrained owner. Guest b851 `m5-signed-alias-file-grants.efqEuj` evidence
 manifest: `8d7716e110ecffe7ba3f67132a2f9e1a095447b4031003431edc43fdb8eaea61`.
 
-**Taken — session b851, native non-final unlink with a clean open writer.**
-Remove the blanket refusal for a clean writable descriptor only when the
-checked native unlink will leave a positive link count. Verify the survivor,
-held descriptor and cold readback. Keep the pending-range and final-link
-refusals; this slice does not claim writable orphan support, rename victims,
-or the shared manifest layout.
+**Native alias unlink now keeps an admitted clean writer on the live inode.**
+The native unlink boundary uses the checked link count and the Linux
+write-access sample under one mount lock. It permits removal of an alias
+without freeing its inode or creating a detached pin. A pending range
+journal or a writer on the final link still prevents unlink. The original
+namespace proof now checks admission, unchanged identity and allocation,
+and refusal before staging when the range journal is pending.
 
-**Open — native alias unlink refuses an otherwise admitted writable FD.**
+The rebuilt Linux 7.3.8 module passed 80 focused boots with the signed
+`@2076d7804` CLI and kernel. The held descriptor wrote and synced after
+unlink; cold native and host FUSE verified the exact surviving file in all
+four same-/cross-parent and inline/indexed cases. The pending-range and
+final-link writer refusals left the whole member unchanged. Earlier
+read-only descriptor, selector-cut, prepared repair and damage refusal cases
+also passed. This is a candidate-module test, not yet a signed install of the
+change or a performance result. Guest b851 `m3-clean-writer-runtime.W9iKJJ`
+evidence manifest: `ed0cc6659c1cccfa3a297047560f76b7dcf1385ba9c0a46f9464063e41cb3a95`.
+
+**Signed baseline — native alias unlink refused a clean writable FD.**
 After a disconnected install of `tidefs/tidefs@2076d7804`, an `O_RDWR`
 open with no pending writes succeeded on the alias, but `unlinkat` returned
 `EOPNOTSUPP` in all four same-/cross-parent and inline/indexed cases.

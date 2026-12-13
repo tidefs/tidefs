@@ -925,10 +925,11 @@ unsafe extern "C" fn tidefs_ordinary_unlink(
     len: usize,
     stamp: i64,
     directory: bool,
+    write_access: bool,
     child_attr: *mut namespace::Attr,
     parent_attr: *mut namespace::Attr,
 ) -> i32 {
-    // C owns the victim inode, holds the I/O mutex and has excluded open writers.
+    // C pins the victim and samples write access under the mount I/O mutex.
     let result: Result<()> = unsafe {
         (|| {
             let state = &*mount.cast::<Mount>();
@@ -939,6 +940,9 @@ unsafe extern "C" fn tidefs_ordinary_unlink(
             let resident = live.current.as_ref().unwrap_or(&state.namespace);
             let old_links = resident.attr(child)?.links();
             let keep = !directory && old_links > 1;
+            if write_access && !keep {
+                return Err(ordinary::unsupported());
+            }
             let detached = (!keep)
                 .then(|| live.prepare_detach(resident, child, stamp, directory))
                 .transpose()?;

@@ -106,6 +106,54 @@ static int check_unlink(int da, int db, int held, struct stat initial,
     return 0;
 }
 
+static int appended(int fd)
+{
+    const char expected[] = "cross parent durable bytes\nafter alias unlink\n";
+    char buf[64];
+    ssize_t n = pread(fd, buf, sizeof(buf), 0);
+    return n == sizeof(expected) - 1 && memcmp(buf, expected, n) == 0;
+}
+
+static int check_writer(int da, int db, int held, struct stat initial,
+                        int pending, int after)
+{
+    const char addition[] = "after alias unlink\n";
+    struct stat alias, current, survivor;
+    if (!after) {
+        int writer = openat(db, "destination", O_RDWR | (pending ? O_DSYNC : 0));
+        expect(writer >= 0 && payload(writer) && fstat(writer, &alias) == 0);
+        expect(alias.st_dev == initial.st_dev && alias.st_ino == initial.st_ino && alias.st_nlink == 2);
+        if (pending) {
+            char byte = 0;
+            expect(pwrite(writer, "C", 1, 0) == 1);
+            expect(system("/bin/busybox sha256sum /dev/vda > /before-unlink") == 0);
+            expect(unlinkat(db, "destination", 0) == -1 && errno == EOPNOTSUPP);
+            expect(system("/bin/busybox sha256sum -c /before-unlink") == 0);
+            expect(fstatat(db, "destination", &current, 0) == 0 && current.st_ino == initial.st_ino);
+            expect(current.st_nlink == 2 && pread(held, &byte, 1, 0) == 1 && byte == 'C');
+            puts("M3:pending-unlink-refused-member-unchanged");
+            return 0;
+        }
+        expect(unlinkat(db, "destination", 0) == 0 && fsync(db) == 0);
+        expect(fstat(writer, &current) == 0 && current.st_ino == initial.st_ino);
+        expect(current.st_dev == initial.st_dev && current.st_nlink == 1 && payload(writer));
+        expect(pwrite(writer, addition, sizeof(addition) - 1, initial.st_size) == sizeof(addition) - 1);
+        expect(fsync(writer) == 0 && appended(writer));
+        expect(system("/bin/busybox sha256sum /dev/vda > /before-unlink") == 0);
+        expect(unlinkat(da, "source", 0) == -1 && errno == EOPNOTSUPP);
+        expect(system("/bin/busybox sha256sum -c /before-unlink") == 0);
+        puts("M3:last-writer-unlink-refused-member-unchanged");
+        expect(close(writer) == 0);
+    }
+    expect(fstatat(db, "destination", &alias, 0) == -1 && errno == ENOENT);
+    expect(fstat(held, &current) == 0 && current.st_ino == initial.st_ino && current.st_nlink == 1);
+    expect(current.st_dev == initial.st_dev && (current.st_mode & 0777) == 0640 && appended(held));
+    expect(fstatat(da, "source", &survivor, 0) == 0 && survivor.st_ino == current.st_ino);
+    expect(survivor.st_dev == current.st_dev && survivor.st_nlink == current.st_nlink);
+    fprintf(stderr, "M3:cross-inode=%ju\n", (uintmax_t)current.st_ino);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     struct stat pa, pb, a, b, file, moved, tmp, old_victim;
@@ -119,11 +167,15 @@ int main(int argc, char **argv)
     int after = !strcmp(phase, "crossnew");
     int da = open("a", O_DIRECTORY | O_RDONLY), db = open("b", O_DIRECTORY | O_RDONLY);
     int held = open(after && !link ? "b/destination" : "a/source", O_RDONLY);
-    expect(da >= 0 && db >= 0 && held >= 0 && payload(held));
-    expect(fstat(held, &file) == 0 && (file.st_mode & 0777) == 0640 && file.st_nlink == (unlink ? (after ? 1 : 2) : (link && after ? 2 : 1)));
+    int writer_new = !strcmp(phase, "crosswritenew");
+    expect(da >= 0 && db >= 0 && held >= 0 && (writer_new ? appended(held) : payload(held)));
+    expect(fstat(held, &file) == 0 && (file.st_mode & 0777) == 0640);
+    expect(file.st_nlink == (unlink ? ((after || writer_new) ? 1 : 2) : (link && after ? 2 : 1)));
     expect(fstat(da, &pa) == 0 && fstat(db, &pb) == 0 && pa.st_ino != pb.st_ino);
     expect(fstatat(da, "sentinel", &tmp, 0) == 0 && (tmp.st_mode & 0777) == 0601);
     expect(fstatat(db, "sentinel", &tmp, 0) == 0 && (tmp.st_mode & 0777) == 0602);
+    if (unlink && (writer_new || !strcmp(phase, "crosswrite") || !strcmp(phase, "crosspending")))
+        return check_writer(da, same ? da : db, held, file, !strcmp(phase, "crosspending"), writer_new);
     if (unlink)
         return check_unlink(da, same ? da : db, held, file, same ? pa : pb, live, fault, after);
     if (link)

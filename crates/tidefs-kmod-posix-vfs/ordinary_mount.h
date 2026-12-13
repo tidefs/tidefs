@@ -42,7 +42,7 @@ int tidefs_ordinary_link(const void *mount, u64 parent, u64 child,
                          struct tidefs_ordinary_attr *parent_attr);
 int tidefs_ordinary_unlink(const void *mount, u64 parent, u64 child,
                            const u8 *name, size_t len, s64 stamp, bool directory,
-                           struct tidefs_ordinary_attr *child_attr,
+                           bool write_access, struct tidefs_ordinary_attr *child_attr,
                            struct tidefs_ordinary_attr *parent_attr);
 void tidefs_ordinary_evict_detached(const void *mount, u64 ino);
 
@@ -485,13 +485,11 @@ static int tidefs_ordinary_remove_inode(struct inode *dir, struct dentry *entry,
 	if (directory ? !S_ISDIR(victim->i_mode) : !S_ISREG(victim->i_mode))
 		return -EOPNOTSUPP;
 	mutex_lock(&view->io);
-	if (atomic_read(&victim->i_writecount) > 0) {
-		rc = -EOPNOTSUPP;
-		goto unlock;
-	}
 	rc = tidefs_ordinary_unlink(view->state, dir->i_ino, victim->i_ino,
 				   entry->d_name.name, entry->d_name.len,
-				   ktime_get_real_ns(), directory, &child, &parent);
+				   ktime_get_real_ns(), directory,
+				   atomic_read(&victim->i_writecount) > 0,
+				   &child, &parent);
 	if (!rc) {
 		if (child.links) {
 			set_nlink(victim, child.links);
@@ -506,7 +504,6 @@ static int tidefs_ordinary_remove_inode(struct inode *dir, struct dentry *entry,
 		inode_set_mtime_to_ts(dir, ns_to_timespec64(parent.times[1]));
 		inode_set_ctime_to_ts(dir, ns_to_timespec64(parent.times[2]));
 	}
-unlock:
 	mutex_unlock(&view->io);
 	return rc;
 }

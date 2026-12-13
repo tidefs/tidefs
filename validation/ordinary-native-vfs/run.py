@@ -80,6 +80,8 @@ def boot(disk, shape, phase, evidence_name=None, fault=None, extra="", seconds=1
               'crosslive': 'M3:ordinary-crosslive-cut',
               'crossfault': 'M3:ordinary-crossfault-cut',
               'crossrepair': 'M3:ordinary-crossrepair-cut',
+        'crosswrite': 'M3:ordinary-crosswrite-cut',
+        'crosspending': 'M3:ordinary-crosspending-cut',
               'dirfault': 'M3:ordinary-dirfault-cut',
               'dirrepair': 'M3:ordinary-dirrepair-cut',
               'metasync': 'M3:ordinary-metasync-cut',
@@ -1116,8 +1118,18 @@ def native_cross_rename(fill, replace, link=None):
         assert run(arm, 'crossnew', f'{label}-native') == (identity, [], 0)
         assert run(arm, 'crossfuse', f'{label}-fuse') == (identity, [], 0)
         arm.unlink()
+    if unlink:
+        writer = work / f'{tag}-writer.raw'
+        sp.run(['cp', '--sparse=always', seed, writer], check=True)
+        assert run(writer, 'crosswrite', 'writer-sync-cut') == (identity, [], 0)
+        assert run(writer, 'crosswritenew', 'writer-cold-native') == (identity, [], 0)
+        assert run(writer, 'crosswritefuse', 'writer-cold-fuse') == (identity, [], 0)
+        writer.unlink()
+        pending = work / f'{tag}-pending.raw'
+        sp.run(['cp', '--sparse=always', seed, pending], check=True)
+        assert run(pending, 'crosspending', 'pending-removal-refusal') == ([], [], 0)
+        pending.unlink()
     seed.unlink()
-
 
 
 for shape in (() if cross_only or link_only or unlink_only else ('inline', 'indexed', 'sparse')):

@@ -112,20 +112,20 @@ crossseed)
     $bb sync -f /child/a/source
     export_pool
     echo M3:ordinary-named-crossseed-verified;;
-crosslive|crossfault|crossold|crossnew|crossrepair|crossrefuse|crossfuse)
+crosslive|crossfault|crossold|crossnew|crossrepair|crossrefuse|crossfuse|crosswrite|crosswritenew|crosswritefuse|crosspending)
     phase=$($bb sed -n 's/.* tidefs_phase=\([a-z]*\).*/\1/p' /proc/cmdline)
     replace=0
     if $bb grep -qw tidefs_cross_replace=1 /proc/cmdline; then replace=1; fi
     link=$($bb sed -n 's/.* tidefs_link=\([a-z]*\).*/\1/p' /proc/cmdline)
     $bb insmod /vfs.ko
     access=read-only
-    case "$phase" in crosslive|crossfault|crossrepair|crossrefuse) access=range-writes;; esac
+    case "$phase" in crosslive|crossfault|crossrepair|crossrefuse|crosswrite|crosspending) access=range-writes;; esac
     tidefsctl pool import "$p" --owner kernel "--$access" --no-mount --devices "$f"
     if [ "$phase" = crossrefuse ]; then
         $bb sha256sum "$f" >/before
         if tidefsctl filesystem mount "$target" /native --owner kernel "--$access"; then exit 49; fi
         $bb sha256sum -c /before
-    elif [ "$phase" != crossfuse ]; then
+    elif [ "$phase" != crossfuse ] && [ "$phase" != crosswritefuse ]; then
         tidefsctl filesystem mount "$target" /native --owner kernel "--$access"
         $bb grep -q ' /native .* - tidefs ' /proc/self/mountinfo
         case "$phase" in
@@ -133,16 +133,18 @@ crosslive|crossfault|crossold|crossnew|crossrepair|crossrefuse|crossfuse)
         *) /bin/check-cross "$phase" /native "$replace" ${link:+"$link"};;
         esac
         case "$phase" in
-        crosslive|crossfault|crossrepair)
+        crosslive|crossfault|crossrepair|crosswrite|crosspending)
             signal "M3:ordinary-$phase-cut"
             while :; do $bb sleep 1; done;;
         esac
         $bb umount /native
     fi
     tidefsctl pool export "$p" --owner kernel
-    if [ "$phase" = crossfuse ]; then
+    if [ "$phase" = crossfuse ] || [ "$phase" = crosswritefuse ]; then
         import
-        /bin/check-cross crossnew /child "$replace" ${link:+"$link"}
+        check=crossnew
+        if [ "$phase" = crosswritefuse ]; then check=crosswritenew; fi
+        /bin/check-cross "$check" /child "$replace" ${link:+"$link"}
         export_pool
     fi
     echo "M3:ordinary-named-$phase-verified";;
