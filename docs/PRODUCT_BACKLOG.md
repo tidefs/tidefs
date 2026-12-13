@@ -3235,6 +3235,10 @@ now refuses the unrepresentable path without an owner receipt. The exact
 valid path still reuses the owner, and the mounted file survives export
 and reimport.
 
+**Taken — snajpagent bb61, caller-relative mountpoints in background Pool import.**
+Resolve explicit relative paths from the importing CLI's working directory
+before reusing a live owner. Verify different directories with the same leaf.
+
 **Foreground Pool import checks mountpoint encoding before discovery.**
 On Linux, foreground import previously attempted to open a member before
 rejecting an unrepresentable mountpoint. Foreground and background now share
