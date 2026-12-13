@@ -331,8 +331,9 @@ def test(row):
                 assert all(p in proc.stderr for p in paths), proc
         assert owner.poll() is None and os.path.ismount(mnt)
         assert claim.stat().st_ino == held_inode and claim.read_bytes() == held
-        assert path.read_bytes() == payload
+        # A witness read through the writable mount can update atime.
         assert (digest(separate), digest(shared), digest(merged)) == (*originals, before)
+        assert path.read_bytes() == payload
         assert 'holds=0' in ctl('snapshot', 'holds', pool, 'retained').stdout
         assert 'holds=1' in ctl('snapshot', 'hold', pool, 'retained',
                                 '--devices', old, survivor).stdout
