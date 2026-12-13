@@ -3241,6 +3241,12 @@ live owner's health or a passing verifier report. `pool status` and
 owner, its claim, and the backing images stayed unchanged. Name-only and
 exact disjoint inputs still work, as does exported inspection.
 
+**Taken — snajpagent 1c37, selected label features before live Pool inspection.**
+Check ordinary explicit `pool status` and `pool integrity-check` against a live
+owner when the supplied labels require unsupported features. Verify refusal
+without health or verifier evidence, with named and supported exact controls.
+Leave background import, snapshot routing, export and destroy separate.
+
 **Live dataset listing refuses overlapping explicit member ranges.** On Linux,
 ordinary dataset, filesystem and volume listing previously returned success
 by querying the live owner when both supplied labels selected overlapping
