@@ -470,7 +470,7 @@ def actor(kind, path, branch_offset=RADIX_BOUNDARY, third_offset=0):
     print('done', flush=True)
 
 
-def scenario(cli, work, mode, mirror=False, short_peer=False):
+def scenario(cli, work, mode, mirror=False, short_peer=False, read_map_level=0):
     assert os.geteuid() == 0
     assert os.readlink('/proc/self/ns/mnt') != os.readlink('/proc/1/ns/mnt')
     assert stat.S_ISCHR(Path('/dev/ublk-control').stat().st_mode)
@@ -1203,6 +1203,8 @@ def scenario(cli, work, mode, mirror=False, short_peer=False):
             for volume in volumes:
                 deep_edit = mode.startswith(('plan-committed-leaf-deep-', 'plan-wide-committed-leaf-deep-'))
                 size = RADIX_BOUNDARY + 2 * BLOCK if two_level_map or deep_edit else (12 if leaves > 8 else 8) << 20
+                if read_map_level:
+                    size = (BOUNDARY << (8 * read_map_level)) + BLOCK
                 if mode == 'plan-committed-leaf-three-level-serial':
                     size = OUTER_RADIX_BOUNDARY + 2 * BLOCK
                 if mode == 'plan-committed-leaf-four-level-serial':
@@ -1892,7 +1894,11 @@ if __name__ == '__main__':
                                              'scan-oversized', 'scan-wide-plain'))
         parser.add_argument('--mirror', action='store_true', help='use two raw members for the mounted map or leaf hold')
         parser.add_argument('--short-peer-map', action='store_true', help='shorten the held node on its peer')
+        parser.add_argument('--read-map-level', type=int, choices=range(1, 6), default=0,
+                            help='hold a clean leaf or bottom map at the given root level')
         args = parser.parse_args()
+        if args.read_map_level and not args.mode.startswith('block-read-node-'):
+            parser.error('--read-map-level requires a clean map or leaf hold')
         if args.mirror and args.mode not in ('block-read-node-map-serial',
                                               'block-read-node-map-overlap',
                                               'block-read-node-leaf-serial',
@@ -1909,4 +1915,4 @@ if __name__ == '__main__':
         if args.short_peer_map and (not args.mirror or not args.mode.endswith('-overlap')):
             parser.error('--short-peer-map requires a mirror overlap run')
         scenario(args.cli.resolve(strict=True), args.scratch.resolve(strict=True), args.mode,
-                 args.mirror, args.short_peer_map)
+                 args.mirror, args.short_peer_map, args.read_map_level)
