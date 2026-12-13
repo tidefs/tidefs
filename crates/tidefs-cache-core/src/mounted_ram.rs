@@ -8,8 +8,8 @@ use std::path::Path;
 use nix::fcntl::{fcntl, FcntlArg};
 use nix::libc;
 use rustix::fs::{
-    fchmod, fchown, flistxattr, flock, open, openat2, renameat, unlinkat, AtFlags,
-    FlockOperation, Mode, OFlags, ResolveFlags,
+    fchmod, fchown, flistxattr, flock, mkdirat, open, openat2, renameat, renameat_with, statat, unlinkat, AtFlags,
+    FlockOperation, Mode, OFlags, RenameFlags, ResolveFlags,
 };
 use rustix::process::{geteuid, Gid};
 use rustix::io::Errno;
@@ -28,6 +28,10 @@ pub(super) struct Reservation {
 
 const FLAGS: OFlags = OFlags::NOFOLLOW.union(OFlags::NONBLOCK).union(OFlags::CLOEXEC);
 const MAX_SLOTS: u8 = 32;
+const DIR: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY);
+const POLICY: &str = "cache-ram";
+const DIR_MODE: Mode = Mode::from_bits_truncate(0o755);
+const FILE_MODE: Mode = Mode::from_bits_truncate(0o644);
 const PEER_BYTES: u64 = 128 * 1024;
 const PEER_CELLS: libc::off_t = (crate::MOUNTED_READ_RAM_BYTES / PEER_BYTES) as libc::off_t;
 pub(super) const RUNTIME_ANCHOR: &str = "/run";
@@ -54,21 +58,25 @@ fn same_mount(parent: &File, name: &str, access: OFlags) -> rustix::io::Result<F
     )?))
 }
 
+fn open_anchor(anchor: &Path) -> io::Result<File> {
+    let dir = File::from(open(anchor, FLAGS | DIR, Mode::empty())?);
+    trusted(&dir, false)?;
+    Ok(dir)
+}
+
 fn open_policy(anchor: &Path) -> io::Result<Option<File>> {
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY;
-    let anchor = match open(anchor, FLAGS | flags, Mode::empty()) {
-        Ok(fd) => File::from(fd),
-        Err(Errno::NOENT) => return Ok(None),
-        Err(error) => return Err(error.into()),
+    let anchor = match open_anchor(anchor) {
+        Ok(dir) => dir,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
     };
-    trusted(&anchor, false)?;
-    let runtime = match same_mount(&anchor, "tidefs", flags) {
+    let runtime = match same_mount(&anchor, "tidefs", DIR) {
         Ok(dir) => dir,
         Err(Errno::NOENT) => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     trusted(&runtime, false)?;
-    let policy = match same_mount(&runtime, "cache-ram", flags) {
+    let policy = match same_mount(&runtime, POLICY, DIR) {
         Ok(dir) => dir,
         Err(Errno::NOENT) => return Ok(None),
         Err(error) => return Err(error.into()),
@@ -115,6 +123,101 @@ fn validate_slots(policy: &File, count: u8, access: OFlags) -> io::Result<Vec<Fi
     Ok(slots)
 }
 
+/// Publish a new, complete Linux host RAM policy without touching an existing one.
+/// Stop participating attachments before initial setup: older unconfigured
+/// attachments cannot be brought under the new budget retroactively.
+pub fn initialize_mounted_ram_slots(count: u8) -> io::Result<()> {
+    if !geteuid().is_root() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "host RAM policy updates require root"));
+    }
+    initialize_slots(Path::new(RUNTIME_ANCHOR), count)
+}
+
+fn initialize_slots(anchor: &Path, count: u8) -> io::Result<()> {
+    validate_count(count)?;
+    let anchor = open_anchor(anchor)?;
+    let created = match mkdirat(&anchor, "tidefs", DIR_MODE) {
+        Ok(()) => true,
+        Err(Errno::EXIST) => false,
+        Err(error) => return Err(error.into()),
+    };
+    let runtime = same_mount(&anchor, "tidefs", DIR)?;
+    trusted(&runtime, false)?;
+    if created {
+        fchmod(&runtime, DIR_MODE)?;
+    }
+    match statat(&runtime, POLICY, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => return Err(existing_policy()),
+        Err(Errno::NOENT) => (),
+        Err(error) => return Err(error.into()),
+    }
+    anchor.sync_all()?;
+
+    // Construct the roster off-name. Never recycle a previous stage: it may
+    // belong to another initializer or to a process that stopped mid-write.
+    let stage = (0..MAX_SLOTS).find_map(|i| {
+        let name = format!(".cache-ram-{}-{i}", std::process::id());
+        match mkdirat(&runtime, name.as_str(), Mode::RWXU) {
+            Ok(()) => Some(Ok(name)),
+            Err(Errno::EXIST) => None,
+            Err(error) => Some(Err(error)),
+        }
+    }).ok_or_else(|| io::Error::other("no free host RAM policy staging name"))??;
+
+    let populate_and_publish = |dir: &File| -> io::Result<()> {
+        let limit = create_policy_file(dir, "limit")?;
+        writeln!(&limit, "{count}")?;
+        require_plain_limit(&limit)?;
+        limit.sync_all()?;
+        for i in 0..MAX_SLOTS {
+            create_policy_file(dir, &format!("slot-{i}"))?.sync_all()?;
+        }
+        fchmod(dir, DIR_MODE)?;
+        dir.sync_all()?;
+        renameat_with(&runtime, stage.as_str(), &runtime, POLICY, RenameFlags::NOREPLACE)
+            .map_err(|error| if error == Errno::EXIST {
+                existing_policy()
+            } else {
+                error.into()
+            })
+    };
+    let result = match same_mount(&runtime, stage.as_str(), DIR) {
+        Ok(dir) => populate_and_publish(&dir).inspect_err(|_| {
+            let _ = unlinkat(&dir, "limit", AtFlags::empty());
+            for i in 0..MAX_SLOTS {
+                let _ = unlinkat(&dir, format!("slot-{i}").as_str(), AtFlags::empty());
+            }
+        }),
+        Err(error) => Err(error.into()),
+    };
+    if result.is_err() {
+        let _ = unlinkat(&runtime, stage.as_str(), AtFlags::REMOVEDIR);
+    }
+    result?;
+    runtime.sync_all().map_err(|error| io::Error::new(error.kind(),
+        format!("host RAM policy published but cannot sync its parent: {error}")))
+}
+
+fn existing_policy() -> io::Error {
+    io::Error::new(io::ErrorKind::AlreadyExists, "a host RAM policy already exists")
+}
+
+fn create_policy_file(dir: &File, name: &str) -> io::Result<File> {
+    let file = File::from(openat2(
+        dir, name, FLAGS | OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
+        Mode::RUSR | Mode::WUSR, ResolveFlags::NO_XDEV,
+    )?);
+    fchmod(&file, FILE_MODE)?;
+    Ok(file)
+}
+
+fn validate_count(count: u8) -> io::Result<()> {
+    if count > MAX_SLOTS {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected cache RAM reservation count in 0..=32"));
+    }
+    Ok(())
+}
+
 /// Change the count in an existing host RAM policy without replacing its slots.
 /// The write is refused while any participating carrier holds the policy lock.
 /// This does not create, remove, or live-resize an existing cache.
@@ -126,9 +229,7 @@ pub fn set_mounted_ram_slots(count: u8) -> io::Result<u8> {
 }
 
 fn update_slots(anchor: &Path, count: u8) -> io::Result<u8> {
-    if count > MAX_SLOTS {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected cache RAM reservation count in 0..=32"));
-    }
+    validate_count(count)?;
     let policy = open_policy(anchor)?.ok_or_else(|| io::Error::new(
         io::ErrorKind::NotFound, "no configured host RAM policy"))?;
     match flock(&policy, FlockOperation::NonBlockingLockExclusive) {

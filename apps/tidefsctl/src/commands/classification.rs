@@ -286,7 +286,7 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         path: "pool cache-ram-slots",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::NoLivePoolState,
-        summary: "change an existing Linux host RAM cache slot count after reservations drain",
+        summary: "initialize Linux host RAM cache slots or change the count after reservations drain",
     },
     CommandSurface {
         path: "pool create",
