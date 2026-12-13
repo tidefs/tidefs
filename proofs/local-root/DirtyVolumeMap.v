@@ -308,11 +308,11 @@ Theorem captured_zero_pair_matches_guarded
     live reserve left right old base_left base_right captured_left captured_right :
   captured_left = base_left -> captured_right = base_right ->
   admit_captured_pair live true reserve left right old
-    (if planned_zero captured_left is Some _ then 1 else 0,
-     if planned_zero captured_right is Some _ then 1 else 0) =
+    (match planned_zero captured_left with Some _ => 1 | None => 0 end,
+     match planned_zero captured_right with Some _ => 1 | None => 0 end) =
   admit_private_pair live reserve left right old
-    (if planned_zero base_left is Some _ then 1 else 0,
-     if planned_zero base_right is Some _ then 1 else 0).
+    (match planned_zero base_left with Some _ => 1 | None => 0 end,
+     match planned_zero base_right with Some _ => 1 | None => 0 end).
 Proof. intros -> ->. apply captured_pair_matches_guarded. Qed.
 
 (* A planned dirty fragment grants no authority over the other leaf.
