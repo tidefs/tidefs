@@ -410,6 +410,31 @@ and the journals agreed after restart. Separate 96-pair runs with zero
 and 13 siblings passed before and after the change. These single-VM
 runs isolate the stall, not the cause of every intermittent `EIO`.
 
+#### Signed repeat with the combined CLI
+
+On signed `tidefs/tidefs@a00ba7722`, the mounted FUSE repeat accepted
+and synced the second overwrite in 20 ms while both followers still
+held the first member publication. All three journals recorded 17
+commits and the pending write. Write 18 waited until release, then
+finished in the same term. A lone voter refused sync. A new holder
+verified the cold bytes and the committed grant return.
+
+Separate lost-reply runs on the same installed CLI confirmed the
+first sync after losing the leader in 1.759 s, and confirmed both
+edits on the original descriptor after a minority `EIO` without
+republishing either edit. Both runs verified exact cold bytes and
+committed grant return. The signed install and local recovery gates
+also passed. These single-VM tests used Linux `6.8.0-147-generic`
+for FUSE and do not qualify clustered ublk or sustained performance.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Installed TideFS CLI | `fbe6f23e87abbdd87f986e2640d6313413c98b477c69b9e10523f760fc016fe2` |
+| Fresh signed receiver and local gates | `8c26b8c5529e150cb914f86ca970cb6386c773e487c4cdd9afd8cfa4d1c8351c` |
+| Follower publication held | `2819bccde1a67858e0a007982e024b3265d1dcc420f8600284900b0c3194df20` |
+| Election after lost reply | `c2b29d32cf4817ea52fb0154b58c2226d39fbb0ae51a73507345dc7b870c92b1` |
+| Minority refusal and recovery | `106c5d5e9880053c44df06b45604def97ff9c0d51ad001c0a3a1d43dab9d4887` |
+
 ### Deliver a success after the voter closes
 
 Run `--mounted --overwrite --delay-edit-reply`. The relay buffers the
