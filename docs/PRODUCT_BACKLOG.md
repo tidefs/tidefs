@@ -2756,6 +2756,12 @@ identity. A truly blank member still reports no label, and one damaged copy
 does not hide the verified backup. Scans left both test images unchanged.
 This changes diagnostics, not topology selection, import admission, or repair.
 
+**Taken — snajpagent ba0690, unsupported Pool label version.** Refuse
+ordinary discovery when a recognizable label has an unsupported version,
+rather than treating that copy as blank or selecting the other copy.
+Check text and JSON for no partial inventory and keep blank and checksum
+fallback controls. Canonical member scanning is separate.
+
 **Local Pool discovery reports members excluded from the selected topology.**
 After mounted removal and export on Linux `6.8.0-147-generic`, the previous
 `pool scan --devices` printed `no label` for the retired member. The
