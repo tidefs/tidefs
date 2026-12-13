@@ -36146,6 +36146,23 @@ placements, add a fallback decoder, or change the recovery reserve.
 The broader native VFS rename, ordinary span admission, and mirror work
 remain with their existing owners.
 
+The private Store now calls the same checked detached-body reader as a
+standalone verifier run on the real Linux loop member. Strict and Writeback
+both kept 61 complete files (257,687,552 bytes at first fill, then
+257,818,624 bytes at each refill), including a refill after owner loss.
+The two runs recovered exact FUSE data and metadata, the guard, and the
+whole 8 MiB ublk volume; read-only FUSE left the member unchanged. In a
+separate run per profile, the standalone verifier and both read-only and
+writable Pool imports refused a one-byte change in a selected body; both
+import attempts left the damaged member unchanged. Restoring only that
+byte restored exact cold read-only access. Candidate SHA-256
+`1d8a51a558aadc215a4816f90804e677fb690ce1ca213fa5bc5ed918f4ae3a66`;
+Linux source, runner and logs bundle
+`c3ea398bdb8dc4d426dd5d51c2928c1f1e0657d67d95effce52ecbfd614d21a9`.
+The verifier is not a native mount: it does not apply the authenticated
+inventory omissions or establish custody of their ranges. Native
+admission and the equal-durability performance baseline are still open.
+
 **Taken — session three, preserve first fill with detached body placement.**
 On stock `2e8ed2e8c`, both 256 MiB first fills accepted 257,556,480
 bytes and 61 complete files. Each profile completed two overlapping named
