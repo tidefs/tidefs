@@ -2264,6 +2264,12 @@ struct IdleReclaimPreparation {
     keys: HashSet<ObjectKey>,
 }
 
+#[derive(Clone, Copy)]
+enum IdleReclaimTrigger {
+    Ordinary,
+    BeforeVolumeWrite,
+}
+
 /// One mounted maintenance slice. Planning does not delete any objects.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct IdleReclaimSlice {
@@ -2649,7 +2655,7 @@ impl SharedPoolOwnerGuard<'_> {
     ) -> Result<IdleReclaimSlice> {
         let open_reads = self.open_reads;
         self.owner.idle_reclaim_slice_with_barrier(
-            max_items, max_checks, max_checks, max_check_time,
+            max_items, max_checks, max_checks, max_check_time, IdleReclaimTrigger::Ordinary,
             || { open_reads.lock().unwrap().fill(None); },
         )
     }
@@ -2669,7 +2675,7 @@ impl SharedPoolOwnerGuard<'_> {
         let open_reads = self.open_reads;
         for _ in 0..8 {
             let turn = owner.idle_reclaim_slice_with_barrier(
-                16, 256, 4096, Duration::MAX,
+                16, 256, 4096, Duration::MAX, IdleReclaimTrigger::BeforeVolumeWrite,
                 || { open_reads.lock().unwrap().fill(None); },
             )?;
             if !turn.preparing { break; }
@@ -2694,7 +2700,7 @@ impl SharedPoolOwnerGuard<'_> {
                 break;
             }
             let turn = owner.idle_reclaim_slice_with_barrier(
-                16, 256, 4096, remaining,
+                16, 256, 4096, remaining, IdleReclaimTrigger::Ordinary,
                 || { open_reads.lock().unwrap().fill(None); },
             )?;
             if !turn.preparing {
@@ -2751,7 +2757,7 @@ impl SharedPoolOwnerGuard<'_> {
         let open_reads = self.open_reads;
         for _ in 0..8 {
             let Ok(turn) = self.owner.idle_reclaim_slice_with_barrier(
-                16, 256, 4096, Duration::MAX,
+                16, 256, 4096, Duration::MAX, IdleReclaimTrigger::Ordinary,
                 || { open_reads.lock().unwrap().fill(None); },
             ) else {
                 // The completed file sync is still valid. Idle reclaim has
@@ -8123,7 +8129,9 @@ impl PoolDatasetOwner {
         max_checks: usize,
         max_check_time: Duration,
     ) -> Result<IdleReclaimSlice> {
-        self.idle_reclaim_slice_with_barrier(max_items, max_checks, max_checks, max_check_time, || {})
+        self.idle_reclaim_slice_with_barrier(
+            max_items, max_checks, max_checks, max_check_time, IdleReclaimTrigger::Ordinary, || {},
+        )
     }
 
     fn idle_reclaim_slice_with_barrier(
@@ -8132,6 +8140,7 @@ impl PoolDatasetOwner {
         max_checks: usize,
         max_visits: usize,
         max_check_time: Duration,
+        trigger: IdleReclaimTrigger,
         mut before_mutation: impl FnMut(),
     ) -> Result<IdleReclaimSlice> {
         if max_items == 0 || !self.has_idle_reclaim_work()
@@ -8286,8 +8295,17 @@ impl PoolDatasetOwner {
             if protection.pool_generation == pool_generation {
                 self.filesystem.idle_reclaim_turn_owed = false;
                 let keys = Arc::clone(&protection.keys);
+                let batch = self.peek_reclaim_batch(max_items, true);
+                if matches!(trigger, IdleReclaimTrigger::BeforeVolumeWrite)
+                    && batch.iter().all(|(key, _)| keys.contains(&ObjectKey::from_bytes(key.0)))
+                {
+                    // No file handoff is possible in this turn. Advance to
+                    // the next batch without changing either reclaim queue.
+                    self.filesystem.mounted_reclaim_cursor = batch.last().map(|(key, _)| *key);
+                    return Ok(IdleReclaimSlice::default());
+                }
                 before_mutation();
-                return match self.drain_idle_queue(max_items, &keys) {
+                return match self.drain_idle_queue(batch, &keys) {
                     Ok(stats) => Ok(IdleReclaimSlice {
                         entries_drained: stats.entries_drained,
                         ..IdleReclaimSlice::default()
@@ -8515,10 +8533,15 @@ impl PoolDatasetOwner {
             self.persist_local_reclaim_queue(true)?;
         }
 
-        self.drain_persisted_reclaim_queue(limit, rotate, idle_protection, close_batch)
+        let batch = self.peek_reclaim_batch(limit, rotate);
+        self.drain_persisted_reclaim_queue(batch, rotate, idle_protection, close_batch)
     }
 
-    fn drain_idle_queue(&mut self, limit: usize, keys: &HashSet<ObjectKey>) -> Result<ReclaimDrainStats> {
+    fn drain_idle_queue(
+        &mut self,
+        batch: Vec<(ReclaimObjectKey, ReclaimQueueEntry)>,
+        keys: &HashSet<ObjectKey>,
+    ) -> Result<ReclaimDrainStats> {
         self.ensure_mutation_allowed("drain mounted reclaim queue")?;
         if let Some(pending) = self.pending_reclaim_queue_publication()? {
             let keyspace = self.object_keyspace();
@@ -8532,31 +8555,28 @@ impl PoolDatasetOwner {
             }
         }
         self.store.pool_mut().sync_all()?;
-        self.drain_persisted_reclaim_queue(limit, true, Some(keys), false)
+        self.drain_persisted_reclaim_queue(batch, true, Some(keys), false)
+    }
+
+    fn peek_reclaim_batch(&self, limit: usize, rotate: bool) -> Vec<(ReclaimObjectKey, ReclaimQueueEntry)> {
+        let queue = self.filesystem.reclaim_queue.lock().unwrap();
+        let limit = limit.min(LOCAL_RECLAIM_BATCH);
+        let after = if rotate { self.filesystem.mounted_reclaim_cursor.as_ref() } else { None };
+        let ordinary = |entry: &ReclaimQueueEntry| entry.family != ReclaimQueueFamily::FilesystemMetadata;
+        let batch = queue.dequeue_batch_matching(after, limit, ordinary);
+        if after.is_some() && batch.is_empty() {
+            return queue.dequeue_batch_matching(None, limit, ordinary);
+        }
+        batch
     }
 
     fn drain_persisted_reclaim_queue(
         &mut self,
-        limit: usize,
+        batch: Vec<(ReclaimObjectKey, ReclaimQueueEntry)>,
         rotate: bool,
         idle_protection: Option<&HashSet<ObjectKey>>,
         close_batch: bool,
     ) -> Result<ReclaimDrainStats> {
-        let batch = {
-            let q = self.filesystem.reclaim_queue.lock().unwrap();
-            let limit = limit.min(LOCAL_RECLAIM_BATCH);
-            let after = if rotate {
-                self.filesystem.mounted_reclaim_cursor.as_ref()
-            } else {
-                None
-            };
-            let ordinary = |entry: &ReclaimQueueEntry| entry.family != ReclaimQueueFamily::FilesystemMetadata;
-            let mut batch = q.dequeue_batch_matching(after, limit, ordinary);
-            if after.is_some() && batch.is_empty() {
-                batch = q.dequeue_batch_matching(None, limit, ordinary);
-            }
-            batch
-        };
         if rotate {
             // Mounted slices share a cursor so protected keys near the head
             // cannot indefinitely hide eligible keys later in the queue.

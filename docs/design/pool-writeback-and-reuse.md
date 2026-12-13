@@ -754,6 +754,31 @@ to finish without intervening publications. Compare the resulting set
 with a fresh walk before testing retirement, including receipt replacement
 under the same key. Reread current claims and pins at handoff.
 
+#### Nominate before preparing the optional file drain
+
+The installed mixed trace spent 169.865 s preparing the file queue on the
+volume-write worker. None of those preparations entered publication. Do
+not cache a successful on-media check across handoffs: the same index
+could still name a damaged page. Instead, inspect the next bounded batch
+under the mounted owner before starting the optional file drain.
+
+If all entries in that batch are protected by the current retained-root
+set, or the batch is empty, the volume write advances only the planning
+cursor. Metadata-only debt still goes to inventory retirement. Keep the
+live and replay queues, existing reservations and read views intact. A
+later candidate, or an ordinary idle turn, checks the selected queue
+from disk and completes the existing barrier before any file handoff.
+Do not change the volume operation's separate admission or flush.
+
+Test a protected batch followed by an unprotected one, including cursor
+wrap. Damage the selected file queue after the protection walk: a turn
+that would start a handoff must refuse without changing either queue.
+Compare the sustained mixed `pwrite` and `fsync` tails, close and cold
+read under the same retained roots and capacity. Reject this change if
+it moves the wait to flush or export, loses space or produces no material
+improvement in the complete run. The same-disk OpenZFS comparison remains
+the product performance gate.
+
 #### Explain a refill refusal
 
 In the private concurrent refill reported in `3a99ec82a`, one file stopped
