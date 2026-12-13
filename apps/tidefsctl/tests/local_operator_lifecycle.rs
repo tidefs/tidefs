@@ -3001,6 +3001,76 @@ enum RetainedScrubObject {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount permissions, and writable TideFS runtime directories"]
+fn live_snapshot_get_requires_the_captured_filesystem_root() {
+    use std::os::unix::fs::FileExt;
+    use tidefs_local_filesystem::{LocalFileSystem, RecoveryPolicy, RootAuthenticationKey};
+    use tidefs_local_object_store::constants::{RECORD_HEADER_LEN, RECORD_MAGIC_BYTES};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::ROOT_DATASET_ID;
+
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "snapshot-get-root");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let metadata = work.path().join("runtime");
+    fs::create_dir(&metadata).unwrap();
+    let mut root = LocalFileSystem::open_with_block_devices_and_recovery_policy(
+        &metadata, std::slice::from_ref(&pool.member), &pool.name,
+        PoolRedundancyPolicy::replicated(1), StoreOptions::default(),
+        RootAuthenticationKey::from_bytes32([0x42; 32]), RecoveryPolicy::default(),
+    ).unwrap();
+    root.create_file("/payload", 0o644).unwrap();
+    root.write_file("/payload", 0, b"retained").unwrap();
+    root.sync_all().unwrap();
+    root.create_snapshot("saved").unwrap();
+    root.write_file("/payload", 0, b"new data").unwrap();
+    root.sync_all().unwrap();
+    let runtime = root.pool_runtime();
+    let id = runtime.dataset_catalog().snapshot_lookup("root@saved").unwrap();
+    let captured = runtime.load_snapshot_root(id).unwrap().source_reference;
+    assert_ne!(runtime.dataset_root(ROOT_DATASET_ID), Some(&captured));
+    let old = runtime.load_root_reference(captured).unwrap();
+    root.close_mounted().unwrap();
+    drop(root);
+
+    let key = captured.object_key.as_bytes32();
+    let image = fs::read(&pool.member).unwrap();
+    let offsets: Vec<_> = image.windows(key.len()).enumerate().filter_map(|(start, candidate)| {
+        if candidate != key || start < 56 {
+            return None;
+        }
+        let header = start - 56;
+        let at = header + RECORD_HEADER_LEN;
+        (image[header..header + 8] == RECORD_MAGIC_BYTES
+            && image.get(at..at + old.len()) == Some(old.as_slice())).then_some(at as u64)
+    }).collect();
+    let [at] = offsets.as_slice() else { panic!("expected one retained root record: {offsets:?}"); };
+    drop(image);
+
+    let target = format!("{}@saved", pool.name);
+    let get = || ctl().args(["snapshot", "get", &target, "all", "--json"]).output().unwrap();
+    pool.mount_again(&["--read-only"]);
+    let healthy = success(get());
+    let raw = File::options().write(true).open(&pool.member).unwrap();
+    raw.write_all_at(&[old[0] ^ 1], *at).unwrap();
+    raw.sync_all().unwrap();
+    let damaged = get();
+    let live = fs::read(pool.mount.join("payload"));
+    raw.write_all_at(&old[..1], *at).unwrap();
+    raw.sync_all().unwrap();
+    let restored = get();
+    pool.export();
+
+    assert_eq!(live.unwrap(), b"new data");
+    assert_eq!(damaged.status.code(), Some(1), "{damaged:?}");
+    let report: Value = serde_json::from_slice(&damaged.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(report.get("items").is_none(), "{report}");
+    assert!(report["error"].as_str().is_some_and(|error| error.contains("captured filesystem root")), "{report}");
+    assert_eq!(success(restored), healthy);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount permissions, and writable TideFS runtime directories"]
 fn mirror_filesystem_snapshot_scrub_refuses_a_corrupt_snapshot_descriptor_copy() {
     check_redundant_filesystem_snapshot_scrub_object(
         tidefs_local_object_store::PoolRedundancyPolicy::replicated(2),
