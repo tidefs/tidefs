@@ -358,6 +358,23 @@ does not force span reuse or test a crash between selection and the tail.
 Linux run log SHA-256:
 `89d29322bbe5f7382c48c1dfa3606f7980076be35c64bcca9bee514cd114a1be`.
 
+#### Recover after owner exit before the quota tail
+
+Run `mounted_reclaim_recovers_selected_file_before_quota_tail` as root in
+a private Linux mount namespace with the same shim and a fresh scratch
+directory. The child process selects and reads back the new filesystem
+root while the disjoint read is pinned, then exits without running the
+commit tail, replying to `fsync`, or exporting. The parent disconnects
+only that fixture's FUSE connection and reaps the child before opening
+the member. In three runs, fresh read-only and writable imports found
+the exact selected root, overwrite, and alias, but the quota remained
+at the predecessor's 16 MiB rather than the unpublished 8 MiB. The
+normal changed-quota control recovered 8 MiB after a successful `fsync`.
+The focused suite also passed the deferred-read, interrupt, and shutdown
+controls and nine reclaim-persistence tests. This was process exit with
+the host still running, not a power cut. Linux run log SHA-256:
+`b584cd44adc790056bb3c87c3a8578aa80e7379a7247c5c446263f47f8bf573b`.
+
 #### Other private cases
 
 On the experiment branch, use the same command with

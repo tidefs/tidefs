@@ -1504,6 +1504,14 @@ include required updates in the funded selection or prove them already
 durable. Defer only work that cannot change what recovery owes the caller.
 The trace does not qualify reclamation or selector repair with a live pin.
 
+The [owner-exit cut](../../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#recover-after-owner-exit-before-the-quota-tail)
+recovered the new file and its alias with the predecessor's legacy quota
+table. No `fsync` reply had been sent. This rules out using root selection
+alone as proof that the legacy tail is done. Leave the legacy path
+synchronous unless the owner can prove that every recovery-required
+record is already durable or is part of the funded successor. The cut
+does not concern the canonical catalog's `space.quota` property.
+
 A file-backed singleton test compared the worker result with the strict
 queue encoder on a candidate that retained, removed, and added pages.
 The two produced identical index bytes and page writes. Revalidating

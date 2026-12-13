@@ -39,6 +39,7 @@ const MAPPED: u64 = 4;
 const LOOKUP_ONLY: u64 = 5;
 const LOOKUP_SLOTS: usize = LOOKUP_ONLY as usize + 1;
 const CLEANUP_LIMIT: usize = 3;
+const BEFORE_QUOTA_TAIL_EXIT: i32 = 83;
 const WAIT: Duration = Duration::from_secs(8);
 const OLD: [u8; 4096] = [0x93; 4096];
 const NEW: [u8; 4096] = [0x4c; 4096];
@@ -150,6 +151,7 @@ struct ReclaimMount {
     deferred_read: Option<DeferredRead>,
     trial_selection_with_read: bool,
     tail_trace: Option<(std::path::PathBuf, bool)>,
+    cut_before_quota_tail: bool,
     exact_read_credit: Option<ExactReadCredit>,
     hold_collection: Option<(SyncSender<()>, Receiver<()>)>,
     late_interrupt_cut: Option<LateInterruptCut>,
@@ -319,6 +321,16 @@ impl ReclaimMount {
             drop(staged);
             drop(queue);
             fs.complete_mounted_selection(&mut attempt, previous, selected)?;
+            if self.cut_before_quota_tail {
+                assert!(self.read_pending() && fs.store.pool().raw_singleton_read_pins_active());
+                let (area, _) = self.tail_trace.as_ref().unwrap();
+                let root = fs.selected_committed_root_summary()?;
+                let marker = area.join("selected-before-tail");
+                std::fs::write(marker.with_extension("tmp"), format!("{root:?}")).unwrap();
+                std::fs::rename(marker.with_extension("tmp"), marker).unwrap();
+                // No commit tail, final barrier, FUSE reply, or owned export.
+                std::process::exit(BEFORE_QUOTA_TAIL_EXIT);
+            }
             let tail_before = self.tail_trace.as_ref().map(|(area, _)| {
                 assert!(self.read_pending() && fs.store.pool().raw_singleton_read_pins_active());
                 std::fs::File::create(area.join("tail-begin")).unwrap();
@@ -896,6 +908,130 @@ fn mounted_reclaim_traces_live_pin_sync_tail_with_changed_quota() {
     );
 }
 
+#[test]
+#[ignore = "requires /dev/fuse, a private mount namespace, and hold-reclaim-page.so"]
+fn mounted_reclaim_recovers_selected_file_before_quota_tail() {
+    const CHILD: &str = "TIDEFS_TEST_RECLAIM_QUOTA_CUT_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        mounted_checked_reclaim_page(false, ParkedExit::CutBeforeQuotaTail);
+        panic!("the owner did not exit at the selected checkpoint");
+    }
+
+    let area = std::path::PathBuf::from(std::env::var_os("TIDEFS_TEST_RECLAIM_HOLD").unwrap());
+    assert!(area.is_absolute() && area.read_dir().unwrap().next().is_none());
+    assert_ne!(
+        std::fs::read_link("/proc/self/ns/mnt").unwrap(),
+        std::fs::read_link("/proc/1/ns/mnt").unwrap()
+    );
+    let mount = area.join("mount");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "persistence::mounted_reclaim_test::mounted_reclaim_recovers_selected_file_before_quota_tail",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD, "1")
+        .spawn()
+        .unwrap();
+    // The test process also runs the FUSE clients. Their kernel requests
+    // can keep it alive after the owner has exited. Disconnect only this
+    // private mount before reaping it.
+    let deadline = Instant::now() + WAIT;
+    let marker = area.join("selected-before-tail");
+    while !marker.is_file() && Instant::now() < deadline {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "owner exited before selection"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    let source = std::process::Command::new("findmnt")
+        .args(["-nr", "-o", "MAJ:MIN,FSTYPE", "--mountpoint"])
+        .arg(&mount)
+        .output()
+        .unwrap();
+    if source.status.success() {
+        let fields = std::str::from_utf8(&source.stdout).unwrap().trim();
+        let (device, kind) = fields.split_once(' ').unwrap();
+        assert_eq!(kind, "fuse");
+        let minor: u32 = device.strip_prefix("0:").unwrap().parse().unwrap();
+        std::fs::write(format!("/sys/fs/fuse/connections/{minor}/abort"), b"1").unwrap();
+    }
+    if !marker.is_file() {
+        let _ = child.kill();
+    }
+    let status = child.wait().unwrap();
+    let unmount = std::process::Command::new("umount")
+        .arg(&mount)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(BEFORE_QUOTA_TAIL_EXIT));
+    assert!(unmount.success());
+    assert!(area.join("held-direct").is_file());
+    assert!(!area.join("release-direct").exists());
+    assert!(!area.join("tail-begin").exists());
+    let selected = std::fs::read_to_string(marker).unwrap();
+    let locks = area.join("locks");
+    let members = [area.join("member.img")];
+    let options = StoreOptions::default();
+    for (policy, view) in [
+        (RecoveryPolicy::ReadOnly, AdmittedPoolOpen::ReadOnly),
+        (RecoveryPolicy::default(), AdmittedPoolOpen::Writable),
+    ] {
+        let mut import = pool_import_owned_for_filesystem_mount(
+            &members,
+            &locks,
+            policy == RecoveryPolicy::ReadOnly,
+        )
+        .unwrap();
+        let pool = import.open_mounted_pool(&area, &options, view).unwrap();
+        let mut fs = LocalFileSystem::open_mounted_on_pool(
+            pool,
+            "root",
+            options.clone(),
+            Default::default(),
+            RootAuthenticationKey::demo_key(),
+            policy,
+        )
+        .unwrap();
+        fs.stop_background_scheduler();
+        assert_eq!(
+            format!("{:?}", fs.selected_committed_root_summary().unwrap()),
+            selected
+        );
+        assert_eq!(fs.read_file("/sync").unwrap(), NEW);
+        assert_eq!(fs.read_file("/sync-alias").unwrap(), NEW);
+        assert_eq!(
+            fs.read_file("/read").unwrap(),
+            (0..SPAN * 2)
+                .map(|i| (i / SPAN) as u8 ^ (i % 251) as u8)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            fs.filesystem
+                .state
+                .quota_table
+                .get(crate::ROOT_INODE_ID)
+                .unwrap()
+                .config,
+            quota_cut_predecessor()
+        );
+        fs.close_selected_filesystem(false).unwrap();
+        drop(fs);
+        import.export().unwrap();
+    }
+    eprintln!("pre-tail owner exit recovered the selected overwrite with predecessor quota");
+}
+
+fn quota_cut_predecessor() -> crate::quota::QuotaConfig {
+    crate::quota::QuotaConfig {
+        hard_limit_bytes: 16 << 20,
+        ..Default::default()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ParkedExit {
     Saturated,
@@ -905,6 +1041,7 @@ enum ParkedExit {
     DeferredRead,
     SelectWithRead,
     TraceTail { changed_quota: bool },
+    CutBeforeQuotaTail,
     Interrupt,
     Shutdown,
 }
@@ -995,6 +1132,12 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
     fs.create_file("/mapped", 0o640).unwrap();
     fs.write_file("/mapped", 0, &OLD).unwrap();
     fs.create_file("/lookup-only", 0o640).unwrap();
+    if exit == ParkedExit::CutBeforeQuotaTail {
+        fs.filesystem
+            .state
+            .quota_table
+            .set_quota(crate::ROOT_INODE_ID, quota_cut_predecessor());
+    }
     let intent = with_intent.then(|| {
         let inode = fs.create_file("/intent", 0o640).unwrap().inode_id;
         fs.write_file("/intent", 0, INTENT_OLD).unwrap();
@@ -1013,6 +1156,7 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
     let keyspace = fs.object_keyspace();
     let trace_tail = match exit {
         ParkedExit::TraceTail { changed_quota } => Some(changed_quota),
+        ParkedExit::CutBeforeQuotaTail => Some(true),
         _ => None,
     };
     let select_with_read = exit == ParkedExit::SelectWithRead || trace_tail.is_some();
@@ -1236,6 +1380,7 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
         deferred_read,
         trial_selection_with_read: select_with_read,
         tail_trace: trace_tail.map(|changed_quota| (area.clone(), changed_quota)),
+        cut_before_quota_tail: exit == ParkedExit::CutBeforeQuotaTail,
         exact_read_credit,
         hold_collection: Some((delivered, proceed)),
         late_interrupt_cut: (exit == ParkedExit::LateInterrupt).then_some(LateInterruptCut {
@@ -1572,6 +1717,7 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
             | ParkedExit::DeferredRead
             | ParkedExit::SelectWithRead
             | ParkedExit::TraceTail { .. }
+            | ParkedExit::CutBeforeQuotaTail
             | ParkedExit::ReadCredit { .. }
     );
     let expected_errno = if saturated {

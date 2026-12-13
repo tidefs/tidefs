@@ -17858,9 +17858,11 @@ Both cases kept the disjoint read pinned through `fsync`; cold imports
 verified the overwrite and, when changed, the quota. This is a carrier
 trace, not admission to write behind an arbitrary live pin.
 
-**Taken — snajpagent, cut the legacy parked owner before the quota tail.**
-Use the private singleton to distinguish recovery of the selected file
-from recovery of the separately stored legacy quota. No release change.
+**Root selection does not persist the legacy quota table.**
+Three private Linux FUSE runs exited after selection, before the quota
+tail and before any `fsync` reply. Cold imports recovered the selected
+overwrite through both names but retained the predecessor quota table.
+This process cut does not change production dispatch or qualify power loss.
 
 **Native FUSE queues the independent read behind a held sync.**
 In two Linux singleton runs, a private fixture stopped a positioned member
