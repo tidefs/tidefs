@@ -44,7 +44,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use tidefs_types_pool_label_core::{
-    decode_label, decode_pool_lifecycle_v1, decode_topology_roster_v1, features, DeviceClass,
+    decode_device_layout_v1_bytes, decode_label, decode_pool_lifecycle_v1,
+    decode_topology_roster_v1, features, DeviceClass, DeviceLayoutV1Bytes,
     LabelError, PoolLabelV1, PoolLifecycleKindV1, PoolRedundancyPolicy, PoolState,
     DEVICE_HEALTH_ADMIN_OFFLINE, DEVICE_HEALTH_STATE_MASK, POOL_LABEL_LIFECYCLE_V1_CHECKSUM_SIZE,
     POOL_LABEL_LIFECYCLE_V1_HEADER_SIZE, POOL_LABEL_MAGIC, POOL_LABEL_SIZE,
@@ -841,6 +842,7 @@ struct ScannedMemberLabels {
 struct ScannedLabelCopy {
     label_offset: u64,
     label: PoolLabelV1,
+    device_layout: Option<DeviceLayoutV1Bytes>,
     topology_roster: Option<Vec<[u8; 16]>>,
     lifecycle: Option<ScannedLifecycleRecord>,
     completed_evacuations: Vec<CompletedEvacuation>,
@@ -1107,6 +1109,7 @@ impl PoolLabelReader {
                 Ok(Some(ScannedLabelCopy {
                     label_offset: offset,
                     label,
+                    device_layout: decode_device_layout_v1_bytes(&full).map_err(invalid_extension)?,
                     topology_roster,
                     lifecycle,
                     completed_evacuations,
@@ -1320,6 +1323,14 @@ pub struct SelectedLabels {
     pub offsets: BTreeMap<PathBuf, u64>,
     /// Union of the feature words from exactly those selected copies.
     pub features: SelectedLabelFeatures,
+    device_layouts: Vec<(PathBuf, u64, DeviceLayoutV1Bytes)>,
+}
+
+impl SelectedLabels {
+    /// Path, declared member capacity and bytes of each selected layout.
+    pub fn device_layouts(&self) -> impl Iterator<Item = (&Path, u64, &DeviceLayoutV1Bytes)> {
+        self.device_layouts.iter().map(|(path, capacity, bytes)| (path.as_path(), *capacity, bytes))
+    }
 }
 
 /// Feature words used by the selected labels. The scanner reports them
@@ -1415,6 +1426,7 @@ fn select_scanned_labels(
     }
     let mut offsets = BTreeMap::new();
     let mut features = SelectedLabelFeatures::default();
+    let mut device_layouts = Vec::new();
     let entries = scanned
         .into_iter()
         .map(|(info, labels)| {
@@ -1429,6 +1441,9 @@ fn select_scanned_labels(
                 features.incompat |= copy.label.features_incompat;
                 features.ro_compat |= copy.label.features_ro_compat;
                 features.compat |= copy.label.features_compat;
+                if let Some(layout) = copy.device_layout {
+                    device_layouts.push((info.device_path.clone(), copy.label.device_capacity_bytes, layout));
+                }
             } else if !copies.is_empty() {
                 let mut entry = PoolLabelReader::empty_scan_entry(&info);
                 entry.label_status = "TideFS label excluded from selected Pool topology".into();
@@ -1437,7 +1452,7 @@ fn select_scanned_labels(
             PoolLabelReader::scan_device_with_copy(&info, copy, labels.first_invalid_label)
         })
         .collect();
-    Ok(SelectedLabels { entries, offsets, features })
+    Ok(SelectedLabels { entries, offsets, features, device_layouts })
 }
 
 fn select_highest_complete_topology(

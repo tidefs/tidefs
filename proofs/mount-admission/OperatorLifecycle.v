@@ -284,6 +284,16 @@ Proof.
   rewrite H. now destruct owner.
 Qed.
 
+(* A present layout must decode and describe the selected member capacity.
+   This does not add a layout requirement to labels without the extension. *)
+Definition may_reuse_selected_layout owner present decoded capacity_matches : bool :=
+  owner && (negb present || (decoded && capacity_matches)).
+
+Theorem invalid_selected_layout_denies_reuse owner decoded capacity_matches :
+  decoded = false \/ capacity_matches = false ->
+  may_reuse_selected_layout owner true decoded capacity_matches = false.
+Proof. destruct owner, decoded, capacity_matches; cbn; intuition discriminate. Qed.
+
 (* This option cannot proceed to discovery or owner reuse on the userspace
    path. The refusal is independent of request format and existing ownership. *)
 Definition import_mode_allowed (kernel range_writes : bool) :=

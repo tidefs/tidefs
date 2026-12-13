@@ -2899,6 +2899,20 @@ fn validate_label_layout(bytes: &[u8], capacity: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// Verify layouts on exactly the copies selected by discovery, without
+/// opening the member paths again or acquiring the Pool claim.
+pub fn verify_selected_device_layouts(
+    selected: &tidefs_pool_scan::SelectedLabels,
+) -> Result<(), ImportError> {
+    for (path, capacity, bytes) in selected.device_layouts() {
+        validate_label_layout(bytes, capacity).map_err(|msg| ImportError::Io {
+            device_path: Some(path.to_path_buf()),
+            msg,
+        })?;
+    }
+    Ok(())
+}
+
 fn committed_root_value(member: &CommittedRootAgreementMember) -> String {
     match &member.committed_root {
         Some(root) => format!(
