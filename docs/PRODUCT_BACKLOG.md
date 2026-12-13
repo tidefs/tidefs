@@ -2610,6 +2610,12 @@ partial inventory. The `with_exported_read_only_pool` helper retains exact
 read-only members under the claim; other inspection commands can reuse it
 without a second roster opener. Snapshot mutations are unchanged.
 
+**Taken — snajpagent deeb, offline Pool property reads.** Run `pool get`
+and `pool list-props` with explicit members under the exported read-only
+roster claim. Verify successful reads and held-claim refusal without member
+writes. Keep the existing authenticated filesystem requirement and live
+routing. Pool mutations and dataset/volume property reads are separate.
+
 **Taken — snajpagent 841f, exact Pool identity during offline export.**
 Carry the UUID chosen by `tidefsctl pool export --devices` into the offline
 claim and opened-label admission. Refuse mismatched media before any export
