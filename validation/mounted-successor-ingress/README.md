@@ -112,3 +112,33 @@ Use the same build and runner commands with the revision below. Pass
 | Checkpoint-first cut log | `af822515dc7a39130419f73547d53bdbe5cfc7c3a4221eb689cc555355988cc6` |
 | Worker-first cut and peer log | `290fbcdfc491b43277a1942706f91beb9d5f8759a6d7881276bff961382ba6ae` |
 | Parked reclaim regression log | `b919699b3ac5982175146e2e2ae6a7cb086f9c129f3c94dafa7ad3857c0e4a01` |
+
+## Same candidate for the synchronous publisher and the private carrier
+
+The normal combined checkpoint path returns the owned root, metadata and
+tentative reclaim queue to its caller before strict reclaim verification.
+The caller still holds the live queue guard through verification and
+selection, with the same fallback and error handling. The private
+carrier takes the same candidate and drops the guard. No ordinary
+request parks, and no new worker or selecting authority exists.
+
+On disposable Linux, the control and candidate each synchronized 24 files
+through ordinary FUSE with four clients. A process kill and read-only
+reopen preserved every file and a guard. Using the raw checkpoint fault
+runner adapted to match a regular-file member by device and inode, both
+builds retried a short descriptor write in the same owner. Both fenced on
+failed readback after staging, kept the earlier selection, and recovered
+exact bytes. The unmodified loop-device run stopped at device admission
+before reaching the fault. The private parked tests also passed their
+checksum, interrupt, receive saturation and shutdown cases. This is a
+compatibility check, not a throughput or power-loss result.
+
+| Input | Revision or SHA-256 |
+| --- | --- |
+| Control source | `b176fa6e13dc8fc8c7f1f8dd080d04e1890327ef` |
+| Candidate runtime source before rebase | `6f54636013ec74e596b5a246ae743bd1f101abc4` |
+| Control CLI | `81f597f3d040933a3a8baa46d0212022fc53a58e558cbd8a40b10b03e9372e11` |
+| Candidate CLI | `0a9332f257416b2a4b76410de0e7be7fe6e2cee5237d5f52cecbdaa054295d0a` |
+| Ordinary FUSE log | `6b6bd920d41f34cd5d1b99f9bd24a98da08b3a5578b23b704baa84a7964a5fe8` |
+| Raw checkpoint fault log | `8fac77d31809c093f216e0e9ca6b292252226cde64c9b560569155887b12726e` |
+| Parked reclaim log | `19359ae6aa856e229d63f34a3fd4da0177da1c4e8bad8db2caad8d82eeeb623b` |

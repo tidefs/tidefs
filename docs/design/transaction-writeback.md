@@ -163,6 +163,14 @@ handoff and owner-side decode cost more than local encoding. Trial a
 bounded request handoff at ingress, not another per-chunk round trip at
 close. A primitive worker is not the foreground write producer.
 
+The [combined persistence path](../../validation/mounted-successor-ingress/README.md#same-candidate-for-the-synchronous-publisher-and-the-private-carrier)
+now returns the bounded candidate before the strict reclaim check. The
+ordinary caller retains its queue guard through selection; the private
+carrier uses the same candidate construction. This split does not let the
+normal FUSE callback return to receive another request. A parked route
+must replace held locks with checked, single-owner settlement before
+using this handoff across turns.
+
 A [private ingress fixture](../../validation/mounted-successor-ingress/README.md)
 exercised both orders: a shared worker completed the later request before
 selection, and the first `fsync` returned while the worker was still held.

@@ -13848,10 +13848,12 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
-**Taken — snajpagent, split combined checkpoint staging from selection.**
-Give the mounted persistence path an owned, bounded candidate before
-reclaim-page verification. Keep normal selection synchronous, under its
-existing owner, with the current exact fallback and failure behavior.
+**The synchronous publisher can take an owned checkpoint candidate.**
+The normal combined path receives its staged root, metadata and tentative
+queue before the strict reclaim check. It still holds the live queue guard
+through verification and selection. [Mounted checks](../validation/mounted-successor-ingress/README.md#same-candidate-for-the-synchronous-publisher-and-the-private-carrier)
+covered exact recovery and the existing retry and fencing behavior.
+Production dispatch does not park this candidate yet.
 
 **Either completion order preserved the parked successor boundary.**
 The [private ingress fixture](../validation/mounted-successor-ingress/README.md#hold-the-later-write-worker-instead)
