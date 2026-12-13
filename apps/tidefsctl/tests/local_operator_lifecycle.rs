@@ -1130,6 +1130,11 @@ fn live_snapshot_send_refuses_existing_destinations() {
     assert!(stream.starts_with(b"VFSSEND1"));
     assert!(stream.windows(payload.len()).any(|bytes| bytes == payload));
 
+    let bad_format_output = work.path().join("unknown-format.vfs");
+    assert_unknown_snapshot_send_format(ctl().args([
+        "snapshot", "send", &pool.name, "--output",
+    ]).arg(&bad_format_output), &bad_format_output);
+
     let on_mount = pool.mount.join("same-pool.vfs");
     let send_on_mount = || {
         bounded_mount_ctl(
@@ -1149,6 +1154,16 @@ fn live_snapshot_send_refuses_existing_destinations() {
     assert_eq!(fs::read(witness).unwrap(), payload);
     assert_eq!(fs::read(on_mount).unwrap(), stream);
     pool.export();
+}
+
+#[cfg(feature = "replication-io")]
+fn assert_unknown_snapshot_send_format(command: &mut Command, destination: &Path) {
+    let output = command.args(["--format", "vfssend3"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("invalid value 'vfssend3' for '--format"), "{error}");
+    assert!(error.contains("vfssend1, vfssend2"), "{error}");
+    assert!(!destination.exists(), "invalid format created a stream");
 }
 
 #[cfg(feature = "replication-io")]
@@ -1226,6 +1241,9 @@ fn offline_snapshot_send_reads_committed_roots_without_writing() {
     }
     assert_eq!(fs::read(previous_stream).unwrap(), b"leave this stream unchanged");
     assert_eq!(fs::read_link(symlink).unwrap(), pool.member);
+
+    assert_unknown_snapshot_send_format(&mut send(), &output_path);
+    assert_eq!(digest(), before);
 
     for (flag, value) in [
         ("--pool-id", "001122"),
