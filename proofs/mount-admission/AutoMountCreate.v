@@ -108,6 +108,22 @@ Proof. destruct admitted; cbn; intros H Step; inversion H; inversion Step; auto.
 
 Print Assumptions create_not_started_json_is_a_preflight_refusal.
 
+Definition admit_create_root_key (encrypted automatic valid_key : bool) admitted :=
+  if (encrypted || automatic) && negb valid_key then Refuse else admitted.
+
+Theorem required_root_key_failure_reports_not_started encrypted automatic admitted :
+  (encrypted || automatic) = true ->
+  report_create_preflight (admit_create_root_key encrypted automatic false admitted) true =
+    CreateNotStartedJson.
+Proof. unfold admit_create_root_key. now intros ->. Qed.
+
+Theorem unencrypted_unmounted_create_does_not_require_root_key admitted :
+  admit_create_root_key false false false admitted = admitted.
+Proof. reflexivity. Qed.
+
+Print Assumptions required_root_key_failure_reports_not_started.
+Print Assumptions unencrypted_unmounted_create_does_not_require_root_key.
+
 (* An exclusive envelope create is attempted after read-only member
    admission. Both envelope syncs must pass before any member write. *)
 Definition encrypted_member_writes preflight vacant file_synced dir_synced :=
