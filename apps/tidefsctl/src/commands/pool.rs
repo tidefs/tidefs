@@ -1510,10 +1510,15 @@ fn handle_pool_status(pool_name: String, devices: Option<Vec<PathBuf>>, json: bo
     check_device_pool_name(&pool_name, &admitted)
         .unwrap_or_else(|error| exit_offline_status_error(&pool_name, None, json, &error));
     let config = admitted;
+    let source = super::classification::StatusSource::OfflineMemberLabels.label();
     if json {
         let json_out = serde_json::json!({
             "pool_name": config.pool_name,
             "pool_uuid": hex_guid(&config.pool_uuid),
+            "scope": "local-pool",
+            "source_classification": source,
+            "source:status": source,
+            "store_integrity_checked": false,
             "state": config.state.to_string(),
             "device_count": config.device_count,
             "redundancy_policy": config.redundancy_policy.to_string(),
@@ -1522,6 +1527,8 @@ fn handle_pool_status(pool_name: String, devices: Option<Vec<PathBuf>>, json: bo
         println!("{}", serde_json::to_string_pretty(&json_out).unwrap());
     } else {
         println!("pool: {}", config.pool_name);
+        println!("  source_classification: {source}");
+        println!("  Store integrity was not checked.");
         println!("  pool uuid:   {}", hex_guid(&config.pool_uuid));
         println!("  state:       {}", config.state);
         println!("  devices:     {}", config.device_count);

@@ -428,6 +428,21 @@ Proof. destruct range_writes, path_expressible, json; reflexivity. Qed.
 Print Assumptions userspace_mount_json_refuses_invalid_request.
 Print Assumptions invalid_userspace_mount_target_never_routes.
 
+(* A live reply and admitted exported member labels can each report health,
+   but label inspection is not live or Store evidence. Without either result
+   the CLI cannot report health. *)
+Inductive pool_health_evidence := OwnerHealth | ExportedLabelHealth | NoHealth.
+Definition pool_health_source live_reply admitted_exported_labels :=
+  if live_reply : bool then OwnerHealth
+  else if admitted_exported_labels : bool then ExportedLabelHealth else NoHealth.
+
+Theorem exported_pool_health_requires_label_admission live_reply admitted :
+  pool_health_source live_reply admitted = ExportedLabelHealth <->
+  live_reply = false /\ admitted = true.
+Proof. destruct live_reply, admitted; cbn; intuition discriminate. Qed.
+
+Print Assumptions exported_pool_health_requires_label_admission.
+
 (* After device discovery selects the offline path, a valid key is needed
    to open the filesystem for inspection. Refusal uses the requested format. *)
 Inductive property_key_step := InspectFilesystem | RefusePropertyJson | RefusePropertyText.

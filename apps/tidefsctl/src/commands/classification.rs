@@ -127,6 +127,8 @@ pub(crate) enum StatusSource {
     KernelUapi,
     /// Fact obtained from a running userspace daemon endpoint.
     UserspaceDaemon,
+    /// Topology read from admitted exported member labels, not a Store check.
+    OfflineMemberLabels,
     /// Fact read from cached local metadata that is not a live
     /// runtime interface; non-authoritative for current cluster or
     /// device state.
@@ -152,6 +154,7 @@ impl StatusSource {
             Self::UnsupportedLocalMode => "source:unsupported-local-mode",
             Self::KernelUapi => "source:kernel-uapi",
             Self::UserspaceDaemon => "source:userspace-daemon",
+            Self::OfflineMemberLabels => "source:offline-member-labels",
             Self::CachedLocalMetadata => "source:cached-local-metadata",
             Self::CommandLineParse => "source:command-line-parse",
             Self::StaticConfiguration => "source:static-configuration",
@@ -1505,6 +1508,7 @@ mod tests {
             ),
             (StatusSource::KernelUapi, "source:kernel-uapi"),
             (StatusSource::UserspaceDaemon, "source:userspace-daemon"),
+            (StatusSource::OfflineMemberLabels, "source:offline-member-labels"),
             (
                 StatusSource::CachedLocalMetadata,
                 "source:cached-local-metadata",
