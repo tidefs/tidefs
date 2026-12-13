@@ -25,3 +25,22 @@ Proof. constructor. Qed.
 Print Assumptions no_offline_export_of_live_mount.
 Print Assumptions offline_export_excludes_import.
 Print Assumptions stale_record_is_not_live_authority.
+
+(* Offline catalog inspection borrows authority only for an exported Pool.
+   A live owner is routed separately and never observed by reopening members. *)
+Section CatalogInspection.
+  Variable catalog : Type.
+  Definition inspect_catalog (claim : owner) (exported exact : bool) (selected : catalog) :=
+    match claim with
+    | OfflineAdmin => if andb exported exact then Some selected else None
+    | _ => None
+    end.
+
+  Theorem catalog_inspection_requires_exported_exact_claim claim exported exact selected result :
+    inspect_catalog claim exported exact selected = Some result ->
+    claim = OfflineAdmin /\ exported = true /\ exact = true /\ result = selected.
+  Proof.
+    destruct claim, exported, exact; simpl; try discriminate.
+    intros H; inversion H; auto.
+  Qed.
+End CatalogInspection.

@@ -918,6 +918,65 @@ fn open_offline_pool_runtime(
     .map_err(|err| format!("failed to open canonical Pool runtime: {err}"))
 }
 
+fn inspect_offline_catalog(
+    pool: &str,
+    devices: &[PathBuf],
+    surface: &str,
+    json: bool,
+    live_args: LivePoolAdminArgs,
+) -> DatasetCatalog {
+    let config = scan_device_pool_config(pool, devices, surface);
+    let lock_dir = std::path::Path::new("/run/tidefs/import");
+    let options = StoreOptions::default();
+    let metadata_dir = super::offline_pool::metadata_dir("dataset", "list", &config.pool_uuid);
+    let read_catalog = |runtime: Result<PoolRuntime, _>| -> Result<DatasetCatalog, String> {
+        let runtime = runtime.map_err(|err| format!("read-only Pool open failed: {err}"))?;
+        if runtime.pool().pool_guid() != config.pool_uuid {
+            return Err("opened devices no longer identify the claimed Pool".into());
+        }
+        Ok(runtime.dataset_catalog().clone())
+    };
+    let result = if let [member] = devices {
+        tidefs_pool_import::with_exported_singleton_pool(
+            member,
+            lock_dir,
+            config.pool_uuid,
+            &metadata_dir,
+            &options,
+            |admitted| read_catalog(PoolRuntime::open(admitted)),
+        )
+    } else {
+        tidefs_pool_import::with_exported_pool_inspection(
+            devices,
+            lock_dir,
+            config.pool_uuid,
+            |admitted| {
+                read_catalog(PoolRuntime::open_block_devices_read_only(
+                    &metadata_dir,
+                    devices,
+                    &admitted.pool_name,
+                    PoolRedundancyPolicy::from_label_policy(admitted.redundancy_policy),
+                    &options,
+                ))
+            },
+        )
+    };
+    match result {
+        Ok(Ok(catalog)) => catalog,
+        Ok(Err(error)) => exit_dataset_error(surface, error, json),
+        Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
+            super::live_owner::route_imported_with_format_and_args(
+                "dataset", "list", pool, pool_uuid, json, live_args,
+            )
+        }
+        Err(error) => exit_dataset_error(
+            surface,
+            format!("offline Pool inspection refused: {error}"),
+            json,
+        ),
+    }
+}
+
 /// Deterministic identity for isolated catalog test fixtures.
 #[cfg(test)]
 fn fixture_dataset_id(name: &str) -> DatasetId {
@@ -1628,31 +1687,23 @@ fn handle_list(args: DatasetListArgs, object_type: Option<DatasetTypeArg>) {
         super::live_owner::report_inventory("dataset", "list", args.json, live_args);
         return;
     };
-    let (catalog, capacity) = if let Some(devices) = args
+    let catalog = if let Some(devices) = args
         .devices
         .as_deref()
         .filter(|devices| !devices.is_empty())
     {
-        with_offline_pool_runtime(
-            &pool,
-            devices,
-            "list",
-            command,
-            args.json,
-            &live_args,
-            |runtime| {
-                Ok((
-                    runtime.dataset_catalog().clone(),
-                    DatasetCapacityProjection::default(),
-                ))
-            },
-        )
+        inspect_offline_catalog(&pool, devices, command, args.json, live_args)
     } else {
         super::live_owner::route_with_format_and_args(
             "dataset", "list", &pool, args.json, live_args,
         )
     };
-    let rows = dataset_rows_from_catalog(&pool, &catalog, object_type, capacity);
+    let rows = dataset_rows_from_catalog(
+        &pool,
+        &catalog,
+        object_type,
+        DatasetCapacityProjection::default(),
+    );
     print_dataset_rows(Some(&pool), &rows, args.json);
 }
 
