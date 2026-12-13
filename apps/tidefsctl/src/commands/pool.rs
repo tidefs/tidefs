@@ -279,7 +279,7 @@ pub enum PoolCommand {
         force: bool,
     },
 
-    /// Run an integrity check through the live owner, or offline with explicit devices
+    /// Check the mounted filesystem, or the root filesystem offline with explicit devices
     IntegrityCheck {
         /// Pool name. Imported pools route to the live owner.
         #[arg(value_parser = parse_pool_name)]
@@ -298,11 +298,11 @@ pub enum PoolCommand {
         #[arg(long = "json")]
         json: bool,
 
-        /// Unsupported for a full Pool integrity check; omit this option
+        /// Unsupported for a filesystem integrity check; omit this option
         #[arg(long = "max-records")]
         max_records: Option<u64>,
 
-        /// Unsupported for a full Pool integrity check; omit this option
+        /// Unsupported for a filesystem integrity check; omit this option
         #[arg(long = "max-bytes")]
         max_bytes: Option<tidefs_vfs_engine::ByteSize>,
 
@@ -1534,6 +1534,7 @@ fn ensure_device_pool_name(pool: &str, operation: &str, config: &tidefs_pool_sca
 
 #[derive(Debug)]
 struct OfflinePoolIntegrityReport {
+    dataset_path: String,
     verifier: tidefs_local_filesystem::OnlineVerifierReport,
     statfs: Result<tidefs_local_filesystem::FileSystemStatfs, String>,
     filesystem: tidefs_local_filesystem::FileSystemStats,
@@ -1545,9 +1546,10 @@ impl OfflinePoolIntegrityReport {
     fn collect(filesystem: &mut LocalFileSystem) -> Result<Self, String> {
         let verifier = filesystem
             .canonical_dataset_online_verifier_report()
-            .map_err(|error| format!("authenticated Pool verifier failed: {error}"))?;
+            .map_err(|error| format!("authenticated filesystem verifier failed: {error}"))?;
         let statfs = filesystem.statfs().map_err(|error| error.to_string());
         Ok(Self {
+            dataset_path: filesystem.mounted_dataset_path().to_owned(),
             verifier,
             statfs,
             filesystem: filesystem.stats(),
@@ -1743,6 +1745,10 @@ fn print_offline_integrity_text(
     println!("pool integrity-check: {pool}");
     println!("  source:        offline explicit devices (read-only Pool authority)");
     println!(
+        "  scope:         filesystem dataset '{}' (not the whole Pool)",
+        report.dataset_path,
+    );
+    println!(
         "  pass:          {}",
         if report.passed() { "yes" } else { "no" }
     );
@@ -1861,13 +1867,15 @@ fn print_offline_integrity_json(
         "pool": pool,
         "pass": report.passed(),
         "state_source": "offline-explicit-devices",
+        "scope": "filesystem-dataset",
+        "dataset_path": report.dataset_path,
         "inspection_state": "read-only",
         "device_count": device_count,
         "requested_limits": {
             "max_records": null,
             "max_bytes": null,
             "applied": false,
-            "reason": "authenticated Pool verifier is full-scope",
+            "reason": "the verifier checks the selected filesystem without record or byte limits",
         },
         "verifier": {
             "outcome": verifier.outcome.human_name(),

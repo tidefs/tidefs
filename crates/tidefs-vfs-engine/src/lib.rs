@@ -2198,13 +2198,13 @@ pub enum LivePoolAdminArg {
     Object(BTreeMap<String, LivePoolAdminArg>),
 }
 
-/// The authenticated Pool integrity check is full-scope on either carrier.
+/// Neither carrier supports limiting the selected filesystem's verifier.
 pub fn integrity_check_limit_error(
     has_record_limit: bool,
     has_byte_limit: bool,
 ) -> Option<&'static str> {
     (has_record_limit || has_byte_limit).then_some(
-        "pool integrity-check does not support --max-records or --max-bytes; omit both to run the full check",
+        "pool integrity-check does not support --max-records or --max-bytes; omit both to check the selected filesystem",
     )
 }
 

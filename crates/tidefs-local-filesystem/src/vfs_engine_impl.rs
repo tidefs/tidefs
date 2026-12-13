@@ -3778,6 +3778,7 @@ impl SharedPoolDatasetOwner {
         let fs_stats = fs.stats();
         let suspect_stats = fs.suspect_log_stats();
         let intent_log_pending = fs.intent_log_pending();
+        let dataset_path = fs.mounted_dataset_path();
         let pass = verifier.passed()
             && !verifier.production_fsck_required
             && suspect_stats.unresolved == 0
@@ -3834,13 +3835,15 @@ impl SharedPoolDatasetOwner {
                 "pool": pool,
                 "pass": pass,
                 "state_source": "live-owner",
+                "scope": "filesystem-dataset",
+                "dataset_path": dataset_path,
                 "owner_state": "mounted PoolDatasetOwner",
                 "offline_inputs_ignored": backing_dir_arg.is_some() || device_arg_count > 0,
                 "requested_limits": {
                     "max_records": null,
                     "max_bytes": null,
                     "applied": false,
-                    "reason": "current live verifier API is full-scope",
+                    "reason": "the verifier checks the selected filesystem without record or byte limits",
                 },
                 "offline_inputs": {
                     "backing_dir": backing_dir_arg,
@@ -3913,7 +3916,7 @@ impl SharedPoolDatasetOwner {
             Err(error) => format!("unavailable ({error})"),
         };
         let mut out = format!(
-            "pool integrity-check: {pool}\n  source:        live owner (mounted PoolDatasetOwner)\n  pass:          {}\n  verifier:      {}\n  roots:         verified={} candidates={} invalid={}\n  objects:       checked={} chunks={}\n  suspect-log:   unresolved={} total={}\n  intent-log:    pending={}\n  statfs:        {}\n  inodes:        count={} next={}\n  object-store:  live_objects={} live_bytes={} segments={}",
+            "pool integrity-check: {pool}\n  source:        live owner (mounted PoolDatasetOwner)\n  scope:         filesystem dataset '{dataset_path}' (not the whole Pool)\n  pass:          {}\n  verifier:      {}\n  roots:         verified={} candidates={} invalid={}\n  objects:       checked={} chunks={}\n  suspect-log:   unresolved={} total={}\n  intent-log:    pending={}\n  statfs:        {}\n  inodes:        count={} next={}\n  object-store:  live_objects={} live_bytes={} segments={}",
             if pass { "yes" } else { "no" },
             verifier.outcome.human_name(),
             verifier.verified_committed_roots.len(),

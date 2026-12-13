@@ -59,3 +59,23 @@ Proof. reflexivity. Qed.
 Print Assumptions clean_requires_each_exact_choice.
 Print Assumptions lost_member_cannot_report_clean.
 Print Assumptions inspection_does_not_change_choices.
+
+(* A completed ordinary check returns evidence for the selected filesystem,
+   whether the verdict passed or failed. A refusal before inspection has
+   no filesystem evidence, and no verdict implies coverage of siblings. *)
+Definition reported_filesystems (inspected : option (nat * bool)) : list nat :=
+  match inspected with
+  | Some (dataset, _) => [dataset]
+  | None => []
+  end.
+
+Theorem integrity_report_covers_only_the_checked_dataset dataset verdict other :
+  In other (reported_filesystems (Some (dataset, verdict))) <-> other = dataset.
+Proof. simpl. intuition congruence. Qed.
+
+Theorem refused_inspection_reports_no_checked_dataset :
+  reported_filesystems None = [].
+Proof. reflexivity. Qed.
+
+Print Assumptions integrity_report_covers_only_the_checked_dataset.
+Print Assumptions refused_inspection_reports_no_checked_dataset.
