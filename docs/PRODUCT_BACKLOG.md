@@ -5511,6 +5511,13 @@ performance are not qualified by this check.
 
 ### Installed first cold read at the Raft rejoin boundary
 
+**Taken — session nine, cold ublk read after a complete voter restart.** On
+[signed `tidefs/tidefs@a00ba7722`](../validation/clustered-ublk-cut/README.md#cold-reads-failed-after-rejoin-and-full-restart-on-a00ba7722),
+the fresh reader returned `EIO` after all three original voters reopened,
+without a deliberate Raft link cut. Diagnose this arm on the installed
+`clustered-ublk-cut` carrier. Keep the first read, exact bytes and grant
+return as the gate. The source-Raft split and rejoin arm is separate.
+
 On [signed `tidefs/tidefs@48691e80d`](../validation/clustered-ublk-cut/README.md#held-recall-and-split-rejoin-on-48691e80d),
 held recall passed. One split-rejoin trial stopped even before the cut: the
 initial warm guard read failed. The other refused the minority read and
