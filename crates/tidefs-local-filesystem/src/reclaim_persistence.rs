@@ -43,26 +43,39 @@ pub(crate) fn load(
         return crate::load_legacy_filesystem_reclaim_queue(runtime.pool(), keyspace);
     };
     if index.starts_with(DEBT_MAGIC) {
-        return load_debt(runtime, keyspace, &index);
+        let queue = load_debt(runtime, keyspace, &index, |_| {})?;
+        if !runtime.pool().is_read_only() {
+            return Err(FileSystemError::Unsupported {
+                operation: "open selected reclaim debt writable",
+                reason: "the selected reclaim debt experiment does not implement mounted mutation",
+            });
+        }
+        return Ok(queue);
     }
     load_flat(runtime, keyspace, &index)
 }
 
-fn load_debt(runtime: &PoolRuntime, keyspace: FilesystemObjectKeyspace, index: &[u8]) -> Result<BPlusTreeReclaimQueue> {
+fn load_debt(runtime: &PoolRuntime, keyspace: FilesystemObjectKeyspace, index: &[u8], mut protect: impl FnMut(ObjectKey)) -> Result<BPlusTreeReclaimQueue> {
     let debt = debt_index(index)?;
     let id = keyspace.dataset_id();
-    let base = runtime.filesystem_reclaim_base(id, *debt.base)?;
+    let (base_key, base) = runtime.filesystem_reclaim_base(id, *debt.base)?;
+    protect(base_key);
     if base.len() > tidefs_pool_runtime::filesystem_reclaim_index::encoded_len(MAX_DEBT_BASE_PAGES).unwrap() {
         return Err(corrupt("selected reclaim base exceeds its page bound"));
     }
     let mut queue = load_flat(runtime, keyspace, &base)?;
+    for (_, digest) in index_rows(&base)? {
+        protect(page_key(id, digest));
+    }
     for (count, digest) in [debt.frozen, debt.active].into_iter().flatten() {
+        let key = debt_batch_key(id, digest);
         let (bytes, receipt) = runtime.pool()
-            .get_with_current_receipt(DeviceIoClass::Data, debt_batch_key(id, digest))?
+            .get_with_current_receipt(DeviceIoClass::Data, key)?
             .ok_or_else(|| corrupt("selected reclaim debt batch is missing"))?;
         if receipt.payload_digest != *digest || bytes.len() != count * ENTRY_BYTES {
             return Err(corrupt("selected reclaim debt batch differs from its reference"));
         }
+        protect(key);
         for row in bytes.chunks_exact(ENTRY_BYTES) {
             let entry = ReclaimQueueEntry::decode(row.try_into().expect("fixed reclaim row width"))
                 .map_err(|_| corrupt("selected reclaim debt entry is invalid"))?;
@@ -70,12 +83,6 @@ fn load_debt(runtime: &PoolRuntime, keyspace: FilesystemObjectKeyspace, index: &
         }
     }
     queue.validate().map_err(|_| corrupt("selected reclaim debt failed B+tree validation"))?;
-    if !runtime.pool().is_read_only() {
-        return Err(FileSystemError::Unsupported {
-            operation: "open selected reclaim debt writable",
-            reason: "the selected reclaim debt experiment does not implement mutation",
-        });
-    }
     Ok(queue)
 }
 
@@ -115,7 +122,15 @@ pub(crate) fn protect_pages(
     keyspace: FilesystemObjectKeyspace,
     keys: &mut std::collections::BTreeSet<ObjectKey>,
 ) -> Result<()> {
-    if let Some(index) = runtime.filesystem_reclaim_index(keyspace.dataset_id())? {
+    let id = keyspace.dataset_id();
+    if let Some(index) = runtime.filesystem_reclaim_index(id)? {
+        if index.starts_with(DEBT_MAGIC) {
+            let (index_key, _) = runtime.filesystem_reclaim_index_reference(id).expect("index was read");
+            let mut selected = vec![index_key];
+            load_debt(runtime, keyspace, &index, |key| selected.push(key))?;
+            keys.extend(selected);
+            return Ok(());
+        }
         for (count, digest) in index_rows(&index)? {
             read_page(runtime, keyspace, count, digest)?;
             keys.insert(page_key(keyspace.dataset_id(), digest));
@@ -322,7 +337,7 @@ pub(super) mod tests {
                 }).unwrap();
                 let mut offsets = Vec::new();
                 let (index, _) = fs.store.filesystem_reclaim_index_reference(id).unwrap();
-                let base_bytes = fs.store.filesystem_reclaim_base(id, base).unwrap();
+                let (_, base_bytes) = fs.store.filesystem_reclaim_base(id, base).unwrap();
                 let (_, digest) = index_rows(&base_bytes).unwrap().next().unwrap();
                 for key in [index, base_key, page_key(id, digest), batches[0].0, batches[1].0] {
                     offsets.push(fs.store.pool().raw_primary_store().location_of(key).unwrap().payload_offset.to_string());
@@ -427,7 +442,7 @@ pub(super) mod tests {
         let id = keyspace.dataset_id();
         let generation = fs.store.generation();
         let Some((_, digest)) = fs.store.filesystem_reclaim_index_reference(id) else { return Ok(false); };
-        let index = fs.store.filesystem_reclaim_base(id, digest)?;
+        let (_, index) = fs.store.filesystem_reclaim_base(id, digest)?;
         if index_rows(&index)?.count() > MAX_DEBT_BASE_PAGES {
             return Ok(false);
         }

@@ -7064,8 +7064,9 @@ fn read_filesystem_reclaim_index(pool: &Pool, key: ObjectKey, digest: [u8; 32]) 
 
 impl PoolRuntime {
     /// A selected envelope names an immutable flat base, not another envelope.
-    pub fn filesystem_reclaim_base(&self, id: DatasetId, digest: [u8; 32]) -> Result<Vec<u8>> {
-        read_filesystem_reclaim_index(&self.pool, filesystem_reclaim_index_key(id, &digest), digest)
+    pub fn filesystem_reclaim_base(&self, id: DatasetId, digest: [u8; 32]) -> Result<(ObjectKey, Vec<u8>)> {
+        let key = filesystem_reclaim_index_key(id, &digest);
+        Ok((key, read_filesystem_reclaim_index(&self.pool, key, digest)?))
     }
 }
 
