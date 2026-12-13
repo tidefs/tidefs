@@ -606,3 +606,41 @@ not measure performance against a reference.
 | All-voter cut and readback log | `fe049706b860b35180a1434e577431852f7616e9b47e417d6eab1d4abe4f2766` |
 | Minority write and fencing log | `2d782a6f6196b29acff9f6e971a562c00fd7bde3eb140898bec701c24585832f` |
 | Model assumptions | `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996` |
+
+<a id="clustered-fuse-handback-4468e262"></a>
+
+### Clustered FUSE handback after lost replies on `4468e262`
+
+The disconnected install of `tidefs/tidefs@4468e2625b0ae082fc941fa0720c56a85c3dafd3`
+verified 28 store closure paths, refused eight invalid bundle controls, and
+passed the default native recovery gates: selected file and ublk recovery
+plus corruption refusal, mounted hard-link recovery, and pending ublk
+height growth to 2,048 blocks. The transferred kernel was Linux `7.3.8`.
+The handback checks used the installed CLI on the QA host's stock Linux
+`6.8.0-147-generic`, with a real FUSE mount and three voter processes over
+TCP in private network namespaces.
+
+| Scenario | Runs | Observed result |
+| --- | ---: | --- |
+| Recall committed, reply lost, leader stopped | 2 | The successor majority committed an exact recall in its new term and one release. The holder exited successfully and the next writer read the synced bytes. |
+| Release committed, reply lost, leader stopped | 2 | The survivors retained exactly one recall and one release. The holder accepted the already committed release and the next writer read the synced bytes. |
+| Leader stopped before handback | 1 | The holder returned the grant through the new majority and the next writer read the synced bytes. |
+| Only a minority remained | 1 | Unmount stopped the kernel carrier; the holder reported the exact recall was unconfirmed. The returning process did not claim a release. |
+| A write reply was unresolved | 1 | The kernel carrier stopped without recalling the held grant. After restart the next writer was still fenced. |
+
+The reply-cut harness checks committed histories on the two survivors and
+preserves the original holder process until its unmount result. These are
+process-loss and reply-loss checks, not a holder-process-loss test, a
+machine power cut, an RXE check, or a performance result. The Rocq check
+covered exact receipt retry, pending-edit exclusion, release acknowledgement,
+and worker receipt finality. The mounted checks above exercise those
+conditions on the installed binary; the model does not prove Linux unmount
+or the delivery of network replies.
+
+Evidence SHA-256:
+
+- Installed CLI: `402222ac73bc9d52aa090bc74804a1d0ec94bad663fb56ce04b8fb00d53ed4a9`
+- Signed manifest: `96f86739737f96f57f8be8fb1a133e7b0242faa35ccbc433204e41e4a16a337b`
+- Offline install and native recovery transcript: `b40d6be68253b07fdd214e7bbaa315bb467721466d5299a2ce37c9838fff0fb0`
+- Seven mounted handback arms: `7cea57e48bc411c9cf6b7c6ce443bc6e24a8620ccb92522ac987801c1393997c`
+- Closed proof assumptions: `f0532d0e8a885018e887fe9f2fc1415078fabe8f12825919a931ee3c625a3996`
