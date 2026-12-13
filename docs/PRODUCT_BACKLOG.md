@@ -19866,6 +19866,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, recognize three-region read cycles.**
+Teach the mounted owner to recognize repeated interior reads when two
+other regions intervene. Keep the per-Pool charge and scan resistance.
+Check generation changes, sparse gaps and mounted activity.
+
 **Read-only local imports reuse stable names.** In a trace of 64 warm
 reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
 requested fresh attributes and sent `FLUSH` on close. See the
