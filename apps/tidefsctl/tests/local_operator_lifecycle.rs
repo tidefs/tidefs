@@ -7226,3 +7226,97 @@ fn offline_volume_set_needs_no_filesystem_root_and_holds_the_claim() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn offline_strategy_lists_the_selected_named_filesystems_flags() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "named-strategy-list");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let selected = format!("{}/selected", pool.name);
+    let sibling = format!("{}/sibling", pool.name);
+    for name in [&selected, &sibling] {
+        json(
+            ctl()
+                .args(["filesystem", "create", name, "--devices"])
+                .arg(&pool.member),
+        );
+    }
+    let feature = "org.tidefs:posix_acl";
+    pool.mount_dataset_again(Some("selected"), &[], &[]);
+    success(
+        ctl()
+            .args(["filesystem", "set-strategy", &selected, "--enable", feature])
+            .output()
+            .unwrap(),
+    );
+    let live_rows = success(
+        ctl()
+            .args(["filesystem", "set-strategy", &selected, "--list"])
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        String::from_utf8_lossy(&live_rows).contains(feature),
+        "{live_rows:?}"
+    );
+    pool.export();
+
+    let list = |name: &str| {
+        let mut command = ctl();
+        command
+            .args(["filesystem", "set-strategy", name, "--list", "--devices"])
+            .arg(&pool.member);
+        command
+    };
+    let digest = || {
+        let file = File::open(&pool.member).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        (
+            blake3::Hasher::new()
+                .update_reader(file)
+                .unwrap()
+                .finalize(),
+            modified,
+        )
+    };
+    let before = digest();
+    assert_eq!(success(list(&selected).output().unwrap()), live_rows);
+    assert_eq!(
+        success(list(&sibling).output().unwrap()),
+        b"filesystem 'sibling' has no feature flags enabled\n"
+    );
+    let refused = |output: Output, reason: &str| {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(reason),
+            "{output:?}"
+        );
+    };
+    refused(
+        list(&selected).env(KEY, "43".repeat(32)).output().unwrap(),
+        "authentication",
+    );
+    refused(
+        list(&pool.name).output().unwrap(),
+        "existing canonical filesystem root",
+    );
+    let members = std::slice::from_ref(&pool.member);
+    let entries = tidefs_pool_scan::scan_labels(members).unwrap();
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
+    tidefs_pool_import::with_exported_pool_inspection(
+        members,
+        Path::new("/run/tidefs/import"),
+        config.pool_uuid,
+        |_| {
+            refused(
+                list(&selected).output().unwrap(),
+                "no reachable live owner interface",
+            )
+        },
+    )
+    .unwrap();
+    assert_eq!(success(list(&selected).output().unwrap()), live_rows);
+    assert_eq!(digest(), before);
+}
