@@ -2802,6 +2802,11 @@ a competing claim and wrong-key refusal, with member images unchanged.
 Separate exported reopens reported the exact bookmark and source after
 creation, and no bookmark after deletion. Live routing is unchanged.
 
+**Taken — snajpagent deeb, offline filesystem upgrade.** Reuse the
+filesystem setter's retained claim and authenticated read-only preflight.
+Reject held claims, wrong keys and unsupported targets before writing.
+Keep feature selection and live routing unchanged; verify durable upgrade.
+
 **Taken — snajpagent 1c37, offline filesystem feature-flag listing.** Make
 explicit-device `filesystem set-strategy --list` inspect the admitted
 read-only roster under the exact Pool claim. Verify refusal under a competing
