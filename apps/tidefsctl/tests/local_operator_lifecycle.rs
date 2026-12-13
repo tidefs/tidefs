@@ -486,12 +486,13 @@ fn offline_snapshot_send_reads_committed_roots_without_writing() {
     File::options().write(true).open(&pool.member).unwrap().set_len(64 << 20).unwrap();
     assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
     let output_path = work.path().join("stream.vfs");
-    let send = || {
+    let send_to = |path: &Path| {
         let mut command = ctl();
         command.args(["snapshot", "send", &pool.name, "--output"])
-            .arg(&output_path).arg("--devices").arg(&pool.member);
+            .arg(path).arg("--devices").arg(&pool.member);
         command
     };
+    let send = || send_to(&output_path);
     let refuse = |output: Output, reason: &str| {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
@@ -534,6 +535,21 @@ fn offline_snapshot_send_reads_committed_roots_without_writing() {
         },
     ).unwrap();
     assert_eq!(digest(), before);
+
+    let hard_link = work.path().join("member-hard-link");
+    let symlink = work.path().join("member-symlink");
+    let previous_stream = work.path().join("previous-stream");
+    fs::hard_link(&pool.member, &hard_link).unwrap();
+    std::os::unix::fs::symlink(&pool.member, &symlink).unwrap();
+    fs::write(&previous_stream, b"leave this stream unchanged").unwrap();
+    for path in [&pool.member, &hard_link, &symlink, &previous_stream] {
+        let output = send_to(path).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{path:?}: {output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("requires a new output file"), "{output:?}");
+        assert_eq!(digest(), before, "refusing {path:?} changed a member");
+    }
+    assert_eq!(fs::read(previous_stream).unwrap(), b"leave this stream unchanged");
+    assert_eq!(fs::read_link(symlink).unwrap(), pool.member);
 
     for (format, incremental) in [("vfssend1", false), ("vfssend1", true), ("vfssend2", false), ("vfssend2", true)] {
         let mut command = send();
