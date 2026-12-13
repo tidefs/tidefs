@@ -80,6 +80,12 @@ enum LiveOwnerRequestError {
     },
 }
 
+#[derive(Debug)]
+enum NamedOwnerLookupError {
+    Unavailable(String),
+    Ambiguous(Vec<[u8; 16]>),
+}
+
 /// Resolve a name-only operator request to one reachable Pool UUID before
 /// selecting an owner endpoint or constructing the request.
 ///
@@ -96,7 +102,7 @@ pub(crate) fn route_unique_reachable_owner_with_format_and_args(
 ) -> ! {
     let pool_uuid = match unique_reachable_owner_uuid_by_pool_at(&pool_runtime_root(), pool) {
         Ok(pool_uuid) => pool_uuid,
-        Err(LiveOwnerRequestError::Unavailable(message)) => exit_unavailable(
+        Err(NamedOwnerLookupError::Unavailable(message)) => exit_unavailable(
             LivePoolRoute {
                 command,
                 operation,
@@ -107,23 +113,9 @@ pub(crate) fn route_unique_reachable_owner_with_format_and_args(
             },
             &message,
         ),
-        Err(LiveOwnerRequestError::Owner {
-            exit_code,
-            message,
-            detail,
-        }) => exit_owner_error(
-            LivePoolRoute {
-                command,
-                operation,
-                pool,
-                pool_uuid: None,
-                json,
-                args,
-            },
-            exit_code,
-            &message,
-            detail.as_ref(),
-        ),
+        Err(NamedOwnerLookupError::Ambiguous(pool_uuids)) => {
+            exit_ambiguous_live_owner(command, operation, pool, json, &pool_uuids)
+        }
     };
     route_imported_with_format_and_args(command, operation, pool, pool_uuid, json, args)
 }
@@ -579,6 +571,40 @@ fn refuse_foreign_imported_backing_dir(
     eprintln!(
         "tidefsctl {command} {operation}: refusing to treat cached imported-pool state as exported/offline storage"
     );
+    process::exit(1);
+}
+
+fn exit_ambiguous_live_owner(
+    command: &str,
+    operation: &str,
+    pool: &str,
+    json: bool,
+    pool_uuids: &[[u8; 16]],
+) -> ! {
+    let candidates: Vec<_> = pool_uuids.iter().map(hex_uuid).collect();
+    let error = format!(
+        "ambiguous live-owner identity for pool '{pool}': distinct reachable Pool UUIDs {}; refusing name-only routing",
+        candidates.join(", "),
+    );
+    let recovery = "use --devices to select the intended Pool if this command supports it, or retry when only one live Pool has this name";
+    if json {
+        let out = serde_json::json!({
+            "ok": false,
+            "command": command,
+            "operation": operation,
+            "pool_name": pool,
+            "owner_required": true,
+            "source:status": super::classification::StatusSource::AmbiguousLiveOwner.label(),
+            "kind": "ambiguous_live_owner",
+            "candidate_pool_uuids": candidates,
+            "error": error,
+            "recovery": recovery,
+        });
+        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+    } else {
+        eprintln!("tidefsctl {command} {operation}: {error}");
+        eprintln!("tidefsctl {command} {operation}: {recovery}");
+    }
     process::exit(1);
 }
 
@@ -1518,19 +1544,19 @@ fn find_live_owner_manifest_at(
 fn unique_reachable_owner_uuid_by_pool_at(
     root: &Path,
     pool: &str,
-) -> Result<[u8; 16], LiveOwnerRequestError> {
+) -> Result<[u8; 16], NamedOwnerLookupError> {
     let entries = std::fs::read_dir(root).map_err(|err| {
-        LiveOwnerRequestError::Unavailable(format!("read {}: {err}", root.display()))
+        NamedOwnerLookupError::Unavailable(format!("read {}: {err}", root.display()))
     })?;
     let mut cached_match = false;
     let mut reachable_uuids = Vec::new();
 
     for entry in entries {
         let entry = entry.map_err(|err| {
-            LiveOwnerRequestError::Unavailable(format!("read {} entry: {err}", root.display()))
+            NamedOwnerLookupError::Unavailable(format!("read {} entry: {err}", root.display()))
         })?;
         let file_type = entry.file_type().map_err(|err| {
-            LiveOwnerRequestError::Unavailable(format!(
+            NamedOwnerLookupError::Unavailable(format!(
                 "inspect {} entry {}: {err}",
                 root.display(),
                 entry.path().display()
@@ -1544,13 +1570,14 @@ fn unique_reachable_owner_uuid_by_pool_at(
             Ok(true) => {}
             Ok(false) => continue,
             Err(err) => {
-                return Err(LiveOwnerRequestError::Unavailable(format!(
+                return Err(NamedOwnerLookupError::Unavailable(format!(
                     "inspect live owner manifest {}: {err}",
                     path.display()
                 )))
             }
         }
-        let manifest = read_manifest(&path)?;
+        let manifest = read_manifest(&path)
+            .map_err(|err| NamedOwnerLookupError::Unavailable(request_error_message(err)))?;
         if manifest_pool_name(&manifest) != Some(pool) {
             continue;
         }
@@ -1559,7 +1586,7 @@ fn unique_reachable_owner_uuid_by_pool_at(
             continue;
         }
         let pool_uuid = manifest_pool_uuid_bytes(&manifest).ok_or_else(|| {
-            LiveOwnerRequestError::Unavailable(format!(
+            NamedOwnerLookupError::Unavailable(format!(
                 "reachable live owner manifest {} for pool '{pool}' has no valid Pool UUID",
                 path.display()
             ))
@@ -1572,20 +1599,13 @@ fn unique_reachable_owner_uuid_by_pool_at(
     reachable_uuids.sort_unstable();
     match reachable_uuids.as_slice() {
         [pool_uuid] => Ok(*pool_uuid),
-        [] if cached_match => Err(LiveOwnerRequestError::Unavailable(format!(
+        [] if cached_match => Err(NamedOwnerLookupError::Unavailable(format!(
             "cached imported-pool state exists for pool '{pool}', but no live owner interface is reachable"
         ))),
-        [] => Err(LiveOwnerRequestError::Unavailable(format!(
+        [] => Err(NamedOwnerLookupError::Unavailable(format!(
             "no live owner manifest for pool '{pool}'"
         ))),
-        pool_uuids => Err(LiveOwnerRequestError::Unavailable(format!(
-            "ambiguous live-owner identity for pool '{pool}': distinct reachable Pool UUIDs {}; refusing name-only routing",
-            pool_uuids
-                .iter()
-                .map(hex_uuid)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))),
+        _ => Err(NamedOwnerLookupError::Ambiguous(reachable_uuids)),
     }
 }
 
@@ -3318,17 +3338,10 @@ mod tests {
 
         let err = unique_reachable_owner_uuid_by_pool_at(dir.path(), "tank").unwrap_err();
 
-        match err {
-            LiveOwnerRequestError::Unavailable(message) => {
-                assert!(message.contains("ambiguous live-owner identity"));
-                assert!(message.contains("24242424242424242424242424242424"));
-                assert!(message.contains("42424242424242424242424242424242"));
-                assert!(message.contains("refusing name-only routing"));
-            }
-            LiveOwnerRequestError::Owner { .. } => {
-                panic!("ambiguous local owner identity is a lookup refusal")
-            }
-        }
+        let NamedOwnerLookupError::Ambiguous(candidates) = err else {
+            panic!("expected a structured ambiguity, got {err:?}");
+        };
+        assert_eq!(candidates, [second_uuid, first_uuid]);
     }
 
     #[test]

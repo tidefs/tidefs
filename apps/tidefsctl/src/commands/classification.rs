@@ -119,6 +119,8 @@ pub(crate) enum StatusSource {
     /// Live-owner status was required, but no reachable owner could provide
     /// current evidence.
     UnavailableLiveOwner,
+    /// Multiple reachable Pools match the requested name; no owner was selected.
+    AmbiguousLiveOwner,
     /// Local or offline status mode is explicitly unsupported for this command.
     UnsupportedLocalMode,
     /// Fact read from a kernel UAPI control surface.
@@ -146,6 +148,7 @@ impl StatusSource {
         match self {
             Self::LiveOwner => "source:live-owner",
             Self::UnavailableLiveOwner => "source:unavailable-live-owner",
+            Self::AmbiguousLiveOwner => "source:ambiguous-live-owner",
             Self::UnsupportedLocalMode => "source:unsupported-local-mode",
             Self::KernelUapi => "source:kernel-uapi",
             Self::UserspaceDaemon => "source:userspace-daemon",

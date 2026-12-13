@@ -22,6 +22,25 @@ Proof. reflexivity. Qed.
 Print Assumptions request_targets_the_unique_uuid.
 Print Assumptions two_reachable_uuids_refuse_before_request.
 
+(* A refusal with reachable candidates needs disambiguation, not recovery of
+   an unavailable owner. Only a singleton can advance to an owner request. *)
+Inductive named_owner_refusal := NoReachableOwner | AmbiguousLiveOwner.
+
+Definition named_owner_refusal_for {Uuid : Type} (reachable : list Uuid) :=
+  match reachable with
+  | [] => Some NoReachableOwner
+  | [_] => None
+  | _ => Some AmbiguousLiveOwner
+  end.
+
+Theorem multiple_reachable_owners_require_disambiguation {Uuid : Type}
+    (first second : Uuid) rest :
+  named_owner_refusal_for (first :: second :: rest) = Some AmbiguousLiveOwner /\
+  snapshot_owner (first :: second :: rest) = None.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions multiple_reachable_owners_require_disambiguation.
+
 (* The selected filesystem handle is usable for a qualified extraction only
    if the catalog still maps the source to that exact mounted dataset. *)
 Definition admits_named_extract (source : option nat) (mounted : nat) : bool :=
