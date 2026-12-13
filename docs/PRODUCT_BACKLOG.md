@@ -3527,9 +3527,11 @@ both device orders, refusing as JSON without changing the copies or the
 owner's claim. The actual mirror still serves its synced data under the
 same owner.
 
-**Taken — snajpagent bb61, Pool state agreement before background import reuse.**
-Refuse explicit members whose selected labels mix `Active` and `Exported`
-states. Verify against a live mirror without changing its devices.
+**Background Pool import requires agreement on selected Pool states.**
+On Linux, mirror copies with `Active` and `Exported` labels previously
+received a live owner receipt. Both device orders now return a JSON refusal
+without changing either copy or the live claim. The actual mirror still
+reuses the same owner and reads its synced data.
 
 **Background Pool import honors `--no-mount` when reusing an owner.**
 On Linux, this request previously returned success while the root was
