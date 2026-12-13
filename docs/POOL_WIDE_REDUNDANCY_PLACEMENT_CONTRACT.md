@@ -1036,6 +1036,62 @@ reuse stale credit. Preserve the [status error](../README.md) and fail a
   for new work cannot revoke an accepted write's funding. A missing required
   site, an exhausted quota and a full member need distinct explanations.
 
+### Which targets keep the remaining grants payable?
+
+Four disks A–D have `3, 1, 1, 1` slots. A file needs one copy and a
+volume needs two mirror pairs. Putting the file on B is safe. Starting
+instead with a pair on C and D is safe too. Let both workers act on that same
+view and only A has room for the last pair. **Even disjoint writes can
+break a reservation.** Put the file on A and the two pairs fit on C,D
+and A,B.
+
+Use the [equal-slot case](#how-much-space-can-each-dataset-use) only.
+Start from a feasible set of **all** outstanding units, including the
+proposed work. The balances include slots held for this set but exclude
+fixed placements and other obligations. Let `T` be their sum, `L` their
+maximum and `m` the number of mirror pairs still owed **before** the step.
+Count each unit once, whether it needs one copy or two.
+
+- **One run.** Propose `n` singles on one domain or `n` pairs on the same
+  two distinct domains. Check each target has `n` slots and the request
+  owns those units. Let `U` be the largest untouched balance, zero if none.
+  The run preserves the remaining claims exactly when `n <= T - m - U`.
+  Each chosen balance falls by `n`, so only an untouched domain can
+  become too large. Shorten the run or try other targets before issue.
+  For one unit, any legal choice works if `T - m > L`. At equality the
+  choice must include every domain tied at `L`.
+- **Several proposals.** Check the union for duplicate claims, domain
+  separation and overlapping slots. For `k` units in total, compute `L'`
+  after their combined debits. Require `k + m + L' <= T`. The total-space
+  test already holds because each unit removes exactly its own copies
+  from the bill and the balances. Validate and charge against one version
+  of the grant ledger. Two successful checks on an old view do not compose.
+- **Independent workers.** The owner can split `T - m - L` unrestricted
+  choices **in total** across workers with disjoint slots and claims.
+  This suffices because debits cannot increase `L`. Count the full delegated
+  amount against competing work until settlement. Never reuse an allowance
+  from a stale or partial view. Use the [grant handoff](design/adaptive-storage.md#hand-off-a-physical-grant)
+  for fencing and recovery. No allowance left means rejoin the owner for a
+  combined check or use preassigned targets, not `ENOSPC`.
+
+At `d87a582c7` the [Pool](../crates/tidefs-local-object-store/src/pool/mod.rs)
+prefers an open tail for some fresh singles and uses the ring for mirrors.
+Keep ranking as a preference inside `plan_pool_wide_placement_with_credit`.
+Check the proposed debit before fixing targets. Never redirect a retained
+receipt. On a small roster scan once for the three largest `(balance, ID)`
+entries, keeping ties. At most two are targets, so each run test takes
+constant work. On a large busy roster merge those three entries per branch
+of the proposed balance index. Charge `O(log D)` per changed domain, not
+per slot. Keep the scan if index updates and retries cost more. Neither
+path substitutes for funding real extents and their publication.
+
+[MixedSpace](../proofs/local-root/TargetBatch.v) checks `single_run`,
+`mirror_run`, `debit_limit` and `independent_choices`. Explicit placement
+search over the 16,709 feasible cases above agreed on all 194,104 nonempty
+fixed-target runs within the request and disk limits. Of 139,368 unordered
+pairs of individually safe one-unit choices on disjoint domains within the
+same demand, 504 failed together. These are model cases, not carrier data.
+
 ### When a count cannot decide
 
 - **Different roles.** If parity can go only on A but data fits A or B,

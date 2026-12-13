@@ -130,5 +130,57 @@ Example not_additive :
   feasible [8; 1; 1] 6 2.
 Proof. repeat rewrite joint_limit. cbv. lia. Qed.
 
+(* Consume s singles and m pairs from an already feasible set. The caller
+   checks distinct targets and disjoint debits. A proposed batch must leave
+   a solution for the other requests, not just fit its chosen disks. *)
+Theorem debit_limit before after singles pairs s m :
+  feasible before (s + singles) (m + pairs) ->
+  space before = space after + s + 2 * m ->
+  (feasible after singles pairs <->
+   s + m + (m + pairs) + largest after <= space before).
+Proof. repeat rewrite joint_limit. lia. Qed.
+
+(* For a run on fixed targets, list the chosen rows first, with their
+   residuals a and b. Only the largest untouched row can limit the run:
+   each chosen balance falls by exactly n. *)
+Theorem single_run n a rest singles pairs :
+  feasible (n + a :: rest) (n + singles) pairs ->
+  (feasible (a :: rest) singles pairs <->
+   n + pairs + largest rest <= space (n + a :: rest)).
+Proof.
+  repeat rewrite joint_limit. unfold largest, space. cbn [fold_right]. lia.
+Qed.
+
+Theorem mirror_run n a b rest singles pairs :
+  feasible (n + a :: n + b :: rest) singles (n + pairs) ->
+  (feasible (a :: b :: rest) singles pairs <->
+   n + (n + pairs) + largest rest <= space (n + a :: n + b :: rest)).
+Proof.
+  repeat rewrite joint_limit. unfold largest, space. cbn [fold_right]. lia.
+Qed.
+
+(* Split at most this many unrestricted choices among workers, not this
+   many per worker. They still need distinct slots and request rights. *)
+Theorem independent_choices before after singles pairs s m :
+  feasible before (s + singles) (m + pairs) ->
+  space before = space after + s + 2 * m ->
+  largest after <= largest before ->
+  s + m <= space before - (m + pairs) - largest before ->
+  feasible after singles pairs.
+Proof. repeat rewrite joint_limit. lia. Qed.
+
+(* B for one single and C,D for one pair are individually safe, on
+   disjoint disks. Together they leave the last pair only A. Move the
+   single to A instead and that pair can still use A,B. *)
+Example stale_choices :
+  feasible [3; 1; 1; 1] 1 2 /\
+  feasible [3; 0; 1; 1] 0 2 /\ feasible [3; 1; 0; 0] 1 1 /\
+  ~ feasible [3; 0; 0; 0] 0 1 /\ feasible [2; 1; 0; 0] 0 1.
+Proof. repeat rewrite joint_limit. cbv. lia. Qed.
+
 Print Assumptions joint_limit.
+Print Assumptions debit_limit.
+Print Assumptions single_run.
+Print Assumptions mirror_run.
+Print Assumptions independent_choices.
 End MixedSpace.

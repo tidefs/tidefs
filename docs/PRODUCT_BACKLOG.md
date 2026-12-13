@@ -824,10 +824,13 @@ evidence that it used combined file preparation.
      to refuse the grant without changing size or blocks. On the balanced
      control write, sync and recover all 160 MiB. Repeat while a volume
      spends unrelated space. Preserve the remaining file grant on import.
-     **Taken — session six:** specify which target choices preserve
-     remaining mixed reservations. Check the selection rule in `TargetBatch.v`
-     and give the Pool implementation task in the placement contract.
-     No runtime changes.
+     **Keep grants payable as workers spend them.** Implement the
+     [shared target check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#which-targets-keep-the-remaining-grants-payable)
+     before fixing new placements. Race a FUSE single on B against a
+     ublk pair on C,D with balances `3, 1, 1, 1` and another pair owed.
+     Require a replan, not loss of the last pair. Repeat after owner loss
+     with unused delegated choices. Compare scan and index cost, retries,
+     remote calls and sync p95 against fixed assignments at equal durability.
      **Existing scrub reports name their scope.** The [offline install of
      `29a174f2f`](../validation/power-cut/README.md#installed-scrub-scope-on-29a174f2f)
      passed with the named volume attached and detached. A passing root
