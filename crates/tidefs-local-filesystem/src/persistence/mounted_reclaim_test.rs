@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use super::*;
 use crate::{
-    reclaim_persistence, LocalFileSystem, MountedCommitAttempt, PreparedMountedCommit,
-    RecoveryPolicy, SharedPoolDatasetOwner,
+    intent_log::IntentLog, reclaim_persistence, IntentLogReplyState, LocalFileSystem,
+    MountedCommitAttempt, PreparedMountedCommit, RecoveryPolicy, SharedPoolDatasetOwner,
 };
 use fuser::{
     AbortHandle, FileAttr, FileType, Filesystem, ReplyAttr, ReplyData, ReplyEmpty, ReplyEntry,
@@ -21,7 +21,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
-use tidefs_local_object_store::StoreOptions;
+use tidefs_local_object_store::{checksum64, StoreOptions};
 use tidefs_pool_runtime::{LocalFileSyncStart, ReplacementReadCredit};
 
 const SPAN: usize = 256 << 10;
@@ -30,6 +30,8 @@ const SYNC: u64 = 2;
 const WAIT: Duration = Duration::from_secs(8);
 const OLD: [u8; 4096] = [0x93; 4096];
 const NEW: [u8; 4096] = [0x4c; 4096];
+const INTENT_OLD: &[u8] = b"before durable replay";
+const INTENT_NEW: &[u8] = b"from a durable intent";
 
 struct WorkResult(Arc<()>, FinishedReclaimReadWave);
 
@@ -189,12 +191,7 @@ impl ReclaimMount {
             let selected = checkpoint.select(&mut fs.store, &mut queue, reclaim);
             drop(staged);
             drop(queue);
-            fs.complete_mounted_selection(
-                &mut attempt,
-                previous,
-                state.replayed_data_inodes,
-                selected,
-            )?;
+            fs.complete_mounted_selection(&mut attempt, previous, selected)?;
             fs.finish_mounted_commit(
                 prepared.had_intent_log_entries,
                 prepared.protect_snapshot_append,
@@ -308,10 +305,6 @@ impl Filesystem for ReclaimMount {
         fs.flush_write_buffer(self.sync_inode).unwrap();
         assert!(!fs.filesystem.write_buffers.contains_key(&self.sync_inode));
         assert!(fs.inode_has_pending_sync_work(self.sync_inode));
-        assert!(
-            fs.filesystem.intent_log.is_empty(),
-            "fixture does not replay intents"
-        );
         let boundary = fs.store.local_file_sync_start();
         let mut attempt = fs.begin_mounted_commit();
         let mut prepared = fs.prepare_mounted_commit(&mut attempt, false).unwrap();
@@ -385,6 +378,16 @@ impl Filesystem for ReclaimMount {
 #[test]
 #[ignore = "requires /dev/fuse, a private mount namespace, and hold-reclaim-page.so"]
 fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
+    mounted_checked_reclaim_page(false);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, a private mount namespace, and hold-reclaim-page.so"]
+fn mounted_checked_reclaim_page_discards_provisional_inode_cache() {
+    mounted_checked_reclaim_page(true);
+}
+
+fn mounted_checked_reclaim_page(with_intent: bool) {
     let area = std::path::PathBuf::from(std::env::var_os("TIDEFS_TEST_RECLAIM_HOLD").unwrap());
     assert!(area.is_absolute() && area.read_dir().unwrap().next().is_none());
     let member = area.join("member.img");
@@ -416,6 +419,11 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
     fs.write_file("/read", 0, &data).unwrap();
     let sync_inode = fs.create_file("/sync", 0o640).unwrap().inode_id;
     fs.write_file("/sync", 0, &OLD).unwrap();
+    let intent = with_intent.then(|| {
+        let inode = fs.create_file("/intent", 0o640).unwrap().inode_id;
+        fs.write_file("/intent", 0, INTENT_OLD).unwrap();
+        inode
+    });
     fs.sync_all().unwrap();
     fs.set_auto_commit(false).unwrap();
     fs.enable_idle_reclaim();
@@ -437,6 +445,44 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         .location_of(pages[0].0)
         .unwrap();
     let before = fs.store.pool().raw_canonical_selection().unwrap();
+    let intent = intent.map(|inode| {
+        let version = fs.filesystem.state.inodes[&inode].data_version;
+        assert_eq!(fs.read_file("/intent").unwrap(), INTENT_OLD);
+        assert_eq!(
+            fs.sync_write_intent(
+                inode,
+                0,
+                INTENT_NEW.len() as u64,
+                checksum64(INTENT_NEW),
+                INTENT_NEW
+            )
+            .unwrap(),
+            IntentLogReplyState::IntentDurable
+        );
+        assert_eq!(fs.store.pool().raw_canonical_selection(), Some(before));
+        (inode, version)
+    });
+    let cache_provisional = |fs: &LocalFileSystem| {
+        if let Some((inode, version)) = intent {
+            assert!(fs.filesystem.state.inodes[&inode].data_version > version);
+            // Deliberately cache the installed candidate inside the owner.
+            // The fixture does not admit a public read of this inode.
+            fs.filesystem.inode_cache.borrow_mut().invalidate(inode);
+            assert_eq!(fs.read_file("/intent").unwrap(), INTENT_NEW);
+        }
+    };
+    let check_restored = |fs: &LocalFileSystem| {
+        if let Some((inode, version)) = intent {
+            assert_eq!(fs.filesystem.state.inodes[&inode].data_version, version);
+            assert_eq!(fs.read_file("/intent").unwrap(), INTENT_OLD);
+            assert_eq!(
+                IntentLog::load(fs.store.pool().raw_primary_store())
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
+    };
     // Drop the fixture with its live cache never mistakenly used for a commit.
     fs.recovery_policy = RecoveryPolicy::ReadOnly;
     let fs = SharedPoolDatasetOwner::new(fs);
@@ -509,6 +555,7 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         assert!(!fs.filesystem.write_buffers.contains_key(&sync_inode));
         assert!(!fs.filesystem.dirty_set.is_clean());
         assert!(fs.filesystem.staged_checkpoint.is_some());
+        cache_provisional(&fs);
         let queue = fs.filesystem.reclaim_queue.lock().unwrap().entries();
         (fs.store.pool().stats().total_write_ops, queue)
     };
@@ -562,6 +609,7 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         assert!(fs.filesystem.staged_checkpoint.is_some());
         assert!(!fs.mutation_requires_reopen());
         assert!(fs.inode_has_pending_sync_work(sync_inode));
+        check_restored(&fs);
     }
     eprintln!("reclaim checksum refused with EIO; predecessor and dirty overwrite retained");
 
@@ -578,6 +626,11 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
         thread::sleep(Duration::from_millis(5));
     }
+    let writes = {
+        let fs = fs.borrow();
+        cache_provisional(&fs);
+        fs.store.pool().stats().total_write_ops
+    };
     pthread_kill(sync_task.as_pthread_t(), Signal::SIGUSR1).unwrap();
     intrusion
         .recv_timeout(WAIT)
@@ -616,6 +669,7 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         assert!(fs.filesystem.staged_checkpoint.is_some());
         assert!(fs.inode_has_pending_sync_work(sync_inode));
         assert!(!fs.mutation_requires_reopen());
+        check_restored(&fs);
     }
     eprintln!("kernel interrupt observed before release; EINTR after collection without selecting");
 
@@ -647,6 +701,10 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         assert_eq!(cold.selected_committed_root_summary().unwrap(), root);
         assert_eq!(&cold.read_file("/read").unwrap(), &data);
         assert_eq!(cold.read_file("/sync").unwrap(), NEW);
+        if with_intent {
+            assert_eq!(cold.read_file("/intent").unwrap(), INTENT_NEW);
+            assert!(cold.filesystem.intent_log.is_empty());
+        }
         assert_eq!(
             reclaim_persistence::load(&cold.store, keyspace)
                 .unwrap()
