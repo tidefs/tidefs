@@ -159,6 +159,8 @@ def main():
                    help='deliver the first overwrite reply only after the voter closes its idle stream')
     p.add_argument('--stall-edit-followers', action='store_true',
                    help='pause both followers just before the leader checks the first overwrite')
+    p.add_argument('--hold-follower-apply', action='store_true',
+                   help='sync while the two followers are publishing the first overwrite')
     election = p.add_mutually_exclusive_group()
     election.add_argument('--sync-election', action='store_true',
                           help='sync an acknowledged overwrite immediately after leader loss')
@@ -292,9 +294,10 @@ def main():
     if args.lose_slot_one and not cut_leader:
         p.error('--lose-slot-one requires a leader loss scenario')
     pending_sync = args.reply_cut == 'retry' and (args.sync_election or args.sync_minority)
-    if args.delay_edit_reply or args.stall_edit_followers:
+    interruptions = sum((args.delay_edit_reply, args.stall_edit_followers, args.hold_follower_apply))
+    if interruptions:
         if (not args.overwrite or cut_leader or args.reply_cut or args.observe_stream or args.measure_read
-                or args.mount_refused or (args.delay_edit_reply and args.stall_edit_followers)):
+                or args.mount_refused or interruptions > 1):
             p.error('each edit interruption needs its own --mounted --overwrite run')
     if cut_leader and (not args.overwrite or (args.reply_cut and not pending_sync)
                        or args.observe_stream or args.mount_refused or waiter):
@@ -424,7 +427,7 @@ def main():
         sp.run(['cc', '-O2', '-shared', '-fPIC', source, '-o', trace, '-ldl'], check=True)
         traces = {s: args.work / f'voter-{s}.trace' for s in SLOTS}
     inject = args.journal_cut in ('absent', 'replicated')
-    if inject:
+    if inject or args.hold_follower_apply:
         shim = args.work / 'cut-journal.so'
         sp.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
                 Path(__file__).with_name('cut-journal.c'), '-o', shim, '-ldl'], check=True)
@@ -435,10 +438,13 @@ def main():
         if traces and attempt == 'mounted':
             env = dict(os.environ, LD_PRELOAD=str(trace), TIDEFS_QA_TRACE=str(traces[slot]),
                        TIDEFS_QA_MEMBER=str(seeded[slot][1][0]))
-        if inject and attempt == 'mounted':
+        if (inject or args.hold_follower_apply) and attempt == 'mounted':
             target = journal(slot) if args.journal_cut == 'replicated' else journal(slot) / 'image.next'
             env = dict(os.environ, LD_PRELOAD=str(shim), TIDEFS_TEST_CUT_TARGET=str(target),
                        TIDEFS_TEST_CUT_ARM=str(args.work / f'arm-{slot}'))
+            if args.hold_follower_apply:
+                env.update(TIDEFS_TEST_CUT_TARGET=str(seeded[slot][1][0]),
+                           TIDEFS_TEST_APPLY_HELD=str(args.work / f'held-{slot}'))
         with log.open('wb') as out:
             proc = sp.Popen([cli, *command(slot, holders=True, **kwargs)], stdout=out, stderr=out, env=env)
         running[slot] = (proc, log)
@@ -899,6 +905,32 @@ def main():
         require(dropped.empty() and current_leader() == (leader, term),
                 'first overwrite changed routes or leaders')
         print(f'voter {leader} completed one overwrite after both followers resumed', flush=True)
+
+    def sync_during_apply(fd):
+        leader, term = current_leader()
+        pair = tuple(s for s in SLOTS if s != leader)
+        arms = [args.work / f'arm-{s}' for s in pair]
+        try:
+            for arm in arms:
+                arm.touch()
+            require(os.pwrite(fd, DATA[:2], 0) == 2, 'overwrite needed follower apply')
+            wait_for(lambda: all((args.work / f'held-{s}').exists() for s in pair),
+                     'both followers must stop inside member apply', interval=.005)
+            edits = committed_edits(journal(leader), 1)
+            index = edits[0][0]
+            require(applied(leader, 1, index) and all(committed_edits(journal(s), 1) == edits for s in pair),
+                    'missing leader apply or follower commit')
+            started = time.monotonic()
+            os.fsync(fd)
+            elapsed = time.monotonic() - started
+            require(current_leader() == (leader, term), 'election during follower publication')
+            require(all(running[s][0].poll() is None and not applied(s, 1, index) for s in pair),
+                    'follower exited or finished apply before sync')
+            print(f'voter {leader} confirmed sync in {elapsed:.3f}s during follower apply', flush=True)
+        finally:
+            for arm in arms:
+                arm.unlink(missing_ok=True)
+        wait_for(lambda: all(applied(s, 1, index) for s in pair), 'followers did not finish apply')
 
     def holder_options(number):
         state = args.work / f'holder-{number}'
@@ -1936,7 +1968,9 @@ def main():
                 if args.delay_edit_reply:
                     original = current_leader()
                     hold.leader = original[0]
-                if args.stall_edit_followers:
+                if args.hold_follower_apply:
+                    sync_during_apply(opened.fileno())
+                elif args.stall_edit_followers:
                     stalled_overwrite(opened.fileno())
                 else:
                     require(os.pwrite(opened.fileno(), DATA[:2], 0) == 2, 'identical overwrite failed')
@@ -1944,7 +1978,7 @@ def main():
                     slot, size = dropped.get(timeout=1)
                     require(slot == original[0] and size > 68, 'missing delayed leader reply')
                     print(f'voter {slot} closed before delivery of {size} protected bytes', flush=True)
-                else:
+                elif not args.hold_follower_apply:
                     os.fsync(opened.fileno())
             if args.resize and not args.truncate_open:
                 fd = opened.fileno()
@@ -2252,7 +2286,7 @@ def main():
             for i in tuple(running):
                 if i != spare:
                     kill(i)
-            if cut_leader:
+            if cut_leader or args.hold_follower_apply:
                 started = time.monotonic()
                 fail_with(errno.EIO, lambda: os.fsync(opened.fileno()), 'minority acknowledged file sync')
                 print(f'minority sync refused in {time.monotonic() - started:.3f}s', flush=True)
@@ -2304,7 +2338,7 @@ def main():
             require([payload[:8] for _, payload in edits] == [b'TFSRENA1', b'TFSRENA1', b'TFSWRIT1', b'TFSSIZE1']
                     and all(committed_edits(journal(s), 4) == edits for s in SLOTS),
                     'expected the same two renames, overwrite and resize on all voters')
-        if (cut_leader or args.delay_edit_reply or args.stall_edit_followers
+        if (cut_leader or interruptions
                 or (args.overwrite and streams is not None and not args.reply_cut)):
             if not cut_leader:
                 edits = committed_edits(journal(SLOTS[0]), 2)
@@ -2371,7 +2405,7 @@ def main():
             # Detach the known test mount without another observation and
             # let the holder report its first EIO before killing it.
             report = (args.exhaust_overwrite or args.measure_overwrite or cut_leader
-                      or args.observe_stream or args.stall_edit_followers)
+                      or args.observe_stream or args.stall_edit_followers or args.hold_follower_apply)
             if (report and client.poll() is None) or mount.is_mount():
                 sp.run(['umount', '-c', '-l', mount], timeout=5, check=False)
             if report and client.poll() is None:

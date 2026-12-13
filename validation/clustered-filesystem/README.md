@@ -378,6 +378,27 @@ siblings, each left the same 104 writes on all voters including warmup.
 A new holder verified the bytes after restart. These runs do not explain
 all earlier write failures or establish a throughput guarantee.
 
+### Sync during follower publication
+
+Run `--mounted --overwrite --hold-follower-apply` with a C compiler.
+After the first member `fsync` succeeds on each follower, the [test
+shim](cut-journal.c) holds the thread inside publication. It leaves
+both processes running. All three journals must contain the same
+committed overwrite and the leader must have applied it. Sync the open
+file before releasing either follower. Check the original leader and
+term, then let both followers finish and verify both root copies.
+A second overwrite changes the bytes. A lone voter must refuse sync.
+After restart, require exactly two edits on every voter, the expected
+file contents and committed grant return.
+
+On Linux `6.8.0-147-generic`, `tidefs/tidefs@348fe7b8a` returned `EIO`
+at the first sync with voter 3 leading and again with voter 2 leading.
+With the [fixed-roster heartbeat check](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#sync-while-filesystem-followers-publish-an-edit),
+five runs with voter 3 leading completed that sync in 3–25 ms. All
+three voters ran on one VM. Separate 96-pair runs with zero and 13
+siblings passed on both builds. Throughput fell in one comparison and
+rose in the other. These runs don't establish a speedup.
+
 ### Deliver a success after the voter closes
 
 Run `--mounted --overwrite --delay-edit-reply`. The relay buffers the

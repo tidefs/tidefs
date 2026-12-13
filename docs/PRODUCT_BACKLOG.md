@@ -46096,12 +46096,13 @@ the original write, and a lost reply did not duplicate it. Both 96-write
 controls passed. Intermittent write failures outside this cut remain
 open. Measured runs now let the holder report the first failure on exit.
 
-**Taken — session 6952, clustered FUSE sync during follower apply.**
-Check whether fixed-roster filesystem heartbeats in `tidefs-pool-log`
-wait for member publication to check block voter retirement. Hold both
-followers during a mounted overwrite in `validation/clustered-filesystem`.
-Keep the independent majority barrier, leader apply, cold replay and all
-block replacement checks.
+**Clustered FUSE sync during follower apply.** Empty filesystem heartbeats
+no longer wait for the block retirement check while a follower publishes
+an edit. With [both followers paused inside publication](../validation/clustered-filesystem/README.md#sync-during-follower-publication),
+`fsync` returned `EIO` twice before the fix. Five runs passed afterward.
+The leader still needed a fresh majority and had applied the overwrite.
+One voter alone refused sync. This explains a controlled failure, not
+all intermittent write or sync errors.
 
 **Clustered FUSE write failures.** After unmount and the grant-return
 attempt, `filesystem-mount` reports the first write `EIO` at the inode
