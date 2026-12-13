@@ -5291,6 +5291,53 @@ fn buffered_snapshot_extension_refusal_keeps_earlier_dirty_bytes() {
 }
 
 #[test]
+fn last_snapshot_or_clone_deletion_drops_only_the_retained_allocation_union() {
+    for with_clone in [false, true] {
+        let root = temp_root("retained-allocation-disposal");
+        let grain = u64::from(content_chunk_size());
+        let policy = LocalStorageAllocatorPolicy::new(2 * grain, DEFAULT_LOCAL_FILESYSTEM_INODE_CAPACITY);
+        let mut fs = LocalFileSystem::open_with_allocator_policy(&root, options(), policy).unwrap();
+        fs.stop_background_scheduler();
+        fs.create_file("/payload", 0o600).unwrap();
+        fs.replace_file("/payload", &[0x31; 32]).unwrap();
+        let snapshot = fs.create_snapshot("keep").unwrap();
+        if with_clone {
+            fs.create_clone("same", "keep").unwrap();
+        }
+        fs.replace_file("/payload", &[0x42; 32]).unwrap();
+        let current = fs.stat("/payload").unwrap();
+        let roots = [snapshot.source_root];
+        let cache = |fs: &LocalFileSystem| fs.filesystem.authenticated_content_allocation_cache
+            .retained_entries(&roots).cloned();
+        let old_union = cache(&fs).expect("warm exact retained allocation");
+        assert_eq!(old_union.len(), 1);
+
+        fs.hold_snapshot("keep").unwrap();
+        assert!(matches!(fs.delete_snapshot("keep"), Err(FileSystemError::SnapshotHeld { .. })));
+        assert_eq!(cache(&fs), Some(old_union.clone()));
+        fs.release_snapshot("keep").unwrap();
+        fs.delete_snapshot("keep").unwrap();
+        if with_clone {
+            assert_eq!(cache(&fs), Some(old_union));
+            assert_eq!(fs.extract_snapshot_file_from_open_pool("same", "/payload").unwrap(), [0x31; 32]);
+            fs.delete_clone("same").unwrap();
+        }
+        assert!(cache(&fs).is_none(), "the last retaining name committed but its union is still cached");
+        assert!(fs.filesystem.authenticated_content_allocation_cache.live_entries(&current).is_some());
+        drop(fs);
+
+        let mut reopened = LocalFileSystem::open_with_allocator_policy(&root, options(), policy).unwrap();
+        assert!(reopened.list_snapshots().is_empty());
+        assert_eq!(reopened.read_file("/payload").unwrap(), [0x42; 32]);
+        reopened.replace_file("/payload", &vec![0x51; grain as usize + 1]).unwrap();
+        reopened.fsync_all().unwrap();
+        assert_eq!(reopened.read_file("/payload").unwrap(), vec![0x51; grain as usize + 1]);
+        drop(reopened);
+        cleanup(&root);
+    }
+}
+
+#[test]
 fn allocator_counts_snapshot_roots_hidden_behind_newer_slots() {
     let root = temp_root("allocator-snapshot-hidden-root");
     let policy = LocalStorageAllocatorPolicy::new(

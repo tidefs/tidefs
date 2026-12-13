@@ -114,6 +114,19 @@ impl AuthenticatedContentAllocationCache {
         self.retained_entries = entries;
     }
 
+    pub(crate) fn forget_released_root<'a>(
+        &mut self,
+        root: &CommittedRootSummary,
+        mut retained: impl Iterator<Item = &'a CommittedRootSummary>,
+    ) {
+        if self.retained_roots.as_ref().is_some_and(|roots| roots.contains(root))
+            && !retained.any(|other| other == root)
+        {
+            self.retained_roots = None;
+            self.retained_entries = BTreeMap::new();
+        }
+    }
+
     pub(crate) fn invalidate(&mut self) {
         *self = Self::default();
     }

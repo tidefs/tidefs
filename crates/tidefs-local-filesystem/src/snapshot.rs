@@ -510,6 +510,15 @@ impl LocalFileSystem {
     /// On a canonical raw singleton, nominate objects alongside the root
     /// that removes the snapshot. An early queue write does not release its
     /// predecessor: the checkpoint subtracts the actual selected roots.
+    /// Drop only derived state, after the catalog removal has committed.
+    pub(super) fn forget_released_snapshot_allocation(&mut self, record: &SnapshotRecord) {
+        let retained = self.filesystem.state.snapshots.values()
+            .filter(|entry| snapshot_record_retains_data(entry))
+            .map(|entry| &entry.root);
+        self.filesystem.authenticated_content_allocation_cache
+            .forget_released_root(&record.root, retained);
+    }
+
     pub(crate) fn stage_raw_snapshot_release(
         &mut self,
         record: &SnapshotRecord,
@@ -798,6 +807,7 @@ impl LocalFileSystem {
         self.mark_dir_dirty(ROOT_INODE_ID);
         // Select catalog removal before reclaim uses the nominated objects.
         let summary = self.force_commit_with_snapshot_admission(record.summary(), protect_snapshot_append)?;
+        self.forget_released_snapshot_allocation(&record);
         Ok((summary, record))
     }
 
