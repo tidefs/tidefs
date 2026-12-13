@@ -621,10 +621,22 @@ Theorem four_level_flush_map_budget shared :
   shared <= 3 -> (1 + (6 - shared) <= 5 <-> 2 <= shared).
 Proof. lia. Qed.
 
-(* Distinct bottom paths share at most three descendants at this depth. *)
-Theorem five_level_flush_map_budget shared :
-  1 + 4 <= 5 /\ (shared <= 3 -> 5 < 1 + (8 - shared)).
-Proof. lia. Qed.
+(* The mounted pin covers one root plus up to five descendants. One
+   deepest path fits; a second path at depth four needs three shared
+   descendants, and any second path at depth five exceeds the bound. *)
+Definition mounted_flush_descendants := 5.
+
+Theorem mounted_flush_one_path_fits depth :
+  depth <= 5 -> depth <= mounted_flush_descendants.
+Proof. unfold mounted_flush_descendants. auto. Qed.
+
+Theorem mounted_flush_five_level_two_paths shared :
+  (8 - shared <= mounted_flush_descendants <-> 3 <= shared).
+Proof. unfold mounted_flush_descendants. lia. Qed.
+
+Theorem mounted_flush_six_level_two_paths shared :
+  shared <= 4 -> mounted_flush_descendants < 10 - shared.
+Proof. unfold mounted_flush_descendants. lia. Qed.
 
 (* The turn observes an event before checking the pin count. If the check
    still saw a pin, its release signals the closed turn. Decoding owned
