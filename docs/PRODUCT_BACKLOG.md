@@ -15497,10 +15497,13 @@ and the claim is released. Restoring the matching backup permits destroy,
 and the five process-cut recovery cases still pass. This does not test
 physical power loss or concurrent privileged media replacement.
 
-**Taken — snajpagent ba0690, unsupported label features before Pool destroy.**
-Apply the existing label compatibility check to valid discovery copies before
-offline tombstone publication or resumed label zeroing. Keep ordinary destroy
-and exact interrupted recovery working.
+**Offline Pool destroy refuses unsupported label features.** Linux
+reproduced a successful destroy on a checksummed label with an unsupported
+feature bit. Destroy now checks every valid discovery copy before writing
+tombstones or resuming zeroing from a saved witness. The regression checks
+the selected copy, the backup, and a witnessed retry; each refusal leaves
+the image unchanged and releases the claim. All five interrupted-destroy
+recovery cases still pass. This does not qualify power-loss behavior.
 
 **Mounted import label identity.** Before ordinary FUSE mount admission
 can activate labels, it checks that the opened members match the assembled

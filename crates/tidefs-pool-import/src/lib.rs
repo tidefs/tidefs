@@ -1646,6 +1646,21 @@ pub fn pool_destroy(
 
 mod destroy_zeroing;
 
+fn verify_destroy_label_features(
+    label: &tidefs_types_pool_label_core::PoolLabelV1,
+    device_path: &Path,
+    offset: u64,
+) -> Result<(), ImportError> {
+    ensure_supported_label_features(
+        label.features_incompat,
+        label.features_ro_compat,
+        label.features_compat,
+    )
+    .map_err(|error| ImportError::Assembly {
+        msg: format!("discovery label on {} at offset {offset}: {error}", device_path.display()),
+    })
+}
+
 fn destroy_pool_labels(
     device_paths: &[PathBuf],
     pool_uuid: [u8; 16],
@@ -1694,10 +1709,11 @@ fn destroy_pool_labels(
                 msg: "offline destroy does not authorize destroying a clustered Pool".into(),
             });
         }
+        verify_destroy_label_features(&label, &handle.device_path, handle.label_offset)?;
         let copy_offsets = handle.redundant_label_copy_offsets()?;
         // Selecting this member does not authorize overwriting another
-        // Pool's label in its unselected copy. Check every member before
-        // publishing either tombstone family.
+        // Pool's label or unknown features in its unselected copy. Check
+        // every member before publishing either tombstone family.
         for offset in [Some(copy_offsets.primary), copy_offsets.backup]
             .into_iter()
             .flatten()
@@ -1720,6 +1736,7 @@ fn destroy_pool_labels(
                     ),
                 });
             }
+            verify_destroy_label_features(&other, &handle.device_path, offset)?;
         }
         let evidence = destroy_zeroing::evidence(&mut handle, copy_offsets);
         if zero_superblock {

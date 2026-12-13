@@ -17,15 +17,19 @@ Definition destroy_permitted states confirmed owns complete local :=
 
 (* A preflight on the retained handles identifies valid copies belonging
    to another Pool. All copies are checked before either family is written. *)
-Definition may_publish_destroyed (admitted : bool) (foreign : list bool) :=
-  admitted && negb (existsb (fun copy => copy) foreign).
+Definition may_publish_destroyed (admitted supported : bool) (foreign : list bool) :=
+  admitted && supported && negb (existsb (fun copy => copy) foreign).
 
-Theorem foreign_redundant_label_refuses_publication admitted before after :
-  may_publish_destroyed admitted (before ++ true :: after) = false.
+Theorem foreign_redundant_label_refuses_publication admitted supported before after :
+  may_publish_destroyed admitted supported (before ++ true :: after) = false.
 Proof.
   unfold may_publish_destroyed. rewrite existsb_app. simpl.
   rewrite orb_true_r. apply andb_false_r.
 Qed.
+
+Theorem unsupported_label_refuses_publication admitted foreign :
+  may_publish_destroyed admitted false foreign = false.
+Proof. unfold may_publish_destroyed. now rewrite andb_false_r. Qed.
 
 Theorem one_matching_tombstone_fences_import before after s :
   import_permitted (before ++ select s true :: after) = false.
@@ -57,3 +61,4 @@ Print Assumptions terminal_label_is_never_an_import_fallback.
 Print Assumptions full_confirmed_offline_roster_can_resume.
 Print Assumptions resume_does_not_weaken_offline_admission.
 Print Assumptions foreign_redundant_label_refuses_publication.
+Print Assumptions unsupported_label_refuses_publication.

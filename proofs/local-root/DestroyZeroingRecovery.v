@@ -5,13 +5,17 @@ Import ListNotations.
 (* The adapter establishes [exact] using the retained Store identities,
    capacities and a complete roster digest. A durable, matching witness is
    independent of either discovery area. Torn witnesses don't match. *)
-Definition may_zero confirmed exclusive exact all_witnesses terminal_or_erasing :=
-  confirmed && exclusive && exact && all_witnesses && terminal_or_erasing.
+Definition may_zero confirmed exclusive exact all_witnesses terminal_or_erasing supported :=
+  confirmed && exclusive && exact && all_witnesses && terminal_or_erasing && supported.
 
-Theorem no_zero_without_full_authority c e r w t :
-  may_zero c e r w t = true ->
-  c = true /\ e = true /\ r = true /\ w = true /\ t = true.
+Theorem no_zero_without_full_authority c e r w t s :
+  may_zero c e r w t s = true ->
+  c = true /\ e = true /\ r = true /\ w = true /\ t = true /\ s = true.
 Proof. unfold may_zero. repeat rewrite andb_true_iff. intuition. Qed.
+
+Theorem unsupported_label_fences_witnessed_zeroing c e r w t :
+  may_zero c e r w t false = false.
+Proof. unfold may_zero. apply andb_false_r. Qed.
 
 Inductive discovery := LiveLabel | Tombstone | Torn | Blank.
 Definition importable l := match l with LiveLabel => true | _ => false end.
@@ -33,5 +37,6 @@ Proof.
 Qed.
 
 Print Assumptions no_zero_without_full_authority.
+Print Assumptions unsupported_label_fences_witnessed_zeroing.
 Print Assumptions zero_preserves_terminal_refusal.
 Print Assumptions cut_after_any_zero_prefix_preserves_intent.

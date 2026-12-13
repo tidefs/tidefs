@@ -527,6 +527,80 @@ fn offline_destroy_refuses_a_foreign_redundant_label() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_destroy_refuses_unsupported_label_features() {
+    use tidefs_types_pool_label_core::PoolState;
+
+    let work = tempfile::tempdir().unwrap();
+    let path = work.path().join("member");
+    File::create(&path).unwrap().set_len(CAPACITY).unwrap();
+    let pool = PoolCreator::create_pool(std::slice::from_ref(&path), &PoolCreateConfig {
+        pool_name: NAME.into(),
+        pool_guid: None,
+        redundancy: RedundancyPolicy::replicated(1),
+        encryption_key: None,
+        clustered: false,
+    }).unwrap();
+    let uuid = pool.pool_guid.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let file = File::options().read(true).write(true).open(&path).unwrap();
+    let mut original = vec![0; POOL_LABEL_SIZE];
+    file.read_exact_at(&mut original, 0).unwrap();
+    let layout = decode_device_layout_v1_bytes(&original).unwrap().unwrap();
+    let unsupported = |state| {
+        let mut label = decode_label(&original).unwrap();
+        label.pool_state = state;
+        label.features_incompat |= 1 << 63;
+        let label = seal_label_with_all_extensions(label, Some(&layout), None, None).unwrap();
+        let mut bytes = vec![0; POOL_LABEL_SIZE];
+        encode_label_with_all_extensions(&label, Some(&layout), None, None, &mut bytes).unwrap();
+        bytes
+    };
+    let destroy = |zero| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        cmd.args(["pool", "destroy", NAME, "--confirm-uuid", &uuid, "--json"]);
+        if zero {
+            cmd.arg("--zero-superblock");
+        }
+        cmd.arg("--devices").arg(&path).output().unwrap()
+    };
+    let refuse = |offset, zero| {
+        let before = digest(&path);
+        let output = destroy(zero);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        let error = report["error"].as_str().unwrap();
+        assert!(error.contains("unsupported feature flags 0x8000000000000000"), "{report}");
+        assert!(error.contains(&format!("{} at offset {offset}", path.display())), "{report}");
+        assert_eq!(digest(&path), before);
+        assert!(!claim.exists(), "{}", claim.display());
+    };
+    let backup = CAPACITY - POOL_LABEL_SIZE as u64;
+    for (offset, zero) in [(0, false), (backup, true)] {
+        file.write_all_at(&unsupported(PoolState::Exported), offset).unwrap();
+        file.sync_all().unwrap();
+        refuse(offset, zero);
+        file.write_all_at(&original, offset).unwrap();
+        file.sync_all().unwrap();
+    }
+
+    // Keep the witness produced by an exact zeroing operation, but present a
+    // valid terminal copy with an unsupported feature on the subsequent retry.
+    let zeroed = destroy(true);
+    assert!(zeroed.status.success(), "{zeroed:?}");
+    file.write_all_at(&unsupported(PoolState::Destroyed), 0).unwrap();
+    file.sync_all().unwrap();
+    refuse(0, true);
+    file.write_all_at(&vec![0; POOL_LABEL_SIZE], 0).unwrap();
+    file.sync_all().unwrap();
+    let retried = destroy(true);
+    assert!(retried.status.success(), "{retried:?}");
+    assert!(!claim.exists(), "{}", claim.display());
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_status_requires_a_valid_member_roster() {
     let work = tempfile::tempdir().unwrap();
     let name = "cloned-status-roster";
