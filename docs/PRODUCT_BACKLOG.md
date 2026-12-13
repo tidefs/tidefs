@@ -3768,10 +3768,12 @@ partial inventory. The `with_exported_read_only_pool` helper retains exact
 read-only members under the claim; other inspection commands can reuse it
 without a second roster opener. Snapshot mutations are unchanged.
 
-**Taken — snajpagent 841f, unique live owner for name-only snapshot create and list.**
-Refuse same-name reachable Pools before creating a snapshot or reporting
-inventory. Keep explicit and canonical members unchanged. Destroy and
-rollback, clone, and other snapshot commands are separate.
+**Name-only snapshot create and list refuse ambiguous live ownership.**
+With two same-name Linux FUSE Pools reachable, list returned no rows and
+create left both inventories unchanged. Explicit members still selected
+each Pool. After export of the first Pool, the remaining owner created
+and listed the new snapshot. Exported filesystem inventory and the
+offline volume snapshot lifecycle still passed.
 
 **Mounted snapshot lists qualify named filesystem entries.** On Linux FUSE,
 name-only and explicit-device listing printed `first@saved` and
