@@ -2664,6 +2664,101 @@ fn offline_three_copy_volume_snapshot_scrub_refuses_a_corrupt_replica() {
     check_offline_redundant_volume_snapshot_scrub(false);
 }
 
+#[test]
+#[ignore = "requires /dev/fuse, mount permissions, and TIDEFS_TEST_NAMED_PACK_MOUNT on fs-verity ext4"]
+fn mounted_volume_snapshot_scrub_refuses_replaced_pack_directory() {
+    use std::os::unix::fs::DirBuilderExt;
+    use tidefs_dataset_catalog::{DatasetFlags, SyncGuarantee};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let mount = std::env::var_os("TIDEFS_TEST_NAMED_PACK_MOUNT").expect("fs-verity mount");
+    let work = tempfile::tempdir().unwrap();
+    let backing = tempfile::tempdir_in(mount).unwrap();
+    let packs = backing.path().join("packs");
+    let detached = backing.path().join("detached");
+    let make_pack_dir = || fs::DirBuilder::new().mode(0o700).create(&packs).unwrap();
+    make_pack_dir();
+    let mut pool = Pool::new(work.path(), "packed-volume-scrub");
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let packed = (0..16).flat_map(|page| vec![0x40 + page; 4096]).collect::<Vec<u8>>();
+    let pack_name = {
+        let metadata = work.path().join("runtime");
+        fs::create_dir(&metadata).unwrap();
+        let mut runtime = PoolRuntime::open_block_devices(
+            &metadata, std::slice::from_ref(&pool.member), &pool.name,
+            PoolRedundancyPolicy::default(), &StoreOptions::default(),
+        ).unwrap();
+        runtime.configure_named_pack_directory(&packs).unwrap();
+        for name in ["raw", "packed"] {
+            runtime.create_volume(
+                name, runtime.next_named_dataset_id().unwrap(), 4 << 20,
+                Vec::new(), DatasetFlags::NONE, SyncGuarantee::Local,
+            ).unwrap();
+            let mut volume = runtime.open_volume(name).unwrap();
+            volume.write_blocks(&runtime, 0, &packed).unwrap();
+            volume.flush(&mut runtime).unwrap();
+            if name == "packed" {
+                assert!(volume.move_named_pack(&mut runtime, 0).unwrap());
+            }
+            drop(volume);
+            runtime.create_volume_snapshot(&format!("{name}@saved")).unwrap();
+        }
+        runtime.pool_mut().sync_all().unwrap();
+        runtime.pool().named_pack_content_key(&packed).to_string()
+    };
+    success(ctl().args([
+        "filesystem", "create", &pool.name, "--no-mount", "--devices",
+    ]).arg(&pool.member).output().unwrap());
+
+    pool.mount_again(&["--read-only"]);
+    let scrub = |name| {
+        let target = format!("{}/{name}@saved", pool.name);
+        let output = ctl().args(["snapshot", "scrub", &target, "--json"]).output().unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
+        assert_eq!(report["target"], target, "{report}");
+        assert_eq!(report["scope"], "retained-volume-snapshot", "{report}");
+        assert_eq!(report["state_source"], "live-owner", "{report}");
+        assert_eq!(report["repair_attempted"], false, "{report}");
+        (output.status, report)
+    };
+    let digest = || blake3::Hasher::new().update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
+    let pristine = digest();
+    let (status, healthy) = scrub("packed");
+    assert!(status.success(), "{healthy}");
+    assert_eq!(healthy["pass"], true);
+    assert_eq!(healthy["payloads"], 1);
+
+    fs::rename(&packs, &detached).unwrap();
+    make_pack_dir();
+    assert_eq!(fs::read(detached.join(".selected").join(pack_name)).unwrap(), packed);
+    let (status, raw) = scrub("raw");
+    assert!(status.success(), "{raw}");
+    assert_eq!(raw["pass"], true);
+    assert_eq!(raw["payloads"], 1);
+    let (status, failed) = scrub("packed");
+    assert_eq!(status.code(), Some(1), "{failed}");
+    assert_eq!(failed["pass"], false);
+    assert!(failed["payloads"].is_null(), "{failed}");
+    assert!(failed["scan_error"].as_str().unwrap().contains("no longer names the locked pack directory"), "{failed}");
+    assert_eq!(digest(), pristine);
+
+    pool.export();
+    let target = format!("{}/packed@saved", pool.name);
+    let cold_scrub = || ctl().args(["snapshot", "scrub", &target, "--json", "--devices"])
+        .arg(&pool.member).output().unwrap();
+    assert_eq!(cold_scrub().status.code(), Some(1));
+    fs::remove_dir(&packs).unwrap();
+    fs::rename(&detached, &packs).unwrap();
+    let restored = cold_scrub();
+    assert!(restored.status.success(), "{restored:?}");
+    let report: Value = serde_json::from_slice(&restored.stdout).unwrap();
+    assert_eq!(report["pass"], true);
+    assert_eq!(report["payloads"], healthy["payloads"]);
+    assert_eq!(report["snapshot_generation"], healthy["snapshot_generation"]);
+    assert_eq!(digest(), pristine);
+}
+
 fn check_offline_redundant_volume_snapshot_scrub(erasure: bool) {
     use std::os::unix::fs::FileExt;
     use tidefs_dataset_catalog::{DatasetFlags, SyncGuarantee};
