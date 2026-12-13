@@ -147,7 +147,7 @@ pub enum ClusterCommand {
         cmd: ClusterHealCommand,
     },
 
-    /// Query live cluster status with source classification
+    /// Explain why live cluster status is unavailable
     Status {
         /// Pool name for live-owner routing
         pool_name: String,
@@ -401,7 +401,9 @@ pub fn handle_cluster(cmd: ClusterCommand) {
         ClusterCommand::Pool { cmd } => handle_cluster_pool(cmd),
         ClusterCommand::Placement { cmd } => handle_cluster_placement(cmd),
         ClusterCommand::Heal { cmd } => handle_cluster_heal(cmd),
-        ClusterCommand::Status { pool_name, json } => handle_cluster_status(pool_name, json),
+        ClusterCommand::Status { pool_name, json } => {
+            super::live_owner::refuse_unavailable_cluster_status(&pool_name, json)
+        }
     }
 }
 
@@ -1458,15 +1460,6 @@ fn handle_heal_exercise(epoch: u64, lost_member: u64, json: bool) {
             );
         }
     }
-}
-
-// ---------------------------------------------------------------------------
-/// Query live cluster status through the live owner, or fail closed
-/// with source-classified refusal when no live owner is reachable.
-fn handle_cluster_status(pool_name: String, json: bool) {
-    // Try the live owner first; exits if reachable.
-    super::live_owner::route_status_if_owner_exists("cluster", "status", &pool_name, json);
-    super::live_owner::refuse_no_live_status_evidence("cluster", "status", &pool_name, json);
 }
 
 // Helpers

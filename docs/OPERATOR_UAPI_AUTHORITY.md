@@ -70,7 +70,8 @@ claim release readiness.
   imported state through the owner or require explicit offline/exported inputs;
   `tidefsctl diag` emits source-qualified support evidence; `tidefsctl kernel
   status` is a passive probe that does not issue ioctls; `cluster status`
-  fails closed without a live owner; `cluster pool create` is a prototype; and
+  fails closed because the live-owner protocol does not support cluster status;
+  `cluster pool create` is a prototype; and
   `cluster placement/heal exercise` are development diagnostics.
 - `apps/tidefs-storage-node/README.md` records a runtime authority spine for
   storage-node internals, but still says several repair, convergence,
@@ -110,8 +111,8 @@ The current repo evidence matches those live states:
   fail-closed refusals instead of treating cached metadata as live truth.
 - `apps/tidefsctl/src/commands/cluster.rs` keeps `cluster pool create` as a
   prototype, `cluster placement/heal exercise` as development diagnostics, and
-  `cluster status` as live-owner status that fails closed without live
-  evidence.
+  `cluster status` as a source-classified refusal, not a local approximation
+  of cluster state.
 - `docs/PREVIEW_UAPI_ABI_BOUNDARY_OW202.md` and
   `docs/security/operator-authz-boundary.md` consume the same checked command
   classification/admission boundary without widening it into a production ABI
@@ -218,7 +219,7 @@ This decision defines the current operator boundary as follows.
 | Admission | Mutating public operator commands remain `local-only` or `local-only-when-mutating` until remote principal/session/authz wiring is product-grade. Read-only commands, diagnostics, prototypes, development exercises, and removed hidden surfaces may be `unguarded` only when their class and summary preserve the weaker claim. |
 | Visibility | Root help is generated from the registry. Removed or unsupported surfaces are hidden and fail closed. Prototype and development-diagnostic surfaces may remain visible only when their class, routing, and summary say they are not final operator UAPI. |
 | Diagnostics | Diagnostics are evidence collection, not storage authority. `diag` must preserve source labels such as command classification registry, passive probe, offline device scan, live owner, and unavailable. `kernel status` remains passive until a production kernel UAPI issue wires real control operations. |
-| Live-owner status | `cluster status` and `device status` are public operator status commands only when a live owner is reachable. Without one, they must source-classify the refusal instead of presenting cached or static data as live status. |
+| Live-owner status | `device status` requires a reachable live owner. `cluster status` refuses even with a reachable owner because the protocol lacks the command. Neither command presents cached or static data as live status. |
 | Cluster prototypes | `cluster pool create` remains `prototype` and `prototype-only`. `cluster placement exercise` and `cluster heal exercise` remain `development-diagnostic` and `development-exercise`. Storage-node runtime authority spine work may inform follow-ups, but it is not final distributed operator UAPI. |
 | Kernel/FUSE/ublk preview surfaces | The current preview UAPI doc remains current spec only for the checked `tidefsctl` table and non-release VFS codec hooks. FUSE and ublk adapter entrypoints remain operator/harness surfaces that need issue-scoped runtime evidence before any release-facing claim can rely on them. |
 | Documentation authority | `docs/DOCUMENTATION_AUTHORITY_REGISTER.md` remains the authority for document classification. A command appearing in current code does not make an unclassified imported doc current policy or current spec. |

@@ -416,3 +416,17 @@ Theorem offline_inventory_refuses_reopened_name_mismatch {A : Type} requested op
 Proof. intro H. apply Nat.eqb_neq in H. now unfold offline_inventory; rewrite H. Qed.
 
 Print Assumptions offline_inventory_refuses_reopened_name_mismatch.
+
+(* A reachable endpoint cannot supply a command the protocol lacks. *)
+Inductive cluster_status_route := ClusterStatusNoOwner | ClusterStatusUnsupported | RequestClusterStatus.
+
+Definition cluster_status_preflight (reachable typed_request : bool) :=
+  if reachable then if typed_request then RequestClusterStatus else ClusterStatusUnsupported
+  else ClusterStatusNoOwner.
+
+Theorem missing_cluster_status_command_refuses_without_dispatch reachable :
+  cluster_status_preflight reachable false =
+    (if reachable then ClusterStatusUnsupported else ClusterStatusNoOwner).
+Proof. now destruct reachable. Qed.
+
+Print Assumptions missing_cluster_status_command_refuses_without_dispatch.

@@ -1078,7 +1078,7 @@ pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
         path: "cluster status",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::LiveOwner,
-        summary: "query live cluster status through the live owner; fail closed when no live owner is reachable",
+        summary: "fail closed without live cluster status evidence; the current live-owner protocol does not support this request",
     },
     CommandSurface {
         path: "directory-backed pool media",

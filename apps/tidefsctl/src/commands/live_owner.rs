@@ -349,22 +349,30 @@ pub(crate) fn live_admin_optional_u64(value: Option<u64>) -> LivePoolAdminArg {
         .unwrap_or(LivePoolAdminArg::Null)
 }
 
-/// Route a status command to the live owner if reachable. Returns true
-/// if the request was routed (the process exits inside the route),
-/// returns false if no live owner was found so the caller can produce
-/// a source-classified refusal.
 #[cfg(feature = "cluster")]
-pub(crate) fn route_status_if_owner_exists(
-    command: &str,
-    operation: &str,
-    pool: &str,
-    json: bool,
-) -> bool {
-    let root = pool_runtime_root();
-    if owner_interface_reachable_by_pool_at(&root, pool) {
-        route_with_format_and_args(command, operation, pool, json, LivePoolAdminArgs::default());
+pub(crate) fn refuse_unavailable_cluster_status(pool: &str, json: bool) -> ! {
+    if !owner_interface_reachable_by_pool_at(&pool_runtime_root(), pool) {
+        refuse_no_live_status_evidence("cluster", "status", pool, json);
     }
-    false
+    // Reachability is not evidence that the protocol supports cluster status.
+    let source = super::classification::StatusSource::UnsupportedOrOffline.label();
+    let error = "this CLI cannot request live cluster status; the live-owner protocol does not support it";
+    if json {
+        println!("{}", serde_json::json!({
+            "ok": false,
+            "command": "cluster",
+            "operation": "status",
+            "pool_name": pool,
+            "owner_required": true,
+            "kind": "unsupported_command",
+            "source_classification": source,
+            "source:status": source,
+            "error": error,
+        }));
+    } else {
+        eprintln!("tidefsctl cluster status: [{source}] pool '{pool}': {error}");
+    }
+    process::exit(1);
 }
 
 pub(crate) fn route_unique_device_status(pool: &str, json: bool) -> ! {
@@ -380,7 +388,7 @@ pub(crate) fn route_unique_device_status(pool: &str, json: bool) -> ! {
 /// Refuse a cluster or device status request with a source-classified
 /// message that states no live status evidence was obtained. Cached
 /// metadata is identified as non-authoritative.
-pub(crate) fn refuse_no_live_status_evidence(
+fn refuse_no_live_status_evidence(
     command: &str,
     operation: &str,
     pool: &str,
