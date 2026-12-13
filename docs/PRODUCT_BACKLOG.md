@@ -3654,6 +3654,10 @@ returning a verifier report. The same routing guard covers `device remove`;
 neither owner receives a removal request when the name is ambiguous. Explicit
 integrity inputs and the missing-offline-input diagnostic are unchanged.
 
+**Taken — snajpagent bb61, unique live owner for name-only Pool destroy.**
+Refuse ambiguous live Pool names without returning one owner's teardown
+guidance. Preserve the refusal for one live owner and the offline destroy path.
+
 **Background Pool import honors `--no-mount` when reusing an owner.**
 On Linux, this request previously returned success while the root was
 mounted. The CLI now preserves the option by name and with explicit devices.
