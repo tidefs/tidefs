@@ -632,3 +632,22 @@ Theorem writable_import_reopens_without_kernel_reuse passive buffered reader :
 Proof. reflexivity. Qed.
 Print Assumptions local_reopen_preserves_bytes_and_eof.
 Print Assumptions writable_import_reopens_without_kernel_reuse.
+
+(* The local read-only mount fixes the positive name binding. The
+   kernel's access time can differ, so use a separate zero attr TTL. *)
+Definition fixed_lookup_ttls (fixed_local passive : bool) (profile : nat) :=
+  (if fixed_local && passive then profile else 0, 0).
+Definition observed_lookup (ttls : nat * nat) elapsed cached_id live_id cached_atime live_atime :=
+  (if elapsed <? fst ttls then cached_id else live_id,
+   if elapsed <? snd ttls then cached_atime else live_atime) : nat * nat.
+Theorem fixed_lookup_keeps_identity_and_owner_time fixed_local passive profile elapsed
+    cached_id live_id cached_atime live_atime :
+  (fixed_local = true -> cached_id = live_id) ->
+  observed_lookup (fixed_lookup_ttls fixed_local passive profile) elapsed
+    cached_id live_id cached_atime live_atime = (live_id, live_atime).
+Proof.
+  intro Fixed. unfold observed_lookup, fixed_lookup_ttls.
+  destruct fixed_local, passive; simpl; try reflexivity.
+  rewrite (Fixed eq_refl). now destruct (elapsed <? profile).
+Qed.
+Print Assumptions fixed_lookup_keeps_identity_and_owner_time.

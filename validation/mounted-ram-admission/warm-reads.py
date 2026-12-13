@@ -142,6 +142,7 @@ def reopen_batch(path, count):
 
 def compare_reopens(pool, other, expect_owner):
     pool.mount('read-only', '--read-only')
+    initial = pool.file.stat()
     readers = [('fuse', pool.file), ('zfs', other)]
     for _, path in readers:
         reopen_batch(path, 8)
@@ -154,6 +155,10 @@ def compare_reopens(pool, other, expect_owner):
                 reads = sum(after[k] - before[k] for k in ('hits', 'misses'))
                 assert reads == (result['count'] if expect_owner else 0), (before, after)
                 result['owner_reads'] = reads
+                current = pool.file.stat()
+                assert current.st_ino == initial.st_ino
+                assert current.st_atime_ns == initial.st_atime_ns
+                assert current.st_ctime_ns == initial.st_ctime_ns
             print(json.dumps(dict(run=run, fs=name, **result)), flush=True)
     pool.export()
 

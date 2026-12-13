@@ -207,6 +207,19 @@ entries are hot. Compare the plan and the queue for mixed sizes, verify
 that old protection expires under continued pressure, and test a mounted
 scan of the full queue with one frequently reused file.
 
+### Reuse a name without caching its attributes
+
+At `tidefs/tidefs@10a2bd216`, a read-only local reopen could reuse the
+file data but still had to resolve the name through FUSE. The explicit
+read-only import fixes that name binding for the mount. On a successful
+lookup, let Linux keep the binding for the profile's existing entry
+lifetime. Strict mode keeps its zero lifetime.
+
+Keep the attribute lifetime at zero. Linux can move a cached access
+time on a read even though the read-only owner suppresses the update.
+A fresh stat must show the owner's time. Leave the daemon's lookup and
+attribute cache policy, negative replies and per-close lock release alone.
+
 ### Reopen on a read-only local import
 
 At `tidefs/tidefs@58d6966bc`, Linux discarded clean pages on a buffered

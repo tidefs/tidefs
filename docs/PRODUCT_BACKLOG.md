@@ -19862,10 +19862,10 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, reuse names on read-only local reopens.**
-Apply the configured positive name lifetime to fixed read-only imports
-without extending the attribute lifetime. Check access times, lookups,
-close behavior and full mounted reopens.
+**Read-only local imports reuse stable names.** In a trace of 64 warm
+reopens, Linux issued zero `LOOKUP` requests instead of 64. It still
+requested fresh attributes and sent `FLUSH` on close. See the
+[reopen comparison](../validation/mounted-ram-admission/README.md#read-only-name-reuse).
 
 **Read-only local imports keep warm pages across buffered reopens.**
 Across 4,096 [measured reopens](../validation/mounted-ram-admission/README.md#read-only-local-reopens),

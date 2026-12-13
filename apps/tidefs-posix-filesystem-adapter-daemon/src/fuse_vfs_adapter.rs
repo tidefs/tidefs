@@ -3875,6 +3875,18 @@ impl FuseVfsAdapter {
         self
     }
 
+    fn lookup_reply_policy(&self) -> DentryPolicy {
+        let mut policy = self.dentry_policy;
+        if self.local_read_retention == LocalReadRetention::ReadOnlyImport
+            && self.timestamp_policy == TimestampPolicy::NoAtime
+        {
+            // Names are fixed for this import. Keep attr_valid at zero so
+            // stat still sees the owner's atime after a kernel page hit.
+            policy.positive_entry_ttl = self.base_dentry_policy.positive_entry_ttl;
+        }
+        policy
+    }
+
     fn refresh_dentry_policy_for_timestamp_mode(&mut self) {
         self.dentry_policy = self
             .base_dentry_policy
@@ -9847,7 +9859,7 @@ impl Filesystem for FuseVfsAdapter {
             parent,
             name.as_bytes(),
             lookup_result,
-            self.dentry_policy,
+            self.lookup_reply_policy(),
         );
         emit_lookup_reply(reply, plan);
     }
@@ -22249,6 +22261,30 @@ mod tests {
         assert_eq!(wire_entry.entry_valid_nsec, 0);
         assert_eq!(wire_entry.attr_valid, 2);
         assert_eq!(wire_entry.attr_valid_nsec, 250_000_000);
+    }
+
+    #[test]
+    fn lookup_plan_fixed_import_reuses_name_but_revalidates_attributes() {
+        use crate::coherency_profile::CoherencyProfile;
+        let adapter = fresh_test_adapter()
+            .with_coherency_profile(CoherencyProfile::Nearline)
+            .with_read_only()
+            .with_timestamp_policy(TimestampPolicy::NoAtime);
+        assert_eq!(adapter.lookup_reply_policy().positive_entry_ttl, Duration::ZERO);
+        let adapter = adapter.with_local_read_cache_retention(false);
+        assert_eq!(adapter.lookup_reply_policy().positive_entry_ttl, Duration::ZERO);
+        let adapter = adapter.with_local_read_cache_retention(true);
+        let policy = adapter.lookup_reply_policy();
+        assert_eq!(policy.negative_entry_ttl, adapter.dentry_policy.negative_entry_ttl);
+        assert_eq!(adapter.dentry_policy.positive_entry_ttl, Duration::ZERO);
+        let ctx = classify_lookup_request(106, 1, 0, 0, 0);
+        let (_, plan) = plan_lookup_reply(ctx, 1, b"file.txt", Ok(test_attr(42, 7)), policy);
+        let wire = plan.wire_entry.unwrap();
+        assert_eq!(lookup_entry_ttl(&wire), Duration::from_secs(5));
+        assert_eq!(lookup_attr_ttl(&wire), Duration::ZERO);
+        assert_eq!(plan.ttl, Duration::ZERO);
+        let strict = adapter.with_coherency_profile(CoherencyProfile::Strict);
+        assert_eq!(strict.lookup_reply_policy().positive_entry_ttl, Duration::ZERO);
     }
 
     #[test]

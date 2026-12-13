@@ -689,6 +689,38 @@ mounts or concurrent changes to the underlying device.
 | After | TideFS FUSE | 2474.0 | 431.8205 | 208.323, 206.672, 207.207, 208.922, 233.832, 200.929, 203.669, 200.469 | 2458, 2477, 2471, 2451, 2190, 2548, 2514, 2554 | 436.470, 425.312, 444.337, 431.210, 562.651, 406.982, 426.456, 432.431 |
 | After | OpenZFS | 28816.5 | 51.5300 | 20.816, 17.569, 18.919, 17.971, 18.122, 16.701, 17.417, 16.313 | 24597, 29142, 27062, 28491, 28252, 30657, 29397, 31386 | 60.150, 51.679, 53.696, 52.031, 51.381, 45.059, 50.085, 42.505 |
 
+### Read-only name reuse
+
+Repeat the read-only local comparison with `--reopen kernel` for both
+`tidefs/tidefs@10a2bd216` and the new build. The harness checks the inode
+number, access time and change time after each batch. Both builds served
+4,096 warm reopens without another owner data read.
+
+For a separate trace, warm one page eight times, attach `strace` to the
+owner with `-f -yy -xx -s 8 -e trace=read`, then run 64 more reopens.
+Count the opcode in bytes 4–7 of each request read from `/dev/fuse`.
+Linux sent 64 `LOOKUP` requests before the change and none after. Both
+builds received 192 `GETATTR` requests and 64 each of `OPEN`, `FLUSH`
+and `RELEASE`. This preserves fresh attributes and per-close lock cleanup.
+
+The OpenZFS median varied from 16,478 to 28,428 reopens/s between sets.
+To compare TideFS builds over shorter intervals, keep two read-only
+owners mounted with separate Pool budgets. Warm each eight times and
+alternate the order of the 512-reopen batches over eight pairs. The new
+build finished faster in six pairs. Median throughput rose from 1,707 to
+1,941 reopens/s, but one batch fell to 189. The trace establishes one
+fewer round trip per warm reopen within the name lifetime. The timing
+spread limits estimates of the speedup.
+
+| Build | Filesystem | Median reopens/s | Median p95 µs | Batch ms, runs 1–8 | Reopens/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---:|---|---|---|
+| Before | TideFS FUSE | 1853.0 | 652.4985 | 214.534, 221.050, 242.718, 243.704, 480.735, 416.482, 319.017, 347.499 | 2387, 2316, 2109, 2101, 1065, 1229, 1605, 1473 | 448.374, 480.551, 540.595, 550.870, 1230.264, 1145.609, 754.127, 946.367 |
+| Before | OpenZFS | 16478.0 | 89.6380 | 19.934, 28.432, 19.472, 19.071, 46.610, 41.551, 35.427, 34.252 | 25684, 18008, 26294, 26847, 10985, 12322, 14452, 14948 | 57.856, 80.899, 55.030, 54.018, 144.707, 146.110, 106.741, 98.377 |
+| After | TideFS FUSE | 2735.0 | 405.1590 | 204.965, 187.434, 180.634, 173.657, 186.977, 221.637, 192.992, 184.595 | 2498, 2732, 2834, 2948, 2738, 2310, 2653, 2774 | 503.044, 387.703, 375.035, 396.191, 411.506, 633.788, 451.816, 398.812 |
+| After | OpenZFS | 28428.0 | 49.5550 | 18.034, 16.571, 17.987, 16.377, 18.829, 17.890, 19.017, 18.696 | 28391, 30896, 28465, 31264, 27192, 28619, 26923, 27386 | 49.391, 43.321, 51.413, 43.235, 53.833, 53.360, 49.582, 49.528 |
+| Before | TideFS paired | 1707.0 | 871.1000 | 258.620, 231.328, 231.856, 253.169, 388.822, 674.619, 594.430, 357.016 | 1980, 2213, 2208, 2022, 1317, 759, 861, 1434 | 680.530, 542.664, 539.278, 768.998, 973.202, 1996.689, 1618.958, 1012.957 |
+| After | TideFS paired | 1941.0 | 711.6415 | 197.489, 202.855, 217.329, 198.286, 613.969, 505.754, 2708.507, 335.486 | 2593, 2524, 2356, 2582, 834, 1012, 189, 1526 | 451.213, 557.661, 556.368, 499.107, 1557.230, 1487.747, 11239.008, 865.622 |
+
 ## Compare retention under a synced writer
 
 Run `compare.py` in the same private mount namespace and tmpfs as `run.py`:
