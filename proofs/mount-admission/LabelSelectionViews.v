@@ -49,6 +49,34 @@ Section Views.
   Proof. reflexivity. Qed.
 End Views.
 
+(* An already selected complete family takes precedence. Without one,
+   compare the whole ordered roster (including absence) within each Pool. *)
+Section FallbackRoster.
+  Context {roster copy : Type}.
+  Variable equal_rosters : option roster -> option roster -> bool.
+
+  Definition select_with_fallback (complete : option (list copy))
+      (reference : option roster) (evidence : list (option roster))
+      (fallback : list copy) : option (list copy) :=
+    match complete with
+    | Some selected => Some selected
+    | None => if forallb (equal_rosters reference) evidence then Some fallback else None
+    end.
+
+  Theorem conflicting_roster_refuses_fallback reference evidence fallback other :
+    In other evidence -> equal_rosters reference other = false ->
+    select_with_fallback None reference evidence fallback = None.
+  Proof.
+    intros Present Different. unfold select_with_fallback.
+    destruct (forallb (equal_rosters reference) evidence) eqn:Agrees; [|reflexivity].
+    apply forallb_forall with (x := other) in Agrees; congruence.
+  Qed.
+
+  Theorem complete_family_takes_precedence selected reference evidence fallback :
+    select_with_fallback (Some selected) reference evidence fallback = Some selected.
+  Proof. reflexivity. Qed.
+End FallbackRoster.
+
 (* A member is unlabeled only after every applicable copy was inspected.
    A location beyond the measured member length is not an applicable read. *)
 Section ReadEvidence.

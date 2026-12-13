@@ -1378,6 +1378,27 @@ fn select_scanned_labels(
     scanned: Vec<(DeviceInfo, ScannedMemberLabels)>,
 ) -> Result<SelectedLabels, ScanError> {
     let selected = select_highest_complete_topology(&scanned)?;
+    if selected.is_none() {
+        // Per-member fallback may expose an incomplete Pool, but it must
+        // not combine different ordered rosters into an assembled view.
+        let mut rosters = BTreeMap::new();
+        for (info, labels) in &scanned {
+            let Some(copy) = labels.verified.first() else {
+                continue;
+            };
+            let roster = copy.topology_roster.as_deref();
+            let path = &info.device_path;
+            let (first_path, first_roster) = rosters
+                .entry(copy.label.pool_guid)
+                .or_insert((path, roster));
+            if *first_roster != roster {
+                return Err(ScanError::FallbackRosterDisagreement {
+                    first: (*first_path).clone(),
+                    conflicting: path.clone(),
+                });
+            }
+        }
+    }
     let mut offsets = BTreeMap::new();
     let entries = scanned
         .into_iter()
@@ -1547,6 +1568,13 @@ pub enum ScanError {
         /// Path that supplies it again.
         repeated: PathBuf,
     },
+    /// Two fallback members of one Pool do not agree on the ordered roster.
+    FallbackRosterDisagreement {
+        /// First path carrying roster evidence for this Pool.
+        first: PathBuf,
+        /// Path with different or absent roster evidence.
+        conflicting: PathBuf,
+    },
     /// Completed evacuation evidence could not be decoded.
     CompletedEvacuationEvidence {
         /// Member containing the evidence.
@@ -1575,6 +1603,12 @@ impl std::fmt::Display for ScanError {
                 "{} and {} name the same Pool member backing",
                 first.display(),
                 repeated.display()
+            ),
+            Self::FallbackRosterDisagreement { first, conflicting } => write!(
+                f,
+                "fallback Pool topology rosters disagree on {} and {}",
+                first.display(),
+                conflicting.display()
             ),
             Self::UnsupportedLabelVersion {
                 path,

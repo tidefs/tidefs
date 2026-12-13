@@ -2972,10 +2972,15 @@ inventory rows, and neither image changes. Restoring the roster restores the
 same inventory. Base-label checksum fallback still passes. The checks use
 synthetic label damage on development files, not physical-media fault recovery.
 
-**Taken — snajpagent ba0690, agreement of fallback Pool topology rosters.**
-When no complete label family is selected, refuse to assemble offline health
-from copies whose ordered rosters disagree. Preserve the existing complete
-predecessor selection and consistent degraded and rosterless controls.
+**Pool discovery refuses conflicting fallback rosters.** The previous
+Linux `pool scan` reported valid labels for two members of the same Pool
+whose checksummed ordered rosters disagreed. Exported status already
+refused at opened-member verification. Discovery now refuses before routing
+to a live owner or claiming the Pool, including when one selected copy has
+no roster. Linux verified the conflict diagnostic, no inventory or health,
+and unchanged member bytes. A complete predecessor still wins over one
+staged copy; complete and consistent degraded status still pass. This does
+not change the selection rule for a complete family.
 
 **Ordinary Pool scan locates invalid label extensions.** The previous
 Linux CLI gave a lifecycle checksum error without the member or copy

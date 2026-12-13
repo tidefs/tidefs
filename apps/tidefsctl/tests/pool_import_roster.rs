@@ -318,6 +318,79 @@ fn pool_scan_locates_invalid_lifecycle_and_evacuation_evidence() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn discovery_refuses_disagreeing_fallback_rosters() {
+    let work = tempfile::tempdir().unwrap();
+    let (members, guids) = fixture(work.path(), false);
+    let status = |paths: &[PathBuf]| {
+        Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["pool", "status", NAME, "--json", "--devices"])
+            .args(paths)
+            .output()
+            .unwrap()
+    };
+    for (paths, health) in [(&members[..], "ONLINE"), (&members[..1], "DEGRADED")] {
+        let output = status(paths);
+        assert!(output.status.success(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["health"], health, "{report}");
+    }
+
+    let file = File::options().read(true).write(true).open(&members[1]).unwrap();
+    let mut original = vec![0; POOL_LABEL_SIZE];
+    file.read_exact_at(&mut original, 0).unwrap();
+    let layout = decode_device_layout_v1_bytes(&original).unwrap().unwrap();
+    let label = decode_label(&original).unwrap();
+    // Both alternatives preserve the selected member's own durable index,
+    // full GUID, generation and declared count, but not the common roster.
+    let competing_roster = [[0xF1; 16], guids[1]];
+    let backup_offset = CAPACITY - POOL_LABEL_SIZE as u64;
+    let claim_name = POOL.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let claim = Path::new("/run/tidefs/import").join(claim_name);
+    for roster in [Some(competing_roster.as_slice()), None] {
+        let sealed = seal_label_with_all_extensions(label.clone(), Some(&layout), roster, None)
+            .unwrap();
+        let mut raw = vec![0; POOL_LABEL_SIZE];
+        encode_label_with_all_extensions(&sealed, Some(&layout), roster, None, &mut raw).unwrap();
+        file.write_all_at(&raw, backup_offset).unwrap();
+        file.sync_all().unwrap();
+        // The intact primary family still takes precedence over one staged copy.
+        let predecessor = status(&members);
+        assert!(predecessor.status.success(), "{predecessor:?}");
+        let report: serde_json::Value = serde_json::from_slice(&predecessor.stdout).unwrap();
+        assert_eq!(report["health"], "ONLINE", "{report}");
+
+        file.write_all_at(&raw, 0).unwrap();
+        file.sync_all().unwrap();
+        let before = members.each_ref().map(|member| digest(member));
+
+        let scan = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+            .args(["pool", "scan", "--json", "--devices"])
+            .args(&members)
+            .output()
+            .unwrap();
+        for output in [scan, status(&members)] {
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert!(report.get("devices").is_none(), "{report}");
+            assert!(report.get("health").is_none(), "{report}");
+            let error = report["error"].as_str().unwrap();
+            assert!(error.contains("fallback Pool topology rosters disagree"), "{report}");
+            for path in &members {
+                assert!(error.contains(path.to_str().unwrap()), "{report}");
+            }
+        }
+        assert_eq!(members.each_ref().map(|member| digest(member)), before);
+        assert!(!claim.exists(), "{}", claim.display());
+        file.write_all_at(&original, 0).unwrap();
+        file.write_all_at(&original, backup_offset).unwrap();
+        file.sync_all().unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_status_requires_a_valid_member_roster() {
     let work = tempfile::tempdir().unwrap();
     let name = "cloned-status-roster";
