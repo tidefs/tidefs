@@ -374,10 +374,12 @@ def map_positions(image, allocation, level=0, leaf_only=False, bottom=False):
         return at, leaf_at
 
 
-def check_warmed_mapping(member, disk, at, leaf, pair_boundary=None):
+def check_warmed_mapping(member, disk, at, leaf, pair_boundary=None, full_hole=None):
     # Warm these paths on the same attachment before damaging one node.
     checks = ((OFFSET, payload('primary')[OFFSET:OFFSET + BLOCK]), (ABSENT_LEAF, bytes(BLOCK)))
-    if pair_boundary is not None:
+    if full_hole is not None:
+        checks = ((full_hole, bytes(ABSENT_LEAF)),)
+    elif pair_boundary is not None:
         checks = ((pair_boundary - BLOCK, payload('primary')[-BLOCK:] + payload('primary-right')[:BLOCK]),)
     elif leaf:
         checks += ((ALLOCATION, bytes(BLOCK)),)
@@ -414,7 +416,9 @@ def check_warmed_mapping(member, disk, at, leaf, pair_boundary=None):
                 assert os.preadv(fd, [page], offset) == len(expected) and page[:] == expected
     finally:
         os.close(fd)
-    if pair_boundary is not None:
+    if full_hole is not None:
+        print('full-sized hole refused damaged leaf; restored zeros exact', flush=True)
+    elif pair_boundary is not None:
         print('warm cross-leaf range refused damaged second leaf; restored bytes exact', flush=True)
     elif leaf:
         print('warm data and mapped hole refused damaged leaf; absent-leaf hole still exact; restored bytes exact', flush=True)
@@ -465,6 +469,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
     owner = first = second = blocker = serial = queued = None
     peers = []
     issue_trace = None
+    full_hole = hold_leaf and offset == ALLOCATION and primary_blocks == ABSENT_LEAF // BLOCK and not edit_primary
 
     def trace_requests(path):
         nonlocal issue_trace
@@ -1190,6 +1195,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             extra_sync_gate = os.open(sync_release, os.O_RDWR | os.O_NONBLOCK)
             probed_env.update(TIDEFS_TEST_SYNC_ARM=str(sync_arm), TIDEFS_TEST_SYNC_READY=str(sync_held),
                               TIDEFS_TEST_SYNC_RELEASE=str(sync_release), TIDEFS_QA_LEAF_WAKE=str(row))
+        if full_hole:
+            leaf_reads = row / 'leaf-reads'
+            probed_env['TIDEFS_TEST_VOLUME_NODE_READS'] = str(leaf_reads)
         devices = attach(probed_env, "probe")
         wide_edit = edit_primary and primary_blocks > 64
         edit_fault = edit_primary and edit_primary.endswith('fault')
@@ -1203,7 +1211,7 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             else:
                 assert int((queue / 'max_sectors_kb').read_text()) * 1024 >= primary_blocks * BLOCK
             dev = trace_requests(devices['primary'])
-        if mapped_padding and mapped_padding != 'small':
+        if full_hole or (mapped_padding and mapped_padding != 'small'):
             queue = Path('/sys/class/block') / devices['primary'].name / 'queue'
             assert int((queue / 'max_sectors_kb').read_text()) * 1024 >= primary_blocks * BLOCK
             dev = trace_requests(devices['primary'])
@@ -1494,10 +1502,14 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             assert second.stdout.readline() == verified
         assert first.wait(timeout=15) == second.wait(timeout=15) == 0
         first = second = None
-        if mapped_padding and mapped_padding != 'small':
+        if full_hole or (mapped_padding and mapped_padding != 'small'):
             reads = [(at, size) for op, at, size in issued_requests(dev) if op.startswith('R')]
             assert reads == [(offset, primary_blocks * BLOCK)], reads
             print(f'ublk read offset and size: {reads}', flush=True)
+        if full_hole:
+            count = len(leaf_reads.read_bytes())
+            assert count > 0
+            print(f'physical reads of the required leaf: {count}', flush=True)
         if check_receipt:
             if mapped_padding:
                 expected = mapped_padding_bytes(primary_blocks * BLOCK, mapped_padding)
@@ -1519,7 +1531,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             start(first)
             synced(first)
         if (hold_map or hold_leaf) and not (flush_primary or edit_primary):
-            check_warmed_mapping(member, devices['primary'], node, hold_leaf, pair_boundary if cross_leaf_map else None)
+            check_warmed_mapping(member, devices['primary'], node, hold_leaf,
+                                 pair_boundary if cross_leaf_map else None,
+                                 full_hole=offset if full_hole else None)
         stop(devices)
 
         devices = attach(env, "reopen")
@@ -1535,6 +1549,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             direct_check(devices['primary'], mapped_padding_bytes(primary_blocks * BLOCK, mapped_padding), offset)
         else:
             direct_check(devices['primary'], expected, primary_seed_at)
+        if full_hole:
+            direct_check(devices['primary'], bytes(ABSENT_LEAF), offset)
         check_wide(devices['primary'])
         if wide_edit:
             direct_check(devices['primary'], bytes(BLOCK), offset + primary_blocks * BLOCK)
@@ -1798,8 +1814,12 @@ if __name__ == "__main__":
         if (args.edit_primary and args.edit_primary.split('-')[0] in ('zero', 'discard')
                 and (args.primary_blocks != 256 or pair_boundary or args.edit_map_level)):
             parser.error('zero and discard probes need a 1 MiB edit on the default map')
-        if args.primary_blocks > 64 and (not args.edit_primary or not args.hold_volume_leaf or pair_boundary):
-            parser.error('large requests require the single-leaf overwrite probe')
+        full_hole = (args.primary_blocks == ABSENT_LEAF // BLOCK and args.mapped_hole
+                     and args.hold_volume_leaf and not args.edit_primary and not args.flush_primary
+                     and not args.pending_read and not pair_boundary and args.resume_at < 0)
+        if (args.primary_blocks > 64 and not full_hole
+                and (not args.edit_primary or not args.hold_volume_leaf or pair_boundary)):
+            parser.error('large requests require the single-leaf overwrite or full mapped-hole probe')
         if args.edit_primary and (not (args.hold_volume_leaf or args.hold_edit_copy) or not args.write_sibling
                 or args.flush_primary or args.fault_flush_map or args.exhaust_while_pinned
                 or args.absent_leaf or args.mapped_hole or args.primary_blocks not in (1, 128, 129, 256)):

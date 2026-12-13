@@ -194,8 +194,13 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
                 unsigned long long wanted;
                 if (!target || fscanf(target, "%llu", &wanted) != 1 || fclose(target)) _exit(197);
                 static atomic_uint reads = 0;
-                if ((unsigned long long)offset + start == wanted
-                    && atomic_fetch_add(&reads, 1) == (unsigned)second_receipt) {
+                int matched = (unsigned long long)offset + start == wanted;
+                const char *trace = getenv("TIDEFS_TEST_VOLUME_NODE_READS");
+                if (matched && trace) {
+                    int log = open(trace, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+                    if (log < 0 || write(log, "r", 1) != 1 || close(log)) _exit(197);
+                }
+                if (matched && atomic_fetch_add(&reads, 1) == (unsigned)second_receipt) {
                     const char *short_marker = map ? getenv("TIDEFS_TEST_SHORT_MAP_MARKER") : NULL;
                     if (short_marker) {
                         int marker = open(short_marker, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
