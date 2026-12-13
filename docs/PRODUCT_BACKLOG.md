@@ -28899,6 +28899,23 @@ synced xattr. This was process loss and injected corruption, not a cut
 between selector writes or proof of media durability. Evidence archive
 SHA-256: `f33edfdfee681c41c25d62f2c9841a6226420763655de3f41519b7a84625dc68`.
 
+The private Strict FUSE trial on a 256 MiB Linux loop member now also
+recovers writable at both selector-write cuts. After a full refill, the
+fixture staged one marked 128 KiB append to a synced empty file and stopped
+its owner before the first or second normal selector write. Before the
+first, read-only recovery kept the empty file. After the first, it recovered
+the entire append despite the interrupted `fsync`. Both read-only mounts
+left the member byte-for-byte unchanged and verified the other files, ACLs
+and guard. Before the fix, both writable opens refused. The fixed Pool
+verifies the selected Store graph and the canonical receipt and payload
+before repairing the nonmatching copy. Writable recovery kept the same
+choice and a subsequent synced replacement survived a cold read-only
+reopen. The Rocq cut model checks which choice survives an interrupted
+repair; the Linux run checks the concrete path, not physical power loss.
+The format and repair remain private pending convergence on the shared
+allocation design. Evidence archive SHA-256:
+`ccf29a0eb068e42bf9e2b0a17f4029d4c04e21b1493e701c82143f7cd0de01c1`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
