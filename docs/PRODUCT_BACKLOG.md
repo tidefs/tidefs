@@ -9288,6 +9288,11 @@ ID and exact payload at the explicit mountpoint, and verified `EROFS` and
 unchanged member bytes. This leaves automatic mount selection and writable
 import unchanged; it does not repair directories on read-only media.
 
+**Taken — snajpagent, durable writable FUSE mount restoration:** when writable
+`pool import` recreates a missing automatic mount directory, make that repair
+survive owner loss after import reports success. Check that the existing
+named filesystem then mounts read-only without changing any member bytes.
+
 **Sparse growth from zero in mounted FUSE writeback:** preparation charges
 only touched chunks. On Linux root fsync finished during the held empty
 manifest receipt read for sparse regrowth across an 8 MiB range. The matched
