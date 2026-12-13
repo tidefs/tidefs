@@ -1420,6 +1420,32 @@ source-route investigation and do not retry away the first failure.
 | `block-warm-2.tsv` | `9b2c441ca23d265d7e11b3de17dc1126901c53fc992b603e2a8e6e509185a9d7` |
 | `block-full-restart.log` | `2ec52939fbd116adc36e4695b4e82751fe83ce629ba63a042ac2f88eff632c51` |
 
+#### Installed Linux comparison after a complete voter restart
+
+The runner from `tidefs/tidefs@65cd10345` used the installed Nix CLI from
+`7d1dac312` on Linux `7.0.0-44-generic` with the guest RXE modules. Run the
+[standard full-restart command](#clustered-ublk-all-voter-machine-cut)
+with `--rxe-root <rxe-root> --blocks 1024 --member-mib 1024 --switch-trace
+<new-file>`, without a source link cut.
+
+The writer verified all 1,024 blocks and returned at committed index 1028
+before the cut. Voter 1 alone refused attachment. After all three voters
+reopened their original journals, a new Linux ublk reader verified all
+1,024 blocks without retrying a failed read. The switch counted 32,768
+source-to-reader and 2,048 reader-to-source software RoCEv2 packets. The
+reader returned at committed index 1032 and the source at 1034.
+
+This comparison did not reproduce the signed failure on Linux 7.3.8.
+It does not identify which authority check failed there or clear either
+signed recovery case.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `5d572e27f34122c078d33b9504d8d5296a65876b4561dce51d1a1af18d42f6d7` |
+| Full restart log | `9394af52e84bb7da420edf1fbc15c1e78924795f6d4d04df1411cabcfbfb7a1c` |
+| Console receipts | `13333d864aa56e58ccc4ecfc759f6f96634fc72ef0fce4aebc6455a0290d54c7` |
+| Switch trace | `d98dda3e9ade05a5abf8412f5be6887e45c39053b92e0ca383533911afdab9c5` |
+
 ### Promoted consensus renewal stopped before quorum on a00ba7722
 
 On December 13, 2026 UTC, an independently signed `tidefs/tidefs@a00ba7722`
