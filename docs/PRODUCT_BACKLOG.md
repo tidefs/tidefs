@@ -26304,11 +26304,24 @@ not cover physical fencing or sustained clustered ublk load.
 
 ### M5: clustered virtiofs on the signed host-handoff package
 
-**Taken — session b851, clustered virtiofs handoff to host FUSE.**
-Use the unchanged signed `tidefs/tidefs@67e854024` install to exercise
-real guest minority refusal, lost-reply retry, and recall while the old VM
-still runs. Verify exact successor FUSE bytes and committed grant order.
-This does not take over the clustered FUSE size recovery diagnostic.
+The unchanged signed `tidefs/tidefs@67e85402495087a330519e23a44c04697de56554`
+package passed four [clustered virtiofs histories](../validation/clustered-filesystem/README.md#clustered-virtiofs)
+after import into an empty Nix store with no external network. An ARM64
+Linux guest used the installed guest entrypoint. The CLI voters ran as
+separate processes on the test host with their own journals and members.
+
+| History | Observed result |
+| --- | --- |
+| Minority and recovery | The guest held an inode through overwrite, resize, and rename. Read, uncached lookup, and sync returned `EIO` without a majority. After recovery the same guest and a fresh host FUSE holder read exact bytes. |
+| Lost reply, same guest | The relay withheld the 199-byte reply to the committed edit. After the write reported `EIO`, `fsync` on the same descriptor resolved the edit without another commit or member publication. Host FUSE verified the result. |
+| Recall | A waiting host FUSE holder obtained the grant only after the old guest worker drained and returned it. The old VM could still run, but its stale write did not complete before VM stop or change journal indices or member bytes. The successor saw exact bytes. |
+| Lost reply, guest stopped | After voter restart the journals contained one edit and no grant return. The successor could not mount while the original reservation remained. This row did not resolve that reservation. |
+
+Evidence: `m5-exact-guest-files.kGX4ao`, manifest SHA-256
+`a6226414b46be6c5328768699ea0f8b537175c9eb17514fea031cdca934a0a2d`.
+The filesystem rows use voter-process loss, not the independent voter
+kernels used for the block rows below. They do not qualify clustered
+native access, physical fencing, or performance.
 
 ### M5: clustered guest block on the installed host-handoff package
 
