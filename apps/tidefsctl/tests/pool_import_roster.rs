@@ -126,7 +126,7 @@ fn writable_local_import_uses_one_to_one_replay_keys() {
             mount.export().unwrap();
 
             let before = members.each_ref().map(|p| digest(p));
-            let mut owner = pool_import_owned_for_carrier(&paths, &locks, POOL, None).unwrap();
+            let mut owner = pool_import_owned_for_carrier(&paths, &locks, POOL, NAME, None).unwrap();
             drop(
                 owner
                     .open_fixed_roster_pool(&metadata, &options, AdmittedPoolOpen::VolumeProbe)

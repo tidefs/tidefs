@@ -878,6 +878,7 @@ fn handle_attach(
         devices,
         &lock_dir,
         config.pool_uuid,
+        &target.pool,
         predecessor,
     )
     .map_err(|error| format!("import Pool: {error}"))?;

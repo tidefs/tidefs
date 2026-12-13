@@ -733,6 +733,8 @@ struct LabelAgreementMember {
     device_path: PathBuf,
     /// Pool UUID recorded in the label.
     pool_uuid: [u8; 16],
+    /// Pool name recorded in the label.
+    pool_name: String,
     /// Member UUID recorded in the label.
     member_uuid: [u8; 16],
     /// Device index recorded in the label.
@@ -867,7 +869,7 @@ pub fn pool_import_owned_for_filesystem_mount(
         true,
         true,
         ImportClaim::Ordinary,
-        expected_pool,
+        expected_pool.map(|uuid| ExpectedPool { uuid, name: None }),
     )
 }
 
@@ -886,7 +888,7 @@ pub fn pool_import_owned_for_fixed_roster(
         false,
         true,
         ImportClaim::Ordinary,
-        Some(expected_pool),
+        Some(ExpectedPool { uuid: expected_pool, name: None }),
     )
 }
 
@@ -896,11 +898,13 @@ pub fn pool_import_owned_for_fixed_roster(
 /// caller must hold carrier admission and resolve its exact recovery record;
 /// only the same dead carrier owner's claim can then be replaced. The caller
 /// must activate labels after admitting the recovered Pool and volume,
-/// before it serves the carrier.
+/// before it serves the carrier. Both discovery and the retained members
+/// must identify the requested Pool by UUID and name.
 pub fn pool_import_owned_for_carrier(
     device_paths: &[PathBuf],
     lock_dir: &Path,
     expected_pool: [u8; 16],
+    expected_name: &str,
     recover_from: Option<CarrierImportPredecessor>,
 ) -> Result<PoolImportOwner, ImportError> {
     let claim = match recover_from {
@@ -915,8 +919,13 @@ pub fn pool_import_owned_for_carrier(
         false,
         true,
         claim,
-        Some(expected_pool),
+        Some(ExpectedPool { uuid: expected_pool, name: Some(expected_name) }),
     )
+}
+
+struct ExpectedPool<'a> {
+    uuid: [u8; 16],
+    name: Option<&'a str>,
 }
 
 fn pool_import_owned_inner(
@@ -927,7 +936,7 @@ fn pool_import_owned_inner(
     filesystem_mount: bool,
     defer_label_activation: bool,
     claim: ImportClaim,
-    expected_pool: Option<[u8; 16]>,
+    expected_pool: Option<ExpectedPool<'_>>,
 ) -> Result<PoolImportOwner, ImportError> {
     let tidefs_pool_scan::SelectedLabels {
         entries,
@@ -943,8 +952,13 @@ fn pool_import_owned_inner(
 
     let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
         .map_err(|e| ImportError::Assembly { msg: e.to_string() })?;
-    if let Some(expected_pool) = expected_pool {
-        require_pool_identity(&config, expected_pool)?;
+    if let Some(ExpectedPool { uuid, name }) = expected_pool {
+        require_pool_identity(&config, uuid)?;
+        if let Some(expected_name) = name.filter(|name| config.pool_name != *name) {
+            return Err(ImportError::Assembly {
+                msg: format!("devices belong to Pool {:?}, not {expected_name:?}", config.pool_name),
+            });
+        }
     }
     let mut admission =
         PoolImport::new(config, lock_dir, encryption_key, None).with_label_offsets(label_offsets);
@@ -2520,6 +2534,7 @@ fn label_agreement_member(
     LabelAgreementMember {
         device_path,
         pool_uuid: label.pool_guid,
+        pool_name: label.pool_name_str().to_owned(),
         member_uuid: label.device_guid,
         device_index: label.device_index,
         device_capacity_bytes: label.device_capacity_bytes,
@@ -3102,9 +3117,10 @@ impl PoolImport {
         } else {
             SuperblockAdmission::ImmediateWriter
         };
+        let carrier = !matches!(&claim, ImportClaim::Ordinary);
         let release_on_refusal = !matches!(&claim, ImportClaim::RecoverCarrier(_));
         let record = acquire_import_lock(&self.lock_path, self.pool_config.pool_uuid, claim)?;
-        if let Err(error) = self.verify_superblock_for_admission(admission) {
+        if let Err(error) = self.verify_superblock_for_admission(admission, carrier) {
             // No labels changed. A takeover claim still protects Linux
             // carrier custody, even if the successor cannot open the Pool.
             if release_on_refusal {
@@ -3242,12 +3258,13 @@ impl PoolImport {
     /// device_count, pool-wide redundancy policy, feature flags, and
     /// commit_group.
     fn verify_superblock(&mut self) -> Result<(), ImportError> {
-        self.verify_superblock_for_admission(SuperblockAdmission::Inspect)
+        self.verify_superblock_for_admission(SuperblockAdmission::Inspect, false)
     }
 
     fn verify_superblock_for_admission(
         &mut self,
         admission: SuperblockAdmission,
+        require_pool_name: bool,
     ) -> Result<(), ImportError> {
         // Gate: refuse import if pool state is Destroyed.
         if !self.pool_config.state.is_importable() {
@@ -3298,6 +3315,18 @@ impl PoolImport {
         verify_label_agreement(&report)?;
         if admission != SuperblockAdmission::Inspect {
             verify_opened_roster(&self.pool_config, &report)?;
+        }
+        if require_pool_name {
+            for member in &report.members {
+                if member.pool_name != self.pool_config.pool_name {
+                    return Err(ImportError::Assembly {
+                        msg: format!(
+                            "opened member {} belongs to Pool {:?}, not {:?}",
+                            member.device_path.display(), member.pool_name, self.pool_config.pool_name,
+                        ),
+                    });
+                }
+            }
         }
         let first = &report.members[0];
         if admission == SuperblockAdmission::ImmediateWriter {
@@ -6322,7 +6351,7 @@ mod tests {
         let media = fs::read(&member).unwrap();
         let live = fs::read_to_string(&lock).unwrap();
         assert!(matches!(
-            pool_import_owned_for_carrier(devices, &lock_dir, uuid, None),
+            pool_import_owned_for_carrier(devices, &lock_dir, uuid, "cold_block", None),
             Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == uuid
         ));
         assert_eq!(fs::read_to_string(&lock).unwrap(), live);
@@ -6335,20 +6364,20 @@ mod tests {
         let stale = format!("{}\n", process_fixture(dead_pid));
         fs::write(&lock, &stale).unwrap();
         assert!(matches!(
-            pool_import_owned_for_carrier(devices, &lock_dir, uuid, None),
+            pool_import_owned_for_carrier(devices, &lock_dir, uuid, "cold_block", None),
             Err(ImportError::MemberIoInFlight { pool_uuid }) if pool_uuid == uuid
         ));
         assert_eq!(fs::read_to_string(&lock).unwrap(), stale);
         assert_eq!(fs::read(&member).unwrap(), media);
         drop(provider);
-        let new_owner = pool_import_owned_for_carrier(devices, &lock_dir, uuid, None).unwrap();
+        let new_owner = pool_import_owned_for_carrier(devices, &lock_dir, uuid, "cold_block", None).unwrap();
         assert_eq!(fs::read_to_string(&lock).unwrap(), format!("carrier {live}"));
         new_owner.export().unwrap();
         assert!(!lock.exists());
         assert_eq!(fs::read(&member).unwrap(), media);
-        assert!(pool_import_owned_for_carrier(devices, &lock_dir, [0; 16], None).is_err());
+        assert!(pool_import_owned_for_carrier(devices, &lock_dir, [0; 16], "cold_block", None).is_err());
         assert!(!lock.exists());
-        pool_import_owned_for_carrier(devices, &lock_dir, uuid, None)
+        pool_import_owned_for_carrier(devices, &lock_dir, uuid, "cold_block", None)
             .unwrap()
             .export()
             .unwrap();
@@ -6439,7 +6468,7 @@ mod tests {
             mount.export().unwrap();
         }
         let mut owner = pool_import_owned_for_carrier(
-            std::slice::from_ref(&path), &lock_dir, guid, None,
+            std::slice::from_ref(&path), &lock_dir, guid, "held_roster", None,
         ).unwrap();
 
         fs::rename(&path, &held_path).unwrap();
@@ -6480,7 +6509,7 @@ mod tests {
         assert_eq!(tidefs_types_pool_label_core::decode_label(&label.read_label_bytes().unwrap()).unwrap().pool_state,
             tidefs_types_pool_label_core::PoolState::Exported);
         let mut successor = pool_import_owned_for_carrier(
-            std::slice::from_ref(&held_path), &lock_dir, guid, None,
+            std::slice::from_ref(&held_path), &lock_dir, guid, "held_roster", None,
         ).unwrap();
         let pool = successor.open_fixed_roster_pool(&metadata_dir, &options, AdmittedPoolOpen::ReadOnly).unwrap();
         assert_eq!(pool.read_canonical_root_for_open().unwrap().0.as_deref(), Some(new_root.as_slice()));
@@ -6501,14 +6530,14 @@ mod tests {
         let devices = std::slice::from_ref(&member);
         let lock = lock_dir.join(hex_uuid(&uuid));
         let before = fs::read(&member).unwrap();
-        let owner = pool_import_owned_for_carrier(devices, &lock_dir, uuid, None).unwrap();
+        let owner = pool_import_owned_for_carrier(devices, &lock_dir, uuid, "block_probe", None).unwrap();
         assert!(lock.exists());
         assert_eq!(fs::read(&member).unwrap(), before);
         owner.export().unwrap();
         assert!(!lock.exists());
         assert_eq!(fs::read(&member).unwrap(), before);
 
-        let mut owner = pool_import_owned_for_carrier(devices, &lock_dir, uuid, None).unwrap();
+        let mut owner = pool_import_owned_for_carrier(devices, &lock_dir, uuid, "block_probe", None).unwrap();
         owner.activate_admitted_labels().unwrap();
         let active = fs::read(&member).unwrap();
         assert_eq!(tidefs_types_pool_label_core::decode_label(&active).unwrap().pool_state, PoolState::Active);
@@ -6536,7 +6565,7 @@ mod tests {
         owner.release_for_recovery().unwrap();
         assert!(!lock.exists());
         assert_eq!(fs::read(&member).unwrap(), active);
-        pool_import_owned_for_carrier(devices, &lock_dir, uuid, None)
+        pool_import_owned_for_carrier(devices, &lock_dir, uuid, "terminal_handoff", None)
             .unwrap()
             .export()
             .unwrap();
@@ -6566,7 +6595,7 @@ mod tests {
         drop(retained);
         // Clear this test's still-live claim to test the separate refusal.
         release_import_lock(&lock_dir, &uuid).unwrap();
-        let carrier = pool_import_owned_for_carrier(devices, &lock_dir, uuid, None).unwrap();
+        let carrier = pool_import_owned_for_carrier(devices, &lock_dir, uuid, "terminal_exclusion", None).unwrap();
         assert!(matches!(
             carrier.release_for_recovery(),
             Err(ImportError::CarrierRecoveryRequired { pool_uuid }) if pool_uuid == uuid
@@ -6591,15 +6620,15 @@ mod tests {
         assert!(!Path::new(&format!("/proc/{predecessor}")).exists());
         assert!(!Path::new(&format!("/proc/{other_pid}")).exists());
         assert!(
-            pool_import_owned_for_carrier(devices, &lock_dir, uuid, Some(CarrierImportPredecessor { pool_uuid: uuid, process: process_fixture(predecessor) })).is_err()
+            pool_import_owned_for_carrier(devices, &lock_dir, uuid, "protected_block", Some(CarrierImportPredecessor { pool_uuid: uuid, process: process_fixture(predecessor) })).is_err()
         );
         assert!(!lock.exists());
 
-        let carrier = pool_import_owned_for_carrier(devices, &lock_dir, uuid, None).unwrap();
+        let carrier = pool_import_owned_for_carrier(devices, &lock_dir, uuid, "protected_block", None).unwrap();
         let live_record = format!("carrier {}\n", ImportProcess::current().unwrap());
         assert_eq!(fs::read_to_string(&lock).unwrap(), live_record);
         assert!(matches!(
-            pool_import_owned_for_carrier(devices, &lock_dir, uuid, Some(CarrierImportPredecessor { pool_uuid: uuid, process: ImportProcess::current().unwrap() })),
+            pool_import_owned_for_carrier(devices, &lock_dir, uuid, "protected_block", Some(CarrierImportPredecessor { pool_uuid: uuid, process: ImportProcess::current().unwrap() })),
             Err(ImportError::AlreadyImported { pool_uuid }) if pool_uuid == uuid
         ));
         drop(carrier);
@@ -6632,14 +6661,14 @@ mod tests {
         };
         for attempted_owner in [None, Some(wrong_claim), Some(wrong_start)] {
             assert!(matches!(
-                pool_import_owned_for_carrier(devices, &lock_dir, uuid, attempted_owner),
+                pool_import_owned_for_carrier(devices, &lock_dir, uuid, "protected_block", attempted_owner),
                 Err(ImportError::CarrierRecoveryRequired { pool_uuid }) if pool_uuid == uuid
             ));
         }
         assert_eq!(fs::read_to_string(&lock).unwrap(), orphan_record);
         assert_eq!(fs::read(&member).unwrap(), media);
         let exact_claim = stale_carrier_owner(&lock_dir, &uuid).unwrap().unwrap();
-        let successor = pool_import_owned_for_carrier(devices, &lock_dir, uuid, Some(exact_claim))
+        let successor = pool_import_owned_for_carrier(devices, &lock_dir, uuid, "protected_block", Some(exact_claim))
             .unwrap();
         assert_eq!(fs::read_to_string(&lock).unwrap(), live_record);
         successor.export().unwrap();
