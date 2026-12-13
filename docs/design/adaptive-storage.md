@@ -625,9 +625,11 @@ that a provider supports reordering or that this schedule is faster.
 **Memory alternative for the same task.** The earlier buffer-only trial
 (`72cb7fdbe`) found no useful memory saving on a small mirror. On the
 [re-exported two-writer pair](../../validation/sustained-mirror-zvol/README.md#memory-at-mirror-readiness)
-the owner peaked near 409 MiB. That is not a map measurement. Charge
-the two indexes, candidate buffers, decoded receipts, worker scratch and
-allocator overhead separately before deciding which change to keep.
+the owner peaked near 409 MiB. A [separate diagnostic](../../validation/sustained-mirror-zvol/README.md#live-receipt-storage-during-cold-import)
+found 58.01 MiB of map entries and owned vectors live alongside 31.29 MiB
+of raw candidates. Compare the streaming reducer with the compact check
+below on the same images. Charge tree slack, worker scratch and allocator
+overhead separately. Keep the general reducer as the error oracle.
 
 `max_valid_placement_receipt_generation` needs the maximum without the
 resulting object map. For **two direct, single-slot members** compare

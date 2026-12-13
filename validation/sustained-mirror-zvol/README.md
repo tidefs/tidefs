@@ -233,6 +233,39 @@ Console SHA-256 in boot order:
 `ea6788fa5d4f3dad64628859b378b63e4aac99581f5a84549cb0122f2f9d0713`,
 `ebe112f2b7646e2dc8fd9436114043831884f8399022a77bbf6ac8e2715ad20d`.
 
+#### Live receipt storage during cold import
+
+**Streaming the raw candidates alone leaves at least 58 MiB in two maps.**
+When the [Pool](../../crates/tidefs-local-object-store/src/pool/mod.rs)
+finished collecting the second member's candidates, both maps still held
+the first member's receipts. These counts matched in all three scans at
+both 2 and 1 GiB of guest RAM. Do not sum successive scans or count two
+raw batches at once.
+
+| Storage live together | Calculation | Bytes |
+| --- | --- | ---: |
+| Object map | 73,822 × (32-byte key + 232-byte receipt + 160 bytes of target vectors) | 31,300,528 |
+| Generation map | 73,822 × (8-byte key + 232-byte receipt + 160 bytes of target vectors) | 29,528,800 |
+| Second member's raw candidates | 131,072 reserved slots × 56 bytes + 25,468,590 bytes of payload buffers | 32,808,622 |
+| **Total counted** | **89.30 MiB** | **93,637,950** |
+
+In a diagnostic build of `c7fbe3dd4`, count the candidate vector capacity
+and each raw buffer capacity just after `placement_receipt_candidates`.
+After reducing each member in `discover_placement_receipt_inventory`,
+count occupied keys and values by `size_of` in each map. Add capacity
+times element size for each receipt's targets and optional replay targets
+(8,268,064 and 3,543,456 bytes per map). The generation map owns a clone.
+This excludes unused tree slots, links, allocator overhead and other
+owner state. It is not an RSS breakdown or a predicted saving.
+
+Both fresh boots used copies of the re-exported pair above. Both verified
+live and saved data and exported before rollback. The diagnostic wait
+and extra traversal rule out a readiness or performance claim.
+SHA-256 of diagnostic CLI, 2 GiB console and 1 GiB console, respectively:
+`2f24226d0e72387c11a9ffc3fda82d6da75b05f99e8932768276435b8f5378be`,
+`6c485a3461845eb0dfdb1ee6b723352e7defb3a506906316ea33be49144868dd`,
+`83b91c2fe7b8c6c32f0f1c4e1025cda06014d5e4a1328524a5c4459ecac4f11a`.
+
 #### Receipt locality on the exported mirror
 
 **Keep exact reads for this layout.** In waves of 256 keys, even an

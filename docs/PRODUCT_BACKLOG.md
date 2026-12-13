@@ -920,10 +920,9 @@ qualification programs. Extend the linked fixtures where a case is missing.
     replaced member and partial label activation. Never skip current
     access, selector or media checks to meet the deadline.
     [Owner RSS peaked near 409 MiB](../validation/sustained-mirror-zvol/README.md#memory-at-mirror-readiness)
-    with both 1 and 2 GiB guest RAM. Measure map allocations separately.
-    **Taken — session six:** measure simultaneous map entries, owned
-    vector capacity and raw candidates during cold receipt scans on the
-    re-exported mirror. Diagnostic only, no reader changes.
+    with both 1 and 2 GiB guest RAM. [Live receipt storage](../validation/sustained-mirror-zvol/README.md#live-receipt-storage-during-cold-import)
+    on the diagnostic `c7fbe3dd4` build included at least 58 MiB in
+    maps alongside 31 MiB of candidates. Streaming alone keeps both maps.
     Compare [compact ceiling checks](design/adaptive-storage.md#check-a-mirror-ceiling-without-two-maps-of-receipts)
     with the general reduction on the same inputs. Require identical
     errors and maximum, and count extra passes against the import budget.
