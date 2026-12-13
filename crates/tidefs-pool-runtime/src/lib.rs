@@ -12383,6 +12383,50 @@ mod tests {
     }
 
     #[test]
+    fn admitted_volume_clone_refuses_a_same_name_replacement_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        create_volume(&mut owner, "source", 46);
+        let snapshot = owner.create_volume_snapshot("source@base").unwrap();
+        let original_parent = DatasetId::from_bytes([47; 16]);
+        let replacement_parent = DatasetId::from_bytes([48; 16]);
+        let create_parent = |owner: &mut PoolRuntime, id| {
+            owner.create_dataset_with_root(
+                "parent", id, DatasetType::Filesystem, Vec::new(), DatasetFlags::NONE,
+                SyncGuarantee::Local, 1, b"filesystem-root",
+            ).unwrap();
+        };
+        create_parent(&mut owner, original_parent);
+        let destination = "parent/clone";
+        let admitted = owner.check_volume_clone_creation(destination, &snapshot.path).unwrap();
+        assert_eq!(admitted.parent, Some(original_parent));
+
+        // The recovered catalog still selects the same snapshot, but the
+        // name of the destination directory selects a different filesystem.
+        owner.rename_dataset("parent", "previous").unwrap();
+        create_parent(&mut owner, replacement_parent);
+        let mut owner = reopen(owner);
+        let fresh = owner.check_volume_clone_creation(destination, &snapshot.path).unwrap();
+        assert_eq!(fresh.parent, Some(replacement_parent));
+        assert_eq!(fresh.snapshot_reference, admitted.snapshot_reference);
+        let generation = owner.generation();
+        assert!(matches!(
+            owner.create_admitted_volume_clone(destination, &snapshot.path, admitted),
+            Err(PoolRuntimeError::InvalidVolume(
+                "clone destination parent identity changed during writable recovery"
+            ))
+        ));
+
+        let mut owner = reopen(owner);
+        assert_eq!(owner.generation(), generation);
+        assert!(!owner.dataset_catalog().contains(destination));
+        let clone = owner.create_admitted_volume_clone(destination, &snapshot.path, fresh).unwrap();
+        let owner = reopen(owner);
+        assert_eq!(owner.open_volume(destination).unwrap().geometry(), snapshot.geometry);
+        assert_eq!(owner.dataset_catalog().lookup(destination), Ok(clone.clone_id));
+    }
+
+    #[test]
     fn volume_clone_is_independent_cow_and_retains_snapshot_until_promoted() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
