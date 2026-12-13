@@ -994,6 +994,7 @@ profile publication. This run completed the unchanged M2 test that
 | Local mounted `syncfs` | Stock kernel returned zero without forwarding opcode 50; the packaged kernel forwarded it. An injected error at the final member sync returned `EIO` twice and refused later `fsync` and create. Clean and faulted cuts preserved the prior inode and payload; the refused name remained absent. The failed sync did not acknowledge a new durability boundary. |
 | Offline administration | Text and JSON discovery refused missing, blank, and wrong-Pool devices. Export with an extra blank device failed with and without `--force`. Export of the exact member succeeded; image digests stayed unchanged and no claim remained. |
 | Clustered FUSE on the Linux `6.8.0-147` QA host | With a lost overwrite reply, the first sync succeeded after election (1.758 s). In the minority arm it returned `EIO` (2.508 s); the same descriptor confirmed both edits after quorum returned without republishing them. Both arms recovered exact cold bytes and handed back the grant. |
+| Clustered FUSE on the packaged kernel | [Mount-wide sync](../clustered-filesystem/README.md#clustered-syncfs-on-the-signed-packaged-kernel) resolved lost overwrite and rename replies without republication, refused the minority, and recovered exact data and grant handback. |
 | Clustered ublk on the packaged kernel | [Held-recall and rejoin remained red](../clustered-ublk-cut/README.md#signed-held-recall-and-rejoin-on-887aa49cd). |
 
 The administration and cluster model checks passed on this revision.

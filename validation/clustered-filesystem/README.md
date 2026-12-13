@@ -334,6 +334,29 @@ open preserved the original length and bytes. The next write received
 missing the entire workload. The [signed disconnected install](../offline-transfer/README.md#recover-a-lost-truncating-open-without-a-retained-descriptor)
 passed the committed case and both refusal cases on one exact CLI.
 
+### Clustered syncfs on the signed packaged kernel
+
+The [signed `887aa49cd` install](../offline-transfer/README.md#local-recovery-and-administration-on-signed-887aa49cd)
+passed `--mounted --reply-cut syncfs` for both rename and overwrite on its
+packaged Linux `7.3.8` kernel. The three voter processes and the mounted
+holder ran in one isolated KVM guest on disposable ext4-backed members.
+
+Each test withheld an already committed edit reply. `syncfs` restored the
+original descriptor before another operation could resolve it. The apply
+cursors and member digests did not change during the retry. Later, with
+only one voter reachable, `syncfs` returned `EIO`. The test then verified
+exact data after restarting the voters and handed the grant back to a
+replacement holder. This is a process and quorum recovery test, not a
+physical power-loss or throughput result.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Installed CLI | `0b5937ab9a583a1dfe7647787682ebd1d4ca0c18b502075da64ae00b8e10` |
+| Installed kernel | `9ed1256dc154bdec51d9f72f67e0a58ac463c1002cfe88697d7b4503f7cfafed` |
+| Guest file manifest | `9ca0ce75aa50fff85a897995d3cd318bdb2599e88db02a9e165eac42eede4e54` |
+| Overwrite console | `620367b2e202d71340ef40217a25a4e58bcab0ac6b73a93f97e0668d51c67103` |
+| Rename console | `440707f2c0b9d421e7e46a2f5068eb26212e8ff589d56a7755ab034b82871268` |
+
 ### Pause both followers before an overwrite
 
 Run `--mounted --overwrite --stall-edit-followers`. After the inode
