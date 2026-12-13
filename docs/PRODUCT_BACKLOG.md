@@ -16080,6 +16080,10 @@ normal commit suffix and file-sync barrier. Both cold reopen modes match
 the overwrite and queue. Production dispatch stays synchronous; the trial
 does not yet cover cancellation, export, or adapter dirty-range cleanup.
 
+**Taken — snajpagent, refuse real reclaim-page damage on the parked FUSE mount.**
+Corrupt the held predecessor page, verify `EIO` without selection, then
+restore it and retry the same dirty write through the mounted path.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
