@@ -3114,12 +3114,13 @@ Apply the exact ordinary claim handoff to uncertain writable root operations
 after local I/O stops. Test a mirrored offline hold failure without changing
 bookmark preflight, no-op pruning, or live behavior.
 
-**Taken — snajpagent 841f, bookmark preflight before offline recovery.**
-For `snapshot bookmark create` and `delete` with explicit members, reject
-missing sources, occupied destinations, and missing or wrong-kind delete
-targets on the authenticated read-only root. Check both mirror members
-for writes on refusal and verify a valid create and delete after reopen.
-Keep live routing, prune and hold behavior separate.
+**Offline bookmark edits check operands before opening a writer.** With
+explicit members, `snapshot bookmark create` and `delete` validate the
+authenticated read-only root under the import claim. Linux mirror checks
+found unchanged bytes and modification times on both members for missing
+sources, occupied destinations, and missing or wrong-kind delete targets.
+Cold reads verified the exact bookmark after creation and its absence after
+deletion. Live routing is unchanged; offline power-loss recovery was not tested.
 
 **Offline snapshot bookmark changes require exclusive Pool ownership.**
 With explicit devices, bookmark create and delete use the admitted writer
