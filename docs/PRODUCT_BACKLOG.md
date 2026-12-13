@@ -14001,9 +14001,13 @@ The [admission rule](design/foreground-storage-redesign.md#preserve-file-sync-da
 counts the selected successor's net verification cost, including debt
 created by retirement. Unselected work cannot make room for a write.
 
-**Taken — snajpagent, exercise exact reclaim read credit on the private mount.**
-Check one-byte-short refusal and same-descriptor retry with a retained
-snapshot and without one. This is separate from the metadata retirement trial.
+**Private FUSE refuses a reclaim read budget one byte short.**
+With and without a retained snapshot, the selected index and page
+required six reads and 2,504 bytes. One byte less returned `EAGAIN`
+after reading only the index. The selected root and append frontier
+did not move. The same descriptor retried at exact credit, and both
+cold imports verified the overwrite and the retained snapshot's original
+bytes where present. This checks read credit, not metadata retirement.
 
 **Idle turns did not keep mounted reclaim under the trial bound.**
 On a [strict Linux FUSE singleton](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#measure-retirement-turns-under-overwrite-load),

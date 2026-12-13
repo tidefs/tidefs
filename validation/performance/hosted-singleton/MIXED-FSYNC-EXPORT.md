@@ -250,6 +250,19 @@ Ready completion and interrupt run log SHA-256:
 To run that case, use `mounted_reclaim_observes_ready_interrupt_before_selection`
 and a fresh empty scratch directory.
 
+Exact reclaim read credit and one-byte-short run log SHA-256:
+`7d219bd9fad74d223441f499a6d3dc033c4f147062cd198d2ce7875c12b8bd88`.
+Run `mounted_reclaim_credit_exact_fit_and_one_byte_short` and
+`mounted_reclaim_credit_exact_fit_with_retained_snapshot` in separate
+empty scratch directories. In both cases the one-page fixture needed six
+reads and 2,504 bytes for the index, page, and their receipts. One byte
+less read only the index and returned `EAGAIN`, keeping the dirty write,
+selected root, and append frontier unchanged. No worker slot or member
+custody was acquired for that attempt. At exact credit the same
+descriptor completed; fresh read-only and writable imports verified the
+overwrite and, when retained, the snapshot's original contents. This is
+not a bound on ordinary mounted queue size or retirement work.
+
 On the experiment branch, use the same command with
 `mounted_checked_reclaim_page_replays_a_retained_intent_on_retry` and
 an empty scratch directory. The intent run log SHA-256 is

@@ -97,6 +97,12 @@ struct LateInterruptCut {
     proceed: Receiver<()>,
 }
 
+struct ExactReadCredit {
+    credit: ReplacementReadCredit,
+    index_cost: ReplacementReadCredit,
+    one_short: Receiver<()>,
+}
+
 struct ReclaimMount {
     fs: SharedPoolDatasetOwner,
     read_inode: InodeId,
@@ -106,6 +112,7 @@ struct ReclaimMount {
     import: Arc<PoolImportOwner>,
     budget: WorkerBudget,
     lane: PreparationLane<WorkResult>,
+    exact_read_credit: Option<ExactReadCredit>,
     hold_collection: Option<(SyncSender<()>, Receiver<()>)>,
     late_interrupt_cut: Option<LateInterruptCut>,
     collect_after_receive: bool,
@@ -585,13 +592,46 @@ impl Filesystem for ReclaimMount {
         let mut prepared = fs.prepare_mounted_commit(&mut attempt, false).unwrap();
         let checkpoint = capture(fs, &mut prepared).unwrap();
         let live_queue = fs.filesystem.reclaim_queue.lock().unwrap().clone();
-        let mut credit = ReplacementReadCredit {
-            reads: 16,
-            bytes: 32 << 10,
-        };
-        let wave = prepare_bounded_pages(&fs.store, fs.object_keyspace(), &mut credit, 2, 4096)
-            .unwrap()
-            .unwrap();
+        let mut credit = self.exact_read_credit.as_ref().map_or(
+            ReplacementReadCredit {
+                reads: 16,
+                bytes: 32 << 10,
+            },
+            |exact| exact.credit,
+        );
+        let short = self
+            .exact_read_credit
+            .as_ref()
+            .filter(|exact| exact.one_short.try_recv().is_ok());
+        if short.is_some() {
+            credit.bytes -= 1;
+        }
+        let reads_before = fs.store.pool().stats().total_read_ops;
+        let wave =
+            prepare_bounded_pages(&fs.store, fs.object_keyspace(), &mut credit, 2, 4096).unwrap();
+        if let Some(exact) = short {
+            assert!(wave.is_none());
+            assert_eq!(
+                fs.store.pool().stats().total_read_ops - reads_before,
+                exact.index_cost.reads
+            );
+            assert_eq!(
+                credit.bytes,
+                exact.credit.bytes - 1 - exact.index_cost.bytes
+            );
+            let refusal = FileSystemError::Store(tidefs_local_object_store::StoreError::Io {
+                operation: "admit parked reclaim reads",
+                path: fs.store.pool().raw_primary_store().root().to_path_buf(),
+                source: io::Error::from_raw_os_error(libc::EAGAIN),
+            });
+            let refusal = fs.settle_mounted_commit(attempt, Err(refusal)).unwrap_err();
+            self.settled.try_send(Err(refusal)).unwrap();
+            return reply.error(libc::EAGAIN);
+        }
+        if self.exact_read_credit.is_some() {
+            assert_eq!(credit, ReplacementReadCredit::default());
+        }
+        let wave = wave.expect("the mounted fixture funds its full page check");
         let source = fs.store.pool().replacement_read_source().unwrap().unwrap();
         drop(guard);
         let id = Arc::new(());
@@ -675,9 +715,32 @@ fn mounted_reclaim_observes_ready_interrupt_before_selection() {
     mounted_checked_reclaim_page(false, ParkedExit::LateInterrupt);
 }
 
+#[test]
+#[ignore = "requires /dev/fuse, a private mount namespace, and hold-reclaim-page.so"]
+fn mounted_reclaim_credit_exact_fit_and_one_byte_short() {
+    mounted_checked_reclaim_page(
+        false,
+        ParkedExit::ReadCredit {
+            retained_snapshot: false,
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, a private mount namespace, and hold-reclaim-page.so"]
+fn mounted_reclaim_credit_exact_fit_with_retained_snapshot() {
+    mounted_checked_reclaim_page(
+        false,
+        ParkedExit::ReadCredit {
+            retained_snapshot: true,
+        },
+    );
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ParkedExit {
     Saturated,
+    ReadCredit { retained_snapshot: bool },
     LateInterrupt,
     Interrupt,
     Shutdown,
@@ -774,6 +837,13 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
         inode
     });
     fs.sync_all().unwrap();
+    let retained = matches!(
+        exit,
+        ParkedExit::ReadCredit {
+            retained_snapshot: true
+        }
+    )
+    .then(|| fs.create_snapshot("retained").unwrap());
     fs.set_auto_commit(false).unwrap();
     fs.enable_idle_reclaim();
     let keyspace = fs.object_keyspace();
@@ -784,7 +854,7 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
         .unwrap();
     selected.persist(&mut fs.store, keyspace).unwrap();
     *fs.filesystem.reclaim_queue.lock().unwrap() = queue;
-    let reclaim_persistence::PendingQueue::Paged { pages, .. } = selected else {
+    let reclaim_persistence::PendingQueue::Paged { index, pages } = selected else {
         unreachable!()
     };
     let page = fs
@@ -793,6 +863,39 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
         .raw_primary_store()
         .location_of(pages[0].0)
         .unwrap();
+    let (arm_one_short, one_short) = mpsc::sync_channel(1);
+    let exact_read_credit = matches!(exit, ParkedExit::ReadCredit { .. }).then(|| {
+        let (key, _) = fs
+            .store
+            .filesystem_reclaim_index_reference(keyspace.dataset_id())
+            .unwrap();
+        let quote = |key, len| {
+            fs.store
+                .pool()
+                .quote_raw_dependency_read(key, len)
+                .unwrap()
+                .credit()
+        };
+        let index_cost = quote(key, index.len() as u64);
+        let credit = pages.iter().fold(index_cost, |sum, (key, bytes)| {
+            let cost = quote(*key, bytes.len() as u64);
+            ReplacementReadCredit {
+                reads: sum.reads + cost.reads,
+                bytes: sum.bytes + cost.bytes,
+            }
+        });
+        eprintln!(
+            "exact reclaim credit: {} reads, {} bytes; retained snapshot: {}",
+            credit.reads,
+            credit.bytes,
+            retained.is_some()
+        );
+        ExactReadCredit {
+            credit,
+            index_cost,
+            one_short,
+        }
+    });
     let before = fs.store.pool().raw_canonical_selection().unwrap();
     let intent = intent.map(|inode| {
         let version = fs.filesystem.state.inodes[&inode].data_version;
@@ -868,6 +971,7 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
         import: Arc::clone(&import),
         budget: budget.clone(),
         lane,
+        exact_read_credit,
         hold_collection: Some((delivered, proceed)),
         late_interrupt_cut: (exit == ParkedExit::LateInterrupt).then_some(LateInterruptCut {
             armed,
@@ -988,6 +1092,32 @@ fn mounted_checked_reclaim_page(with_intent: bool, exit: ParkedExit) {
         check_restored(&fs);
     }
     eprintln!("reclaim checksum refused with EIO; predecessor and dirty overwrite retained");
+
+    if matches!(exit, ParkedExit::ReadCredit { .. }) {
+        let frontier = fs.borrow().store.pool().raw_member_next_records();
+        arm_one_short.send(()).unwrap();
+        assert_eq!(
+            nix::unistd::fsync(sync.as_raw_fd()),
+            Err(nix::errno::Errno::EAGAIN)
+        );
+        assert!(
+            matches!(selected.recv_timeout(WAIT).unwrap(), Err(FileSystemError::Store(tidefs_local_object_store::StoreError::Io { source, .. })) if source.raw_os_error() == Some(libc::EAGAIN))
+        );
+        assert!(budget.try_reserve(1).is_some());
+        assert_custody(false);
+        let fs = fs.borrow();
+        assert_eq!(fs.store.pool().raw_canonical_selection(), Some(before));
+        assert_eq!(fs.store.pool().raw_member_next_records(), frontier);
+        assert_eq!(
+            fs.filesystem.reclaim_queue.lock().unwrap().entries(),
+            held_queue
+        );
+        assert!(fs.inode_has_pending_sync_work(sync_inode));
+        assert!(!fs.mutation_requires_reopen());
+        eprintln!(
+            "one-byte-short fsync only read the index; predecessor and dirty overwrite retained"
+        );
+    }
 
     let alias = std::fs::OpenOptions::new()
         .write(true)
@@ -1169,7 +1299,10 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
     assert!(matches!(closed.try_recv(), Err(mpsc::TryRecvError::Empty)));
     assert!(budget.try_reserve(1).is_none());
     assert_custody(true);
-    let saturated = matches!(exit, ParkedExit::Saturated | ParkedExit::LateInterrupt);
+    let saturated = matches!(
+        exit,
+        ParkedExit::Saturated | ParkedExit::LateInterrupt | ParkedExit::ReadCredit { .. }
+    );
     let expected_errno = if saturated {
         pthread_kill(sync_task.as_pthread_t(), Signal::SIGUSR1).unwrap();
         assert!(matches!(
@@ -1323,6 +1456,20 @@ assert libc.munmap(page, 4096) == 0, c.get_errno()
         assert_eq!(&cold.read_file("/read").unwrap(), &data);
         assert_eq!(cold.read_file("/sync").unwrap(), NEW);
         assert_eq!(cold.read_file("/sync-alias").unwrap(), NEW);
+        if let Some(snapshot) = &retained {
+            assert_eq!(
+                cold.verify_retained_snapshot("retained")
+                    .unwrap()
+                    .source_root,
+                snapshot.source_root
+            );
+            assert_eq!(
+                cold.extract_snapshot_file_from_open_pool("retained", "/sync")
+                    .unwrap(),
+                OLD
+            );
+        }
+
         if with_intent {
             assert_eq!(cold.read_file("/intent").unwrap(), INTENT_NEW);
             assert!(cold.filesystem.intent_log.is_empty());
