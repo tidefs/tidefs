@@ -493,6 +493,13 @@ begins. Check fencing and exact acknowledged data after recovery, not
 survival of unsynced writes. The separate mirror file path is a control, not
 evidence that it used combined file preparation.
 
+- **Pool roster admission:** extend the [removal ambiguity check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#bind-every-selected-key-to-one-physical-member)
+  to creation, writable import, add and replacement before mutation. Use
+  two different device GUIDs with equal first eight bytes. Try a one-copy
+  write with only one affordable tail, then reverse candidate order. Require
+  refusal before any member changes. Repeat with a missing member and a
+  replacement. Check strict read-only access by full GUID, rejection of a
+  wrong suffix, and ordinary file sync and volume FLUSH on a valid roster.
 - **A mounted owner now recovers the same interrupted reservation as ublk.**
   The access probe and service use the members verified at import. Only a
   complete mirror with the same selected root and a proven marker-only
@@ -729,9 +736,11 @@ evidence that it used combined file preparation.
    in the [planner](../crates/tidefs-placement-planner/src/lib.rs). Replace
    the per-request ring and domain-reuse pass for these decisions. Keep
    reads of committed objects and replay independent of current ranking.
-   - **Taken — session six:** trace device identity and failure-domain
-     evidence from the planner through receipt creation and reopen. Specify
-     how to handle ambiguous targets. Design and model only.
+   - **Membership and planner:** [bind failure domains](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#bind-every-selected-key-to-one-physical-member)
+     from the admitted topology. Put two racks at one site, then move one
+     to a different site. Exercise a strict two-site mirror with missing
+     site evidence, a stale roster slot and a valid new mapping. Verify
+     both ordered receipts and the surviving file and volume after loss.
    - **Pool and planner:** [refresh changed paths](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#refresh-only-the-paths-a-debit-changes)
      between objects in one batch. Spend one of two equal tails under a
      rack cap of one. Require the other disk, then refusal, then reuse after

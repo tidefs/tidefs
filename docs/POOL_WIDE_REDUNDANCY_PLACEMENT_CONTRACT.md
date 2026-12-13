@@ -337,6 +337,64 @@ meets the policy and preserves every retained view before changing locators.
 Read-only inspection never repairs. Quorum without placement, or surviving
 bytes without current serving authority, cannot authorize a writer.
 
+### Bind every selected key to one physical member
+
+At `3edbe93a9` the [local Pool](../crates/tidefs-local-object-store/src/pool/mod.rs)
+projects the first eight bytes of each 16-byte device GUID to a planner ID.
+Consider two distinct GUIDs with the same prefix. Even a **one-copy**
+decision can be ambiguous. [Replay receipt creation](../crates/tidefs-placement-planner/src/lib.rs)
+finds the first matching device. `receipt_from_decision` collects a map by
+that ID, losing one of the two indices. A check for duplicate keys *within*
+the receipt cannot detect this. The removal path already rejects ambiguous
+IDs across the roster. This is a source finding, not an observed miswrite.
+
+**Current format.** Make the Pool check the same invariant once when it
+admits a roster for mutation. Check full GUIDs, distinct backing identities
+and one-to-one replay IDs separately. Include missing members from the
+durable roster and both sides of any replacement that can still be named
+in the same lookup. Check the prospective set before initializing a new
+member, writing a lifecycle marker or opening for writes. Retry a generated
+collision within a bound before persisting the ID. Never regenerate an
+existing identity. Ambiguity is a topology error, not insufficient space.
+
+Keep the checked mapping with the pinned roster. For small sets compare
+the pairs directly. At scale build a sorted `(key, member)` array and check
+adjacent keys in `O(n log n)` total time and `O(n)` space. Resolve a target
+in `O(log n)` or carry a checked roster slot through both receipt builders.
+Require the exact eligible member and incarnation at that slot in this
+revision. No fallback to a different candidate, even one with the same key.
+Do not rebuild the map per object. For a larger distributed roster, use
+slots scoped to an authenticated roster or subtree revision, not globally
+unique GUID prefixes across all sites. Preserve the full identity in the
+durable binding. A slot alone cannot survive an epoch change.
+
+**Reopen.** Resolve existing locators by full GUID, never by prefix or
+current rank. Verify the replay projection against that same ordered target,
+including its role, shard and epoch. Preserve strict read-only access where
+the original receipt and held member still establish the binding. Never
+infer uniqueness from the surviving subset. The [native singleton reader](../kmod/src/ordinary/placement.rs)
+already checks the full held GUID as well as the replay prefix. Retain both
+checks in lockstep with the [writer](../kmod/src/ordinary/publish.rs).
+
+**Failure domains.** A compact domain key has a different rule. Two disks
+in the same real domain must share a key. Otherwise two racks at one site
+could satisfy a two-site mirror. For exact feasibility require the converse
+too: do not merge distinct sites. `DeviceHealthCapacity::failure_domain_key`
+uses the rack for a datacenter and [node placement](../crates/tidefs-placement-planner/src/node_placement.rs)
+can substitute a rack or node for missing evidence. Neither establishes
+site separation. Keep local placement device-only. In the cluster, use the
+verified mapping at the requested level. Unknown membership cannot prove
+separation or a permanent shortage. Check actual domains again before
+admission and report current exposure separately from the original promise.
+
+[TargetIdentity.v](../proofs/local-root/TargetIdentity.v) proves that a
+key-only resolver for every distinct member exists exactly when the keys
+are unique. Under that condition reordering the lookup table preserves the
+ordered targets. `preserves_separation` checks strict separation when keys
+never split a real domain. `exact_partition` also rules out false refusals
+when they never merge domains either. Both assume verified identities and
+complete domain facts within one view, not proof of physical independence.
+
 ### Group writes without changing their targets
 
 At `ede500d6d` the [shared checkpoint](../crates/tidefs-local-object-store/src/pool/mod.rs)
