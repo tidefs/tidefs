@@ -776,11 +776,16 @@ old blocks, synced and read back a third, and returned its grant. Recovery
 still needs the original, valid writer credential and matching CLI and voter
 builds. See [the operator procedure](CLUSTERED_BLOCK_OPERATIONS.md#cancel-an-abandoned-writer-ticket).
 
-**Taken — session nine, recover a pending clustered block ticket after writer certificate expiry:**
-Allow `volume-status` and exact `volume-cancel-writer-ticket` with a current
-same-key reissue of the original enrolled writer leaf, without modifying the
-sealed roster or permitting attachment, acquisition, or retirement. Verify
-stopped-writer recovery and refusal across independent installed Linux kernels.
+**Delivered — session nine, recover a pending clustered block ticket after writer certificate expiry.**
+`volume-status` and exact `volume-cancel-writer-ticket` accept a current
+same-key leaf from the original CA. The sealed roster stays unchanged, and
+the reissue cannot acquire a grant or retire the holder. In the installed
+Linux ublk test, all three voters reopened their original journals after
+expiry. The stopped writer found and cancelled its exact ticket without its
+old log or a device. A minority, the expired leaf and mismatched identities
+were refused. A distinct writer read the old blocks, synced and read back a
+third, and returned its grant. The existing expired-writer drained return
+also passed on the same binary. See [the operator procedure](CLUSTERED_BLOCK_OPERATIONS.md#cancel-an-abandoned-writer-ticket).
 
 ### Shared storage implementation
 
