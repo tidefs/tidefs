@@ -509,6 +509,14 @@ struct Walk<'a> {
     retained: &'a mut Retained,
     defer_data: bool,
 }
+
+// Only an inode read can consume the mark as a verification checklist.
+// An allocator always receives the full set of retained placements.
+enum WalkGoal<'a> {
+    Mark(CatalogUse, &'a mut Retained),
+    Inode(filesystem_binding::InodeRead<'a>),
+}
+
 // Only an exact full-placement hit can skip the verification of local data.
 fn reuse_retained_slot(
     generation: NonZeroU64,
@@ -676,10 +684,23 @@ impl MemberReader {
         // A retained mark is output only. Never reuse an earlier walk's
         // frame verifications, even when both descriptors have the same tip.
         *retained = Retained::default();
-        // Cold recovery can obtain bytes from the redo copies. Keep its exact
-        // per-frame transport; only a settled replayable owner uses spans.
-        let defer_data =
-            self.layout.format == crate::MemberFormat::Replayable && !self.replay_frames;
+        self.walk_for(scanned, WalkGoal::Mark(usage, retained))
+    }
+
+    fn walk_for(
+        &self,
+        scanned: &crate::root::RetainedRoots,
+        goal: WalkGoal<'_>,
+    ) -> Result<(PoolView<'_>, Retirements), Error> {
+        let mut retained = Retained::default();
+        let (usage, defer_data) = match &goal {
+            // Only a settled replayable owner can verify data in spans.
+            WalkGoal::Mark(usage, _) => (
+                *usage,
+                self.layout.format == crate::MemberFormat::Replayable && !self.replay_frames,
+            ),
+            WalkGoal::Inode(_) => (CatalogUse::VerifyFilesystemBinding, true),
+        };
         let mut retired = Retirements::new();
         let mut frontier = LABEL_AREA_BYTES;
         let mut previous = BTreeSet::new();
@@ -696,7 +717,7 @@ impl MemberReader {
                 previous_frontier: frontier,
                 seen: BTreeSet::new(),
                 generation: root.stamp.generation,
-                retained,
+                retained: &mut retained,
                 defer_data,
             };
             let (catalog, mut records, bytes) = walk.catalog(root, usage)?;
@@ -752,8 +773,14 @@ impl MemberReader {
             });
         }
         let view = view.ok_or(Error::NoPublishedRoot)?;
-        if defer_data {
-            retained.verify_frames(self, true)?;
+        match goal {
+            WalkGoal::Mark(_, output) => {
+                if defer_data {
+                    retained.verify_frames(self, true)?;
+                }
+                *output = retained;
+            }
+            WalkGoal::Inode(read) => read.verify(&view, retained)?,
         }
         Ok((view, retired))
     }

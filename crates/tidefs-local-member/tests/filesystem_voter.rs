@@ -39,9 +39,10 @@ fn verified(path: &Path) -> [u8; 32] {
 }
 
 #[test]
-fn inode_range_requires_the_entire_selected_filesystem() {
+fn inode_range_requires_all_retained_data() {
     use std::num::NonZeroU64;
     use tidefs_canonical_frame::FrameError;
+    use tidefs_local_member::FileEdit;
 
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("voter");
@@ -54,7 +55,7 @@ fn inode_range_requires_the_entire_selected_filesystem() {
         journal: JOURNAL,
     };
     LocalPool::bind_filesystem(&path, ID, FS, 1, seed, || Ok(((), JOURNAL))).unwrap();
-    let voter = FilesystemVoterMember::open(&path, ID, binding, |_| {
+    let mut voter = FilesystemVoterMember::open(&path, ID, binding, |_| {
         Ok(FilesystemApplyCursor::from_seed(seed))
     })
     .unwrap();
@@ -81,14 +82,47 @@ fn inode_range_requires_the_entire_selected_filesystem() {
     let at = matches.position(|w| w == b"displaced file").unwrap();
     assert!(!matches.any(|w| w == b"displaced file"));
     let disk = fs::OpenOptions::new().write(true).open(&path).unwrap();
-    disk.write_all_at(b"!", at as u64).unwrap();
-    disk.sync_all().unwrap();
-    for inode in [file.inode, missing] {
-        assert!(matches!(
-            voter.read_inode(inode, 0, 1),
-            Err(Error::Frame(FrameError::DigestMismatch))
-        ));
-    }
+    let check_damage = |voter: &FilesystemVoterMember| {
+        disk.write_all_at(b"!", at as u64).unwrap();
+        disk.sync_all().unwrap();
+        for inode in [file.inode, sibling.inode, missing] {
+            assert!(matches!(
+                voter.read_inode(inode, 0, 1),
+                Err(Error::Frame(FrameError::DigestMismatch))
+            ));
+        }
+        disk.write_all_at(&bytes[at..at + 1], at as u64).unwrap();
+        disk.sync_all().unwrap();
+    };
+    check_damage(&voter);
+
+    // Commit another version of this inode, then damage the old frame
+    // again. Only the predecessor needs it now, but it must still veto.
+    let edit = FileEdit::Write {
+        offset: 0,
+        bytes: b"X",
+    };
+    let (after, demand) = voter.plan_committed_file_edit(sibling.inode, edit).unwrap();
+    voter.check_edit_space(demand).unwrap();
+    let stamp = FilesystemRenameStamp {
+        index: 1,
+        term: 1,
+        entry: [8; 32],
+        before: seed,
+        after,
+    };
+    voter
+        .apply_committed_file_edit(stamp, sibling.inode, edit)
+        .unwrap();
+    assert_eq!(
+        voter.read_inode(sibling.inode, 0, 1).unwrap().unwrap().1,
+        b"X"
+    );
+    check_damage(&voter);
+    assert_eq!(
+        voter.read_inode(sibling.inode, 0, 1).unwrap().unwrap().1,
+        b"X"
+    );
 }
 
 #[test]

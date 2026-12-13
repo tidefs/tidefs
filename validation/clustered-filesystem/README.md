@@ -362,6 +362,28 @@ establish a consistent speedup.
 | Original | 185.9–324.7 | 2.964–3.833 | 3.176–10.053 |
 | Range from verification | 197.0–352.4 | 2.647–3.508 | 3.506–10.521 |
 
+#### Cost of unrelated files
+
+Add `--read-siblings 13` to either read measurement to fill the names
+leaf. Each sibling repeats a different byte 4,032 times. The next holder
+checks all sibling contents after the overwrite and cold restart.
+
+On one Linux VM, [splitting the retained data checks](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#check-each-retained-payload-once)
+reduced the cost of each extra file from two member reads to one. The
+table shows member calls and bytes per 442-byte application read, based
+on 64 reads of the same file at each directory size.
+
+| Other files | `tidefs/tidefs@cd40b38ac` | Split verification |
+| ---: | ---: | ---: |
+| 0 | 16 calls, 72 KiB | 15 calls, 68 KiB |
+| 6 | 28 calls, 120 KiB | 21 calls, 92 KiB |
+| 13 | 42 calls, 176 KiB | 28 calls, 120 KiB |
+
+With 13 siblings, three pairs of untraced debug runs reached 75.5–283.5
+reads/s before the change and 79.7–313.9 after it. Each run measured 512
+reads. The p95 ranged from 3.705 to 36.750 ms before and 3.363 to
+38.135 ms after. These runs don’t establish a latency improvement.
+
 ### Low-capacity FUSE
 
 Run `voter.py --mounted --exhaust-overwrite` for the low-capacity FUSE

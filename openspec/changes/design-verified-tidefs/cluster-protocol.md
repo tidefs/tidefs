@@ -139,6 +139,34 @@ member calls do not establish lower latency: a quorum round trip and a
 scan of the whole bounded namespace still precede each reply. A larger
 namespace needs a different verification unit, not a longer-lived cache.
 
+### Check each retained payload once
+
+At `tidefs/tidefs@cd40b38ac`, reading a 442-byte file on a clustered
+mount cost 16 member reads when the file was alone and 42 with 13 other
+files. Each additional inode cost two 4 KiB reads. The retained-root walk
+verified its frame, then the logical-root check verified it again.
+
+For a voter inode request, keep placement checks in the walk but defer
+payload verification until the walk has identified the selected table.
+The table alone is insufficient: an overwrite can leave a different
+frame for the same inode in the preceding root. Use the existing map of
+retained placements as a checklist private to this read. After the
+logical-root check, remove only the exact placements that fed the hash.
+Verify every remaining data frame before returning a hit or miss. No
+partial result may reach a caller or supply an allocator mark. Other
+walks keep their existing verification and allocation rules.
+
+This changes neither the storage format nor the peer protocol. It avoids
+a second pass over selected bytes without caching file contents or
+trusting a previous observation. A failure at either stage must refuse
+the read. Check damage in the selected and preceding versions and loss
+of quorum. Reject the design if each additional unrelated file still
+costs two reads or if handback changes its contents. Compare untraced
+latencies separately. This still reads data proportional to the retained
+namespace, including on slow storage. The same quorum and serial owner
+still limit concurrency. Extending beyond this bounded profile would
+require a different authentication and recovery contract.
+
 ### Truncate to the current length
 
 At `tidefs/tidefs@ba4604aab`, the clustered FUSE adapter checked the

@@ -133,6 +133,8 @@ def main():
                    help='measure durable overwrites of one range, then verify cold handback')
     p.add_argument('--measure-read', choices=('time', 'trace'),
                    help='time retained reads or count member reads before --overwrite')
+    p.add_argument('--read-siblings', type=int, choices=range(14), default=0,
+                   help='seed up to 13 unrelated files for --measure-read')
     p.add_argument('--exhaust-overwrite', action='store_true', help='fill the append carrier through Linux pwrite')
     p.add_argument('--exhaust-reply-cut', action='store_true', help='also lose the first capacity refusal reply')
     p.add_argument('--small-follower', action='store_true',
@@ -198,6 +200,8 @@ def main():
     if args.measure_read and (not args.overwrite or cut_leader or args.reply_cut or args.observe_stream
                               or args.mount_refused or args.interrupt_waiter):
         p.error('--measure-read requires a plain mounted overwrite')
+    if args.read_siblings and not args.measure_read:
+        p.error('--read-siblings requires --measure-read')
     if args.lose_slot_one and not cut_leader:
         p.error('--lose-slot-one requires a leader loss scenario')
     if cut_leader and (not args.overwrite or args.reply_cut or args.observe_stream
@@ -237,6 +241,7 @@ def main():
 
     protected = 104 if timed or args.journal_cut else 7
     writes = protected - args.one_short
+    siblings = {f'sibling-{n:02}': bytes([n + 1]) * 4032 for n in range(args.read_siblings)}
 
     def enroll(i, slot):
         if (args.exhaust_overwrite and (not args.small_follower or i == 2)) or (args.cold_takeover and i == 2):
@@ -258,6 +263,8 @@ def main():
             lab.init(i)
         with lab.mounted(i) as mount:
             durable(mount / 'source', b'' if args.reclaim_peak else DATA)
+            for name, contents in siblings.items():
+                durable(mount / name, contents)
             if args.rename_preflight:
                 os.link(mount / 'source', mount / 'alias')
                 durable(mount / 'occupied', b'independent inode')
@@ -1324,6 +1331,7 @@ def main():
             ino = os.fstat(opened.fileno()).st_ino
             require(opened.read() == DATA, 'initial clustered read mismatch')
             if args.measure_read:
+                print(f'measuring source with {len(siblings)} sibling files', flush=True)
                 measure_read(opened.fileno(), traces.values())
             if streams is not None:
                 # More observations than fit into one connection must rotate
@@ -1605,6 +1613,8 @@ def main():
         mount2, client2, log2 = start_mount(2)
         mounted.append((mount2, client2, log2))
         require((mount2 / dest).read_bytes() == expected, 'returned grant did not hand off selected namespace')
+        for name, contents in siblings.items():
+            require((mount2 / name).read_bytes() == contents, f'handback changed {name}')
         if args.rename_preflight:
             require((mount2 / 'alias').stat().st_ino == (mount2 / dest).stat().st_ino
                     and (mount2 / 'occupied').read_bytes() == b'independent inode',

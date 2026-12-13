@@ -64,6 +64,41 @@ Proof.
 Qed.
 End InodeRange.
 
+(* Placements include the full frame reference and allocation identity.
+   SharedFrame.occupied_exact rejects conflicting uses of one offset.
+   Each mark belongs to this request alone. The hash pass authenticates
+   the selected placements; the remainder can include older versions. *)
+Section RetainedData.
+Context {Placement : Type}.
+Variable eq_place : forall p q : Placement, {p = q} + {p <> q}.
+Variable fresh : Placement -> bool.
+Definition remaining (marked selected : list Placement) :=
+  filter (fun p => if in_dec eq_place p selected then false else true) marked.
+
+Theorem split_verification_exact marked selected :
+  incl selected marked ->
+  (forallb fresh selected && forallb fresh (remaining marked selected)) = true <->
+  forallb fresh marked = true.
+Proof.
+  intro H. rewrite andb_true_iff. repeat rewrite forallb_forall.
+  unfold remaining. split.
+  - intros [S R] p Hp. destruct (in_dec eq_place p selected) as [Hin|Hout].
+    + now apply S.
+    + apply R. apply filter_In. split; [assumption|].
+      destruct (in_dec eq_place p selected); congruence.
+  - intro M. split.
+    + intros p Hp. apply M. now apply H.
+    + intros p Hp. apply filter_In in Hp. apply M. tauto.
+Qed.
+
+Theorem no_second_selected_read marked selected p :
+  In p selected -> ~ In p (remaining marked selected).
+Proof.
+  intros Hin Hp. unfold remaining in Hp. apply filter_In in Hp as [_ F].
+  destruct (in_dec eq_place p selected); congruence.
+Qed.
+End RetainedData.
+
 (* Share storage only after a fresh, successful observation. *)
 Section DirectoryCapture.
 Context {Rows : Type} (eq_rows : forall a b : Rows, {a = b} + {a <> b}).

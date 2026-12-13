@@ -15,6 +15,7 @@ set -- "$@" size_fence_lift_requires_unchanged_root pending_no_space_clears_size
 set -- "$@" first_write_failure_sticks write_report_pending_exact
 set -- "$@" overwrite_requires_fresh_inode
 set -- "$@" verified_range_matches_lookup failed_frame_discards_range
+set -- "$@" split_verification_exact no_second_selected_read
 set -- "$@" resize_skip_exact changed_length_needs_resize
 set -- "$@" filesystem_repeat_gap
 set -- "$@" sync_recheck_bounded sync_recheck_needs_pair sync_recheck_never_resolves_edit

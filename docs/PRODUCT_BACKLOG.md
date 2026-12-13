@@ -40579,11 +40579,12 @@ A damaged sibling still blocked a read or a verified miss. The timed
 runs overlapped. Each request still requires a fresh majority and a
 scan of the bounded namespace.
 
-**Taken — session 6952, cost of unrelated files on clustered FUSE reads.**
-Measure what one open file costs as the verified namespace grows. Check
-whether the retained walk and logical root can verify each payload once
-per call. Scope: `tidefs-local-member`, the clustered read model and
-`validation/clustered-filesystem`. Preserve damage and minority refusal.
+**Clustered FUSE checks each retained payload once per inode read.**
+The voter [verifies selected and predecessor-only data separately](../openspec/changes/design-verified-tidefs/cluster-protocol.md#check-each-retained-payload-once).
+With 13 unrelated files, the [mounted read trial](../validation/clustered-filesystem/README.md#cost-of-unrelated-files)
+needed 28 member reads instead of 42. Damage to either version of a
+sibling still prevented a reply. Each extra file still costs a full
+frame read, and the timing ranges overlap.
 
 **Clustered directory confirmation cost.** In two Linux trace runs on
 `experiment/quorum-fuse-directory-attribution` (`tidefs/tidefs@74868fa44`),

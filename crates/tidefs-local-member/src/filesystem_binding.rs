@@ -337,6 +337,31 @@ pub struct FilesystemVoterMember {
     selected: Enrollment,
 }
 
+pub(super) struct InodeRead<'a> {
+    selected: &'a Enrollment,
+    inode: NonZeroU64,
+    offset: u64,
+    size: u32,
+    reply: &'a mut Option<(NamedFile, Vec<u8>)>,
+}
+
+impl InodeRead<'_> {
+    pub(super) fn verify(self, view: &PoolView<'_>, retained: Retained) -> Result<(), Error> {
+        if view.filesystem_binding.as_ref() != Some(self.selected) {
+            return Err(Error::FilesystemBindingMismatch);
+        }
+        *self.reply = view.voter_inode(
+            self.selected.binding.dataset,
+            self.selected.cursor.root(),
+            self.inode,
+            self.offset,
+            self.size,
+            retained,
+        )?;
+        Ok(())
+    }
+}
+
 enum FilesystemOwner {
     // Selected graph size from this same verified walk. Takeover keeps
     // its leaves and can add one allocator to the two retained views.
@@ -760,21 +785,19 @@ impl FilesystemVoterMember {
         offset: u64,
         size: u32,
     ) -> Result<Option<(NamedFile, Vec<u8>)>, Error> {
-        // Use the namespace decoded by this walk, never an earlier view.
-        // The inode read checks the logical root while selecting its range.
-        let (_, view, _) = self
-            .reader()?
-            .inspect_catalog(0.into(), CatalogUse::VerifyFilesystemBinding)?;
-        if view.filesystem_binding != Some(self.selected) {
-            return Err(Error::FilesystemBindingMismatch);
-        }
-        view.voter_inode(
-            self.selected.binding.dataset,
-            self.selected.cursor.root(),
-            inode,
-            offset,
-            size,
-        )
+        let reader = self.reader()?;
+        let mut reply = None;
+        reader.walk_for(
+            &reader.retained_roots(0)?,
+            WalkGoal::Inode(InodeRead {
+                selected: &self.selected,
+                inode,
+                offset,
+                size,
+                reply: &mut reply,
+            }),
+        )?;
+        Ok(reply)
     }
 
     pub fn read(&self, name: &[u8]) -> Result<Vec<u8>, Error> {

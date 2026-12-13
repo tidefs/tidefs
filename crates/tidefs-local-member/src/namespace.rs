@@ -575,6 +575,7 @@ impl PoolView<'_> {
         inode: NonZeroU64,
         offset: u64,
         size: u32,
+        mut retained: Retained,
     ) -> Result<Option<(NamedFile, Vec<u8>)>, Error> {
         let fs = fs(&self.catalog, id)?;
         let mut reply = None;
@@ -593,6 +594,18 @@ impl PoolView<'_> {
         // Neither the captured bytes nor a miss can escape a failed scan.
         if root != expected {
             return Err(Error::FilesystemBindingMismatch);
+        }
+        // The hash verified exactly these placements. A preceding root
+        // can still name a different data frame for the same inode.
+        for p in fs.inodes.values() {
+            if retained.places.remove(&p.offset) != Some(*p) {
+                return Err(Error::InvalidAllocation);
+            }
+        }
+        for p in retained.places.values() {
+            if p.frame.key.kind == Kind::Data {
+                self.reader.verify_frame(p)?;
+            }
         }
         Ok(reply)
     }
