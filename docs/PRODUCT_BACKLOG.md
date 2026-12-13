@@ -24876,11 +24876,13 @@ wrong key leaves neither a destination nor an import claim. A valid export
 still creates the directory, serves the retained bytes read-only, and leaves
 the member unchanged. Other mount commands are unchanged.
 
-**Taken — snajpagent 326b, explicit exported members for FUSE snapshot export.**
-Open the retained root snapshot with `snapshot export POOL@SNAP MOUNT
---devices MEMBER...` without a development store directory. Verify the exact
-exported mirror claim, read-only snapshot bytes, and refusal of incomplete
-membership. Keep the existing `--store` route; no live-owner expansion.
+**FUSE snapshot export accepts an explicit exported Pool roster.** On Linux,
+`snapshot export POOL@SNAP MOUNT --devices MEMBER...` mounted a retained root
+snapshot from a complete two-member mirror. The mount served the saved bytes
+read-only and kept the exact import claim until unmount without writing
+either member. An incomplete roster, a wrong key, or a missing snapshot
+left no mount directory or claim. The legacy singleton `--store` test also
+passed. This does not add live-owner or named-filesystem snapshot mounts.
 
 **Linux ublk can verify hard inode ceilings for auxiliary packs.**
 `--pack-quota-max-inodes PROJECT_INODES:GROUP_INODES` extends the existing

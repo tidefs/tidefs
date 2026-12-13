@@ -734,6 +734,12 @@ exported, pass `--devices MEMBER...` to inspect it without activating it.
 For a filesystem snapshot, provide the same root authentication key used to
 mount the filesystem.
 
+On Linux, mount a retained snapshot of an exported Pool's root filesystem
+with `tidefsctl snapshot export tank@backup /mnt/backup --devices MEMBER...`.
+Supply the complete member roster and the Pool's root authentication key.
+Use `umount /mnt/backup` to end the read-only session and release the import
+claim. The Pool cannot be imported by another process during the session.
+
 `tidefsctl device get tank <member-guid> all` reads the existing observations
 for that member through the live owner. Use `device status` to find the GUID
 or exact runtime path. `compression.bytes_in` and `compression.bytes_out`
