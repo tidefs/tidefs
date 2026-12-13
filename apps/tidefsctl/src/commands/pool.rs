@@ -710,6 +710,12 @@ fn handle_pool_create(
     };
     use tidefs_pool_import::create::{PoolCreateConfig, PoolCreator};
 
+    if !encrypt_pool && encryption_envelope.is_some() {
+        eprintln!(
+            "tidefsctl pool create: --encryption-envelope requires --feature-flags encryption"
+        );
+        process::exit(1);
+    }
     if encrypt_pool && automatic_mount.is_some() {
         eprintln!(
             "tidefsctl pool create: {}; use --no-mount to prepare an exported encrypted Pool",

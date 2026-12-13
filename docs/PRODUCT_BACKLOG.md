@@ -16669,10 +16669,12 @@ the full member digest and the original envelope, and creates no second
 envelope. Fresh encrypted creation, plaintext retry, and internal same-key
 bootstrap still pass. This does not add an operator resume path.
 
-**Taken — snajpagent ba0690, envelope without encryption.** Refuse
-`pool create --encryption-envelope` without explicit encryption before
-creating or zeroing a plaintext member. Preserve valid plaintext and
-exported encrypted creation.
+**An envelope path requires explicit encryption.** The previous
+`pool create --encryption-envelope` command could zero a member and
+create a plaintext Pool. Linux tests now verify refusal before any
+member change with `--no-mount` or an explicit mountpoint, even with
+`--zero`. No envelope or mount directory is created. Valid plaintext
+and exported encrypted creation are unchanged.
 
 Mounted reads and scrub now size their decoded chunk buffer from the verified
 manifest length. Zstd must end cleanly without producing an extra byte;

@@ -64,6 +64,17 @@ Proof. reflexivity. Qed.
 Print Assumptions encrypted_auto_mount_refuses_before_create.
 Print Assumptions encrypted_exported_create_does_not_require_mount_support.
 
+Definition admit_create_options requested available encrypted envelope :=
+  if Bool.eqb encrypted envelope then admit_with_encryption requested available encrypted
+  else Refuse.
+
+Theorem envelope_without_encryption_has_no_create_effects requested available mount_started members_written :
+  next (admit_create_options requested available false true) mount_started members_written ->
+  mount_started = false /\ members_written = false.
+Proof. simpl; intros H; inversion H; auto. Qed.
+
+Print Assumptions envelope_without_encryption_has_no_create_effects.
+
 (* An exclusive envelope create is attempted after read-only member
    admission. Both envelope syncs must pass before any member write. *)
 Definition encrypted_member_writes preflight vacant file_synced dir_synced :=

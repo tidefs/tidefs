@@ -48,6 +48,42 @@ fn digest(path: &Path) -> blake3::Hash {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn pool_create_refuses_an_envelope_without_encryption() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("member.img");
+    let envelope = dir.path().join("key.envelope");
+    let mount = dir.path().join("mount");
+    let _member = member(&path);
+    let before = digest(&path);
+
+    for offline in [true, false] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        command
+            .env("TIDEFS_ROOT_AUTHENTICATION_KEY_HEX", "42".repeat(32))
+            .args(["pool", "create", "envelope-only", "--file-devices", "--zero"])
+            .arg("--encryption-envelope")
+            .arg(&envelope);
+        if offline {
+            command.arg("--no-mount");
+        } else {
+            command.arg("--mountpoint").arg(&mount);
+        }
+        let refused = command.arg("--devices").arg(&path).output().unwrap();
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr)
+                .contains("--encryption-envelope requires --feature-flags encryption"),
+            "{refused:?}"
+        );
+        assert_eq!(digest(&path), before);
+        assert!(!envelope.exists());
+        assert!(!mount.exists());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn pool_encryption_requires_an_exact_feature_flag() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("member.img");
