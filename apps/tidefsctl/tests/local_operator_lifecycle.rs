@@ -4775,6 +4775,40 @@ fn offline_volume_clone_mutations_admit_the_target_before_writes() {
 }
 
 #[test]
+fn volume_resize_preserves_json_after_size_conversion_refusal() {
+    let work = tempfile::tempdir().unwrap();
+    let member = work.path().join("member.img");
+    fs::write(&member, b"volume resize must not touch the member").unwrap();
+    let resize = |size| {
+        let mut command = ctl();
+        command
+            .args(["volume", "resize", "qa/vol", "--size", size, "--devices"])
+            .arg(&member)
+            .args(["--units", "raw"]);
+        command
+    };
+    for (size, reason) in [
+        ("3G", "a short size suffix needs --units binary or decimal"),
+        ("0.1KiB", "size must resolve to a whole number of bytes"),
+        ("16EiB", "byte size overflows u64"),
+    ] {
+        let output = resize(size).arg("--json").output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        assert_eq!(report["command"], "volume resize", "{report}");
+        assert_eq!(report["operation"], "resize", "{report}");
+        assert!(report["error"].as_str().unwrap().starts_with(&format!("invalid --size: {reason}")), "{report}");
+    }
+    let text = resize("3G").output().unwrap();
+    assert_eq!(text.status.code(), Some(2), "{text:?}");
+    assert!(text.stdout.is_empty(), "{text:?}");
+    assert!(String::from_utf8_lossy(&text.stderr).contains("a short size suffix needs"), "{text:?}");
+    assert_eq!(fs::read(&member).unwrap(), b"volume resize must not touch the member");
+}
+
+#[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn offline_volume_resize_rejects_invalid_targets_before_writing() {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags};

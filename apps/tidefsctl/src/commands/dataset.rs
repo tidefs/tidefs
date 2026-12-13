@@ -1758,7 +1758,13 @@ fn handle_list(args: DatasetListArgs, object_type: Option<DatasetTypeArg>) {
 
 fn handle_resize(args: DatasetResizeArgs) {
     let command = "volume resize";
-    let size = crate::output::size_or_exit("--size", args.size);
+    let size = if args.json {
+        args.size.resolve(crate::output::units()).unwrap_or_else(|error| {
+            exit_dataset_error(command, format!("invalid --size: {error}"), true)
+        })
+    } else {
+        crate::output::size_or_exit("--size", args.size)
+    };
     let _guard = super::authz::require_local_only("volume resize");
     let target = parse_target_or_exit(&args.target, command, args.json, DatasetTypeArg::Volume);
     if target.dataset == "root" {
