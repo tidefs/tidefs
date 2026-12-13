@@ -33092,6 +33092,17 @@ cuts, not physical power-loss tests or an equal-durability throughput
 result. Evidence SHA-256:
 `c250206ff07e01c4c3865a9c38c3a6039a7f5531499390ea796edfc2f5532c53`.
 
+The private serial control now alternates two banks so writing a new
+receipt need not overwrite the previous acknowledged receipt. On Linux
+with a synced 752 KiB FUSE file and a 1,664 KiB raw member, traces showed
+one pair of writes in each bank. Both profiles passed cold read-only and
+writable checks after two acknowledged overwrites, and again after the
+same late selector write error followed by a second error on writable
+recovery. This control still waits for ordinary selection before replying.
+It does not yet overlap selection and the next receipt or qualify an early
+reply. Evidence SHA-256:
+`28b5103f717f1feee0234ae444a74f9b2bb4073824c0781ec46e6e795d3e1977`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
