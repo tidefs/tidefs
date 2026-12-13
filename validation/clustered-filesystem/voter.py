@@ -904,6 +904,10 @@ def main():
 
     def unsent_growth(fd):
         prior = tuple(journal_commands(journal(current_leader()[0]), committed_only=True))
+        # Mount readiness requires a quorum, not every follower's command prefix.
+        wait_for(lambda: all(tuple(journal_commands(journal(s), committed_only=committed)) == prior
+                             for s in SLOTS for committed in (True, False)),
+                 'voters did not reach a common command baseline before the send cut')
         attempts = fail_before_send(lambda: os.pwrite(fd, b'UNSENT', len(DATA)),
                                     'write succeeded without an edit connection')
         require(attempts == 3, 'mount retried the unsent write')
