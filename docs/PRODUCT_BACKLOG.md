@@ -2579,6 +2579,12 @@ read an exported Pool without activating or rewriting it. Retain the live
 owner route and local import exclusion. Offline properties, snapshot listing,
 and mutation commands are outside this slice.
 
+**Taken — snajpagent deeb, nonwriting offline snapshot listing.** Make
+`snapshot list --devices` read an exported Pool without activating or rewriting
+it. Keep import exclusion, live-owner routing, and the current snapshot scope;
+verify volume-only and filesystem-backed Pools. Dataset listing and snapshot
+mutations are outside this slice.
+
 **Taken — snajpagent 841f, exact Pool identity during offline export.**
 Carry the UUID chosen by `tidefsctl pool export --devices` into the offline
 claim and opened-label admission. Refuse mismatched media before any export
