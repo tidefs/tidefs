@@ -4536,10 +4536,12 @@ Explicit list and hold now refuse that checksum and a declared device size
 that disagrees with the member. The size mismatch also refuses offline without
 acquiring a claim. Valid inventories and the existing hold count are unchanged.
 
-**Taken — session e384, selected member agreement before snapshot routing.**
-Apply the ordinary import checks for committed transaction group, feature
-words, and device class to explicit snapshot members. Keep name-only
-routing and the checks on opened members unchanged.
+**Ordinary snapshot preflight checks agreement between selected members.**
+On Linux, explicit list and hold refuse a mirror whose selected labels
+disagree on committed transaction group, feature flags, or device class,
+in either device order. The device-class refusal also works offline. An
+agreeing mirror still lists and places a hold; rejected requests leave the
+member images, import claim, and existing holds unchanged.
 
 **Strict exported inspection refuses unused opened members.** Linux
 `dataset list` previously returned a volume row while ignoring a blank
