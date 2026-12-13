@@ -272,6 +272,52 @@ which allocation failed.
 | Block refusal: cold console | `c7f26d2f02f63f5e9fd4c7019e699b35ed92520cb4db34c1d6b7cb98c0ce35fb` |
 | Reopen after failed rollback | `47c06916a55693e46a2a7329e2ea4eb0ec512fc83bb52d65007346cae7a89f32` |
 
+#### Why the mirror refused offline rollback
+
+**Each member was 338 bytes short in the ordinary data budget.** The
+snapshot already held the volume map. On `0c2830283`, restoring it on
+the mirror first tried to place a new 162-byte volume root as a separate
+data write. The Pool rejected that write before publishing a Pool root.
+This explains the rollback refusal, not the original overwrite failures.
+
+Use the [two crash images](#cold-reopen-after-a-refused-file-or-volume-overwrite)
+from each run. Stop the cold boot after the first successful export.
+From separate copies of that exported pair, boot once with the installed
+CLI and once with a private build logging the rollback and placement
+checks. In each boot verify both labels are `EXPORTED` and run
+`tidefsctl snapshot rollback mirrorcut/v@saved --devices /dev/vda /dev/vdb`.
+Both builds restored the file-refusal pair and rejected the block-refusal
+pair. For each input the two builds left byte-identical member images.
+On refusal both images also matched their pre-rollback contents.
+
+The diagnostic reported the same amounts on A and B. These are bytes
+**per member**, not the sum across the mirror. The marker charge is a
+bound for extending the receipt generation range, not measured I/O.
+
+| Admission step | After file refusal | After block refusal |
+| --- | ---: | ---: |
+| Contiguous append space excluding the terminator | 2,092,240 | 2,088,936 |
+| Metadata and recovery reserve (66,551,808 / 32) | 2,079,744 | 2,079,744 |
+| Data credit before the marker and receipt | 12,496 | 9,192 |
+| After the 8,575-byte marker and 569-byte receipt | 3,352 | 48 |
+| Volume root plus 224 bytes of framing | 386 | 386 |
+| Surplus or shortfall at placement | +2,966 | −338 |
+
+In [PoolRuntime](../../crates/tidefs-pool-runtime/src/lib.rs),
+`restore_volume_snapshot` used `stage_immutable_dependencies` on this
+mirror. Both inputs passed the initial write admission check. In the
+[Pool](../../crates/tidefs-local-object-store/src/pool/mod.rs),
+`batch_member_credit` priced the dependency without a publishing root.
+`plan_pool_wide_placement_with_credit` then required two eligible copies.
+Neither could fit on the second pair. The 338 bytes cover only the
+shortfall at that step. They do not price a complete restore or justify
+reducing the [recovery reserve](../../docs/design/pool-writeback-and-reuse.md#keep-every-accepted-write-payable).
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Diagnostic CLI | `0515f1218cdc9bb3ff3011a5653686ce6dba8343d2e2b1ff3cbe6745a4d1b24d` |
+| Six consoles (`export LC_ALL=C; sha256sum [12]/*.console` piped to `sha256sum`) | `cea8727192ee517168c3522a937241cc744cc9cbdda2f3e7e794499f8b012d65` |
+
 #### Installed concurrent cut on 1fcd0f3c5
 
 The command above passed on `1fcd0f3c5e20612ef445bcad86c0d8c2607d9fdd`

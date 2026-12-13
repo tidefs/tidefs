@@ -960,15 +960,20 @@ qualification programs. Extend the linked fixtures where a case is missing.
     preserved both synced prefixes after `ENOSPC` on FUSE and ublk
     respectively. On the second pair volume rollback failed for lack of
     space, even after another cold check and clean export.
-    **Pool admission and reuse:** trace the first rejected charge on each
-    member for both overwrite and rollback. Distinguish retained bytes,
-    append headroom and pending reclaim. Preserve both synced prefixes
-    on refusal. Require both writers, cold checks, rollback and export
-    to finish on this geometry, not only a larger mirror.
-    **Taken — session six:** locate the failed offline volume rollback
-    on copies of the two preserved 64 MiB mirror cuts. Compare the
-    failed and successful paths on `0c2830283` for the Pool recovery
-    task. No change to the allocator or live writer experiments.
+    **PoolRuntime rollback:** [the separate data write needed 386 bytes
+    and had 48](../validation/power-cut/README.md#why-the-mirror-refused-offline-rollback)
+    on each member. For a healthy local mirror, price the new volume
+    root and Pool publication together against recovery space. Keep the
+    saved map pinned, protect pending syncs and file grants, and reserve
+    enough for the next recovery on each member. Do not waive the data
+    reserve for arbitrary writes. Extend the single-member rollback test
+    to both pairs. Check a short member, loss before selection and loss
+    after success. Verify the live volume, saved file and clone on reopen.
+    **Pool admission and reuse:** the first rejected overwrite charge
+    remains unknown. Distinguish retained bytes, append headroom and
+    pending reclaim. Preserve both synced prefixes on refusal. Require
+    both writers, cold checks, rollback and export to finish on this
+    geometry, not only a larger mirror.
   - [Clean export and cold access](../validation/power-cut/README.md#time-two-writers-through-clean-export)
     passed on the same CLI. Investigate long gaps on **both** streams:
     649 ms on ublk and 626 ms on FUSE in one run.
