@@ -730,6 +730,41 @@ CLI SHA-256: `3c87452fdce2e41df6c082acaeab460c67e4c618ed0ff45aa3cac6472da3f120`.
 Timing and cold result log SHA-256:
 `75a71dcbb423ce616c1b26106eb0aa00c153bdb0bb60468b99e95d919c1ff339`.
 
+## Prewritten outer ext4 images
+
+Writing all the outer ext4 extents before starting the guest made both
+stacks faster but left the durable-write gap. The prewritten TideFS
+path reached 40–41% of prewritten zvol throughput at about 2.48 times
+its p95. This was a phase-timed diagnostic, not parity acceptance.
+
+Each arm used two new 258 MiB raw images with identical GPT partitions,
+QEMU `cache=none`, Linux `7.0.0-44-generic`, and the same 12,288 direct
+4 KiB overwrites, each followed by `fdatasync`. After `posix_fallocate`,
+the prewritten arm wrote all image bytes as zeros; both arms synced the
+files before creating the partition tables. `filefrag -sv` confirmed
+66,038 unwritten 4 KiB blocks per reserved image before seed and none on
+the prewritten images before seed, after seed, after the write cut, or
+after reopening. The second round reversed the four-arm order.
+
+| Guest disk images | TideFS writes/s | OpenZFS writes/s | TideFS p95 ms | OpenZFS p95 ms |
+| --- | --- | --- | --- | --- |
+| Reserved | 166.190 / 174.552 | 372.981 / 360.520 | 6.996 / 6.550 | 3.040 / 3.131 |
+| Prewritten | 201.001 / 203.459 | 498.497 / 494.628 | 5.779 / 5.777 | 2.328 / 2.333 |
+
+Every VM was killed while its original writer was still open. In a
+separate guest every arm checked all 16,384 pages; both TideFS members
+agreed on inventory generation 17. This isolates an image preparation
+cost, not the physical latency of each durability stage. The runtime,
+format, cache policy and acceptance runner are unchanged.
+
+| Evidence | Revision or SHA-256 |
+| --- | --- |
+| Release source | `66c2fac7bcaabea154dcac3405b18d4a9eeb09cf` |
+| Release CLI | `83a839fe3f5c377975fb3b0d335dc8de4af3b8a316992e634539ca1cdd55760a` |
+| Diagnostic runner | `2ae8ad9f9b3a92937bf0b077e5b89d0d0708358e6497236329b802cefa126a77` |
+| First round log | `2796455cb95fd9a85e5acea7826d8a28739620a0a4f97c4d665da332f4ae8070` |
+| Reverse round log | `dfa3d124ef92efc7c9be497707084536df139c3be276890f105f7bfb37cb0f39` |
+
 ## Compact selected overwrite trial
 
 A private build (`8045b14004107b4b74fb24cf9ff88c01a0e04004`) used the

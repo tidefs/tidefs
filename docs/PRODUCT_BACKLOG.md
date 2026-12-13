@@ -1315,12 +1315,12 @@ write that the unmoved control refused, and verified live and snapshot
 bytes in a new guest. This does not reclaim packs left by failures after
 admission or make the path operator-accessible.
 
-**Taken — session 926a, outer ext4 allocation in the serial ublk comparison.**
-Compare the ordinary fallocated guest disks with fully written disks on
-the same ext4 host. Match the raw guest partitions, write cache, workload
-and cut checks for TideFS and OpenZFS. Check whether eliminating outer
-unwritten extents changes the durable-write gap. This does not claim a
-native file member change, mixed workload, or a new format.
+**Prewriting the guest disks does not close the durable ublk gap.**
+[Two matched Linux rounds](../validation/sustained-mirror-zvol/README.md#prewritten-outer-ext4-images)
+confirmed that writing the outer ext4 extents before the run speeds up
+both stacks. With no remaining unwritten extents, TideFS reached 201–203
+writes/s and 5.78 ms p95, versus OpenZFS at 495–498 writes/s and 2.33 ms.
+All eight guests recovered exact contents after a cut. No runtime change.
 
 **Preparing on an earlier write does not cover the timed `generic/047` gap.**
 The upper block traces contain no 32 KiB workload writes between file
