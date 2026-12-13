@@ -71,7 +71,9 @@ child `fsync`. The root sync must complete during the hold only on the
 candidate. For `overwrite-sync-partial`, hold the exact old chunk on the
 peer instead of the manifest. The baseline must wait; the candidate must
 let the root sync finish without an early child fsync reply. Check both
-files after reopen.
+files after reopen. `overwrite-sync-crossing` stages a 32 KiB edit across
+a chunk boundary and holds the exact second predecessor on the peer.
+Run it on both builds with the same wait and overlap expectations.
 
 Add `--primary-reader --sibling-writer` to hold the primary overwrite and
 check progress of an attached writer instead.

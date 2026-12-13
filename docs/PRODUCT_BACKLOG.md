@@ -42645,18 +42645,19 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
-**Taken — detach both predecessor chunks for one crossing mirrored FUSE sync (snajpagent).**
-For one unchanged-EOF dirty extent crossing two adjacent materialized plain
-chunks, verify both exact seeds off-lock. On Linux, hold the second seed's
-peer read while an unrelated file syncs. Leave wider, sparse and growing
-edits, dispatch and ordered publication unchanged.
+**A crossing mirrored FUSE sync verifies both predecessor chunks off-lock.**
+On mounted Linux, the root file synced while the child fsync held the exact
+peer read of the second old chunk; the matched baseline waited. A change to
+that chunk's receipt generation rejects the whole prepared image, even
+when the bytes match. Both files reopened with exact contents. Sparse,
+wider and growing edits still take the guarded path.
 
 **Mirrored FUSE sync prepares one partial-chunk overwrite off-lock.**
 On mounted Linux, the root file synced while a child fsync held the exact
 peer predecessor chunk read; the matched baseline waited. The plan checks
 both copies and their receipt generation, then rechecks the manifest, chunk
 births and dirty image. The final barrier and publication path are unchanged.
-Other partial-write shapes still use the guarded path.
+Wider and unsupported partial writes still use the guarded path.
 
 **Whole-chunk mirrored FUSE sync prepares its inherited manifest off-lock.**
 On mounted Linux, the root file synced while a child fsync held the peer
