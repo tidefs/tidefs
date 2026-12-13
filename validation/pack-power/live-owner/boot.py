@@ -58,6 +58,8 @@ try:
                 assert 'PACK-RETIRE-OVER-BUDGET' in log
             if pack_case in ('subset', 'output-subset'):
                 assert re.search(r'PACK-SUBSET-REUSE before=\d+ freed=\d+ after=\d+', log)
+            if pack_case == 'coalesce-single-fit':
+                assert re.search(r'PACK-SINGLE-FIT before=\d+ compacted=\d+ freed=\d+ after=\d+', log)
             if pack_case == 'distinct-over-limit':
                 assert 'PACK-DISTINCT-LIMIT' in log
             if pack_case == 'seal-before-name':
@@ -120,6 +122,8 @@ try:
         assert 'PACK-RETIRE-OVER-BUDGET-COLD' in log
     elif pack_case in ('subset', 'output-subset'):
         assert 'PACK-SUBSET-COLD-OK' in log
+    elif pack_case == 'coalesce-single-fit':
+        assert 'PACK-SINGLE-FIT-COLD' in log
     elif pack_case == 'distinct-over-limit':
         assert 'PACK-DISTINCT-COLD-OK' in log
     elif pack_case == 'seal-before-name':

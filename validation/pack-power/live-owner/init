@@ -50,6 +50,7 @@ write)
     ctl volume create "$target" --size 67108864 --devices /dev/vda1
     if [ "$pack_case" != placement ]; then
         case "$pack_case" in
+            coalesce-single-fit) write_single_fit;;
             coalesce*) write_coalescing;;
             shared-*) write_shared_slice;;
             subset*|output-subset*) write_coalesce_subset;;
@@ -120,6 +121,8 @@ cold)
         test -f "/backing/packs/.selected/$(cat /backing/snapshot.pack)"
         [ "$(ls /backing/packs/.selected | wc -l)" = 2 ]
         echo PACK-UNBOUND-COLD-OK
+    elif [ "$pack_case" = coalesce-single-fit ]; then
+        verify_single_fit
     elif [ "$pack_case" = distinct-over-limit ]; then
         [ "$(ls /backing/packs/.selected)" = "$(cat /backing/old.packs)" ]
         echo PACK-DISTINCT-COLD-OK

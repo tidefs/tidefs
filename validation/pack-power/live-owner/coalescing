@@ -206,6 +206,82 @@ write_shared_slice() {
     echo "PACK-SHARED-REUSE before=$before freed=$freed after=$after"
 }
 
+write_single_fit() {
+    attach_pack_fixture
+    # The complete 33-page pack ranks ahead of the second pack's retained
+    # 36 pages, but 69 pages do not fit in one 64-page output.
+    for first in 2097152 2162688; do
+        head -c 65536 /dev/urandom >"/tmp/page.$first"
+        fd-check write "$first" "/tmp/page.$first"
+    done
+    head -c 4096 /dev/urandom >/tmp/page.2228224
+    fd-check write 2228224 /tmp/page.2228224
+    packs move 2 --instance "$inst" | grep -q '"moved":[[:space:]]*true'
+    full=$(ls /backing/packs/.selected | grep -Fxv "$snapshot_pack")
+    [ "${#full}" = 64 ]
+    [ "$(stat -c %s "/backing/packs/.selected/$full")" = 135168 ]
+    for first in 2359296 2424832 2490368 2555904 3145728 3211264 3276800 3342336; do
+        head -c 65536 /dev/urandom >"/tmp/page.$first"
+        fd-check write "$first" "/tmp/page.$first"
+    done
+    packs move 2 --instance "$inst" | grep -q '"moved":[[:space:]]*true'
+    victim=$(ls /backing/packs/.selected | grep -Fxv -e "$full" -e "$snapshot_pack")
+    [ "${#victim}" = 64 ]
+    [ "$(stat -c %s "/backing/packs/.selected/$victim")" = 262144 ]
+    fd-check discard 2359296 114688
+    (dd if=/tmp/page.2424832 bs=4096 skip=12
+     cat /tmp/page.2490368 /tmp/page.2555904) >/backing/single-fit.tail
+    ls /backing/packs/.selected >/backing/old.packs
+    printf '%s\n' "$full" >/backing/single-fit.full
+    printf '%s\n' "$victim" >/backing/victim
+    printf '%s\n' "$snapshot_pack" >/backing/snapshot.pack
+    printf '%s\n' "$inst" >/backing/old.instance
+    sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
+    fill_backing
+    # Leave enough for 36 pages plus overhead, not a second 64-page pack.
+    size=$(stat -c %s /backing/fill)
+    truncate -s "$((size-196608))" /backing/fill
+    sync
+    before=$(stat -f -c %f /backing)
+    if packs move 3 --instance "$inst" >/tmp/refused 2>&1; then exit 67; fi
+    grep -q 'No space left on device' /tmp/refused
+    echo "PACK-SINGLE-FIT-BLOCKED before=$before"
+    packs coalesce 2 --instance "$inst" | tee /tmp/coalesced
+    if [ "$(grep -oE '[a-f0-9]{64}' /tmp/coalesced || :)" != "$victim" ]; then
+        echo PACK-SINGLE-FIT-NOT-COALESCED
+        exit 68
+    fi
+    compacted=$(ls /backing/packs/.selected | grep -Fxv -f /backing/old.packs)
+    [ "${#compacted}" = 64 ]
+    cmp /backing/single-fit.tail "/backing/packs/.selected/$compacted"
+    printf '%s\n' "$compacted" >/backing/single-fit.compacted
+    coalesced_free=$(stat -f -c %f /backing)
+    expect_coalesce_retirement "$victim"
+    freed=$(stat -f -c %f /backing)
+    echo "PACK-SINGLE-FIT-FREED before=$before compacted=$coalesced_free freed=$freed"
+    [ "$freed" -gt "$before" ]
+    packs move 3 --instance "$inst" | tee /tmp/reused
+    grep -q '"moved":[[:space:]]*true' /tmp/reused
+    after=$(stat -f -c %f /backing)
+    [ "$after" -le $((freed-64)) ]
+    fd-check read 2490368 /tmp/page.2490368
+    fd-check read 3145728 /tmp/page.3145728
+    head -c 4096 /dev/urandom >/tmp/following
+    fd-check write 4194304 /tmp/following
+    [ "$(cat /sys/block/ublkb0/diskseq)" = "$seq1" ]
+    rm /backing/fill
+    sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
+    echo "PACK-SINGLE-FIT before=$before compacted=$coalesced_free freed=$freed after=$after"
+}
+
+verify_single_fit() {
+    victim=$(cat /backing/victim)
+    [ ! -e "/backing/packs/$victim" ] && [ ! -e "/backing/packs/.selected/$victim" ]
+    test_named_pack_preserved "$(cat /backing/single-fit.full)" "$(cat /backing/snapshot.pack)"
+    cmp /backing/single-fit.tail "/backing/packs/.selected/$(cat /backing/single-fit.compacted)"
+    echo PACK-SINGLE-FIT-COLD
+}
+
 write_distinct_over_limit() {
     attach_pack_fixture
     # Five distinct 64 KiB allocations, each moved through the same leaf.
