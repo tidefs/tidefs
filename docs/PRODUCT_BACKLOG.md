@@ -14029,6 +14029,11 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
+**Taken — snajpagent, trial the exact flat-to-debt format transition.**
+Select an equivalent queue under one existing Pool owner. Bind that
+selection to a Pool-root version that old readers reject. Keep writable
+activation fenced until the successor can preserve the new layout.
+
 **Selected reclaim base and ordered debt recovered on a private mount.**
 The [normal import trial](design/foreground-storage-redesign.md#trial-selected-base-and-debt-recovery)
 kept the flat queue selected until publication. After selection,
