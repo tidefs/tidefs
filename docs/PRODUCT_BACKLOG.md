@@ -1518,6 +1518,9 @@ evidence that it used combined file preparation.
      source and clone kept their distinct writes and IDs after promotion,
      snapshot deletion and clean reopen. Physical sharing, mixed
      protection and repair remain unchecked by this test.
+     **Taken — session six:** trace shared map references through a
+     mounted volume overwrite on the saved mirror. Specify how Pool
+     retains each dataset's protection when those references diverge.
      Compare the [one-pass domain check](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#compare-single-domain-losses-in-one-pass)
      with full loss masks for every pair of partitions on one through
      six members (44,168 ordered pairs). Reverse the scan and put a
