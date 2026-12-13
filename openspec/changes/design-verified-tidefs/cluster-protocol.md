@@ -163,6 +163,32 @@ for the next overwrite, the same two edits after restart and no grant
 leak. Check a lost reply separately. Reject a design that forces a
 handshake for every fast write or weakens admission or persistence.
 
+### Reuse an observation connection after a successful reply
+
+The voter starts its 125 ms idle timer after sending a reply. The holder
+used to start its 100 ms reuse window after publishing the result. A
+reply delayed in transit can reach the mount after the voter closes the
+connection. If EOF is also delayed, the next read can spend its entire
+route deadline waiting for an answer on that connection. A fresh round
+on the same voter then has no time left. Other voters cannot serve a
+leader's read.
+
+As for edits, measure reuse from the last send. Keep the existing limit
+of 32 observations and two seconds of connection age at reuse. With
+clocks advancing at the same rate, the voter cannot have reached its
+idle cutoff when the holder chooses to reuse. The next frame can still
+arrive late. Keep the existing fresh retry for interrupted reads within
+the same deadline. A complete delayed result still needs the ordinary
+identity, round, majority, root, data and local writer checks.
+
+This moves a timestamp, without adding storage, work queues or timers.
+A slow round can cost another handshake even if the connection is still
+open. Extending the voter timeout instead would occupy a worker longer
+and still leave the same race. Check two different ranges through one
+open descriptor, delivering the first reply after the voter closes and
+holding back EOF. Reject reuse of that connection, a failed second read,
+a handshake for every fast read or any successful minority read.
+
 ### Sync while filesystem followers publish an edit
 
 A mounted `fsync` after a successful write needs a fresh majority and

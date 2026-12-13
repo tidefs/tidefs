@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool PeanoNat List.
+From Stdlib Require Import Bool PeanoNat List Lia.
 
 (* The authority barrier precedes a single observation of grant, cursor,
    selected namespace and bytes. A verified miss is not a transport refusal. *)
@@ -219,4 +219,21 @@ Theorem observation_stream_discards_incomplete_or_recalled complete exact open :
   complete = true /\ exact = true /\ open = true.
 Proof.
   unfold keep_observation_stream. repeat rewrite andb_true_iff. tauto.
+Qed.
+
+(* The reply may arrive long after the server starts waiting for a new
+   frame. Publication cannot renew the time budget for that connection. *)
+Definition reuse_observation complete exact open used limit young sent now budget :=
+  keep_observation_stream complete exact open && (used <? limit) && young &&
+  (now <? sent + budget).
+
+Theorem observation_reuse_before_idle complete exact open used limit young sent replied now client server :
+  sent <= replied -> client <= server ->
+  reuse_observation complete exact open used limit young sent now client = true ->
+  complete = true /\ exact = true /\ open = true /\ used < limit /\ young = true /\
+  now + (server - client) < replied + server.
+Proof.
+  unfold reuse_observation. repeat rewrite andb_true_iff. rewrite !Nat.ltb_lt.
+  intros S B [[[K U] Y] R].
+  apply observation_stream_discards_incomplete_or_recalled in K. intuition lia.
 Qed.

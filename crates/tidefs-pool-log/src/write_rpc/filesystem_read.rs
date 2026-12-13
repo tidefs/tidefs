@@ -37,14 +37,14 @@ async fn frame_body(stream: &mut (impl AsyncRead + Unpin), len: usize) -> io::Re
 // member bytes cannot. Server ingress still enforces the original 3s maximum
 // total worker lifetime, including handshake and all idle time.
 const OBSERVATIONS_PER_STREAM: u8 = 32;
-const REUSE_IDLE: Duration = Duration::from_millis(100);
+const REUSE_SINCE_SEND: Duration = Duration::from_millis(100);
 const CONTINUATION_IDLE: Duration = Duration::from_millis(125);
 const REUSE_AGE: Duration = Duration::from_secs(2);
 pub(super) type IdleSlot = std::sync::Mutex<Option<ObservationStream>>;
 pub(super) struct ObservationStream {
     tls: tokio_rustls::client::TlsStream<TcpStream>,
     started: tokio::time::Instant,
-    returned: tokio::time::Instant,
+    last_send: tokio::time::Instant,
     used: u8,
 }
 
@@ -52,7 +52,7 @@ impl ObservationStream {
     fn reusable(&self) -> bool {
         self.used < OBSERVATIONS_PER_STREAM
             && self.started.elapsed() < REUSE_AGE
-            && self.returned.elapsed() < REUSE_IDLE
+            && self.last_send.elapsed() < REUSE_SINCE_SEND
     }
 }
 
@@ -366,7 +366,7 @@ impl Client {
         b.extend(root);
         b.extend(self.domain.wire_root());
         request.encode(&mut b)?;
-        let (result, mut stream) = timeout(LIMIT, async {
+        let (result, stream) = timeout(LIMIT, async {
             let idle = slot.lock().ok().and_then(|mut slot| slot.take());
             if let Some(mut stream) = idle.filter(ObservationStream::reusable) {
                 let round = self.next_round()?;
@@ -389,7 +389,7 @@ impl Client {
             let mut stream = ObservationStream {
                 tls: self.connect(id, peer, &self.read_tls, ALPN).await?,
                 started,
-                returned: started,
+                last_send: started,
                 used: 0,
             };
             let result = self
@@ -402,7 +402,6 @@ impl Client {
         let published = pin
             .publish_writer_observation(|| publish(result))
             .map_err(|_| denied())?;
-        stream.returned = tokio::time::Instant::now();
         if stream.reusable() {
             if let Ok(mut idle) = slot.lock() {
                 *idle = Some(stream);
@@ -430,6 +429,9 @@ impl Client {
             b.len(),
         );
         stream.used += 1;
+        // The voter starts its idle timer after replying. A delayed reply
+        // can arrive after it closes, so publication cannot renew this window.
+        stream.last_send = tokio::time::Instant::now();
         let s = &mut stream.tls;
         send_frame(s, &h, b).await?;
         let mut reply = [0; HEADER];
