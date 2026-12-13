@@ -116,7 +116,9 @@ impl Pool {
 
     /// Release one sealed backing inode after the Runtime has excluded it from
     /// all selected and held graphs. Recheck the exact raw selection before
-    /// changing the backing namespace. No prepared or historical fallback.
+    /// changing the backing namespace. An indexed, newer unselected append
+    /// may shadow the selected payload. Use only its exact receipt predecessor
+    /// birth in that case, never a search for a different root that verifies.
     pub fn retire_unreferenced_named_pack(
         &mut self, current_digest: [u8; 32], key: ObjectKey,
     ) -> Result<bool> {
@@ -127,7 +129,8 @@ impl Pool {
         // A writable cold import may have resolved a partially written
         // selector without repairing its copies. Let the existing Pool sync
         // settle that member, never bypass the exact root check below.
-        if self.raw_canonical_selection().is_none()
+        let project = super::LocalObjectStore::raw_pack_retirement_locations;
+        if self.raw_canonical_selection_from(project).is_none()
             && self.pending_deletions.is_empty()
             && self.has_single_raw_checkpoint_inventory()
             && self.has_complete_raw_canonical_roster(
@@ -139,9 +142,9 @@ impl Pool {
         {
             self.sync_data()?;
         }
-        let selected = self.raw_canonical_selection().ok_or_else(unverified)?;
+        let selected = self.raw_canonical_selection_from(project).ok_or_else(unverified)?;
         let mut credit = super::ReplacementReadCredit { reads: 8, bytes: 128 * 1024 };
-        let receipt = self.verify_replacement_selection(selected, &mut credit)?
+        let receipt = self.verify_raw_canonical_selection_frames(selected, &mut credit)?
             .ok_or_else(unverified)?;
         if !include!("named_pack_retire_root.inc") {
             return Err(unverified());

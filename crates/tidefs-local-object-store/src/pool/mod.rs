@@ -11687,6 +11687,12 @@ impl Pool {
     /// Bind an already imported or just installed root to its exact settled
     /// selector and consecutive indexed births. No member I/O or history search.
     pub fn raw_canonical_selection(&self) -> Option<RawCanonicalSelection> {
+        self.raw_canonical_selection_from(LocalObjectStore::raw_replacement_predecessor_locations)
+    }
+
+    fn raw_canonical_selection_from(
+        &self, locations: fn(&LocalObjectStore, ObjectKey) -> Option<(ObjectLocation, ObjectLocation)>,
+    ) -> Option<RawCanonicalSelection> {
         let key = Self::canonical_root_key();
         if !self.pending_deletions.is_empty()
             || !self.has_single_raw_checkpoint_inventory()
@@ -11697,7 +11703,7 @@ impl Pool {
             return None;
         }
         let store = self.raw_primary_store();
-        let (payload, receipt) = store.raw_replacement_predecessor_locations(key)?;
+        let (payload, receipt) = locations(store, key)?;
         if payload.payload_len > 64 * 1024 || receipt.payload_len > 4096 {
             return None;
         }
@@ -11713,6 +11719,14 @@ impl Pool {
         if self.raw_canonical_selection() != Some(expected) {
             return Ok(None);
         }
+        self.verify_raw_canonical_selection_frames(expected, credit)
+    }
+
+    /// The caller obtained this projection under the same mutable Pool
+    /// owner, with no intervening effects. Confirm the choice on media.
+    fn verify_raw_canonical_selection_frames(
+        &mut self, expected: RawCanonicalSelection, credit: &mut ReplacementReadCredit,
+    ) -> Result<Option<PlacementReceipt>> {
         let store = self.raw_primary_store();
         let Some(marker) = self.raw_replacement_generation_location(store) else { return Ok(None); };
         let (reads, bytes) = LocalObjectStore::raw_receipt_selector_read_bound();
@@ -11734,7 +11748,7 @@ impl Pool {
         if !self.raw_replacement_predecessor_matches_roster(&predecessor) {
             return Err(StoreError::InvalidOptions { reason: "invalid raw replacement predecessor authority" });
         }
-        // Unlike the ordinary reader, this path never searches history.
+        // Read the one exact root frame carried by the projection.
         let Some(bytes) = accounting.observe(store.read_raw_plain_frame_once(expected.records.payload))? else {
             return Ok(None);
         };

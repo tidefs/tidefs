@@ -10942,23 +10942,27 @@ impl LocalObjectStore {
         let invalid = || StoreError::InvalidOptions { reason: "selected raw Pool root is not live" };
         let current = self.location_of(key).ok_or_else(invalid)?;
         let receipt = self.location_of(crate::pool::canonical_root_receipt_key()).ok_or_else(invalid)?;
+        let root = self.raw_selected_root_location(key, current, receipt).ok_or_else(invalid)?;
+        let frame = self.read_indexed_raw_frame_once(root)?;
+        Self::decode_location_payload(root, frame.payload, frame.header.compression_algorithm)
+    }
+
+    fn raw_selected_root_location(
+        &self, key: ObjectKey, current: ObjectLocation, receipt: ObjectLocation,
+    ) -> Option<ObjectLocation> {
         let root = if current.sequence < receipt.sequence {
             current
         } else if current.sequence > receipt.sequence {
-            let birth = receipt.sequence.checked_sub(1).ok_or_else(invalid)?;
+            let birth = receipt.sequence.checked_sub(1)?;
             let history = self.version_locations(key);
-            let i = history.binary_search_by_key(&birth, |root| root.sequence).map_err(|_| invalid())?;
+            let i = history.binary_search_by_key(&birth, |root| root.sequence).ok()?;
             // Inventory relocation preserves the exact birth, not physical
             // adjacency. Pool verifies this frame against the selected receipt.
             history[i]
         } else {
-            return Err(invalid());
+            return None;
         };
-        if self.retired_raw_births.contains(&root.sequence) {
-            return Err(invalid());
-        }
-        let frame = self.read_indexed_raw_frame_once(root)?;
-        Self::decode_location_payload(root, frame.payload, frame.header.compression_algorithm)
+        (!self.retired_raw_births.contains(&root.sequence)).then_some(root)
     }
 
     pub(crate) fn fence_raw_checkpoint_predecessor(&mut self) {
@@ -12629,6 +12633,21 @@ impl LocalObjectStore {
         (receipt.sequence == chosen.sequence
             && payload.sequence.checked_add(1) == Some(receipt.sequence))
             .then_some((payload, receipt))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn raw_pack_retirement_locations(&self, key: ObjectKey) -> Option<(ObjectLocation, ObjectLocation)> {
+        if self.raw_span_transition_uncertain
+            || self.prepublication_tail_verification_deferred
+            || !self.raw_selectors_need_no_barrier_work()
+        {
+            return None;
+        }
+        let chosen = self.raw_receipt_selection?.receipt()?;
+        let receipt = self.location_of(crate::pool::canonical_root_receipt_key())?;
+        let root = self.raw_selected_root_location(key, self.location_of(key)?, receipt)?;
+        (receipt.sequence == chosen.sequence && root.sequence.checked_add(1) == Some(chosen.sequence))
+            .then_some((root, receipt))
     }
 
     #[cfg(test)]
