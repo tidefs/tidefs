@@ -3678,6 +3678,10 @@ returning one owner's teardown guidance. A single live owner still refuses
 destruction, even with `--force` and `--zero-superblock`. Offline destruction
 still requires explicit devices and confirmation of the exact UUID.
 
+**Taken — snajpagent bb61, shortened member backing before background Pool import reuse.**
+Reject an explicit member shorter than its selected label before returning a
+live import receipt. Preserve genuine owner reuse and offline status behavior.
+
 **Background Pool import honors `--no-mount` when reusing an owner.**
 On Linux, this request previously returned success while the root was
 mounted. The CLI now preserves the option by name and with explicit devices.
