@@ -44518,13 +44518,32 @@ checkpoint, custody, selector-prefix, witness-error and canonical
 controls. Package manifest SHA-256:
 `39e6f21b5bb1287640e1a0f3fa8fa037c3fcba486c920657d94379b030348263`.
 
-**Taken — session b851, signed ordinary native block ext4 and fault handback.**
-Run the unchanged mounted ext4, ordered selector prefix, and ordinary
-native write-error profiles on the signed `tidefs/tidefs@67e854024` package.
-Use the installed Linux 7.3.8 kernel and its built-in ublk. Verify the inner
-journal and exact files after VM loss, and exact cold data after a failed
-selector publication. This does not claim canonical-only or performance
-work.
+**Signed package: ordinary native block ext4 and fault handback pass.**
+The signed `tidefs/tidefs@67e854024` package installed into an empty
+offline Nix store. Nine Linux 7.3.8 KVM boots used its installed CLI and
+native block module and the kernel's built-in ublk. The three unchanged
+profiles exercised the same ordinary named volume through both carriers:
+
+- Ext4 seeded through ublk was mounted on native block. The test replaced
+  a file, verified the still-open predecessor inode, and synced the file
+  and directory. The host killed QEMU without unmounting. A new ublk boot
+  replayed the ext4 journal, passed `e2fsck -fn`, and verified both files
+  and the exact directory entries.
+- The witness-write error left new append bytes but all three selectors
+  unchanged. The native writer fenced further I/O. After QEMU was killed,
+  cold ublk verified all 2,048 predecessor blocks, including the holes.
+- Two images derived from the acknowledged native write isolated the
+  selector states. Native writable admission refused both unchanged.
+  Cold ublk read all 2,048 expected predecessor blocks with only the newer
+  witness, and all successor blocks with the first normal also advanced.
+  The acknowledged control recovered the same successor. These derived
+  images test selection, not persistence at either write boundary.
+
+Guest b851 `m3-signed-block-recovery.CGdjZv` retains the nine consoles,
+inputs and fault rules. Evidence manifest SHA-256:
+`f0e733b2154ecb9dc3ccf7572308c5ccf076504de751c1657000cb5fb4bfb9ec`.
+No product binary or fixture changed. This does not qualify performance,
+physical power loss, or clustered native block.
 
 **Landed — M3 mounted ext4 on ordinary native block:**
 Seed a journaled ext4 filesystem on an ordinary named raw Pool volume
