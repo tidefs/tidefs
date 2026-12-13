@@ -60,7 +60,7 @@ APPEND_ADMISSION = {
     "append-buffered-small": MANIFEST_PATCH[:2048],
 }
 BUFFERED_APPEND = ("append-buffered", "append-buffered-small")
-MIRROR_APPEND_CASES = ("append-admission", "append-unaligned", "append-buffered",
+MIRROR_APPEND_CASES = ("append-admission", "append-unaligned", *BUFFERED_APPEND,
                        "append-mirror-conflict", "append-mirror-crossing-tail", "append-small-crossing")
 FIRST_APPEND = PREFIX[:4096]
 BUFFERED_SHRINK = {"shrink-aligned": 2 * CHUNK, "shrink-partial": 2 * CHUNK + 4096}
