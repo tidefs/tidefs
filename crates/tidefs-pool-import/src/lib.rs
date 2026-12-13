@@ -2641,41 +2641,30 @@ fn ensure_pool_states_agree(report: &LabelAgreementReport) -> Result<(), ImportE
 }
 
 fn ensure_committed_txgs_agree(report: &LabelAgreementReport) -> Result<(), ImportError> {
-    let first_txg = report.members[0].committed_txg;
-    if report
-        .members
-        .iter()
-        .any(|member| member.committed_txg != first_txg)
-    {
-        let min = report
-            .members
-            .iter()
-            .map(|member| member.committed_txg)
-            .min()
-            .unwrap_or(0);
-        let max = report
-            .members
-            .iter()
-            .map(|member| member.committed_txg)
-            .max()
-            .unwrap_or(0);
-        if min < max {
-            return Err(ImportError::StaleRoot {
-                recovered_epoch: min,
-                min_epoch: max,
-            });
-        }
-        return Err(ImportError::SuperblockDisagreement {
-            field: "committed_txg".to_string(),
-            values: report
-                .members
-                .iter()
-                .map(|member| member.committed_txg.to_string())
-                .collect(),
+    let first = report.members[0].committed_txg;
+    let (oldest, newest) = report.members[1..].iter().fold((first, first), |(oldest, newest), member| {
+        (oldest.min(member.committed_txg), newest.max(member.committed_txg))
+    });
+    verify_commit_group_bounds(oldest, newest)
+}
+
+fn verify_commit_group_bounds(oldest: u64, newest: u64) -> Result<(), ImportError> {
+    if oldest != newest {
+        return Err(ImportError::StaleRoot {
+            recovered_epoch: oldest,
+            min_epoch: newest,
         });
     }
-
     Ok(())
+}
+
+/// Verify that the exact member labels used for discovery agree on their
+/// committed transaction group, without claiming or recovering the Pool.
+pub fn verify_selected_commit_groups(selected: &tidefs_pool_scan::SelectedLabels) -> Result<(), ImportError> {
+    let (oldest, newest) = selected.commit_group_bounds.ok_or_else(|| ImportError::Assembly {
+        msg: "no selected member labels supplied for import".into(),
+    })?;
+    verify_commit_group_bounds(oldest, newest)
 }
 
 fn verify_committed_root_agreement(

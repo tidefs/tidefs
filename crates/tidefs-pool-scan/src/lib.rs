@@ -1323,6 +1323,8 @@ pub struct SelectedLabels {
     pub offsets: BTreeMap<PathBuf, u64>,
     /// Union of the feature words from exactly those selected copies.
     pub features: SelectedLabelFeatures,
+    /// Oldest and newest commit groups, or `None` when no copy was selected.
+    pub commit_group_bounds: Option<(u64, u64)>,
     device_layouts: Vec<(PathBuf, u64, DeviceLayoutV1Bytes)>,
 }
 
@@ -1426,6 +1428,7 @@ fn select_scanned_labels(
     }
     let mut offsets = BTreeMap::new();
     let mut features = SelectedLabelFeatures::default();
+    let mut commit_group_bounds: Option<(u64, u64)> = None;
     let mut device_layouts = Vec::new();
     let entries = scanned
         .into_iter()
@@ -1441,6 +1444,10 @@ fn select_scanned_labels(
                 features.incompat |= copy.label.features_incompat;
                 features.ro_compat |= copy.label.features_ro_compat;
                 features.compat |= copy.label.features_compat;
+                let group = copy.label.commit_group;
+                commit_group_bounds = Some(commit_group_bounds.map_or((group, group), |(oldest, newest)| {
+                    (oldest.min(group), newest.max(group))
+                }));
                 if let Some(layout) = copy.device_layout {
                     device_layouts.push((info.device_path.clone(), copy.label.device_capacity_bytes, layout));
                 }
@@ -1452,7 +1459,7 @@ fn select_scanned_labels(
             PoolLabelReader::scan_device_with_copy(&info, copy, labels.first_invalid_label)
         })
         .collect();
-    Ok(SelectedLabels { entries, offsets, features, device_layouts })
+    Ok(SelectedLabels { entries, offsets, features, commit_group_bounds, device_layouts })
 }
 
 fn select_highest_complete_topology(

@@ -294,6 +294,18 @@ Theorem invalid_selected_layout_denies_reuse owner decoded capacity_matches :
   may_reuse_selected_layout owner true decoded capacity_matches = false.
 Proof. destruct owner, decoded, capacity_matches; cbn; intuition discriminate. Qed.
 
+(* A nonempty selection agrees on a transaction group exactly when its
+   smallest and largest groups agree. Ownership cannot resolve disagreement. *)
+Definition may_reuse_commit_group owner (oldest newest : nat) : bool :=
+  owner && Nat.eqb oldest newest.
+
+Theorem different_selected_commit_groups_deny_reuse owner oldest newest :
+  oldest <> newest -> may_reuse_commit_group owner oldest newest = false.
+Proof.
+  intro H. apply Nat.eqb_neq in H. unfold may_reuse_commit_group.
+  rewrite H. now destruct owner.
+Qed.
+
 (* This option cannot proceed to discovery or owner reuse on the userspace
    path. The refusal is independent of request format and existing ownership. *)
 Definition import_mode_allowed (kernel range_writes : bool) :=
