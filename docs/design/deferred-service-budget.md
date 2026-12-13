@@ -388,17 +388,12 @@ restaging from a different predecessor. Before the marker, price the
 changed queue pages, both seals, the canonical encoding (including first
 queue-row insertion), rereads, and retained overlap. Seal queue pages
 with the successor transaction objects. A cut before selection leaves
-the old root and old queue; unselected appends remain charged and must
-have their own inventory cleanup. A staged object with a valid receipt
-is not an unreceipted orphan. Track staged extents by exact attempt and
-receipt birth until their selected or abandoned disposition is known;
-do not infer abandonment from age or loss of the worker. Before enabling
-a caller, establish how cold recovery finds that inventory when the
-attempt never reaches the selector. A cut after selection leaves the
-new root and all the new obligations. No second checkpoint is needed to
-make those obligations durable. Keep uncertain writes fenced and recover
-the two references together. A selected move does not itself retire
-objects or return space.
+the old root and old queue; unselected appends remain charged under the
+[staging custody protocol](#recover-abandoned-rebake-staging). A cut after
+selection leaves the new root and all the new obligations. No second
+checkpoint is needed to make those obligations durable. Keep uncertain
+writes fenced and recover the two references together. A selected move
+does not itself retire objects or return space.
 
 Ordinary reclaim consumes these rows with current reachability and exact
 receipt evidence. Protect retained snapshots and clones, the current
@@ -445,6 +440,126 @@ operator or mounted path is enabled by this design.
 retirement check. It assumes verified in-order media recovery and exact
 reachability at retirement; it does not prove the page codec or either
 assumption on a real member.
+
+### Recover abandoned rebake staging
+
+Keep one outstanding attempt on the exported raw singleton. The receipt
+ceiling is not its inventory. The current 64-byte marker stores the Pool
+ID and highest reserved generation, with a checksum. Both userspace and
+native paths read it. Unused generations burn on reopen, exact restage can
+reuse an older pair without appending one, and the final selector also
+consumes a generation. Neither a generation interval alone nor a final
+manifest written after staging accounts for a cut during the first seal.
+
+Before issuing either seal, write a separate Pool-internal attempt record
+in the funded raw prefix that also writes the ceiling. Keep the ceiling
+wire format unchanged. Write the ceiling first and the inventory last in
+that prefix, then read back both after the same barrier. Do not issue
+staging unless both validate. When no ceiling advance is needed, a new
+attempt still needs a durable inventory record and a fresh ceiling check.
+Use a fixed lookup key and the digest of the verified record as its ID.
+Bind the record to the Pool, member, placement epoch, exact predecessor
+selector, raw append-span birth, and a checked window of record sequences
+and bytes.
+Include the allowed new object roles and receipt generation interval.
+The current two seals admit at most 34 non-selector objects (two in the
+first seal and 32 in the second); refuse a larger inventory. Each seal
+still has its own payload limit. Exclude the inventory and the selector
+records from candidate ownership even when they share the same span.
+Before each append, check that its actual end and sequence fit the window.
+Quote the widened prefix, its stop header and readback, both seals,
+selector, and enough cleanup space before issuing it. This requires no
+unbounded member scan and puts no new record on ordinary file sync.
+
+The claim must exclude every other writer to that append window, not
+just other rebake workers. Recovery reads the inventory through the same
+retained member and fences unresolved attempts before another owner can
+write, relocate, consume the window, or replace its inventory. Put this
+check at Pool admission, including native admission, before ordinary
+replay can mutate the member. Read-only inspection can report the outcome
+without changing media. Do not copy live-process location handles to
+disk. Recover durable record identities from verified
+frames with exact member, epoch, sequence, role, subject, and receipt
+binding. Strictly walk only the admitted sealed prefix. Never turn an
+unused generation, an exact reused pair outside the window, or an
+unverified tail into owned staged data. An exact older pair may be reused
+only if independently admitted; an unresolved attempt cannot donate it.
+A partial write can leave a payload without a receipt; pass it to the
+raw orphan path only after proving the prefix and receipt absence.
+Corrupt or ambiguous inventory, receipts, or a selector fence mutation
+rather than authorizing reclamation. A missing inventory lookup is not
+proof of absence if the raw replay stopped at an ambiguous prefix.
+
+Publish an installed-attempt digest in the same canonical selector as
+the successor filesystem and reclaim references. Before selection, check
+that every newly sealed data or queue object transfers into the exact
+successor graph; there are no unused authenticated stage objects on a
+successful attempt. The canonical selector's own frames remain under
+existing Pool selector recovery, not file reclaim. Keep the digest until
+the inventory has been durably superseded or cleared; a later checkpoint
+cannot discard the only witness first. Recovery distinguishes these cases:
+
+| Verified result | Recovery action |
+| --- | --- |
+| Verified prefix ended before the inventory was durable; no staging could follow | Burn reserved generations; no receipted stage cleanup. |
+| Exact predecessor still selected and no in-flight issuer | Start bounded cleanup of only the verified newly written pairs. Keep reachable or changed pairs; do not infer abandonment from age. |
+| Exact installed-attempt digest selected | Keep its payloads and queue pages. Clear bookkeeping in a later funded checkpoint; never retire them as abandoned. |
+| Neither selection can be verified | Keep custody and the write fence. A reported failure or an expired claim is not a selection result. |
+
+Before the first cleanup append, durably close the abandoned attempt's
+stage window at its verified end. The cleanup record binds that end to
+the attempt, so a restart never parses cleanup records or unused window
+space as more staging. Price this recovery-only write and barrier in the
+cleanup reserve. If recovery cannot verify the end, leave the fence in
+place. Do not advance span geometry while the inventory still needs the
+original frames for classification.
+
+Use the existing exact Pool retirement path for abandoned receipted pairs,
+with independent current and retained reachability checks. Recheck the
+observed birth under the same retained owner that issues retirement;
+a key-only cleanup list is not sufficient. Keep the inventory until the
+handoffs are durable and any unreceipted tail has separate durable
+ownership. On a retry, an exactly absent pair may finish the handoff;
+a different birth must never be deleted. Clear bookkeeping
+last, after verify-and-retire or verify-and-transfer, and count capacity
+only when the allocator admits reuse. No recovery error restores the
+spent receipt generations. A successful move does not require a separate
+inventory-clear barrier; the installed digest makes deferred clearing
+safe. The first exported carrier serializes inventory admission, and
+does not permit automatic retry after uncertain selection.
+
+**Is this good enough?** A small member pays one bounded record and a
+wider readback rather than an extra barrier or a full scan on every
+move. Reject the design if the extra inventory and cleanup reserve make
+steady retries consume capacity faster than an ordinary checkpoint can
+return it. The single inventory slot is a correctness limit, not a
+supercomputer design: wider placement needs independently owned
+inventories per member or append lane, batched candidate transfers and
+the same selector decision. Do not put an inventory-wide scan on the
+foreground path to make the offline trial look competitive.
+
+On Linux loop members, cut after each marker-prefix record, after each
+seal, on either side of selector verification, and after closing the
+window and before clearing inventory during cleanup. Include exact
+restage reuse, an unused generation gap, a bad inventory frame, a changed
+placement birth, and an unrelated receipted guard. Verify that a new
+writer cannot bypass unresolved custody. Check
+both cold outcomes, exact live and snapshot bytes, the guard, and repeat
+cleanup after another cut. Verify physical reuse separately by allocating
+over a retired range without disturbing selected data. This is a design
+for the next carrier; the existing fixture does not yet write inventory
+or resolve abandoned stages.
+
+`RebakeWriteCustody.v` models the additional cold decisions. Exact
+selector recovery, reachability, and verified frame ownership are inputs,
+not guarantees established by the model.
+
+Start with the admission and frame-read boundary: exercise a durable
+inventory with no staged objects and a torn inventory under the real
+import claim. Verify ordinary and native writers cannot bypass an
+unresolved attempt and read-only inspection writes nothing. Keep staged
+append and retirement disabled until the decoder, both admission checks,
+and the verified window close agree.
 
 Test this path through the real import owner on a disposable Linux
 member. Try it while another owner holds the Pool, and replace the

@@ -95,3 +95,43 @@ Print Assumptions failed_write_drains_to_quarantine.
 Print Assumptions install_requires_exact_live_terminal_result.
 Print Assumptions quarantine_releases_slot_without_releasing_range.
 Print Assumptions only_a_proved_unposted_reservation_can_withdraw.
+
+(* Cold admission has already resolved selector evidence into one case.
+   A completed call or a missing reply does not supply this observation. *)
+Inductive selected_attempt := Predecessor | InstalledAttempt | Unresolved.
+Inductive pair_custody := FreshPair | ReusedPair | UnverifiedPair.
+
+Definition may_retire_abandoned selected pair terminal window_closed exact_birth reachable :=
+  match selected, pair with
+  | Predecessor, FreshPair => terminal && window_closed && exact_birth && negb reachable
+  | _, _ => false
+  end.
+
+Theorem abandoned_retirement_requires_old_selection_and_exact_new_pair
+    selected pair terminal window_closed exact_birth reachable :
+  may_retire_abandoned selected pair terminal window_closed exact_birth reachable = true ->
+  selected = Predecessor /\ pair = FreshPair /\ terminal = true /\
+  window_closed = true /\ exact_birth = true /\ reachable = false.
+Proof.
+  destruct selected, pair, terminal, window_closed, exact_birth, reachable;
+    simpl; intuition discriminate.
+Qed.
+
+Definition may_clear_attempt selected terminal retirement_durable transfer_verified :=
+  terminal &&
+    match selected with
+    | Predecessor => retirement_durable
+    | InstalledAttempt => transfer_verified
+    | Unresolved => false
+    end.
+
+Theorem inventory_clear_requires_terminal_transfer_or_retirement
+    selected terminal retired transferred :
+  may_clear_attempt selected terminal retired transferred = true ->
+  terminal = true /\
+    ((selected = Predecessor /\ retired = true) \/
+     (selected = InstalledAttempt /\ transferred = true)).
+Proof. destruct selected, terminal, retired, transferred; simpl; intuition discriminate. Qed.
+
+Print Assumptions abandoned_retirement_requires_old_selection_and_exact_new_pair.
+Print Assumptions inventory_clear_requires_terminal_transfer_or_retirement.
