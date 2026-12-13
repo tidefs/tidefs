@@ -1904,9 +1904,14 @@ coalescing, FUSE, native, mirror, S3, and cluster jobs remain open. No change
 to the foreground sync contract, and no claim of OpenZFS throughput or p95
 parity.
 
-**Taken — Pool cache delivery: register named pack CLI admission.**
-Fix `block local-packs` aborting in assertion-enabled builds. Preserve the
-local-only guard and live owner routing; verify the ordinary Linux ublk CLI.
+**Fixed — register named pack CLI admission.**
+`block local-packs` no longer panics in assertion-enabled Linux builds. It
+keeps the local-only guard, routes to the unique reachable owner, and does
+not gain remote admission. On Linux 7.0.0-44, the ordinary CLI completed
+named pack placement and three coalescing cycles on the original ublk
+attachment. It refused the wrong volume and stale instance; a separate boot
+verified exact live and snapshot images. No cache policy or data-path
+performance claim changes.
 
 **Experimental — open a sealed pack once per named ublk leaf read.**
 On Linux 7.0.0-44, `tidefs/tidefs@17dcea65d` opened the pack once rather
@@ -1923,10 +1928,9 @@ above the 5% gate. There is no matched OpenZFS result. The runtime and
 `read-pack-pin` and `read-pack-time` fixtures remain on
 `experiment/named-read-pack-pin`.
 
-The debug CLI separately panicked before the read because `block local-packs`
-is missing from its command admission table. Both measured binaries used
-the release assertion setting for the CLI and kept the local-only guard.
-That registration defect is not fixed by descriptor reuse.
+Both measured binaries used the release assertion setting to avoid the
+pre-existing named pack CLI registration panic, fixed separately above.
+The local-only guard stayed in place for both arms.
 
 **Shipped bounded coalescing of surviving ranges from local named packs.**
 The named singleton ublk owner compacts a chunk without replacing the
