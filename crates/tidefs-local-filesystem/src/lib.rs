@@ -2231,6 +2231,7 @@ struct MountedCommitAttempt {
         bool,
     ),
     replay_undo: Option<intent_log::LivePoolReplayUndo>,
+    replayed_data_inodes: Vec<InodeId>,
     published: bool,
 }
 
@@ -2243,7 +2244,6 @@ struct PreparedMountedCommit {
 struct PreparedMountedCheckpoint {
     transaction_id: u64,
     accounting: SpaceAccounting,
-    replayed_data_inodes: Vec<InodeId>,
     queue_with_root: bool,
     checkpoint_retirement: bool,
 }
@@ -18328,6 +18328,7 @@ impl PoolDatasetOwner {
                 group.backpressure_active,
             ),
             replay_undo: None,
+            replayed_data_inodes: Vec::new(),
             published: false,
         }
     }
@@ -18341,6 +18342,7 @@ impl PoolDatasetOwner {
                 if let Some(undo) = attempt.replay_undo {
                     undo.restore(&mut self.filesystem.state, &mut self.filesystem.extent_allocator);
                 }
+                self.invalidate_mounted_replay_cache(&attempt.replayed_data_inodes);
                 // Keep accepted work in the same group without signaling durability.
                 let group = &mut self.filesystem.commit_group;
                 (group.phase, group.phase_start, group.trigger, group.backpressure_active) =
@@ -18348,6 +18350,15 @@ impl PoolDatasetOwner {
             }
         }
         result
+    }
+
+    fn invalidate_mounted_replay_cache(&self, inodes: &[InodeId]) {
+        if !inodes.is_empty() {
+            let mut cache = self.filesystem.inode_cache.borrow_mut();
+            for &inode in inodes {
+                cache.invalidate(inode);
+            }
+        }
     }
 
     fn prepare_checkpoint_accounting(&self, replayed_usage: SpaceDelta) -> Result<SpaceAccounting> {
@@ -18377,7 +18388,7 @@ impl PoolDatasetOwner {
     fn install_selected_filesystem_root(
         &mut self,
         publication: persistence::FilesystemStatePublication,
-        replayed_data_inodes: Vec<InodeId>,
+        replayed_data_inodes: &[InodeId],
     ) -> Result<RootCommitRecord> {
         self.filesystem.staged_checkpoint = None;
         self.discard_mutation_delta();
@@ -18403,12 +18414,7 @@ impl PoolDatasetOwner {
         check_crash_hook(CrashInjectionPoint::CommitGroupAfterCommit);
         // The live fold replaces inode records without going through
         // writeback's cache invalidation. Retire only nodes published here.
-        if !replayed_data_inodes.is_empty() {
-            let mut cache = self.filesystem.inode_cache.borrow_mut();
-            for inode in replayed_data_inodes {
-                cache.invalidate(inode);
-            }
-        }
+        self.invalidate_mounted_replay_cache(replayed_data_inodes);
         let keyspace = self.object_keyspace();
         self.filesystem.idle_reclaim_evidence.record_sealed_metadata(
             self.store.pool(), keyspace, publication.sealed_metadata,
@@ -18450,7 +18456,6 @@ impl PoolDatasetOwner {
         // writes are silently dropped.
         let had_intent_log_entries = !self.filesystem.intent_log.is_empty();
         let mut intent_log_requires_commit = false;
-        let mut replayed_data_inodes = Vec::new();
         let mut replayed_usage = SpaceDelta::ZERO;
         if had_intent_log_entries {
             // Namespace and metadata mutations are already reflected in the
@@ -18469,7 +18474,7 @@ impl PoolDatasetOwner {
             )?;
             attempt.replay_undo = replay.undo;
             replayed_usage = replay.usage_delta;
-            replayed_data_inodes = replay.data_inodes;
+            attempt.replayed_data_inodes = replay.data_inodes;
         }
         let must_persist = self.is_state_dirty()
             || intent_log_requires_commit
@@ -18543,7 +18548,6 @@ impl PoolDatasetOwner {
             Some(PreparedMountedCheckpoint {
                 transaction_id,
                 accounting: self.prepare_checkpoint_accounting(replayed_usage)?,
-                replayed_data_inodes,
                 queue_with_root,
                 checkpoint_retirement,
             })
@@ -18570,7 +18574,6 @@ impl PoolDatasetOwner {
         if let Some(PreparedMountedCheckpoint {
             transaction_id,
             accounting,
-            replayed_data_inodes,
             queue_with_root,
             checkpoint_retirement,
         }) = checkpoint
@@ -18598,7 +18601,7 @@ impl PoolDatasetOwner {
                 protect_snapshot_append,
             );
             drop(staged);
-            self.complete_mounted_selection(attempt, previous_accounting, replayed_data_inodes, result)?;
+            self.complete_mounted_selection(attempt, previous_accounting, result)?;
         }
         self.finish_mounted_commit(had_intent_log_entries, protect_snapshot_append)
     }
@@ -18607,7 +18610,6 @@ impl PoolDatasetOwner {
         &mut self,
         attempt: &mut MountedCommitAttempt,
         previous_accounting: SpaceAccounting,
-        replayed_data_inodes: Vec<InodeId>,
         result: Result<persistence::FilesystemStatePublication>,
     ) -> Result<()> {
         let publication = match result {
@@ -18623,7 +18625,7 @@ impl PoolDatasetOwner {
         // The Pool selected this root before returning success. Revoke
         // rollback before the extra filesystem readback can fail.
         attempt.published = true;
-        self.install_selected_filesystem_root(publication, replayed_data_inodes)?;
+        self.install_selected_filesystem_root(publication, &attempt.replayed_data_inodes)?;
         Ok(())
     }
 

@@ -195,3 +195,20 @@ Proof. reflexivity. Qed.
 
 Print Assumptions restore_requires_unselected_unfenced.
 Print Assumptions postselection_failure_fences.
+
+(* The owner retains the exact replayed inode set on its commit attempt. *)
+Definition cache_after_replay_rollback (replayed : nat -> bool)
+    (cache : nat -> option nat) inode :=
+  if replayed inode then None else cache inode.
+
+Theorem rolled_back_replay_cannot_return_a_cached_inode replayed cache inode :
+  replayed inode = true -> cache_after_replay_rollback replayed cache inode = None.
+Proof. intro H. unfold cache_after_replay_rollback. now rewrite H. Qed.
+
+Theorem rollback_preserves_cache_of_unreplayed_inode replayed cache inode :
+  replayed inode = false ->
+  cache_after_replay_rollback replayed cache inode = cache inode.
+Proof. intro H. unfold cache_after_replay_rollback. now rewrite H. Qed.
+
+Print Assumptions rolled_back_replay_cannot_return_a_cached_inode.
+Print Assumptions rollback_preserves_cache_of_unreplayed_inode.
