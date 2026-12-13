@@ -4773,6 +4773,11 @@ in the requested JSON format. Refusal left the supplied labels and live
 inventory unchanged. An unchanged member still admitted both commands, and
 an unsupported label was also refused after export.
 
+**Taken — snajpagent deeb, shortened backing before explicit dataset routing.**
+Check actual capacity alongside disjoint ranges before explicit dataset
+operations can contact a live owner, including the listing fallback.
+Name-only routing and the retained offline roster are separate.
+
 **Ordinary dataset operations refuse overlapping explicit member ranges.**
 On Linux, `filesystem get` and `volume create` previously reached the live
 owner through either order of overlapping loop windows. They now refuse
