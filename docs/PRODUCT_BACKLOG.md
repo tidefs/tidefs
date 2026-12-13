@@ -9346,10 +9346,15 @@ ID and exact payload at the explicit mountpoint, and verified `EROFS` and
 unchanged member bytes. This leaves automatic mount selection and writable
 import unchanged; it does not repair directories on read-only media.
 
-**Taken — snajpagent, durable writable FUSE mount restoration:** when writable
-`pool import` recreates a missing automatic mount directory, make that repair
-survive owner loss after import reports success. Check that the existing
-named filesystem then mounts read-only without changing any member bytes.
+**Writable FUSE mount repair survives owner loss.** Writable `pool import`
+syncs the parent of each automatic mount directory it recreates before
+reporting ready. The Linux regression renamed a detached filesystem to
+`root/renamed`, killed the owner immediately after writable import, then
+mounted the same dataset read-only and verified its file contents and
+unchanged member bytes. The old build lost the missing `root` prefix again.
+Existing directories incur no extra barrier, and read-only import still
+refuses if a required directory is missing. This tests owner-process loss,
+not physical power loss.
 
 **Sparse growth from zero in mounted FUSE writeback:** preparation charges
 only touched chunks. On Linux root fsync finished during the held empty
