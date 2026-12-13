@@ -8871,10 +8871,13 @@ scrub now reject either fault without modifying the members. Ordinary
 extraction and property reads still work, and scrub passes again after the
 original bytes are restored. The existing metadata and rebuild checks passed.
 
-**Taken — snajpagent, pack directory binding in live retained volume scrub.**
-Check the selected directory before reporting a scrub of packed allocations
-as clean. Verify against a real sealed pack and leave ordinary live reads and
-raw-only scrub unchanged.
+**Volume scrub checks the configured pack directory before passing.**
+On a read-only Linux FUSE owner with a sealed ext4 pack, the old scrub passed
+for a retained volume after its pack directory was replaced. The fixed scrub
+refuses without writing to the Pool member, while a raw-only snapshot still
+passes. Offline scrub refuses the replacement too and passes again after the
+original directory is restored. The check observes the directory binding at
+scan completion; it does not prevent later changes to the namespace.
 
 <a id="installed-named-volume-live-scrub"></a>
 **Installed live named-volume scrub distinguishes current from retained data.**
