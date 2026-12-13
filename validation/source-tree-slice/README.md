@@ -72,6 +72,42 @@ before each arm, and used normal OpenZFS import. It retried no create.
 | Read-only import control | `d08985c3eefa720e02ed1f61ae1085c3bd50cdfd267a1deff21737063df22a58` |
 | Rocq check of matched input, export/reopen, and observation order | `bf00e5a45c29819027fe8badfdb279dfcdb1d1f3c93e68496f215a3361d48f34` |
 
+## Repeat with mounted read retention
+
+The same signed `tidefs/tidefs@9ea3b74184eefdb4915da382fa1f2bac448eba44`
+recovered the fixed slice exactly in three more alternating pairs against
+OpenZFS. TideFS still took 21.02 times as long through explicit sync.
+Both mirrors used the same host, kernel, workload, member sizes, sync
+calls, and mount options as the earlier comparison.
+
+The repeat put `/run/tidefs/cache-ram` on the same private tmpfs as
+`/run`. All six TideFS imports reported a reserved host slot and a
+32 MiB owner read-cache limit. Each read-only owner started at zero and
+retained 976,438 bytes after the two exact scans. Each reported 4,820
+fills, 4,564 evictions, and zero data hits. This distinguishes enabled
+retention from useful hits on this ordered scan. Both reads verified
+5,198 paths, 4,835 files and 25,128,021 bytes. The first read followed
+metadata checks; the harness did not purge the host cache.
+
+| Mirror | Extract through explicit sync, by trial (s) | Median (s) | Range / median | First exact read median (s) | Warm exact read median (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TideFS | 28.811 / 32.955 / 33.115 | 32.955 | 13.06% | 8.837 | 7.510 |
+| OpenZFS | 1.409 / 1.568 / 1.645 | 1.568 | 15.07% | 1.965 | 0.772 |
+
+Both spreads exceed 5%. The repeat rules out disabled owner retention as
+an explanation for the large gap on this build. It does not isolate a
+cache cost or qualify a newer cache implementation. A preliminary run
+stopped before timing because `findmnt` listed both stacked `/run`
+mounts. The corrected probe checks the filesystem of the resolved paths;
+the owner reports admission separately. Rocq checked reservation and
+anchor rules, not cache hits or timing.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Six matched runs | `e38bcc44fda6a5eae171afd71978eaa0e4793fc97633983605c1eeecc8278be2` |
+| Two smoke arms | `1b01fdf804c5d3841abe3169ec0d1837176725045d1faba2ef60282ba8767635` |
+| Mounted cache policy model check | `33d19a6828fe2d71ddc4a1b55824816de8382a7be203b43e3613d11a3b7bfc5d` |
+
 ## Check recovery after losing the TideFS mount owner
 
 Use a disposable local FUSE mount on a regular member file and a private
