@@ -909,10 +909,10 @@ fn scan_device_pool_config(
     surface: &str,
     json: bool,
 ) -> tidefs_pool_scan::PoolConfig {
-    let entries = tidefs_pool_scan::scan_labels(devices).unwrap_or_else(|err| {
+    let selected = tidefs_pool_scan::scan_labels_with_offsets(devices).unwrap_or_else(|err| {
         exit_dataset_error(surface, format!("pool label scan failed for '{pool}': {err}"), json)
     });
-    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap_or_else(|err| {
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&selected.entries, None).unwrap_or_else(|err| {
         exit_dataset_error(surface, format!("pool assembly failed for '{pool}': {err}"), json)
     });
     if config.pool_name != pool {
@@ -927,6 +927,8 @@ fn scan_device_pool_config(
     if config.device_tree.leaf_count() != devices.len() {
         exit_dataset_error(surface, "every supplied device must be a selected Pool member", json);
     }
+    tidefs_pool_import::verify_selected_label_features(&selected.features)
+        .unwrap_or_else(|error| exit_dataset_error(surface, error.to_string(), json));
     config
 }
 
