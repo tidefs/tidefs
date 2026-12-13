@@ -11476,6 +11476,65 @@ mod tests {
     }
 
     #[test]
+    fn offline_volume_snapshot_create_requires_the_admitted_source_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let inspect = || {
+            PoolRuntime::open_block_devices_read_only(
+                dir.path(),
+                &[dir.path().join("device.img")],
+                "tank",
+                PoolRedundancyPolicy::default(),
+                &StoreOptions::default(),
+            )
+            .unwrap()
+        };
+        let mut owner = runtime(dir.path());
+        let original = create_volume(&mut owner, "vol", 13);
+        let initial_reference = *owner.dataset_root(original).unwrap();
+        drop(owner);
+        let admitted = inspect().check_volume_snapshot_create("vol@saved").unwrap();
+        assert_eq!(admitted, original);
+
+        // A newer selected root of the same volume remains an eligible source.
+        let mut owner = runtime(dir.path());
+        let mut volume = owner.open_volume("vol").unwrap();
+        volume.write_blocks(&owner, 0, &[0x51; 4096]).unwrap();
+        volume.flush(&mut owner).unwrap();
+        drop(volume);
+        let recovered = *owner.dataset_root(original).unwrap();
+        assert_ne!(initial_reference, recovered);
+        let saved = owner.create_admitted_volume_snapshot("vol@saved", admitted).unwrap();
+        drop(owner);
+        let reopened = inspect();
+        assert_eq!(reopened.load_snapshot_root(saved.snapshot_id).unwrap().source_reference, recovered);
+        let admitted = reopened.check_volume_snapshot_create("vol@new").unwrap();
+        drop(reopened);
+
+        // A different volume with the same name must not receive the snapshot.
+        let mut owner = runtime(dir.path());
+        assert_eq!(owner.rename_dataset("vol", "original").unwrap(), original);
+        let replacement = create_volume(&mut owner, "vol", 14);
+        let generation = owner.generation();
+        assert!(matches!(
+            owner.create_admitted_volume_snapshot("vol@new", admitted),
+            Err(PoolRuntimeError::InvalidSnapshot(
+                "snapshot source changed identity during writable recovery"
+            ))
+        ), "snapshot creation used a different volume");
+        drop(owner);
+        let reopened = inspect();
+        assert_eq!(reopened.generation(), generation);
+        assert!(!reopened.dataset_catalog().contains("vol@new"));
+        assert_eq!(reopened.volume_snapshot_summary_at("original@saved").unwrap().source_dataset_id, original);
+        let admitted = reopened.check_volume_snapshot_create("vol@new").unwrap();
+        assert_eq!(admitted, replacement);
+        drop(reopened);
+        let created = runtime(dir.path()).create_admitted_volume_snapshot("vol@new", admitted).unwrap();
+        assert_eq!(inspect().volume_snapshot_summary_at("vol@new").unwrap(), created);
+        assert_eq!(created.source_dataset_id, replacement);
+    }
+
+    #[test]
     fn volume_snapshot_generation_is_monotonic_and_volume_destroy_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
