@@ -407,8 +407,13 @@ stream. It ran normal admission only after close success. The
 [plain preparation trial](../../validation/mounted-close-member-write-failure/README.md#prepare-the-successor-on-the-shared-write-service)
 computed one successor checksum during the hold and reused it for the
 same bytes. Two Pool owners also shared the service's worker limit. The
-trial still pays for a copy and an owner-side comparison. Qualify result
-integrity and measure handoff cost before extending the route.
+trial still pays for a copy and an owner-side comparison. The
+[follow-up controls](../../validation/mounted-close-member-write-failure/README.md#serial-archive-and-incorrect-checksum-controls)
+kept the same flush count and did not speed up serial extraction. The
+owner also persisted an injected wrong extent checksum. Mounted content
+scrub did not detect it. Do not extend that result path. The next write
+slice needs Pool-owned successor admission and an explicit seal boundary,
+with the owner deciding which bytes and checksums reach recovery.
 
 On the SSD archive, 2,495 member sync calls came from sealing content
 and its manifest inside `FLUSH`. The explicit sync phase issued five.

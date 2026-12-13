@@ -192,3 +192,44 @@ root-local compute provider to report the correct checksum. The read-only
 scrub result covers mounted file content and does not prove that the owner
 would reject an incorrect provider-supplied extent checksum. This trial
 has no measured archive or OpenZFS speedup. Keep it off `master`.
+
+### Serial archive and incorrect checksum controls
+
+Moving the barrier to the WRITE service did not remove the wait from
+serial extraction. Three alternating pairs used the same `675e27682`
+CLI, fresh 2 GiB file members on the same disposable ext4 mount, and the
+2,483-file [SSD archive](../source-tree-slice/ssd-archive-comparison.md).
+Both modes kept the close error boundary and synced files and directories
+before an owner cut. Every reopen verified 2,994 paths and all 63,987,953
+file bytes twice. The service recorded 2,411 response write syscalls per
+hosted extraction, confirming the hosted arm did not just fall back.
+
+| Pair order | Native extract + sync | Hosted extract + sync | Native / hosted guest flushes |
+| --- | ---: | ---: | ---: |
+| Native first | 12.033 s | 11.788 s | 2,507 / 2,507 |
+| Hosted first | 10.697 s | 11.479 s | 2,507 / 2,508 |
+| Native first | 10.367 s | 11.245 s | 2,508 / 2,508 |
+
+The hosted median was 7.3% slower. The first pair went the other way and
+had 1.98% steal in the native arm. The flush count did not improve. This
+is a same-revision TideFS control, not an OpenZFS comparison or a measure
+of preparation cost in isolation.
+
+A separate fault test replaced only the returned extent checksum. The
+owner bound the result to the correct bytes, but accepted the wrong
+checksum. In each of three fresh Pools, read-only reopen recovered exact
+file data, and mounted content scrub reported six clean blocks. A
+read-only extent-map inspection recovered the substituted checksum. The
+content checks and the persisted extent checksum are separate in this
+path. Passing content scrub does not validate the latter.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Archive and sync log | `5a4900332a3d55ea0380e84e5a9b008e4da51bcb72d1846425a0efad11013047` |
+| Wrong-checksum run 1 | `946af7c0adcad2c519de3a9c587516af0e9f6159bbb8f8e0a9b2752e7981346b` |
+| Wrong-checksum run 2 | `f8f623e8316180f218b5d809d0110f4bd21c362b3fd23f9828d5b04954652bcb` |
+| Wrong-checksum run 3 | `69754e47e52af8b25ea2b7771f800f456ad0d3198fcf0dbae0f340ad674da7e4` |
+
+Keep this runtime off `master`. Retain the mounted carrier and capacity
+evidence. Do not extend unchecked checksum reuse or expect an executor
+handoff to make serial close faster.
