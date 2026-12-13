@@ -1471,11 +1471,11 @@ fn flush_ready_volume(
                 // still authenticate that predecessor on the guarded path.
                 let (early, left) = match early {
                     Some(prepared) => (Some(prepared), None),
-                    None if singleton => (None, volume.pin_local_flush_map(&guard).ok().flatten()),
+                    None if singleton => (None, volume.pin_standalone_flush_map(&guard).ok().flatten()),
                     None => (None, None),
                 };
                 let right = if singleton {
-                    other.volume().pin_local_flush_map(&guard).ok().flatten()
+                    other.volume().pin_standalone_flush_map(&guard).ok().flatten()
                 } else {
                     None // A mirror still authenticates maps under the owner.
                 };
@@ -1577,7 +1577,7 @@ fn flush_standalone_volume<'a>(
 ) -> Result<(), BackendError> {
     let admission = guard.standalone_checkpoint_admission();
     if !admission.closed() {
-        let pinned = volume.pin_local_flush_map(&guard).map_err(map_pool_runtime_error)?;
+        let pinned = volume.pin_standalone_flush_map(&guard).map_err(map_pool_runtime_error)?;
         if pinned.is_some() || (volume.can_prepare_local_flush() && guard.can_protect_coupled_raw_root()) {
             let _permit = if pinned.is_some() {
                 None

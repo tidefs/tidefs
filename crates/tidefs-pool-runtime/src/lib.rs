@@ -6091,6 +6091,15 @@ impl PoolVolume {
     /// Select a bounded published map without reading member bytes.
     /// A refusal stays on the guarded capture path.
     pub fn pin_local_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
+        self.pin_flush_map(runtime, false)
+    }
+
+    /// The standalone carrier can also pin one path at maximum depth.
+    pub fn pin_standalone_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
+        self.pin_flush_map(runtime, true)
+    }
+
+    fn pin_flush_map(&self, runtime: &PoolRuntime, standalone: bool) -> Result<Option<PinnedLocalFlushMap>> {
         if !self.can_prepare_local_flush() || !self.can_capture_local_flush_map() {
             return Ok(None);
         }
@@ -6111,6 +6120,14 @@ impl PoolVolume {
                     return Ok(None);
                 }
                 [Some(first), second]
+            }
+            PreparedMemberNodeWalk::MAX_PATH_LEVEL if standalone => {
+                let mut prefixes = self.dirty_ranges.keys().map(|leaf| leaf & !0xff);
+                let first = prefixes.next().expect("dirty range");
+                if prefixes.any(|prefix| prefix != first) {
+                    return Ok(None);
+                }
+                [Some(first), None]
             }
             _ => return Ok(None),
         };
@@ -12168,6 +12185,35 @@ mod tests {
         volume.write_blocks(&owner, second_prefix, &[3; BLOCK]).unwrap();
         assert!(volume.can_capture_local_flush_map());
         assert!(volume.pin_local_flush_map(&owner).unwrap().is_none());
+    }
+
+    #[test]
+    fn prepared_committed_deepest_flush_pins_only_one_standalone_path() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        let id = DatasetId::from_bytes([6; 16]);
+        owner.create_volume("vol", id, (1_u64 << 60) + BLOCK as u64, Vec::new(),
+                            DatasetFlags::NONE, SyncGuarantee::Local).unwrap();
+        let mut volume = owner.open_volume_export("vol").unwrap();
+        volume.write_blocks(&owner, 0, &[1; BLOCK]).unwrap();
+        volume.flush(&mut owner).unwrap();
+        volume.write_blocks(&owner, 0, &[2; BLOCK]).unwrap();
+        assert!(volume.pin_local_flush_map(&owner).unwrap().is_none());
+        let read = volume.pin_standalone_flush_map(&owner).unwrap().unwrap().read().unwrap();
+        assert_eq!(read.children.len(), 5);
+        let bottom = read.children.iter().find(|(_, node)| node.level == 0).unwrap().0.object_key;
+        let prepared = read.prepare(&mut volume).unwrap();
+        owner.pool_mut().put_with_receipt(DeviceIoClass::Data, bottom, b"other bytes").unwrap();
+        let root = *owner.dataset_root(id).unwrap();
+        let frontier = owner.pool().raw_member_next_records();
+        assert!(matches!(prepared.flush_standalone(&mut owner), Err(PoolRuntimeError::CorruptRoot(_))));
+        assert_eq!(*owner.dataset_root(id).unwrap(), root);
+        assert_eq!(owner.pool().raw_member_next_records(), frontier);
+        assert_eq!(volume.dirty_ranges.len(), 1);
+        volume.write_blocks(&owner, 256 * u64::from(BLOCKS), &[3; BLOCK]).unwrap();
+        assert!(volume.can_capture_local_flush_map());
+        assert!(volume.pin_standalone_flush_map(&owner).unwrap().is_none());
     }
 
     #[test]

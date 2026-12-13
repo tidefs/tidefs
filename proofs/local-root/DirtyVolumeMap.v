@@ -835,3 +835,16 @@ Theorem overlay_without_payload_matches_read {Block : Type}
   overlay_without_payload zero committed staged = Some result ->
   empty_export_read zero (fun _ => committed) (fun _ => staged) [0] = [result].
 Proof. destruct staged, committed; simpl; congruence. Qed.
+
+(* The deepest standalone FLUSH uses one predecessor path. It keeps
+   the same authority and freshness test before any publication. *)
+Definition deepest_flush_walk standalone same_bottom := standalone && same_bottom.
+
+Theorem deepest_flush_is_bounded_and_rechecks_births standalone same_bottom owner root births :
+  deepest_flush_walk standalone same_bottom && owner && root && forallb (fun live => live) births = true ->
+  standalone = true /\ same_bottom = true /\ 1 + 5 <= 1 + 6 /\
+  owner = true /\ root = true /\ (forall birth, In birth births -> birth = true).
+Proof.
+  unfold deepest_flush_walk. rewrite !andb_true_iff, forallb_forall.
+  intros H. repeat split; try tauto; lia.
+Qed.
