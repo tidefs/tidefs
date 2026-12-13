@@ -793,6 +793,11 @@ evidence that it used combined file preparation.
      before relying on changed entries alone. This change does not qualify
      sustained performance.
 
+     **Taken — session six:** measure how much unrelated catalog text
+     each file and volume sync rewrites on an installed local mirror at
+     fixed dataset count. Specify the switching test in adaptive storage.
+     No changes to the runtime or format.
+
      **Cold open after the join:** [check ancestry without copying the
      catalog per edge](design/adaptive-storage.md#check-ancestry-without-copying-the-catalog-per-edge).
      At 29 entries the diagnostic owner copied 696 rows with 24 extra
