@@ -26257,11 +26257,17 @@ This checks cache routing and accounting across separate Pools, not a
 shared Pool owner, failed drain, or latency isolation. The cap remains
 experimental.
 
-**Taken — Pool cache delivery: refuse stale reader budgets after voter promotion.**
-Use the pinned experimental peer RAM runtime. On the real successor quorum,
-reject a reader with a different or omitted budget before local ublk export,
-verify that the refusal changes no committed grant or charge, and then recover
-exact reads and handback using the admitted deployment.
+**Experimental — the successor quorum refuses stale reader budgets.**
+On `tidefs/tidefs@f47f14895`, a Linux ublk/RXE reader with the opposite slot
+count or no budget field could not attach. In both the zero-slot and one-slot
+runs, the writer and operator confirmed the same committed index, source
+grant, and zero cache charge before and after the two attempts. Neither
+attempt left a local device, socket, or cache cell, or contacted the frame
+source. The correctly configured reader used a fresh enrollment, served
+exact reads, refused reads in minority, and returned its grant after quorum
+recovery. One slot served repeated reads from RAM; zero slots used RXE.
+The fixture is on `experiment/promoted-reader-budget`. This does not change
+the runtime or qualify it against Ceph.
 
 **Experimental — the ordered peer RAM charge survives promoted-voter replay.**
 On `tidefs/tidefs@43a86d1dc`, a wrong slot count could not reopen the
