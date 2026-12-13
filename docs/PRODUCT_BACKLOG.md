@@ -4041,10 +4041,11 @@ an extra blank device. Listing and holding now refuse that device in either
 position. The exact roster still lists and changes holds, and the valid hold
 survives export. Canonical and opened-roster checks are unchanged.
 
-**Taken — session e384, refuse overlapping member ranges before snapshot routing.**
-Apply the existing Linux member-range check to explicit ordinary snapshot
-paths before contacting the live owner. Verify refusal and disjoint controls
-on the existing file-backed loop carrier. Leave canonical paths unchanged.
+**Ordinary snapshot commands refuse overlapping paths before owner routing.**
+On Linux loop devices, `snapshot list` no longer returns mounted inventory
+and `snapshot hold` does not change the count when supplied ranges overlap.
+Both input orders left the owner, claim, and backing bytes unchanged. The
+disjoint roster still listed, placed a hold, and read it after export.
 
 **Strict exported inspection refuses unused opened members.** Linux
 `dataset list` previously returned a volume row while ignoring a blank

@@ -26,6 +26,10 @@ name-only and original disjoint inputs return the same live rows.
 Explicit normal and forced `pool export` refuse the overlapping paths too,
 leaving the owner, mount, claim inode and contents, and all backing bytes
 unchanged. Export using the original disjoint paths stops the owner normally.
+With a writable mount on the original members, `snapshot list` and `snapshot
+hold` refuse both orders of the overlapping paths. The owner, claim, hold
+count, and backing bytes stay unchanged. The disjoint roster can list and
+place a hold; after export it returns the committed hold count.
 A writable foreground import, then a read-only foreground import with reversed inputs,
 must refuse the overlap without mounting, publishing an import claim, or
 changing the whole backing image. Adjacent windows containing the original
