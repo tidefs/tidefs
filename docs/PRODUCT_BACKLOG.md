@@ -30785,9 +30785,14 @@ exact bytes. The append, changed-pack, removed-pack and damaged-pack
 checks also passed. This covers local follow without S3 and does not
 qualify physical NVMe performance or a cluster-wide limit.
 
-**Taken — Pool cache delivery:** keep an already mirrored auxiliary pack
-when a disjoint append hits the local project quota. Verify exact ublk
-fallback for the new range and no remote publication of the incomplete view.
+**Mirrored auxiliary packs survive a disjoint append that hits quota.**
+The [Linux ublk and ext4 regression](../validation/auxiliary-project-quota/README.md#keep-a-verified-pack-when-growth-reaches-quota)
+kept the original inode readable through repeated `EDQUOT`, served the new
+range from the member, and observed no new mirror PUT while the view was
+incomplete. The control retired the unchanged pack. After the test raised
+the project limit, both packs served exact bytes and matched the mirror
+objects. The sibling kept its pack and both members reopened. Local
+retention neither advances the mirrored cut nor qualifies remote limits.
 
 **A stale pack allocation refusal cannot withdraw a live placement.**
 The [Linux ublk regression](../validation/auxiliary-project-quota/README.md#keep-a-verified-pack-when-growth-reaches-quota)

@@ -41,7 +41,8 @@ REUSE_BOUNDARY = sys.argv[4:] == ['reuse-boundary'] or SELECTIVE
 SHORT_REUSE = sys.argv[4:] == ['reuse-short'] or REUSE_BOUNDARY
 FULL = sys.argv[4:] == ['full']
 LINK_SPACE = sys.argv[4:] == ['link-space']
-MIRROR = sys.argv[4:] == ['mirror-capacity']
+MIRROR_GROWTH = sys.argv[4:] == ['mirror-growth']
+MIRROR = sys.argv[4:] == ['mirror-capacity'] or MIRROR_GROWTH
 MIRROR_READBACK = sys.argv[4:] == ['mirror-readback']
 MIRROR_STOP_PUT = sys.argv[4:] in (['mirror-stop-put'], ['mirror-stale-put'])
 MIRROR_STALE = sys.argv[4:] in (['mirror-stale-put'], ['mirror-stale-get'])
@@ -3227,6 +3228,69 @@ def retry_failed_link_sync(left, right):
     print('PASS: separate cold live and snapshot recovery; exact uninterrupted sibling', flush=True)
 
 
+def mirror_growth(left, right, mirror, remote_state):
+    gate = ROOT / 'mirror-edquot'
+    gate.mkdir()
+    tail = 2 * BLOCK
+    control = os.environ.get('TIDEFS_TEST_MIRROR_GROWTH_CONTROL') == '1'
+    with left.attached('mirror-growth', follow=True, gate=gate, mirror=mirror) as (a, alog), \
+            right.attached('mirror-growth-sibling', follow=True) as (b, _):
+        head = installed(left, a, 0x21)
+        sibling = installed(right, b, 0x32)
+        seq = left.diskseq, right.diskseq
+        inode = head.stat().st_ino
+        body = head.read_bytes()
+        original = f'/bucket/{head.name}'
+        until(lambda: remote_state() == ({original: body}, 1), alog.read_text)
+        try:
+            write(a, 0x42, tail)
+            until((gate / 'refused').exists, alog.read_text)
+            assert left.packs() == {head} and quota(21) == 4 * BLOCK
+            (gate / 'release').touch()
+            if control:
+                until(lambda: not head.exists(), alog.read_text)
+            until((gate / 'retry-refused').exists, alog.read_text)
+            assert remote_state() == ({original: body}, 1), 'an incomplete view attempted a mirror PUT'
+            if not control:
+                assert left.packs() == {head} and head.stat().st_ino == inode and quota(21) == 4 * BLOCK
+                assert_pack_reads(head, a, 0x21)
+            exact(a, 0x21)
+            exact(a, 0x42, tail)
+            assert_pack_reads(sibling, b, 0x32)
+        finally:
+            (gate / 'release').touch()
+        set_limit(21, 28)
+
+        def mirrored():
+            packs = left.packs()
+            images, _ = remote_state()
+            if len(packs) != 2 or not all(images.get(f'/bucket/{p.name}') == p.read_bytes() for p in packs):
+                return None
+            return packs
+
+        packs = until(mirrored, alog.read_text)
+        first = pack_at(left, 0x21)
+        if not control:
+            assert first == head and first.stat().st_ino == inode
+            assert set(remote_state()[0]) == {f'/bucket/{p.name}' for p in packs}
+        second, = packs - {first}
+        assert_pack_reads(first, a, 0x21)
+        assert_pack_reads(second, a, 0x42, tail)
+        assert_pack_reads(sibling, b, 0x32)
+        assert (left.diskseq, right.diskseq) == seq and quota(21) == 7 * BLOCK
+    report = alog.read_text()
+    assert re.search(r' quota_bypasses=(?:[2-9]|[1-9]\d+) error=None', report), report
+    assert ' remote_failures=0 ' in report and not left.packs() and not right.packs(), report
+    for v, value in ((left, 0x21), (right, 0x32)):
+        with v.attached('mirror-growth-reopen', readonly=True) as (disk, _):
+            exact(disk, value)
+            if v is left:
+                exact(disk, 0, BLOCK)
+                exact(disk, 0x42, tail)
+    print(f'PASS: mirrored growth {"retired" if control else "kept"} the unchanged inode; '
+          'incomplete new cut stayed local; same device and cold members exact', flush=True)
+
+
 def mirror_capacity(left, right):
     objects = {}
     puts = []
@@ -3277,6 +3341,12 @@ def mirror_capacity(left, right):
             port = server.server_address[1]
             mirror = ['--s3-region', 'us-east-1', '--s3-mirror', f'http://127.0.0.1:{port}/bucket',
                       '--s3-netrc', netrc]
+            if MIRROR_GROWTH:
+                def remote_state():
+                    with lock:
+                        return objects.copy(), len(puts)
+                mirror_growth(left, right, mirror, remote_state)
+                return
             # Disjoint ranges materialize two packs. Only the first fits in
             # this project, even in the absence of an installed stale map.
             with left.attached('mirror-seed') as (disk, _):

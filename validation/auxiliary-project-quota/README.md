@@ -133,6 +133,20 @@ cluster-wide accounting.
 | Fixed growth race | `100d38cee478f462d9c87275bef0d788030f766810f848618be9da026dd071f9` |
 | Fixed overwrite race | `7032a4e347e76e9570a7d9a531d006b35ee722bd7da2d2ccc81c7b683716e6f6` |
 
+Append `mirror-growth` to test an already mirrored pack. At a 16 KiB
+ext4 project limit, a disjoint append hits `EDQUOT` twice. The original
+pack keeps its inode and serves the unchanged range. The member serves
+the appended bytes, and the loopback S3 fixture observes no PUT for
+the incomplete view. Raise the limit to 28 KiB: both packs then serve
+exact reads and the mirror holds byte-identical objects. The sibling
+keeps its own pack and both members reopen with exact bytes.
+
+Set `TIDEFS_TEST_MIRROR_GROWTH_CONTROL=1` with the preceding binary to
+observe retirement of the unchanged pack. The `mirror-capacity` case
+still checks that a cold, incomplete view never uploads. This fixture
+checks requests signed by the real client and exact mirror readback;
+it does not qualify a production gateway or remote capacity limits.
+
 ## Reuse a complete pack on refresh
 
 Append `reuse` to the same command. One volume starts with two 12 KiB
