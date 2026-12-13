@@ -90,10 +90,14 @@ bytes after reopen.
 Add `--mirror` to `flush-map-five-level-two-branches-serial` on the
 baseline and to `flush-map-five-level-two-branches-overlap` on the
 candidate. On the candidate, repeat with `--short-peer-map` to check
-guarded fallback. Use `flush-map-six-level-last-branches-serial --mirror`
-as the ten-descendant control. In the overlap cases, the FUSE sync must
-finish while the FLUSH is still held; all cases verify exact FUSE and
-ublk bytes after export and reopen.
+guarded fallback. For the ten-descendant two-path map, use
+`flush-map-six-level-last-branches-serial --mirror` on the eight-descendant
+baseline and `flush-map-six-level-last-branches-overlap --mirror` on the
+build with the mounted two-path extension. Repeat with `--short-peer-map`.
+The `flush-map-six-level-three-branches-nine-serial --mirror` control
+still waits: more than two paths share the eight-descendant limit. In the
+overlap cases, the FUSE sync must finish while the FLUSH is still held.
+All cases verify exact FUSE and ublk bytes after export and reopen.
 
 For read requests, use `block-read-node-map-overlap` and
 `block-read-node-leaf-overlap` with an ordinary installed build. Each

@@ -199,10 +199,11 @@ preparation permit still funds the private pack; a pin grants no scratch
 credit. Keep incomplete rosters and larger walks on the guarded path. There
 is no new worker or selector. While the pins are held, neither member can
 reuse a pinned window, and append credit remains subject to the same checks.
-Mounted ublk uses the same bounded mirror verifier under its existing
-mounted preparation credit. Test that an unrelated FUSE file can sync
-during a held bottom map read. Keep larger mirror walks on the guarded
-path; this does not change the larger singleton two-path bound.
+Mounted ublk uses the same verifier under its existing preparation credit.
+It can read up to ten descendants for two paths, matching the mounted
+singleton limit. Three or more paths still share an eight-descendant
+limit. Test that an unrelated FUSE file can sync during a held bottom map
+read, and that a wider walk falls back to the guarded path.
 
 In Linux ublk, hold a real predecessor read after the pair has formed.
 A third export must complete a clean FLUSH before that read returns. Both
