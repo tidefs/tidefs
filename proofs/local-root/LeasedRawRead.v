@@ -775,6 +775,23 @@ Theorem mirror_overwrite_drops_stale_layout {A : Type}
   mirror_overwrite_layout drained first payload last false file layout = None.
 Proof. unfold mirror_overwrite_layout. now rewrite andb_false_r. Qed.
 
+(* An inherited layout can accompany a whole-chunk replacement only.
+   Revalidate the dirty image and manifest independently. A prepared
+   encoding is not the selected checkpoint or an fsync acknowledgement. *)
+Definition mirror_sync_layout {A : Type} same_eof whole replacement_current birth_current (layout : A) :=
+  if same_eof && whole && replacement_current && birth_current then Some layout else None.
+
+Theorem mirror_sync_reuse_requires_current_replacement {A : Type}
+    eof whole current birth (layout : A) :
+  mirror_sync_layout eof whole current birth layout = Some layout ->
+  eof = true /\ whole = true /\ current = true /\ birth = true.
+Proof. now destruct eof, whole, current, birth. Qed.
+
+Theorem mirror_sync_stale_image_cannot_supply_layout {A : Type}
+    eof whole birth (layout : A) :
+  mirror_sync_layout eof whole false birth layout = None.
+Proof. unfold mirror_sync_layout. now repeat rewrite andb_false_r. Qed.
+
 (* Second-pass FUSE verification uses one slot unless an online checkpoint
    is due. Only its admission changes, not what the pinned reads verify. *)
 Definition acquire_predecessor (checkpoint_due : bool) (pins : pin_state) :=

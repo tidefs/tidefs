@@ -3573,13 +3573,18 @@ impl SharedPoolDatasetOwner {
         // A speculative read may lose its authority before we reacquire
         // the owner. Select the current dirty extents anew and let the
         // guarded reader decide any error the speculation could not prove.
-        let initial = if let Ok(Some(read)) = owner.prepare_initial_detached_manifest(inode) {
+        let (initial, mirror_manifest) = if let Ok(Some(read)) = owner.prepare_initial_detached_manifest(inode) {
             drop(owner);
             let result = read.read().ok().flatten();
             owner = self.lock_selected();
-            result
+            (result, None)
+        } else if let Ok(Some(read)) = owner.prepare_replacement_mirror_manifest(inode) {
+            drop(owner);
+            let result = read.read().ok().flatten();
+            owner = self.lock_selected();
+            (None, result)
         } else {
-            None
+            (None, None)
         };
         let mut image = match owner.pin_detached_file(inode, initial) {
             Ok(Some(image)) => image,
@@ -3592,6 +3597,13 @@ impl SharedPoolDatasetOwner {
             }
             Err(error) => return self.scoped_file_change_locked(owner, Some(inode), false, false, |_| Err(error)),
         };
+        if let Some(manifest) = mirror_manifest {
+            // Never lend the old layout to a partial-chunk plan. This
+            // image was selected after the receipt and payload pins drained.
+            if image.predecessors.is_none() && image.base_size == image.record.size {
+                image.replacement_manifest = Some(manifest);
+            }
+        }
         drop(owner);
         let prepared = image.encode();
         self.scoped_file_change_locked(self.lock_selected(), Some(inode), false, false, |owner| {
@@ -12411,6 +12423,25 @@ impl PoolDatasetOwner {
         // A newly created empty file can have no manifest. Only the
         // guarded reader may turn that absence into an empty layout.
         self.mounted_content_reader().prepare_initial_patch_manifest(base)
+    }
+
+    fn prepare_replacement_mirror_manifest(&self, inode: InodeId) -> Result<Option<MirrorWriteManifestRead>> {
+        if !self.store.pool().has_complete_raw_protection_mirror()
+            || self.detached_file_image_size(inode).is_none()
+        {
+            return Ok(None);
+        }
+        let base = &self.filesystem.buffered_write_base_records[&inode];
+        let record = &self.filesystem.state.inodes[&inode];
+        let buffer = &self.filesystem.write_buffers[&inode];
+        if base.size != record.size || self.filesystem.content_compression_policy.algorithm != ContentCompressionAlgorithm::None
+            || detached_replacement_bytes(content_chunk_size(), base.size, record.size,
+                buffer.segments().map(|(start, bytes)| (start, bytes.len()))).is_none()
+        {
+            return Ok(None);
+        }
+        self.ensure_mutation_allowed("flush inode write buffer")?;
+        self.mounted_content_reader().prepare_mirror_write_manifest(base)
     }
 
     fn pin_detached_file(
