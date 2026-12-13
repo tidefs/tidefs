@@ -20238,20 +20238,23 @@ Control throughput varied more than 35% from its median. This diagnostic
 neither establishes a speedup nor compares against OpenZFS. The runtime
 remains on `experiment/retained-allocation-union`.
 
-**Taken — Pool cache delivery:** charge mounted snapshot allocation
-summaries to the Pool and dataset inode budgets. Measure the warm
-capacity decision without rebuilding a union tree, and verify that a
-full RAM budget still preserves exact capacity refusal on Linux FUSE.
-Live inode allocation maps, placement and recovery are out of scope.
+**Experimental — charge mounted snapshot allocation summaries to inode RAM.**
+`tidefs/tidefs@7b686e662` on `experiment/mounted-retained-root-charge`
+charges the exact root list and allocation rows to the mounted dataset
+and Pool. A warm capacity check scans the sorted rows without rebuilding
+the union. With the dataset RAM budget full, Linux FUSE still refused a
+symlink that would exceed the storage limit. No link appeared, and the
+live file reopened with exact bytes. Focused checks covered rollback and
+the last retaining name; an independent budget partition kept its charge.
 
-**Experimental — account for retained-root allocation summaries in mounted inode RAM.**
-`tidefs/tidefs@e3dc6e5f9` on `experiment/retained-root-allocation-ram`
-charges the snapshot root list and allocation rows to the mounted dataset.
-With no room to retain them, Linux FUSE still refused a symlink that would
-exceed the content limit. No link appeared, and the live file reopened
-with exact bytes. A focused test also checked the same capacity decision
-with and without retention, and confirmed rollback released the charge.
-No runtime change on `master`; matched performance is not yet qualified.
+Three matched Linux FUSE pairs against `tidefs/tidefs@27ee06b5e` each
+checked 1,024 warm refusals over 128 snapshot allocation rows. The
+candidate charged 5,312 additional bytes for the summary. Median rates
+were 1,924 requests/s for the control and 2,136 for the candidate; median
+p95 was 607 µs and 574 µs, respectively. Control throughput varied by
+21.4% from its median, above the 5% gate. This is not a qualified gain
+or an OpenZFS comparison. No runtime change on `master`. Live inode
+allocation maps and cluster-wide limits remain outside this result.
 
 **Shipped — release the allocation cache after the last retaining name is deleted.**
 After a snapshot or clone deletion commits, the mounted filesystem drops its
