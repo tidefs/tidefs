@@ -6,9 +6,12 @@ use std::io::Read;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, UNIX_EPOCH};
 use tidefs_local_object_store::{pool::AdmittedPoolOpen, LocalObjectStore, StoreOptions};
 use tidefs_pool_import::create::{PoolCreateConfig, PoolCreator, RedundancyPolicy};
-use tidefs_pool_import::{pool_import_owned_for_carrier, pool_import_owned_for_filesystem_mount};
+use tidefs_pool_import::{
+    pool_import_owned, pool_import_owned_for_carrier, pool_import_owned_for_filesystem_mount,
+};
 use tidefs_types_pool_label_core::{
     decode_device_layout_v1_bytes, decode_label, encode_label_with_all_extensions,
     seal_label_with_all_extensions, POOL_LABEL_SIZE, POOL_LABEL_TOPOLOGY_ROSTER_V1_MEMBER_SIZE,
@@ -140,6 +143,10 @@ fn writable_local_import_uses_one_to_one_replay_keys() {
         }
         if colliding {
             let before = members.each_ref().map(|p| digest(p));
+            pool_import_owned(&members, &locks, true, None)
+                .unwrap()
+                .export()
+                .unwrap();
             let mut owner = pool_import_owned_for_filesystem_mount(&members, &locks, true).unwrap();
             drop(
                 owner
@@ -195,5 +202,61 @@ fn pool_import_refuses_ambiguous_mounted_roster_before_writing() {
             "{output:?}"
         );
         assert_eq!(members.each_ref().map(|p| digest(p)), before);
+    }
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_volume_create_refuses_before_writing_any_member() {
+    for colliding in [true, false] {
+        let work = tempfile::tempdir().unwrap();
+        let (members, _) = fixture(work.path(), colliding);
+        let claim = Path::new("/run/tidefs/import/").join("4d".repeat(16));
+        assert!(!claim.exists(), "fixture Pool already claimed");
+        for (index, paths) in [members.clone(), [members[1].clone(), members[0].clone()]]
+            .into_iter()
+            .enumerate()
+        {
+            let before = members.each_ref().map(|member| {
+                let file = File::options().write(true).open(member).unwrap();
+                // Detect an ACTIVE label write even if export restores its bytes.
+                file.set_modified(UNIX_EPOCH + Duration::from_secs(86_400))
+                    .unwrap();
+                (digest(member), file.metadata().unwrap().modified().unwrap())
+            });
+            let volume = format!("{NAME}/vol-{index}");
+            let output = Command::new(env!("CARGO_BIN_EXE_tidefsctl"))
+                .args([
+                    "volume",
+                    "create",
+                    &volume,
+                    "--size",
+                    "8388608",
+                    "--devices",
+                ])
+                .args(paths)
+                .output()
+                .unwrap();
+            assert!(
+                !claim.exists(),
+                "offline command leaked the Pool claim: {output:?}"
+            );
+            if colliding {
+                assert_eq!(output.status.code(), Some(1), "{output:?}");
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains(AMBIGUOUS),
+                    "{output:?}"
+                );
+                assert_eq!(
+                    members
+                        .each_ref()
+                        .map(|p| (digest(p), fs::metadata(p).unwrap().modified().unwrap())),
+                    before,
+                    "refusal wrote a Pool member: {output:?}"
+                );
+            } else {
+                assert!(output.status.success(), "{output:?}");
+            }
+        }
     }
 }
