@@ -27136,6 +27136,8 @@ mod tests {
             let key = Pool::canonical_root_key();
             pool.put_with_receipt(IoClass::Data, key, b"prior root").unwrap();
             pool.sync_all().unwrap();
+            // Install exported labels while the receipt ceilings still agree.
+            pool.export().unwrap();
             let old = pool.reserved_placement_receipt_generation_through;
             let high = old + delta;
             let encoded = encode_receipt_generation_high_water(ReceiptGenerationHighWater {
@@ -27157,6 +27159,9 @@ mod tests {
                 }).collect();
                 Pool::open_admitted(config.clone(), properties.clone(), &options, view, members)
             };
+            assert_invalid_options_reason_contains(
+                admitted(AdmittedPoolOpen::OfflineInspection), "markers conflict",
+            );
             for view in [AdmittedPoolOpen::VolumeProbe, AdmittedPoolOpen::MountAccessProbe, AdmittedPoolOpen::ReadOnly] {
                 let opened = admitted(view);
                 if !allowed {
