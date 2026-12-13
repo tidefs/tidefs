@@ -130,6 +130,7 @@ def compare_batches(pool, other, mode):
     # Allow Linux to retain pages. Reopen on the writable import, with
     # random advice to keep the request sizes independent of readahead.
     width = {'batch32': 32768, 'batch128': 131072}.get(mode, 65536)
+    group = mode in ('batch-group-before', 'batch-group', 'batch-group-reverse')
     mixed = mode in ('batch-mixed-before', 'batch-mixed', 'batch-reverse')
     keep = not mode.endswith('-before')
     if mixed:
@@ -138,11 +139,15 @@ def compare_batches(pool, other, mode):
             expected.reverse()
     else:
         expected = [(i * width, PAYLOAD[i * width:(i + 1) * width]) for i in range(1, 9)]
+    if group:
+        expected.insert(0, (0, PAYLOAD[:PAGE]))
+        if mode == 'batch-group-reverse':
+            expected.reverse()
     requests = len(expected)
     payload = sum(len(data) for _, data in expected)
     readers = [('fuse', pool.file), ('zfs', other)]
     for run in range(-2, 4):
-        count = 1 if run < 0 else 256 // requests
+        count = 1 if run < 0 else (32 if group else 256 // requests)
         for name, path in readers[::1 if run % 2 == 0 else -1]:
             before = pool.activity() if name == 'fuse' else arc()
             durations = []
@@ -158,18 +163,28 @@ def compare_batches(pool, other, mode):
             after = pool.activity() if name == 'fuse' else arc()
             delta = {k: v - before[k] for k, v in after.items() if v != before[k]}
             if name == 'fuse':
-                hits = requests * count if keep and run >= 0 else 0
+                if group and not keep:
+                    # The header hits, but every new body replaces the previous one.
+                    hits = count if run >= 0 else 0
+                    fills = 0 if run == -2 else (requests if run == -1 else 8 * count)
+                    hit_bytes = hits * PAGE
+                    held = 2 if run >= -1 else 0
+                    held_bytes = PAGE + width if held else 0
+                else:
+                    hits = requests * count if keep and run >= 0 else 0
+                    fills = requests if keep and run == -1 else 0
+                    hit_bytes = count * payload if hits else 0
+                    held = requests if keep and run >= -1 else 0
+                    held_bytes = payload if held else 0
                 assert delta.get('window_hits', 0) == hits, delta
-                assert delta.get('window_hit_bytes', 0) == (count * payload if hits else 0), delta
+                assert delta.get('window_hit_bytes', 0) == hit_bytes, delta
                 assert delta.get('misses', 0) == requests * count - hits, delta
-                assert delta.get('fills', 0) == (requests if keep and run == -1 else 0), delta
-                held = requests if keep and run >= -1 else 0
-                now = pool.payload_residency(windows=held, window_bytes=payload if held else 0)
-                assert now['cluster_windows'] == (0 if mixed else held), now
-                if mixed:
-                    assert now['two_window_entries'] == int(bool(held)), now
-                if mode == 'batch-stats' or mixed:
-                    large = int(bool(held)) if mixed else held
+                assert delta.get('fills', 0) == fills, delta
+                now = pool.payload_residency(windows=held, window_bytes=held_bytes)
+                assert now['cluster_windows'] == (held if held > 3 else 0), now
+                assert now['two_window_entries'] == int(held == 2), now
+                if mode == 'batch-stats' or mixed or group:
+                    large = held - int((mixed or group) and held > 0)
                     assert (now['large_windows'], now['large_window_bytes']) == (large, large * width), now
                     if run == -1:
                         print('After the second pass:', json.dumps(now), flush=True)
@@ -183,7 +198,7 @@ def compare_batches(pool, other, mode):
         assert os.pwrite(f.fileno(), b'new', boundary) == 3
         os.fsync(f.fileno())
     empty = pool.payload_residency()
-    if mode == 'batch-stats' or mixed:
+    if mode == 'batch-stats' or mixed or group:
         assert empty['large_windows'] == empty['large_window_bytes'] == 0, empty
     changed = PAYLOAD[:boundary] + b'new' + PAYLOAD[boundary + 3:]
     assert pool.file.read_bytes() == changed
@@ -520,7 +535,8 @@ if __name__ == '__main__':
                                           'span-before', 'span', 'prefix-before', 'prefix',
                                           'wide-before', 'wide', 'full', 'batch-before', 'batch',
                                           'batch32', 'batch128', 'batch-stats', 'batch-mixed-before',
-                                          'batch-mixed', 'batch-reverse'),
+                                          'batch-mixed', 'batch-reverse', 'batch-group-before',
+                                          'batch-group', 'batch-group-reverse'),
                       help='repeat pages as UID/GID 65534, or reopen for larger reads as root')
     mode.add_argument('--reopen', choices=('owner', 'kernel', 'attrs-before', 'attrs', 'getattr'),
                       help='check who serves clean reopens on a read-only import')

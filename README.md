@@ -414,6 +414,12 @@ from 8 KiB through 128 KiB. Only the second range of a mixed pair counts
 toward `large_windows`. A new body of the same length can replace it
 without evicting the header.
 
+The owner can keep the header with several larger ranges when each
+range starts at a multiple of its length. The ranges must have the same
+length and fit in 128 positions. The 1 MiB payload limit includes the
+header. If the owner trims the group under pressure, it keeps the header
+and the preferred body range.
+
 For two interior ranges, the start offsets must be at most 65,535 pages
 apart (4 KiB per page). This distance limit doesn't apply if one range
 starts at zero. The second range needs room in the dataset and Pool budgets.
@@ -449,8 +455,8 @@ have the same power-of-two length from 4 KiB through 128 KiB. Each must
 start at a multiple of that length. For example, an entry can hold
 128 pages of 4 KiB or eight ranges of 128 KiB.
 
-Each new window needs room in both budgets. The fourth window also
-needs a bitmap. It costs eight bytes for up to 64 positions, or 16 bytes
+Each new window needs room in both budgets. Packing four windows of
+equal length or two larger ranges with a 4 KiB header needs a bitmap. It costs eight bytes for up to 64 positions, or 16 bytes
 if the windows span more than 64 positions. If the owner can't pay for
 a wider bitmap, it keeps the existing windows. It can still replace a
 window within the current bitmap. A read across a gap misses even if

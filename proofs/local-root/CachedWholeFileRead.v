@@ -1244,3 +1244,40 @@ Print Assumptions retained_header_current.
 Print Assumptions mixed_hit_exact.
 Print Assumptions mixed_split_exact.
 Print Assumptions mixed_large_sample.
+
+(* One page precedes all body slots and is not represented by a bit. *)
+Theorem header_cluster_gap prefix width index :
+  prefix < width -> 0 < index -> prefix < index * width.
+Proof. intros. nia. Qed.
+Theorem header_cluster_width prefix count width tail :
+  0 < count ->
+  (prefix + count * width + tail - tail - prefix) / count = width.
+Proof.
+  intro C. replace (prefix + count * width + tail - tail - prefix) with (width * count) by nia.
+  apply Nat.div_mul. lia.
+Qed.
+Theorem header_cluster_rank (header payload : list nat) at_byte len :
+  range (header ++ payload) (length header + at_byte) len = range payload at_byte len.
+Proof.
+  unfold range. rewrite Nat.add_comm, <- skipn_skipn, skipn_app, skipn_all, Nat.sub_diag.
+  reflexivity.
+Qed.
+Theorem header_cluster_trim prefix count width bitmap :
+  0 < count ->
+  prefix + count * width + bitmap - (prefix + width) = (count - 1) * width + bitmap.
+Proof. intros. nia. Qed.
+Theorem header_cluster_large prefix count width :
+  prefix < width -> 0 < count ->
+  large_window_sample prefix (S count - 1) (prefix + count * width - prefix) =
+  (count, count * width).
+Proof.
+  intros W C. replace (S count - 1) with count by lia.
+  replace (prefix + count * width - prefix) with (width * count) by nia.
+  rewrite large_window_width_exact by exact C. apply Nat.ltb_lt in W.
+  now rewrite W, Nat.mul_comm.
+Qed.
+Print Assumptions header_cluster_gap.
+Print Assumptions header_cluster_width.
+Print Assumptions header_cluster_rank.
+Print Assumptions header_cluster_trim.
+Print Assumptions header_cluster_large.

@@ -389,9 +389,19 @@ enum CopyLayout {
     HighMiddle,
     // Four to 128 equal windows followed by a paid presence bitmap.
     Cluster,
+    // One 4 KiB header, then at least two aligned larger body windows.
+    PageAndCluster,
 }
 
 impl CopyLayout {
+    fn clustered(self) -> bool {
+        matches!(self, Self::Cluster | Self::PageAndCluster)
+    }
+
+    fn has_page_prefix(self) -> bool {
+        matches!(self, Self::PageAndBody | Self::PageAndCluster)
+    }
+
     fn triple_order(self) -> Option<[usize; 3]> {
         Some(match self {
             Self::LowMiddle => [0, 1, 2],
@@ -506,8 +516,12 @@ impl ReadCacheEntry {
         }
     }
 
+    fn prefix_bytes(&self) -> usize {
+        if self.layout.has_page_prefix() { PAGE_BYTES } else { 0 }
+    }
+
     fn cluster_width(&self, mask: u128) -> usize {
-        let payload = self.bytes.len() - self.bitmap_bytes();
+        let payload = self.bytes.len() - self.bitmap_bytes() - self.prefix_bytes();
         let count = mask.count_ones() as usize;
         if payload == count * PAGE_BYTES { PAGE_BYTES } else { payload / count }
     }
@@ -518,6 +532,11 @@ impl ReadCacheEntry {
     }
 
     fn cluster_source(&self, offset: u64) -> Option<(u64, &[u8], usize)> {
+        // A naturally aligned larger body cannot touch the first page.
+        // The header has no bitmap position or body preference.
+        if self.layout == CopyLayout::PageAndCluster && offset < WINDOW_UNIT {
+            return Some((0, &self.bytes[..PAGE_BYTES], u128::BITS as usize));
+        }
         let mask = self.cluster_mask();
         let width = self.cluster_width(mask);
         let base = u64::from(self.page) * WINDOW_UNIT;
@@ -527,7 +546,7 @@ impl ReadCacheEntry {
         if run == 0 {
             return None;
         }
-        let at = Self::cluster_rank(mask, bit, width);
+        let at = self.prefix_bytes() + Self::cluster_rank(mask, bit, width);
         let start = base + u64::from(slot) * width as u64;
         Some((start, &self.bytes[at..at + run * width], slot as usize))
     }
@@ -536,11 +555,24 @@ impl ReadCacheEntry {
     // different-sized fill before it can change the meaning of any bit.
     fn cluster_parts(&self, page: u32, width: usize) -> Option<(u32, u128, u16)> {
         let stride = packed_stride(width)?;
-        if !page.is_multiple_of(stride) {
+        if !page.is_multiple_of(stride) || (page == 0 && self.layout.has_page_prefix()) {
             return None;
         }
         let index = page / stride;
-        if self.layout == CopyLayout::Cluster {
+        if self.layout == CopyLayout::PageAndBody {
+            if self.bytes.len() != PAGE_BYTES + width || !self.page.is_multiple_of(stride) {
+                return None;
+            }
+            let base = page.min(self.page);
+            let old = (self.page - base) / stride;
+            let incoming = (page - base) / stride;
+            if old.max(incoming) >= u128::BITS {
+                return None;
+            }
+            let slots = u16::from_be_bytes([old as u8, incoming as u8]);
+            return Some((base, 1_u128 << old, slots));
+        }
+        if self.layout.clustered() {
             let old = self.cluster_mask();
             if self.cluster_width(old) != width {
                 return None;
@@ -574,21 +606,57 @@ impl ReadCacheEntry {
         Some((base, mask, u16::from_be_bytes([slots[hot], slots[warm]])))
     }
 
+    // A header can arrive after the body group. Preserve every body
+    // position and its preference, including a sparse pair or triple.
+    fn bodies_for_header(&self) -> Option<(u32, u128, u16)> {
+        if self.layout == CopyLayout::Cluster {
+            let mask = self.cluster_mask();
+            return (self.page != 0 && self.cluster_width(mask) > PAGE_BYTES)
+                .then_some((self.page, mask, self.back_pages));
+        }
+        if self.layout.paired() {
+            let width = self.bytes.len() / 2;
+            let stride = packed_stride(width)?;
+            let low = self.lower_page()?;
+            if stride == 1 || low == 0 || !low.is_multiple_of(stride) || !self.page.is_multiple_of(stride) {
+                return None;
+            }
+            let high = (self.page - low) / stride;
+            let mask = 1 | 1_u128.checked_shl(high)?;
+            let slots = if self.layout == CopyLayout::PairPreferLower { [0, high as u8] } else { [high as u8, 0] };
+            return Some((low, mask, u16::from_be_bytes(slots)));
+        }
+        let width = self.bytes.len() / 3;
+        if width <= PAGE_BYTES || self.layout.triple_order().is_none() {
+            return None;
+        }
+        self.cluster_parts(self.page, width).filter(|(base, _, _)| *base != 0)
+    }
+
     // Growth consumes only fresh credit. Leave the old entry and its two
     // preferred windows intact on refusal, including allocation failure.
     fn grow_cluster(
         &mut self, page: u32, data: &[u8], room: usize, budget: Option<&ReadCacheBudget>,
     ) -> Option<usize> {
         let width = data.len();
-        let (base, mask, preferred) = self.cluster_parts(page, width)?;
-        let stride = (width / PAGE_BYTES) as u32;
-        let bit = 1_u128 << ((page - base) / stride);
-        if mask & bit != 0 {
-            return None;
-        }
+        let attach = page == 0 && width == PAGE_BYTES && self.bytes.len() > 3 * PAGE_BYTES
+            && !self.layout.has_page_prefix();
+        let header = if attach { self.bodies_for_header() } else { None };
+        let (base, next, preferred, at, layout) = if let Some((base, mask, slots)) = header {
+            (base, mask, slots, 0, CopyLayout::PageAndCluster)
+        } else {
+            let (base, mask, preferred) = self.cluster_parts(page, width)?;
+            let stride = (width / PAGE_BYTES) as u32;
+            let bit = 1_u128 << ((page - base) / stride);
+            if mask & bit != 0 {
+                return None;
+            }
+            let at = self.prefix_bytes() + Self::cluster_rank(mask, bit, width);
+            let layout = if self.layout.has_page_prefix() { CopyLayout::PageAndCluster } else { CopyLayout::Cluster };
+            (base, mask | bit, preferred, at, layout)
+        };
         let old_tail = self.bitmap_bytes();
         let payload = self.bytes.len() - old_tail;
-        let next = mask | bit;
         let tail = if next > u128::from(u64::MAX) { WIDE_BITMAP_BYTES } else { BITMAP_BYTES.max(old_tail) };
         let growth = width + tail - old_tail;
         if growth > room || payload + width > MAX_CLUSTER_PAYLOAD {
@@ -605,7 +673,6 @@ impl ReadCacheEntry {
             }
             return None;
         }
-        let at = Self::cluster_rank(mask, bit, width);
         bytes.truncate(payload);
         if at == payload {
             bytes.extend_from_slice(data);
@@ -616,7 +683,7 @@ impl ReadCacheEntry {
         }
         bytes.extend_from_slice(&next.to_le_bytes()[..tail]);
         self.bytes = bytes.into_boxed_slice();
-        self.layout = CopyLayout::Cluster;
+        self.layout = layout;
         self.page = base;
         self.back_pages = preferred;
         Some(growth)
@@ -625,13 +692,15 @@ impl ReadCacheEntry {
     // Keep the preferred starts in file order. Verify both positions and
     // obtain the smaller allocation before changing any resident metadata.
     fn trim_to_pair(&mut self, payload: usize, tables: usize) -> Option<usize> {
-        if self.layout != CopyLayout::Cluster || self.chances == 0 {
+        if !self.layout.clustered() || self.chances == 0 {
             return None;
         }
         let mask = self.cluster_mask();
         let width = self.cluster_width(mask);
         let stride = (width / PAGE_BYTES) as u32;
-        let saved = self.bytes.len() - 2 * width;
+        let prefix = self.prefix_bytes();
+        let keep = if prefix == 0 { 2 * width } else { prefix + width };
+        let saved = self.bytes.len() - keep;
         if saved < payload.checked_add(tables)? || saved > payload.saturating_mul(2) {
             return None;
         }
@@ -643,15 +712,24 @@ impl ReadCacheEntry {
             return None;
         }
         let mut bytes = Vec::new();
-        bytes.try_reserve_exact(2 * width).ok()?;
-        for slot in [low, high] {
-            let at = Self::cluster_rank(mask, 1_u128 << slot, width);
+        bytes.try_reserve_exact(keep).ok()?;
+        if prefix == 0 {
+            for slot in [low, high] {
+                let at = Self::cluster_rank(mask, 1_u128 << slot, width);
+                bytes.extend_from_slice(&self.bytes[at..at + width]);
+            }
+            self.page += u32::from(high) * stride;
+            self.back_pages = u16::from(high - low) * stride as u16;
+            self.layout = CopyLayout::pair(hot == low);
+        } else {
+            let at = prefix + Self::cluster_rank(mask, 1_u128 << hot, width);
+            bytes.extend_from_slice(&self.bytes[..prefix]);
             bytes.extend_from_slice(&self.bytes[at..at + width]);
+            self.page += u32::from(hot) * stride;
+            self.back_pages = 0;
+            self.layout = CopyLayout::PageAndBody;
         }
         self.bytes = bytes.into_boxed_slice();
-        self.page += u32::from(high) * stride;
-        self.back_pages = u16::from(high - low) * stride as u16;
-        self.layout = CopyLayout::pair(hot == low);
         self.chances -= 1;
         Some(saved)
     }
@@ -666,17 +744,20 @@ impl ReadCacheEntry {
             return None;
         }
         if mask & bit != 0 {
-            let at = Self::cluster_rank(mask, bit, width);
+            let at = self.prefix_bytes() + Self::cluster_rank(mask, bit, width);
             self.bytes[at..at + width].copy_from_slice(data);
             return Some(page);
         }
         let [hot, warm] = preferred.to_be_bytes();
         let cold = mask & !(1_u128 << hot) & !(1_u128 << warm);
+        if cold == 0 {
+            return None;
+        }
         let outgoing = cold.trailing_zeros();
         let victim = 1_u128 << outgoing;
         let kept = mask ^ victim;
-        let at = Self::cluster_rank(kept, bit, width);
-        let from = Self::cluster_rank(mask, victim, width);
+        let at = self.prefix_bytes() + Self::cluster_rank(kept, bit, width);
+        let from = self.prefix_bytes() + Self::cluster_rank(mask, victim, width);
         self.move_window(from, at, data);
         let end = self.bytes.len();
         self.bytes[end - tail..].copy_from_slice(&(kept | bit).to_le_bytes()[..tail]);
@@ -886,13 +967,18 @@ impl ReadCache {
                     residency.two_window_entries += 1;
                     2
                 }
-                CopyLayout::Cluster => {
+                CopyLayout::Cluster | CopyLayout::PageAndCluster => {
                     let bitmap = entry.bitmap_bytes() as u64;
                     bytes -= bitmap;
                     residency.table_bytes += bitmap;
-                    residency.cluster_entries += 1;
-                    let count = u64::from(entry.cluster_mask().count_ones());
-                    residency.cluster_windows += count;
+                    let count = u64::from(entry.cluster_mask().count_ones())
+                        + u64::from(entry.layout.has_page_prefix());
+                    if count == 3 {
+                        residency.three_window_entries += 1;
+                    } else {
+                        residency.cluster_entries += 1;
+                        residency.cluster_windows += count;
+                    }
                     count
                 }
                 _ => {
@@ -905,8 +991,8 @@ impl ReadCache {
             if windows != 0 {
                 residency.windows += windows;
                 residency.window_bytes += bytes;
-                if entry.layout == CopyLayout::PageAndBody {
-                    residency.large_windows += 1;
+                if entry.layout.has_page_prefix() {
+                    residency.large_windows += windows - 1;
                     residency.large_window_bytes += bytes - WINDOW_UNIT;
                 } else if bytes > windows * WINDOW_UNIT {
                     residency.large_windows += windows;
@@ -1048,7 +1134,7 @@ impl ReadCache {
                 }
             } else if matches!(entry.layout, CopyLayout::Window | CopyLayout::Complete) {
                 (base, entry.bytes.as_ref(), 0)
-            } else if entry.layout == CopyLayout::Cluster {
+            } else if entry.layout.clustered() {
                 entry.cluster_source(offset)?
             } else {
                 entry.triple_source(offset)?
@@ -1066,9 +1152,9 @@ impl ReadCache {
             if served != 0 {
                 if entry.layout.paired() {
                     entry.layout = CopyLayout::pair(lower_half);
-                } else if entry.layout == CopyLayout::Cluster {
+                } else if entry.layout.clustered() {
                     let [hot, _] = entry.back_pages.to_be_bytes();
-                    if slot != usize::from(hot) {
+                    if slot < u128::BITS as usize && slot != usize::from(hot) {
                         entry.back_pages = u16::from_be_bytes([slot as u8, hot]);
                     }
                 } else if !matches!(entry.layout, CopyLayout::Window | CopyLayout::Complete | CopyLayout::PageAndBody) {
@@ -1202,12 +1288,17 @@ impl ReadCache {
         if entry.generation != generation || entry.layout == CopyLayout::Complete {
             return None;
         }
+        let room = self.max_bytes.saturating_sub(self.current_bytes + tables);
         if entry.layout == CopyLayout::PageAndBody {
             // A concurrent fill can return a window already present. A
             // different large body can reuse the paid space at that width.
             if page == 0 && len == PAGE_BYTES {
                 entry.bytes[..PAGE_BYTES].copy_from_slice(data);
             } else if page != 0 && len == entry.bytes.len() - PAGE_BYTES {
+                if let Some(growth) = entry.grow_cluster(page, data, room, self.budget.as_ref()) {
+                    self.current_bytes += growth;
+                    return Some(true);
+                }
                 entry.bytes[PAGE_BYTES..].copy_from_slice(data);
                 if page != entry.page {
                     self.stats.window_displacements = self.stats.window_displacements.saturating_add(1);
@@ -1219,6 +1310,10 @@ impl ReadCache {
             return Some(true);
         }
         if page == 0 && len == PAGE_BYTES && entry.layout != CopyLayout::Window {
+            if entry.layout == CopyLayout::PageAndCluster {
+                entry.bytes[..PAGE_BYTES].copy_from_slice(data);
+                return Some(true);
+            }
             // Don't replace a whole group of larger body windows for a header.
             let large = match entry.layout {
                 CopyLayout::Cluster => entry.cluster_width(entry.cluster_mask()) > PAGE_BYTES,
@@ -1226,6 +1321,10 @@ impl ReadCache {
                 _ => entry.bytes.len() > 3 * PAGE_BYTES,
             };
             if large {
+                if let Some(growth) = entry.grow_cluster(page, data, room, self.budget.as_ref()) {
+                    self.current_bytes += growth;
+                    return Some(true);
+                }
                 return Some(false);
             }
         }
@@ -1271,8 +1370,9 @@ impl ReadCache {
                 if let Some(row) = hint.as_mut() {
                     let returning = row.displaced_index(page);
                     let cold_cycle = row.cycle && row.body == page && u128::from_le_bytes(row.seen) != 0;
-                    if returning.is_some() || cold_cycle || (page == 0 && row.header != HeaderMiss::None) {
-                        let room = self.max_bytes.saturating_sub(self.current_bytes + tables);
+                    if returning.is_some() || cold_cycle || (page == 0 && row.header != HeaderMiss::None)
+                        || entry.layout == CopyLayout::PageAndCluster
+                    {
                         if let Some(growth) = entry.grow_cluster(page, data, room, self.budget.as_ref()) {
                             self.current_bytes += growth;
                             if let Some(index) = returning {
@@ -1284,7 +1384,7 @@ impl ReadCache {
                         }
                     }
                 }
-                let outgoing = if entry.layout == CopyLayout::Cluster {
+                let outgoing = if entry.layout.clustered() {
                     // A refused bitmap expansion must not fall through to
                     // replacing the entire paid cluster with a single page.
                     match entry.replace_cluster_page(page, data) {
@@ -1536,7 +1636,7 @@ impl ReadCache {
 
     fn discard(&mut self, ino: u64) -> Option<usize> {
         let removed = self.data.remove(&ino)?;
-        if removed.layout == CopyLayout::Cluster || removed.layout.triple_order().is_some() {
+        if removed.layout.clustered() || removed.layout.triple_order().is_some() {
             if let Some(hint) = self.window_misses.iter_mut().flatten().find(|hint| hint.ino == ino) {
                 hint.displaced_len = 0;
                 hint.displaced.fill(0);
@@ -2211,8 +2311,99 @@ mod tests {
     }
 
     #[test]
+    fn mixed_groups_keep_the_prefix_out_of_the_bitmap_and_body_preferences() {
+        let width = 8192;
+        let start = |i: u32| u64::from(i) * width as u64;
+        for count in 2..=4 {
+            for first in [true, false] {
+                let mut cache = ReadCache::new(1);
+                let mut positions = vec![3_u32, 1, 2, 68];
+                positions.truncate(count);
+                positions.insert(if first { 0 } else { count }, 0);
+                for pass in 0..2 {
+                    for &index in &positions {
+                        let size = if index == 0 { PAGE_BYTES } else { width };
+                        let demand = cache.repeated_window(1, start(index), size as u32, 9);
+                        assert_eq!(demand, (pass == 1).then_some(index * 2));
+                        if demand.is_some() {
+                            cache.fill(1, demand, &vec![index as u8; size], 9);
+                        }
+                    }
+                }
+                let tail = if count == 4 { WIDE_BITMAP_BYTES } else { BITMAP_BYTES };
+                let held = cache.sample().residency;
+                assert_eq!(held.large_windows, count as u64);
+                assert_eq!(held.large_window_bytes, (count * width) as u64);
+                assert_eq!(held.windows, count as u64 + 1);
+                assert_eq!(held.three_window_entries, u64::from(count == 2));
+                assert_eq!(held.cluster_windows, if count == 2 { 0 } else { count as u64 + 1 });
+                assert_eq!(cache.used_bytes(), PAGE_BYTES + count * width + tail);
+                assert_eq!(cache.get_through_eof(1, WINDOW_UNIT - 1, 2, 9), None);
+                assert_eq!(cache.get_through_eof(1, start(1) - 1, 2, 9), None);
+                assert_eq!(cache.get_through_eof(1, start(2) - 1, 2, 9),
+                           (count >= 3).then_some(vec![1, 2]));
+                for &index in &positions {
+                    assert_eq!(cache.get_through_eof(1, start(index), 1, 9), Some(vec![index as u8]));
+                }
+                assert_eq!(cache.get_through_eof(1, start(3), 1, 9), Some(vec![3]));
+                assert_eq!(cache.get_through_eof(1, 0, 1, 9), Some(vec![0]));
+                if count == 4 {
+                    let entry = cache.data.get_mut(&1).unwrap();
+                    assert!(entry.replace_cluster_page(8, &vec![4; width]).is_some());
+                    assert_eq!(cache.get_through_eof(1, start(4), 1, 9), Some(vec![4]));
+                    assert_eq!(cache.get_through_eof(1, start(3), 1, 9), Some(vec![3]));
+                }
+                let saved = (count - 1) * width + tail;
+                cache.trim_clock_head(saved, 0);
+                assert_eq!(cache.stats.window_trim_bytes, saved as u64);
+                assert_eq!(cache.used_bytes(), PAGE_BYTES + width);
+                assert_eq!(cache.get_through_eof(1, start(3), 1, 9), Some(vec![3]));
+                assert_eq!(cache.get_through_eof(1, 0, 1, 9), Some(vec![0]));
+                assert_eq!(cache.get_through_eof(1, start(1), 1, 9), None);
+                assert_eq!(cache.get_through_eof(1, 0, 1, 10), None);
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_group_requires_the_last_byte_of_partition_credit() {
+        use tidefs_cache_core::GovernorConfig;
+        let table = ReadCache::new(1).prepare_tables(1).unwrap().bytes as u64;
+        let charge = table + WINDOW_UNIT + 2 * 8192 + BITMAP_BYTES as u64;
+        for limit in [charge - 1, charge] {
+            let governor = Governor::new(GovernorConfig {
+                total_budget_bytes: 2 * limit,
+                data_cache_fraction: 1.0,
+                meta_cache_fraction: 0.0,
+                dirty_bytes_fraction: 0.0,
+                inode_state_fraction: 0.0,
+                cluster_queues_fraction: 0.0,
+                misc_fraction: 0.0,
+                auto_tune: false,
+            }).unwrap();
+            let mut cache = ReadCache::new(1);
+            assert!(cache.set_budget(governor.clone(), [1; 16].into()));
+            cache.fill(1, Some(2), &[1; 8192], 9);
+            cache.fill(1, Some(4), &[2; 8192], 9);
+            cache.fill(1, Some(0), &[0; PAGE_BYTES], 9);
+            let full = limit == charge;
+            assert_eq!(governor.total_used(), if full { charge } else { table + 2 * 8192 });
+            assert_eq!(cache.get_through_eof(1, 0, 1, 9), full.then_some(vec![0]));
+            assert_eq!(cache.get_through_eof(1, 16383, 2, 9), Some(vec![1, 2]));
+            assert_eq!(cache.stats.window_refused_fills, u64::from(!full));
+            if full {
+                cache.fill(1, Some(6), &[3; 8192], 9);
+                assert_eq!(cache.stats.window_refused_fills, 1);
+                assert_eq!(cache.get_through_eof(1, 16383, 2, 9), Some(vec![1, 2]));
+            }
+            cache.invalidate(1);
+            assert_eq!(governor.total_used(), 0);
+        }
+    }
+
+    #[test]
     fn mixed_header_demand_never_crosses_generation_or_displaces_a_large_cluster() {
-        let mut cache = ReadCache::new(1);
+        let mut cache = ReadCache::with_byte_limit(1, 4 * 8192 + BITMAP_BYTES + PAGE_BYTES - 1);
         assert_eq!(cache.repeated_window(1, 0, 4096, 8), None);
         assert_eq!(cache.repeated_window(1, 8192, 8192, 9), None);
         assert_eq!(cache.repeated_window(1, 0, 4096, 9), None);

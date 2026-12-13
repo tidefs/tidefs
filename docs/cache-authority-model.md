@@ -209,6 +209,26 @@ entries are hot. Compare the plan and the queue for mixed sizes, verify
 that old protection expires under continued pressure, and test a mounted
 scan of the full queue with one frequently reused file.
 
+### Keep the header beside several larger ranges
+
+At `tidefs/tidefs@209482eac`, a 4 KiB header can share an entry with
+one larger range, but a second body replaces the first. A group of
+larger reads that arrives first can't take the header at all.
+
+Use the existing paid bitmap for naturally aligned body windows and
+store the header before the packed bytes. The header occupies no bit.
+A body starts at a positive multiple of its width, so even the first
+possible body leaves a gap after the header. Check coverage and promote
+body positions independently of header hits. Keep the 1 MiB payload cap,
+including the header. Grow only with fresh credit for the added bytes
+and any bitmap growth. If a header doesn't fit, keep the body group.
+
+On pressure trim the entry to the header and the preferred body. Return
+the bitmap charge with the dropped bytes. Pool status counts the header
+in the total but excludes it from larger windows. Verify both fill orders,
+gaps, replacement, trim, refusal, overwrite and reimport. Compare both
+builds with OpenZFS across writable opens, including the first two passes.
+
 ### Reuse a 4 KiB header with a larger body read
 
 At `tidefs/tidefs@5cbc3b46a`, switching read sizes clears the miss
