@@ -2762,9 +2762,12 @@ ranges, and `DEGRADED` when only one mirror member is supplied. Image bytes
 and discovery results stay unchanged. A live read-only owner still holds
 the import claim when its endpoint is hidden. Status does not open the Store.
 
-**Taken — snajpagent bb61, JSON for early offline Pool refusals.** Preserve
-machine-readable failure for `pool status --json` and `pool integrity-check
---json` when explicit-device discovery or Pool name matching fails.
+**Early offline Pool refusals preserve JSON output.** `pool status --json`
+and `pool integrity-check --json` now return their existing failure reports
+when device discovery or Pool name matching fails. The Linux CLI test covers
+a missing device, a blank member, and a valid member of a different Pool.
+The commands return no health or integrity result, and the media stay
+unchanged. Text diagnostics and live-owner routing remain available.
 
 **Offline snapshot listing no longer activates exported members.** The old
 `snapshot list --devices` changed a fresh member even with no snapshots. The
