@@ -141,11 +141,20 @@ in a separate 4 KiB BAR on each function:
 | `0x200` | Interrupt status | Read the low byte to clear this function's pending interrupts |
 | `0x300` | Device configuration | Block capacity in sectors and transfer limits, or the 36-byte padded tag `tidefs` and one request queue |
 
-Present one transaction per `bar_valid` edge. Use an aligned byte offset
-in `bar_address`, little-endian lanes in `bar_data`, and `bar_enable` for
-the accessed bytes. Sample `bar_result` before that edge. The endpoint
-routes each function's level interrupt and supplies independent DMA contexts.
-Keep the sector count and authorized apertures fixed for the attachment.
+Drive the [PCIe bridge](rtl/pcie.py) on `pcie_clk`. Select the function
+with `bar_function`. Use a dword-aligned byte offset in `bar_address`,
+little-endian lanes in `bar_data`, and `bar_enable` for the accessed bytes.
+Hold each request until `bar_valid && bar_ready`. The bridge accepts one
+access at a time across both functions. Each accepted access, including a
+write, produces one local response. Accept it with `bar_reply_ready` when
+`bar_reply_valid` is high. Sample `bar_result` on this edge for a read.
+Don't send a PCIe completion for a posted BAR write.
+
+Reading the ISR clears it when the system side executes the read, not
+when the endpoint takes the reply. A stalled reply keeps the original
+value. A later interrupt remains pending. Route `blk_irq` and `fs_irq`
+as levels. Keep the sector count and authorized system-side DMA apertures
+fixed for the attachment. Use a distinct DMA context for each function.
 
 Both functions require `VERSION_1`, `ACCESS_PLATFORM` and `ORDER_PLATFORM`.
 The block function also requires `SIZE_MAX` and `SEG_MAX`. It offers `FLUSH`
@@ -155,17 +164,49 @@ before setting `DRIVER_OK`. There is no MSI-X, packed ring or indirect table.
 These are the [guest reference](../../openspec/changes/design-verified-tidefs/guest-interfaces.md)
 request layouts, not a claim that arbitrary descriptor layouts work.
 
-To reset one function, write zero to device status or assert its `flr` input.
-Unless the function is quarantined, wait for status zero or `reset_done`
-before releasing the mapping. A queue fault raises a configuration interrupt
-and fences the function until reset. A queue interrupt comes from the flags
-read after used-index retirement. The other function retains its own queues
-and interrupt state.
+A queue fault raises a configuration interrupt and fences the function
+until reset. A queue interrupt comes from the flags read after used-index
+retirement. There are two ways to reset a function:
+
+- For a virtio reset, write zero to device status, then poll for zero.
+  The write response acknowledges the register access, not the drain.
+- For a function-level reset (FLR), assert `blk_flr` or `fs_flr` for at
+  least one PCIe clock. Stop issuing BAR requests for that function, but
+  accept any earlier reply. Keep servicing DMA. The bridge masks the
+  interrupt and blocks BAR admission for the resetting function. Wait for
+  one pulse of its `*_reset_done`, then release `*_flr` if still high.
+  Allow an idle edge before the next assertion. FLR doesn't wait for an
+  outstanding BAR reply on the other function. A virtio reset alone never
+  pulses `*_reset_done`.
+
+Neither reset releases a quarantined mapping. See the [requester error
+rules](#connect-the-shared-dma-requester). Don't reset just the PCIe side
+if the link or user clock stops. A timeout is not permission to reuse a
+mapping.
+
+### Constrain the PCIe clock crossing
+
+Supply the `pcie` clock domain in addition to `sys`. The bridge uses a
+separate request and response slot for each DMA lane and one pair for BARs.
+A two-stage synchronizer transfers each slot's ownership. A capture enable
+then samples the payload, which stays fixed until its consumer has taken
+it. Split accesses and posted-write drains stay on the PCIe side.
+
+Constrain both clocks. On the held payload buses, apply
+`set_max_delay -datapath_only` from the source registers to the destination
+capture registers. Budget at most one destination period, leaving the
+other for setup and clock uncertainty. Inspect the routed paths, clock
+enables, and both stages of every synchronizer. Don't cut all paths
+between `sys` and `pcie` with asynchronous clock groups. See Vivado
+UG906, *CE-Controlled CDC*. The standalone build doesn't supply board
+constraints. The [BAR replay](rtl/card_tb.sv) stops each clock during a
+BAR transaction and an ordering read. It checks logic, not routing or
+metastability.
 
 ### Connect the shared DMA requester
 
 The [requester](rtl/requester.py) presents decoded transactions in the
-system clock domain. Use a two-function endpoint such as the Virtex-7
+PCIe user clock domain. Use a two-function endpoint such as the Virtex-7
 Gen3 integrated block (Xilinx PG023). The port is not a raw AXI4-Stream
 interface. The external endpoint handles configuration, packet encoding,
 wire tags, completion validation, and error reporting.
@@ -220,8 +261,10 @@ parse descriptors. Verilator runs the same LiteX card as the fault replay,
 connected to [one shared DDR3 controller](#connect-the-three-ddr-ports).
 The [bench](linux/card.cpp) checks the DDR transfers without driving them
 and connects the two MAC streams to the file-backed storage owners.
-It schedules four independent MAC clocks near 156.25 MHz, with different
-phases and up to 79 ppm offset from nominal, against a 100 MHz card clock.
+It schedules a 125 MHz PCIe clock, four MAC clocks near 156.25 MHz, and
+a 100 MHz system clock. The MACs have different phases and up to 79 ppm
+offset from nominal. The model samples each PCIe edge, even when two
+fall between consecutive system clocks.
 
 Use a disposable Linux x86-64 host with KVM and a single trusted guest.
 Run unprivileged with access to `/dev/kvm`. In addition to the Python
@@ -297,17 +340,19 @@ Connect each [frame bridge](rtl/mac.py) to a 64-bit 10 GbE client port
 modeled on Xilinx PG072 v15.1. Supply the MAC, FCS insertion and removal,
 PHY and transceiver. Use `net_*` for block and `file_*` for the filesystem.
 In a LiteX SoC provide the `net_tx`, `net_rx`, `file_tx` and `file_rx`
-clock domains alongside `sys`. The generated Verilog uses these ports:
+clock domains alongside `sys` and `pcie`. The generated Verilog uses these ports:
 
 | Clock | Signals | Nominal frequency |
 | --- | --- | --- |
-| `clk` | BAR, DMA, DDR, session configuration, `*_online`, `*_fenced` | 100 MHz |
+| `clk` | DDR, DMA apertures, session configuration, `*_online`, `*_fenced` | 100 MHz |
+| `pcie_clk` | BAR, DMA requests and completions, IRQ, FLR, `*_reset_done`, `*_quarantine` | 125 MHz |
 | `net_tx_clk`, `file_tx_clk` | Respective `*_tx_*` signals | 156.25 MHz |
 | `net_rx_clk`, `file_rx_clk` | Respective `*_rx_*` signals | 156.25 MHz |
 
-Assert `cold_reset` and all four MAC-domain `*_reset` inputs together
-while the endpoint and MACs are isolated. Each reset is active high and
-synchronous to its clock. Hold them until every domain has sampled reset.
+Assert `cold_reset`, `pcie_reset`, and all four MAC-domain `*_reset`
+inputs together while the endpoint and MACs are isolated. Each reset is
+active high and synchronous to its clock. Hold them until every domain
+has sampled reset.
 Release each synchronously. Resume at a frame boundary after all resets
 have cleared. Don't reset one side of a bridge on link loss or function
 reset. Supply link status in `sys`, not a raw asynchronous pin. Latch

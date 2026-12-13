@@ -9,7 +9,7 @@ from files import FileService
 from file_link import FileLink
 from link import StorageLink
 from mac import MacBridge
-from requester import Requester
+from pcie import PcieBridge
 from virtqueue import BlockSpan, SplitQueue, table_ranges
 
 
@@ -191,31 +191,23 @@ class VirtioCard(LiteXModule):
 
     def __init__(self):
         self.cold_reset = Signal()
-        self.bar_valid, self.bar_write, self.bar_function = Signal(), Signal(), Signal()
-        self.bar_address, self.bar_enable = Signal(12), Signal(4)
-        self.bar_data, self.bar_result = Signal(32), Signal(32)
         self.blk = blk = VirtioFunction(True)
         self.fs = fs = VirtioFunction(False)
         self.sectors = blk.sectors
         self.flush_negotiated = blk.flush_negotiated
-        self.comb += self.bar_result.eq(Mux(self.bar_function, fs.result, blk.result))
-        for number, (prefix, f) in enumerate((('blk', blk), ('fs', fs))):
-            self.comb += [
-                f.valid.eq(self.bar_valid & (self.bar_function == number)),
-                f.write.eq(self.bar_write), f.enable.eq(self.bar_enable),
-                f.address.eq(self.bar_address), f.data.eq(self.bar_data),
-                f.control.cold_reset.eq(self.cold_reset),
-            ]
-            setattr(self, prefix + '_flr', f.control.flr)
-            for field in ('base', 'limit', 'irq', 'reset_done'):
-                setattr(self, prefix + '_' + field, getattr(f, field))
-        self.requester = port = Requester(blk.queues + fs.queues)
-        self.comb += [port.cold_reset.eq(self.cold_reset), blk.quarantine.eq(port.blk_quarantine),
-                      fs.quarantine.eq(port.fs_quarantine)]
+        self.host = host = PcieBridge(self.cold_reset, blk, fs)
+        for prefix, f in (('blk', blk), ('fs', fs)):
+            setattr(self, prefix + '_base', f.base)
+            setattr(self, prefix + '_limit', f.limit)
+        for field in ('pcie_reset', 'bar_valid', 'bar_ready', 'bar_function', 'bar_write',
+                      'bar_address', 'bar_enable', 'bar_data', 'bar_result', 'bar_reply_valid',
+                      'bar_reply_ready', 'blk_flr', 'fs_flr', 'blk_reset_done', 'fs_reset_done',
+                      'blk_irq', 'fs_irq'):
+            setattr(self, field, getattr(host, field))
         for field in ('dma_valid', 'dma_ready', 'dma_write', 'dma_address', 'dma_be', 'dma_data',
                       'dma_function', 'dma_tag', 'cpl_valid', 'cpl_function', 'cpl_tag',
                       'cpl_failed', 'cpl_data', 'blk_quarantine', 'fs_quarantine'):
-            setattr(self, field, getattr(port, field))
+            setattr(self, field, getattr(host.requester, field))
         self.layout = layout = DdrLayout()
         self.ddr_region = layout.region
         stores, services = [], []

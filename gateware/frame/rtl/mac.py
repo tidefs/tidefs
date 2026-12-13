@@ -4,6 +4,8 @@
 from litex.gen import LiteXModule
 from migen import Cat, ClockDomainsRenamer, If, Memory, Mux, Signal
 
+from cdc import synchronize
+
 
 def terminal(index):
     return (index == 19) | (index == 83)
@@ -114,13 +116,7 @@ class MacBridge(LiteXModule):
         ]
         # Each bit owns a different RAM slot. The two toggles are not a
         # binary count: no observer needs a coherent sample of both bits.
-        def sync(bits, domain, reset):
-            attrs = {('ASYNC_REG', 'TRUE'), ('SHREG_EXTRACT', 'NO')}
-            first, second = Signal(len(bits), attr=attrs), Signal(len(bits), attr=attrs)
-            clock = getattr(self.sync, domain)
-            clock += If(reset, first.eq(0), second.eq(0)).Else(first.eq(bits), second.eq(first))
-            return second
         self.comb += [
-            reader.posted.eq(sync(writer.posted, dst, reader.cold_reset)),
-            writer.returned.eq(sync(reader.returned[:len(writer.posted)], src, writer.cold_reset)),
+            reader.posted.eq(synchronize(self, writer.posted, dst, reader.cold_reset)),
+            writer.returned.eq(synchronize(self, reader.returned[:len(writer.posted)], src, writer.cold_reset)),
         ]

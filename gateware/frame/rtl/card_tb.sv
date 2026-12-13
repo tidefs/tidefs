@@ -43,6 +43,9 @@ module card_test;
   reg [3:0] bar_enable=0;
   reg [31:0] bar_data=0;
   wire [31:0] bar_result;
+  reg pcie_clk=0, bar_reply_ready=1;
+  wire pcie_reset=cold_reset;
+  wire bar_ready, bar_reply_valid;
   localparam [63:0] BASE=64'h180000000;
   reg [63:0] blk_base=BASE, blk_limit=BASE+4096, fs_base=BASE+4096, fs_limit=BASE+12288;
   reg [63:0] sectors;
@@ -130,7 +133,7 @@ module card_test;
   reg [127:0] value[0:2][0:1];
   reg [15:0] lanes[0:2][0:1];
   integer offset[0:2][0:1];
-  integer resets=0, cycles=0, stalls=0, drains=0;
+  integer resets=0, file_resets=0, cycles=0, stalls=0, drains=0;
   reg dma_stalled=0, stop_dma=0, fail_next=0, wrong_function=0;
   wire [211:0] command={dma_function,dma_tag,dma_write,dma_address,dma_be,dma_data};
   reg [211:0] held_command;
@@ -237,7 +240,11 @@ module card_test;
         if(pending[0] || posted[0] || net_tx_valid) $fatal(1,"reset acknowledged before drain");
         resets=resets+1;
       end
-      if(fs_reset_done && (pending[2:1] || posted[1] || posted[2])) $fatal(1,"file DMA released");
+      if(fs_reset_done) begin
+        if(pending[2:1] || posted[1] || posted[2]) $fatal(1,"file DMA released");
+        file_resets=file_resets+1;
+      end
+      if((blk_flr && blk_irq) || (fs_flr && fs_irq)) $fatal(1,"interrupt during FLR");
       accept_dma;
       if(file_stalled && (!file_tx_valid || {file_tx_last,file_tx_data}!==file_held))
         $fatal(1,"changed stalled file frame");
@@ -247,21 +254,42 @@ module card_test;
         $fatal(1,"changed stalled TX");
       tx_stalled=net_tx_valid && !net_tx_ready;
       tx_held={net_tx_last,net_tx_data};
-      clk=1;
-      #1; clk=0; cpl_valid=0; #1;
+      clk=1; pcie_clk=1;
+      #1; clk=0; pcie_clk=0; cpl_valid=0; #1;
+    end
+  endtask
+  task submit_bar(input bit f, input [11:0] a);
+    integer start;
+    begin
+      start=cycles;
+      bar_function=f; bar_address=a; bar_valid=1; #1;
+      while(!bar_ready) begin
+        if(cycles-start>128) $fatal(1,"stuck BAR function %0d addr %h",f,a);
+        tick;
+      end
+      tick; bar_valid=0; bar_write=0; bar_data='x; bar_address='x; bar_function='x;
+      while(!bar_reply_valid) begin
+        if(cycles-start>160) $fatal(1,"missing BAR reply");
+        tick;
+      end
     end
   endtask
   task wr(input bit f, input [11:0] a, input [3:0] be, input [31:0] d);
     begin
-      bar_function=f; bar_address=a; bar_enable=be; bar_data=d;
-      bar_valid=1; bar_write=1; tick; bar_valid=0; bar_write=0;
+      bar_enable=be; bar_data=d; bar_write=1; submit_bar(f,a); tick;
     end
   endtask
   task rd(input bit f, input [11:0] a, input [31:0] expected);
     begin
-      bar_function=f; bar_address=a; bar_enable=15; bar_valid=1; #1;
+      bar_enable=15; submit_bar(f,a);
       if(bar_result!==expected) $fatal(1,"function %0d BAR %h: got %h want %h",f,a,bar_result,expected);
-      tick; bar_valid=0;
+      tick;
+    end
+  endtask
+  task check_blocked(input bit f);
+    begin
+      bar_function=f; #1;
+      if(bar_ready!==0) $fatal(1,"accepted BAR during FLR");
     end
   endtask
   reg enable_flush=1;
@@ -397,7 +425,7 @@ module card_test;
       repeat(3) tick;
       if(cancelling) begin
         before_reset=resets; blk_flr=1; tick; blk_flr=0;
-        repeat(5) tick; rd(0,20,15);
+        repeat(5) tick; check_blocked(0);
         if(!net_fenced || resets!=before_reset) $fatal(1,"early MAC reset");
       end
       net_tx_ready=1;
@@ -621,7 +649,7 @@ module card_test;
         if(cycles-start>4000 || fs_irq || file_fenced) $fatal(1,"file completion %0d at %0d",unique_id,cycles);
         tick;
       end
-      repeat(12) tick; rd(1,'h200,ram[FS+256]==1 ? 0 : 1);
+      repeat(24) tick; rd(1,'h200,ram[FS+256]==1 ? 0 : 1);
       if(reply_word(0)!==n || reply_word(8)!==unique_id)
         $fatal(1,"FUSE header got %h id %h want %d/%d",reply_word(0),reply_word(8),n,unique_id);
       for(j=5;j<16;j=j+1) if(ram[OUT+j]!=='hcd) $fatal(1,"changed grant gap");
@@ -652,6 +680,57 @@ module card_test;
     end
   endtask
   // These cases use only queue-local commands. No storage peer is active.
+  task pcie_clocks;
+    integer b,f;
+    begin
+      cold_reset=1; tick; cold_reset=0; admitted=1;
+      // An accepted BAR must survive a stopped system clock. Change the
+      // input bus at once. Then run sys with the PCIe clock stopped.
+      bar_valid=1; bar_function=1; bar_address='h300; bar_enable=15; bar_reply_ready=0; #1;
+      if(!bar_ready) $fatal(1,"BAR not ready");
+      pcie_clk=1; #1; pcie_clk=0; #1;
+      bar_valid=0; bar_function=0; bar_address='h100;
+      repeat(16) begin
+        pcie_clk=1; #1; pcie_clk=0; #1;
+        if(bar_ready || bar_reply_valid) $fatal(1,"BAR retired without sys");
+      end
+      repeat(16) begin
+        clk=1; #1; clk=0; #1;
+        if(bar_ready || bar_reply_valid) $fatal(1,"BAR returned without PCIe");
+      end
+      // Hold both FLRs through acknowledgment. Only the file FLR depends
+      // on this reply. Neither a stalled reply nor a held FLR may repeat.
+      b=resets; f=file_resets; fs_flr=1; blk_flr=1;
+      repeat(6) tick;
+      repeat(16) begin
+        if(bar_reply_valid!==1 || bar_result!==32'h65646974 || fs_reset_done || bar_ready)
+          $fatal(1,"lost earlier file BAR");
+        tick;
+      end
+      if(resets!=b+1 || file_resets!=f) $fatal(1,"FLR waited on wrong BAR");
+      bar_reply_ready=1; tick; repeat(20) tick;
+      if(bar_reply_valid || resets!=b+1 || file_resets!=f+1) $fatal(1,"FLR count");
+      check_blocked(0); check_blocked(1); blk_flr=0; fs_flr=0; tick;
+      rd(1,20,0); rd(0,20,0);
+
+      // Two local I/O errors. Keep the first read-to-clear response stalled
+      // past the next publication. It must not clear the second interrupt.
+      setup(0); put(768,4,8); put(258,2,2); negotiate(0); ring(0,0,0);
+      wr(0,20,1,15); wr(0,'h100,3,0);
+      while(!blk_irq) tick;
+      bar_reply_ready=0; bar_enable=1; submit_bar(0,'h200);
+      if(releases[0]!=1) $fatal(1,"expected first IRQ");
+      repeat(6) tick;
+      if(blk_irq) $fatal(1,"ISR not cleared");
+      while(!blk_irq) begin
+        if(bar_ready || bar_reply_valid!==1 || bar_result!==1) $fatal(1,"lost ISR result");
+        tick;
+      end
+      if(releases[0]!=2 || bar_result!==1) $fatal(1,"expected second IRQ");
+      bar_reply_ready=1; tick; rd(0,'h200,1); rd(0,'h200,0);
+      $display("PASSED PCIe stopped clocks, held BAR reply, independent FLR and read-to-clear");
+    end
+  endtask
   task page_boundary;
     integer j,start;
     begin
@@ -702,7 +781,20 @@ module card_test;
       repeat(21) tick;
       if(posted[0]!=1 || resets!=before_reset || ram[1024]!==8'hff || blk_irq)
         $fatal(1,"released before drain");
-      hold_dma[0]=0; tick; repeat(6) tick; rd(0,20,0);
+      // Deliver the ordering read while sys is stopped. Neither the
+      // return nor the later FLR acknowledgment may be a transient pulse.
+      hold_dma[0]=0; return_dma; #1;
+      if(!cpl_valid || dma_valid) $fatal(1,"no isolated ordering return");
+      accept_dma; pcie_clk=1; #1; pcie_clk=0; cpl_valid=0; #1;
+      repeat(16) begin
+        pcie_clk=1; #1; pcie_clk=0; #1;
+        if(blk_reset_done || dma_valid || blk_irq) $fatal(1,"reset without sys drain");
+      end
+      repeat(16) begin
+        clk=1; #1; clk=0; #1;
+        if(blk_reset_done || dma_valid || blk_irq) $fatal(1,"reset without PCIe edge");
+      end
+      repeat(6) tick; rd(0,20,0);
       if(resets!=before_reset+1 || ram[1024]!==8'd1 || releases[0]) $fatal(1,"late store");
 
       // A failed ordering read cannot establish that the store retired.
@@ -766,7 +858,7 @@ module card_test;
     hold_return=1; post(1,15,512,1);
     while(returned!=15 || reads!=16) tick;
     saved=resets; blk_flr=1; tick; blk_flr=0;
-    repeat(20) tick; rd(0,20,15);
+    repeat(20) tick; check_blocked(0);
     if(resets!=saved || blk_irq || net_tx_valid || ram[block_status]!=='hff) $fatal(1,"early DDR reset");
     hold_return=0; repeat(7) tick; rd(0,20,0);
     if(resets!=saved+1 || passes!=6) $fatal(1,"lost DDR drain");
@@ -780,6 +872,7 @@ module card_test;
     file_call(15,80,529);
     for(saved=0;saved<513;saved=saved+1)
       if(ram[OUT+27+saved]!==((saved*13+19)&255)) $fatal(1,"read byte %0d",saved);
+    // Virtio status reset is observable by polling, not an FLR acknowledgment.
     // Withhold the ordinary FSYNC acknowledgment and a block DMA retirement.
     // The guest must still be able to return the reference from LOOKUP.
     hold_dma[0]=1; wr(0,'h100,3,0); while(!pending[0]) tick;
@@ -793,7 +886,7 @@ module card_test;
       $fatal(1,"hiprio or function isolation");
     rd(1,'h200,1); rd(1,'h200,0);
     hold_dma[0]=0; repeat(8) tick; rd(0,20,0); admitted[0]=0;
-    if(resets!=saved+1 || flush_negotiated) $fatal(1,"bad reset completion");
+    if(resets!=saved || flush_negotiated) $fatal(1,"bad reset completion");
     ram[FS+256]=1; return_file(prior,20);
     file_packet(0,0,0,"valid"); return_file(answer,84); finish_file(16);
     ram[FS+256]=0; file_call(38,40,16);
@@ -853,7 +946,7 @@ module card_test;
         while(fs_ddr.reads!=4) tick;
         fs_flr=1; tick; fs_flr=0;
         repeat(8) begin if(fs_reset_done) $fatal(1,"file reset before drain"); tick; end
-        rd(1,20,32'h1000f); file_hold=0; repeat(12) tick;
+        check_blocked(1); file_hold=0; repeat(12) tick;
       end else begin
         if(saved==9) begin
           file_timeout=1024;
@@ -903,7 +996,7 @@ module card_test;
       if(ram[OUT+27+saved]!==((saved*13+19)&255)) $fatal(1,"reopened byte %0d",saved);
     file_call(38,40,16);
     fs_flr=1; tick; fs_flr=0; repeat(6) tick; rd(1,20,0);
-    page_boundary; dma_faults;
+    pcie_clocks; page_boundary; dma_faults;
     $display("PASSED file fence, stale response and recovered read through both MAC and DDR");
     $display("PASSED split FUSE headers, unused reply bytes and short grant refusal");
     $display("PASSED file DDR staging, wrong ID, corruption and reset drain");

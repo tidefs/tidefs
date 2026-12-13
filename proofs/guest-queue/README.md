@@ -204,6 +204,25 @@ The proof treats setup validity, drain and retirement as inputs. The
 [BAR replay](../../gateware/frame/README.md#connect-the-virtio-functions)
 checks the wiring. Neither check exercises a PCIe link or a guest driver.
 
+### PCIe clock crossings
+
+`card.sh` checks the generated [PCIe bridge controls](../../gateware/frame/rtl/pcie.py)
+against [PcieClock.sv](PcieClock.sv) at reset and for one inductive step:
+
+- `call_step` checks exclusive ownership from request acceptance to
+  result capture and holds the reply until its consumer is ready.
+- `serve_step` checks one capture, offer, and return per command, allowing
+  completion on the accepting edge for BARs or a later edge for DMA.
+- `flr_step` checks the interrupt mask, admission block, wait for an
+  earlier BAR, and one completion for a held reset. A pending synchronized
+  interrupt or quarantine prevents completion.
+
+Each check treats the remote toggle as an input. The [slot model](#mac-clock-crossings)
+checks the two-stage handoff separately. The [card replay](../../gateware/frame/rtl/card_tb.sv)
+stops each clock, holds a read-to-clear reply through a second interrupt,
+and stalls one function's BAR across both resets. The checks don't prove
+physical crossing delays, signal integrity, or progress on a stopped clock.
+
 ### Block service
 
 `card.sh` also runs [BlockService.ys](BlockService.ys) on the generated

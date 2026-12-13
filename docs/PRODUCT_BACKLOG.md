@@ -44721,10 +44721,20 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: cross the PCIe user clock.**
-Move the decoded endpoint interface to an independent clock. Preserve BAR
-order, DMA ownership, interrupts, and function reset across stalls and
-clock changes. Exercise both functions through Linux. Keep the IP external.
+**Taken — FPGA gateware maintainer: recover one storage attachment.**
+Replace card-wide cold reset for ordinary storage recovery with independent
+retirement and rebind after drain. Reject stale session traffic, preserve
+DMA quarantine, and exercise each recovery while the other function runs.
+Keep peer recovery and root selection outside the device.
+
+The [PCIe bridge](../gateware/frame/README.md#constrain-the-pcie-clock-crossing)
+now runs the shared requester on a separate user clock. Linux drove both
+functions at 125 MHz in simulation with 100 MHz system and independent MAC
+clocks. The BAR replay stopped each clock, preserved a second interrupt
+across a stalled ISR reply, and completed one function reset while the
+other waited for a BAR reply. The [formal checks](../proofs/guest-queue/README.md#pcie-clock-crossings)
+cover local controls and the toggle protocol separately. They don't
+establish timing or physical clock crossing safety.
 
 The [shared DMA requester](../gateware/frame/README.md#connect-the-shared-dma-requester)
 now serves all three rings. Each queue has a tag. An ordered read drains
@@ -44784,9 +44794,10 @@ session. The new session rejected a delayed acknowledgment and read all
 513 written bytes back through the card. The replay checked the root at
 every takeover. It doesn't boot a guest or exercise a production server.
 
-With the shared requester, Yosys 0.33 mapped the card core to 99 RAMB36E1
-blocks, 21,615 flip-flops and an estimated 44,010 logic cells for `xc7`.
-The requester added 381 flip-flops and 2,694 estimated logic cells.
+With the PCIe clock crossing, Yosys 0.33 mapped the card core to 99 RAMB36E1
+blocks, 23,404 flip-flops and an estimated 42,771 logic cells for `xc7`.
+The crossing added 1,789 flip-flops. The estimate fell from 44,010 logic
+cells. All 28 synchronizer pairs retained two stages in the mapped core.
 This excludes the external controller, MACs and PCIe endpoint. The replay
 ran on generated RTL, not the mapped card. Timing closure and board
 qualification remain open.
@@ -44812,9 +44823,9 @@ retry and one storage mutation. Dropping both replies fenced the attachment
 and returned an error, but the committed data survived reopen. Losing the
 link after a write prefix left the volume unchanged. Losing it during a
 read left the guest buffer unchanged. Reordered two-sector transfers took
-2,739 clocks for write and 2,804 for read with the shared requester and
-all clocks aligned, up from 2,582 and 2,670 with separate ports. The
-shared port also stalls one clock in five. Counts include injected delays.
+3,381 clocks for write and 3,479 for read with all clocks aligned, up
+from 2,739 and 2,804 before the PCIe crossing. Both runs include injected
+delays and stall the shared port one clock in five.
 The simulated peer runs between clock edges. These aren't latency estimates.
 
 The [block DDR path](../gateware/frame/README.md#stage-block-payloads-in-ddr)

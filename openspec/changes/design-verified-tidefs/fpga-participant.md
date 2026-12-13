@@ -56,6 +56,43 @@ and remote commit latency can each limit throughput; bound in-flight work
 rather than assuming more DDR removes either limit. The software participant
 must remain usable without a card or a change to the durable format.
 
+### Cross the PCIe clock once per logical transfer
+
+At `tidefs/tidefs@8e89e52f2` the decoded endpoint runs on the 100 MHz
+DDR system clock. Use an independent user clock (125 MHz in the Linux
+model, Xilinx PG023 v4.1 table 2-23). Keep the requester on that side.
+It must match a return to a read accepted by the endpoint, not to an
+entry waiting in a crossing FIFO. Keep the queue walkers, BAR registers,
+services, and DDR ports on the system side. Do not cross one queue's
+split transfers or ordering reads individually.
+
+Use a separate request and reply slot for each queue. The queue already
+keeps the validated command and ring pointers until retirement. Synchronize
+a single publication bit in each direction and capture the held bus into
+destination registers. A stopped clock can delay a transfer indefinitely,
+but can't change its owner. Require bounded source-to-capture paths in the
+physical implementation (Vivado UG906, CE-controlled CDC). Cold reset
+requires isolation and synchronous reset on both sides. A function reset
+never clears a slot or the shared requester.
+
+Give BARs one independent round trip. Execute each access once, even when
+the endpoint stalls the reply to a read-to-clear interrupt. Register IRQ
+levels before synchronization. Separate function-level reset (FLR) from
+virtio device status reset. Block new accesses to the resetting function,
+wait for an earlier accepted access to that function, then hold the reset
+across the system clock until its queues and services drain. Mask its
+interrupt from the start of FLR and wait for the synchronized level to
+clear. Return one FLR completion per assertion. A stalled file reset
+must not stop a block BAR or FLR. If the endpoint loses the ability to
+drain, keep the old mapping until isolation. Do not use the PCIe link's
+reset as a local flush.
+
+This adds two synchronization delays and payload registers per logical
+transfer. Measure area and replay cycles against the synchronous port.
+Check the controls, stopped clocks, stalled replies, overlapping resets,
+posted writes, and both Linux devices. These checks do not prove physical
+synchronization, PCIe compliance, timing, or board behavior.
+
 ### Share one PCIe requester
 
 At `tidefs/tidefs@f40d9eb71` the endpoint accepts three independent byte

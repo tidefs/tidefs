@@ -52,8 +52,8 @@ static void disconnect(Board &b) {
         b.tick();
         require(!(c.dma_valid && c.dma_write) &&
                 !c.blk_irq && !c.fs_irq, "link loss published a result");
-        if (c.blk_reset_done) require(b.net.packets == 1, "block released live TX");
-        if (c.fs_reset_done) require(b.file.packets == 1, "file released live TX");
+        if (b.blk_done) require(b.net.packets == 1, "block released live TX");
+        if (b.fs_done) require(b.file.packets == 1, "file released live TX");
     };
     while (!c.net_tx_valid || !c.file_tx_valid) step();
     auto net = c.net_tx_data, file = c.file_tx_data;
@@ -68,10 +68,10 @@ static void disconnect(Board &b) {
     c.blk_flr = c.fs_flr = 1;
     step();
     c.net_tx_ready = 1;
-    while (!c.blk_reset_done) step();
+    while (!b.blk_done) step();
     require(c.file_tx_valid && c.file_tx_data == file && !b.file.packets, "file lost pending frame");
     c.file_tx_ready = 1;
-    while (!c.fs_reset_done) step();
+    while (!b.fs_done) step();
     step();
     require(!b.bar(false, false, 20, 1, 0) && !b.bar(true, false, 20, 1, 0) &&
             c.net_fenced && c.file_fenced, "link loss reused a session");
@@ -105,20 +105,21 @@ static void contention() {
             // All three must own or request words in bank zero at once.
             if (v.issued < 128 && h.issued < 128 && f.issued < 128 &&
                 !v.drained() && !h.drained() && !f.drained()) ++overlap;
-            if (!blk_stop && (epoch == 0 ? v.stores >= 8 && v.issued > v.stores : v.reads > v.loads))
+            // Wait for contention before initiating a reset. The BAR
+            // crossings stagger the three doorbells by several clocks.
+            if (!blk_stop && overlap && (epoch == 0 ? v.stores >= 8 && v.issued > v.stores : v.reads > v.loads))
                 c.blk_flr = blk_stop = true;
             bool fs_reading = h.reads && f.reads && (h.reads > h.loads || f.reads > f.loads);
-            if (!fs_stop && (epoch == 1 ? h.stores >= 8 && h.issued > h.stores : fs_reading))
+            if (!fs_stop && overlap && (epoch == 1 ? h.stores >= 8 && h.issued > h.stores : fs_reading))
                 c.fs_flr = fs_stop = true;
             b.tick();
             require(!c.blk_irq && !c.fs_irq && !c.net_tx_valid && !c.file_tx_valid &&
                     !(c.dma_valid && c.dma_write),
                     "cancelled request escaped");
-            blk_done |= c.blk_reset_done;
-            fs_done |= c.fs_reset_done;
+            blk_done |= b.blk_done;
+            fs_done |= b.fs_done;
         }
         require(overlap && blk_stop && fs_stop, "no three-way DDR contention");
-        b.tick(); // reset_done is combinational. Clear status on its rising clock edge.
         require(b.bar(false, false, 20, 1, 0) == 0 && b.bar(true, false, 20, 1, 0) == 0,
                 "incomplete function reset");
         cerr << "DDR contention " << epoch << ": " << clocks << " clocks, " << overlap

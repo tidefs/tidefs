@@ -18,13 +18,15 @@ from join import JoinSlot
 from link import LinkControl, MacCapture
 from mac import FrameDrain, MacBridge, RxSeal, TxSeal
 from payload import PayloadControl, PayloadStore
+from pcie import PcieCall, PcieFlr, PcieServe
 from ports import RingCursor, StageReader
 from requester import DmaArbiter, DmaControl, DmaWindow
 from virtio import DdrLayout, FunctionState, VirtioCard
 from virtqueue import BlockSpan, FileSpan, QueueBeat, QueueCommit, QueueDma, QueueInterrupt, SplitQueue
 
 
-TOPS = dict(dma_arbiter=DmaArbiter, dma_control=DmaControl, dma_window=DmaWindow,
+TOPS = dict(pcie_call=PcieCall, pcie_serve=PcieServe, pcie_flr=PcieFlr,
+            dma_arbiter=DmaArbiter, dma_control=DmaControl, dma_window=DmaWindow,
             mac_bridge=MacBridge, tx_seal=TxSeal, rx_seal=RxSeal, frame_drain=FrameDrain,
             frame_choice=FrameChoice, file_exchange=FileExchange,
             file_control=FileControl, file_header=FileHeader,
@@ -53,6 +55,9 @@ def build(top, path):
         module.cd_sys = ClockDomain('sys', reset_less=True)
         module.cd_sys.clk.name_override = 'clk'
         ports.add(module.cd_sys.clk)
+    if top in ('virtio_card', 'ddr_sim'):
+        module.cd_pcie = ClockDomain('pcie', reset_less=True)
+        ports.add(module.cd_pcie.clk)
     if top in ('virtio_card', 'ddr_sim', 'mac_bridge'):
         for prefix in (('',) if top == 'mac_bridge' else ('net_', 'file_')):
             for direction in ('tx', 'rx'):

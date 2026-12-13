@@ -148,24 +148,61 @@ struct Board {
         require(name == "mounted" && c.file_minimum_generation, "no file attachment");
     }
     void power_on() {
-        c.net_tx_reset = c.net_rx_reset = c.file_tx_reset = c.file_rx_reset = c.cold_reset = 1;
-        c.net_tx_clk = c.net_rx_clk = c.file_tx_clk = c.file_rx_clk = c.clk = 0;
-        c.eval();
-        c.net_tx_clk = c.net_rx_clk = c.file_tx_clk = c.file_rx_clk = c.clk = 1;
-        c.eval();
-        c.net_tx_clk = c.net_rx_clk = c.file_tx_clk = c.file_rx_clk = c.clk = 0;
-        c.eval();
-        c.net_tx_reset = c.net_rx_reset = c.file_tx_reset = c.file_rx_reset = c.cold_reset = 0;
+        c.bar_reply_ready = 1;
+        c.net_tx_reset = c.net_rx_reset = c.file_tx_reset = c.file_rx_reset = c.cold_reset = c.pcie_reset = 1;
+        for (int level : {0, 1, 0}) {
+            c.net_tx_clk = c.net_rx_clk = c.file_tx_clk = c.file_rx_clk = c.clk = c.pcie_clk = level;
+            c.eval();
+        }
+        c.net_tx_reset = c.net_rx_reset = c.file_tx_reset = c.file_rx_reset = c.cold_reset = c.pcie_reset = 0;
     }
 
-    // Rising edges in tenths of a ps. Distinct phases modulo 5 prevent
-    // coincident edges. Use 100 MHz sys and 156.25 MHz MACs (±78 ppm).
-    uint64_t sys = 0, nt = 1101, nr = 2303, ft = 3407, fr = 4809;
-    void mac_clocks() {
+    bool blk_done = false, fs_done = false, bar_done = false;
+    uint32_t result = 0;
+    unsigned bar_count = 0, bar_replies = 0;
+    void pcie_edge() {
+        require(!c.blk_quarantine && !c.fs_quarantine, "DMA quarantine");
+        require(!(c.blk_flr && c.blk_irq) && !(c.fs_flr && c.fs_irq), "interrupt during FLR");
+        if (c.blk_reset_done) {
+            require(c.blk_flr && volume.drained(), "unexpected block FLR or live DDR");
+            blk_done = true;
+        }
+        if (c.fs_reset_done) {
+            require(c.fs_flr && hip.drained() && ordinary.drained(), "unexpected file FLR or live DDR");
+            fs_done = true;
+        }
+        bool accepted = c.bar_valid && c.bar_ready;
+        if (accepted) require(++bar_count == bar_replies+1, "duplicate BAR request");
+        if (c.bar_reply_valid && c.bar_reply_ready) {
+            require(++bar_replies == bar_count && !bar_done, "unexpected BAR result");
+            result = c.bar_result;
+            bar_done = true;
+        }
+        auto completion = (c.dma_function ? fs : block).transfer(c);
+        block.interrupt(c.blk_irq);
+        fs.interrupt(c.fs_irq);
+        c.pcie_clk = 1; c.eval();
+        if (accepted) c.bar_valid = 0;
+        if (blk_done) c.blk_flr = 0;
+        if (fs_done) c.fs_flr = 0;
+        completion.drive(c);
+        c.pcie_clk = 0; c.eval();
+    }
+
+    // Rising edges in tenths of a ps. Distinct phases modulo 5 for MACs
+    // avoid coincident PCIe and sys edges. 100 MHz sys, 125 MHz PCIe,
+    // 156.25 MHz MACs (±78 ppm).
+    uint64_t sys = 0, nt = 1101, nr = 2303, ft = 3407, fr = 4809, pci = 5605;
+    void client_clocks() {
         sys += 100000;
         for (;;) {
-            auto edge = min({nt, nr, ft, fr});
+            auto edge = min({nt, nr, ft, fr, pci});
             if (edge > sys) return;
+            if (edge == pci) {
+                c.eval(); pcie_edge();
+                pci += 80000;
+                continue;
+            }
             if (edge == nr) net.drive(c.net_rx_valid, c.net_rx_data, c.net_rx_last);
             if (edge == fr) file.drive(c.file_rx_valid, c.file_rx_data, c.file_rx_last);
             c.eval();
@@ -190,13 +227,11 @@ struct Board {
         }
     }
 
-    uint32_t tick() {
+    void tick() {
         c.clk = 0;
-        mac_clocks();
+        blk_done = fs_done = bar_done = false;
+        client_clocks();
         c.eval();
-        uint32_t result = c.bar_result;
-        if (c.blk_reset_done) require(volume.drained(), "block released live DDR");
-        if (c.fs_reset_done) require(hip.drained() && ordinary.drained(), "file released live DDR");
         require(c.ddr_wdata_ready + c.hip_ddr_wdata_ready + c.fs_ddr_wdata_ready <= 1 &&
                 c.ddr_rdata_valid + c.hip_ddr_rdata_valid + c.fs_ddr_rdata_valid <= 1,
                 "shared DDR bus has two owners");
@@ -205,18 +240,9 @@ struct Board {
         c.p##_rdata_valid, c.p##_rdata_ready, c.p##_rdata_data)
         DDR(volume, ddr); DDR(hip, hip_ddr); DDR(ordinary, fs_ddr);
 #undef DDR
-        require(!c.blk_quarantine && !c.fs_quarantine, "DMA quarantine");
-        // Sample this offer before the edge. Drive the return only after
-        // the edge so the DUT cannot consume it in the requesting cycle.
-        auto completion = (c.dma_function ? fs : block).transfer(c);
         c.clk = 1; c.eval();
-        completion.drive(c);
-        c.bar_valid = c.blk_flr = c.fs_flr = 0;
         require(!(c.net_online && c.net_fenced) && !(c.file_online && c.file_fenced && !resetting_file),
                 "storage session fenced");
-        block.interrupt(c.blk_irq);
-        fs.interrupt(c.fs_irq);
-        return result;
     }
     uint32_t bar(bool function, bool write, unsigned at, unsigned n, uint32_t value) {
         require((n == 1 || n == 2 || n == 4) && at < 4096 && !(at % n), "BAR alignment");
@@ -230,16 +256,24 @@ struct Board {
             // The peer checks for a successful DESTROY independently.
             resetting_file = value == 0 && file.packets;
         }
-        uint32_t result = (tick() >> shift) & (UINT32_MAX >> (32-8*n));
-        if (!write && at == 0x200) require(!(result & 2), "queue needs reset");
-        return result;
+        for (int i = 0; i < 128; ++i) {
+            tick();
+            if (!bar_done) continue;
+            uint32_t answer = (result >> shift) & (UINT32_MAX >> (32-8*n));
+            if (!write && at == 0x200) require(!(answer & 2), "queue needs reset");
+            return answer;
+        }
+        throw runtime_error("BAR timeout");
     }
     void reset(bool function) {
         require(!function || !file.packets, "unexpected live function reset");
         (function ? c.fs_flr : c.blk_flr) = 1;
         for (int i = 0; i < 200000; ++i) {
             tick();
-            if (bar(function, false, 20, 1, 0) == 0) return;
+            if (function ? fs_done : blk_done) {
+                require(bar(function, false, 20, 1, 0) == 0, "FLR left nonzero status");
+                return;
+            }
         }
         throw runtime_error("reset drain timeout");
     }
@@ -258,6 +292,8 @@ struct Board {
         require(block.interrupts && fs.interrupts && net.packets && file.packets,
                 "missing interrupt or storage traffic");
         require(volume.complete() && hip.complete() && ordinary.complete(), "DDR traffic");
+        require(bar_count && bar_count == bar_replies, "lost BAR access");
+        cerr << "BAR replies " << bar_replies << endl;
         cerr << "IRQ " << block.interrupts << '/' << fs.interrupts << ", MAC frames "
              << net.packets << '/' << file.packets << ", DDR words " << volume.total << '/'
              << ordinary.total << '/' << hip.total << endl;
