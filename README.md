@@ -436,6 +436,12 @@ record in the same dataset. Each such replacement also counts as one
 insertion and one eviction. The memory totals also cover other
 inode-related caches; the lookup counters cover only the inode ARC.
 
+On an explicit read-only local import with `noatime`, the owner can
+reuse a `GETATTR` reply for the profile's attribute lifetime. The table
+shares the inode budget. A hit here doesn't reach the inode ARC or add
+to its counters. Linux still checks attributes with the owner so `stat`
+shows the owner's access time after a read. Strict mode skips this cache.
+
 Use `mounted_inode_cache.residency` to see what the ARC holds now.
 `t1_entries` and `t2_entries` count recent and frequent records.
 `b1_entries` and `b2_entries` count eviction records, which contain no

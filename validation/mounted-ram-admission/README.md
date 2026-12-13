@@ -736,6 +736,31 @@ mounts or concurrent changes to the underlying device.
 | After | TideFS FUSE | 2474.0 | 431.8205 | 208.323, 206.672, 207.207, 208.922, 233.832, 200.929, 203.669, 200.469 | 2458, 2477, 2471, 2451, 2190, 2548, 2514, 2554 | 436.470, 425.312, 444.337, 431.210, 562.651, 406.982, 426.456, 432.431 |
 | After | OpenZFS | 28816.5 | 51.5300 | 20.816, 17.569, 18.919, 17.971, 18.122, 16.701, 17.417, 16.313 | 24597, 29142, 27062, 28491, 28252, 30657, 29397, 31386 | 60.150, 51.679, 53.696, 52.031, 51.381, 45.059, 50.085, 42.505 |
 
+### Read-only owner attribute reuse
+
+On a fixed read-only local import, 64 warm `fstat` calls on one open
+file went from 64 engine inode probes to zero in both trial orders.
+The inode number, size, access time and change time stayed the same.
+The owner now answers from the attribute table. A separate trace of
+64 warm reopens still showed 192 `GETATTR` requests, 64 each of `OPEN`,
+`FLUSH` and `RELEASE`, and no `READ` requests.
+
+Repeat the [read-only local comparison](#read-only-local-reopens) with
+`--reopen attrs-before` at `tidefs/tidefs@510fdff27` and `--reopen attrs`
+on the new build, then reverse the order. The script compares the sum of
+`mounted_inode_cache.activity.hits` and `misses` before and after the
+64 calls. Keep the table funded and run the calls within the profile's
+attribute lifetime. The timed reopen batches follow this check. Both
+builds served 4,096 warm reopens without another owner data read. The
+small change in throughput was comparable to the variation on OpenZFS.
+
+| Build | Filesystem | Median reopens/s | Median p95 µs | Batch ms, runs 1–8 | Reopens/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---:|---|---|---|
+| Before | TideFS FUSE | 2760.0 | 412.5165 | 209.242, 195.974, 201.473, 188.362, 182.730, 176.478, 177.365, 181.121 | 2447, 2613, 2541, 2718, 2802, 2901, 2887, 2827 | 464.986, 456.464, 463.317, 428.104, 386.313, 374.535, 368.654, 396.929 |
+| Before | OpenZFS | 26942.5 | 53.8865 | 22.009, 25.285, 19.291, 19.581, 18.724, 17.304, 18.239, 17.483 | 23264, 20249, 26540, 26148, 27345, 29588, 28072, 29286 | 64.254, 68.453, 56.660, 52.282, 54.260, 46.457, 53.513, 49.152 |
+| After | TideFS FUSE | 2859.0 | 377.9980 | 188.450, 170.736, 178.705, 174.305, 229.155, 199.667, 179.445, 178.508 | 2717, 2999, 2865, 2937, 2234, 2564, 2853, 2868 | 393.593, 359.511, 370.577, 360.694, 471.930, 479.686, 378.210, 377.786 |
+| After | OpenZFS | 27795.5 | 55.1165 | 19.198, 17.444, 18.319, 17.472, 18.522, 19.094, 19.194, 17.862 | 26670, 29352, 27949, 29304, 27642, 26815, 26675, 28664 | 55.242, 51.777, 50.814, 48.272, 55.893, 60.604, 58.646, 54.991 |
+
 ### Read-only name reuse
 
 Repeat the read-only local comparison with `--reopen kernel` for both

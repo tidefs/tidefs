@@ -652,6 +652,29 @@ Proof.
 Qed.
 Print Assumptions fixed_lookup_keeps_identity_and_owner_time.
 
+(* The fixed import stores the owner's reply, not the kernel's local time.
+   The two TTLs govern different copies. Lack of credit bypasses reuse. *)
+Definition owner_attr_ttl (fixed_local passive : bool) (profile wire : nat) :=
+  if fixed_local && passive then profile else wire.
+Definition fixed_attr_reply (funded passive : bool) (profile age saved live : nat) :=
+  (if funded && (age <? owner_attr_ttl true passive profile 0) then saved else live, 0).
+Theorem fixed_attr_matches_engine funded passive profile age saved live :
+  saved = live -> fixed_attr_reply funded passive profile age saved live = (live, 0).
+Proof. intro H. subst. unfold fixed_attr_reply. now destruct (funded && _). Qed.
+Theorem fixed_attr_miss funded passive profile age saved live :
+  (funded = false \/ passive = false \/ profile <= age) ->
+  fixed_attr_reply funded passive profile age saved live = (live, 0).
+Proof.
+  unfold fixed_attr_reply, owner_attr_ttl. destruct funded, passive; simpl; try reflexivity.
+  intros [H|[H|H]]; try discriminate. apply Nat.ltb_ge in H. now rewrite H.
+Qed.
+Theorem other_import_attr_ttl passive profile wire :
+  owner_attr_ttl false passive profile wire = wire.
+Proof. reflexivity. Qed.
+Print Assumptions fixed_attr_matches_engine.
+Print Assumptions fixed_attr_miss.
+Print Assumptions other_import_attr_ttl.
+
 (* Three interior windows at the same generation. Each gap is a nonzero
    byte, measured in 4 KiB units. The highest page stays in the slot. *)
 Definition third_page_hint previous oldest :=

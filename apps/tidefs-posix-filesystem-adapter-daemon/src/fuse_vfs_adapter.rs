@@ -3731,12 +3731,12 @@ impl FuseVfsAdapter {
     /// (create, mkdir, link, symlink, mknod) so subsequent getattr calls
     /// avoid the engine lock until the cache TTL expires.
     fn populate_getattr_cache(&self, ino: u64, attr: &InodeAttr) {
-        let cache_ttl = self.dentry_policy.positive_attr_ttl;
+        let cache_ttl = self.getattr_cache_ttl();
         if cache_ttl.is_zero() {
             return;
         }
         let attr_out = crate::workers_meta::fuse_attr_out(ino, &attr.posix, attr.kind);
-        let attr_out = fuse_attr_out_with_ttl(attr_out, cache_ttl);
+        let attr_out = fuse_attr_out_with_ttl(attr_out, self.dentry_policy.positive_attr_ttl);
         self.getattr_cache
             .lock()
             .unwrap()
@@ -3885,11 +3885,24 @@ impl FuseVfsAdapter {
         self
     }
 
+    fn fixed_local_metadata(&self) -> bool {
+        self.local_read_retention == LocalReadRetention::ReadOnlyImport
+            && self.timestamp_policy == TimestampPolicy::NoAtime
+    }
+
+    // Only the owner sees this lifetime. The kernel must still ask for
+    // the owner's atime even if a cached read changed its local copy.
+    fn getattr_cache_ttl(&self) -> Duration {
+        if self.fixed_local_metadata() {
+            self.base_dentry_policy.positive_attr_ttl
+        } else {
+            self.dentry_policy.positive_attr_ttl
+        }
+    }
+
     fn lookup_reply_policy(&self) -> DentryPolicy {
         let mut policy = self.dentry_policy;
-        if self.local_read_retention == LocalReadRetention::ReadOnlyImport
-            && self.timestamp_policy == TimestampPolicy::NoAtime
-        {
+        if self.fixed_local_metadata() {
             // Names are fixed for this import. Keep attr_valid at zero so
             // stat still sees the owner's atime after a kernel page hit.
             policy.positive_entry_ttl = self.base_dentry_policy.positive_entry_ttl;
@@ -5145,7 +5158,6 @@ impl FuseVfsAdapter {
         result
     }
 
-    #[tracing::instrument(skip(self, ctx), fields(ino = %ino, op = "getattr"))]
     pub fn dispatch_getattr(
         &self,
         ctx: &RequestCtx,
@@ -5153,20 +5165,34 @@ impl FuseVfsAdapter {
         unique: u64,
         fh: Option<u64>,
     ) -> Result<FuseAttrOut, Errno> {
+        self.dispatch_getattr_with_context(|| ctx, ino, unique, fh)
+    }
+
+    #[tracing::instrument(name = "dispatch_getattr", skip(self, caller), fields(ino = %ino, op = "getattr"))]
+    fn dispatch_getattr_with_context<C: std::borrow::Borrow<RequestCtx>>(
+        &self,
+        caller: impl FnOnce() -> C,
+        ino: u64,
+        unique: u64,
+        fh: Option<u64>,
+    ) -> Result<FuseAttrOut, Errno> {
         let _timer = crate::observability::LatencyTimer::new(&crate::observability::HIST_METADATA);
 
-        // Check the short-lived getattr cache before acquiring engine lock.
-        if let Some(attr_out) = self.getattr_cache.lock().unwrap().get(ino, std::time::Instant::now()) {
-            return Ok(attr_out);
+        let cache_ttl = self.getattr_cache_ttl();
+        if !cache_ttl.is_zero() {
+            if let Some(reply) = self.getattr_cache.lock().unwrap().get(ino, std::time::Instant::now()) {
+                return Ok(reply);
+            }
         }
 
+        let ctx = caller();
         let engine_fh = fh
             .map(|fh| self.resolve_file_handle(ino, fh, 0))
             .and_then(|x| x.ok());
         // Keep the engine through the cache fill. A directory mutation
         // must not evict an old snapshot only for this read to restore it.
         let engine = self.engine.lock().unwrap();
-        let inode_attr = match engine.getattr(InodeId::new(ino), engine_fh.as_ref(), ctx) {
+        let inode_attr = match engine.getattr(InodeId::new(ino), engine_fh.as_ref(), ctx.borrow()) {
             Ok(attr) => attr,
             Err(Errno::ENOENT | Errno::ESTALE) => {
                 // A saved unlink reply only covers a lookup reference to
@@ -5180,13 +5206,13 @@ impl FuseVfsAdapter {
             Err(errno) => return Err(errno),
         };
 
-        // Populate cache with TTL from the coherency profile.
-        let cache_ttl = self.dentry_policy.positive_attr_ttl;
         let attr_out = fuse_attr_out_with_ttl(
             crate::workers_meta::fuse_attr_out(ino, &inode_attr.posix, inode_attr.kind),
-            cache_ttl,
+            self.dentry_policy.positive_attr_ttl,
         );
-        self.getattr_cache.lock().unwrap().insert(ino, attr_out, cache_ttl, std::time::Instant::now());
+        if !cache_ttl.is_zero() {
+            self.getattr_cache.lock().unwrap().insert(ino, attr_out, cache_ttl, std::time::Instant::now());
+        }
         drop(engine);
         Ok(attr_out)
     }
@@ -9887,8 +9913,7 @@ impl Filesystem for FuseVfsAdapter {
             reply.reply_errno(errno);
             return;
         }
-        let ctx = Self::ctx_from_req(req);
-        match self.dispatch_getattr(&ctx, ino, req.unique(), None) {
+        match self.dispatch_getattr_with_context(|| Self::ctx_from_req(req), ino, req.unique(), None) {
             Ok(attr_out) => {
                 let attr = file_attr_from_fuse_attr(&attr_out.attr);
                 let ttl = fuse_attr_out_ttl(&attr_out);
@@ -26414,7 +26439,13 @@ mod tests {
             .dispatch_getattr(&ctx, root.get(), 1, None)
             .expect("getattr root");
         assert_eq!(attr_out.attr.ino, root.get());
-        assert!(attr_out.attr_valid > 0);
+        // Relatime revalidates the owner's access time on each stat.
+        assert_eq!(fuse_attr_out_ttl(&attr_out), Duration::ZERO);
+        let noatime = fixture.adapter
+            .with_coherency_profile(crate::coherency_profile::CoherencyProfile::Writeback)
+            .with_timestamp_policy(TimestampPolicy::NoAtime);
+        let cached = noatime.dispatch_getattr(&ctx, root.get(), 51, None).unwrap();
+        assert_eq!(fuse_attr_out_ttl(&cached), Duration::from_secs(5));
     }
 
     #[test]
@@ -26551,7 +26582,13 @@ mod tests {
         assert_eq!(attr_out.attr.blocks, 0);
         assert!(attr_out.attr.blksize > 0);
         assert!(attr_out.attr.mode & libc::S_IFREG != 0);
-        assert!(attr_out.attr_valid > 0);
+        // Relatime revalidates the owner's access time on each stat.
+        assert_eq!(fuse_attr_out_ttl(&attr_out), Duration::ZERO);
+        let noatime = fixture.adapter
+            .with_coherency_profile(crate::coherency_profile::CoherencyProfile::Writeback)
+            .with_timestamp_policy(TimestampPolicy::NoAtime);
+        let cached = noatime.dispatch_getattr(&ctx, file_attr.inode_id.get(), 51, None).unwrap();
+        assert_eq!(fuse_attr_out_ttl(&cached), Duration::from_secs(5));
     }
 
     #[test]
@@ -37216,6 +37253,39 @@ mod tests {
             Errno::ESTALE,
             "missing inode should return ESTALE, not ENOENT"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dispatch_getattr_fixed_import_reuses_only_the_owner_reply() {
+        use crate::coherency_profile::CoherencyProfile;
+        let (adapter, root) = attr_test_adapter();
+        let adapter = adapter.with_coherency_profile(CoherencyProfile::Nearline)
+            .with_timestamp_policy(TimestampPolicy::NoAtime)
+            .with_read_only()
+            .with_local_read_cache_retention(false);
+        let ctx = root_ctx();
+        assert_eq!(adapter.getattr_cache_ttl(), Duration::ZERO);
+        adapter.dispatch_getattr(&ctx, 1, 200, None).unwrap();
+        assert!(adapter.getattr_cache.lock().unwrap().is_empty());
+        let adapter = adapter.with_local_read_cache_retention(true);
+        let first = adapter.dispatch_getattr(&ctx, 1, 201, None).unwrap();
+        assert_eq!(fuse_attr_out_ttl(&first), Duration::ZERO);
+        assert!(!adapter.getattr_cache_ttl().is_zero());
+        let hit = adapter.dispatch_getattr_with_context(
+            || -> &RequestCtx { panic!("a warm GETATTR resolved the caller") }, 1, 202, None,
+        ).unwrap();
+        assert_eq!(fuse_attr_out_ttl(&hit), Duration::ZERO);
+        assert_eq!(hit.attr.ino, first.attr.ino);
+        assert_eq!(hit.attr.atime, first.attr.atime);
+        let strict = adapter.with_coherency_profile(CoherencyProfile::Strict);
+        assert_eq!(strict.getattr_cache_ttl(), Duration::ZERO);
+        let called = std::cell::Cell::new(false);
+        let fresh = strict.dispatch_getattr_with_context(
+            || { called.set(true); &ctx }, 1, 203, None,
+        ).unwrap();
+        assert!(called.get());
+        assert_eq!(fuse_attr_out_ttl(&fresh), Duration::ZERO);
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -303,9 +303,27 @@ def reopen_batch(path, count):
                 reopen_p95_ns=sorted(durations)[(95 * count - 1) // 100])
 
 
-def compare_reopens(pool, other, expect_owner):
+def compare_reopens(pool, other, mode):
     pool.mount('read-only', '--read-only')
     initial = pool.file.stat()
+    if mode in ('attrs-before', 'attrs'):
+        # A retained descriptor isolates GETATTR from name lookup and open.
+        def probes():
+            arc = pool.status()['mounted_inode_cache']['activity']
+            return arc['hits'] + arc['misses']
+
+        with pool.file.open('rb', buffering=0) as f:
+            assert os.pread(f.fileno(), PAGE, OFFSETS[0]) == EXPECTED[0]
+            os.fstat(f.fileno())
+            before = probes()
+            for _ in range(64):
+                current = os.fstat(f.fileno())
+                assert current.st_ino == initial.st_ino and current.st_size == initial.st_size
+                assert current.st_atime_ns == initial.st_atime_ns
+                assert current.st_ctime_ns == initial.st_ctime_ns
+            delta = probes() - before
+            print('engine inode probes for 64 fstats:', delta, flush=True)
+            assert delta == (64 if mode == 'attrs-before' else 0), delta
     readers = [('fuse', pool.file), ('zfs', other)]
     for _, path in readers:
         reopen_batch(path, 8)
@@ -316,7 +334,7 @@ def compare_reopens(pool, other, expect_owner):
             if before is not None:
                 after = pool.activity()
                 reads = sum(after[k] - before[k] for k in ('hits', 'misses'))
-                assert reads == (result['count'] if expect_owner else 0), (before, after)
+                assert reads == (result['count'] if mode == 'owner' else 0), (before, after)
                 result['owner_reads'] = reads
                 current = pool.file.stat()
                 assert current.st_ino == initial.st_ino
@@ -372,7 +390,7 @@ def main(cli, scratch, non_root, reopen, cycle, shift):
             compare_cycle(pool, other, cycle)
             return
         if reopen:
-            compare_reopens(pool, other, reopen == 'owner')
+            compare_reopens(pool, other, reopen)
             return
         pool.mount('warm', '--options', 'noatime,allow_other' if non_root else 'noatime')
         compare(pool, other, non_root)
@@ -389,7 +407,7 @@ if __name__ == '__main__':
     mode.add_argument('--cycle', choices=('engine', 'cache', 'cold', 'loop', 'probe', 'region-before', 'region',
                                           'span-before', 'span'),
                       help='loop over three, eight or 64 interior pages as UID/GID 65534')
-    mode.add_argument('--reopen', choices=('owner', 'kernel'),
+    mode.add_argument('--reopen', choices=('owner', 'kernel', 'attrs-before', 'attrs'),
                       help='check who serves clean reopens on a read-only import')
     mode.add_argument('--non-root', action='store_true', help='read both open files as UID/GID 65534')
     args = parser.parse_args()

@@ -207,6 +207,25 @@ entries are hot. Compare the plan and the queue for mixed sizes, verify
 that old protection expires under continued pressure, and test a mounted
 scan of the full queue with one frequently reused file.
 
+### Reuse fixed attributes inside the owner
+
+At `tidefs/tidefs@510fdff27`, the read-only local owner repeated engine
+work on every GETATTR because it also used the kernel's zero attribute
+lifetime inside the daemon. Separate the two lifetimes. On a fixed
+read-only local import with no atime updates, retain an attribute reply
+in the existing per-mount table for the profile's attribute lifetime.
+Charge the table to the existing Pool and dataset inode budgets. Return
+a zero attribute lifetime to Linux on both hits and misses. A read may
+change the kernel's idea of the access time, but the owner still returns
+the fixed time. Strict mode keeps zero lifetimes in both places.
+
+Check request admission before the probe. Resolve the caller only for
+an engine miss. Keep stale inode errors, write-side fences and the
+other mount policies unchanged. Verify with a retained descriptor,
+read-only reopens and a writable reimport. Reject if a warm GETATTR
+needs the engine, a bypassed mount retains the reply, or stat sees a
+different access time after a read. This saves owner work, not requests.
+
 ### Reuse a name without caching its attributes
 
 At `tidefs/tidefs@10a2bd216`, a read-only local reopen could reuse the
