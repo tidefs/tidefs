@@ -16,13 +16,23 @@ mount -t ext4 /dev/vdb /backing
 insmod /ublk.ko
 export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX="$(cat /test-key)"
 mode=
-for word in $(cat /proc/cmdline); do case "$word" in mode=*) mode=${word#*=};; esac; done
+pack_case=placement
+for word in $(cat /proc/cmdline); do
+    case "$word" in mode=*) mode=${word#*=};; pack_case=*) pack_case=${word#*=};; esac
+done
+. /retirement
+
 pool=packtest
 target=$pool/data
 ctl() { /bin/tidefsctl "$@"; }
 packs() { ctl block local-packs "$target" --json "$@"; }
 attach() {
-    ctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & owner=$!
+    case "$mode:$pack_case" in
+        write:staging-cut|write:custody-cut)
+            LD_PRELOAD=/retire-cut.so /bin/tidefsctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
+        *) ctl block attach "$target" --devices /dev/vda1 --queue-depth 8 >/client.log 2>&1 & ;;
+    esac
+    owner=$!
     i=0
     until [ -b /dev/ublkb0 ] && grep -Fxq 'tidefs ublk carrier: serving /dev/ublkb0' /client.log; do
         kill -0 "$owner"; i=$((i+1)); [ "$i" -lt 400 ]; sleep .05
@@ -35,6 +45,12 @@ write)
     mkdir -m 700 /backing/packs
     ctl pool create "$pool" --no-mount --devices /dev/vda1
     ctl volume create "$target" --size 67108864 --devices /dev/vda1
+    if [ "$pack_case" != placement ]; then
+        write_retirement
+        sync
+        echo "PACK-LIVE-CUT diskseq=$seq1"
+        while :; do sleep 60; done
+    fi
     attach
     exec 3<>/dev/ublkb0
     head -c 65536 /dev/urandom >/tmp/first
@@ -78,10 +94,14 @@ write)
 cold)
     attach
     [ "$(sha256sum /dev/ublkb0 | cut -d' ' -f1)" = "$(cat /backing/live.sha)" ]
-    [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
     inst=$(packs status | instance); [ "${#inst}" = 32 ]; [ "$inst" != "$(cat /backing/old.instance)" ]
     if packs move 2 --instance "$(cat /backing/old.instance)" >/tmp/refused 2>&1; then exit 33; fi
     grep -q 'stale attachment instance' /tmp/refused
+    if [ "$pack_case" = placement ]; then
+        [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
+    else
+        prepare_retirement_oracle
+    fi
     detach
     # Independent cold snapshot oracle, not the live move/reuse mechanism.
     ctl snapshot rollback "$target@saved" --devices /dev/vda1

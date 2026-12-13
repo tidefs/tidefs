@@ -194,6 +194,53 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    #[test]
+    fn detached_pack_reader_blocks_retirement_until_its_last_pin_closes() {
+        let Some(mount) = std::env::var_os("TIDEFS_TEST_NAMED_PACK_MOUNT") else {
+            eprintln!("skipped: supply a mounted fs-verity filesystem");
+            return;
+        };
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir_in(mount).unwrap();
+        let packs = tempfile::tempdir_in(dir.path()).unwrap();
+        std::fs::set_permissions(packs.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut owner = crate::tests::runtime(dir.path());
+        crate::tests::create_volume(&mut owner, "volume", 11);
+        owner.configure_named_pack_directory(packs.path()).unwrap();
+        let mut writer = owner.open_volume_export("volume").unwrap();
+        let packed = vec![0x5d; 16 * 4096];
+        let newer = vec![0xe1; 16 * 4096];
+        writer.write_blocks(&owner, 0, &packed).unwrap();
+        writer.flush(&mut owner).unwrap();
+        assert!(writer.move_named_pack(&mut owner, 0).unwrap());
+        let key = owner.pool.named_pack_content_key(&packed);
+        let staging = packs.path().join(key.to_string());
+        let custody = packs.path().join(".selected").join(key.to_string());
+        let reader = owner.open_volume("volume").unwrap();
+        writer.write_blocks(&owner, 0, &newer).unwrap();
+        writer.flush(&mut owner).unwrap();
+        assert!(matches!(owner.retire_named_pack(key), Err(PoolRuntimeError::InvalidVolume(
+            "named pack is retained by a selected root or open reader",
+        ))));
+        assert_eq!(std::fs::metadata(&custody).unwrap().nlink(), 2);
+        assert_eq!(reader.read_blocks(&owner, 0, 16).unwrap(), packed);
+        drop(reader);
+        // If a non-cooperating operator substituted the staging name before
+        // this call, never delete either object based on the name alone.
+        let kept = packs.path().join("kept-original");
+        std::fs::rename(&staging, &kept).unwrap();
+        std::fs::write(&staging, &newer).unwrap();
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(owner.retire_named_pack(key).is_err());
+        assert_eq!(std::fs::read(&staging).unwrap(), newer);
+        assert_eq!(std::fs::read(&custody).unwrap(), packed);
+        std::fs::rename(&kept, &staging).unwrap();
+        assert!(owner.retire_named_pack(key).unwrap());
+        assert!(!staging.exists() && !custody.exists());
+        assert!(!owner.retire_named_pack(key).unwrap());
+        assert_eq!(writer.read_blocks(&owner, 0, 16).unwrap(), newer);
+    }
+
     // The test runner supplies a private directory on mounted, fs-verity
     // enabled ext4. tmpfs and an unqualified host root are not substitutes.
     #[test]

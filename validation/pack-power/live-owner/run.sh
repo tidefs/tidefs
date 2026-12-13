@@ -1,10 +1,15 @@
 #!/bin/bash
 set -euo pipefail
 # Run only on a disposable Linux host with KVM and a matching ublk module.
-if [[ $# != 3 || $(id -u) != 0 ]]; then
-    echo "usage (as root in disposable Linux QA): $0 NEW_DIRECTORY TIDEFSCTL KERNEL" >&2
+if [[ ($# != 3 && $# != 4) || $(id -u) != 0 ]]; then
+    echo "usage (as root in disposable Linux QA): $0 NEW_DIRECTORY TIDEFSCTL KERNEL [placement|retirement|staging-cut|custody-cut]" >&2
     exit 2
 fi
+pack_case=${4:-placement}
+case "$pack_case" in
+    placement|retirement|staging-cut|custody-cut) ;;
+    *) exit 2;;
+esac
 here=$(cd "$(dirname "$0")" && pwd -P)
 binary=$(realpath -e -- "$2")
 kernel=$(realpath -e -- "$3")
@@ -17,6 +22,8 @@ install "$binary" root/bin/tidefsctl
 install /bin/busybox root/bin/busybox
 ln -s busybox root/bin/sh
 install "$here/init" root/init
+install "$here/retirement" root/retirement
+cc -O2 -Wall -Wextra -Werror -fPIC -shared "$here/retire-cut.c" -ldl -o root/retire-cut.so
 cc -Wall -Wextra -Werror -O2 -static "$here/fd-check.c" -o root/bin/fd-check
 ldd "$binary" > ldlibs
 ! grep -q 'not found' ldlibs
@@ -28,6 +35,6 @@ od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n' >root/test-key
 truncate -s272M member.raw
 truncate -s128M backing.raw
 printf 'label: gpt\nunit: sectors\n\nstart=2048, size=524288, type=linux\n' | sfdisk --quiet member.raw
-mkfs.ext4 -q -b4096 -O verity backing.raw
-python3 "$here/boot.py" "$kernel"
+mkfs.ext4 -q -b4096 -m 0 -O verity backing.raw
+python3 "$here/boot.py" "$kernel" "$pack_case"
 sha256sum write.console cold.console

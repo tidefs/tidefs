@@ -1,0 +1,109 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+
+write_retirement() {
+    attach
+    exec 3<>/dev/ublkb0
+    head -c 65536 /dev/urandom >/tmp/first
+    fd-check write 1048576 /tmp/first
+    inst=$(packs status | instance); [ "${#inst}" = 32 ]
+    packs configure /backing/packs --instance "$inst"
+    packs move 1 --instance "$inst" | tee /tmp/moved
+    grep -q '"moved":[[:space:]]*true' /tmp/moved
+    snapshot_pack=$(ls /backing/packs/.selected)
+    [ "${#snapshot_pack}" = 64 ]
+    sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/snapshot.sha
+    exec 3>&-
+    detach
+    # Seed a pack-backed snapshot before the continuously attached operation.
+    ctl snapshot create "$target@saved" --devices /dev/vda1
+    attach
+    exec 3<>/dev/ublkb0
+    seq1=$(cat /sys/block/ublkb0/diskseq)
+    statline=$(packs status); echo "PACK-LIVE-STATUS $statline"
+    echo "$statline" | grep -q '"publication_requires_reopen":[[:space:]]*false'
+    inst=$(printf '%s\n' "$statline" | instance); [ "${#inst}" = 32 ]
+    head -c 65536 /dev/urandom >/tmp/first-live
+    fd-check write 1048576 /tmp/first-live
+    if packs retire "$snapshot_pack" --instance "$inst" >/tmp/refused 2>&1; then exit 35; fi
+    grep -q 'retained by a selected root or open reader' /tmp/refused
+    test -f "/backing/packs/.selected/$snapshot_pack"
+    head -c 65536 /dev/urandom >/tmp/old
+    fd-check write 2097152 /tmp/old
+    packs move 2 --instance "$inst" | tee /tmp/moved
+    grep -q '"moved":[[:space:]]*true' /tmp/moved
+    retired=$(ls /backing/packs/.selected | grep -Fxv "$snapshot_pack")
+    [ "${#retired}" = 64 ]
+    if packs retire "$retired" --instance "$inst" >/tmp/refused 2>&1; then exit 36; fi
+    grep -q 'retained by a selected root or open reader' /tmp/refused
+    head -c 65536 /dev/urandom >/tmp/new
+    fd-check write 2097152 /tmp/new
+    sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
+    printf '%s\n' "$inst" >/backing/old.instance
+    printf '%s\n' "$retired" >/backing/victim
+    printf '%s\n' "$snapshot_pack" >/backing/snapshot.pack
+    free=$(stat -f -c %f /backing)
+    [ "$free" -gt 100 ]
+    if ! dd if=/dev/zero of=/backing/fill bs=4096 count="$free" conv=fsync 2>/tmp/fill.log; then
+        grep -q 'No space left on device' /tmp/fill.log
+    fi
+    sync
+    size=$(stat -c %s /backing/fill)
+    truncate -s "$((size-32768))" /backing/fill
+    sync
+    before=$(stat -f -c %f /backing)
+    echo "PACK-REUSE starting_free=$free constrained_free=$before"
+    [ "$before" -le 1024 ]
+    if packs move 2 --instance "$inst" >/tmp/refused 2>&1; then exit 37; fi
+    cat /tmp/refused; grep -q 'No space left on device' /tmp/refused
+    [ "$(ls /backing/packs/.selected | wc -l)" = 2 ]
+    case "$pack_case" in
+        staging-cut|custody-cut)
+            printf '%s\n%s\n' "$pack_case" "$retired" >/arm-pack-retirement
+            packs retire "$retired" --instance "$inst" >/result 2>&1 &
+            while :; do sleep 60; done;;
+    esac
+    packs retire "$retired" --instance "$inst" | tee /tmp/retired
+    grep -q '"retired":[[:space:]]*true' /tmp/retired
+    [ ! -e "/backing/packs/$retired" ]
+    [ ! -e "/backing/packs/.selected/$retired" ]
+    freed=$(stat -f -c %f /backing)
+    echo "PACK-REUSE retired_free=$freed"
+    [ "$freed" -ge $((before+16)) ]
+    packs retire "$retired" --instance "$inst" | tee /tmp/noop
+    grep -q '"retired":[[:space:]]*false' /tmp/noop
+    packs move 2 --instance "$inst" | tee /tmp/moved
+    grep -q '"moved":[[:space:]]*true' /tmp/moved
+    after=$(stat -f -c %f /backing)
+    echo "PACK-REUSE replacement_free=$after"
+    [ "$after" -le $((freed-16)) ]
+    [ "$(ls /backing/packs/.selected | wc -l)" = 2 ]
+    echo "PACK-REUSE before=$before freed=$freed after=$after"
+    fd-check read 2097152 /tmp/new
+    fd-check read 1048576 /tmp/first-live
+    head -c 4096 /dev/urandom >/tmp/third
+    fd-check write 3145728 /tmp/third
+    [ "$(cat /sys/block/ublkb0/diskseq)" = "$seq1" ]
+    rm /backing/fill
+    sha256sum /dev/ublkb0 | cut -d' ' -f1 >/backing/live.sha
+    printf '%s\n' "$inst" >/backing/old.instance
+}
+
+prepare_retirement_oracle() {
+    victim=$(cat /backing/victim)
+    snapshot_pack=$(cat /backing/snapshot.pack)
+    [ ! -e "/backing/packs/$victim" ]
+    test -f "/backing/packs/.selected/$snapshot_pack"
+    case "$pack_case" in
+        staging-cut)
+            [ "$(stat -c %h "/backing/packs/.selected/$victim")" = 1 ]
+            expected=true;;
+        custody-cut|retirement)
+            [ ! -e "/backing/packs/.selected/$victim" ]
+            expected=false;;
+    esac
+    packs retire "$victim" --instance "$inst" >/tmp/recovered
+    grep -q "\"retired\":[[:space:]]*$expected" /tmp/recovered
+    [ ! -e "/backing/packs/.selected/$victim" ]
+    echo "PACK-RETIRE-RECOVERED $pack_case retired=$expected"
+}
