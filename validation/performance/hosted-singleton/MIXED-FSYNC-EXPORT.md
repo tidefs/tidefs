@@ -85,6 +85,32 @@ The publishing path serializes the queue and strictly reads its selected
 pages before replacing the index. Adding read workers cannot remove
 that work or bound its growth.
 
+## Native FUSE control at a held reclaim page
+
+Run the release CLI at `tidefs/tidefs@a83eff1c0` on one disposable
+512 MiB Linux file-backed member on tmpfs. Mount `noatime`. Seed an
+unchanged 1 MiB file and sync twelve overwrites on another inode.
+Export and mount writable again before the measured overwrite. Open
+the unchanged file read-only with `O_DIRECT` and verify a 256 KiB
+read before arming the hold.
+
+A private preload fixture matches the exact member descriptor and a
+return address in `reclaim_persistence::read_page`. It holds the first
+matching `pread` before the syscall. After the hold marker, issue a
+256 KiB aligned read at a different offset of the unchanged file on
+the same mount. Wait 500 ms, then release the member read.
+
+| Trial | Held member offset | Bytes in held call | Read replied before release | After release | Cold reopen |
+| ---: | ---: | ---: | --- | --- | --- |
+| 1 | 1,573,780 | 493 | No | Sync succeeded; read exact | Read-only and writable exact |
+| 2 | 1,572,905 | 493 | No | Sync succeeded; read exact | Read-only and writable exact |
+
+The sync was still pending at release in both runs. The reopen checks
+cover the final 4 KiB overwrite and the whole unchanged file after
+clean export. This is a progress control with injected delay, not a
+latency measurement or a crash-recovery result. Run log SHA-256:
+`61ead2a32373b9a35f3adcebf471f06e410a5fb8d9e38f21aa78b11a345f095d`.
+
 ## Next design check
 
 Current queue replacement refuses missing or damaged predecessor pages,

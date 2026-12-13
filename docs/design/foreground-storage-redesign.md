@@ -647,6 +647,25 @@ only after the check is collected and selection or refusal is settled.
 This verifies read progress, not independent write progress. Retain the
 ordinary route when the trial cannot drain or hold these boundaries.
 
+The [native FUSE control](../../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#native-fuse-control-at-a-held-reclaim-page)
+held the first actual selected-page `pread` on the same mount. The
+independent read could not return until the hold was lifted, even with an
+already open direct handle. In the native host session, one receive loop
+calls `Request::dispatch` before receiving the next request, and the
+adapter normally takes the engine mutex even for an open-view read.
+Release both boundaries before the held I/O: return from dispatch with an
+owned reply, and let the admitted read use the exact view without waiting
+on the engine or Pool mutex. A worker spawned and joined inside `fsync`
+will still fail this control.
+
+The host must wake the owner when a result becomes ready, including for
+a lone `fsync` when no further FUSE request arrives. Keep the reply and
+interrupt registration with the pending attempt; the worker posts only
+its terminal result. Drive revalidation and the reply from collection
+on the owner, not from a worker racing the next request. Test the lone
+sync as well as read progress so another request cannot hide a missing
+completion wakeup.
+
 [MountedFinalSync.v](../../proofs/local-root/MountedFinalSync.v) checks
 the distinct stale, failed and cancelled outcomes and protects later dirty
 versions under these assumptions. It does not model dispatch or durable media.

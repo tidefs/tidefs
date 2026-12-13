@@ -15806,9 +15806,12 @@ to an exact live read view, behind a mutation gate. No FUSE dispatch or
 timing change. Run log SHA-256:
 `178c0ed650b977759fc4383c092d2e6f9a4b2beab0334d78dc4118fa0e52162a`.
 
-**Taken — snajpagent, hold a selected reclaim page during mounted file sync.**
-Establish the same-mount direct-read control on the current FUSE loop
-before changing reply ownership. Keep the hold private to the fixture.
+**Native FUSE queues the independent read behind a held sync.**
+In two Linux singleton runs, a private fixture stopped a positioned member
+read in the selected reclaim-page check. The same-mount direct read did
+not return until release. Both calls then succeeded, and both cold reopen
+modes recovered exact bytes. This is the [native control](../validation/performance/hosted-singleton/MIXED-FSYNC-EXPORT.md#native-fuse-control-at-a-held-reclaim-page)
+for the parked-reply trial, not an implementation of it.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
