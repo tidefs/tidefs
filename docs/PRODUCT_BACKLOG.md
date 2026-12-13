@@ -6942,6 +6942,23 @@ roughly 7.4× elapsed-time ratio fails the performance target; neither the
 focused correctness pass nor the row is exact-package release evidence.
 Row evidence: `e7cd7340495f52d5a2fa855ad8c9106c8b342ad67ec65ecbfe2827db6119513c`.
 
+The [disconnected `9aee41c3` package](../validation/offline-transfer/README.md#offline-verified-9aee41c3)
+passed the 20 native `rmdir` guest boots on packaged Linux `7.3.8`.
+For both inline and indexed parents, the test checked nonempty refusal,
+held descriptor identity, and cold native and FUSE readback. A lower
+selector write fault left the old directory visible on a read-only
+mount; recovery selected the exact successor and rejected a damaged
+prepared table. The separate one-normal-selector case uses a constructed
+image, not a second injected fault. Rocq 9.0.1 independently checked
+four closed `NativeRmdir.v` transition theorems before the run. The
+model assumes an admitted namespace; it does not prove media persistence.
+This run did not time `generic/001`.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Twenty guest console hashes | `f5fd09aef8d470916c7e172e7f096763deafad906e0e0c1606b2203c0a9af8e7` |
+| Rocq log | `82b5d3cea354dc8ea845351259d26cf73686daf60973f5721e5478a96ef6ecd9` |
+
 **M3 native named filesystems recover raw admission credit.**
 After the first four `generic/001` iterations, create and regular unlink
 used to fail with `ENOSPC`. The retained 2 GiB image still had 4,541,417
