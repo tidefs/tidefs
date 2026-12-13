@@ -317,6 +317,10 @@ apart (4 KiB per page). This distance limit doesn't apply if one range
 starts at zero. The second range needs room in the dataset and Pool budgets.
 If it doesn't fit, the first range stays. The two ranges count as two
 windows in `pool status`. Reading across the gap still misses.
+When a third range fits the same layout and generation, the daemon can
+replace one half in place. It keeps the half that served the last
+nonempty hit. The pair needs no extra credit for this replacement.
+
 The start must be 4 KiB aligned and below 16 TiB. A cached header
 starts at zero but cannot establish the file size. Requests that extend
 beyond a cached window go back to the filesystem. Windows and whole

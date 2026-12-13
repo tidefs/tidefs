@@ -260,6 +260,19 @@ regardless of arrival order. Reject overlap and unrepresentable distances
 before joining or remembering the second interior page. A request before
 the lower page must miss just like a request across either edge.
 
+At `tidefs/tidefs@d420c653b`, admitting a third range discarded both
+halves, even when the reader still used one. For an equal-size window
+at the same generation, keep the half that served the last nonempty
+hit. Before the first hit, prefer the last range added. A miss cannot
+change that preference. Require the new pair to pass the same distance
+and coverage checks. Otherwise fall back to ordinary replacement.
+
+Reuse the two paid halves, moving the retained bytes only if their
+order changes. Record one window fill, leave the queue and chances
+alone, and request no new credit. Test both crossing directions at the
+byte limit. Compare a fixed anchor and a changing second range against
+the previous owner. Verify exact bytes after a write and reimport.
+
 Adding the second range needs fresh credit for its full length. Leave
 the original range in place on refusal. Pairing alone cannot displace
 another entry or take sibling credit. It costs a copy of the old range

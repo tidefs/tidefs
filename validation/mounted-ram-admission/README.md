@@ -150,6 +150,12 @@ reads. The new build must hit all 256 and charge 8 KiB plus tables.
 Check the gap, a read past the header, invalidation of both halves,
 truncation, sparse extension and read-only reopen.
 
+Compare `--read-window turnover-control` on the previous build with
+`--read-window turnover` on the new build. Read a different page twice,
+then return to page 37. Switch sides of page 37 on each of 32 rounds.
+Expect 32 hits on page 37 instead of none and 32 fills instead of 64.
+Check the charge after the first replacement and after the last round.
+
 Run `--read-window interior-control` on the build that can pair a
 header with a later page. Run `--read-window interior` with two interior
 ranges. Use pages 23 and 37. The 256 alternating reads must change from

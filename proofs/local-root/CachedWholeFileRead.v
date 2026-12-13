@@ -396,3 +396,23 @@ Proof.
 Qed.
 Print Assumptions pair_distance_round_trip.
 Print Assumptions alternate_interior_pages.
+
+(* Reuse the two paid halves. A retained window can move to the other
+   half when the incoming range crosses it. Both inputs are verified at
+   the same generation before this operation. *)
+Definition turn_pair (lower higher incoming : list nat) (keep_low new_low : bool) :=
+  let kept := if keep_low then lower else higher in
+  if new_low then incoming ++ kept else kept ++ incoming.
+
+Theorem turnover_keeps_charge_and_bytes (lower higher incoming : list nat) (keep_low new_low : bool) :
+  length lower = length higher -> length higher = length incoming ->
+  let kept := if keep_low then lower else higher in
+  let joined := turn_pair lower higher incoming keep_low new_low in
+  length joined = length (lower ++ higher) /\
+  firstn (length joined / 2) joined = (if new_low then incoming else kept) /\
+  skipn (length joined / 2) joined = (if new_low then kept else incoming).
+Proof.
+  intros Equal Same. unfold turn_pair. destruct keep_low, new_low; cbv zeta.
+  all: split; [repeat rewrite length_app; lia | apply equal_halves_recover_each_window; congruence].
+Qed.
+Print Assumptions turnover_keeps_charge_and_bytes.

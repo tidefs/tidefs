@@ -243,7 +243,19 @@ impl fmt::Debug for ReadCacheBudget {
 enum CopyLayout {
     Complete,
     Window,
-    Pair,
+    // Encode the preferred half in the layout byte, not a larger slot.
+    PairPreferLower,
+    PairPreferHigher,
+}
+
+impl CopyLayout {
+    fn paired(self) -> bool {
+        matches!(self, Self::PairPreferLower | Self::PairPreferHigher)
+    }
+
+    fn pair(prefer_lower: bool) -> Self {
+        if prefer_lower { Self::PairPreferLower } else { Self::PairPreferHigher }
+    }
 }
 
 // A zero distance is unambiguous: disjoint ranges cannot start on the
@@ -272,6 +284,46 @@ struct ReadCacheEntry {
 }
 
 impl ReadCacheEntry {
+    fn lower_page(&self) -> Option<u32> {
+        if self.back_pages == 0 {
+            Some(0)
+        } else {
+            self.page.checked_sub(u32::from(self.back_pages))
+        }
+    }
+
+    // Both halves have already been paid for. Preserve the most recently
+    // served one and move it only if the new range crosses it.
+    fn replace_partner(&mut self, page: u32, data: &[u8]) -> Option<bool> {
+        let len = data.len();
+        if len.checked_mul(2)? != self.bytes.len() {
+            return None;
+        }
+        let lower = self.lower_page()?;
+        if page == lower || page == self.page {
+            // Another reader filled this exact range during the miss.
+            let start = if page == lower { 0 } else { len };
+            self.bytes[start..start + len].copy_from_slice(data);
+            return Some(true);
+        }
+        let keep_lower = self.layout == CopyLayout::PairPreferLower;
+        let kept = if keep_lower { lower } else { self.page };
+        let back_pages = pair_distance(kept, page, len as u64)?;
+        let incoming_lower = page < kept;
+        let (low, high) = self.bytes.split_at_mut(len);
+        if incoming_lower {
+            if keep_lower { high.copy_from_slice(low); }
+            low.copy_from_slice(data);
+        } else {
+            if !keep_lower { low.copy_from_slice(high); }
+            high.copy_from_slice(data);
+        }
+        self.page = page.max(kept);
+        self.back_pages = back_pages;
+        self.layout = CopyLayout::pair(!incoming_lower);
+        Some(true)
+    }
+
     fn record_hit(&mut self) {
         self.chances = (self.chances + 1).min(MAX_CHANCES);
     }
@@ -375,7 +427,7 @@ impl ReadCache {
                 residency.whole_files += 1;
                 residency.whole_file_bytes += bytes;
             } else {
-                residency.windows += if entry.layout == CopyLayout::Pair { 2 } else { 1 };
+                residency.windows += if entry.layout.paired() { 2 } else { 1 };
                 residency.window_bytes += bytes;
             }
             // Paired ranges share an eviction decision. Count both halves
@@ -493,15 +545,11 @@ impl ReadCache {
             let base = u64::from(entry.page) * WINDOW_UNIT;
             // Split before checking coverage. Adjacent bytes in this buffer
             // can be separated by a large gap in the file.
-            let (base, source) = if entry.layout == CopyLayout::Pair {
+            let lower_half = offset < base;
+            let (base, source) = if entry.layout.paired() {
                 let (lower, higher) = entry.bytes.split_at(entry.bytes.len() / 2);
-                if offset < base {
-                    let page = if entry.back_pages == 0 {
-                        0
-                    } else {
-                        entry.page.checked_sub(u32::from(entry.back_pages))?
-                    };
-                    (u64::from(page) * WINDOW_UNIT, lower)
+                if lower_half {
+                    (u64::from(entry.lower_page()?) * WINDOW_UNIT, lower)
                 } else {
                     (base, higher)
                 }
@@ -518,6 +566,9 @@ impl ReadCache {
             let bytes = source.get(start..end)?;
             let bytes = bytes.to_vec();
             if !bytes.is_empty() {
+                if entry.layout.paired() {
+                    entry.layout = CopyLayout::pair(lower_half);
+                }
                 entry.record_hit();
             }
             let served = bytes.len() as u64;
@@ -617,7 +668,13 @@ impl ReadCache {
         let tables = if self.budget.is_some() { self.table_bytes() } else { 0 };
         let entry = self.data.get_mut(&ino)?;
         let len = data.len();
-        if entry.layout != CopyLayout::Window || entry.generation != generation || entry.bytes.len() != len {
+        if entry.generation != generation || entry.layout == CopyLayout::Complete {
+            return None;
+        }
+        if entry.layout.paired() {
+            return entry.replace_partner(page, data);
+        }
+        if entry.bytes.len() != len {
             return None;
         }
         let back_pages = pair_distance(page, entry.page, len as u64)?;
@@ -642,9 +699,9 @@ impl ReadCache {
         bytes.extend_from_slice(lower);
         bytes.extend_from_slice(higher);
         entry.bytes = bytes.into_boxed_slice();
+        entry.layout = CopyLayout::pair(page < entry.page);
         entry.page = page.max(entry.page);
         entry.back_pages = back_pages;
-        entry.layout = CopyLayout::Pair;
         self.current_bytes += len;
         Some(true)
     }
@@ -1121,6 +1178,34 @@ mod tests {
         assert_eq!(pair_distance(0, high, 4), Some(0));
         #[cfg(target_pointer_width = "64")]
         assert_eq!(size_of::<ReadCacheEntry>(), 32);
+    }
+
+    #[test]
+    fn paired_turnover_reuses_storage_and_keeps_only_the_last_hit() {
+        for (kept, dropped) in [(2_u32, 6_u32), (6, 2)] {
+            for next in [0_u32, 1, 4, 8] {
+                let mut cache = ReadCache::with_byte_limit(1, 8);
+                let offset = |page: u32| u64::from(page) * WINDOW_UNIT;
+                cache.fill(1, Some(kept), b"kept", 3);
+                cache.fill(1, Some(dropped), b"gone", 3);
+                let address = cache.data[&1].bytes.as_ptr();
+                assert_eq!(cache.get_through_eof(1, offset(kept), 4, 3), Some(b"kept".to_vec()));
+                assert_eq!(cache.get_through_eof(1, offset(dropped), 5, 3), None);
+                cache.fill(1, Some(next), b"next", 3);
+                assert_eq!(cache.data[&1].bytes.as_ptr(), address);
+                assert_eq!(cache.data[&1].chances, 1);
+                assert_eq!(cache.order, [1]);
+                assert_eq!(cache.used_bytes(), 8);
+                assert_eq!(cache.stats.window_fills, 3);
+                assert_eq!(cache.stats.evictions, 0);
+                assert_eq!(cache.get_through_eof(1, offset(dropped), 4, 3), None);
+                assert_eq!(cache.get_through_eof(1, offset(kept), 4, 3), Some(b"kept".to_vec()));
+                assert_eq!(cache.get_through_eof(1, offset(next), 4, 3), Some(b"next".to_vec()));
+                cache.fill(1, Some(dropped), b"edit", 4);
+                assert_eq!(cache.sample().residency.windows, 1);
+                assert_eq!(cache.get_through_eof(1, offset(next), 4, 4), None);
+            }
+        }
     }
 
     #[test]

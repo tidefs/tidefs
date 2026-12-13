@@ -278,10 +278,11 @@ def interleaved_windows(cli, scratch, control):
 
 
 def read_window(cli, scratch, mode):
-    interior = mode.startswith('interior')
+    turnover = mode.startswith('turnover')
+    interior = turnover or mode.startswith('interior')
     pair = interior or mode.startswith('pair')
     header = mode.startswith('header')
-    control = mode.endswith('control')
+    control = not turnover and mode.endswith('control')
     pool = Pool(cli, Path(tempfile.mkdtemp(prefix='mounted-window-', dir=scratch)) / 'pool', b'w')
     print('fixture:', pool.row, flush=True)
     page = 4096
@@ -330,6 +331,26 @@ def read_window(cli, scratch, mode):
             print('forced partial reads:', json.dumps(dict(activity=stats,
                 reads_per_second=round(1e9 * len(samples) / sum(samples)),
                 p95_us=sorted(samples)[len(samples) * 95 // 100] / 1000)), flush=True)
+            if turnover:
+                # Keep page 37 hot. Read each new page twice, changing
+                # sides so the retained bytes must move within the slot.
+                rounds = 32
+                old = mode == 'turnover-control'
+                for i in range(rounds):
+                    lower = (64 + i if i % 2 == 0 else 35 - i) * page
+                    probe(lower)
+                    probe(lower)
+                    if i == 0:
+                        count = 1 if old else 2
+                        pool.payload_residency(windows=count, window_bytes=count * page)
+                    probe(offset)
+                hits = 0 if old else rounds
+                fills = rounds * (2 if old else 1)
+                stats = pool.activity(hits=stats['hits'] + hits, misses=stats['misses'] + 3 * rounds - hits,
+                                      fills=stats['fills'] + fills, evictions=0, refused_fills=0)
+                assert pool.status()['mounted_read_cache']['retained_bytes'] == used
+                pool.payload_residency(windows=2, window_bytes=2 * page)
+                print(f'partner changes: {rounds}, retained hits: {hits}, fills: {fills}', flush=True)
             if pair:
                 # Contiguous storage in the cache cannot bridge a file gap.
                 probe(lower, 2 * page)
@@ -1981,7 +2002,8 @@ if __name__ == '__main__':
                       help='expect repeated misses on the build before local inode replacement')
     mode.add_argument('--read-window', choices=('reuse', 'control', 'header', 'header-control',
                                                  'interleave', 'interleave-control', 'pair', 'pair-control',
-                                                 'interior', 'interior-control'),
+                                                 'interior', 'interior-control',
+                                                 'turnover', 'turnover-control'),
                       help='check repeated partial reads and window invalidation')
     mode.add_argument('--inode-balance', choices=('weighted', 'control', 'alternate', 'alternate-control'),
                       help='check repeated scans at the recent/frequent inode boundary')
