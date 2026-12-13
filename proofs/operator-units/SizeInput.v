@@ -28,14 +28,18 @@ Theorem admitted_exact_byte_count : forall mantissa scale denominator divisor
   (whole * reduced_scale) * denominator = mantissa * scale /\ whole * reduced_scale <= limit.
 Proof. intros; split; [subst; nia | assumption]. Qed.
 
-(* Resize routes a failed byte conversion before any owner or member access. *)
-Inductive resize_step := TextRefusal | JsonRefusal | ContinueResize (bytes : nat).
-Definition resize_size_step (json : bool) (resolved : option nat) :=
+(* Volume creation and resize resolve bytes before owner or member access. *)
+Inductive volume_size_step := TextRefusal | JsonRefusal | ContinueWithSize (bytes : nat).
+Definition volume_size_admission (json : bool) (resolved : option nat) :=
   match resolved with
-  | Some bytes => ContinueResize bytes
+  | Some bytes => ContinueWithSize bytes
   | None => if json then JsonRefusal else TextRefusal
   end.
 
-Theorem failed_json_resize_size_refuses_before_routing :
-  resize_size_step true None = JsonRefusal.
+Theorem failed_json_volume_size_refuses_before_routing :
+  volume_size_admission true None = JsonRefusal.
+Proof. reflexivity. Qed.
+
+Theorem admitted_volume_size_preserves_bytes json bytes :
+  volume_size_admission json (Some bytes) = ContinueWithSize bytes.
 Proof. reflexivity. Qed.

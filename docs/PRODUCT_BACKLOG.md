@@ -3418,10 +3418,13 @@ owner access. Text output and its exit code stay unchanged. A valid
 offline mirror resize still commits and reads back the exact new capacity.
 Command-line syntax errors are unchanged.
 
-**Taken — snajpagent ba0690, JSON for volume create size conversion.**
-Apply the volume resize conversion response to `volume create --json`
-before member or owner access. Preserve both command names in errors,
-the existing text diagnostics, and exact admitted byte counts.
+**Volume create shares the JSON response for size conversion refusals.**
+Linux reproduced a text-only error with `volume create --json`. The CLI
+now reports ambiguous units, fractional bytes, and overflow in the existing
+JSON error shape, with the correct command and unchanged member bytes.
+Both create and resize retain their text-mode behavior, and the offline
+mirror check confirmed exact capacity after valid creation and resize.
+Command-line syntax errors are unchanged.
 
 **Offline filesystem destroy keeps the exact Pool claim.** The previous
 `filesystem destroy --devices` wrote to a member even when the target

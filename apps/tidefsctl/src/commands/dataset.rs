@@ -377,7 +377,7 @@ impl From<VolumeCreateArgs> for DatasetCreateArgs {
             target: args.target,
             devices: args.devices,
             mount: false,
-            size: Some(crate::output::size_or_exit("--size", args.size)),
+            size: Some(volume_size_or_exit("volume create", args.size, args.json)),
             authoritative_pack_dir: args.authoritative_pack_dir,
             properties: args.properties,
             json: args.json,
@@ -1756,15 +1756,19 @@ fn handle_list(args: DatasetListArgs, object_type: Option<DatasetTypeArg>) {
     print_dataset_rows(Some(&pool), &rows, args.json);
 }
 
-fn handle_resize(args: DatasetResizeArgs) {
-    let command = "volume resize";
-    let size = if args.json {
-        args.size.resolve(crate::output::units()).unwrap_or_else(|error| {
+fn volume_size_or_exit(command: &str, size: tidefs_vfs_engine::ByteSize, json: bool) -> u64 {
+    if json {
+        size.resolve(crate::output::units()).unwrap_or_else(|error| {
             exit_dataset_error(command, format!("invalid --size: {error}"), true)
         })
     } else {
-        crate::output::size_or_exit("--size", args.size)
-    };
+        crate::output::size_or_exit("--size", size)
+    }
+}
+
+fn handle_resize(args: DatasetResizeArgs) {
+    let command = "volume resize";
+    let size = volume_size_or_exit(command, args.size, args.json);
     let _guard = super::authz::require_local_only("volume resize");
     let target = parse_target_or_exit(&args.target, command, args.json, DatasetTypeArg::Volume);
     if target.dataset == "root" {

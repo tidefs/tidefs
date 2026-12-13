@@ -4861,37 +4861,40 @@ fn offline_volume_clone_mutations_admit_the_target_before_writes() {
 }
 
 #[test]
-fn volume_resize_preserves_json_after_size_conversion_refusal() {
+fn volume_commands_preserve_json_after_size_conversion_refusal() {
     let work = tempfile::tempdir().unwrap();
     let member = work.path().join("member.img");
-    fs::write(&member, b"volume resize must not touch the member").unwrap();
-    let resize = |size| {
+    let unchanged = b"failed size conversion must not touch the member";
+    fs::write(&member, unchanged).unwrap();
+    let volume = |operation, size| {
         let mut command = ctl();
         command
-            .args(["volume", "resize", "qa/vol", "--size", size, "--devices"])
+            .args(["volume", operation, "qa/vol", "--size", size, "--devices"])
             .arg(&member)
             .args(["--units", "raw"]);
         command
     };
-    for (size, reason) in [
-        ("3G", "a short size suffix needs --units binary or decimal"),
-        ("0.1KiB", "size must resolve to a whole number of bytes"),
-        ("16EiB", "byte size overflows u64"),
-    ] {
-        let output = resize(size).arg("--json").output().unwrap();
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
-        assert!(output.stderr.is_empty(), "{output:?}");
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(report["ok"], false, "{report}");
-        assert_eq!(report["command"], "volume resize", "{report}");
-        assert_eq!(report["operation"], "resize", "{report}");
-        assert!(report["error"].as_str().unwrap().starts_with(&format!("invalid --size: {reason}")), "{report}");
+    for operation in ["create", "resize"] {
+        for (size, reason) in [
+            ("3G", "a short size suffix needs --units binary or decimal"),
+            ("0.1KiB", "size must resolve to a whole number of bytes"),
+            ("16EiB", "byte size overflows u64"),
+        ] {
+            let output = volume(operation, size).arg("--json").output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["ok"], false, "{report}");
+            assert_eq!(report["command"], format!("volume {operation}"), "{report}");
+            assert_eq!(report["operation"], operation, "{report}");
+            assert!(report["error"].as_str().unwrap().starts_with(&format!("invalid --size: {reason}")), "{report}");
+        }
+        let text = volume(operation, "3G").output().unwrap();
+        assert_eq!(text.status.code(), Some(2), "{text:?}");
+        assert!(text.stdout.is_empty(), "{text:?}");
+        assert!(String::from_utf8_lossy(&text.stderr).contains("a short size suffix needs"), "{text:?}");
+        assert_eq!(fs::read(&member).unwrap(), unchanged);
     }
-    let text = resize("3G").output().unwrap();
-    assert_eq!(text.status.code(), Some(2), "{text:?}");
-    assert!(text.stdout.is_empty(), "{text:?}");
-    assert!(String::from_utf8_lossy(&text.stderr).contains("a short size suffix needs"), "{text:?}");
-    assert_eq!(fs::read(&member).unwrap(), b"volume resize must not touch the member");
 }
 
 #[test]
