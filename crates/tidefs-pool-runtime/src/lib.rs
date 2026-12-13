@@ -10,6 +10,8 @@
 //! successor.
 
 pub mod filesystem_reclaim_index;
+mod reclaim_fold;
+pub use reclaim_fold::PreparedReclaimFold;
 mod pending_payload;
 pub use pending_payload::{PayloadClaim, StagedFileCheckpoint};
 use pending_payload::PendingPayload;
@@ -692,6 +694,7 @@ pub struct PoolRuntime {
     canonical_root_len: u64,
     raw_canonical_selection: Option<RawCanonicalSelection>,
     standalone_turn: Arc<StandaloneCheckpointAdmission>,
+    frozen_debt_birth: Option<u64>,
 }
 
 /// The selected predecessor observed before one mounted file commit.
@@ -773,6 +776,7 @@ impl PoolRuntime {
             volume_read_pins: Arc::default(),
             pending_payload: Arc::new(PendingPayload::new(root_price)),
             standalone_turn: Arc::default(),
+            frozen_debt_birth: None,
         };
         runtime.apply_parity_worker_policy();
         runtime.root.catalog.validate_published_lineage()?;
@@ -2183,6 +2187,7 @@ impl PoolRuntime {
             return Err(PoolRuntimeError::CorruptRoot("selected active reclaim debt differs"));
         }
         self.publish_reclaim_debt(&next, &[])?;
+        self.frozen_debt_birth = Some(self.root.generation);
         Ok(true)
     }
 

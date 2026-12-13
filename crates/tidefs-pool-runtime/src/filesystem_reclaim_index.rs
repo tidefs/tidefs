@@ -89,6 +89,14 @@ pub(super) fn freeze_active_batch(index: &[u8]) -> Result<Option<Vec<u8>>> {
     Ok(Some(next))
 }
 
+pub(super) fn with_folded_base(index: &[u8], base: &[u8; 32]) -> Result<Vec<u8>> {
+    debt_index(index)?;
+    let mut next = index.to_vec();
+    next[8..40].copy_from_slice(base);
+    next[40..74].fill(0);
+    Ok(next)
+}
+
 pub fn debt_index(bytes: &[u8]) -> Result<DebtIndex<'_>> {
     const LEN: usize = 8 + 32 + 2 * ROW_BYTES;
     fn batch(bytes: &[u8]) -> Result<Option<(usize, &[u8; 32])>> {
