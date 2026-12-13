@@ -299,6 +299,30 @@ with packaged Linux `7.3.8` and built-in ublk. The file writer hit `ENOSPC`
 on `pwrite` before the required 12,289 volume and 1,536 file syncs. The
 full workload never reached its VM cut point.
 
+<a id="append-headroom-after-full-mirror-refusal"></a>
+
+**After that shutdown, only 40,558 bytes above reserve remained on each
+member.** Read-only inspection verified both identity-bound selector copies,
+seven sealed spans, sequential framed records and their production digests
+through the zero terminator on both original members. The image hashes were
+unchanged. Both members agreed: 2,120,302 contiguous bytes remained after
+reserving space for the terminator, of which 2,079,744 bytes were the Store's
+metadata and recovery reserve. The 40,558 bytes are an upper bound before
+charging new receipts, generation markers, and the next write.
+
+Neither member selected a compact inventory: generation 8 selected an
+ordinary sealed-span descriptor, not a reclaimed append window. The
+records up to the terminator included 18,590,485 framed bytes of Pool
+roots and placement receipts per member. That total includes history;
+it is not live or reclaimable bytes. This is a post-shutdown observation,
+not the first live admission decision. It does not show which charge failed
+or which old ranges could have been reused. The checked `PublicationBudget`,
+`ReclaimRunway` and `RawReclaimInventory` models do not supply those runtime
+facts. Inspection log SHA-256:
+`5c3cd423e79fbfba37bbbdf6a0d0a9ae824727aa9adc6100135e5b13faa01fcf`.
+Rocq log SHA-256:
+`a5a10ab8fc717c9a8359e8115ceb49946ac7c4b7185a9f1ebfe69146454addd1`.
+
 On another fresh mirror, the refusal arm recorded 1,056 successful file
 syncs and 888 successful volume syncs before stopping on file `pwrite`
 `ENOSPC`. Both members' inventory selector copies agreed at epoch 8.

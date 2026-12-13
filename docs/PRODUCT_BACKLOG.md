@@ -1359,11 +1359,12 @@ qualification programs. Extend the linked fixtures where a case is missing.
     the retained clone and live file still matched, and export succeeded.
     Histories beyond either scan budget still defer without partial
     retirement. Mounted overwrite admission is unchanged.
-    **Pool admission and reuse:** the first rejected overwrite charge
-    remains unknown. Distinguish retained bytes, append headroom and
-    pending reclaim. Preserve both synced prefixes on refusal. Require
-    both writers, cold checks, rollback and export to finish on this
-    geometry, not only a larger mirror.
+    **Pool admission and reuse:** after the full-workload refusal on
+    `ce405c21b`, each member had [40,558 bytes above reserve](../validation/power-cut/README.md#append-headroom-after-full-mirror-refusal)
+    and neither had selected a compact inventory. The first rejected
+    live charge and pending reclaim remain unknown. Preserve both synced
+    prefixes on refusal. Require both writers, cold checks, rollback and
+    export to finish on this geometry, not only a larger mirror.
   - [Clean export and cold access](../validation/power-cut/README.md#time-two-writers-through-clean-export)
     passed on the same CLI. Investigate long gaps on **both** streams:
     649 ms on ublk and 626 ms on FUSE in one run.
