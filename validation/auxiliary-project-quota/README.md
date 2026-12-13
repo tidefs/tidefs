@@ -375,6 +375,31 @@ the worker to use the pack despite the changed charge.
 | Control log | `8f4a2b7e766c05549807f86f6c0008d1d74c8a38d916565856ed58bbf29ece17` |
 | Fixed log | `eb2cd6296ab525856d1d8d38876f2d45e92b627ba4dfbb7bb7a9e232da507264` |
 
+Append `install-pack-charge` to move a pack's 8 KiB charge after its
+receipt was accepted. The fixture pauses the directory sync for the
+second linked pack, changes only the first inode's group, and lets the
+second pack finish readback. The worker must refuse the whole placement.
+The original ublk device must still read exact member bytes, and the
+sibling must keep using its own pack. The fixture checks both inodes and
+the moved charge until detach, then reopens both members. Use
+`TIDEFS_TEST_INSTALL_PACK_CHARGE_CONTROL=1` with the unchanged binary to
+reproduce the old installation.
+
+On Linux `7.0.0-44-generic`, the unchanged build served 38 pack-frame reads.
+The fixed build served none and reported the changed group. Installation
+checks one pinned inode per pack when a quota identity is configured. The
+worker does that scan outside the shared owner lock; it checks the exact
+root and directory policy under the lock before installation. This is a
+handoff observation, not a fence against later quota changes. The test
+does not measure installation time or physical flash performance.
+
+| Final-placement check | Log SHA-256 |
+| --- | --- |
+| Control, unchanged runtime at `tidefs/tidefs@9971c09f6` | `b8a38cc29364d0b65acea589661314aedd74c96cb0c929c5379dd9803c296670` |
+| Fixed, `tidefs/tidefs@a3fb4aa8a` | `d3512caaf329d58624bdb2fa4a240c586dcbc55d452deecfb0ee1c12f90a0d7f` |
+| Existing receipt-charge regression, same fixed binary | `183d6f1c58fd4d1da4f10e04727539f089c91294509f0dfb883188ceb5f5e853` |
+| Existing hard-limit regression, same fixed binary | `2f3d4a4e81625c9e7263531306719857bde10ff27735dae45d604cfedc7538e3` |
+
 Append `retire-quota-owner` to change the marker while a verified pack is
 in use. The worker must stop retirement on detach without unlinking or
 crediting the pack. The test checks the inode, bytes, and quota charge,

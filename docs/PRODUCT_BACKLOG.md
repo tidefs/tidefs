@@ -20739,10 +20739,14 @@ device read exact bytes and committed a synced write on its virtio member.
 A fresh boot without NVMe reopened the exact root read-only. No runtime
 changed. This does not qualify physical flash performance or power loss.
 
-**Taken — Pool cache delivery:** check whether a verified pack accepted
-into a partial placement can change its quota charge before a later pack
-completes installation. Preserve exact member fallback and measure the
-cost of checking pinned packs at the final handoff.
+**Shipped — recheck pinned pack charges before installing auxiliary placements.**
+On Linux ublk with ext4 quotas, changing the first pack's group after its
+receipt was accepted let the old build install both packs. The fix refused
+the placement and served exact member bytes. The sibling kept using its
+own pack, detach released both charges, and both volumes reopened exact.
+The worker checks each pinned inode outside the shared owner lock, then
+rechecks the selected root and directory policy before installing. This
+does not fence later administrative changes or qualify cache performance.
 
 **Shipped — check the linked auxiliary pack’s charge before accepting its receipt.**
 On Linux ublk with ext4 quotas, moving the linked pack’s 12 KiB charge
