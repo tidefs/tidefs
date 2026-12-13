@@ -654,6 +654,24 @@ fn check_faulted_offline_snapshot_hold(fault_env: &str, marker: &str, expected_h
 #[test]
 #[ignore = "requires a C compiler and writable TideFS runtime directories"]
 fn offline_volume_rename_selector_failure_releases_the_claim_without_export() {
+    check_faulted_volume_rename(
+        "TIDEFS_TEST_ROLLBACK_MEMBER",
+        "injected mirrored rollback selector EIO",
+        "Pool not cleanly exported; reopen",
+    );
+}
+
+#[test]
+#[ignore = "requires a C compiler and writable TideFS runtime directories"]
+fn offline_volume_rename_export_label_failure_releases_the_claim_after_commit() {
+    check_faulted_volume_rename(
+        "TIDEFS_TEST_EXPORT_LABEL_MEMBER",
+        "injected mirrored export label EIO",
+        "rename committed but Pool export failed",
+    );
+}
+
+fn check_faulted_volume_rename(fault_env: &str, marker: &str, diagnostic: &str) {
     use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
     use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
     use tidefs_pool_runtime::PoolRuntime;
@@ -685,25 +703,24 @@ fn offline_volume_rename_selector_failure_releases_the_claim_without_export() {
         .args(["volume", "rename", &format!("{pool}/data"), &format!("{pool}/renamed"), "--devices"])
         .args(&members)
         .env("LD_PRELOAD", &fault)
-        .env("TIDEFS_TEST_ROLLBACK_MEMBER", &members[1])
+        .env(fault_env, &members[1])
         .output().unwrap();
     assert_eq!(failure.status.code(), Some(1), "{failure:?}");
     assert!(failure.stdout.is_empty(), "{failure:?}");
     let error = String::from_utf8_lossy(&failure.stderr);
-    assert!(error.contains("injected mirrored rollback selector EIO"), "{error}");
-    assert!(error.contains("Pool not cleanly exported; reopen"), "{error}");
+    assert!(error.contains(marker), "{error}");
+    assert!(error.contains(diagnostic), "{error}");
     let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
     let probe = std::fs::symlink_metadata(Path::new("/run/tidefs/import").join(uuid));
     assert!(matches!(&probe, Err(error) if error.kind() == std::io::ErrorKind::NotFound),
-        "uncertain rename left an import claim after exit: {probe:?}");
+        "failed rename command left an import claim after exit: {probe:?}");
 
     let labels = json(ctl().args(["pool", "scan", "--devices"]).args(&members));
     let devices = labels["devices"].as_array().unwrap();
     assert_eq!(devices.len(), 2, "{labels}");
     assert!(devices.iter().all(|member| member["pool_state"] == "ACTIVE"), "{labels}");
     let reopened = PoolRuntime::open_block_devices_read_only(work.path(), &members, &pool, policy, &options).unwrap();
-    // At this cut the recovered root is the successor, despite the failed
-    // selector write on the second member. Do not retry the old name blindly.
+    // Both injected faults recover the successor, not the old name.
     assert!(!reopened.dataset_catalog().contains("data"));
     assert_eq!(reopened.dataset_catalog().lookup("renamed").unwrap(), id);
     let mut renamed = retained;
