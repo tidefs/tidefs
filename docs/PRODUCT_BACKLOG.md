@@ -45213,11 +45213,19 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: provision the card from LiteX.**
-Replace the wide configuration inputs with a trusted local LiteX bus
-interface. Keep keys out of guest BARs and readback. Reject partial grants
-and changes to live resources. Exercise boot, refusal and independent
-recovery through the bus on the Linux and fault carriers.
+**Taken — FPGA gateware maintainer: exercise the mapped 7-series card.**
+Check the full `xc7` core after mapping, including its inferred RAMs and
+clock crossings, against the file-backed device replay. Keep a missing
+primitive model or untested memory behavior visible. Don't equate a
+functional replay with timing closure or a board result.
+
+The [local LiteX bus](../gateware/frame/README.md#provision-the-card-from-litex)
+reduces the configuration and status interface from 1,775 to 84 bits. The card locks its resource map until cold reset. The
+[formal check](../proofs/guest-queue/README.md#management-bus) covers
+word order, lock, grant staging and readback. The card replay rejected
+partial grants, mixed owners, key reads and writes to locked resources.
+Linux booted and read both payloads after independent session replacement
+through that bus. The board must isolate the manager from guests.
 
 The [storage attachments](../gateware/frame/README.md#install-or-replace-a-storage-session)
 can now recover separately without resetting the card. The replay kept a
@@ -45295,9 +45303,9 @@ session. The new session rejected a delayed acknowledgment and read all
 513 written bytes back through the card. The replay checked the root at
 every takeover. It doesn't boot a guest or exercise a production server.
 
-With independent storage sessions, Yosys 0.33 mapped the card core to
-99 RAMB36E1 blocks, 24,046 flip-flops and an estimated 43,215 logic cells
-for `xc7`. The handoff added 642 flip-flops and 444 estimated logic cells.
+With the Wishbone slave, Yosys 0.33 mapped the card core to 99 RAMB36E1
+blocks, 25,398 flip-flops and an estimated 43,792 logic cells for `xc7`.
+The slave added 1,352 flip-flops and 577 estimated logic cells.
 All 28 synchronizer pairs retained two stages in the mapped core.
 This excludes the external controller, MACs and PCIe endpoint. The replay
 ran on generated RTL, not the mapped card. Timing closure and board
@@ -45324,9 +45332,10 @@ retry and one storage mutation. Dropping both replies fenced the attachment
 and returned an error, but the committed data survived reopen. Losing the
 link after a write prefix left the volume unchanged. Losing it during a
 read left the guest buffer unchanged. Reordered two-sector transfers took
-3,381 clocks for write and 3,479 for read with all clocks aligned, up
-from 2,739 and 2,804 before the PCIe crossing. Both runs include injected
-delays and stall the shared port one clock in five.
+3,384 clocks for write and 3,478 for read with all clocks aligned. The
+previous run took 3,381 and 3,479. Provisioning shifted the start of I/O
+relative to the injected stalls. Both runs stall the shared port one clock
+in five.
 The simulated peer runs between clock edges. These aren't latency estimates.
 
 The [block DDR path](../gateware/frame/README.md#stage-block-payloads-in-ddr)

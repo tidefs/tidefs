@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+`timescale 1ns/1ps
+// Wishbone Classic: a waiting selection and a present request are both
+// necessary. An absent request has no effect, even at the response edge.
+module management_step(
+    input clk, cold_reset, mgmt_cyc, mgmt_stb, mgmt_we,
+    input [5:0] mgmt_adr, input [3:0] mgmt_sel, input [2:0] mgmt_cti,
+    input [1:0] mgmt_bte, input [31:0] mgmt_dat_w,
+    input [63:0] net_generation, file_generation, input [7:0] status,
+    input net_installed, file_installed, net_removed, file_removed,
+    input valid_map, output invariant, transition);
+    wire mgmt_ack, mgmt_err, waiting, locked, net_load, file_load, net_retire, file_retire;
+    wire [31:0] mgmt_dat_r;
+    wire [5:0] cursor;
+    wire [959:0] resources;
+    wire [383:0] grant;
+    tidefs_management dut(.*);
+    wire request = !cold_reset && mgmt_cyc && mgmt_stb;
+    wire fire = waiting && request;
+    wire whole = fire && mgmt_sel==15 && !mgmt_cti && !mgmt_bte;
+    wire write = whole && mgmt_we;
+    wire [5:0] a = mgmt_adr;
+    wire boot = write && !locked && a==cursor && a<30;
+    wire seal = write && !locked && a==30 && cursor==30 && mgmt_dat_w==1 && valid_map;
+    wire cancel = write && a==31 && !mgmt_dat_w;
+    wire stage = write && locked && ((a>=32 && a<=43) || (a>=48 && a<=59)) &&
+        (cursor==0 ? a==32 || a==48 : a==cursor);
+    wire command = write && locked && mgmt_dat_w==1;
+    wire nl = command && cursor==44 && a==44;
+    wire fl = command && cursor==60 && a==60;
+    wire nr = command && !cursor && a==45;
+    wire fr = command && !cursor && a==61;
+    wire read = whole && !mgmt_we && (a==31 || a==46 || a==47 || a==62 || a==63);
+    wire ok = read || boot || seal || cancel || stage || (nl && net_installed) ||
+        (fl && file_installed) || (nr && net_removed) || (fr && file_removed);
+    wire [31:0] result = !read ? 0 : a==31 ? {23'b0,status,locked} :
+        a==46 ? net_generation[31:0] : a==47 ? net_generation[63:32] :
+        a==62 ? file_generation[31:0] : file_generation[63:32];
+    assign invariant = mgmt_ack==ok && mgmt_err==(fire && !ok) && mgmt_dat_r==result &&
+        {net_load,file_load,net_retire,file_retire}=={nl,fl,nr,fr} &&
+        (locked ? !cursor || (cursor>=33 && cursor<=44) || (cursor>=49 && cursor<=60) : cursor<=30) &&
+        ((locked && cursor!=0) || !grant);
+    reg next_locked, next_waiting;
+    reg [5:0] next_cursor;
+    reg [959:0] next_resources;
+    reg [383:0] next_grant;
+    integer i;
+    always @(posedge clk) begin
+        next_locked <= !cold_reset && (locked || seal);
+        next_waiting <= request && !waiting;
+        next_cursor <= cold_reset ? 0 : boot || stage ? a+1 : fire && !read ? 0 : cursor;
+        for (i=0;i<30;i=i+1)
+            next_resources[i*32+:32] <= cold_reset ? 0 : boot && a==i ? mgmt_dat_w : resources[i*32+:32];
+        for (i=0;i<12;i=i+1)
+            next_grant[i*32+:32] <= cold_reset || (fire && !stage && !read) ? 0 :
+                stage && (a==32+i || a==48+i) ? mgmt_dat_w : grant[i*32+:32];
+    end
+    assign transition = locked==next_locked && waiting==next_waiting && cursor==next_cursor &&
+        resources==next_resources && grant==next_grant;
+endmodule

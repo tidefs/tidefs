@@ -26,6 +26,7 @@ python3 -B "$here/build.py" join_slot "$work/join.v"
 iverilog -g2012 -Wall -o "$work/join" -s verify_io_test "$work/join.v" "$here/verify_io_tb.sv"
 cargo run --quiet --locked -p tidefs-frame-rtl-replay --example rtl_join -- "$work/join" --card "$work/bar" >"$work/bar-log" || { cat "$work/bar-log" >&2; exit 1; }
 cat "$work/bar-log"
+grep -qx 'PASSED Wishbone load, lock, owner isolation, key read refusal and abort' "$work/bar-log"
 grep -qx 'PASSED independent attachment replacement during block DMA and file sync' "$work/bar-log"
 grep -qx 'PASSED PCIe stopped clocks, held BAR reply, independent FLR and read-to-clear' "$work/bar-log"
 grep -qx 'PASSED shared DMA stalls, split read failure, posted writes and quarantine' "$work/bar-log"

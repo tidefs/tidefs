@@ -17,6 +17,7 @@ from frame import FrameCheck, FrameHash
 from join import JoinSlot
 from link import Attachment, LinkControl, MacCapture
 from mac import FrameDrain, MacBridge, RxSeal, TxSeal
+from management import Management
 from payload import PayloadControl, PayloadStore
 from pcie import PcieCall, PcieFlr, PcieServe
 from ports import RingCursor, StageReader
@@ -25,7 +26,7 @@ from virtio import DdrLayout, FunctionState, VirtioCard
 from virtqueue import BlockSpan, FileSpan, QueueBeat, QueueCommit, QueueDma, QueueInterrupt, SplitQueue
 
 
-TOPS = dict(pcie_call=PcieCall, pcie_serve=PcieServe, pcie_flr=PcieFlr,
+TOPS = dict(management=Management, pcie_call=PcieCall, pcie_serve=PcieServe, pcie_flr=PcieFlr,
             dma_arbiter=DmaArbiter, dma_control=DmaControl, dma_window=DmaWindow,
             mac_bridge=MacBridge, tx_seal=TxSeal, rx_seal=RxSeal, frame_drain=FrameDrain,
             frame_choice=FrameChoice, file_exchange=FileExchange,
@@ -49,6 +50,11 @@ def build(top, path):
     for name, signal in vars(module).items():
         if isinstance(signal, Signal) and not name.startswith('_'):
             signal.name_override = name
+            ports.add(signal)
+    if top in ('management', 'virtio_card', 'ddr_sim'):
+        for name, _, _ in module.bus.layout:
+            signal = getattr(module.bus, name)
+            signal.name_override = 'mgmt_' + name
             ports.add(signal)
     if top not in ('dma_window', 'ddr_layout', 'frame_check', 'file_header', 'queue_beat',
                    'block_span', 'file_span', 'block_plan'):

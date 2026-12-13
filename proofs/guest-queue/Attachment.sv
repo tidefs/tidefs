@@ -6,7 +6,7 @@ module attachment_step(input clk, cold_reset, online, drained, quiet, load, reti
     input [63:0] session, minimum_generation, generation, attachment,
     input [47:0] mac_local, mac_peer, input [31:0] timeout, input [255:0] key,
     output invariant, transition);
-    wire bound, install;
+    wire bound, install, remove;
     wire [63:0] current;
     wire [255:0] active_key;
     tidefs_attachment dut(.*);
@@ -15,7 +15,7 @@ module attachment_step(input clk, cold_reset, online, drained, quiet, load, reti
         |minimum_generation && |attachment && |key && mac_local!=mac_peer && timeout>=512;
     wire take = safe && !bound && load && !retire && valid;
     wire drop = safe && bound && retire && !load;
-    assign invariant = install==take && bound==(|active_key) && (!bound || |current);
+    assign invariant = install==take && remove==drop && bound==(|active_key) && (!bound || |current);
     reg next_bound;
     reg [63:0] next_session;
     reg [255:0] next_key;

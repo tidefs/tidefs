@@ -321,8 +321,8 @@ frames. Don't use this boot as a throughput or board result.
 ### Execute a block request
 
 [BlockService](rtl/block.py) handles one operation at a time for an
-exclusive writable attachment. Set `sectors` and `vol_serial` from the
-same attachment before enabling the function. The card returns the
+exclusive writable attachment. [Program the capacity and serial](#provision-the-card-from-litex)
+from the same attachment before enabling the function. The card returns the
 20-byte serial locally. It checks lengths, direction, capacity, and the
 negotiated flush policy before issuing a storage command. Invalid requests
 return an error status. Invalid descriptor chains fence the function.
@@ -340,39 +340,84 @@ a write whose two replies never reached the card and a write that stopped
 after the first of two sectors. The former survived. The latter changed
 no bytes. This tests a file-backed member, not physical power loss.
 
+### Provision the card from LiteX
+
+Connect one trusted manager to `card.bus` in `sys`. This
+[Wishbone Classic slave](rtl/management.py) occupies 256 bytes. Decode the
+whole window outside the guest BARs. Don't expose the bus to guest DMA.
+Before enabling either driver, lock the resource map and install its grant.
+See [the Linux board model](linux/card.cpp) for a working bus master.
+
+The generated top uses the `mgmt_` prefix. Drive `cyc` and `stb`, the
+6-bit **word** address `adr`, `we` and `dat_w`. Set `sel = 15`, `cti = 0`
+and `bte = 0`. Keep the request stable through one wait cycle and sample
+`ack` or `err` at the second rising edge. For a successful read, sample
+`dat_r` on that edge. Handle `err` as a termination, not a stall. An error
+returns zero and cancels any incomplete sequence. If you interrupt a
+sequence, write zero to word 31 before restarting it.
+
+Write words 0–29 in order, least significant word first. Then write 1 to
+word 30. A successful lock makes these values immutable until cold reset.
+The card reports zero capacity before lock and ignores guest writes to
+unbound functions. None of the resource or grant words support readback.
+
+| Word | Value |
+| --- | --- |
+| 0 | [DDR region](#connect-the-three-ddr-ports), 0–511 |
+| 1–2 | Nonzero block capacity in 512-byte sectors |
+| 3–7 | Block serial, 20 bytes in wire order |
+| 8–11, 12–15 | Block, file: 64-bit DMA base then exclusive limit. Both must be 4 KiB aligned, with base below limit. |
+| 16–22, 23–29 | Block, file: local MAC, peer MAC and nonzero attachment ID (two words each), then reply timeout in system clocks (at least 512) |
+
+Use distinct nonzero unicast addresses on each link. Place the first
+wire byte in bits 7:0 and set the unused top 16 bits to zero. The card
+checks the values, not the manager's ownership of RAM or storage. Scope
+DMA ranges to the corresponding PCIe function and authorize them in the
+endpoint. Only share memory between functions when the same guest owns it.
+
 ### Install or replace a storage session
 
-Use the trusted `sys` inputs for `net_*` (block) and `file_*` (both file
-queues). After cold reset, both functions ignore BAR writes until bound.
-To attach for the first time, start at step 3. To replace a session,
-follow all four steps for that function only:
+Use the [management bus](#provision-the-card-from-litex). The two file
+queues share one grant. Select one column for the entire transaction.
+
+| Operation | Block word | File word |
+| --- | --- | --- |
+| Write session, generation and key, in that order | 32–43 | 48–59 |
+| Write 1 to install | 44 | 60 |
+| Write 1 to retire | 45 | 61 |
+| Read accepted generation, low then high, while drained | 46–47 | 62–63 |
+
+Read word 31 for status. Bit 0 indicates lock. Bits 1–2 indicate bound,
+3–4 fenced, 5–6 synchronized DMA quarantine, and 7–8 online. Block comes
+first in each pair. A status read doesn't change the pending sequence.
+Writing zero to word 31 discards any pending sequence, not a live grant.
+
+For the first grant after lock, start at step 3. To replace one session:
 
 1. Stop guest I/O. [Reset the function](#connect-the-virtio-functions),
    wait for the drain, and stop BAR traffic to it. Keep the MAC clocks
-   running and finish any accepted TX frame. Set `*_online` low. If the
-   DMA requester reports quarantine, follow the [isolation procedure](#connect-the-shared-dma-requester)
-   instead. A storage handoff can't clear quarantine.
-2. Assert `*_retire` until `*_bound` falls, then release it. This clears
-   the active key register, not the last session number or generation.
-   Revoke the peer's old rights, including open file handles. Resolve any
-   uncertain write at the recovered root. Don't replay it on a fresh owner.
-3. Keep `*_online` low. Supply a strictly increasing 64-bit `*_session`,
-   a nonzero 256-bit `*_key` and a nonzero `*_minimum_generation` at least
-   as high as `*_generation`. Set the address pair, nonzero `*_attachment`
-   and timeout as described below. Keep the volume, export, DMA apertures,
-   DDR allocation and MAC identities fixed across the handoff.
-4. Assert `*_load` for one `clk` edge. Check `*_bound` before taking the
-   link online and enabling the driver. On success, the card latches the
-   key, session and generation together, clears the fence and restarts the
-   operation counter. You can clear the key input after that edge.
+   running and finish any accepted TX frame. Set `net_online` or
+   `file_online` low. If the DMA requester reports quarantine, follow the
+   [isolation procedure](#connect-the-shared-dma-requester) instead.
+2. Retire the grant. This clears the active key register, not the last
+   session number or generation. Revoke the peer's old rights, including
+   open file handles. Resolve uncertain writes at the recovered root.
+   Don't replay them on a fresh owner.
+3. Keep the link offline. Write all 12 grant words in ascending order:
+   a strictly increasing 64-bit session number, a nonzero 64-bit generation
+   at least as high as the accepted generation, and a nonzero 256-bit key.
+   Send the low word first for each field.
+4. Install the grant. Check the acknowledgment and the bound bit before
+   taking the link online and enabling the driver. Success clears the fence
+   and restarts the operation counter. Commit consumes the staged grant
+   even on refusal. Restage all 12 words before retrying.
 
-Neither command executes while online, while both commands are asserted,
-or while the function has nonzero status, a BAR access executing, a reset
-in progress or an outstanding queue or service obligation. A rejected
-load leaves the function unbound. The [attachment controller](rtl/link.py)
-doesn't select a root or prove that the old peer stopped. Keep session
-numbers and generation floors durable outside the FPGA. A cold reset
-forgets both. Never reuse a session after a peer restart.
+Neither install nor retirement succeeds during a BAR access to that
+function, reset, drain, nonzero device status or while online. The
+[attachment controller](rtl/link.py) doesn't select a root or prove that
+the old peer stopped. Keep session numbers and generation floors durable
+outside the FPGA. A cold reset forgets both. Never reuse a session after a
+peer restart.
 
 ### Connect the storage MAC
 
@@ -384,7 +429,7 @@ clock domains alongside `sys` and `pcie`. The generated Verilog uses these ports
 
 | Clock | Signals | Nominal frequency |
 | --- | --- | --- |
-| `clk` | DDR, DMA apertures, session configuration, `*_online`, `*_fenced` | 100 MHz |
+| `clk` | DDR, `mgmt_*`, `*_online`, `*_fenced` | 100 MHz |
 | `pcie_clk` | BAR, DMA requests and completions, IRQ, FLR, `*_reset_done`, `*_quarantine` | 125 MHz |
 | `net_tx_clk`, `file_tx_clk` | Respective `*_tx_*` signals | 156.25 MHz |
 | `net_rx_clk`, `file_rx_clk` | Respective `*_rx_*` signals | 156.25 MHz |
@@ -411,12 +456,12 @@ For the block port:
   beat of a frame rejected for a short lane mask (`net_rx_keep != 0xff`),
   wrong length, bad status or lack of buffer space. This pulse doesn't
   count later rejections by the [storage engine](rtl/link.py).
-- Provision distinct `net_mac_local` and `net_mac_peer` addresses in wire
-  order, first byte in bits 7:0. [Install the session](#install-or-replace-a-storage-session)
+- Provision the block MAC pair in words 16–19.
+  [Install the session](#install-or-replace-a-storage-session)
   for one authenticated owner of the exact volume and root.
   The replay uses test values, not a key exchange or production secrets.
 - Set `net_online` while the link can carry the operation. Set
-  `net_timeout` to a reply budget in card clocks (at least 512) covering
+  word 22 to a reply budget in card clocks (at least 512) covering
   the peer's storage latency, return frame, clock crossing and tag check.
   The timer starts after the MAC accepts the last TX beat. If TX stalls,
   drain the MAC or isolate and reset the whole path. A timeout cannot
@@ -464,9 +509,9 @@ A peer exception stops the replay rather than simulating recovery.
 
 Connect `file_*` to a second MAC with the same stream handshakes as
 `net_*`. Provision a distinct key, session, attachment and address pair.
-Set `file_minimum_generation` to the root admitted by the exclusive owner
+Set the file generation to the root admitted by the exclusive owner
 before writable takeover. The latched generation identifies the export,
-not the latest write. Set `file_timeout` to cover the longest dispatch,
+not the latest write. Set word 29 to cover the longest dispatch,
 including sync and the peer's handling of both queues.
 
 [FileLink](rtl/file_link.py) alternates between ready queues at frame
@@ -511,7 +556,7 @@ fault replay, not a production server.
 
 ### Connect the three DDR ports
 
-Reserve one aligned MiB of DDR. Set `ddr_region` to the upper 9 bits of
+Reserve one aligned MiB of DDR. Set management word 0 to the upper 9 bits of
 its 24-bit **word** address. Keep the reservation until all three queues
 drain. The card fixes each offset. A guest pointer, sector number or
 packet length cannot move a queue into another queue's space.

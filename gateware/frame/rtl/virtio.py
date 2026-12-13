@@ -9,6 +9,7 @@ from files import FileService
 from file_link import FileLink
 from link import Attachment, StorageLink
 from mac import MacBridge
+from management import Management
 from pcie import PcieBridge
 from virtqueue import BlockSpan, SplitQueue, table_ranges
 
@@ -194,12 +195,8 @@ class VirtioCard(LiteXModule):
         self.cold_reset = Signal()
         self.blk = blk = VirtioFunction(True)
         self.fs = fs = VirtioFunction(False)
-        self.sectors = blk.sectors
         self.flush_negotiated = blk.flush_negotiated
         self.host = host = PcieBridge(self.cold_reset, blk, fs)
-        for prefix, f in (('blk', blk), ('fs', fs)):
-            setattr(self, prefix + '_base', f.base)
-            setattr(self, prefix + '_limit', f.limit)
         for field in ('pcie_reset', 'bar_valid', 'bar_ready', 'bar_function', 'bar_write',
                       'bar_address', 'bar_enable', 'bar_data', 'bar_result', 'bar_reply_valid',
                       'bar_reply_ready', 'blk_flr', 'fs_flr', 'blk_reset_done', 'fs_reset_done',
@@ -210,7 +207,6 @@ class VirtioCard(LiteXModule):
                       'cpl_failed', 'cpl_data', 'blk_quarantine', 'fs_quarantine'):
             setattr(self, field, getattr(host.requester, field))
         self.layout = layout = DdrLayout()
-        self.ddr_region = layout.region
         stores, services = [], []
         for number, (prefix, queue) in enumerate(zip(('hip', 'fs'), fs.queues)):
             q = FileService(queue, number == 0)
@@ -222,11 +218,14 @@ class VirtioCard(LiteXModule):
         self.file_owner = file = Attachment()
         self.file_link = files = FileLink(self.cold_reset | file.install, *services)
         self.comb += [fs.storage_fault.eq(files.fenced), blk.storage_fault.eq(0)]
-        self.volume = volume = BlockService(blk.queues[0], self.sectors, self.flush_negotiated, net.install)
+        self.volume = volume = BlockService(blk.queues[0], blk.sectors, self.flush_negotiated, net.install)
         self.staging = staging = StagedVolume(volume)
-        self.vol_serial = volume.serial
         self.link = link = StorageLink(b'TIDEBLK1')
         link.connect_volume(volume, staging, self.flush_negotiated)
+        self.manager = manager = Management()
+        self.bus = manager.bus
+        self.comb += manager.cold_reset.eq(self.cold_reset)
+        manager.connect(layout.region, blk.sectors, volume.serial, blk, fs, net, file, link.fenced, files.fenced)
         for prefix, f, owner, port in (('net_', blk, net, link), ('file_', fs, file, files)):
             ctrl = f.control
             self.comb += [
@@ -239,10 +238,7 @@ class VirtioCard(LiteXModule):
             ]
             for field in ('mac_local', 'mac_peer', 'attachment', 'timeout'):
                 self.comb += getattr(port, field).eq(getattr(owner, field))
-            for field in ('mac_local', 'mac_peer', 'session', 'attachment', 'key', 'timeout',
-                          'minimum_generation', 'online', 'load', 'retire', 'bound'):
-                setattr(self, prefix + field, getattr(owner, field))
-            setattr(self, prefix + 'generation', port.generation)
+            setattr(self, prefix + 'online', owner.online)
             setattr(self, prefix + 'fenced', port.fenced)
             domains = {d: prefix + d for d in ('tx', 'rx')}
             mac = ClockDomainsRenamer(domains)(MacBridge())

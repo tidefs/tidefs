@@ -283,6 +283,20 @@ including a damaged return, a wrong ID and a reset with unread DDR data.
 The controls don't establish remote filesystem semantics. The replay
 checks the storage effects through a file-backed attachment.
 
+### Management bus
+
+`card.sh` checks reset and one inductive step for `management_step` in
+[Management.sv](Management.sv) against the generated [Wishbone slave](../../gateware/frame/rtl/management.py).
+The model checks the response edge, every resource and grant word, order,
+owner selection and the lock. A rejected transfer discards grant staging.
+Reads return only status and generation inputs. An error returns zero.
+
+The model takes map validity and attachment decisions as inputs. The
+[card replay](../../gateware/frame/rtl/card_tb.sv) checks the wiring with
+invalid regions and DMA bounds, aborted and mixed grants, attempted key
+reads through the bus and both BARs, and resource writes after lock. The
+proof doesn't cover manager isolation or the external address decoder.
+
 ### Storage attachment
 
 `card.sh` checks `attachment_step` in [Attachment.sv](Attachment.sv)

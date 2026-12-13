@@ -14,6 +14,7 @@ class Attachment(LiteXModule):
     def __init__(self):
         self.cold_reset, self.online, self.drained, self.quiet = (Signal() for _ in range(4))
         self.load, self.retire, self.bound, self.install = (Signal() for _ in range(4))
+        self.remove = Signal()
         self.session, self.minimum_generation, self.generation = Signal(64), Signal(64), Signal(64)
         self.current, self.key, self.active_key = Signal(64), Signal(256), Signal(256)
         self.mac_local, self.mac_peer, self.attachment, self.timeout = Signal(48), Signal(48), Signal(64), Signal(32)
@@ -21,10 +22,11 @@ class Attachment(LiteXModule):
         valid = ((self.session > self.current) & (self.minimum_generation >= self.generation) &
                  (self.minimum_generation != 0) & (self.attachment != 0) & (self.key != 0) &
                  (self.mac_local != self.mac_peer) & (self.timeout >= 512))
-        self.comb += self.install.eq(safe & ~self.bound & self.load & ~self.retire & valid)
+        self.comb += [self.install.eq(safe & ~self.bound & self.load & ~self.retire & valid),
+                      self.remove.eq(safe & self.bound & self.retire & ~self.load)]
         self.sync += If(self.cold_reset,
             self.bound.eq(0), self.current.eq(0), self.active_key.eq(0)
-        ).Elif(safe & self.bound & self.retire & ~self.load,
+        ).Elif(self.remove,
             self.bound.eq(0), self.active_key.eq(0)
         ).Elif(self.install,
             self.bound.eq(1), self.current.eq(self.session), self.active_key.eq(self.key))

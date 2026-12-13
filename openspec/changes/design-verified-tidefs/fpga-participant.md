@@ -56,6 +56,34 @@ and remote commit latency can each limit throughput; bound in-flight work
 rather than assuming more DDR removes either limit. The software participant
 must remain usable without a card or a change to the durable format.
 
+### Provision the card from a local LiteX bus
+
+The configuration inputs at `tidefs/tidefs@d3c1c3114` require a board to
+hold two entire grants and the static resource map on dedicated wires.
+Replace them with a 32-bit LiteX Wishbone Classic slave in `sys`. Connect
+one trusted manager. The two guest BARs must have no route to this slave.
+Keep physical link state separate: loss must not wait for a bus access.
+
+Write all resource words in order, then lock the map until cold reset.
+Validate the DDR region, capacity, aligned nonempty DMA intervals, MAC
+identities, attachments and timeout budgets before locking. Keep guest
+capacity zero and both owners detached until then. Authorize the exact
+mapping in the endpoint and reserve the DDR space outside the card.
+
+Use one staging register for either session. Address the same function
+for every word, including commit. Require all words in order. Discard a
+partial update on error, explicit abort or cold reset. Clear the staging
+register on commit too. A manager restarting a sequence must first abort
+any outstanding update. Only the attachment controller can grant or
+retire a session. Return status and generations, never staged data or
+keys. Require the bus master to handle error termination.
+
+This trades registers and boot cycles for a narrow port. Keep the port
+off the steady-state I/O path. Check ordered writes, isolation, reads,
+refusals and lock persistence on the generated circuit. Boot Linux and
+replace both sessions through the same port. The manager, its isolation
+and its nonvolatile state remain outside the core.
+
 ### Recover one storage attachment
 
 At `tidefs/tidefs@941eea7fb`, a fenced link needs a cold reset to

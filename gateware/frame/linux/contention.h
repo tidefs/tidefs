@@ -41,7 +41,6 @@ static void configure(Board &b, bool file, unsigned epoch) {
 // cut both links, then release the block MAC while file TX stays stalled.
 static void disconnect(Board &b) {
     auto &c = b.c;
-    c.net_timeout = c.file_timeout = 512;
     c.net_tx_ready = c.file_tx_ready = 0;
     configure(b, false, 3); configure(b, true, 3);
     b.bar(false, true, 0x100, 2, 0);
@@ -88,9 +87,7 @@ static void contention() {
         e->put(4, 2, 4); // bus master
     }
     auto &c = b.c;
-    c.sectors = 16;
-    c.net_minimum_generation = c.file_minimum_generation = 1;
-    b.power_on();
+    b.power_on(512);
     auto &v = b.volume, &h = b.hip, &f = b.ordinary;
     // Reset each function during write demand while its neighbour keeps
     // running. Then make all three drain a burst across a bank boundary.
