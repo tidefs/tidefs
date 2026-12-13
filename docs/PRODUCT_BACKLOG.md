@@ -3629,10 +3629,12 @@ events; a cold reopen preserved the capacity and both written blocks.
 After unmapping the tail, shrink succeeded and the prefix survived reopen.
 Live resize is unchanged. This test did not simulate power loss.
 
-**Taken — snajpagent deeb, final label export after offline volume resize.**
-After committed growth, release the stopped claim if final label export
-fails. Verify recovered capacity and retained data on a file-backed mirror.
-The read-only resize admission and live resize paths are separate.
+**A failed final export after offline volume growth releases the claim.**
+After an injected label write failure on a Linux mirror, the CLI reported
+that resize committed but export failed. Both labels remained `ACTIVE`
+and the claim was gone. Read-only reopen found the same volume at 8 MiB
+with its original data and a zeroed block in the new space. This does not
+certify a clean export. Resize admission and live routing are unchanged.
 
 **An unchanged offline volume resize does not open a writer.** With explicit
 members, `volume resize` compares the requested capacity to the selected
