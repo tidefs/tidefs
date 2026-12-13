@@ -20028,6 +20028,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, reuse the cache hit completion timestamp.**
+Skip a duplicate clock read when a mounted read hit finishes without
+atime work. Keep one handler histogram observation on all paths. Check
+system calls and per-Pool times in the mounted warm-read comparison.
+
 **Pool status reports time spent reaching a read cache decision.**
 Across [3,072 warm hits](../validation/mounted-ram-admission/README.md#time-inside-a-read-cache-probe),
 the owner averaged 1.80 µs through the reply copy. The reader averaged
