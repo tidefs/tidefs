@@ -1230,9 +1230,14 @@ evidence that it used combined file preparation.
      reopen before spending the rest. Check each surviving grant and
      receipt. Measure planning RAM, CPU and remote calls as the number
      of units grows at fixed roster size.
-     **Taken — session six:** specify and check a bounded capacity summary
-     for repeated equal-slot batch queries across nodes and sites. Compare
-     with the full tree walk. No allocator, carrier or roster changes.
+     For repeated queries on fixed funded slots, compare the [site counts](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#answer-repeated-capacity-queries-without-polling-every-disk)
+     with the tree walk. At width three, switch one site's balances from
+     `7, 1` to `4, 4` with four slots at the other site. Require the
+     ceiling to change from one to four. Drop an update and race file and
+     volume requests for the last unit. Reject stale grants and false
+     shortages. Check every assigned disk through reopen. Vary width and
+     query frequency independently. Include refresh, RAM, network bytes
+     and sync p95 when deciding whether to keep the counts.
      [Price the batch before counting slots](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#price-the-batch-before-counting-slots).
      Leave a member one byte short of the marker it needs, with no
      payload or receipt due there. Exercise both carriers. The last

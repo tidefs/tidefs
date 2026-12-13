@@ -1394,6 +1394,87 @@ impossible batches. All 31,547 feasible batches produced legal assignments
 when preferring the left child, the right child or an even split. These
 checks do not establish slot prices, device performance or recovery.
 
+#### Answer repeated capacity queries without polling every disk
+
+Site A offers eight slots on two disks. Site B offers four on one disk.
+Each unit needs three distinct disks, at most two at A. Both sites can
+take their share of the first unit. If A's balances are `7, 1`, only one
+unit fits. With `4, 4`, four fit. Neither the site totals nor an answer
+for one unit tells a remote planner how many units it can promise.
+
+Use the [equal-unit rule](#plan-equal-units-across-nodes-and-sites) on a
+fixed set of funded slots. For a maximum width `W`, each subtree can
+report just `W` counts `C[0..W-1]`. Entry `k` bounds its contribution to
+any batch of `n` units by `k × n + C[k]` slots. A disk can offer either
+its whole balance or one slot per unit, whichever is smaller. At a branch
+either the cap binds or the two child bounds add:
+
+```text
+eligible disk:  C[0] = free slots, all other entries zero
+excluded disk:  all entries zero
+branch cap c:   C[k] = 0                                      if k >= c
+                C[k] = min over 0 <= i <= k of L[i] + R[k-i]  otherwise
+
+largest batch of width w = min over 0 <= k < w of floor(Croot[k] / (w-k))
+```
+
+For `1 <= w <= W`, higher terms already allow `w × n` slots. At A and B
+combined, the first three counts are `12, 5, 1` versus `12, 8, 4`.
+The last count limits the first layout to one unit. For a child split,
+take the minimum of the requested count and all `k × n + Cchild[k]` for
+`k < w`. This gives the exact usable count up to that request. Keep the
+original unit order and interval offsets when delegating the split.
+[`CapacityProfile.truncated` and `grant`](../proofs/local-root/TargetBatch.v)
+prove the clipped count test and the batch ceiling against `fits_batch`.
+In the five-disk enumeration above, all 16,384 ceilings matched exhaustive
+placement. Dividing the total by width overstated 8,378 of them.
+
+**Ownership and refresh.** At `84a14a1b0` the [local planner](../crates/tidefs-local-object-store/src/pool/mod.rs)
+still takes its width from Pool properties. After dataset policy binding,
+let the shared planner cache counts by eligibility, caps and funded slot
+class. Nodes supply balances, not placement rules. Pin the same roster,
+policy and ledger revision for every child. Merge disjoint children once.
+A site can send its counts instead of its disk list per update. It must
+still back any assigned interval with exclusive grants. Two carriers
+cannot both spend the reported maximum. Recheck the revision and debit
+the ledger before issue. Invalidate on a missing update or owner change.
+Recover from the ledger, never from cached counts.
+
+For `D` entries and height `h`, cache `O(D × W)` counts. Build bottom up
+in `O(D × W²)`, refresh one path in `O(h × W²)` and query in `O(w)`.
+Coalesce shared ancestors for simultaneous changes. Use checked arithmetic.
+Never reuse the ceiling across batch sizes if the [price](#price-the-batch-before-counting-slots)
+changes the balances. Reprice and walk the tree instead. Keep the direct
+walk for wide or cold classes, and the simpler pair rule where applicable.
+Build a profile only when observed query savings cover construction,
+refresh and memory within the [switching budget](design/adaptive-storage.md).
+Compare answers at the same revision before switching. Drop the cache on
+disagreement or pressure. An incomplete view cannot establish `ENOSPC`.
+
+**Cost check, not carrier throughput.** A standalone Linux x86-64 replay
+used four equal sites, two disks per node, one copy per node and at most
+two per site. Each window replaced 2,048 individual disk balances with
+values in `0..8191`. A fit query checks one batch size. A maximum query
+compares the formula with binary search using the full count. Times are
+median µs per window including construction, updates and teardown, over
+12 alternating pairs on one vCPU with Rust 1.88 `-O` and overflow checks.
+The faster method won every pair shown.
+
+| Disks | Width | Query | Updates per query | Walk | Profile |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 16 | 6 | Fit | 1 | 54 | 159 |
+| 16 | 6 | Maximum | 1 | 534 | 202 |
+| 256 | 3 | Fit | 1 | 330 | 120 |
+| 256 | 6 | Fit | 1 | 325 | 385 |
+| 4,096 | 6 | Fit | 1 | 4,480 | 720 |
+| 4,096 | 6 | Fit | 64 | 79 | 679 |
+| 4,096 | 6 | Maximum | 64 | 1,531 | 701 |
+
+At 4,096 disks and width six the profile used 192 KiB for counts, folding
+each pair of disks into one node balance. Even there the walk won for
+infrequent fit queries. These are not promotion thresholds. The replay
+excluded grant contention, remote traffic, actual target issue and I/O.
+
 ### Which targets keep the remaining grants payable?
 
 Four disks A–D have `3, 1, 1, 1` slots. A file needs one copy and a

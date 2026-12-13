@@ -499,6 +499,107 @@ Print Assumptions necessary.
 Print Assumptions construct.
 End Uniform.
 
+Module CapacityProfile.
+Import Uniform.
+
+(* The minimum over 0..k, inclusive. *)
+Fixpoint least k (f : nat -> nat) :=
+  match k with 0 => f 0 | S i => Nat.min (f (S i)) (least i f) end.
+Lemma lower k f i : i <= k -> least k f <= f i.
+Proof.
+  induction k; intro H; [replace i with 0 by lia; reflexivity|].
+  cbn [least]. destruct (Nat.eq_dec i (S k)); [subst; apply Nat.le_min_l|].
+  specialize (IHk ltac:(lia)). lia.
+Qed.
+Lemma attains k f : exists i, i <= k /\ least k f = f i.
+Proof.
+  induction k; [exists 0; auto|]. cbn [least].
+  destruct IHk as [i [I E]]. destruct (le_dec (f (S k)) (least k f)).
+  - exists (S k). lia.
+  - exists i. lia.
+Qed.
+
+Section View.
+Variable free : nat -> nat.
+(* For fixed balances, bound supply for n objects by k*n plus a constant.
+   Store just the constant for each k below the largest supported width.
+   Compute children once; this recursion specifies values, not work. *)
+Fixpoint cost t k : nat :=
+  match t with
+  | Disk d limit => if (1 <=? limit) && (k =? 0) then free d else 0
+  | Branch cap l r => if cap <=? k then 0 else
+      least k (fun i => cost l i + cost r (k-i))
+  end.
+
+Lemma bound n t k : supply n free t <= k*n + cost t k.
+Proof.
+  revert k. induction t as [d lim|c l L r R]; intro k; cbn [supply cost].
+  - destruct (1 <=? lim); destruct k; cbn; lia.
+  - destruct (c <=? k) eqn:E.
+    + apply Nat.leb_le in E. nia.
+    + destruct (attains k (fun i => cost l i + cost r (k-i))) as [i [I A]].
+      rewrite A. specialize (L i). specialize (R (k-i)).
+      rewrite Nat.mul_sub_distr_r in R. nia.
+Qed.
+
+Lemma tight n t : exists k, k*n + cost t k <= supply n free t.
+Proof.
+  induction t as [d lim|c l [i L] r [j R]]; cbn [supply cost].
+  - destruct (1 <=? lim).
+    + destruct (le_dec n (free d)); [exists 1|exists 0]; cbn; lia.
+    + exists 0. reflexivity.
+  - destruct (le_dec (c*n) (supply n free l + supply n free r)).
+    + exists c. rewrite Nat.leb_refl. lia.
+    + exists (i+j). destruct (c <=? i+j) eqn:E; rewrite Nat.mul_add_distr_r.
+      * lia.
+      * pose proof (lower (i+j) (fun x => cost l x + cost r (i+j-x)) i ltac:(lia)) as B.
+        cbv beta in B. replace (i+j-i) with j in B by lia. lia.
+Qed.
+
+(* A term with k >= w cannot rule out a width-w batch. *)
+Theorem truncated n t w need : need <= w*n ->
+  (need <= supply n free t <-> forall k, k < w -> need <= k*n + cost t k).
+Proof.
+  intro W. split.
+  - intros H k _. exact (Nat.le_trans _ _ _ H (bound n t k)).
+  - intro H. destruct (tight n t) as [k B].
+    destruct (lt_dec k w) as [K|K]; [specialize (H k K); lia|nia].
+Qed.
+
+Definition ceiling t w := least (w-1) (fun k => cost t k / (w-k)).
+Theorem capacity n t w : 0 < w -> (n <= ceiling t w <-> w*n <= supply n free t).
+Proof.
+  intro W. unfold ceiling. rewrite (truncated n t w (w*n)) by lia. split.
+  - intros H k K.
+    pose proof (lower (w-1) (fun i => cost t i / (w-i)) k ltac:(lia)) as B.
+    pose proof (Nat.Div0.mul_div_le (cost t k) (w-k)). nia.
+  - intro H. destruct (attains (w-1) (fun i => cost t i / (w-i))) as [k [K E]].
+    rewrite E. apply Nat.div_le_lower_bound; [lia|].
+    rewrite Nat.mul_sub_distr_r. specialize (H k ltac:(lia)). lia.
+Qed.
+
+Theorem grant n t w : 0 < w -> n <> 0 -> NoDup (members t) ->
+  (n <= ceiling t w <-> exists plan, fits_batch (jobs n t w) free plan).
+Proof.
+  intros W N U. rewrite capacity by assumption. split.
+  - intro B. eexists. exact (construct n free N (fun _ _ => 0) t w U B).
+  - intros [plan P]. exact (necessary n free t w plan P).
+Qed.
+End View.
+
+(* Both left sites offer eight slots and take two copies of one unit.
+   Their capacity for several units differs even with the same right site. *)
+Definition two_sites := Branch 3 (Branch 2 (Disk 0 1) (Disk 1 1)) (Disk 2 1).
+Example same_site_total :
+  ceiling (fun d => nth d [7;1;4] 0) two_sites 3 = 1 /\
+  ceiling (fun d => nth d [4;4;4] 0) two_sites 3 = 4.
+Proof. split; reflexivity. Qed.
+
+Print Assumptions truncated.
+Print Assumptions capacity.
+Print Assumptions grant.
+End CapacityProfile.
+
 Module ByteQuote.
 (* Common charges are independent of target choice, not necessarily equal
    on different disks. Extend the balances and charges by zero off-roster.
