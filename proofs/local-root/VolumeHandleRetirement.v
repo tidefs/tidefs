@@ -692,6 +692,22 @@ Qed.
 
 Print Assumptions coalescing_keeps_all_fitting_sources.
 
+Definition direct_pack_dependency same_disk partition_of_serving :=
+  orb same_disk partition_of_serving.
+
+(* The adapter supplies the kernel's resolved sysfs identity of the held
+   directory. With that premise, a direct self dependency cannot reach
+   the Pool's backing probe, even if the directory has a different name. *)
+Theorem named_pack_direct_self_dependency_refused same_disk partition_of_serving :
+  same_disk = true \/ partition_of_serving = true ->
+  negb (direct_pack_dependency same_disk partition_of_serving) = false.
+Proof. intros [equal | parent]; unfold direct_pack_dependency;
+  [rewrite equal | rewrite parent; destruct same_disk]; reflexivity. Qed.
+
+Redirect "named-pack-direct-dependency" Eval vm_compute in
+  "backing == serving || backing.parent() == Some(serving.as_path())"%string.
+Print Assumptions named_pack_direct_self_dependency_refused.
+
 (* A singleton continuation only inspects the part of the same four-row
    window that was not read by the initial prefix, stopping at an oversized
    row. Multi-source attempts have no continuation. *)

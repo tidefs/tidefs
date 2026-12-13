@@ -11,7 +11,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tidefs_local_object_store::ObjectKey;
+use tidefs_local_object_store::{pool::NamedPackDirectoryCandidate, ObjectKey};
 use tidefs_pool_runtime::PoolRuntimeError;
 
 pub enum NamedPackAction {
@@ -60,6 +60,7 @@ impl CompletedCoalescing {
 struct Request {
     volume: String,
     action: NamedPackAction,
+    directory: Option<NamedPackDirectoryCandidate>,
     coalescing_turn: Option<u64>,
     deadline: Instant,
     reply: mpsc::Sender<Result<NamedPackObservation, String>>,
@@ -82,7 +83,22 @@ impl NamedPackControl {
         };
         let (reply, result) = mpsc::channel();
         let deadline = Instant::now() + Duration::from_secs(2);
-        self.tx.try_send(Request { volume: volume.into(), action, coalescing_turn, deadline, reply })
+        // Path resolution may issue block reads on the serving disk. Keep
+        // it off the data queue, and send the exact descriptor for admission.
+        let directory = match &action {
+            NamedPackAction::Configure(path) => {
+                Some(NamedPackDirectoryCandidate::open(path).map_err(|error| error.to_string())?)
+            }
+            _ => None,
+        };
+        self.tx.try_send(Request {
+            volume: volume.into(),
+            action,
+            directory,
+            coalescing_turn,
+            deadline,
+            reply,
+        })
             .map_err(|error| match error {
                 TrySendError::Full(_) => "live local-pack request slot busy; retry explicitly",
                 TrySendError::Disconnected(_) => "attachment no longer serves local-pack requests",
@@ -119,10 +135,19 @@ impl PoolVolumeBackend {
         Ok(Some(NamedPackControl { instance, tx, next_coalescing_turn: AtomicU64::new(1) }))
     }
 
-    pub(super) fn service_named_pack_request(&mut self) {
+    pub(super) fn service_named_pack_request(&mut self, device: u32) {
         let Some(requests) = self.named_pack_requests.as_mut() else { return; };
-        let Ok(Request { volume, action, coalescing_turn, deadline, reply }) =
-            requests.inbox.try_recv() else { return; };
+        let Ok(Request {
+            volume,
+            action,
+            directory,
+            coalescing_turn,
+            deadline,
+            reply,
+        }) = requests.inbox.try_recv()
+        else {
+            return;
+        };
         let result = (|| {
             if Instant::now() >= deadline { return Err("local-pack request expired before starting".into()); }
             let PoolVolumeOwner::Standalone(runtime) = &self.owner else { unreachable!("registered standalone attachment"); };
@@ -142,8 +167,15 @@ impl PoolVolumeBackend {
                         done.observe(&mut observed);
                     }
                 }
-                NamedPackAction::Configure(path) => {
-                    runtime.configure_named_pack_directory(&path).map_err(describe)?;
+                NamedPackAction::Configure(_) => {
+                    let candidate = directory.expect("queued configuration holds its directory");
+                    let dev = candidate.device().map_err(|error| error.to_string())?;
+                    if directory_depends_on_serving_disk(device, dev)
+                        .map_err(|error| error.to_string())?
+                    {
+                        return Err("pack directory depends on the serving ublk attachment".into());
+                    }
+                    runtime.configure_named_pack_candidate(candidate).map_err(describe)?;
                 }
                 NamedPackAction::Move(chunk) => {
                     observed.moved = Some(writer.move_named_pack(&mut runtime, chunk).map_err(describe)?);
@@ -166,5 +198,22 @@ impl PoolVolumeBackend {
             Ok(observed)
         })();
         let _ = reply.send(result);
+    }
+}
+
+// Sysfs resolves aliases (including path and bind-mount aliases of the
+// filesystem). A partition's sysfs directory is a child of its whole disk.
+// This is a direct dependency check, not a walk of dm/loop/multi-device graphs.
+fn directory_depends_on_serving_disk(device: u32, backing_dev: u64) -> io::Result<bool> {
+    let serving = std::fs::canonicalize(format!("/sys/block/ublkb{device}"))?;
+    let backing = format!(
+        "/sys/dev/block/{}:{}",
+        libc::major(backing_dev),
+        libc::minor(backing_dev),
+    );
+    match std::fs::canonicalize(backing) {
+        Ok(backing) => Ok(include!("named_pack_direct_dependency.inc")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     }
 }

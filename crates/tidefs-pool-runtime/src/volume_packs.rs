@@ -2,6 +2,7 @@
 //! Bounded named-volume movement through the ordinary Pool publisher.
 
 use super::*;
+use tidefs_local_object_store::pool::NamedPackDirectoryCandidate;
 
 const COALESCING_SOURCE_LIMIT: usize = include!("named_pack_source_limit.inc");
 const PACK_BYTES: usize = volume_map_wire::MAX_PACK_BLOCKS as usize * volume_ranges::BLOCK;
@@ -75,6 +76,27 @@ impl PoolRuntime {
     /// Select a local directory for this plain singleton Pool. Once selected,
     /// its path cannot be removed or replaced by an ordinary property edit.
     pub fn configure_named_pack_directory(&mut self, path: &Path) -> Result<()> {
+        self.configure_named_pack_directory_with(path, |pool, path| {
+            pool.open_named_pack_directory(path)
+        })
+    }
+
+    /// Configure using the same directory inspected by the live carrier.
+    pub fn configure_named_pack_candidate(
+        &mut self,
+        candidate: NamedPackDirectoryCandidate,
+    ) -> Result<()> {
+        let path = candidate.path().to_path_buf();
+        self.configure_named_pack_directory_with(&path, |pool, _| {
+            pool.admit_named_pack_directory(candidate)
+        })
+    }
+
+    fn configure_named_pack_directory_with(
+        &mut self,
+        path: &Path,
+        admit: impl FnOnce(&mut Pool, &Path) -> tidefs_local_object_store::Result<()>,
+    ) -> Result<()> {
         self.check_named_pack_owner()?;
         let path = volume_pack_path(path.as_os_str().as_encoded_bytes())?;
         match &self.root.pack_directory {
@@ -85,7 +107,7 @@ impl PoolRuntime {
         let mut next = self.root.clone();
         next.generation = next_generation(next.generation)?;
         next.pack_directory = Some(path.clone());
-        self.pool.open_named_pack_directory(&path)?;
+        admit(&mut self.pool, &path)?;
         let result = (|| {
             let probe = self.pool.probe_named_pack_directory();
             include!("named_pack_admission.inc");

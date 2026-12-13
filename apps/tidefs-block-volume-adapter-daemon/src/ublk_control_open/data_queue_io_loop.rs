@@ -1302,7 +1302,7 @@ fn run_ublk_data_queue_io_loop_impl(
                                                         && !shutdown.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire))
                                                         && !stop_requested.as_ref().is_some_and(|flag| flag.load(Ordering::Acquire))
                                                     {
-                                                        backend.serve_named_pack_request();
+                                                        backend.serve_named_pack_request(add_outcome.dev_info.dev_id);
                                                     }
                                                     if !poll_budget::take(&mut remaining) {
                                                         break 'io_loop;

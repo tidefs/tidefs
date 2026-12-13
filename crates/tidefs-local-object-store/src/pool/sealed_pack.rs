@@ -19,6 +19,40 @@ pub(super) struct Directory {
     dir: File,
 }
 
+/// A held directory before Pool admission. Opening it does not lock the
+/// directory, probe verity, change custody, or give it publication authority.
+#[must_use]
+pub struct NamedPackDirectoryCandidate {
+    path: PathBuf,
+    dir: File,
+}
+
+impl NamedPackDirectoryCandidate {
+    /// Resolve a candidate without following symlinks.
+    pub fn open(path: &Path) -> Result<Self> {
+        if !path.is_absolute() {
+            return Err(StoreError::InvalidOptions {
+                reason: "pack directory must be absolute",
+            });
+        }
+        let dir = Directory::open_path(path).map_err(|error| pack_io(path, error.into()))?;
+        Ok(Self { path: path.into(), dir })
+    }
+
+    /// The absolute name that a later import must resolve.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Kernel device identity from the held directory, not the supplied name.
+    pub fn device(&self) -> Result<u64> {
+        self.dir
+            .metadata()
+            .map(|meta| meta.dev())
+            .map_err(|error| pack_io(&self.path, error))
+    }
+}
+
 /// A sealed pack held open from durable preparation through publication.
 /// Only the Pool publisher can make its key part of a selected root.
 #[must_use]
@@ -39,6 +73,12 @@ impl Pool {
     /// Open the physical directory selected by the Pool root. This does not
     /// select a pack, grant retirement, or make an optional copy authoritative.
     pub fn open_named_pack_directory(&mut self, path: &Path) -> Result<()> {
+        self.admit_named_pack_directory(NamedPackDirectoryCandidate::open(path)?)
+    }
+
+    /// Lock the same directory descriptor already inspected by the caller.
+    /// The Pool must still verify its name before selecting it.
+    pub fn admit_named_pack_directory(&mut self, candidate: NamedPackDirectoryCandidate) -> Result<()> {
         if self.named_packs.is_some()
             || !self.has_single_raw_checkpoint_inventory()
             || self.locked
@@ -48,7 +88,7 @@ impl Pool {
                 reason: "named packs require a plain raw singleton with no other pack directory",
             });
         }
-        self.named_packs = Some(Directory::open(path, !self.read_only)?);
+        self.named_packs = Some(Directory::admit(candidate, !self.read_only)?);
         Ok(())
     }
 
@@ -244,12 +284,8 @@ impl Directory {
             Mode::empty(), ResolveFlags::NO_SYMLINKS).map(File::from)
     }
 
-    fn open(path: &Path, write: bool) -> Result<Self> {
-        let err = |error| pack_io(path, error);
-        if !path.is_absolute() {
-            return Err(StoreError::InvalidOptions { reason: "pack directory must be absolute" });
-        }
-        let dir = Self::open_path(path).map_err(|error| err(error.into()))?;
+    fn admit(NamedPackDirectoryCandidate { path, dir }: NamedPackDirectoryCandidate, write: bool) -> Result<Self> {
+        let err = |error| pack_io(&path, error);
         let meta = dir.metadata().map_err(err)?;
         let kind = fs::fstatfs(&dir).map_err(|error| err(error.into()))?.f_type as u32;
         if !private(&meta) || !matches!(kind, 0xef53 | 0x58465342 | 0x9123683e) {
@@ -260,7 +296,7 @@ impl Directory {
         let lock = if write { FlockOperation::NonBlockingLockExclusive }
             else { FlockOperation::NonBlockingLockShared };
         fs::flock(&dir, lock).map_err(|error| err(error.into()))?;
-        Ok(Self { path: path.into(), dir })
+        Ok(Self { path, dir })
     }
 
     fn verify_path(&self) -> Result<()> {

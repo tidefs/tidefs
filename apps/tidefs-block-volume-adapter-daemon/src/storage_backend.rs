@@ -158,7 +158,7 @@ pub use canonical_volume::CanonicalVolumeBackend;
 pub trait BlockVolumeStorageBackend {
     /// Use the original serving export for one pending administrative turn.
     #[cfg(target_os = "linux")]
-    fn serve_named_pack_request(&mut self) {}
+    fn serve_named_pack_request(&mut self, _: u32) {}
     /// A fixed-size fresh-device session: no kernel recovery or request reissue
     /// after server loss. The reported byte ceiling applies to all requests.
     fn fresh_only_max_io(&self) -> Option<u32> {
@@ -983,8 +983,8 @@ impl PoolVolumeBackend {
 
 impl BlockVolumeStorageBackend for PoolVolumeBackend {
     #[cfg(target_os = "linux")]
-    fn serve_named_pack_request(&mut self) {
-        self.service_named_pack_request();
+    fn serve_named_pack_request(&mut self, device: u32) {
+        self.service_named_pack_request(device);
     }
     fn accepts_whole_pool_requests(&self) -> bool {
         self.clustered_authority.is_none()
