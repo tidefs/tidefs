@@ -23,7 +23,7 @@ from threading import Event
 from machine import (BLOCK, LABEL_AREA, allocator_frontier, applied_position,
                      committed_edits, filesystem_decisions, journal_commands, journal_edits,
                      root_generation, root_slots, windows)
-from reply_cut import RETURN_REPLIES, IssueReply, ObservationStreams, ReturnReply, relays
+from reply_cut import RETURN_REPLIES, ObservationStreams, QueueReply, ReturnReply, relays
 from seed import DATA, FS, POOL, Lab, durable, fingerprint, require
 
 SLOTS = (1, 2, 3)
@@ -107,6 +107,8 @@ def main():
     p.add_argument('--virtiofs', action='store_true', help='attach a real ARM64 guest and hand back to host FUSE')
     for name in ('guest-kernel', 'guest-busybox', 'guest-module'):
         p.add_argument('--' + name, type=lambda path: Path(path).resolve(strict=True))
+    p.add_argument('--lost-ticket', action='store_true',
+                   help='lose the first queue reply and first withdrawal confirmation')
     p.add_argument('--waiter-election', choices=('leader', 'minority'),
                    help='stop voters immediately before interrupting the queued writer')
     p.add_argument('--issue-cut', choices=('signal', 'timeout'),
@@ -179,7 +181,9 @@ def main():
         p.error('--waiter-election requires --issue-cut signal or --interrupt-waiter')
     if args.waiter_election == 'minority' and not args.issue_cut:
         p.error('minority requires --issue-cut signal')
-    waiter = waiter or args.issue_cut
+    if args.lost_ticket and (waiter or args.issue_cut):
+        p.error('--lost-ticket needs a separate queued writer run')
+    waiter = waiter or args.issue_cut or args.lost_ticket
     if waiter and (args.mount_refused or args.virtiofs or args.overwrite or args.resize or args.rename_preflight
                    or args.reply_cut or args.observe_stream or args.shared_directories or args.exhaust_overwrite
                    or args.measure_overwrite or args.reclaim_follower):
@@ -760,8 +764,8 @@ def main():
     dropped = Queue()
     streams = ObservationStreams() if args.observe_stream else None
     hold = ReturnReply(args.return_cut) if args.return_cut in RETURN_REPLIES else None
-    if args.issue_cut:
-        hold = IssueReply()
+    if args.issue_cut or args.lost_ticket:
+        hold = QueueReply()
     relay = (args.reply_cut or args.exhaust_reply_cut or args.virtiofs_lost_reply or args.virtiofs_retry
              or streams is not None or hold is not None)
     port = 17670 if relay else 17660
@@ -882,8 +886,11 @@ def main():
             before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
             target, argv = mount_cmd(2)
             log = args.work / 'holder-2.log'
-            timeout = args.waiter_pipe == 'timeout' or args.issue_cut == 'timeout'
-            withdraw = args.interrupt_waiter or args.waiter_pipe == 'timeout'
+            if args.lost_ticket:
+                hold.leader, term = current_leader()
+                cutting.set()
+            timeout = args.waiter_pipe == 'timeout' or args.issue_cut == 'timeout' or args.lost_ticket
+            withdraw = args.interrupt_waiter or args.waiter_pipe == 'timeout' or args.lost_ticket
             blocked = args.waiter_pipe in ('full', 'timeout')
             with ExitStack() as streams_out:
                 out = streams_out.enter_context(log.open('wb'))
@@ -909,7 +916,19 @@ def main():
                            for i in voters)
 
             wait_for(lambda: committed(9), 'second holder did not queue')
-            if not args.waiter_log_full and not args.waiter_pipe:
+            if args.lost_ticket:
+                # Never expose the ticket or close this connection early.
+                # The handoff deadline must start a fresh withdrawal, not
+                # another queue attempt. Both requests use the same ALPN.
+                for kind in (9, 10):
+                    slot, size = dropped.get(timeout=4)
+                    require(slot == hold.leader and size > 68 and committed(kind, (slot,))
+                            and waiting.poll() is None and not target.is_mount(),
+                            f'no protected reply for committed command {kind}')
+                    print(f'voter {slot}: withheld {size} bytes after command {kind}', flush=True)
+                cutting.clear()
+                hold.resume.set()
+            elif not args.waiter_log_full and not args.waiter_pipe:
                 wait_for(lambda: 'queued writer ticket' in log.read_text(), 'missing queue diagnostic')
             require(not target.is_mount(), 'waiting holder attached before grant return')
             if args.issue_cut:
@@ -929,16 +948,18 @@ def main():
                     require('withdrawal committed' in log.read_text(), 'pending ticket was not withdrawn')
                     wait_for(lambda: ready(term, voters), 'no newer majority for withdrawal')
                 wait_for(lambda: committed(10, voters), 'second holder did not withdraw its ticket')
-                if args.waiter_election:
+                if args.waiter_election or args.lost_ticket:
                     # No activation, replacement queue or second withdrawal before unmount.
                     def decisions(slot):
                         return [(t, i, p) for t, i, p in journal_commands(journal(slot), committed_only=True)
                                 if p.startswith(b'TDLG')]
 
                     rows = decisions(voters[0])
-                    require(rows == decisions(voters[1]) and [p[5] for _, _, p in rows] == [8, 9, 10]
-                            and rows[1][0] == term and rows[2][0] > term and rows[1][2][48:] == rows[2][2][48:],
-                            'expected only an exact withdrawal after the election')
+                    require(all(decisions(s) == rows for s in voters[1:])
+                            and [p[5] for _, _, p in rows] == [8, 9, 10]
+                            and rows[1][0] == term and rows[1][2][48:] == rows[2][2][48:]
+                            and (rows[2][0] == term if args.lost_ticket else rows[2][0] > term),
+                            'expected exactly one withdrawal of the queued attempt')
                 require(status == 1, 'withdrawn mount did not return its normal error status')
             sp.run(['umount', first[0]], timeout=10, check=True)
             require(first[1].wait(timeout=15) == 0, f'first holder handback failed: {first[2].read_text()}')
@@ -965,7 +986,12 @@ def main():
                     require(output == bytes(capacity), 'waiter changed an undrained pipe')
                 else:
                     log.write_bytes(output)
-            if withdraw and not (blocked or args.waiter_log_full):
+            if args.lost_ticket:
+                message = log.read_text()
+                require('queued writer ticket' not in message
+                        and 'timed out; withdrawal committed; no filesystem mounted' in message,
+                        f'waiter did not confirm withdrawal without its ticket: {message}')
+            elif withdraw and not (blocked or args.waiter_log_full):
                 require('queued writer ticket' in log.read_text()
                         and 'withdrawal committed; no filesystem mounted' in log.read_text(),
                         'second holder did not report queue and exact withdrawal')

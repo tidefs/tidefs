@@ -41556,10 +41556,11 @@ file’s descriptor and a truncate after all three voters restarted changed
 only that inode and its hard link. A second holder verified both files.
 This covers two moves to vacant names, not replacement of an open inode.
 
-**Taken — session 6952, clustered FUSE lost ticket and withdrawal replies.**
-Withhold the first ticket and the first withdrawal confirmation in
-`validation/clustered-filesystem`. Check the exact attempt and a new
-writer without relying on the waiting CLI knowing its ticket number.
+**Clustered FUSE lost ticket and withdrawal replies.** The [mounted test](../validation/clustered-filesystem/README.md#withdraw-without-a-ticket)
+withheld the first ticket and the first withdrawal confirmation. The
+writer confirmed withdrawal without learning its ticket number. The
+three journals recorded one queue entry and one withdrawal for the same
+attempt. The next writer mounted and read the original bytes.
 
 **Clustered FUSE withdrawal during election.** After a routing error,
 the launcher now retries the same withdrawal within the existing

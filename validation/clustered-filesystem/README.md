@@ -65,6 +65,21 @@ unmounted. A third, separately enrolled holder must then mount and
 read the unchanged file. To shut down an already mounted writer, use
 `umount`; the handoff signal handling only covers the queued wait.
 
+<a id="withdraw-without-a-ticket"></a>
+**Withdraw without a ticket number.** Pass `--lost-ticket` to withhold
+two replies while the first writer stays mounted. The relay holds the
+leader’s ticket reply until the second writer’s two-second handoff
+expires. It then drops the leader’s first withdrawal confirmation.
+The waiter must confirm withdrawal by attempt number without learning
+the ticket number or mounting. Before the first writer unmounts, all
+three journals must agree on one queue entry and one withdrawal for
+that attempt. A third writer must then mount and read the same bytes.
+
+At `tidefs/tidefs@d6cde45e7`, the voters recorded the withdrawal but
+the waiter reported it as unconfirmed. With the withdrawal retry from
+`tidefs/tidefs@0007e3b05`, the check passed three times with a stable
+leader and three voter processes on one Linux VM.
+
 <a id="interrupt-after-activation"></a>
 **Interrupt after activation.** Pass `--issue-cut signal` or
 `--issue-cut timeout` to stop a queued writer after the voters issue
