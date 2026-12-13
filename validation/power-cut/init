@@ -229,12 +229,20 @@ corrupt)
     kill -TERM "$srv"
     rc=0
     wait "$srv" || rc=$?
+    echo "M2:volume-corrupt-readonly-returned status=$rc"
     $bb cat /block-carrier.log
-    [ "$rc" = 0 ] && [ ! -e /sys/class/block/ublkb0 ] || exit 1
+    sysfs=absent
+    if [ -e /sys/class/block/ublkb0 ]; then sysfs=present; fi
+    echo "M2:volume-corrupt-readonly-sysfs $sysfs"
+    [ "$rc" = 0 ] && [ "$sysfs" = absent ] || exit 1
     # A fresh writable attachment must reject the selected root, without
     # serving a device or rewriting the damaged member to an older root.
-    if (run_block); then $bb cat /block-carrier.log; exit 1; fi
+    echo 'M2:volume-corrupt-writer-start'
+    rc=0
+    (run_block) || rc=$?
+    echo "M2:volume-corrupt-writer-returned status=$rc"
     $bb cat /block-carrier.log
+    [ "$rc" != 0 ] || exit 1
     $bb grep -Fq 'DigestMismatch' /block-carrier.log
     ! $bb grep -Fq 'tidefs ublk carrier: serving ' /block-carrier.log
     [ ! -e /sys/class/block/ublkb0 ]
