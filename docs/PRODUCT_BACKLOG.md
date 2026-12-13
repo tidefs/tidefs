@@ -2599,10 +2599,13 @@ read-only owner supplies the live mountpoint. Hiding its endpoint leaves the
 import claim intact and causes refusal rather than an offline reopen.
 Offline properties, snapshot listing, and mutation commands are unchanged.
 
-**Taken — snajpagent bb61, opened roster for offline inspection.** Keep the
-admitted read-only member handles through `dataset list` and `pool
-integrity-check` on mirrors. Check handle and label authority under the
-existing import claim. Snapshot listing and writable import are separate work.
+**Offline inspection keeps the admitted member handles.** On Linux
+`6.8.0-147-generic`, the previous mirror catalog listing reopened members
+after taking the import claim. The [carrier check](../validation/offline-dataset-list/README.md)
+now sees one read-only open per member under the claim, exact catalog rows,
+a clean integrity report, and unchanged images on a singleton and a mirror.
+An exported mirror with split receipt markers still refuses offline inspection.
+Mounted recovery, snapshot listing, and writable import are unchanged.
 
 **Offline snapshot listing no longer activates exported members.** The old
 `snapshot list --devices` changed a fresh member even with no snapshots. The
