@@ -39438,7 +39438,12 @@ before submitting an overwrite. Closing one observation on every route
 with all voters up caused `EIO` at `8d19be61f`. The same call now succeeds
 and adds one edit. Ordinary reads and edit retries are unchanged.
 
-**Open — clustered FUSE availability after a split vote.** In the
+**Taken — session 6952, clustered FUSE availability after a split vote.**
+Keep the original `--write-election` failure visible. Trace recovery of
+the surviving pair and test a different write on the retained descriptor
+in `validation/clustered-filesystem`. No voter or timeout changes.
+
+In the
 [final leader-loss trials](../validation/clustered-filesystem/README.md#overwrite-during-a-leader-election),
 two of three writes and all three syncs succeeded. In the failed trial
 each survivor voted for itself. No voter recorded the second edit. Check
