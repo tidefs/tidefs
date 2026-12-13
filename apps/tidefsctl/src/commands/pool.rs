@@ -1410,7 +1410,7 @@ fn handle_pool_status(pool_name: String, devices: Option<Vec<PathBuf>>, json: bo
         }
     };
 
-    let config = named_device_pool_config(&device_paths, &pool_name)
+    let (config, features) = named_device_pool_config(&device_paths, &pool_name)
         .unwrap_or_else(|error| exit_offline_status_error(&pool_name, None, json, &error));
     // A live reply skips the exported inspection's retained-roster check.
     if config.device_tree.leaf_count() != device_paths.len() {
@@ -1429,6 +1429,9 @@ fn handle_pool_status(pool_name: String, devices: Option<Vec<PathBuf>>, json: bo
         config.state == tidefs_types_pool_label_core::PoolState::Active,
         json,
         || {
+            tidefs_pool_import::verify_selected_label_features(&features).unwrap_or_else(|error| {
+                exit_offline_status_error(&pool_name, Some(config.pool_uuid), json, &error.to_string())
+            });
             // A live status reply does not open the caller's member ranges.
             #[cfg(target_os = "linux")]
             tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
@@ -1498,27 +1501,31 @@ fn exit_offline_status_error(
     process::exit(1);
 }
 
-fn discover_device_pool_config(device_paths: &[PathBuf]) -> Result<tidefs_pool_scan::PoolConfig, String> {
-    let entries = tidefs_pool_scan::scan_labels(device_paths)
+fn discover_device_pool_config(
+    device_paths: &[PathBuf],
+) -> Result<(tidefs_pool_scan::PoolConfig, tidefs_pool_scan::SelectedLabelFeatures), String> {
+    let selected = tidefs_pool_scan::scan_labels_with_offsets(device_paths)
         .map_err(|error| format!("label scan failed: {error}"))?;
-    tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
-        .map_err(|error| format!("pool assembly failed: {error}"))
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&selected.entries, None)
+        .map_err(|error| format!("pool assembly failed: {error}"))?;
+    Ok((config, selected.features))
 }
 
 fn named_device_pool_config(
     device_paths: &[PathBuf],
     pool_name: &str,
-) -> Result<tidefs_pool_scan::PoolConfig, String> {
-    let config = discover_device_pool_config(device_paths)?;
+) -> Result<(tidefs_pool_scan::PoolConfig, tidefs_pool_scan::SelectedLabelFeatures), String> {
+    let (config, features) = discover_device_pool_config(device_paths)?;
     check_device_pool_name(pool_name, &config)?;
-    Ok(config)
+    Ok((config, features))
 }
 
 fn assemble_device_pool_config(device_paths: &[PathBuf], operation: &str) -> tidefs_pool_scan::PoolConfig {
-    discover_device_pool_config(device_paths).unwrap_or_else(|error| {
+    let (config, _) = discover_device_pool_config(device_paths).unwrap_or_else(|error| {
         eprintln!("tidefsctl pool {operation}: {error}");
         process::exit(1);
-    })
+    });
+    config
 }
 
 fn check_device_pool_name(pool: &str, config: &tidefs_pool_scan::PoolConfig) -> Result<(), String> {
@@ -1656,7 +1663,7 @@ fn handle_pool_integrity_check(
     }
 
     let device_paths = device_paths.expect("offline integrity inputs were checked above");
-    let config = named_device_pool_config(&device_paths, &pool).unwrap_or_else(|error| {
+    let (config, features) = named_device_pool_config(&device_paths, &pool).unwrap_or_else(|error| {
         exit_offline_integrity_error(&pool, device_paths.len(), json, &error)
     });
     // A live verifier checks the owner's members, not unused input paths.
@@ -1676,6 +1683,9 @@ fn handle_pool_integrity_check(
         config.state == tidefs_types_pool_label_core::PoolState::Active,
         json,
         || {
+            tidefs_pool_import::verify_selected_label_features(&features).unwrap_or_else(|error| {
+                exit_offline_integrity_error(&pool, device_paths.len(), json, &error.to_string())
+            });
             #[cfg(target_os = "linux")]
             tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
                 .unwrap_or_else(|error| {
@@ -2161,7 +2171,7 @@ fn route_pool_property_devices<'a>(
         super::live_owner::route_with_format_and_args("pool", operation, pool, json, live_args.clone());
     };
 
-    let config = named_device_pool_config(devs, pool)
+    let (config, _) = named_device_pool_config(devs, pool)
         .unwrap_or_else(|error| exit_pool_property_error(operation, json, &error));
     // The owner handles the property request, not the supplied device list.
     if config.device_tree.leaf_count() != devs.len() {
