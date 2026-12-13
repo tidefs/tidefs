@@ -13218,8 +13218,10 @@ its slot. The FUSE timeout and takeover tests still passed. The [ingress trial](
 then routed two ordinary fresh writes from one mount through the shared WRITE
 service. With two workers, B synced while A's write was still pending. A fresh
 owner recovered only B after a process cut, a timeout, or an interrupted write.
-Scrub detected damage in B's exact frame. Same-inode metadata changes remain
-unqualified. The [first matched workload](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#the-hosted-path-missed-the-openzfs-target)
+Scrub detected damage in B's exact frame. The [short-write trial](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#short-fresh-writes-use-the-shared-write-service)
+extended the same route down to 4 KiB and recovered exact file contents
+after interruption, owner loss and parent-barrier faults. Short-write
+throughput and same-inode metadata changes remain unqualified. The [first matched workload](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#the-hosted-path-missed-the-openzfs-target)
 missed the OpenZFS target. At two clients, hosted writes reached 13.97 MiB/s
 versus 55.19 MiB/s for OpenZFS; first buffered reads reached 88.40 versus
 428.22 MiB/s. The [member trace](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#hosted-transfer-kept-the-owner-barriers)

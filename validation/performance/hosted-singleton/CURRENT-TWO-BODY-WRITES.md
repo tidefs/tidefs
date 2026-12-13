@@ -360,6 +360,38 @@ trial does not measure throughput against OpenZFS.
 | Linux mounted scrub log | `65736bcb6f977849550dbf0c87661469de66e871e8812094f718ff800558a5eb` |
 
 
+## Short fresh writes use the shared WRITE service
+
+The detached ingress trial now accepts 4 KiB through one content chunk,
+with a 128 KiB cap. It still requires a write at offset zero to an empty,
+linked, plain file. The Pool owner retains placement, readback and root
+selection. The Rocq model checks that an accepted encoded body fits one
+arena slot.
+
+With two workers, a second writer on the same mount wrote and synced
+while the first transfer was held. This held at 4,096, 7,631, 65,536, and
+131,072 bytes. After both writes synced, killing the owner preserved both
+files and the guard. With one worker at 4 KiB, the second writer waited.
+A 4,095-byte control used the ordinary path, as did a 4 KiB write on the
+previous fixed-size build.
+
+At 4 KiB, interrupting a held write left its file empty. A retry used the
+same slot with a new birth and recovered the exact replacement after
+owner loss. Killing the owner before the held transfer completed refused
+takeover until the worker released custody. A separate cut after the
+parent barrier and a damage injection before readback each recovered only
+the second writer's synced bytes and the guard.
+
+This test does not qualify overwrites, multi-chunk requests, or the
+throughput of short writes against OpenZFS. Keep the runtime off `master`.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Runtime and size model | `1454f3b78a01ac85d37ccff7d2855334951b597c` |
+| Mounted fixture and fault shim | `d45324d38ab1dc0a0215016420317a2cd381ae29` |
+| Linux CLI | `9b95b3c96b1bb4811a7d1ffc7e71cc6316ebfc7de698488a03d23f26cb61e52a` |
+| Mounted controls and faults | `6eb8896bf1ac6383e58162955680d1e55f5dbf467c976a31775304a133bd8797` |
+
 ## Buffered misses use the shared READ service
 
 Ordinary `pread` on a read-only file handle reached the detached READ
