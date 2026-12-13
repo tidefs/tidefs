@@ -61,13 +61,13 @@ try:
                 assert 'PACK-RETIRE-OVER-BUDGET' in log
             if pack_case in ('subset', 'output-subset'):
                 assert re.search(r'PACK-SUBSET-REUSE before=\d+ freed=\d+ after=\d+', log)
-            if pack_case in ('self-backing', 'stacked-backing', 'loop-backing', 'btrfs-backing'):
+            if pack_case in ('self-backing', 'stacked-backing', 'loop-backing', 'btrfs-backing', 'btrfs-loop-backing'):
                 assert 'PACK-SELF-BACKING-REFUSED' in log
             if pack_case == 'stacked-backing':
                 assert 'PACK-STACKED-MOUNT' in log
-            if pack_case == 'loop-backing':
+            if pack_case in ('loop-backing', 'btrfs-loop-backing'):
                 assert 'PACK-LOOP-MOUNT' in log
-            if pack_case == 'btrfs-backing':
+            if pack_case in ('btrfs-backing', 'btrfs-loop-backing'):
                 assert 'PACK-BTRFS-MOUNT' in log
             if pack_case == 'coalesce-single-fit':
                 assert re.search(r'PACK-SINGLE-FIT before=\d+ compacted=\d+ freed=\d+ after=\d+', log)
@@ -143,7 +143,7 @@ try:
         assert 'PACK-UNBOUND-COLD-OK' in log
     elif pack_case in ('sparse-move', 'sparse-before', 'sparse-after'):
         assert f'PACK-SPARSE-COLD {pack_case}' in log
-    elif pack_case not in ('placement', 'self-backing', 'stacked-backing', 'loop-backing', 'btrfs-backing'):
+    elif pack_case not in ('placement', 'self-backing', 'stacked-backing', 'loop-backing', 'btrfs-backing', 'btrfs-loop-backing'):
         assert any(line.startswith(f'PACK-RETIRE-RECOVERED {pack_case} ') for line in log)
     print('Exact cold live and snapshot images; retired instance refused', flush=True)
 finally:

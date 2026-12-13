@@ -39,7 +39,10 @@ if [ "$pack_case" = stacked-backing ]; then
 elif [ "$pack_case" = btrfs-backing ]; then
     for module in /btrfs-modules/*.ko; do insmod "$module"; done
     mount -t btrfs /dev/vdb /backing
-elif [ "$pack_case" = loop-backing ]; then
+elif [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-loop-backing ]; then
+    if [ "$pack_case" = btrfs-loop-backing ]; then
+        for module in /btrfs-modules/*.ko; do insmod "$module"; done
+    fi
     mkdir /loopbase
     mount -t ext4 /dev/vdb /loopbase
     mount -t ext4 "$(attach_loop /loopbase/independent.img)" /backing
@@ -80,7 +83,7 @@ write)
     mkdir -m 700 /backing/packs
     ctl pool create "$pool" --no-mount --devices /dev/vda1
     ctl volume create "$target" --size 67108864 --devices /dev/vda1
-    if [ "$pack_case" != placement ] && [ "$pack_case" != self-backing ] && [ "$pack_case" != stacked-backing ] && [ "$pack_case" != loop-backing ] && [ "$pack_case" != btrfs-backing ]; then
+    if [ "$pack_case" != placement ] && [ "$pack_case" != self-backing ] && [ "$pack_case" != stacked-backing ] && [ "$pack_case" != loop-backing ] && [ "$pack_case" != btrfs-backing ] && [ "$pack_case" != btrfs-loop-backing ]; then
         case "$pack_case" in
             coalesce-single-fit) write_single_fit;;
             coalesce*) write_coalescing;;
@@ -119,10 +122,11 @@ write)
     move_chunk=2
     reject_mount=/self
     bad_loop=
-    if [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ]; then
+    if [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ]; then
         move_chunk=20
-        # Put a writable verity-enabled ext4 on this exact attachment, not
-        # on the virtio backing device. Keep the original descriptor open.
+        if [ "$pack_case" = btrfs-loop-backing ]; then move_chunk=40; fi
+        # Put a writable filesystem on this exact attachment, not on the
+        # virtio backing device. Keep the original descriptor open.
         dd if=/self.raw of=/dev/ublkb0 bs=1048576 seek=0 conv=fsync
         mkdir /self
         self_disk=/dev/ublkb0
@@ -134,7 +138,7 @@ write)
             [ "$(stat -c %t:%T "$self_disk")" != "$(stat -c %t:%T /dev/ublkb0)" ]
             echo PACK-STACKED-MOUNT
         fi
-        if [ "$pack_case" = btrfs-backing ]; then
+        if [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ]; then
         mount -t btrfs "$self_disk" /self
         btrfs subvolume create /self/packs
         chmod 700 /self/packs
@@ -143,9 +147,15 @@ write)
     else
         mount -t ext4 "$self_disk" /self
     fi
-        if [ "$pack_case" = loop-backing ]; then
+        backing_image=/self/backing.img
+        if [ "$pack_case" = btrfs-loop-backing ]; then
+            backing_image=/self/packs/backing.img
+            cp /loop.raw "$backing_image"
+            sync
+        fi
+        if [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-loop-backing ]; then
             mkdir /loopself
-            bad_loop=$(attach_loop /self/backing.img)
+            bad_loop=$(attach_loop "$backing_image")
             mount -t ext4 "$bad_loop" /loopself
             mkdir -m 700 /loopself/packs
             reject_mount=/loopself
@@ -164,7 +174,11 @@ write)
                 exit 69
             fi
             cat /tmp/refused
-            grep -q 'pack directory depends on the serving ublk attachment' /tmp/refused
+            if [ "$pack_case" = btrfs-loop-backing ]; then
+                grep -q 'loop backing has no block device identity' /tmp/refused
+            else
+                grep -q 'pack directory depends on the serving ublk attachment' /tmp/refused
+            fi
         done
         [ -z "$(ls -A "$reject_mount/packs")" ]
         packs status | grep -q '"directory":[[:space:]]*null'
@@ -186,7 +200,7 @@ write)
     fi
     head -c 4096 /dev/urandom >/tmp/third
     fd-check write "$(((move_chunk+1)*1048576))" /tmp/third
-    if [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ]; then
+    if [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ]; then
         umount /alias
         if [ -n "$bad_loop" ]; then
             umount /loopself
@@ -210,7 +224,7 @@ cold)
     inst=$(packs status | instance); [ "${#inst}" = 32 ]; [ "$inst" != "$(cat /backing/old.instance)" ]
     if packs move 2 --instance "$(cat /backing/old.instance)" >/tmp/refused 2>&1; then exit 33; fi
     grep -q 'stale attachment instance' /tmp/refused
-    if [ "$pack_case" = placement ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ]; then
+    if [ "$pack_case" = placement ] || [ "$pack_case" = self-backing ] || [ "$pack_case" = stacked-backing ] || [ "$pack_case" = loop-backing ] || [ "$pack_case" = btrfs-backing ] || [ "$pack_case" = btrfs-loop-backing ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 1 ]
     elif [ "$pack_case" = seal-before-name ]; then
         [ "$(ls /backing/packs/.selected | wc -l)" = 3 ]
