@@ -834,24 +834,31 @@ line in text. `pool scrub` reports `mounted-filesystem-content`: it checks
 current content of the Pool's mounted root filesystem, not other datasets.
 None of these commands scans the whole Pool.
 
-The offline local carrier implements one bounded Pool-destroy row for an exact
-exported Pool supplied with all member paths. Run
-`tidefsctl pool destroy <pool> --devices <member>... --confirm-uuid <pool-uuid>`
-with the exact UUID reported by `tidefsctl pool scan --devices <member>...`.
-`--force` does not bypass confirmation or ownership. Destroy writes and rereads a complete `Destroyed` trailing-label family before promoting and
-rereading the primary family. With `--zero-superblock`, it then zeroes and
-verifies each full trailing label area before each primary label area, so
-success leaves no redundant label copy discoverable or importable. If the
-command stops during tombstone publication, retry it with the same UUID and
-complete member roster. If zeroing has started, also repeat `--zero-superblock`.
-Before erasing labels, TideFS syncs a roster witness outside both label areas.
-A retry checks that witness against each original member's retained Store
-identity. Import refuses matching tombstones even before both label families
-are complete. Zeroing is label-area hygiene, not a media-privacy,
-secure-erase, sanitization, or decommissioning claim. It does not erase Pool
-data regions (apart from writing the retirement witness in reserved metadata),
-destroy an imported/live owner, or establish general
-production-ready Pool destruction.
+### Destroy or resume destroying an exported local Pool
+
+1. Before destroying the exported Pool, run `tidefsctl pool scan --devices <member>...`
+   with all its members. Save the exact Pool name, UUID, and complete list of
+   members outside the Pool. Keep this record: `pool scan` reads discovery
+   labels, so it may no longer identify every member once zeroing starts.
+2. Run `tidefsctl pool destroy <pool> --devices <member>... --confirm-uuid <pool-uuid>`.
+   Add `--zero-superblock` if you also want to zero the redundant label areas.
+   `--force` does not bypass confirmation or ownership.
+3. If interrupted, repeat the command using the saved name and UUID and every
+   original member, including members that no longer have readable labels.
+   Keep `--zero-superblock` on the retry if you supplied it originally. Do not
+   substitute another device or omit an unlabeled member.
+
+Destroy writes and verifies the trailing `Destroyed` labels before the primary
+labels. Import refuses matching tombstones even before both families are
+complete. With `--zero-superblock`, TideFS syncs a roster witness outside the
+label areas, then zeroes and verifies the trailing areas before the primary
+areas. A retry checks the witness and the original members' retained Store
+identities. See the [interrupted destroy checks](validation/pool-destroy-recovery/README.md).
+
+Zeroing removes the discovery labels, not the Pool data. The only write
+outside the labels is the retirement witness in reserved metadata. This is
+not secure erase, sanitization, or decommissioning, and does not apply to a
+live imported Pool or a clustered Pool.
 
 ## Current Policy
 
