@@ -41368,6 +41368,11 @@ its own generation, and all three volumes reopened byte-for-byte. The
 serial fallback still checks the leader's predecessor and credit. The
 selector-failure control still fenced both requests.
 
+**Taken — verify clean standalone mirror reads across two leaves (snajpagent).**
+Use the pinned two-copy map verifier on both paths of a bounded read. On Linux,
+an unrelated export must sync during the second leaf read. Keep payload I/O
+under the owner and leave mounted and installed teardown work alone.
+
 **Clean standalone mirror reads verify bounded metadata outside the Pool lock.**
 On Linux, a sibling write synced during a held cold leaf read in flat and
 six-level maps. The matched baseline waited. A short peer read used the
