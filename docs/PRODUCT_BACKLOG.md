@@ -38038,10 +38038,14 @@ exercise Linux, not physical power loss or OpenZFS-class throughput.
 | Damaged map and retry | `bcbc727656880197d00b37b647b4ef102b438b34162c61abe5419964614dc970` |
 | Sparse sibling VM cut | `47e62d7bb0eab9599236af73c329cf8d524b90564661e5cc8c00636bf26b41c4` |
 
-**Taken — read two sparse standalone ublk spans from one allocation (snajpagent).**
-Trace one 1 MiB read of two spans stored by the same FLUSH. Verify the
-allocation once outside the Pool lock. Keep packed pages and conflicting
-bindings guarded; check corruption outside the returned slices and reopen.
+**Standalone ublk can verify one allocation for two sparse spans in a 1 MiB read.**
+On Linux, two spans stored by one FLUSH supplied a single 1 MiB read at a
+512 KiB offset. A sibling write synced while the sole receipt was held;
+the baseline waited. An unreadable receipt used the guarded path and
+returned exact bytes. Damage outside both returned slices caused the read
+to fail without changing the caller buffer. Both volumes reopened
+byte-for-byte. The spans must agree on the key, digest and length; packed
+pages remain guarded.
 
 **Standalone ublk can read one allocation beside a verified hole in a mapped leaf.**
 On Linux, a sibling write synced while the sole receipt was held during

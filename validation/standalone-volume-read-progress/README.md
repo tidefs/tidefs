@@ -76,6 +76,10 @@ when both allocations are on one side. The right variant maps a block just
 before the request so the hole is in a present leaf. Both hold the second
 allocation receipt.
 
+Use `--full-cross-shared-allocation` when both spans come from one FLUSH.
+The hold targets their shared receipt. With `--check-range-fallback`, the
+damage check corrupts a byte in the allocation outside the requested range.
+
 The hold establishes sibling progress, not speed. It does not cover
 mounted or clustered carriers.
 
