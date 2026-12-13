@@ -569,6 +569,11 @@ evidence that it used combined file preparation.
     the [serial control](../validation/sustained-mirror-zvol/README.md)
     through repeated folds and measure drain and recovery. Do not count
     paired FLUSH results as evidence for this workload.
+  - **Taken — session 926a, serial mirror durability timing:** measure
+    the two ordered member waits on the same Linux virtual block carrier
+    as the zvol comparison. Price the residual budget before building
+    another publisher. Keep this separate from format design, runtime
+    edits, and parity acceptance.
 - **Bound metadata per edit.** Follow [one rename through publication](design/bounded-metadata-publication.md).
   1. **Prevent invalid snapshot names during a volume rename.**
      `tidefs/tidefs@6d0657f8` checks every derived destination before
