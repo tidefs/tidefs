@@ -4655,3 +4655,92 @@ mod shared_space;
 
 #[path = "local_operator_lifecycle/reservation_recovery.rs"]
 mod reservation_recovery;
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn offline_filesystem_set_holds_exact_pool_until_export() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "fs-set-claim");
+    let peer = work.path().join("fs-set-peer.img");
+    File::create(&peer).unwrap().set_len(256 << 20).unwrap();
+    assert_eq!(
+        json(
+            pool.create()
+                .arg(&peer)
+                .args(["--no-mount", "--redundancy", "replicated=2"])
+        )["state"],
+        "EXPORTED"
+    );
+    pool.mount_again_on(&[], &[&peer]);
+    let child = format!("{}/child", pool.name);
+    json(ctl().args(["filesystem", "create", &child, "--no-mount"]));
+    pool.export();
+
+    let members = [pool.member.clone(), peer];
+    let entries = tidefs_pool_scan::scan_labels(&members).unwrap();
+    let config = tidefs_pool_scan::PoolAssembler::assemble(&entries, None).unwrap();
+    let digest = || {
+        members.each_ref().map(|member| {
+            blake3::Hasher::new()
+                .update_reader(File::open(member).unwrap())
+                .unwrap()
+                .finalize()
+        })
+    };
+    let set = |target: &str, assignment: &str| {
+        let mut command = ctl();
+        command
+            .args(["filesystem", "set", target, assignment, "--devices"])
+            .args(&members);
+        command
+    };
+    let property = || {
+        json(
+            ctl()
+                .args(["filesystem", "get", &child, "access.atime", "--devices"])
+                .args(&members),
+        )["value"]
+            .clone()
+    };
+    assert_eq!(property(), true);
+    let before = digest();
+    tidefs_pool_import::with_exported_pool_inspection(
+        &members,
+        Path::new("/run/tidefs/import"),
+        config.pool_uuid,
+        |_| {
+            let output = set(&child, "access.atime=off").output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr)
+                    .contains("no reachable live owner interface"),
+                "{output:?}"
+            );
+        },
+    )
+    .unwrap();
+    assert_eq!(digest(), before);
+    let mut wrong_key = set(&child, "access.atime=off");
+    wrong_key.env(KEY, "43".repeat(32));
+    for mut command in [
+        wrong_key,
+        set(&child, "not-a-real-property=off"),
+        set(&format!("{}/missing", pool.name), "access.atime=off"),
+    ] {
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert_eq!(digest(), before);
+    }
+    assert_eq!(json(&mut set(&child, "access.atime=off"))["value"], false);
+    assert_eq!(property(), false);
+    assert_eq!(
+        json(
+            ctl()
+                .args(["pool", "status", &pool.name, "--devices"])
+                .args(&members)
+        )["state"],
+        "EXPORTED"
+    );
+}
