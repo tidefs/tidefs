@@ -10277,6 +10277,13 @@ commitment when its layout is agreed with the userspace manifest owner.
 Do not fork the format or replace the singleton Pool publication protocol.
 Test changed-path cost, cold verification, and the unchanged matched row.
 
+**Taken — session b851, count native rename hash input by phase.**
+Use an isolated diagnostic native VFS module on the signed sampling base.
+Count actual compression inputs separately for predecessor verification,
+planning, publication and successor verification. Use the same two
+preadmitted live sets, held inode and cold FUSE verification to prioritize
+the shared bounded editor, not to justify a hash-only optimization.
+
 **BLAKE3 dominates the sampled native rename caller CPU.**
 The exact installed `921ccfd9df` package ran 33 cross-directory renames
 per fresh member, three times with sampling and three without for each
