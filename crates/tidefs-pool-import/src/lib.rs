@@ -1518,15 +1518,7 @@ pub fn pool_export(
             let path = &member.handle.device_path;
             let offset = member.handle.label_offset;
             verify_admin_label_features(&member.label, path, offset)?;
-            let layout_error = |error| ImportError::Assembly {
-                msg: format!("discovery label on {} at offset {offset}: {error}", path.display()),
-            };
-            let layout = tidefs_types_pool_label_core::decode_device_layout_v1_bytes(&member.bytes)
-                .map_err(|error| layout_error(error.to_string()))?;
-            if let Some(layout) = layout {
-                validate_label_layout(&layout, member.label.device_capacity_bytes)
-                    .map_err(layout_error)?;
-            }
+            verify_admin_label_layout(&member.bytes, member.label.device_capacity_bytes, path, offset)?;
         }
         export_admitted_labels(admitted, force)
     })
@@ -1674,6 +1666,23 @@ fn verify_admin_label_features(
     })
 }
 
+fn verify_admin_label_layout(
+    raw: &[u8],
+    capacity: u64,
+    path: &Path,
+    offset: u64,
+) -> Result<(), ImportError> {
+    let layout_error = |error| ImportError::Assembly {
+        msg: format!("discovery label on {} at offset {offset}: {error}", path.display()),
+    };
+    let layout = tidefs_types_pool_label_core::decode_device_layout_v1_bytes(raw)
+        .map_err(|error| layout_error(error.to_string()))?;
+    if let Some(layout) = layout {
+        validate_label_layout(&layout, capacity).map_err(layout_error)?;
+    }
+    Ok(())
+}
+
 fn destroy_pool_labels(
     device_paths: &[PathBuf],
     pool_uuid: [u8; 16],
@@ -1723,6 +1732,9 @@ fn destroy_pool_labels(
             });
         }
         verify_admin_label_features(&label, &handle.device_path, handle.label_offset)?;
+        verify_admin_label_layout(
+            &old_buf, label.device_capacity_bytes, &handle.device_path, handle.label_offset,
+        )?;
         let copy_offsets = handle.redundant_label_copy_offsets()?;
         // Selecting this member does not authorize overwriting another
         // Pool's label or unknown features in its unselected copy. Check
@@ -1750,6 +1762,7 @@ fn destroy_pool_labels(
                 });
             }
             verify_admin_label_features(&other, &handle.device_path, offset)?;
+            verify_admin_label_layout(&raw, other.device_capacity_bytes, &handle.device_path, offset)?;
         }
         let evidence = destroy_zeroing::evidence(&mut handle, copy_offsets);
         if zero_superblock {

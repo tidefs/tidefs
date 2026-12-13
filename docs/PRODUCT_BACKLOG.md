@@ -15875,10 +15875,13 @@ the selected copy, the backup, and a witnessed retry; each refusal leaves
 the image unchanged and releases the claim. All five interrupted-destroy
 recovery cases still pass. This does not qualify power-loss behavior.
 
-**Taken — snajpagent ba0690, device-layout records before offline Pool destroy.**
-Validate the optional layout on every valid discovery copy before tombstone
-publication or witness-based zeroing. Keep ordinary destroy and interrupted
-recovery working.
+**Offline Pool destroy checks device-layout records before writing.** Linux
+reproduced a successful destroy with a bad layout checksum. Destroy now
+checks the layout checksum and capacity on every valid label before writing
+tombstones or resuming zeroing from a saved witness. The selected-copy,
+backup-copy, and witnessed-retry refusals name the member and offset, leave
+the image unchanged, and release the claim. All five interrupted-destroy
+cases still pass; this does not qualify power-loss behavior.
 
 **Mounted import label identity.** Before ordinary FUSE mount admission
 can activate labels, it checks that the opened members match the assembled

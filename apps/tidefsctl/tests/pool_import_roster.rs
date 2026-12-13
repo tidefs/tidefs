@@ -779,6 +779,91 @@ fn offline_destroy_refuses_unsupported_label_features() {
 
 #[test]
 #[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
+fn offline_destroy_refuses_invalid_device_layouts() {
+    use tidefs_local_object_store::device_layout::{
+        decode_device_layout_v1, encode_device_layout_v1, DEVICE_LAYOUT_V1_CRC32C_OFFSET,
+    };
+    use tidefs_types_pool_label_core::PoolState;
+
+    let work = tempfile::tempdir().unwrap();
+    let path = work.path().join("member");
+    File::create(&path).unwrap().set_len(CAPACITY).unwrap();
+    let pool = PoolCreator::create_pool(std::slice::from_ref(&path), &PoolCreateConfig {
+        pool_name: NAME.into(),
+        pool_guid: None,
+        redundancy: RedundancyPolicy::replicated(1),
+        encryption_key: None,
+        clustered: false,
+    }).unwrap();
+    let uuid = pool.pool_guid.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let claim = Path::new("/run/tidefs/import").join(&uuid);
+    let file = File::options().read(true).write(true).open(&path).unwrap();
+    let mut original = vec![0; POOL_LABEL_SIZE];
+    file.read_exact_at(&mut original, 0).unwrap();
+    let layout = decode_device_layout_v1_bytes(&original).unwrap().unwrap();
+    let mut bad_crc = layout;
+    bad_crc[DEVICE_LAYOUT_V1_CRC32C_OFFSET] ^= 1;
+    let mut wrong_size = layout;
+    let mut decoded = decode_device_layout_v1(&layout).unwrap();
+    decoded.device_size_bytes += 4096;
+    encode_device_layout_v1(&decoded, &mut wrong_size);
+    let write = |offset, bytes: &[u8]| {
+        file.write_all_at(bytes, offset).unwrap();
+        file.sync_all().unwrap();
+    };
+    let publish = |offset, state, layout| {
+        let mut label = decode_label(&original).unwrap();
+        label.pool_state = state;
+        let sealed = seal_label_with_all_extensions(label, Some(layout), None, None).unwrap();
+        let mut raw = vec![0; POOL_LABEL_SIZE];
+        encode_label_with_all_extensions(&sealed, Some(layout), None, None, &mut raw).unwrap();
+        write(offset, &raw);
+    };
+    let destroy = |zero| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tidefsctl"));
+        cmd.args(["pool", "destroy", NAME, "--confirm-uuid", &uuid, "--json"]);
+        if zero {
+            cmd.arg("--zero-superblock");
+        }
+        cmd.arg("--devices").arg(&path).output().unwrap()
+    };
+    let refuse = |offset, zero, reason| {
+        let before = digest(&path);
+        let output = destroy(zero);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false, "{report}");
+        let error = report["error"].as_str().unwrap();
+        assert!(error.contains(reason), "{report}");
+        assert!(error.contains(&format!("{} at offset {offset}", path.display())), "{report}");
+        assert_eq!(digest(&path), before);
+        assert!(!claim.exists(), "{}", claim.display());
+    };
+    let backup = CAPACITY - POOL_LABEL_SIZE as u64;
+    publish(0, PoolState::Exported, &bad_crc);
+    refuse(0, false, "CRC32C mismatch");
+    write(0, &original);
+    publish(backup, PoolState::Exported, &wrong_size);
+    refuse(backup, true, "device size mismatch");
+    write(backup, &original);
+
+    let zeroed = destroy(true);
+    assert!(zeroed.status.success(), "{zeroed:?}");
+    // Keep the witness, but present a valid terminal label with a bad layout.
+    publish(backup, PoolState::Destroyed, &bad_crc);
+    refuse(backup, true, "CRC32C mismatch");
+    publish(backup, PoolState::Destroyed, &layout);
+    let retried = destroy(true);
+    assert!(retried.status.success(), "{retried:?}");
+    let mut erased = vec![0; POOL_LABEL_SIZE];
+    file.read_exact_at(&mut erased, backup).unwrap();
+    assert!(erased.iter().all(|byte| *byte == 0));
+    assert!(!claim.exists(), "{}", claim.display());
+}
+
+#[test]
+#[ignore = "requires an isolated Linux guest with a writable /run/tidefs"]
 fn offline_status_requires_a_valid_member_roster() {
     let work = tempfile::tempdir().unwrap();
     let name = "cloned-status-roster";
