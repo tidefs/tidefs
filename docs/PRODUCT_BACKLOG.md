@@ -2979,12 +2979,14 @@ another claim and refused a wrong key without changing either image. After
 release, separate reopens verified the hold counts two, one, and zero. The
 mounted recovery test also passed. No power-loss cut was tested offline.
 
-**Taken — snajpagent 841f, read-only admission for offline snapshot hold changes.**
-For `snapshot hold` and `snapshot release` with explicit members, reject a
-missing snapshot, bookmark, or release with no active hold before opening a
-writer. Keep the existing authenticated roster and import claim through
-the edit, and verify refusals without member writes and valid hold counts
-on reopen. Bookmark changes, pruning, and live routing are separate.
+**Offline hold changes check the target before opening a writer.** With
+explicit members, `snapshot hold` and `snapshot release` check the target
+and hold count on the authenticated read-only root under the import claim.
+On Linux, missing targets, bookmarks, and release at zero left both mirror
+members' bytes and modification times unchanged. Valid changes reopened
+with the exact counts. The mounted FUSE control preserved holds through
+owner loss. This does not qualify an offline power-loss cut or change
+bookmark mutations, pruning, or live routing.
 
 **Offline snapshot bookmark changes require exclusive Pool ownership.**
 With explicit devices, bookmark create and delete use the admitted writer
