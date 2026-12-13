@@ -4497,6 +4497,11 @@ Explicit list and hold now refuse that checksum and a declared device size
 that disagrees with the member. The size mismatch also refuses offline without
 acquiring a claim. Valid inventories and the existing hold count are unchanged.
 
+**Taken — session e384, selected member agreement before snapshot routing.**
+Apply the ordinary import checks for committed transaction group, feature
+words, and device class to explicit snapshot members. Keep name-only
+routing and the checks on opened members unchanged.
+
 **Strict exported inspection refuses unused opened members.** Linux
 `dataset list` previously returned a volume row while ignoring a blank
 image. Both `dataset list` and `pool status` now refuse that image before
