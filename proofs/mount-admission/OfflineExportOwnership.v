@@ -60,3 +60,19 @@ Proof. reflexivity. Qed.
 Theorem admitted_missing_members_are_degraded :
   offline_status OfflineAdmin true true true true = Some Degraded.
 Proof. reflexivity. Qed.
+
+(* Discovery can fail before supplying a Pool identity. A failure report
+   never carries health or verification evidence. *)
+Section DiscoveryReport.
+  Context {Identity Evidence : Type}.
+  Definition inspect_devices (found : option Identity)
+      (inspect : Identity -> Identity * option Evidence) :=
+    match found with
+    | Some id => let '(id, report) := inspect id in (Some id, report)
+    | None => (None, None)
+    end.
+
+  Theorem failed_discovery_has_no_identity_or_evidence inspect :
+    inspect_devices None inspect = (None, None).
+  Proof. reflexivity. Qed.
+End DiscoveryReport.

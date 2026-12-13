@@ -1312,38 +1312,24 @@ fn handle_pool_status(pool_name: String, devices: Option<Vec<PathBuf>>, json: bo
         }
     };
 
-    let config = assemble_device_pool_config(&device_paths, "status");
-    ensure_device_pool_name(&pool_name, "status", &config);
+    let config = named_device_pool_config(&device_paths, &pool_name)
+        .unwrap_or_else(|error| exit_offline_status_error(&pool_name, None, json, &error));
     route_live_device_pool_owner_with_format("status", &pool_name, &config, json);
 
     // A read-only owner leaves EXPORTED labels behind while holding its import
     // claim. Report only labels and ranges selected under local import exclusion.
-    let config = match tidefs_pool_import::with_exported_pool_inspection(
+    let admitted = tidefs_pool_import::with_exported_pool_inspection(
         &device_paths,
         std::path::Path::new("/run/tidefs/import"),
         config.pool_uuid,
         Clone::clone,
-    ) {
-        Ok(config) => config,
-        Err(error) => {
-            if json {
-                let out = serde_json::json!({
-                    "ok": false,
-                    "command": "pool",
-                    "operation": "status",
-                    "pool_name": pool_name,
-                    "pool_uuid": hex_guid(&config.pool_uuid),
-                    "source:status": super::classification::StatusSource::UnsupportedOrOffline.label(),
-                    "error": format!("offline Pool status refused: {error}"),
-                });
-                println!("{}", serde_json::to_string_pretty(&out).unwrap());
-            } else {
-                eprintln!("tidefsctl pool status: offline status for '{pool_name}' refused: {error}");
-            }
-            process::exit(1);
-        }
-    };
-    ensure_device_pool_name(&pool_name, "status", &config);
+    )
+    .unwrap_or_else(|error| {
+        exit_offline_status_error(&pool_name, Some(config.pool_uuid), json, &error.to_string())
+    });
+    check_device_pool_name(&pool_name, &admitted)
+        .unwrap_or_else(|error| exit_offline_status_error(&pool_name, None, json, &error));
+    let config = admitted;
     if json {
         let json_out = serde_json::json!({
             "pool_name": config.pool_name,
@@ -1364,38 +1350,64 @@ fn handle_pool_status(pool_name: String, devices: Option<Vec<PathBuf>>, json: bo
     }
 }
 
-fn assemble_device_pool_config(
-    device_paths: &[PathBuf],
-    operation: &str,
-) -> tidefs_pool_scan::PoolConfig {
-    let entries = match tidefs_pool_scan::scan_labels(device_paths) {
-        Ok(entries) => entries,
-        Err(err) => {
-            eprintln!("tidefsctl pool {operation}: label scan failed: {err}");
-            process::exit(1);
-        }
-    };
-    match tidefs_pool_scan::PoolAssembler::assemble(&entries, None) {
-        Ok(config) => config,
-        Err(err) => {
-            eprintln!("tidefsctl pool {operation}: pool assembly failed: {err}");
-            process::exit(1);
-        }
+fn exit_offline_status_error(
+    pool: &str,
+    uuid: Option<[u8; 16]>,
+    json: bool,
+    error: &str,
+) -> ! {
+    if json {
+        let out = serde_json::json!({
+            "ok": false,
+            "command": "pool",
+            "operation": "status",
+            "pool_name": pool,
+            "pool_uuid": uuid.map(|id| hex_guid(&id)),
+            "source:status": super::classification::StatusSource::UnsupportedOrOffline.label(),
+            "error": format!("offline Pool status refused: {error}"),
+        });
+        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+    } else {
+        eprintln!("tidefsctl pool status: offline status for '{pool}' refused: {error}");
     }
+    process::exit(1);
 }
 
-fn ensure_device_pool_name(
+fn discover_device_pool_config(device_paths: &[PathBuf]) -> Result<tidefs_pool_scan::PoolConfig, String> {
+    let entries = tidefs_pool_scan::scan_labels(device_paths)
+        .map_err(|error| format!("label scan failed: {error}"))?;
+    tidefs_pool_scan::PoolAssembler::assemble(&entries, None)
+        .map_err(|error| format!("pool assembly failed: {error}"))
+}
+
+fn named_device_pool_config(
+    device_paths: &[PathBuf],
     pool_name: &str,
-    operation: &str,
-    config: &tidefs_pool_scan::PoolConfig,
-) {
-    if config.pool_name != pool_name {
-        eprintln!(
-            "tidefsctl pool {operation}: devices belong to pool '{}', not '{pool_name}'",
-            config.pool_name
-        );
+) -> Result<tidefs_pool_scan::PoolConfig, String> {
+    let config = discover_device_pool_config(device_paths)?;
+    check_device_pool_name(pool_name, &config)?;
+    Ok(config)
+}
+
+fn assemble_device_pool_config(device_paths: &[PathBuf], operation: &str) -> tidefs_pool_scan::PoolConfig {
+    discover_device_pool_config(device_paths).unwrap_or_else(|error| {
+        eprintln!("tidefsctl pool {operation}: {error}");
         process::exit(1);
+    })
+}
+
+fn check_device_pool_name(pool: &str, config: &tidefs_pool_scan::PoolConfig) -> Result<(), String> {
+    if config.pool_name != pool {
+        return Err(format!("devices belong to pool '{}', not '{pool}'", config.pool_name));
     }
+    Ok(())
+}
+
+fn ensure_device_pool_name(pool: &str, operation: &str, config: &tidefs_pool_scan::PoolConfig) {
+    check_device_pool_name(pool, config).unwrap_or_else(|error| {
+        eprintln!("tidefsctl pool {operation}: {error}");
+        process::exit(1);
+    });
 }
 
 fn route_live_device_pool_owner_with_format(
@@ -1532,8 +1544,9 @@ fn handle_pool_integrity_check(
     }
 
     let device_paths = device_paths.expect("offline integrity inputs were checked above");
-    let config = assemble_device_pool_config(&device_paths, "integrity-check");
-    ensure_device_pool_name(&pool, "integrity-check", &config);
+    let config = named_device_pool_config(&device_paths, &pool).unwrap_or_else(|error| {
+        exit_offline_integrity_error(&pool, device_paths.len(), json, &error)
+    });
     super::live_owner::route_or_refuse_active_for_uuid_with_format_and_args(
         "pool",
         "integrity-check",
