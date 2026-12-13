@@ -2637,12 +2637,14 @@ mod tests {
         let mut fs = new_fs(&dir);
 
         fs.create_snapshot("snap1").expect("snapshot");
+        fs.set_auto_commit(false).unwrap();
 
         let bm = fs
             .create_bookmark("repl-anchor", "snap1")
             .expect("bookmark");
         assert_eq!(bm.name, "repl-anchor");
         assert_eq!(bm.source_snapshot, "snap1");
+        assert_eq!(fs.uncommitted_mutation_count(), 0);
 
         let bookmarks = fs.list_bookmarks();
         assert_eq!(bookmarks.len(), 1);
@@ -2655,6 +2657,7 @@ mod tests {
         // Delete bookmark
         fs.delete_bookmark("repl-anchor").expect("delete bookmark");
         assert!(fs.list_bookmarks().is_empty());
+        assert_eq!(fs.uncommitted_mutation_count(), 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

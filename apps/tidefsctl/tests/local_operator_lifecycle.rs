@@ -10436,6 +10436,14 @@ fn live_snapshot_commands_refuse_two_owners_with_the_same_name() {
         success(list().arg("--devices").arg(&pool.member).output().unwrap())
     };
     let create = || ctl().args(["snapshot", "create", &candidate]).output().unwrap();
+    let bookmark = |operation: &str, name: &str| {
+        let mut command = ctl();
+        command.args(["snapshot", "bookmark", operation, &pool_name, name]);
+        if operation == "create" {
+            command.arg("saved");
+        }
+        command
+    };
     let extract = || {
         let mut command = ctl();
         command.args(["snapshot", "extract", &target, "file"]);
@@ -10456,7 +10464,17 @@ fn live_snapshot_commands_refuse_two_owners_with_the_same_name() {
     };
     assert_ambiguous(list().output().unwrap());
     assert_ambiguous(create());
+    assert_ambiguous(bookmark("create", "anchor").output().unwrap());
     assert_eq!(list_on(&first), first_inventory);
+    assert_eq!(list_on(&second), second_inventory);
+
+    let made = success(bookmark("create", "anchor").arg("--devices").arg(&first.member).output().unwrap());
+    assert!(String::from_utf8_lossy(&made).contains("bookmark 'anchor' created from 'saved'"), "{made:?}");
+    let first_with_bookmark = list_on(&first);
+    assert_ne!(first_with_bookmark, first_inventory);
+    assert_eq!(list_on(&second), second_inventory);
+    assert_ambiguous(bookmark("delete", "anchor").output().unwrap());
+    assert_eq!(list_on(&first), first_with_bookmark);
     assert_eq!(list_on(&second), second_inventory);
     let destination = work.path().join("ambiguous-output");
     for path in [None, Some(destination.as_path())] {
@@ -10491,6 +10509,8 @@ fn live_snapshot_commands_refuse_two_owners_with_the_same_name() {
         verify_stream(&explicit, first_bytes, second_bytes);
     }
     export(&mut first);
+    let exported = String::from_utf8(list_on(&first)).unwrap();
+    assert!(exported.contains("snapshot entry 'anchor' kind=bookmark") && exported.contains("origin='saved'"), "{exported}");
     assert_eq!(success(extract().output().unwrap()), second_bytes);
     assert_eq!(success(list().output().unwrap()), second_inventory);
     success(create());
@@ -10502,7 +10522,33 @@ fn live_snapshot_commands_refuse_two_owners_with_the_same_name() {
         success(send(&unique).output().unwrap());
         verify_stream(&unique, second_bytes, first_bytes);
     }
+    let before_bookmark = success(list().output().unwrap());
+    success(bookmark("create", "anchor").output().unwrap());
+    assert_ne!(success(list().output().unwrap()), before_bookmark);
+    let deleted = success(bookmark("delete", "anchor").output().unwrap());
+    assert!(String::from_utf8_lossy(&deleted).contains("bookmark 'anchor' deleted"), "{deleted:?}");
+    assert_eq!(success(list().output().unwrap()), before_bookmark);
     export(&mut second);
+
+    second.mount_again(&["--read-only"]);
+    for operation in ["create", "delete"] {
+        let refused = bookmark(operation, "anchor").output().unwrap();
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("read-only"), "{refused:?}");
+    }
+    assert_eq!(success(list().output().unwrap()), before_bookmark);
+    export(&mut second);
+
+    let imported = json(ctl().args(["pool", "import", &pool_name, "--no-mount", "--devices"]).arg(&second.member));
+    assert!(imported["mountpoint"].is_null(), "{imported}");
+    for operation in ["create", "delete"] {
+        let refused = bookmark(operation, "anchor").output().unwrap();
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("'root' is not mounted"), "{refused:?}");
+    }
+    second.export();
 }
 
 #[test]

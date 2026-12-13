@@ -5795,6 +5795,19 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_bookmark_wire_commands_decode_to_typed_routes() {
+        for (command, operation) in [
+            (LivePoolAdminCommand::SnapshotBookmarkCreate, "bookmark create"),
+            (LivePoolAdminCommand::SnapshotBookmarkDelete, "bookmark delete"),
+        ] {
+            assert_eq!(LivePoolAdminCommand::from_parts("snapshot", operation).unwrap(), command);
+            let request = LivePoolAdminRequest::new(command, "tank");
+            let wire = serde_json::to_string(&request).unwrap();
+            assert_eq!(decode_live_pool_admin_request(&wire).unwrap().command, command);
+        }
+    }
+
+    #[test]
     fn device_status_wire_command_decodes_to_typed_route() {
         let request = decode_live_pool_admin_request(
             r#"{"version":1,"command":"device_status","pool":"tank","pool_uuid":null,"output":"machine_json","args":{}}"#,
