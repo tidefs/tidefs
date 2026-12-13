@@ -5738,7 +5738,7 @@ fn offline_snapshot_prune_requires_exclusive_admission() {
 }
 
 #[test]
-fn offline_pool_checks_report_early_refusals_as_json() {
+fn explicit_pool_commands_report_early_refusals_as_json() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "discovery-refusal");
     assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
@@ -5761,10 +5761,15 @@ fn offline_pool_checks_report_early_refusals_as_json() {
         for (operation, result, name_key) in [
             ("status", "ok", "pool_name"),
             ("integrity-check", "pass", "pool"),
+            ("import", "ok", "pool_name"),
         ] {
             let request = || {
                 let mut cmd = ctl();
-                cmd.args(["pool", operation, name, "--devices"]).arg(device);
+                cmd.args(["pool", operation, name]);
+                if operation == "import" {
+                    cmd.arg("--no-mount");
+                }
+                cmd.arg("--devices").arg(device);
                 cmd
             };
             let output = request().arg("--json").output().unwrap();
@@ -5773,6 +5778,10 @@ fn offline_pool_checks_report_early_refusals_as_json() {
             let report: Value = serde_json::from_slice(&output.stdout).expect("JSON refusal");
             assert_eq!(report[result], false, "{report}");
             assert_eq!(report[name_key], name, "{report}");
+            if operation == "import" {
+                assert_eq!(report["command"], "pool import", "{report}");
+                assert!(report.get("pid").is_none(), "{report}");
+            }
             assert!(report["pool_uuid"].is_null(), "{report}");
             assert!(report["error"].as_str().unwrap().contains(detail), "{report}");
             assert!(report.get("state").is_none() && report.get("health").is_none(), "{report}");
