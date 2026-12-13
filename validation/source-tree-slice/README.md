@@ -30,8 +30,11 @@ explicitly sync it. All six runs verified 5,198 paths, 4,835 files, and
 
 The three alternating pairs ran untraced on the same Linux
 `6.8.0-147-generic` host, with two fresh preallocated 1 GiB loop members
-per mirror. TideFS used the installed default Strict FUSE path with
-`noatime`. OpenZFS `2.2.2-0ubuntu9.5` used standard sync with compression,
+per mirror. TideFS used the default buffered FUSE profile with `noatime`
+and without `--writeback-cache`. The private `/run/tidefs` mount differed
+from `/run`, so the owner logged `EXDEV` and disabled its own read-cache
+retention in all six TideFS imports. The read timings apply to that setup.
+OpenZFS `2.2.2-0ubuntu9.5` used standard sync with compression,
 deduplication, and atime updates off. Both used the same `tar -xpf` checker,
 then explicitly synced every file and each directory, including the root,
 in postorder for directories. The reopened TideFS mount was read-only;
