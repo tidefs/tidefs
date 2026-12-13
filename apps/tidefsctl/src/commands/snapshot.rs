@@ -8,7 +8,7 @@
 
 #[cfg(feature = "remote-snapshot")]
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
 
 use clap::{Args, Subcommand};
@@ -2965,6 +2965,18 @@ fn handle_export(args: SnapshotExportArgs) {
     }
 }
 
+fn live_snapshot_output_arg(output: Option<&Path>) -> Result<LivePoolAdminArg, String> {
+    let Some(output) = output else {
+        return Ok(LivePoolAdminArg::Null);
+    };
+    // The local owner need not share the caller's working directory. Do not
+    // canonicalize: the output may not exist, and symlinks keep their meaning.
+    let path = std::path::absolute(output)
+        .map_err(|error| format!("resolve output {}: {error}", output.display()))?;
+    let path = path.to_str().ok_or("live snapshot output path must be valid UTF-8")?;
+    Ok(LivePoolAdminArg::String(path.to_owned()))
+}
+
 fn handle_extract(args: SnapshotExtractArgs) {
     let _guard = super::authz::require_local_only("snapshot extract");
     let (pool_name, snapshot_name) = match args.snapshot_name.split_once('@') {
@@ -2990,6 +3002,8 @@ fn handle_extract(args: SnapshotExtractArgs) {
         }
     };
 
+    let output = live_snapshot_output_arg(args.output.as_deref())
+        .unwrap_or_else(|error| volume_snapshot_exit("extract", error, false));
     super::live_owner::route_with_args(
         "snapshot",
         "extract",
@@ -2999,28 +3013,16 @@ fn handle_extract(args: SnapshotExtractArgs) {
                 "snapshot_name",
                 LivePoolAdminArg::String(snapshot_name.clone()),
             ),
-            ("file_path", LivePoolAdminArg::String(file_path.clone())),
-            (
-                "output",
-                super::live_owner::live_admin_optional_string(
-                    args.output.as_ref().map(|path| path.display().to_string()),
-                ),
-            ),
+            ("file_path", LivePoolAdminArg::String(file_path)),
+            ("output", output),
         ]),
     );
 }
 
 #[cfg(feature = "replication-io")]
-fn handle_send(args: SnapshotSendArgs) {
-    let _guard = super::authz::require_local_only("snapshot send");
-
-    let live_args = super::live_owner::live_admin_args([
-        (
-            "output",
-            super::live_owner::live_admin_optional_string(
-                args.output.as_ref().map(|path| path.display().to_string()),
-            ),
-        ),
+fn snapshot_send_live_args(args: &SnapshotSendArgs) -> Result<LivePoolAdminArgs, String> {
+    Ok(super::live_owner::live_admin_args([
+        ("output", live_snapshot_output_arg(args.output.as_deref())?),
         #[cfg(feature = "remote-snapshot")]
         (
             "target_addr",
@@ -3052,10 +3054,18 @@ fn handle_send(args: SnapshotSendArgs) {
             "dataset_id",
             super::live_owner::live_admin_optional_string(args.dataset_id.clone()),
         ),
-    ]);
+    ]))
+}
+
+#[cfg(feature = "replication-io")]
+fn handle_send(args: SnapshotSendArgs) {
+    let _guard = super::authz::require_local_only("snapshot send");
+
     let encoded = if let (Some(pool), Some(devices)) = (args.pool.as_deref(), args.devices.as_deref()) {
-        encode_exported_pool_send(&args, pool, devices, live_args)
+        encode_exported_pool_send(&args, pool, devices)
     } else {
+        let live_args = snapshot_send_live_args(&args)
+            .unwrap_or_else(|error| volume_snapshot_exit("send", error, false));
         let mut fs = open_filesystem_with_live_args(
             args.backing_dir.as_ref(),
             args.pool.as_deref(),
@@ -3146,16 +3156,17 @@ fn encode_exported_pool_send(
     args: &SnapshotSendArgs,
     pool: &str,
     devices: &[PathBuf],
-    live_args: LivePoolAdminArgs,
 ) -> Result<Vec<u8>, String> {
     let config = scan_device_pool_config(pool, devices, "send");
-    super::live_owner::route_or_refuse_active_for_uuid_with_args(
+    super::live_owner::route_or_refuse_active_for_uuid_with_lazy_args(
         "snapshot",
         "send",
         pool,
         config.pool_uuid,
         config.state == tidefs_types_pool_label_core::PoolState::Active,
-        live_args.clone(),
+        false,
+        || snapshot_send_live_args(args)
+            .unwrap_or_else(|error| volume_snapshot_exit("send", error, false)),
     );
     let metadata_dir = super::offline_pool::metadata_dir("snapshot", "send", &config.pool_uuid);
     let options = StoreOptions::default();
@@ -3179,7 +3190,7 @@ fn encode_exported_pool_send(
         Ok(result) => result,
         Err(tidefs_pool_import::ImportError::AlreadyImported { pool_uuid }) => {
             super::live_owner::route_imported_with_format_and_args(
-                "snapshot", "send", pool, pool_uuid, false, live_args,
+                "snapshot", "send", pool, pool_uuid, false, snapshot_send_live_args(args)?,
             )
         }
         Err(error) => Err(format!("offline Pool inspection refused: {error}")),

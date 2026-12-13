@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool.
+From Stdlib Require Import Bool List.
 
 (* The requested path is separate from the privately staged file. Commit
    checks the destination again after writing and syncing; a successful
@@ -46,3 +46,17 @@ Theorem mounted_send_requires_encoded_bytes_and_released_locks encoded borrowed 
   send_on_mount encoded borrowed locked synced Vacant = Complete ->
   encoded = true /\ borrowed = false /\ locked = false /\ synced = true.
 Proof. destruct encoded, borrowed, locked, synced; cbn; intuition discriminate. Qed.
+
+(* Model path components before filesystem lookup, without interpreting
+   symlinks or requiring the final entry to exist. *)
+Inductive output_path := Relative (parts : list nat) | Absolute (parts : list nat).
+
+Definition anchor_output caller path :=
+  match path with Relative parts => Absolute (caller ++ parts) | Absolute _ => path end.
+
+Definition resolve_output cwd path :=
+  match path with Relative parts => cwd ++ parts | Absolute parts => parts end.
+
+Theorem live_output_preserves_caller_lookup caller owner path :
+  resolve_output owner (anchor_output caller path) = resolve_output caller path.
+Proof. destruct path; reflexivity. Qed.

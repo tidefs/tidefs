@@ -269,8 +269,25 @@ pub(crate) fn route_or_refuse_active_for_uuid_with_format_and_args(
     json: bool,
     args: LivePoolAdminArgs,
 ) {
+    route_or_refuse_active_for_uuid_with_lazy_args(
+        command, operation, pool, pool_uuid, active_label, json, || args,
+    );
+}
+
+/// Construct live-only arguments only when a live owner will be called.
+pub(crate) fn route_or_refuse_active_for_uuid_with_lazy_args(
+    command: &str,
+    operation: &str,
+    pool: &str,
+    pool_uuid: [u8; 16],
+    active_label: bool,
+    json: bool,
+    args: impl FnOnce() -> LivePoolAdminArgs,
+) {
     let root = pool_runtime_root();
-    route_reachable_owner_for_uuid_with_format_and_args(command, operation, pool, pool_uuid, json, args);
+    if owner_interface_reachable_for_uuid_at(&root, pool, &pool_uuid) {
+        route_imported_with_format_and_args(command, operation, pool, pool_uuid, json, args());
+    }
     if owner_record_cached_for_uuid_at(&root, pool, &pool_uuid) {
         refuse_cached_without_owner(command, operation, pool, Some(pool_uuid), json);
     }
