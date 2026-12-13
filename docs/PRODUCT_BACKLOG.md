@@ -3365,7 +3365,7 @@ unknown. Keep this separate from clustered handback.
 
 | Operator journey | Installed evidence | What still blocks acceptance |
 | --- | --- | --- |
-| Installation and administration | [Offline `9ea4042b`](../validation/offline-transfer/README.md#same-build-local-gates-and-live-block-credential-expiry) checked the signed bundle, all 28 closure paths, eight invalid bundles, and three local recovery gates. [Device lifecycle](#installed-loop-replacement-refusal-and-recovery) and [export during scrub](#independent-offline-operator-recovery-e44f08ca) passed on earlier installed builds. | An [earlier ublk corruption shutdown timeout](../validation/offline-transfer/README.md#offline-verified-dad3def9) did not recur in [the focused and verify-to-corrupt replays](../validation/offline-transfer/README.md#corruption-shutdown-repeat); the cause is unknown. Repeat administration on the accepted revision and authenticate the artifact with the release signer. The offline exercise used a disposable key. |
+| Installation and administration | [Offline `9ea4042b`](../validation/offline-transfer/README.md#same-build-local-gates-and-live-block-credential-expiry) checked the signed bundle, all 28 closure paths, eight invalid bundles, and three local recovery gates. The same CLI [refused a replaced mount without detaching siblings](#installed-replaced-mount-and-dataset-identity). [Device lifecycle](#installed-loop-replacement-refusal-and-recovery) and [export during scrub](#independent-offline-operator-recovery-e44f08ca) passed on earlier installed builds. | An [earlier ublk corruption shutdown timeout](../validation/offline-transfer/README.md#offline-verified-dad3def9) did not recur in [the focused and verify-to-corrupt replays](../validation/offline-transfer/README.md#corruption-shutdown-repeat); the cause is unknown. Repeat administration on the accepted revision and authenticate the artifact with the release signer. The offline exercise used a disposable key. |
 | Local mounted filesystem | [Named remount](#installed-named-filesystem-lifecycle), [quota and read-only recovery](#installed-local-quota-readonly-and-release), and [truncate and offline rollback](#installed-nonzero-truncate-and-refill-repeat) passed on their named builds. [Offline `50bbd0af`](../validation/power-cut/README.md#staged-pressure-on-offline-50bbd0af) passed both sync orders after no-write catalog refusals; [offline `5a234a43`](../validation/ordinary-native-vfs/README.md#offline-package-with-native-frontier-retention) fenced both native damage cases. | [Strict and Writeback singleton refill](#independent-offline-refill-after-carry) stopped in pass two on `729a2ecd`. [Native `generic/001`](#native-frontier-timed-generic001) passed in 119.30 s versus 19.01 s for ext4 RAID1 (limit 1.25×; not the required medians). The [fixed archive slice on `9ea3b7418`](../validation/source-tree-slice/README.md#signed-default-mirror-versus-openzfs) recovered exact contents, but took 18.69× as long as OpenZFS through explicit sync and missed the spread bound. |
 | Local block volume | [Signed `203c97263`](../validation/power-cut/README.md#cold-reopen-after-a-refused-file-or-volume-overwrite) recovered and rolled back exactly after a 64 MiB mixed mirror refused an overwrite. [Queue refusal and reuse](#installed-queue-refusal-and-named-volume-space-reuse) and [selector, live, and snapshot recovery](#repeated-cold-rxe-and-selector-recovery-on-one-installed-build) passed on their named builds. [Offline `dc725333`](../validation/offline-transfer/README.md#offline-verified-dc725333) passed named ublk and native block recovery. [Offline `5466ee2c`](../validation/standalone-volume-read-progress/README.md#installed-flush-map-walk-5466ee2c) verified bounded sibling progress, guarded waits, and same-descriptor repair. | The [stable stock-kernel mirror comparison](../validation/sustained-mirror-zvol/README.md#sustained-stock-linux-70-result-on-9aee41c3) recovered every acknowledged window on `9aee41c3`, but reached 49.41% of OpenZFS throughput at 1.97× p95. [Installed warm reads](#installed-standalone-warm-block-read-gap) also missed parity. The [compact-prefix experiment](../validation/sustained-mirror-zvol/README.md#compact-selected-overwrite-trial) was not shipped and did not close the gap. |
 | Clustered mounted filesystem | [Signed `203c97263`](../validation/clustered-filesystem/README.md#sync-a-pending-overwrite-during-election) recovered pending sync across election and minority on the original descriptor. [Four-carrier recovery on `b278c297`](#installed-four-carrier-recovery-cases) refused minority I/O and recovered exact edits. [Offline `dc725333`](../validation/clustered-filesystem/README.md#election-sync-on-offline-verified-dc725333) repeated first sync across a prompt election. [Offline `5466ee2c`](../validation/clustered-filesystem/README.md#late-observation-on-offline-5466ee2c) passed two late-observation trials and one first-write election trial. | [First overwrite can still fail on a split vote](../validation/clustered-filesystem/README.md#recovery-after-a-split-vote); recovery on the same descriptor does not make the failed call a pass. Repeat capacity, replay, and fencing on the accepted revision. The [overwrite diagnostic](#clustered-fuse-overwrite-openzfs-reference) does not qualify performance at equivalent durability and topology. |
@@ -6437,6 +6437,26 @@ detached. Export now names the replacement before detaching anything. The
 tmpfs contents stayed intact, and removing it let the same owner export and
 both datasets reopen read-only with exact contents. This does not exclude
 mount changes after preflight or between the final check and unmount.
+
+<a id="installed-replaced-mount-and-dataset-identity"></a>
+
+The signed default CLI from `tidefs/tidefs@9ea4042b3b78a26ec1f618e04b3577c7200bf7ff`
+repeated the path replacement case on Linux `6.8.0-147-generic`. The
+refusal named the replacement and left the three mount IDs, tmpfs contents,
+sibling file, and owner PID unchanged. After removing the replacement,
+the same owner exported. A fresh read-only owner recovered both files
+exactly. In a separate run, the same CLI preserved an open file across a
+refused forced destroy and gave a named filesystem and volume distinct IDs
+across three incarnations each, including after a fresh import. The volume
+case checks catalog identity, not mounted block data. Rocq checked mount
+preflight and fresh identity separately from these runtime tests.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Installed administration run | `d375b19e1712872139dbadb1741562ac775d7edf08762293be02f2152f42c436` |
+| Mount replacement and exact reopen | `fabae28c9d321e668d5e75b96c140577ef351a02f7b8cae4f304743556252492` |
+| Named dataset identity | `b89637d07bade4663158fa80751e8f6ced63129faa30b814beffe4ede656cb79` |
+| Rocq recheck | `b196f55f4228a473e7d3286150eea5dd452511f7ad1e2e29d61d21610edf5dbe` |
 
 ### Installed named filesystem lifecycle
 
