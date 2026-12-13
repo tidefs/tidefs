@@ -459,6 +459,36 @@ Release CLI from `tidefs/tidefs@a40be3fd4` on Linux
 `7.0.0-44-generic` in KVM. CLI SHA-256: `80410bb5853d88d9b650adbf693103480b3a658b61af2900ad07350d7129cab2`.
 Cut and recovery log SHA-256: `d9f3b49ed0bc1b07c678494c2a794016bf8f3367a7fa96347a5133dfeb5b09ec`.
 
+### Retry after one member selects the replacement receipt
+
+If only one member selected the exact canonical replacement receipt, the
+rebuild now verifies the selected receipt, its parent and both root
+payloads, then publishes that receipt on the lagging member only. It does
+not change the restored root. Without exact receipts and matching roots
+it does not finish the split publication. Topology is still committed by
+the existing rebuild completion step.
+
+The original CLI (`tidefs/tidefs@a40be3fd4`) imported the survivor
+read-only but could not finish: it verified 175 of 176 objects and did
+not commit the replacement topology. The fixed release CLI
+(`tidefs/tidefs@6c102e011`) passed both orders on Linux
+`7.0.0-44-generic` in KVM. The host killed QEMU at the first replacement
+selector readback. It checked the raw selector pages: with the left
+survivor, only the survivor selected (generation 39, birth 447); with the
+right survivor, only the candidate selected (generation 1, birth 4).
+Both retry boots used the original candidate and no original mate.
+Each fresh boot verified the entire 64 MiB prior live volume and its
+separate 64 MiB snapshot. Eight focused Store tests passed.
+`MissingRebuildRead.v` checked the decision under authenticated Store
+observations. This test did not change normal write durability or
+measure throughput.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Release CLI | `227fafe13e5971206a6b431b8677ecb0c19ea111eca22064545c355364302f6b` |
+| Cut and focused Store test log | `4df0029f214b1362605373a2d199f9313867fb4f7deae9c19de1aec73f293617` |
+| Rocq check log | `e78c32afd60b7c117994d8a20e584f16a61dedfebe87e718e656dbd5bd1d725e` |
+
 ### One missing member and one erased selector after mixed syncs
 
 **Both intact controls and all four damaged survivors passed.** The

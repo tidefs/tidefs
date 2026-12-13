@@ -614,10 +614,10 @@ evidence that it used combined file preparation.
     interrupted each rebuild after restoring the survivor's prior root.
     Both rebuilt on the original candidate after retry and cold-checked
     the old live volume and snapshot without exposing the unselected write.
-    **Taken — session 926a, interrupted replacement receipt selection.**
-    Cut the rebuild with only one member selecting the canonical
-    replacement receipt. Retry with the same candidate, without the
-    original mate. Keep this cut distinct from a healthy mirror write.
+    A [split replacement receipt](../validation/power-cut/README.md#retry-after-one-member-selects-the-replacement-receipt)
+    exposed another rebuild refusal that is now fixed. Both selection
+    orders resumed with the same candidate and cold-checked the prior
+    volume and snapshot without the original mate.
   - **Compact selected overwrite trial did not qualify.** The [real ublk
     experiment](../validation/sustained-mirror-zvol/README.md#compact-selected-overwrite-trial)
     used the ordinary two-stage mirror publisher and delayed map updates.
