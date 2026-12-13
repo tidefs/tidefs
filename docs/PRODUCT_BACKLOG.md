@@ -8102,6 +8102,12 @@ long sibling entries. The native single-link `fsync` control passed.
 Evidence: `m3-signed-pending-alias.0KG00r`, SHA-256
 `84368f7904ee21ac5ebf12b5e6507c0a83ee4a7488b386f8e68d05385e556e56`.
 
+**Taken — session b851, expanded M2 checks on the signed pending-alias package.**
+Use the exact signed `tidefs/tidefs@149c5fa8f` closure and its locked
+source inputs to repeat emulated NVMe, ordinary FUSE and ublk recovery,
+early replacement cuts, and the software-to-circuit correspondence.
+This run excludes physical power loss and on-board FPGA acceptance.
+
 **Signed install passes native alias unlink with an acknowledged overwrite.**
 The exact `tidefs/tidefs@149c5fa8f` package installed all 28 closure
 paths into an empty disconnected receiver and rejected eight invalid
