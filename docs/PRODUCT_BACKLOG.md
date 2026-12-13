@@ -9746,12 +9746,30 @@ dump. Guest `m3-signed-native-rollover-quiet.ZzoFja` manifest SHA-256
 These checks cover reported write errors and VM cuts, not failed barriers,
 physical power cuts, or sustained native performance.
 
-**Taken — session b851, failed lower flush in ordinary native publication.**
-Use the installed singleton to fail its prepare and activation flushes
-individually. Trace the exact failed lower request, compare all three
-on-media choices and cold-read the elected root. A failed barrier may
-have persisted the transaction; it must not acknowledge or leave the
-live writer usable. This is separate from ongoing userspace writeback.
+**Ordinary native publication does not acknowledge a failed lower flush.**
+The installed QA-signed `tidefs/tidefs@6cb846466` package passed 32 VM
+boots covering positive controls and isolated reservation, prepare, and
+activation flush failures for a native block write and a native VFS rename.
+The QEMU fault filter matched only flush I/O; after each fault the lower
+virtio request reported an error, the caller got `EIO`, and another mutation
+was rejected. Native block also rejected subsequent reads on the live device.
+The host killed QEMU only after checking caller completion.
+
+| Failed flush | Normal, normal, witness generations | Cold result |
+| --- | --- | --- |
+| Reservation | 269, 269, 269 | Exact old |
+| Prepare | 269, 269, 270 | Exact old |
+| Activation | 270, 270, 270 | Exact new |
+
+Cold native block and ublk agreed on bytes and holes. Native VFS and FUSE
+agreed on the two names, sentinels, and 128 unrelated files; the sibling
+block volume stayed unchanged. Cold native reads did not change the image.
+The activation writes had reached the image despite the failed flush.
+These are reported-error and VM-loss cases, not controller-cache power loss.
+Guest `m3-signed-native-flush.UEgTVO` (block) and
+`m3-signed-native-vfs-flush.awKRh5` (VFS) have evidence-manifest SHA-256
+`205acfd3214a2f8d769a77eaedabf1a1a7454233e78e4b3cf442b4fd582a291d` and
+`fd297a6c063a6606a00bb10b2c7fb5be1dc9fc5150224108be5b7da5e2828baa`.
 
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
