@@ -623,6 +623,12 @@ evidence that it used combined file preparation.
     one second. Both members reopened with exact live bytes after the VM
     cut. Do not tune the rare fallback as the parity fix or remove a
     durability stage without equivalent recovery evidence.
+  - **Taken — session 926a, adjacent normal selector write on serial ublk mirror.**
+    Compare one contiguous normal-selector write against the existing two
+    small writes on the ordinary raw mirror. Keep the durable witness,
+    both ordered stages, separate copy verification and survivor rules.
+    Test matched stock and OpenZFS; do not land a slower or unqualified
+    publisher. Excludes singleton and mounted writeback changes.
 - **Bound metadata per edit.** Follow [one rename through publication](design/bounded-metadata-publication.md).
   1. **Volume rename refuses invalid derived names before publication.**
      `tidefs/tidefs@6d0657f8` checks every destination before deleting any
