@@ -847,6 +847,59 @@ the change if either mount misses readiness, if checks move into first I/O
 or export, or if the [matched workload](../../validation/sustained-mirror-zvol/README.md#file-and-volume-on-one-mirror)
 shows no repeatable end-to-end gain.
 
+#### Hand off the two preflight Stores together
+
+**Proposed first boundary.** Leave the access probe and label activation
+alone. At `32a0cd1a4` the [Pool](../../crates/tidefs-local-object-store/src/pool/mod.rs)
+already avoids a second writable scan on an admitted plain singleton.
+For a held raw mirror, `open_single_device_preflight_existing` duplicates
+each admitted file handle. The Pool checks both Stores, the reservation
+markers and the placement inventory, drops the Stores and repeats those
+checks on the original handles. It rejects a changed ceiling. Do not just
+extend the singleton exception: the mirror can have a split reservation.
+
+On the [re-exported pair](../../validation/sustained-mirror-zvol/README.md#three-receipt-scans-dominate-owner-open),
+the second writable build and receipt check took `1.573 + 4.153` seconds
+out of 18.814. That is work to investigate, not predicted savings. Removing
+one build still leaves the first build's peak memory and the separate probe.
+
+1. Try only a complete, unlocked, untransformed two-copy raw pair under
+   one uninterrupted local import claim. Keep the current paths for other
+   modes, path opens, pending membership changes and recovery in progress.
+   Construct the pair once in private, without write authority. Preserve
+   the original member order and the full preflight, including errors.
+2. Move the verified state, not just a successful return code. In
+   [Store replay](../../crates/tidefs-local-object-store/src/store.rs),
+   `open_block_device_file` builds the selected index, history, omissions,
+   retired births, append position, sequence bounds, reclaim queues and
+   snapshot pins. Keep them together with the handles. Separate writable
+   options from this state: preflight disables torn-tail repair. Do not
+   flip a read-only flag on a Store that can still have other users.
+3. Before consuming the pair, account for every input on **both** members.
+   Include capacity, format identity, spans, selected receipt locations,
+   the end of the scanned log and every input used to reconstruct state.
+   Keep fresh selector and marker reads. Rereading a marker through an old
+   index cannot discover an appended successor. Treat an unproved range
+   as needing fresh validation. Exclusive custody excludes a competing
+   writer, not a new media error. If the required second read can fail
+   independently, retain it. On incomplete coverage use ordinary writable
+   replay. Never retry away an observed error or a change of authority.
+4. Hand off only a uniform, unchanged reservation. For an interrupted
+   reservation keep the original two-pass comparison and lower receipt
+   limit. Check deletion authority before completing the missing marker.
+   Leave mutation guards, canonical root recovery, access recheck and
+   service admission with the existing owner. Drop both private Stores
+   before a fallback rebuild. Never keep two full pairs to compare them.
+
+[`Handoff.coverage_exact`](../../proofs/local-root/MountedProbeReuse.v)
+checks when the complete replay inputs must agree: each required input is
+stable or freshly compared, assuming independent changes elsewhere. One
+uncovered input can turn unreadable without changing either marker.
+`same_continuation` assumes the same replay and subsequent checks. Neither
+theorem establishes media stability or that Rust captures all dependencies.
+If the platform cannot establish them cheaply, keep both passes and reduce
+per-pass memory. Do not add a persistent trust bit or a cross-host cache.
+
 ## Demonstrate an advantage
 
 The intended savings are fewer verified bytes per small read, fewer copied
