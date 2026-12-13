@@ -3393,6 +3393,10 @@ a mismatch between the layout and label capacities. Both label copies stay
 unchanged, and the original member still reuses the same owner and reads
 its synced data.
 
+**Taken — snajpagent bb61, committed transaction group before background Pool import reuse.**
+Refuse explicit members whose selected labels disagree on the committed
+transaction group. Check a stale member against a live mirrored Pool on Linux.
+
 **Background Pool import honors `--no-mount` when reusing an owner.**
 On Linux, this request previously returned success while the root was
 mounted. The CLI now preserves the option by name and with explicit devices.
