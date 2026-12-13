@@ -9758,18 +9758,21 @@ candidate, it waited. The block flush did not reply early. Direct reads and
 reopen verified the discarded leaf, untouched leaf, and new write. Live
 predecessor, capacity, and ordered publication checks remain in force.
 
-**Taken — complete the mounted singleton two-path FLUSH walk (snajpagent).**
-Hold the second bottom node at 4 PiB and 1 EiB. Preserve the existing
-preparation credits, guarded capture limit, and live publication checks.
-Check FUSE progress, no early FLUSH reply, and byte-exact reopen.
+**Mounted singleton ublk FLUSH verifies both paths at every supported split.**
+On Linux, unrelated FUSE sync completed while the second bottom node was
+held at both the 4 PiB and 1 EiB splits. The eight-descendant baseline
+waited, and the three-path control still waits. A short read at the deepest
+split forced a guarded reread. No held FLUSH replied early, and both
+carriers reopened byte-for-byte. Preparation credits, the guarded capture
+limit, and live publication checks are unchanged.
 
 **Mounted singleton ublk FLUSH uses the existing eight-descendant bound outside the Pool lock.**
 On Linux, unrelated FUSE sync completed while the second bottom node was
 held during FLUSH at the 64 GiB and 16 TiB splits. The six-descendant
-baseline waited at both splits. The 4 PiB and three-path controls still
-waited. Neither FLUSH replied early, and both carriers reopened
-byte-for-byte. Preparation credits, live revalidation, and the selecting
-barrier are unchanged.
+baseline waited at both splits. The 4 PiB and three-path controls waited
+on the eight-descendant build. Neither FLUSH replied early, and both
+carriers reopened byte-for-byte. Preparation credits, live revalidation,
+and the selecting barrier are unchanged.
 
 **Mounted singleton ublk FLUSH can verify six descendants without the Pool lock.**
 On Linux, unrelated FUSE sync finished while the second bottom node was
