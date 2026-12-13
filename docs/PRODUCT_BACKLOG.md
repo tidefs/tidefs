@@ -3552,10 +3552,13 @@ filesystem was added, missing and wrong keys still refused, and the correct
 key returned the property. Volume property commands and the setter are
 unchanged.
 
-**Taken — snajpagent 065d, offline Pool properties with only named filesystems.**
-`pool get` and `pool list-props` should report the authenticated exported
-Pool without initializing a default filesystem. Verify wrong-key and
-held-claim refusal. Leave rooted Pools, block-only Pools and writes alone.
+**Offline Pool property reads work when only named filesystems exist.**
+On Linux, `pool get` and `pool list-props` returned properties from an
+exported Pool with two authenticated named filesystems and no default
+`root`. A missing key, a wrong key, or a held import claim returned no
+properties. When a later named filesystem failed authentication, neither
+command returned a partial report. Reads and refusals preserved member
+bytes and modification time. Rooted and block-only checks still pass.
 
 **Offline Pool property reads respect the import claim.** The previous
 `pool get --devices` could return a value while another process held the
