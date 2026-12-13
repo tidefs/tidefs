@@ -22639,9 +22639,17 @@ grant returns and a fresh FUSE reopen. The small fixture does not qualify
 mixed working-set performance or a cluster-wide limit. The runtime remains
 on `experiment/shared-fuse-peer-ram-slot`.
 
-**Taken — Pool cache delivery:** measure the fixed half-slot experiment
-with the same FUSE and direct ublk requests on both sides of the reduced
-FUSE dataset limit. Keep the product runtime and scan policy unchanged.
+**Measured — a fixed half-slot can trade file hits for block hits.**
+The same binary ran three Linux FUSE and ublk/RXE trials per setting
+([reproducer at `tidefs/tidefs@e792d841a`](https://github.com/tidefs/tidefs/blob/e792d841a/validation/clustered-ublk-cut/README.md#compare-mixed-file-and-block-working-sets)).
+The 6 MiB file rotation retained every measured hit in both settings.
+The 14 MiB rotation went from 896 hits in 896 reads to zero, and median
+FUSE read p95 rose from 0.309 to 0.907 ms. Block read p95 fell from
+199.130 to 10.993 ms, cutting the elapsed time for both consumers from
+2.447 to 0.918 seconds in that batch. Both settings preserved exact bytes
+and checked committed grant return. Do not select the split from combined
+time alone. This is a repeat-block diagnostic, not release qualification
+or an OpenZFS and Ceph comparison. No runtime change landed.
 
 Managed Linux clustered block readers can share the
 [host RAM policy](../validation/mounted-ram-admission/README.md) with local
