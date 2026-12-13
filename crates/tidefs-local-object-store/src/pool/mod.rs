@@ -4906,6 +4906,7 @@ fn select_highest_complete_pool_topology(
 pub struct RawNamedRetirement<'pool> {
     pool: &'pool mut Pool,
     canonical: crate::store::RawPoolCheckpointProjection,
+    append_demand: Option<u64>,
     older_replacements: [BTreeMap<u64, DeadObjectReplacementReceipt>; 2],
 }
 
@@ -4922,7 +4923,7 @@ impl RawNamedRetirement<'_> {
     ) -> std::result::Result<(u64, Vec<ObjectKey>), E> {
         if self.pool.has_single_raw_checkpoint_inventory() {
             self.pool.select_raw_checkpoint_retirement(
-                Some(self.canonical), named, latest, files, permits_file_payload, verify_pack_ranges,
+                Some(self.canonical), named, latest, files, permits_file_payload, verify_pack_ranges, self.append_demand,
             )
         } else {
             // The mirror does not remove older births of the mutable legacy
@@ -18578,6 +18579,14 @@ impl Pool {
         Some([member(0)?, member(1)?])
     }
 
+    fn raw_member_checkpoint_demand(&self, index: usize, demand: u64) -> Result<Option<u64>> {
+        let receipt = self.placement_receipt_record_bytes()?;
+        let marker = if self.next_placement_receipt_generation > self.reserved_placement_receipt_generation_through {
+            self.devices[index].store().receipt_generation_append_cost(RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64)
+        } else { 0 };
+        Ok(demand.checked_add(receipt).and_then(|n| n.checked_add(marker)))
+    }
+
     /// Reopen append space for a refused claim. This nominates no semantic
     /// retirements and grants no admission: the caller must retry the claim.
     pub fn make_raw_grant_append_room(&mut self, demand: u64) -> Result<bool> {
@@ -18588,17 +18597,10 @@ impl Pool {
         {
             return Ok(false);
         }
-        let receipt = self.placement_receipt_record_bytes()?;
-        let extends = self.next_placement_receipt_generation > self.reserved_placement_receipt_generation_through;
         let key = blake3::derive_key("TideFS grant append demand v1", &demand.to_le_bytes());
-        for device in &mut self.devices {
-            let store = device.store_mut();
-            let marker = if extends {
-                store.receipt_generation_append_cost(RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64)
-            } else { 0 };
-            let Some(bytes) = demand.checked_add(receipt).and_then(|n| n.checked_add(marker)) else {
-                return Ok(false);
-            };
+        for index in 0..self.devices.len() {
+            let Some(bytes) = self.raw_member_checkpoint_demand(index, demand)? else { return Ok(false); };
+            let store = self.devices[index].store_mut();
             let Some((capacity, left)) = store.pool_member_append_capacity() else { return Ok(false) };
             if data_append_credit(capacity, left) >= bytes { continue; }
             // A member's physical checkpoint is independent. A stopped pair
@@ -18625,14 +18627,7 @@ impl Pool {
         {
             return Ok(false);
         }
-        let store = self.devices[0].store();
-        let mut demand = protected_data.checked_add(self.placement_receipt_record_bytes()?)
-            .ok_or(StoreError::NoSpace)?;
-        if self.next_placement_receipt_generation > self.reserved_placement_receipt_generation_through {
-            demand = demand.checked_add(store.receipt_generation_append_cost(
-                RECEIPT_GENERATION_HIGH_WATER_ENCODED_LEN as u64,
-            )).ok_or(StoreError::NoSpace)?;
-        }
+        let demand = self.raw_member_checkpoint_demand(0, protected_data)?.ok_or(StoreError::NoSpace)?;
         let mut identity = blake3::Hasher::new_derive_key("TideFS volume release inventory v1");
         identity.update(&current_digest);
         identity.update(&demand.to_le_bytes());
@@ -18711,7 +18706,7 @@ impl Pool {
             let canonical = self.plan_raw_pool_checkpoint_projection(Self::canonical_root_key())?;
             if canonical.is_some() {
                 return self.select_raw_checkpoint_retirement(
-                    canonical, &BTreeSet::new(), latest, unreachable_immutable, permits_payload, |_| Ok(()),
+                    canonical, &BTreeSet::new(), latest, unreachable_immutable, permits_payload, |_| Ok(()), None,
                 );
             }
         }
@@ -18727,16 +18722,32 @@ impl Pool {
 
     /// Scan only receipt-selected canonical roots, never a prepared append.
     /// The returned exclusive borrow keeps the scan and projection on one Pool.
+    /// A mounted singleton may price an exact new append claim; the claim
+    /// is not admitted until its caller retries against the selected window.
     pub fn begin_raw_named_retirement<E: From<StoreError>>(
         &mut self,
         limit: usize,
         current_digest: [u8; 32],
+        demand: Option<u64>,
         mut visit: impl FnMut(&Self, &[u8]) -> std::result::Result<(), E>,
     ) -> std::result::Result<Option<RawNamedRetirement<'_>>, E> {
-        if !self.has_raw_online_checkpoint_work() {
-            return Ok(None);
-        }
         let singleton = self.has_single_raw_checkpoint_inventory();
+        let append_demand = if let Some(demand) = demand {
+            if !singleton || !self.raw_checkpoint_roster_ready() || self.mutation_requires_reopen()
+                || self.properties.low_watermark_bytes != 0 || !self.pending_deletions.is_empty()
+                || self.persisted_label_epoch != Some(self.placement_epoch)
+                || self.pool_stats().available_bytes < demand
+                || self.raw_data_append_credit()?.is_none_or(|credit| credit >= demand)
+            {
+                return Ok(None);
+            }
+            let Some(demand) = self.raw_member_checkpoint_demand(0, demand)? else { return Ok(None); };
+            if !self.devices[0].store().raw_retirement_checkpoint_due() { return Ok(None); }
+            Some(demand)
+        } else {
+            if !self.has_raw_online_checkpoint_work() { return Ok(None); }
+            None
+        };
         let projection = if singleton {
             self.check_raw_pool_checkpoint_projection(Self::canonical_root_key(), |bytes| {
                 digest32(bytes) == current_digest
@@ -18772,7 +18783,7 @@ impl Pool {
                 return Ok(None);
             }
         }
-        Ok(Some(RawNamedRetirement { pool: self, canonical: projection, older_replacements }))
+        Ok(Some(RawNamedRetirement { pool: self, canonical: projection, older_replacements, append_demand }))
     }
 
     fn completed_missing_rebuild_source(&self, idx: usize, epoch: u64) -> Option<&DeviceReplacementEvidenceMarker> {
@@ -19170,7 +19181,7 @@ impl Pool {
         })?.is_none() {
             return Ok((0, Vec::new()));
         }
-        self.select_raw_checkpoint_retirement(None, &BTreeSet::new(), latest, files, permits_file_payload, |_| Ok(()))
+        self.select_raw_checkpoint_retirement(None, &BTreeSet::new(), latest, files, permits_file_payload, |_| Ok(()), None)
     }
 
     fn select_raw_checkpoint_retirement<E: From<StoreError>>(
@@ -19181,15 +19192,19 @@ impl Pool {
         files: &[ObjectKey],
         permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
         verify_pack_ranges: impl FnOnce(&Pool) -> std::result::Result<(), E>,
+        demand: Option<u64>,
     ) -> std::result::Result<(u64, Vec<ObjectKey>), E> {
-        let retirement = if files.is_empty() {
+        let retirement = if files.is_empty() && demand.is_none() {
             None
         } else {
             // File payload policy can differ from canonical nomination even
             // when the same key is present. Hash each role separately; this
             // cache never authorizes or relaxes a payload/receipt check.
             let mut request = blake3::Hasher::new_derive_key("TideFS raw checkpoint request v1");
-            request.update(&[u8::from(canonical.is_some()), u8::from(latest.is_some())]);
+            request.update(&[u8::from(canonical.is_some()), u8::from(latest.is_some()), u8::from(demand.is_some())]);
+            if let Some(bytes) = demand {
+                request.update(&bytes.to_le_bytes());
+            }
             if let Some(key) = latest {
                 request.update(key.as_bytes());
             }
@@ -19204,10 +19219,16 @@ impl Pool {
             }
             Some(*request.finalize().as_bytes())
         };
-        let Some(attempt) = self.devices[0].store_mut().begin_raw_online_checkpoint(retirement) else {
+        let store = self.devices[0].store_mut();
+        let attempt = if let (Some(identity), Some(bytes)) = (retirement, demand) {
+            store.begin_raw_grant_checkpoint(identity, bytes)
+        } else {
+            store.begin_raw_online_checkpoint(retirement)
+        };
+        let Some(attempt) = attempt else {
             return Ok((0, Vec::new()));
         };
-        match self.plan_raw_checkpoint_retirement(canonical, named, latest, files, permits_file_payload) {
+        match self.plan_raw_checkpoint_retirement(canonical, named, latest, files, permits_file_payload, demand) {
             Ok(Some((plan, named_batch))) => {
                 if include!("named_raw_needs_ranges.inc") {
                     let verify = || -> std::result::Result<(), E> {
@@ -19261,6 +19282,7 @@ impl Pool {
         latest: Option<ObjectKey>,
         files: &[ObjectKey],
         mut permits_file_payload: impl FnMut(ObjectKey, &[u8]) -> bool,
+        demand: Option<u64>,
     ) -> Result<Option<(crate::store::RawCheckpointPlan, bool)>> {
         let root = Self::canonical_root_key();
         let candidates: Vec<_> = named.iter().copied().chain(files.iter().copied())
@@ -19289,8 +19311,13 @@ impl Pool {
             && self.pending_deletions.is_empty();
         let mut authorities = auxiliary;
         authorities.extend(canonical);
+        let store = self.devices[0].store();
+        let quote = |authorities: &[crate::store::RawPoolCheckpointProjection], candidates: &[(ObjectKey,ObjectKey)]| {
+            store.plan_raw_checkpoint_with_omissions(&[], true, authorities, candidates,
+                verified_ceiling, retire_store_usage, store.raw_mirror_omissions().clone(), &BTreeMap::new(), demand)
+        };
         let mut verified = Vec::new();
-        if let Some(plan) = self.devices[0].store().plan_raw_checkpoint(&[], true, &authorities, &candidates, verified_ceiling, retire_store_usage)? {
+        if let Some(plan) = quote(&authorities, &candidates)? {
             for &key in plan.omitted_keys() {
                 let receipt = placement_receipt_object_key(key);
                 let store = self.devices[0].store();
@@ -19317,8 +19344,7 @@ impl Pool {
             authorities.truncate(auxiliary_len);
             verified.retain(|(key, _)| !named.contains(key));
         }
-        self.devices[0].store()
-            .plan_raw_checkpoint(&[], true, &authorities, &verified, verified_ceiling, retire_store_usage)
+        quote(&authorities, &verified)
             .map(|plan| plan.map(|plan| (plan, false)))
     }
 

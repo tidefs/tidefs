@@ -202,6 +202,7 @@ pub(super) fn checkpoint(
         runtime,
         caller == CheckpointCaller::Mounted && !named_mirror,
         root_birth_limit,
+        None,
         latest,
         files,
         &mut permits_file_payload,
@@ -216,10 +217,22 @@ pub(super) fn checkpoint(
     }
 }
 
+/// Spend named nomination history only after the same complete semantic
+/// scan as the idle worker. There is no mounted file retirement authority
+/// at this ingress boundary, and a detached pin parks the attempt.
+pub(super) fn checkpoint_for_mounted_volume_claim(runtime: &mut PoolRuntime, demand: u64) -> Result<bool> {
+    match select(runtime, false, MAX_ROOT_BIRTHS, Some(demand), None, &[], &mut |_, _| false) {
+        Ok(Some((bytes, _))) if bytes != 0 => Ok(true),
+        Ok(_) | Err(VolumeRetirementScanError::Deferred) => Ok(false),
+        Err(VolumeRetirementScanError::Untrusted(error)) => Err(error),
+    }
+}
+
 fn select(
     runtime: &mut PoolRuntime,
     can_drain_selected_cursor: bool,
     root_birth_limit: usize,
+    demand: Option<u64>,
     latest: Option<ObjectKey>,
     files: &[ObjectKey],
     permits_file_payload: &mut impl FnMut(ObjectKey, &[u8]) -> bool,
@@ -315,6 +328,7 @@ fn select(
     let selection = runtime.pool.begin_raw_named_retirement(
         root_birth_limit,
         expected,
+        demand,
         |pool, bytes| -> RetirementScanResult<()> {
             let root = decode_pool_root(bytes)?;
             if root.generation >= generation || root.replicated_volume.is_some() {

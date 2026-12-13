@@ -1716,7 +1716,7 @@ fn apply_mounted_volume_edit(
     let guard = match edit.stage_releasing_owner(guard, |guard| guard.pool_runtime()) {
         Err((held, error @ tidefs_pool_runtime::PoolRuntimeError::PhysicalNoSpace { .. })) if local => {
             let mut held = held;
-            if !held.checkpoint_after_mounted_volume_refusal().map_err(map_filesystem_error)? {
+            if !held.checkpoint_after_mounted_volume_refusal(&edit).map_err(map_filesystem_error)? {
                 return Err(map_pool_runtime_error(error));
             }
             held

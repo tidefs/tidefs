@@ -71,3 +71,48 @@ Proof.
 Qed.
 Print Assumptions mirror_growth_needs_a_live_pair.
 Print Assumptions current_pair_restores_payable_window.
+
+(* The refused volume plan supplies its full append claim, not the user
+   byte count or the gap reported by statfs. Selection changes the raw
+   window, not the filesystem promise or the private volume writer. *)
+Definition mounted_refill_demand grant conversion claim := grant + conversion + claim.
+Definition mounted_retry_window (selected : bool) (before after : nat) := if selected then after else before.
+
+Theorem mounted_refill_preserves_grant_and_reserve width stop reserve receipts grant conversion claim :
+  payable width stop reserve receipts (mounted_refill_demand grant conversion claim) ->
+  stop + reserve + grant + conversion <= width - receipts - claim.
+Proof. unfold payable, mounted_refill_demand. lia. Qed.
+
+Theorem mounted_refill_no_credit_before_selection before after stop reserve receipts grant conversion claim :
+  ~ payable before stop reserve receipts (mounted_refill_demand grant conversion claim) ->
+  ~ payable (mounted_retry_window false before after) stop reserve receipts
+      (mounted_refill_demand grant conversion claim).
+Proof. exact (fun H => H). Qed.
+
+Theorem mounted_refill_selection_requires_larger_window before after stop reserve receipts grant conversion claim :
+  ~ payable before stop reserve receipts (mounted_refill_demand grant conversion claim) ->
+  payable (mounted_retry_window true before after) stop reserve receipts
+      (mounted_refill_demand grant conversion claim) -> before < after.
+Proof. apply unselected_window_is_not_credit. Qed.
+
+Print Assumptions mounted_refill_preserves_grant_and_reserve.
+Print Assumptions mounted_refill_no_credit_before_selection.
+Print Assumptions mounted_refill_selection_requires_larger_window.
+
+(* The full named-retirement scan is still required when a refused write
+   supplies a demand. A selected file-only window can improve geometry,
+   but cannot spend any of the predecessor's separate nomination history. *)
+Definition spend_named_history scanned complete selected :=
+  andb scanned (andb complete selected).
+
+Theorem mounted_refill_demand_cannot_spend_partial_history scanned selected :
+  spend_named_history scanned false selected = false.
+Proof. destruct scanned; reflexivity. Qed.
+
+Theorem mounted_refill_spends_history_only_with_selection scanned complete selected :
+  spend_named_history scanned complete selected = true ->
+  scanned = true /\ complete = true /\ selected = true.
+Proof. unfold spend_named_history. now destruct scanned, complete, selected. Qed.
+
+Print Assumptions mounted_refill_demand_cannot_spend_partial_history.
+Print Assumptions mounted_refill_spends_history_only_with_selection.

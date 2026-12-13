@@ -5423,6 +5423,25 @@ failed placement quote or ambiguous selector must not admit that write early.
 Bound the scan by the existing cursor limit and one request per identical
 raw frontier, with no background retry based solely on a timer.
 
+#### Price the refused block claim before selecting another window
+
+A singleton can hand off every released row and still refuse the next
+volume write. An ordinary checkpoint may prefer less copying even when its
+new contiguous tail is too short for the block claim plus a selected file
+reservation. After a clean refusal on a quiescent mounted singleton, carry
+that exact claim to Pool Runtime. Add the entire selected file grant and
+its conversion workspace; Pool adds the receipt and any generation marker,
+and Store keeps the stop header and recovery reserve.
+
+Use the existing complete named graph scan to retire obsolete pairs and
+select a strictly larger window. The demand sets the placement floor; it
+does not authorize any omitted pair. If the named attempt cannot finish,
+the existing grant planner can try relocation without consuming named
+history. Do not retry on uncertain selection. Even after success, the
+adapter must re-enter normal admission; only that step can reserve bytes
+for the edit. The Rocq model in `GrantAppendWindow.v` checks these window
+and history rules, not the Rust implementation or media ordering.
+
 #### Reuse an immutable page after a split retirement
 
 A [filesystem reclaim page](../../crates/tidefs-pool-runtime/src/filesystem_reclaim_index.rs)

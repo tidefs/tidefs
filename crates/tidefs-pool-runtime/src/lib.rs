@@ -3410,6 +3410,17 @@ impl PoolRuntime {
             && !self.pool.raw_singleton_read_pins_active()
     }
 
+    /// A grant-preserving checkpoint may only run without dirty claims.
+    pub fn mounted_volume_grant_checkpoint_eligible(&self) -> bool {
+        self.root.file_reservations.total != 0
+            && self.root.replicated_volume.is_none()
+            && self.external_mutation_deadline.is_none()
+            && self.pending_metadata.is_none()
+            && self.pending_payload.total() == 0
+            && !self.publication_requires_reopen()
+            && self.pool.has_single_raw_checkpoint_inventory()
+    }
+
     pub fn standalone_checkpoint_pins_active(&self) -> bool {
         self.pool.raw_singleton_read_pins_active()
     }
@@ -4345,6 +4356,7 @@ pub struct PlannedLocalVolumeEdit<'volume, 'data> {
     start_block: u64,
     operation: VolumeEdit<'data>,
     planned: Option<PrivateVolumeChanges<'data>>,
+    refused_claim: Option<u64>,
 }
 
 type PrivateVolumeChanges<'a> = Vec<(u64, VolumeLeafChanges<'a>, Option<volume_ranges::DirtyLeaf>)>;
@@ -4638,6 +4650,7 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
     }
 
     fn admit(&mut self, runtime: &PoolRuntime) -> Result<Option<AdmittedVolumeEdit<'data>>> {
+        self.refused_claim = None;
         if self
             .planned
             .as_ref()
@@ -4650,7 +4663,7 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
         match self.operation {
             VolumeEdit::Data(write) => self
                 .volume
-                .admit_write(runtime, self.start_block, write, planned)
+                .admit_write(runtime, self.start_block, write, planned, &mut self.refused_claim)
                 .map(Some),
             VolumeEdit::Zero {
                 count,
@@ -4658,8 +4671,30 @@ impl<'volume, 'data> PlannedLocalVolumeEdit<'volume, 'data> {
                 ..
             } => {
                 self.volume
-                    .admit_zero(runtime, self.start_block, count, preserve_mappings, planned)
+                    .admit_zero(runtime, self.start_block, count, preserve_mappings, planned, &mut self.refused_claim)
             }
+        }
+    }
+
+    /// A clean mounted refusal may ask for a larger raw window without
+    /// converting a file grant. The caller must retry ordinary admission.
+    pub fn make_mounted_volume_grant_room(&self, runtime: &mut PoolRuntime) -> Result<bool> {
+        let Some(claim) = self.refused_claim else { return Ok(false); };
+        if !runtime.mounted_volume_grant_checkpoint_eligible() { return Ok(false); }
+        runtime.ensure_writable_owner("prepare mounted volume admission")?;
+        let floor = runtime.volume_write_file_floor()?;
+        let Some(demand) = floor.checked_add(claim) else { return Ok(false); };
+        let select = (|| {
+            if volume_retirement::checkpoint_for_mounted_volume_claim(runtime, demand)? {
+                return Ok(true);
+            }
+            runtime.pool.make_raw_grant_append_room(demand).map_err(Into::into)
+        })();
+        match select {
+            Err(PoolRuntimeError::Store(error)) if runtime.publication_requires_reopen() => {
+                Err(PoolRuntimeError::PublicationOutcomeUncertain(error))
+            }
+            result => result,
         }
     }
 
@@ -6413,7 +6448,7 @@ impl PoolVolume {
         payload: &[u8],
     ) -> Result<()> {
         let write = ClassifiedVolumeWrite { payload, nonzero: None };
-        let edit = self.admit_write(runtime, start_block, write, None)?;
+        let edit = self.admit_write(runtime, start_block, write, None, &mut None)?;
         self.apply_admitted_edit(edit);
         Ok(())
     }
@@ -6432,6 +6467,7 @@ impl PoolVolume {
             start_block,
             operation,
             planned,
+            refused_claim: None,
         }
     }
 
@@ -6466,6 +6502,7 @@ impl PoolVolume {
             start_block,
             operation,
             planned,
+            refused_claim: None,
         }
     }
 
@@ -6512,6 +6549,7 @@ impl PoolVolume {
         start_block: u64,
         write: ClassifiedVolumeWrite<'a>,
         planned: Option<PrivateVolumeChanges<'a>>,
+        refused_claim: &mut Option<u64>,
     ) -> Result<AdmittedVolumeEdit<'a>> {
         runtime.ensure_writable_owner("volume write")?;
         let payload = write.payload;
@@ -6529,7 +6567,7 @@ impl PoolVolume {
             .checked_mul(block_size as u64)
             .ok_or(PoolRuntimeError::Bounds)?;
         self.claim.check_owner(runtime, self.dataset_id)?;
-        self.admit_edit(runtime, offset, payload.len(), VolumeEdit::Data(write), planned)
+        self.admit_edit(runtime, offset, payload.len(), VolumeEdit::Data(write), planned, refused_claim)
     }
 
     pub fn zero_blocks(
@@ -6545,7 +6583,7 @@ impl PoolVolume {
         &mut self, runtime: &PoolRuntime, start_block: u64, block_count: u64,
         preserve_mappings: bool,
     ) -> Result<()> {
-        if let Some(edit) = self.admit_zero(runtime, start_block, block_count, preserve_mappings, None)? {
+        if let Some(edit) = self.admit_zero(runtime, start_block, block_count, preserve_mappings, None, &mut None)? {
             self.apply_admitted_edit(edit);
         }
         Ok(())
@@ -6553,7 +6591,7 @@ impl PoolVolume {
 
     fn admit_zero<'a>(
         &mut self, runtime: &PoolRuntime, start_block: u64, block_count: u64,
-        preserve_mappings: bool, planned: Option<PrivateVolumeChanges<'a>>,
+        preserve_mappings: bool, planned: Option<PrivateVolumeChanges<'a>>, refused_claim: &mut Option<u64>,
     ) -> Result<Option<AdmittedVolumeEdit<'a>>> {
         runtime.ensure_writable_owner("volume zero or discard")?;
         self.check_range(start_block, block_count)?;
@@ -6572,7 +6610,7 @@ impl PoolVolume {
             return Ok(None);
         }
         let operation = VolumeEdit::Zero { count: block_count, preserve_mappings, bounded: false };
-        self.admit_edit(runtime, offset, len, operation, planned).map(Some)
+        self.admit_edit(runtime, offset, len, operation, planned, refused_claim).map(Some)
     }
 
     /// Authenticate mappings and reserve the successor's append cost before
@@ -6584,6 +6622,7 @@ impl PoolVolume {
         len: usize,
         operation: VolumeEdit<'a>,
         planned: Option<PrivateVolumeChanges<'a>>,
+        refused_claim: &mut Option<u64>,
     ) -> Result<AdmittedVolumeEdit<'a>> {
         use volume_ranges::{BLOCK, BLOCKS};
         let mut next_bytes = self.range_append_bytes;
@@ -6620,7 +6659,12 @@ impl PoolVolume {
             consumed += count * BLOCK;
         }
         debug_assert!(planned.next().is_none());
-        self.reserve_volume_edit(runtime, next_bytes, paths, len)?;
+        let next = next_bytes.checked_add(self.commit_bound(runtime, paths)?).ok_or(PoolRuntimeError::Bounds)?;
+        let result = self.claim.resize(runtime, runtime.volume_write_file_floor()?, next, len as u64, next != 0);
+        if matches!(&result, Err(PoolRuntimeError::PhysicalNoSpace { .. })) {
+            *refused_claim = Some(next);
+        }
+        result?;
         Ok(AdmittedVolumeEdit { leaves, append_bytes: next_bytes })
     }
 
@@ -6643,12 +6687,6 @@ impl PoolVolume {
         let old = cost(changes.before)?;
         let next = cost(changes.after)?;
         bytes.checked_sub(old).and_then(|b| b.checked_add(next)).ok_or(PoolRuntimeError::Bounds)
-    }
-
-    fn reserve_volume_edit(&mut self, runtime: &PoolRuntime, next_bytes: u64, paths: u64, len: usize) -> Result<()> {
-        let metadata = self.commit_bound(runtime, paths)?;
-        let next = next_bytes.checked_add(metadata).ok_or(PoolRuntimeError::Bounds)?;
-        self.claim.resize(runtime, runtime.volume_write_file_floor()?, next, len as u64, next != 0)
     }
 
     fn apply_admitted_edit(&mut self, edit: AdmittedVolumeEdit<'_>) {

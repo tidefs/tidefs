@@ -35473,14 +35473,24 @@ omission and acknowledgment rules, not Rust or hardware writes. This is
 not a sustained refill, power-loss, or OpenZFS performance qualification.
 Evidence bundle: `d059db6a2448e195a0e1032e975df2ec4014c44f38ef400760275fa22a2d7be3`.
 
-**Taken — session three, repeat near-full named-volume release on the same live owner.**
-Extend the singleton named-volume release check to repeated destroy and
-refill with a live FUSE reservation and the original surviving ublk
-attachment. Require every iteration to overlap a prior victim payload
-range, and verify exact FUSE, volume and snapshot recovery after owner
-loss. Fix a reproduced release or window failure without reducing the
-first fill or the grant. This is separate from the six-pass FUSE file
-replacement and the new-format mounted overwrite work.
+**Landed — repeat named-volume refill with a mounted file reservation.**
+After a clean block admission refusal, a quiet raw singleton can select a
+larger append window through the existing authenticated named-retirement
+path. It must leave the complete file grant and conversion workspace, plus
+normal receipt and recovery space. The ublk request still needs ordinary
+admission. No new disk format or mirror behavior is involved.
+
+On one 16 MiB Linux loop member, both Strict and Writeback completed six
+8 MiB destroy/refill rounds with a pre-existing 505-block FUSE grant and the
+same surviving ublk descriptor. Each refill overwrote an observed prior
+victim payload range with a newer birth. The control refused during refill
+two or three despite having handed off every release row. Both profiles also
+cleanly refused a new block write after syncing another 2,490,368 bytes on a
+third volume. After owner SIGKILL, cold FUSE and ublk reads verified the
+synced volume data, the third volume's unwritten suffix, the reserved file,
+and the guard. Read-only import did not change the member; later rollback
+verified the snapshot. This does not qualify whole-device power loss,
+near-full FUSE file replacement, or the OpenZFS performance baseline.
 
 <a id="shared-inline-batch-rejected"></a>
 **The bounded inline fold misses the shared-owner write gate.** Private

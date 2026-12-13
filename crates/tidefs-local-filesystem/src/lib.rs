@@ -2767,14 +2767,27 @@ impl SharedPoolOwnerGuard<'_> {
 
     /// Give an otherwise refused named write one bounded turn of the
     /// existing mounted worker. A retry must obtain a fresh reservation.
-    pub fn checkpoint_after_mounted_volume_refusal(&mut self) -> Result<bool> {
+    pub fn checkpoint_after_mounted_volume_refusal(
+        &mut self, edit: &tidefs_pool_runtime::PlannedLocalVolumeEdit<'_, '_>,
+    ) -> Result<bool> {
         let owner = &mut self.owner;
-        if !owner.store.mounted_singleton_write_retry_needed()
-            || owner.mounted_mutation_quiescence_failure().is_some()
-        {
+        if owner.mounted_mutation_quiescence_failure().is_some() {
             return Ok(false);
         }
         let open_reads = self.open_reads;
+        if !owner.store.mounted_singleton_write_retry_needed() {
+            // Withdrawal affects cached read leases only. A detached read
+            // pin must still prevent the raw Store from selecting a window.
+            if !owner.store.mounted_volume_grant_checkpoint_eligible() {
+                return Ok(false);
+            }
+            open_reads.lock().unwrap().fill(None);
+            let result = edit.make_mounted_volume_grant_room(&mut owner.store);
+            if owner.store.publication_requires_reopen() {
+                owner.arm_mutation_reopen_fence();
+            }
+            return result.map_err(Into::into);
+        }
         let deadline = Instant::now() + Duration::from_millis(10);
         for _ in 0..8 {
             let remaining = deadline.saturating_duration_since(Instant::now());
