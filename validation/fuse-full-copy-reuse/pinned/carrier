@@ -1,0 +1,124 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -euo pipefail
+[[ ${ROW_CASE:?} = "${QA077_RUN:?}/""${ROW_PROFILE:?}".????????/work ]]
+[[ $(realpath -e -- "$ROW_CASE") = "$ROW_CASE" ]]
+mode=$1; shift
+scratch_image="$ROW_CASE/$SCRATCH_DEV.img"
+loop_of() {
+    local member
+    member=$(losetup -j "$scratch_image" -n -O NAME)
+    [[ $member =~ ^/dev/loop[0-9]+$ && -b $member ]] || return 1
+    printf '%s\n' "$member"
+}
+member_for() {
+    if [[ $1 = "$SCRATCH_DEV" ]]; then loop_of; else printf '%s\n' "$ROW_CASE/$1.img"; fi
+}
+owner_matches() {
+    local pid=$1 dev=$2 target=$3 expected actual
+    [[ $pid =~ ^[0-9]+$ ]]
+    local member normal ro
+    member=$(member_for "$dev") || return 1
+    printf -v normal '%s ' "$ROW_CLI" pool import "$dev" --foreground --mountpoint "$target" --coherency "$ROW_PROFILE" --devices "$member"
+    printf -v ro '%s ' "$ROW_CLI" pool import "$dev" --foreground --mountpoint "$target" --coherency "$ROW_PROFILE" --read-only --devices "$member"
+    actual=$({ tr '\000' ' ' < "/proc/$pid/cmdline"; } 2>/dev/null) || return 1
+    [[ $actual = "$normal" || ( $dev = "$SCRATCH_DEV" && $actual = "$ro" ) ]]
+}
+if [[ $mode == owner-matches && $# == 3 ]]; then owner_matches "$@"; exit; fi
+
+case "$mode" in
+format)
+    [[ $# = 2 && $1 = "$SCRATCH_DEV" && $2 = 268435456 ]]
+    ! findmnt -rn -M "$SCRATCH_MNT" >/dev/null || exit 1
+    (set -o noclobber; : > "$ROW_CASE/$1.img")
+    truncate -s "$2" "$ROW_CASE/$1.img"
+    losetup --find --show "$scratch_image" > "$ROW_CASE/scratch-loop"
+    udevadm settle --timeout=10
+    "$ROW_CLI" pool create --no-mount "$1" --zero --devices "$(loop_of)"
+    printf '%s %s\n' "$1" "$(stat -c '%s' "$ROW_CASE/$1.img")" > "$ROW_CASE/scratch-geometry"
+    ;;
+mount)
+    if [[ $# = 4 && $1 = -t && $2 = fuse ]]; then shift 2; fi
+    [[ $# = 2 ]]
+    dev=$1; target=$2
+    [[ ( $dev = "$SCRATCH_DEV" && $target = "$SCRATCH_MNT" ) || ( $dev = "$TEST_DEV" && $target = "$TEST_DIR" ) ]]
+    ! findmnt -rn -M "$target" >/dev/null || exit 1
+    if [[ -r $ROW_CASE/$dev.pid ]]; then
+        prior=$(cat "$ROW_CASE/$dev.pid")
+        for _ in {1..120}; do
+            owner_matches "$prior" "$dev" "$target" || break
+            sleep 0.1
+        done
+        ! owner_matches "$prior" "$dev" "$target" || exit 1
+    fi
+    member=$(member_for "$dev")
+    args=()
+    log="$ROW_CASE/$dev.log"
+    if [[ ${ROW_COLD:-} = yes ]]; then
+        [[ $dev = "$SCRATCH_DEV" ]]
+        args=(--read-only)
+        log="$ROW_CASE/$dev.cold.log"
+    fi
+    "$ROW_CLI" pool import "$dev" --foreground --mountpoint "$target" --coherency "$ROW_PROFILE" "${args[@]}" --devices "$member" >> "$log" 2>&1 < /dev/null &
+    pid=$!; echo "$pid" > "$ROW_CASE/$dev.pid"
+    for _ in {1..120}; do
+        kill -0 "$pid" 2>/dev/null || exit 1
+        if [[ $(findmnt -rn -M "$target" -o SOURCE,FSTYPE 2>/dev/null || :) = "tidefs fuse" ]] \
+           && owner_matches "$pid" "$dev" "$target" \
+           && "$ROW_CLI" pool status "$dev" >/dev/null 2>&1; then
+            findmnt -rn -M "$target" -o SOURCE,TARGET,FSTYPE,OPTIONS >> "$ROW_CASE/mounts"
+            exit 0
+        fi
+        sleep 0.1
+    done
+    exit 1
+    ;;
+umount)
+    [[ $# = 1 && ( $1 = "$TEST_DEV" || $1 = "$SCRATCH_DEV" ) ]]
+    if [[ $1 = "$TEST_DEV" ]]; then target=$TEST_DIR; else target=$SCRATCH_MNT; fi
+    [[ $(findmnt -rn -M "$target" -o SOURCE,FSTYPE 2>/dev/null || :) = "tidefs fuse" ]]
+    pid=$(cat "$ROW_CASE/$1.pid")
+    owner_matches "$pid" "$1" "$target"
+    if [[ $1 = "$SCRATCH_DEV" && -f $ROW_CASE/owner-loss-armed && ! -e $ROW_CASE/owner-loss.log ]]; then
+        python3 -I "${0%/*}/cut.py" "$pid" "$ROW_CLI" "$1" "$target" "$ROW_PROFILE" "$(loop_of)" > "$ROW_CASE/owner-loss.log"
+        fusermount3 -u "$target"
+        ! findmnt -rn -M "$target" >/dev/null
+        exit
+    fi
+    timeout 18 "$ROW_CLI" pool export "$1" > "$ROW_CASE/$1.export.log" 2>&1
+    for _ in {1..120}; do
+        if ! owner_matches "$pid" "$1" "$target" && ! findmnt -rn -M "$target" >/dev/null; then exit 0; fi
+        sleep 0.1
+    done
+    exit 1
+    ;;
+cold)
+    [[ $# = 0 && -f $scratch_image ]]
+    ! findmnt -rn -M "$SCRATCH_MNT" >/dev/null || exit 1
+    prior=$(cat "$ROW_CASE/$SCRATCH_DEV.pid")
+    ! owner_matches "$prior" "$SCRATCH_DEV" "$SCRATCH_MNT" || exit 1
+    losetup --detach "$(loop_of)"
+    udevadm settle --timeout=10
+    [[ -z $(losetup -j "$scratch_image") ]]
+    losetup --find --show "$scratch_image" > "$ROW_CASE/scratch-loop.cold"
+    udevadm settle --timeout=10
+    ROW_COLD=yes "$0" mount "$SCRATCH_DEV" "$SCRATCH_MNT"
+    opts=$(findmnt -rn -M "$SCRATCH_MNT" -o OPTIONS)
+    [[ ,$opts, = *,ro,* ]]
+    ;;
+release)
+    [[ $# = 0 ]]
+    ! findmnt -rn -M "$SCRATCH_MNT" >/dev/null || exit 1
+    if [[ ! -e $scratch_image ]]; then exit 0; fi
+    if [[ -r $ROW_CASE/$SCRATCH_DEV.pid ]]; then
+        prior=$(cat "$ROW_CASE/$SCRATCH_DEV.pid")
+        ! owner_matches "$prior" "$SCRATCH_DEV" "$SCRATCH_MNT" || exit 1
+    fi
+    if member=$(loop_of); then
+        losetup --detach "$member"
+        udevadm settle --timeout=10
+    fi
+    [[ -z $(losetup -j "$scratch_image") ]]
+    ;;
+*) exit 2 ;;
+esac

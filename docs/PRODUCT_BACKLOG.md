@@ -37365,8 +37365,12 @@ pass and compared all 231 paths, including their inode and ACL, after
 clean export and fresh read-only import. The partial result was exact;
 reuse still failed. Require the second copy to restore the first copy's
 accepted length on every path with the new bytes, not just match its
-aggregate count. Keep the unmodified-source row and owner-loss checks
-separate.
+aggregate count. Run the [pinned mixed-copy acceptance test](../validation/fuse-full-copy-reuse/README.md#pinned-generic077-with-a-mixed-file-tree)
+in both FUSE profiles. On `tidefs/tidefs@fa04c12c1`, both first copies
+reached 257,357,566 bytes and 194 complete files. The second copy left 52
+files shorter in each profile. Both runs recovered the exact 231-path tree after `fsync`, owner `SIGKILL`, and fresh read-only import.
+The upstream output matched; the refill check failed. Keep the
+unmodified-source row, this acceptance test, and the six-pass gate distinct.
 
 **Mounted `generic/077` — refresh parent link counts.**
 After the first copy, Writeback reported two directories with link count 2

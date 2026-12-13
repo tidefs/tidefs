@@ -1,0 +1,164 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HOME=/root
+out=${QA077_RUN:?}
+export ROW_PROFILE=$1 ROW_CLI; ROW_CLI=$(readlink -e "$2")
+[[ $ROW_PROFILE = strict || $ROW_PROFILE = writeback ]]
+case_dir=$(mktemp -d -- "${out}/${ROW_PROFILE}.XXXXXXXX")
+printf 'case: %s\n' "$case_dir"
+export ROW_CASE="$case_dir/work"; mkdir "$ROW_CASE"
+export TEST_DEV="test$(basename "$case_dir" | tr -cd 'A-Za-z0-9')" SCRATCH_DEV="scratch$(basename "$case_dir" | tr -cd 'A-Za-z0-9')"
+export TEST_DIR="$ROW_CASE/test" SCRATCH_MNT="$ROW_CASE/scratch" RESULT_DIR="$ROW_CASE/results" TMPDIR="$ROW_CASE/tmp" FSTYP=fuse
+mkdir "$TEST_DIR" "$SCRATCH_MNT" "$RESULT_DIR" "$TMPDIR"
+export TIDEFS_ROOT_AUTHENTICATION_KEY_HEX; TIDEFS_ROOT_AUTHENTICATION_KEY_HEX=$(printf '%064x' 55)
+export HOST_OPTIONS="$ROW_CASE/local.config" ROW_FORMAT="${SUPERVISED_CARRIER:?}"
+# Private fixture identity for the upstream named-user ACL; no permanent account.
+getent passwd fsgqa >/dev/null && { echo 'fsgqa already exists; stop before changing its identity'; exit 2; }
+getent passwd 64077 >/dev/null && { echo 'test uid already exists'; exit 2; }
+cat /etc/passwd > "$ROW_CASE/passwd"; printf 'fsgqa:x:64077:65534:fstests:/nonexistent:/bin/sh\n' >> "$ROW_CASE/passwd"
+(umask 077; printf 'fsgqa:!:20000:0:99999:7:::\n' > "$ROW_CASE/shadow")
+mount --bind "$ROW_CASE/passwd" /etc/passwd; mount --bind "$ROW_CASE/shadow" /etc/shadow
+rm "$ROW_CASE/shadow" "$ROW_CASE/passwd"
+mount --bind "$MIXED_SOURCE" /lib/modules
+[[ $(cat /lib/modules/marker) = tidefs-077-fixture ]]
+cd /; su -s /bin/sh -c true fsgqa
+cleanup() {
+  set +e
+  for pair in "$SCRATCH_DEV:$SCRATCH_MNT" "$TEST_DEV:$TEST_DIR"; do
+      dev=${pair%%:*}; mnt=${pair#*:}; f="$ROW_CASE/$dev.pid"
+      if test -r "$f"; then
+          pid=$(cat "$f")
+          if "$ROW_FORMAT" owner-matches "$pid" "$dev" "$mnt"; then
+              if [[ $(findmnt -rn -M "$mnt" -o SOURCE,FSTYPE 2>/dev/null) = "tidefs fuse" ]]; then
+                  "$ROW_FORMAT" umount "$dev" || fusermount3 -u "$mnt"
+              fi
+              if "$ROW_FORMAT" owner-matches "$pid" "$dev" "$mnt"; then kill "$pid"; fi
+          fi
+      fi
+      if ! findmnt -rn -M "$mnt" >/dev/null; then
+          if [[ $dev != "$SCRATCH_DEV" ]] || "$ROW_FORMAT" release; then
+              rm -f -- "$ROW_CASE/$dev.img"
+          else
+              echo 'scratch loop cleanup incomplete; preserving member image' >&2
+          fi
+      fi
+  done
+}
+trap cleanup EXIT
+cat > "$HOST_OPTIONS" <<CFG
+FSTYP=fuse
+MOUNT_PROG="$ROW_FORMAT mount"
+UMOUNT_PROG="$ROW_FORMAT umount"
+CFG
+git -C "${QA077_XFSTESTS:?}" archive "${QA077_XFSTESTS_PIN:?}" common tests/generic/077 tests/generic/077.out | tar -xf - -C "$case_dir"
+cd "$case_dir"
+sha256sum -c <<< '31f69cf6259de7e11cca566aa2d1bfa1a84a7e667f86c9279db036fd45780974  tests/generic/077'
+python3 - <<'PY'
+from pathlib import Path
+f=Path('common/rc'); s=f.read_text()
+a='''		_notrun "Filesystem $FSTYP not supported in _scratch_mkfs_sized"'''
+b='''		if [ "$FSTYP" = fuse ] && [ -x "${ROW_FORMAT:-}" ]; then
+			"$ROW_FORMAT" format "$SCRATCH_DEV" "$fssize"
+		else
+			_notrun "Filesystem $FSTYP not supported in _scratch_mkfs_sized"
+		fi'''
+assert s.count(a)==1
+f.write_text(s.replace(a,b))
+PY
+# The foreground importer uses the fixed kernel source "tidefs". On these
+# two fixtures only, resolve the upstream device name through its exact
+# mountpoint and live foreground owner's argv, never by source alone.
+python3 - <<'MAP'
+from pathlib import Path
+f=Path('common/rc');s=f.read_text()
+helper=r'''_tidefs_fixture_target()
+{
+    local device=$1 mnt pid
+    case "$device" in
+        "$TEST_DEV") mnt=$TEST_DIR ;;
+        "$SCRATCH_DEV") mnt=$SCRATCH_MNT ;;
+        *) return 2 ;;
+    esac
+    [ "$(findmnt -rn -M "$mnt" -o SOURCE,FSTYPE 2>/dev/null)" = 'tidefs fuse' ] || return 1
+    pid=$(cat "$ROW_CASE/$device.pid" 2>/dev/null) || return 1
+    "$ROW_FORMAT" owner-matches "$pid" "$device" "$mnt" || return 1
+    printf '%s\n' "$mnt"
+}
+
+'''
+a='_df_device()\n{\n';assert s.count(a)==1
+s=s.replace(a,helper+a+r'''    if [ "${ROW_FORMAT:-}" ] && { [ "$1" = "$TEST_DEV" ] || [ "$1" = "$SCRATCH_DEV" ]; }; then
+        local target
+        target=$(_tidefs_fixture_target "$1") || return 1
+        $DF_PROG "$target" | $AWK_PROG -v dev="$1" 'NR == 2 && $1 == "tidefs" && $2 == "fuse" {$1=dev; print}'
+        return
+    fi
+''')
+a='_check_if_dev_already_mounted()\n{\n';assert s.count(a)==1
+s=s.replace(a,a+r'''    if [ "${ROW_FORMAT:-}" ] && { [ "$1" = "$TEST_DEV" ] || [ "$1" = "$SCRATCH_DEV" ]; }; then
+        local target
+        target=$(_tidefs_fixture_target "$1") || return 1
+        [ "$target" = "$2" ] && return 0
+        return 2
+    fi
+''');f.write_text(s)
+MAP
+bash -n common/rc
+install -D -m700 "${QA077_FSSTRESS:?}" ltp/fsstress
+truncate -s 67108864 "$ROW_CASE/$TEST_DEV.img"
+"$ROW_CLI" pool create --no-mount "$TEST_DEV" --file-devices --devices "$ROW_CASE/$TEST_DEV.img"
+"$ROW_FORMAT" mount "$TEST_DEV" "$TEST_DIR"
+cp() {
+  if [[ $# == 3 && $1 == -rf && $3 == "$SCRATCH_MNT/subdir" ]]; then
+    local trace="$ROW_CASE/copy-1.trace"
+    if [[ -e $trace ]]; then trace="$ROW_CASE/copy-2.trace"; fi
+    local copy_rc
+    local -a runner=()
+    if [[ $trace = "$ROW_CASE/copy-2.trace" ]]; then
+        python3 -I "$COLD_SNAPSHOT" "$SCRATCH_MNT/subdir" > "$ROW_CASE/first.tree" || exit 78
+        runner=(unshare --mount --propagation private bash -euc '
+            mount --bind "$1" /lib/modules
+            shift
+            exec "$@"
+        ' bash "${REPLACEMENT_SOURCE:?}")
+    fi
+    "${runner[@]}" /usr/bin/strace -qq -ttt -y -s 0 -o "$trace" \
+      -e trace=mkdir,mkdirat,newfstatat,statx,open,openat,openat2,execve,close,fsync,fdatasync,unlink,unlinkat,write,pwrite64,writev,pwritev,pwritev2,fallocate,ftruncate,lseek,copy_file_range,sendfile,splice \
+      /usr/bin/cp "$@" && copy_rc=0 || copy_rc=$?
+    printf '%s\n' "$copy_rc" > "$trace.exit"
+    getfacl -cp "$SCRATCH_MNT/subdir" > "$trace.default-acl"
+    if [[ $trace = "$ROW_CASE/copy-2.trace" ]]; then
+        python3 -I "${COLD_SNAPSHOT:?}" "$SCRATCH_MNT/subdir" > "$ROW_CASE/warm.tree"
+        : > "$ROW_CASE/owner-loss-armed"
+    fi
+    return "$copy_rc"
+  else
+    /usr/bin/cp "$@"
+  fi
+}
+export -f cp
+set +e
+timeout --kill-after=12 240 bash tests/generic/077 > "$ROW_CASE/row.out" 2> "$ROW_CASE/row.err"
+status=$?
+set -e
+printf 'upstream exit: %s\n' "$status"
+cat "$ROW_CASE/row.out" "$ROW_CASE/row.err"
+test "$status" = 0 && ! test -e "$RESULT_DIR/077.notrun"
+diff -u tests/generic/077.out "$ROW_CASE/row.out"
+grep -Fx "$SCRATCH_DEV 268435456" "$ROW_CASE/scratch-geometry"
+printf 'pinned row reached both copy passes on %s; data reuse is checked separately\n' "$ROW_PROFILE"
+test -s "$ROW_CASE/warm.tree"
+grep -Fx 'fsync complete: 232 nodes' "$ROW_CASE/owner-loss.log"
+grep -Fx 'owner exited after SIGKILL' "$ROW_CASE/owner-loss.log"
+test ! -e "$ROW_CASE/$SCRATCH_DEV.export.log"
+"$ROW_FORMAT" cold
+python3 -I "${COLD_SNAPSHOT:?}" "$SCRATCH_MNT/subdir" > "$ROW_CASE/cold.tree"
+"$ROW_FORMAT" umount "$SCRATCH_DEV"
+printf 'warm/cold roster digests:\n'
+sha256sum "$ROW_CASE/"{warm,cold}.tree
+printf 'warm/cold roster sizes:\n'
+wc -l "$ROW_CASE/"{warm,cold}.tree
+cmp "$ROW_CASE/warm.tree" "$ROW_CASE/warm-after-fsync.tree"
+cmp "$ROW_CASE/warm-after-fsync.tree" "$ROW_CASE/cold.tree"
+echo 'pinned warm/cold roster exact after fsync, owner loss and fresh block import'

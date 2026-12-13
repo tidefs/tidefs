@@ -31,6 +31,50 @@ loop device instead. That option also requires permission to configure loop
 devices, plus `losetup` and `udevadm`. Neither run checks whole-guest power
 loss or performance.
 
+## Pinned `generic/077` with a mixed file tree
+
+Use `pinned/run.sh` to exercise the upstream two-copy script on a 256 MiB
+TideFS loop member. The upstream script and expected output are unchanged.
+The wrapper uses the TideFS FUSE carrier, supplies a deterministic tree in
+place of `/lib/modules`, and switches to different bytes with the same names,
+sizes, and modes for the second copy. This companion is not a result for an
+unmodified host source tree or the six-pass test above.
+
+Use a disposable x86-64 Linux guest with root, `/dev/fuse`, the `/run/tidefs`
+directory, GNU `cp` and `timeout`, Python 3.11+, `strace`, the `acl` tools,
+`fusermount3`, ext4 and loop utilities. Keep at least 2 GiB free in an existing
+root-owned `0700` scratch directory. Supply an optimized `tidefsctl` and a
+built xfstests `v2023.05.14` checkout at
+`33144e0693b5d70c81e5cf142d02e5e6dd7bd5ce` (the
+[whole-suite model pin](../../proofs/xfstests/README.md#whole-suite-inventory)).
+The wrapper uses a private mount namespace; it does not add a host account or
+write to the host's `/lib/modules`. Run the profiles sequentially:
+
+```sh
+for profile in strict writeback; do
+  validation/fuse-full-copy-reuse/pinned/run.sh \
+    "$profile" "$CLI" "$SCRATCH" "$XFSTESTS" "$XFSTESTS/ltp/fsstress"
+done
+```
+
+A successful run verifies all 434 destination opens in order, preserves the
+reference first-fill length on every path, and accepts at least that many
+bytes on every path in the second copy. It compares each copy's acknowledged
+write prefix and exact EOF to that copy's source. Files and directories must
+retain their inode, mode, owner/group, link counts and xattrs, including ACLs.
+After 232 `fsync`s, the wrapper kills only its foreground owner and reopens
+read-only on a newly attached loop. The cold roster must match the live
+roster, including nanosecond mtime and ctime.
+
+Exit `17` means refill left shorter files, despite exact recovery. Exit `18`
+means at least one first-copy file fell below its reference length. Other
+nonzero exits report a setup, upstream, or verification failure. Keep the
+traces and rosters in the printed run directory. Neither copy has an
+intervening remount or maintenance request. The process cut does not test
+whole-guest or media power loss.
+
+## Isolate the first replacement
+
 To isolate the first replacement, run the same command with `--first-write`
 instead of `--passes`. After the first fill, the runner opens one full 4 MiB
 file, truncates it and immediately issues one aligned 128 KiB direct write on
