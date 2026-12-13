@@ -7575,13 +7575,24 @@ impl FuseVfsAdapter {
         let FileSyncDirtyBoundary {
             inode, worker, worker_boundary, tracked_ranges, dirty_state,
         } = boundary;
-        let ino = inode.get();
+        self.finish_file_sync_ranges(inode, &tracked_ranges, datasync, sync_result)?;
+        self.finish_file_sync_mirrors(inode, &worker, worker_boundary, &dirty_state);
+        Ok(())
+    }
+
+    fn finish_file_sync_ranges(
+        &self,
+        inode: InodeId,
+        tracked_ranges: &[(u64, u64)],
+        datasync: bool,
+        sync_result: Result<(), Errno>,
+    ) -> Result<(), Errno> {
         let mut tracker_completion_failed = false;
         if let Some(ref tracker) = self.writeback_range_tracker {
             let mut tracker = tracker.lock().unwrap();
             match &sync_result {
                 Ok(()) => {
-                    for &(offset, length) in &tracked_ranges {
+                    for &(offset, length) in tracked_ranges {
                         if !Self::complete_shared_writeback_range_after_barrier(
                             &mut tracker,
                             inode,
@@ -7594,7 +7605,7 @@ impl FuseVfsAdapter {
                 }
                 Err(errno) => {
                     let op = if datasync { "fdatasync" } else { "fsync" };
-                    for &(offset, length) in &tracked_ranges {
+                    for &(offset, length) in tracked_ranges {
                         tracker.record_writeback_error(
                             inode,
                             offset,
@@ -7610,16 +7621,26 @@ impl FuseVfsAdapter {
             return Err(Errno::EIO);
         }
 
+        Ok(())
+    }
+
+    fn finish_file_sync_mirrors(
+        &self,
+        inode: InodeId,
+        worker: &Mutex<crate::workers_writeback::DirtyPageTracker>,
+        worker_boundary: crate::workers_writeback::FsyncBoundaryToken,
+        dirty_state: &DirtyRanges,
+    ) {
+        let ino = inode.get();
         worker
             .lock()
             .unwrap()
             .clear_until_boundary(ino, worker_boundary);
-        self.retire_dirty_state_snapshot(ino, &dirty_state);
+        self.retire_dirty_state_snapshot(ino, dirty_state);
         self.retire_page_cache_mirrors(ino);
         self.reconcile_writeback_inode_cache(ino);
         self.writeback_cache_stats.lock().unwrap().record_flush();
         self.invalidate_inode_metadata_after_engine_write(ino);
-        Ok(())
     }
 
     // Runs under the same inode guard as capture and settlement. A flush
@@ -7688,36 +7709,43 @@ impl FuseVfsAdapter {
         // same-inode write path that publishes every adapter projection.
         let _write_cache_reconciliation_guard = self.write_cache_reconciliation.lock(ino);
         let dirty = self.capture_file_sync_dirty(efh.inode_id);
-        let sync_result = (|| {
-            self.prepare_file_sync_barrier(ctx, efh, &dirty)?;
+        let sync_result = self.run_file_sync_barrier(ctx, efh, datasync, &dirty);
+        self.finish_file_sync_dirty(dirty, datasync, sync_result)
+    }
 
-            // The engine fsync/fdatasync is the final caller-visible durability
-            // boundary. Its exact errno decides whether the snapshots below
-            // may be retired.
-            const MAX_RETRIES: u32 = 10;
-            const RETRY_SLEEP_US: u64 = 10_000;
-            let mut engine_guard = None;
-            for _attempt in 0..MAX_RETRIES {
-                match self.engine.try_lock() {
-                    Ok(guard) => {
-                        engine_guard = Some(guard);
-                        break;
-                    }
-                    Err(std::sync::TryLockError::WouldBlock) => {
-                        std::thread::sleep(std::time::Duration::from_micros(RETRY_SLEEP_US));
-                    }
-                    Err(std::sync::TryLockError::Poisoned(_)) => {
-                        return Err(Errno::EINTR);
-                    }
+    fn run_file_sync_barrier(
+        &self,
+        ctx: &RequestCtx,
+        efh: &EngineFileHandle,
+        datasync: bool,
+        dirty: &FileSyncDirtyBoundary,
+    ) -> Result<(), Errno> {
+        self.prepare_file_sync_barrier(ctx, efh, dirty)?;
+
+        // The engine fsync/fdatasync is the final caller-visible durability
+        // boundary. Its exact errno decides whether the snapshots below
+        // may be retired.
+        const MAX_RETRIES: u32 = 10;
+        const RETRY_SLEEP_US: u64 = 10_000;
+        let mut engine_guard = None;
+        for _attempt in 0..MAX_RETRIES {
+            match self.engine.try_lock() {
+                Ok(guard) => {
+                    engine_guard = Some(guard);
+                    break;
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_micros(RETRY_SLEEP_US));
+                }
+                Err(std::sync::TryLockError::Poisoned(_)) => {
+                    return Err(Errno::EINTR);
                 }
             }
-            let e = engine_guard.ok_or(Errno::EINTR)?;
-            let _storage_timer =
-                crate::observability::LatencyTimer::new(&crate::observability::HIST_FSYNC_STORAGE);
-            e.fsync(efh, datasync, ctx)
-        })();
-
-        self.finish_file_sync_dirty(dirty, datasync, sync_result)
+        }
+        let e = engine_guard.ok_or(Errno::EINTR)?;
+        let _storage_timer =
+            crate::observability::LatencyTimer::new(&crate::observability::HIST_FSYNC_STORAGE);
+        e.fsync(efh, datasync, ctx)
     }
 
     #[tracing::instrument(skip(self, ctx), fields(ino = %ino, fh = %fh, op = "fsync"))]
