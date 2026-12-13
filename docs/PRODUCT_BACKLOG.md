@@ -4549,10 +4549,13 @@ The regression verified unchanged member copies and import claim, refusal of
 mixed lifecycle records after export, and that agreeing members still reach
 the live owner. This verifies routing and refusal, not successful ublk attach.
 
-**Taken — snajpagent deeb, reject encrypted labels before ordinary block attach.**
-Refuse explicitly supplied members advertising device-level encryption before
-routing to a live owner or starting standalone recovery. Canonical and
-name-only requests are separate.
+**Ordinary block attach refuses explicit members with encrypted labels.**
+On Linux, a selected label advertising device-level encryption previously
+reached the live owner’s ublk preflight. Both attach scans now reject that
+transform, for which ordinary attach provides no key. The regression verified
+refusal with and without a live owner, unchanged member bytes and live import
+claim, and no disk record. The intact member still reached the live owner.
+Name-only and canonical member attachment are unchanged.
 
 **Explicit-device block attach validates selected label features and layouts.**
 On Linux, a label with an unsupported feature flag previously reached the
