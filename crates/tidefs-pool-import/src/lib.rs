@@ -1144,6 +1144,37 @@ pub fn with_exported_pool_inspection<T>(
     })
 }
 
+/// Open the selected exported roster read-only, retaining the members
+/// checked under the import claim. Finish all member I/O in the callback.
+pub fn with_exported_read_only_pool<T>(
+    device_paths: &[PathBuf],
+    lock_dir: &Path,
+    expected_pool: [u8; 16],
+    metadata_dir: &Path,
+    options: &StoreOptions,
+    inspect: impl FnOnce(Pool) -> T,
+) -> Result<T, ImportError> {
+    with_offline_pool_claim(lock_dir, expected_pool, || {
+        let selected = tidefs_pool_scan::scan_labels_with_offsets(device_paths)
+            .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
+        let config = tidefs_pool_scan::PoolAssembler::assemble(&selected.entries, None)
+            .map_err(|error| ImportError::Assembly { msg: error.to_string() })?;
+        require_pool_identity(&config, expected_pool)?;
+        if config.state != tidefs_types_pool_label_core::PoolState::Exported {
+            return Err(ImportError::BadPoolState { state: config.state.to_string() });
+        }
+        let mut members = open_admitted_members(&config.device_tree, &selected.offsets, true)?;
+        let report = build_label_agreement_report_for_devices(&mut members, true)?;
+        verify_label_agreement(&report)?;
+        verify_opened_roster(&config, &report)?;
+        if report.members[0].pool_state != config.state {
+            return Err(ImportError::BadPoolState { state: report.members[0].pool_state.to_string() });
+        }
+        let pool = open_retained_pool(&config, &members, metadata_dir, options, AdmittedPoolOpen::ReadOnly)?;
+        Ok(inspect(pool))
+    })
+}
+
 /// Inspect a single exported member through the exact read-only Store opened
 /// under the import claim. The callback must finish all I/O before returning.
 pub fn with_exported_singleton_pool<T>(
