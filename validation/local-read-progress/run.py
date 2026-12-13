@@ -61,7 +61,7 @@ APPEND_ADMISSION = {
 }
 BUFFERED_APPEND = ("append-buffered", "append-buffered-small")
 MIRROR_APPEND_CASES = ("append-admission", "append-unaligned", "append-buffered",
-                       "append-mirror-conflict", "append-mirror-crossing-tail")
+                       "append-mirror-conflict", "append-mirror-crossing-tail", "append-small-crossing")
 FIRST_APPEND = PREFIX[:4096]
 BUFFERED_SHRINK = {"shrink-aligned": 2 * CHUNK, "shrink-partial": 2 * CHUNK + 4096}
 SHRINK_TAIL = ("shrink-tail", "shrink-tail-cold")
