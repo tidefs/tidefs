@@ -3088,8 +3088,11 @@ fn invalid_offline_pool_assignments_leave_the_member_unchanged() {
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn pool_import_starts_the_root_owner_and_reopens_data() {
+    use std::os::unix::ffi::OsStrExt;
+
     let work = tempfile::tempdir().unwrap();
-    let pool = Pool::new(work.path(), "import");
+    let mut pool = Pool::new(work.path(), "import");
+    pool.mount = work.path().join("mount-\u{fffd}");
     let created = json(pool.create().arg("--no-mount"));
     assert_eq!(created["state"], "EXPORTED");
     fs::create_dir(&pool.mount).unwrap();
@@ -3119,6 +3122,29 @@ fn pool_import_starts_the_root_owner_and_reopens_data() {
     let repeated = json(ctl().args(["pool", "import", &pool.name]));
     assert_eq!(repeated["already_owned"], true);
     assert_eq!(repeated["pid"], pid);
+    let repeat_at = |path: &Path| {
+        let mut cmd = ctl();
+        cmd.args(["pool", "import", &pool.name, "--devices"]).arg(&pool.member)
+            .arg("--mountpoint").arg(path);
+        cmd
+    };
+    let exact = json(&mut repeat_at(&pool.mount));
+    assert_eq!(exact["already_owned"], true);
+    assert_eq!(exact["pid"], pid);
+
+    let other = work.path().join(std::ffi::OsStr::from_bytes(b"mount-\xff"));
+    fs::create_dir(&other).unwrap();
+    let before = fs::metadata(&other).unwrap();
+    let refused = repeat_at(&other).arg("--json").output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stderr.is_empty(), "{refused:?}");
+    let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(report["ok"], false, "{report}");
+    assert!(report.get("pid").is_none() && report.get("already_owned").is_none(), "{report}");
+    assert!(report["error"].as_str().unwrap().contains("not valid UTF-8"), "{report}");
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(fs::metadata(&other).unwrap().ino(), before.ino());
+    assert!(fs::read_dir(&other).unwrap().next().is_none());
     let payload = pool.mount.join("payload");
     fs::write(&payload, b"persisted across owner changes").unwrap();
     File::open(&payload).unwrap().sync_all().unwrap();
