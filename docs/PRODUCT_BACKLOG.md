@@ -38988,19 +38988,21 @@ mapped blocks without filling holes, while discard removed the mapped tail.
 The map and reservation budgets, publication checks, and mounted and
 clustered admission are unchanged.
 
-**Taken — detach standalone ublk edits crossing 1 EiB (snajpagent).**
-Verify both paths of an 8 KiB overwrite at the deepest split. Hold the
-second leaf and compare sibling sync, damage refusal, same-descriptor
-retry and exact reopen. Keep mounted and clustered budgets unchanged.
+**Standalone ublk detaches an edit crossing the 1 EiB map boundary.**
+On Linux, a sibling write synced while the second leaf of an 8 KiB
+overwrite was held. The nine-slot baseline waited. A damaged second leaf
+returned `EIO` without changing either half; after restoration, the same
+descriptor retried and both volumes reopened byte-for-byte. The standalone
+walk can observe ten interior nodes. Mounted and clustered admission are
+unchanged.
 
 **Standalone ublk detaches an edit crossing the 4 PiB map boundary.**
 On Linux, a sibling write synced during the held second-leaf read of an
 8 KiB overwrite across 4 PiB in a sparse volume. The seven-slot baseline
 waited. Damage to the second leaf returned `EIO` without changing the
 predecessor. After restoration, the same descriptor retried and both
-volumes reopened byte-for-byte. The existing depth and two-leaf limits
-cap standalone edits at nine interior nodes. Mounted edits, reads and
-FLUSH keep their prior limits.
+volumes reopened byte-for-byte. This split uses nine interior nodes.
+Mounted edits, reads and FLUSH kept their prior limits.
 
 **Standalone ublk detaches an edit crossing the 64 GiB map boundary.**
 On Linux, a sibling write synced during the held second-leaf read of an

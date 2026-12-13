@@ -780,3 +780,9 @@ damage refusal, the unchanged predecessor, and retry on the same descriptor.
 Use `--edit-pair-boundary top` for an 8 KiB overwrite across 4 PiB in a
 sparse volume. It uses nine interior nodes; the seven-slot baseline
 waits, and the nine-slot standalone build must pass with `--require-overlap`.
+
+Use `--edit-pair-boundary deepest` for the 1 EiB split. Omit
+`--require-overlap` on the nine-slot baseline and add it on the ten-slot
+build. Keep `--write-sibling` for both `--edit-primary write` and
+`--edit-primary fault`. The fault run checks both halves of the unchanged
+predecessor before retrying on the same descriptor.
