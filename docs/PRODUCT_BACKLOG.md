@@ -2287,6 +2287,10 @@ confirmed clustered FUSE handback after lost recall and release replies,
 with minority and pending-write refusal controls. A separate [cold holder-loss check](../validation/offline-transfer/README.md#cold-handback-after-the-holder-dies)
 on that install kept the successor fenced after recall alone and admitted
 it after committed release. Neither check exercised RXE or performance.
+The [installed `607a1c87` check](../validation/offline-transfer/README.md#recover-a-lost-truncating-open-without-a-retained-descriptor)
+passed offline/native gates and all three clustered FUSE truncating-open
+reply cuts, including both space refusals and offline voter replay. A
+fresh directory sync resolved the edit without mistaking refusal for success.
 The [combined `d6a59cd1` install](#installed-replayable-flush-and-four-carrier-recovery)
 passed selected recovery checks in all four modes, including cold replay
 after local ublk flush. The same [carrier checks and the pre-fold refusal](#installed-pre-fold-flush-and-four-carrier-repeat)

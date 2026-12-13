@@ -217,7 +217,8 @@ returns. Reopen **without** `O_TRUNC` to inspect the file. The refused
 open preserved the original length and bytes. The next write received
 `ENOSPC`, and all three journals agreed after restart. With
 `--small-follower`, the smaller voter replayed the same decisions after
-missing the entire workload.
+missing the entire workload. The [signed disconnected install](../offline-transfer/README.md#recover-a-lost-truncating-open-without-a-retained-descriptor)
+passed the committed case and both refusal cases on one exact CLI.
 
 Use `--mounted --measure-overwrite 96` for a diagnostic comparison of
 serial six-byte overwrites followed by `fsync`. It excludes eight warmup

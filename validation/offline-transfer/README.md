@@ -671,3 +671,41 @@ host, not physical power loss or permanent removal of a voter.
 | --- | --- |
 | Four holder-loss arms | `13d838fd746c25594daa6c0c79856a45b1734d476a469e28b4cf14e3f9ba8d57` |
 | Rocq recheck | `fc55dd986eff87958868474defc06efc80743051407169f9701b7520b6e33b75` |
+
+### Recover a lost truncating open without a retained descriptor
+
+The signed disconnected install of `607a1c87ff905676ca34738318fb0e716b0afcf9`
+verified all 28 closure paths and rejected eight invalid bundle controls.
+The mixed mirror, native FUSE and native block gates passed with the
+packaged Linux 7.3.8 kernel. The same installed CLI then ran three
+[clustered FUSE cases](../clustered-filesystem/README.md#lose-the-truncating-open-reply)
+on Linux `6.8.0-147-generic`, with three TCP voter processes in a private
+mount and network namespace on one QA host. The host `/nix` was masked
+by the verified receiver store before running the CLI.
+
+- **Committed:** With no retained file descriptor, `open(O_TRUNC)`
+  returned `EIO` after its reply was lost. The mount admitted 64
+  sync-only directory descriptors and refused another with `EMFILE`.
+  The same descriptor refused `fsync` under minority and resolved the
+  pending edit after quorum returned. It never listed names. All three
+  journals contained one matching resize. A different holder verified
+  the same empty inode after cold restart and returned its grant.
+- **Refused, with and without a small offline voter:** A fresh directory
+  `fsync` resolved the pending result, but did not make the refused
+  truncate succeed. The file kept its original length and bytes; the
+  next write returned `ENOSPC`. The small voter replayed seven accepted
+  edits and both refusals after missing them. Cold journals agreed, and
+  the successor read the exact bytes and returned the grant in both cases.
+
+Rocq rechecked `pending_open_never_serves`, `root_page_needs_two_admissions`,
+`recovery_sync_exact` and `pending_no_space_clears_size_fence` in
+[FilesystemMount](../../proofs/cluster-delegation/FilesystemMount.v).
+These cases do not qualify RXE, clustered block or performance.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Installed CLI | `e8d1566ff010074d1ad07784eade10a0d48b19ac69851f0c9104536780606fb3` |
+| Signed manifest | `0e970bad97d4ecee04d348b4ffabfde26bc84992395061bdad2cabccdd00fc0c` |
+| Disconnected install and native gates | `716666fae4ec3a5b4844cb634b1491602791d4fa9e89e26d69b706d4775af498` |
+| Three mounted clustered FUSE cases | `f1d8c4ba3ee70a5c6f63069bb0cddd957eb1aaa6966cc946c60c18a732f909e4` |
+| Rocq recheck | `1f14e1957ade8a82dcf3040e5a6282c65547812f4006a92c4b70e3457cf4ca0f` |
