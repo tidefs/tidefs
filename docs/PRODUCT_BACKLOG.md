@@ -9498,13 +9498,46 @@ Evidence checksum manifests: install
 `36f0ff050eedc55824be4c4cdaa88dcb663881346a55ecdd3ef3f69f2bbbb4a8`, and
 `m3-signed-serial-nofit.FJC5wW`
 `afe535f723bc9dde15272be42b9a65bac7c110437412ed52d331e155b1ad8f39`.
-**Taken — session b851, ordinary native Pool publication under lost writes.**
-Check the shared `kmod/src/ordinary/publish.rs` normal receipt selectors
-and witness on the installed native block path. Use a settled inventory
-before injecting each lower write fault, so the serial conversion is not
-the operation under test. Compare the caller result and the exact durable
-copies, then cold-read the selected view. Do not extend or weaken the
-write path to make the test pass.
+**Reproduced native read-only refusal after an ordinary witness write fails.**
+The offline-installed QA package at `tidefs/tidefs@40a4ab77f` ran 14
+Linux 7.3.8 guest boots on a singleton. The seed first settled the serial
+handoff. Each arm then used the same inventory and wrote one 4 KiB block
+with direct I/O and a flush through the native volume. For each fault,
+QEMU rejected one lower 4 KiB request with `EIO`. The guest disabled
+block request merging and capped requests at 4 KiB; QEMU also disabled
+virtio request merging. The request trace and the rejected sector agree.
+The host killed QEMU after observing the write result, before any clean
+close of the native writer.
+
+| Failed lower write | Native write result | Ordinary copies, then witness | Cold native block (read-only) | Cold ublk |
+| --- | --- | --- | --- | --- |
+| None | Success | 270 / 270 / 270 | New bytes | New bytes |
+| Witness, sector 568 | `EIO` | 269 / 269 / 269 | `EUCLEAN`: unwitnessed newer Pool root | Exact old bytes |
+| First normal, sector 552 | `EIO` | 269 / 270 / 270 | New bytes | New bytes |
+| Second normal, sector 560 | `EIO` | 270 / 269 / 270 | New bytes | New bytes |
+
+Birth 7357 remained selected on the witness-fault image. It did not
+change on either cold boot. In each split case a normal selector
+published birth 7368 before the caller got `EIO`. Native read-only did
+not change the image. Writable ublk attachment repaired the stale
+normal copy and left the same whole-image digest as the successful arm.
+These injected completions did not reproduce the serial handoff's false
+acknowledgment. They do reproduce a native recovery gap after failed
+prepare. This run does not cover failed append data/flushes or physical
+power loss. Guest b851 `m3-signed-native-publish-lost.vPxT4D` evidence
+SHA-256 `5af677ddcd47d4db493e9d92c4adba043aa0b02f1297538306979827a1975232`.
+
+**Taken — session b851, exact native predecessor read after failed prepare.**
+Reconcile shared native read-only admission in `ordinary/receipt.rs`
+with the singleton prepare contract: an authenticated all-old selector
+rail does not select an unacknowledged append. Verify the exact selected
+receipt and its retained paired root and dependencies, not the latest
+root by physical position. Prove refusal for damaged selected bytes and
+no writable authority from a missing successor witness. Re-run the
+isolated witness fault through native block and native VFS; distinguish
+an all-old authenticated rail from a missing/conflicting rail and a
+selected-but-damaged successor. Audit the separate native append path
+and buffered rotation independently before claiming their durability.
 
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
