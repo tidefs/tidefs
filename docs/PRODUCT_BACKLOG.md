@@ -29401,6 +29401,18 @@ abstract pin and cut rules, not the implementation. Candidate
 source, proof, both passing two-pass arms and the longer failure:
 `2acd6ed52fb19c55e54750c07f30d7793b695f5ebd3d1f6ebf9a270243b82a60`.
 
+On the real Linux loop member, a second volume handle kept reading its
+exact prior bytes after the writer synced a successor; its root receipt
+remained readable. After that handle closed, the next overwrite retired
+its own four predecessor-only payload/receipt pairs, and fresh import
+verified the updated block, the untouched block, a hole, and the existing
+filesystem root. This checks the semantic pin, not a held detached
+physical read or a cut inside named-volume publication. The existing
+prefix-before-retry option fired three times in a repeat of the longer
+Strict run but still left one file 128 KiB short on the third pass.
+Focused guard and failed retry evidence:
+`5acd79df3491299e9b5fd7be4efe23c6ff03ebdce5c437616f6a01c3dd7cc270`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
