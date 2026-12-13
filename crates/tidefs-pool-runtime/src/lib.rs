@@ -9136,8 +9136,8 @@ mod tests {
         use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
         let mut pool = runtime(dir.path());
-        for split in 2..=4_u8 {
-            let level = PreparedMemberNodeWalk::MAX_PATH_LEVEL;
+        let level = PreparedMemberNodeWalk::MAX_PATH_LEVEL;
+        for split in 2..=level {
             let capacity = ((1_u64 << (level * 8)) + 1) * u64::from(BLOCKS) * BLOCK as u64;
             let id = DatasetId::from_bytes([split; 16]);
             let name = format!("split-{split}");

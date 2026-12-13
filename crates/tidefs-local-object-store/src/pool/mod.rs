@@ -2384,8 +2384,8 @@ impl PreparedMemberNodeWalk {
     pub const MAX_TWO_PATH_FLUSH_DESCENDANTS: usize = 2 * Self::MAX_PATH_LEVEL as usize;
     /// A clean standalone read can follow two disjoint interior paths.
     pub const MAX_READ_PATH_INTERIOR: usize = 2 * Self::MAX_PATH_LEVEL as usize;
-    /// The detached edit path retains its existing bound.
-    pub const MAX_EDIT_PATH_INTERIOR: usize = Self::MAX_READ_PATH_INTERIOR - 1;
+    /// A standalone edit can capture the same two interior paths.
+    pub const MAX_EDIT_PATH_INTERIOR: usize = Self::MAX_READ_PATH_INTERIOR;
 
     fn read_node(&self, birth: RawReceiptIdentity, digest: [u8; 32]) -> Result<Option<(ObservedMemberNode, Vec<u8>)>> {
         if birth.payload.payload_len > DETACHED_MEMBER_METADATA_LIMIT || birth.receipt.payload_len > 4096 {
