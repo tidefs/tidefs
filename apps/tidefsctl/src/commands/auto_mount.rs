@@ -75,6 +75,9 @@ impl AutoMount {
                 remove_failed_mountpoint: false,
             });
         }
+        // Only the private runtime directory is ours to clean up. An
+        // explicit pathname can name a different directory by then.
+        let remove_private_mountpoint_on_failure = mountpoint.is_none();
         let mountpoint = mountpoint.map_or_else(|| runtime.join("root"), Path::to_owned);
         let prepared = (|| {
             let parent = mountpoint
@@ -90,7 +93,7 @@ impl AutoMount {
             path.to_str()
                 .ok_or_else(|| format!("mountpoint {} is not valid UTF-8", path.display()))?;
             match fs::create_dir(&path) {
-                Ok(()) => Ok((path, true)),
+                Ok(()) => Ok(path),
                 #[cfg(target_os = "linux")]
                 Err(err)
                     if err.kind() == std::io::ErrorKind::AlreadyExists
@@ -99,18 +102,18 @@ impl AutoMount {
                     tidefs_posix_filesystem_adapter_daemon::live_owner::inspect_mount_directory(
                         &path, true,
                     )?;
-                    Ok((path, false))
+                    Ok(path)
                 }
                 Err(err) => Err(format!("create mountpoint {}: {err}", path.display())),
             }
         })();
         match prepared {
-            Ok((mountpoint, remove_failed_mountpoint)) => Ok(Self {
+            Ok(mountpoint) => Ok(Self {
                 uuid: imported_uuid.unwrap_or(uuid),
                 mountpoint: Some(mountpoint),
                 runtime,
                 executable,
-                remove_failed_mountpoint,
+                remove_failed_mountpoint: remove_private_mountpoint_on_failure,
             }),
             Err(err) => {
                 let cleanup = fs::remove_dir(&runtime);

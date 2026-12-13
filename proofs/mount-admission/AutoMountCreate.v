@@ -137,6 +137,15 @@ Theorem read_only_restore_does_not_create_directory present :
   restore_directory true present <> CreateMissing.
 Proof. destruct present; discriminate. Qed.
 
+(* Startup cleanup may delete a path only in the launcher's private namespace.
+   Creating a user-selected path does not give the launcher that authority. *)
+Definition remove_mountpoint_on_failure (private startup_failed : bool) :=
+  private && startup_failed.
+
+Theorem startup_cleanup_does_not_remove_explicit_mountpoint failed :
+  remove_mountpoint_on_failure false failed = false.
+Proof. reflexivity. Qed.
+
 Definition restored_edge present synced := if present : bool then true else synced.
 Definition writable_restore_ready ancestor leaf ancestor_synced leaf_synced :=
   restored_edge ancestor ancestor_synced && restored_edge leaf leaf_synced.

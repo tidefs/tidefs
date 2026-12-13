@@ -236,6 +236,7 @@ filesystem. The pool stays imported, answers `pool status`, and can be
 exported without a mount. Repeating an import does not change existing mounts
 or the owner's access mode. If the pool already has a writable owner,
 `pool import --read-only` refuses. Export it before importing read-only.
+A failed automatic startup leaves an explicit `--mountpoint` directory in place.
 After an ordinary userspace owner dies, you can retry import with explicit
 devices. If it reports delegated member I/O in flight, retry after that I/O
 drains. Import does not override a live owner's claim.
