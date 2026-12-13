@@ -23540,6 +23540,10 @@ both refused before the reservation marker. Exact credit on the restored
 member selected the move, and cold reopen verified the unchanged queue.
 The mounted path and queue wire format did not change.
 
+**Taken — snajpagent, design cold recovery of abandoned rebake staging.**
+Trace the receipt marker, exact restage, and raw selector. Specify a
+bounded attempt inventory and its cleanup cuts without changing any writer.
+
 **Deferred singleton import rechecks label selection under the claim.**
 Linux tests refused a stale exported label after either a backup-only
 activation cut or a state change at the original offset. Neither refusal
