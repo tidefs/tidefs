@@ -4243,6 +4243,12 @@ fn missing_mirror_rebuild_preserves_mounted_files_and_retained_snapshot() {
             .unwrap(),
     );
     durable(&file, &new);
+    let retained = format!("{}@retained", pool.name);
+    let scrub_retained = || {
+        ctl().args(["snapshot", "scrub", &retained, "--json"]).output().unwrap()
+    };
+    let complete: Value = serde_json::from_slice(&success(scrub_retained())).unwrap();
+    assert_eq!(complete["pass"], true);
     let devices = json(ctl().args(["device", "status", &pool.name]));
     let mut guids = devices["members"]
         .as_array()
@@ -4256,6 +4262,18 @@ fn missing_mirror_rebuild_preserves_mounted_files_and_retained_snapshot() {
     fs::rename(&pool.member, work.path().join("detached.img")).unwrap();
     pool.member = survivor;
     pool.mount_again(&["--read-only", "--rebuild-only"]);
+    assert_eq!(fs::read(&file).unwrap(), new);
+    let digest = || blake3::Hasher::new()
+        .update_reader(File::open(&pool.member).unwrap()).unwrap().finalize();
+    let before = digest();
+    let refused = scrub_retained();
+    assert_eq!(refused.status.code(), Some(1), "degraded snapshot scrub: {refused:?}");
+    let degraded: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(degraded["pass"], false);
+    assert_eq!(degraded["repair_attempted"], false);
+    assert!(degraded["scan_error"].as_str().unwrap().contains("both mirror members"), "{degraded}");
+    assert!(degraded.get("source_transaction_id").is_none(), "{degraded}");
+    assert_eq!(digest(), before);
     assert_eq!(fs::read(&file).unwrap(), new);
     let denied = File::create(pool.mount.join("forbidden")).unwrap_err();
     assert_eq!(denied.raw_os_error(), Some(libc::EROFS));
@@ -4312,6 +4330,8 @@ fn missing_mirror_rebuild_preserves_mounted_files_and_retained_snapshot() {
             .unwrap(),
     );
     assert_eq!(fs::read(&saved).unwrap(), old);
+    let rebuilt: Value = serde_json::from_slice(&success(scrub_retained())).unwrap();
+    assert_eq!(rebuilt["pass"], true);
     durable(&pool.mount.join("after"), b"new mirrored write");
     let scrub = json(ctl().args(["pool", "scrub", &pool.name]));
     assert_eq!(scrub["pass"], true);
