@@ -86,6 +86,7 @@ impl std::fmt::Display for RemoteAdmissionRefusal {
 }
 
 const LOCAL_ONLY_COMMANDS: &[&str] = &[
+    "pool cache-pack-pages",
     "pool cache-ram-slots",
     "pool create",
     "pool import",

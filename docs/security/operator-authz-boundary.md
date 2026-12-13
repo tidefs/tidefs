@@ -42,6 +42,7 @@ product-grade.
 
 | Command | Class | Routing | Admission | Help | Summary |
 |---|---|---|---|---|---|
+| `pool cache-pack-pages` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | initialize Linux auxiliary pack custody pages or change the limit after owners drain |
 | `pool cache-ram-slots` | `public-operator` | `no-live-pool-state` | `local-only` | `visible` | initialize Linux host RAM cache slots or change the count after reservations drain |
 | `pool create` | `public-operator` | `offline-discovery-or-import-input` | `local-only` | `visible` | create a pool and mount its root, or leave it exported with --no-mount |
 | `pool scan` | `public-operator` | `offline-discovery-or-import-input` | `unguarded` | `visible` | scan explicit devices for pool labels |

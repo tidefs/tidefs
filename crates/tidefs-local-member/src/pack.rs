@@ -18,6 +18,8 @@ mod custody;
 #[cfg(target_os = "linux")]
 #[path = "pack_node_custody.rs"]
 mod node_custody;
+#[cfg(target_os = "linux")]
+pub use node_custody::configure_node_pack_pages;
 pub use retire::Retirement;
 use retire::{PackPin, Pending};
 use std::sync::{Arc, Mutex};
@@ -374,13 +376,13 @@ impl PackDirectory {
     /// A missing policy leaves the previously configured attachment limit in force.
     #[cfg(target_os = "linux")]
     pub fn with_host_custody(mut self) -> Result<Self, Error> {
-        self.node_custody = node_custody::Budget::open()?;
+        self.node_custody = Some(node_custody::Budget::open()?);
         Ok(self)
     }
 
     pub(crate) fn has_node_custody(&self) -> bool {
         #[cfg(target_os = "linux")]
-        { self.node_custody.is_some() }
+        { self.node_custody.as_ref().is_some_and(node_custody::Budget::configured) }
         #[cfg(not(target_os = "linux"))]
         { false }
     }

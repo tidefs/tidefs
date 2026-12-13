@@ -6,7 +6,7 @@ use std::sync::{Arc, atomic::{AtomicU64, Ordering::Relaxed}};
 pub(super) struct Lease {
     pub(super) _attachment: Option<Charge>,
     #[cfg(target_os = "linux")]
-    pub(super) _node: Option<std::fs::File>,
+    pub(super) _node: Option<super::node_custody::Lease>,
 }
 
 #[derive(Debug)]
