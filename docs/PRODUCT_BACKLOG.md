@@ -3751,9 +3751,11 @@ encryption instead of pointing to a failed child's log. It does not create
 a mountpoint or change the member. Compatible labels still start or reuse
 the requested owner, and the child still validates the members it opens.
 
-**Taken — snajpagent bb61, retained member capacity before Pool import claims.**
-Check the size on the opened member before taking an import claim, including
-foreground import. Keep discovery diagnostics and unrelated label checks separate.
+**Pool import checks the opened member's size before acquiring a claim.**
+On Linux, foreground import used to publish a claim for a shortened member,
+then remove it after the Store rejected the size. Both writable and read-only
+import now report the measured and declared sizes without touching the claim
+directory. A full-size member still imports and exports normally.
 
 **Explicit live Pool commands reject shortened members before contacting the owner.**
 On Linux, a shortened mirror copy with an intact label previously obtained
