@@ -1325,10 +1325,16 @@ pub struct SelectedLabels {
     pub features: SelectedLabelFeatures,
     /// Oldest and newest commit groups, or `None` when no copy was selected.
     pub commit_group_bounds: Option<(u64, u64)>,
+    conflicting_features: Option<[SelectedLabelFeatures; 2]>,
     device_layouts: Vec<(PathBuf, u64, DeviceLayoutV1Bytes)>,
 }
 
 impl SelectedLabels {
+    /// Two selected member feature tuples that differ, if any.
+    pub fn conflicting_features(&self) -> Option<[SelectedLabelFeatures; 2]> {
+        self.conflicting_features
+    }
+
     /// Path, declared member capacity and bytes of each selected layout.
     pub fn device_layouts(&self) -> impl Iterator<Item = (&Path, u64, &DeviceLayoutV1Bytes)> {
         self.device_layouts.iter().map(|(path, capacity, bytes)| (path.as_path(), *capacity, bytes))
@@ -1337,7 +1343,7 @@ impl SelectedLabels {
 
 /// Feature words used by the selected labels. The scanner reports them
 /// without applying an importer's compatibility policy.
-#[derive(Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct SelectedLabelFeatures {
     /// Incompatible feature word.
     pub incompat: u64,
@@ -1428,6 +1434,8 @@ fn select_scanned_labels(
     }
     let mut offsets = BTreeMap::new();
     let mut features = SelectedLabelFeatures::default();
+    let mut first_features = None;
+    let mut conflicting_features = None;
     let mut commit_group_bounds: Option<(u64, u64)> = None;
     let mut device_layouts = Vec::new();
     let entries = scanned
@@ -1441,9 +1449,18 @@ fn select_scanned_labels(
             .map(|selected| prefer_matching_tombstone(selected, &copies).clone());
             if let Some(copy) = &copy {
                 offsets.insert(info.device_path.clone(), copy.label_offset);
-                features.incompat |= copy.label.features_incompat;
-                features.ro_compat |= copy.label.features_ro_compat;
-                features.compat |= copy.label.features_compat;
+                let words = SelectedLabelFeatures {
+                    incompat: copy.label.features_incompat,
+                    ro_compat: copy.label.features_ro_compat,
+                    compat: copy.label.features_compat,
+                };
+                let first = *first_features.get_or_insert(words);
+                if words != first && conflicting_features.is_none() {
+                    conflicting_features = Some([first, words]);
+                }
+                features.incompat |= words.incompat;
+                features.ro_compat |= words.ro_compat;
+                features.compat |= words.compat;
                 let group = copy.label.commit_group;
                 commit_group_bounds = Some(commit_group_bounds.map_or((group, group), |(oldest, newest)| {
                     (oldest.min(group), newest.max(group))
@@ -1459,7 +1476,7 @@ fn select_scanned_labels(
             PoolLabelReader::scan_device_with_copy(&info, copy, labels.first_invalid_label)
         })
         .collect();
-    Ok(SelectedLabels { entries, offsets, features, commit_group_bounds, device_layouts })
+    Ok(SelectedLabels { entries, offsets, features, commit_group_bounds, conflicting_features, device_layouts })
 }
 
 fn select_highest_complete_topology(

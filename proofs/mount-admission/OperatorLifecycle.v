@@ -306,6 +306,14 @@ Proof.
   rewrite H. now destruct owner.
 Qed.
 
+Definition may_reuse_feature_words owner incompat_agrees ro_agrees compat_agrees :=
+  owner && incompat_agrees && ro_agrees && compat_agrees.
+
+Theorem disagreeing_selected_feature_word_denies_reuse owner incompat ro compat :
+  incompat = false \/ ro = false \/ compat = false ->
+  may_reuse_feature_words owner incompat ro compat = false.
+Proof. destruct owner, incompat, ro, compat; cbn; intuition discriminate. Qed.
+
 (* This option cannot proceed to discovery or owner reuse on the userspace
    path. The refusal is independent of request format and existing ownership. *)
 Definition import_mode_allowed (kernel range_writes : bool) :=

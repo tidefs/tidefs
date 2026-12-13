@@ -2529,6 +2529,18 @@ pub fn verify_selected_filesystem_label_features(
     verify_filesystem_label_transform(features.incompat)
 }
 
+/// Check that the selected labels advertise the same three feature words.
+pub fn verify_selected_label_feature_agreement(
+    selected: &tidefs_pool_scan::SelectedLabels,
+) -> Result<(), ImportError> {
+    if let Some(conflicting) = selected.conflicting_features() {
+        return Err(feature_flags_disagreement(conflicting.into_iter().map(|words| {
+            (words.incompat, words.ro_compat, words.compat)
+        })));
+    }
+    Ok(())
+}
+
 fn verify_filesystem_label_transform(incompat: u64) -> Result<(), ImportError> {
     if incompat & tidefs_types_pool_label_core::features::ENCRYPTION_INCOMPAT != 0 {
         return Err(ImportError::EncryptedFilesystemMountUnsupported);
@@ -2770,21 +2782,20 @@ fn ensure_feature_flags_agree(report: &LabelAgreementReport) -> Result<(), Impor
             || member.features_ro_compat != first.features_ro_compat
             || member.features_compat != first.features_compat
     }) {
-        return Err(ImportError::SuperblockDisagreement {
-            field: "feature_flags".to_string(),
-            values: report
-                .members
-                .iter()
-                .map(|member| {
-                    format!(
-                        "incompat=0x{:016x},ro=0x{:016x},compat=0x{:016x}",
-                        member.features_incompat, member.features_ro_compat, member.features_compat
-                    )
-                })
-                .collect(),
-        });
+        return Err(feature_flags_disagreement(report.members.iter().map(|member| {
+            (member.features_incompat, member.features_ro_compat, member.features_compat)
+        })));
     }
     Ok(())
+}
+
+fn feature_flags_disagreement(words: impl Iterator<Item = (u64, u64, u64)>) -> ImportError {
+    ImportError::SuperblockDisagreement {
+        field: "feature_flags".into(),
+        values: words
+            .map(|(incompat, ro, compat)| format!("incompat=0x{incompat:016x},ro=0x{ro:016x},compat=0x{compat:016x}"))
+            .collect(),
+    }
 }
 
 fn ensure_topology_and_lifecycle_agree(report: &LabelAgreementReport) -> Result<(), ImportError> {
