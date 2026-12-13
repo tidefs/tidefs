@@ -574,6 +574,50 @@ CLI SHA-256: `3c87452fdce2e41df6c082acaeab460c67e4c618ed0ff45aa3cac6472da3f120`.
 Timing and cold result log SHA-256:
 `75a71dcbb423ce616c1b26106eb0aa00c153bdb0bb60468b99e95d919c1ff339`.
 
+## Compact selected overwrite trial
+
+A private build (`8045b14004107b4b74fb24cf9ff88c01a0e04004`) used the
+ordinary mirror selector to publish one immutable 4 KiB replacement and a
+bounded replay prefix in place of materializing the map on every sync. It
+kept both ordered durability stages and folded the prefix into the ordinary
+map, reusing the already written payload objects. It was never enabled in
+an upstream build. The implementation put the prefix in the selected
+body, not a walk through older canonical receipts.
+
+A traced smoke run acknowledged 69 direct writes with `fdatasync`, including
+66 compact publications and two 31-record folds. The original ublk file
+descriptor returned the exact hot set, a hole and a distant guard. QEMU was
+then killed without closing the writer. A fresh guest with both original
+members recovered the last four records and checked all 16,384 pages.
+This does not test either member alone, a torn selection, snapshot reads,
+or power loss on physical hardware.
+
+The untraced sustained comparison used Linux `7.0.0-44-generic`, the
+Ubuntu OpenZFS `2.4.1-1ubuntu5.1` module and `2.2.2-0ubuntu9.5` tools,
+and the checked-in alternating three-pair runner. Each arm started with
+fresh mirror images and acknowledged 12,288 direct 4 KiB writes, each
+with its own `fdatasync`. After a whole-VM SIGKILL, each fresh guest
+verified all 16,384 volume pages. The two TideFS members agreed on
+inventory selector generation 11 in all three trials.
+
+| Arm | Writes/s, three rounds | p95 ms, three rounds |
+| --- | --- | --- |
+| TideFS ublk, compact prefix | 18.052; 143.500; 184.158 | 177.650; 9.005; 6.125 |
+| OpenZFS zvol | 215.906; 341.945; 339.684 | 8.512; 3.316; 3.284 |
+
+Median TideFS throughput was 42.2% of zvol, and p95 was 2.72 times as
+high. The run did not meet the runner's stability criterion. Even the
+fastest TideFS throughput result fell below the slowest zvol result.
+This is a failed diagnostic, not an offline-installed acceptance test or
+a controlled estimate of the change relative to stock TideFS. In
+particular, the cut did not equalize ending fold debt; no timed xfstests
+or single-member rebuild ran on this build. Reducing the prepared graph
+in this implementation did not close the gap. Do not enable it.
+
+CLI SHA-256: `acb02cc77e6f51ba9440b2588050914eca479359723c4efa3441a63441b94189`.
+Timing and console manifest SHA-256:
+`64d479df2d2dd9d834148c44030977b667b18d7e0cdc6641075d2e85039b239b`.
+
 <a id="offline-verified-0c350861"></a>
 
 ## Offline repeat after paired FLUSH and standalone read changes

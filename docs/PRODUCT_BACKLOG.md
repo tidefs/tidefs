@@ -592,12 +592,14 @@ evidence that it used combined file preparation.
     member after an acknowledged ublk overwrite](../validation/power-cut/README.md#rebuild-from-either-member-after-ublk-acknowledgement).
     Recovery must include the complete live volume and retained snapshot,
     not merely a readable root or healthy status.
-  - **Taken — session 926a, standalone mirrored overwrite replay:** check
-    whether an overwrite record in the existing selected Pool stream can
-    avoid per-sync graph materialization while preserving split selection,
-    recovery from either member, and bounded fold space. Scope to aligned
-    overwrites of allocated volume bytes on the fixed raw mirror; no
-    separate selector, mounted file changes, or format version bump.
+  - **Compact selected overwrite trial did not qualify.** The [real ublk
+    experiment](../validation/sustained-mirror-zvol/README.md#compact-selected-overwrite-trial)
+    used the ordinary two-stage mirror publisher and delayed map updates.
+    It survived the two-member cuts, but even its fastest sustained arm
+    fell short of the slowest matched zvol arm. Keep it off `master` and
+    do not pursue another shrinking of the same two-stage graph as the
+    parity fix. Standalone durability, recovery from either member and
+    timed xfstests remain open for a faster publisher.
 - **Bound metadata per edit.** Follow [one rename through publication](design/bounded-metadata-publication.md).
   1. **Volume rename refuses invalid derived names before publication.**
      `tidefs/tidefs@6d0657f8` checks every destination before deleting any

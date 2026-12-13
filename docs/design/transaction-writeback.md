@@ -450,7 +450,14 @@ budget, revisit the decision format before tuning the adapter again.
 
 #### Trial: select an overwrite body in the ordinary raw stream
 
-**Candidate, not a running path.** For one aligned 4 KiB overwrite of
+**Not selected for delivery.** A closely related trial put the bounded
+prefix in the current body and retained immutable replacements as
+separate Data objects. It worked through live folds and a two-member cut,
+but [did not reach sustained OpenZFS parity](../../validation/sustained-mirror-zvol/README.md#compact-selected-overwrite-trial).
+The exact-parent variant below was not tested. If revisiting it, first
+identify a change to the critical durability path, not just fewer bytes.
+
+For one aligned 4 KiB overwrite of
 already allocated bytes on the fixed, direct two-member mirror, replace
 per-sync graph materialization, not the Pool decision. The selected
 canonical body is either a full checkpoint or one immutable overwrite.
