@@ -148,6 +148,31 @@ ssize_t write(int fd, const void *buf, size_t count) {
     return result;
 }
 
+/* Armed only after the reserved writer wakes and the other read replies.
+ * Refuse a historical receipt header, not a post-selection readback. */
+static int fail_reserved_history(ssize_t (*read_at)(int, void *, size_t, off64_t),
+                                 int fd, const unsigned char *header, ssize_t n) {
+    const char *arm = getenv("TIDEFS_TEST_RESERVED_HISTORY_FAULT");
+    const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
+    if (!arm || !member || n != 96 || memcmp(header, "VLOSREC1", 8) || header[15] != 2 ||
+        memcmp(header + 56, "TFSPRCPT", 8) || !exact_member(fd, member)) return 0;
+    const char *again = getenv("TIDEFS_TEST_RESERVED_HISTORY_FAULT_AGAIN");
+    const char *hit = getenv("TIDEFS_TEST_RESERVED_HISTORY_HIT");
+    if (access(arm, F_OK)) {
+        arm = again;
+        hit = getenv("TIDEFS_TEST_RESERVED_HISTORY_HIT_AGAIN");
+    }
+    unsigned char selected[80];
+    if (!arm || !hit || access(arm, F_OK) ||
+        read_at(fd, selected, sizeof selected, 282624) != sizeof selected) return 0;
+    uint64_t birth = 0, current = 0;
+    for (unsigned i = 0; i < 8; ++i) {
+        birth |= (uint64_t)header[16 + i] << (8 * i);
+        current |= (uint64_t)selected[8 + i] << (8 * i);
+    }
+    return birth < current && rename(arm, hit) == 0;
+}
+
 /* A normal manifested chunk is 128 KiB. Ignore the header, receipt and
  * manifest reads, and hold the first sizeable payload pread instead. */
 ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
@@ -171,6 +196,10 @@ ssize_t pread64(int fd, void *buf, size_t count, off64_t offset) {
     const char *manifest = getenv("TIDEFS_TEST_STALL_MANIFEST");
     if (manifest) {
         ssize_t result = real(fd, buf, count, offset);
+        if (fail_reserved_history(real, fd, buf, result)) {
+            errno = EIO;
+            return -1;
+        }
         const char *member = getenv("TIDEFS_TEST_STALL_MEMBER");
         const char *arm = getenv("TIDEFS_TEST_STALL_ARM");
         if (!strcmp(manifest, "shrink-tail")) {
