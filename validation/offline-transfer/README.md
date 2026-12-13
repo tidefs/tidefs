@@ -544,3 +544,34 @@ clustered carriers, physical power loss or sustained performance.
 | Local FUSE and ublk recovery | `0d8643723a0d616d951db003a8cc2b64cc69eb33436627b00fc11cd80546c0b5` |
 | Native FUSE recovery | `e3980368502a68d0e3e89b0b610911745bc84272d146691e1fb34a9eae94fe94` |
 | Native block recovery | `ba54df7d4f0a8ac529e8941f40ad90126336d6e7de1e56b13ad36bee0ef89166` |
+
+<a id="clustered-fuse-recovery-ce796359"></a>
+
+### Clustered FUSE recovery on the same disconnected install
+
+On `tidefs/tidefs@ce79635929f89bddcbdf0e6ef603c3ea9e75faa6`, all six mounted trials passed on Linux
+6.8.0-147-generic. Four trials lost two voters after an acknowledged
+write, including cuts of each leader slot. The lone voter refused the
+first `fsync` with `EIO`. After one voter returned, `fsync` on the same
+descriptor confirmed the exact two edits without another write or a root
+change. Cold mounts read the exact bytes and returned the grant.
+
+Two more trials withheld a committed growth refusal. The surviving pair
+elected a replacement for voter 2 in both trials. The pending read
+remained blocked after election until `fsync` resolved the original
+result. The file size stayed unchanged. The next overwrite and truncate
+received distinct `ENOSPC` decisions. After reopening, all three journals
+matched the original operations and the replacement mount returned its
+grant. These were process stops, not whole-machine or physical power cuts.
+
+Rocq 9.0.1 checked the exact `FilesystemMount.v`, `FilesystemApply.v`
+and quorum model. These cover the bounds on sync rechecks and the
+transition from a pending request to a definite space refusal; the
+mounted trial checks the actual journals, media and descriptor behavior.
+This does not establish a general election deadline or throughput.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Recovery log | `a78769b1a3784b29f401cee3aba4e0eec21cf6be8f6844be3b704f1c95a697ed` |
+| Trial outcomes | `cf26a182ffe0d3c98fefa4dd3d92ef0fe536c6de0d81d8487c0ed67ff39c0be7` |
+| Model assumptions | `99a6704258822ca71cbc86001bd22c279bfa19b98dd2513510b2a59528c8e97f` |

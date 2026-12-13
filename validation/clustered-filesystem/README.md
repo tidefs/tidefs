@@ -366,6 +366,10 @@ voter 3 led in term 2. The extension was operation 8 at log index 11.
 Voters 1 and 2 committed operations 9 and 10 in term 3 at indices 13 and
 14. After restart all three journals agreed on the request IDs, operands,
 roots and log positions. The three refusals left the members unchanged.
+The [disconnected-build repeat](../offline-transfer/README.md#clustered-fuse-recovery-ce796359)
+also passed two lost growth refusals and four same-descriptor recoveries
+after a minority sync refusal.
+
 The [small follower variant](#follower-replay-capacity) instead holds an
 election *before* the refusal and keeps that follower offline through
 all three decisions.
