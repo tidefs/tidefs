@@ -418,10 +418,15 @@ impl CopyService {
                     // A publication can advance while seal runs outside the
                     // owner lock. Only the failed cut can authorize a
                     // capacity-driven change to the installed placement.
-                    let (withdrawn, old, resume) = {
+                    let (withdrawn, old, resume, first) = {
                         let mut owner = shared.lock().map_err(|_| Error::WriterFenced)?;
                         let same_root = refused == owner.pack_current_root()?;
                         if include!("pack_capacity_cut.in") {
+                            let first = if self.mirror.is_none() {
+                                plan.first_prefix(&owner)?
+                            } else {
+                                None
+                            };
                             let withdrawn = plan.withdraw_failed_pack(&mut owner, count as usize)?;
                             let prefix = if withdrawn.is_none() && self.mirror.is_none() {
                                 plan.installed_prefix(&owner)?
@@ -435,14 +440,25 @@ impl CopyService {
                             } else {
                                 None
                             };
-                            (withdrawn, old, matches!(prefix, InstalledPrefix::OnlyInstalled))
+                            (withdrawn, old, matches!(prefix, InstalledPrefix::OnlyInstalled), first)
                         } else {
-                            (None, None, false)
+                            (None, None, false, None)
                         }
                     };
-                    // The failed batch kept no inode. Resume only if the
-                    // plan pins no additional packs. The next staging pass
-                    // still checks the exact cut before reading any frame.
+                    // Keep the accepted receipts only if their exact pins
+                    // still carry the charge at the cold owner's live cut.
+                    let resume = if let Some(copy) = first {
+                        let check_running = || crate::pack_s3::mirror_running(&self.stop);
+                        let checked = copy.check_charges(check_running)?;
+                        let mut owner = shared.lock().map_err(|_| Error::WriterFenced)?;
+                        check_running()?;
+                        owner.install_charge_checked_pack(checked)?;
+                        true
+                    } else {
+                        resume
+                    };
+                    // The failed batch kept no inode. Resume only when all
+                    // accepted pins are also present in the installed copy.
                     if !resume {
                         self.plan = None;
                     }

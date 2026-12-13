@@ -118,3 +118,33 @@ Proof. intros H F [_ [_ D]]. exact (D _ _ _ H F). Qed.
 
 Print Assumptions growth_refusal_allows_an_earlier_hole.
 Print Assumptions rebuilding_a_resident_is_not_growth.
+
+(* The accepted prefix owns whole checked pack receipts. A refusal supplies
+   no rows. The live owner must still allow the exact cut after the charge
+   check. The installed prefix cannot stand in for a complete copy. *)
+Definition first_prefix {A} absent same_cut charges (accepted suffix : list A) :=
+  if absent && same_cut && charges then
+    match accepted, suffix with
+    | _ :: _, _ :: _ => Some accepted
+    | _, _ => None
+    end
+  else None.
+
+Theorem first_prefix_is_accepted A absent same_cut charges (accepted suffix resident : list A) :
+  first_prefix absent same_cut charges accepted suffix = Some resident ->
+  absent = true /\ same_cut = true /\ charges = true /\
+  resident = accepted /\ suffix <> [] /\ incl resident (accepted ++ suffix).
+Proof.
+  unfold first_prefix. destruct (absent && same_cut && charges) eqn:E; [|discriminate].
+  apply andb_true_iff in E as [E C]. apply andb_true_iff in E as [A0 S].
+  destruct accepted, suffix; try discriminate. intros [= <-].
+  repeat split; try discriminate; auto. intros x H. apply in_or_app; auto.
+Qed.
+
+Theorem stale_or_uncharged_first_prefix_cannot_install A absent (accepted suffix : list A) :
+  first_prefix absent false true accepted suffix = None /\
+  first_prefix absent true false accepted suffix = None.
+Proof. now destruct absent. Qed.
+
+Print Assumptions first_prefix_is_accepted.
+Print Assumptions stale_or_uncharged_first_prefix_cannot_install.
