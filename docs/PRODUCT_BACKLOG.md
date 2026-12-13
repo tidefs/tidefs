@@ -40416,6 +40416,11 @@ green cold `83c9df0d031cab698eec2c9cc5cbf276034432df4eee94a0547f80d0ee3b1577`.
 Fixed redo fault runner log SHA-256
 `a4b8f57d9b808d0e3770ff35b2393c8c46b89804798d17bcfeb476548b8214a9`.
 
+**Taken — session 6952, unblock local member checks.** Update the
+stale `flush` call in `tests/import/clean_native.rs` that stops Clippy
+from checking all `tidefs-local-member` tests. Run the import test
+and the package checks. No change to native flush behavior.
+
 **Native replayable block flush verifies the held intent prefix.** The
 unmodified module acknowledged `fsync` after damage to the first of two
 acknowledged intents. The fixed module checks both complete copies before
