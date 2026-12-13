@@ -590,6 +590,13 @@ verify a third, and return the grant. The promoted holder-service and pure
 nonvoting-learner checks also passed. No credential renewal, membership or
 grant rules changed.
 
+**Taken — session nine, save the committed block successor route:** let an
+operator export the published slot 4 service route while an original endpoint
+is reachable, then reuse it from a protected local deployment sidecar. Verify
+fresh maintenance and exact ublk I/O when only the promoted holder-service
+port is reachable to clients. Keep the genesis seal, live authentication and
+quorum decisions unchanged.
+
 ### Shared storage implementation
 
 Use the [shared code map](ARCHITECTURE.md#shared-code-and-dataset-policy),
