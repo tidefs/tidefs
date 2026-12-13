@@ -1146,9 +1146,12 @@ evidence that it used combined file preparation.
      missing page or stale receipt. Check mounted and native reopen, scrub,
      snapshot rollback and incremental receive before removing the duplicate
      list. Do not move the full scan into signing or reclaim.
-     **Taken — session six:** specify the dependency order and last-use
-     check for several slices of one frame in a mixed file span. Limit
-     the model to this span. No writer, page format or reclaim edits.
+     **[Count a frame once per mixed span](design/bounded-metadata-publication.md#count-a-frame-once-per-mixed-span).**
+     Overwrite the middle of a dense span, snapshot it and punch the left
+     slice. Cut on either side of selection. Check the right slice's bytes
+     and source offset after reopen, then remove it and run reclaim. Verify
+     rollback still reads both frames. Measure the encoded worst case and
+     reject conflicting births, invalid offsets and unreferenced entries.
      **Recover the [shape of the grant](design/pool-writeback-and-reuse.md#price-the-shape-of-an-unwritten-range).**
      Compare equal bytes in one grain, across grain boundaries and in
      separate files. Sync one byte per grain, pin the result with a

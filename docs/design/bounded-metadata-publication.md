@@ -103,9 +103,8 @@ checksum but require different placement generations. Keep the authenticated
 map, including lengths and receipt generations. Check the exact Pool evidence
 and payload independently, including any [dedup redirect target](../../crates/tidefs-local-filesystem/src/send_receive.rs).
 Neither a row match nor a cached page transfers placement authority. A
-receiver must validate and bind its own placements. For [mixed frame slices](foreground-storage-redesign.md#select-file-ranges-not-a-serialized-allocator),
-several ranges can name one frame. Do not emit a duplicate key per slice
-or apply this one-index rule without a separate dependency ordering proof.
+receiver must validate and bind its own placements. For several slices of
+one frame, use the [span rule](#count-a-frame-once-per-mixed-span) below.
 
 **Lookup.** Keep small maps inline. For a tree, authenticate each child's
 absolute index range and **number of emitted rows**. To find the row at
@@ -143,6 +142,57 @@ fall back to the flat copy on a failed read. Reject the design if preserving
 order, detecting duplicates or retiring references still requires a full
 file scan on an ordinary one-chunk edit. Count that work through export and
 cold recovery, not just at `fsync` return.
+
+#### Count a frame once per mixed span
+
+Overwrite the middle 4 KiB of a dense span backed by frame `A` with a
+short frame `B`. The three slices now read `A, B, A`. The right slice
+still needs its original offset into `A`. Punch the left slice and the
+order becomes `B, A`. **Neither edit releases `A`.** Even a change in the
+order of dependencies need not change which frames the span holds.
+
+For the [plain local prototype](foreground-storage-redesign.md#select-file-ranges-not-a-serialized-allocator),
+keep each file frame within one aligned 128 KiB span. Keep a dense span
+in its parent slot when possible. For a mixed span:
+
+1. Walk its at most 32 units in logical order. Build a local table of exact
+   frame references in order of **first use**. A data unit records the
+   table index and source unit within that frame. Keep holes distinct from
+   charged unwritten ranges. Neither adds a frame. Keep grant ownership,
+   byte boundaries and written zeros in the selected mapping.
+2. Authenticate the table and mapping together. Validate the order, offsets,
+   lengths and exact binding for each reference. Reject unused entries,
+   conflicting births for one key, bad indices and missing frames. Count
+   table entries, not slices, for the transaction walk. Read or verify a
+   frame once only within the [same checked view](../../proofs/local-root/SharedFrame.v).
+3. Rebuild the table for the **whole affected span**. Compare old and new
+   dependencies by identity, not table position. Acquire new holds before
+   selection. A dependency leaves the live span only when no slice in the
+   prefix, replacement or suffix still names it. Retire the predecessor
+   through the normal pin checks. Snapshots, clones, readers and other
+   owners can still prevent reuse. Do not credit physical space on this
+   comparison alone.
+
+With a linear search, 32 distinct frames take at most 496 comparisons to
+build the table. No file-wide hash table or sort is needed. Two bytes per
+unit for the index or state and source offset cost 64 bytes. With the
+[trial reference sizes](foreground-storage-redesign.md#bound-the-metadata-work-for-a-fixed-read-window),
+the table and mapping use `128 + 64 + 32 × 104 + 224 = 3744` bytes,
+leaving 352 bytes in a 4 KiB frame.
+This is not a fit proof. Charge the remaining fields and exact grant edges
+before choosing the encoding. If they do not fit, fund a bounded child or
+reject the plan before admission. Do not truncate authority. A frame shared
+across spans would need separate accounting. Do not concatenate tables
+and assume globally unique keys in that case.
+
+[`Span.exact`, `first_use` and `last_use`](../../proofs/local-root/FileRangeReplacement.v)
+check the dependency order and removal rule given validated slices and
+exact frame equality. An independent enumeration used five units, each a
+hole, unwritten, `A` or `B`, and every same-length replacement of each
+nonempty interval. Of 1,855,488 edits, 230,502 changed first-use order
+without changing membership. Comparing only the removed and inserted
+slices would have dropped a still-needed dependency in 121,116 edits.
+These are model cases, not mounted failures.
 
 ## Native vacant rename on the current publication path
 
