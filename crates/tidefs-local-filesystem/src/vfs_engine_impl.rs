@@ -10676,6 +10676,39 @@ mod tests {
     }
 
     #[test]
+    fn live_strategy_persistence_error_preserves_confirmed_flags_and_fences_writes() {
+        let (engine, _td, _devices) = temp_fs_with_block_devices(1);
+        let update = |feature| live_dataset_admin(&engine, "set-strategy", json!({
+            "name": "root", "type": "filesystem", "enable": [feature], "class": "auto",
+        }));
+        let list = || live_dataset_admin(&engine, "set-strategy", json!({
+            "name": "root", "type": "filesystem", "list": true,
+        }));
+        let accepted = update("org.tidefs:xattr_support");
+        assert_eq!(accepted["ok"], true, "{accepted}");
+        let before = list();
+        let mut fault = tidefs_local_object_store::FaultInjectionConfig::off();
+        fault.write_failure_probability = 1.0;
+        engine.fs.borrow_mut().store.pool_mut().raw_primary_store_mut()
+            .enable_fault_injection(fault);
+        let failed = update("org.tidefs:posix_acl");
+        engine.fs.borrow_mut().store.pool_mut().raw_primary_store_mut()
+            .disable_fault_injection();
+        assert_eq!(failed["ok"], false, "{failed}");
+        assert!(failed.to_string().contains("failed to persist feature flags"), "{failed}");
+        assert_eq!(list(), before, "failed publication leaked the candidate into live listing");
+        assert!(engine.fs.borrow().mutation_requires_reopen());
+        assert!(failed.to_string().contains("reopen"), "{failed}");
+        let mut retry = LivePoolAdminRequest::new(LivePoolAdminCommand::DatasetSetStrategy, "tank");
+        retry.args = live_admin_args_from_json(json!({
+            "name": "root", "type": "filesystem", "enable": ["org.tidefs:posix_acl"],
+        }));
+        assert!(engine.handle_live_pool_admin_request(&retry).is_err());
+        assert_eq!(list(), before);
+        drop(engine);
+    }
+
+    #[test]
     fn live_dataset_upgrade_uses_mounted_feature_flags() {
         let (engine, _td) = temp_fs();
         let upgraded = live_dataset_admin(
