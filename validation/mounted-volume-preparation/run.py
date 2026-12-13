@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 """Observe an ordinary ublk fsync and an independent FUSE fsync."""
 import argparse
+from contextlib import ExitStack
 import errno
 import fcntl
 import hashlib
@@ -127,38 +128,46 @@ def block_io(fd, offset, data, write=False):
             assert buf[:] == data
 
 
-def check_volume_node(member, disk, at, node):
+def check_volume_node(members, disk, offsets, node):
     checks = ((3 * BLOCK, SPAN[BLOCK:2 * BLOCK]), (BLOCK, bytes(BLOCK)), (BOUNDARY, bytes(BLOCK)))
-    with open(member, 'r+b', buffering=0) as backing, mmap.mmap(-1, BLOCK) as page:
+    with ExitStack() as stack, mmap.mmap(-1, BLOCK) as page:
+        changed = []
         fd = os.open(disk, os.O_RDONLY | os.O_DIRECT)
+        stack.callback(os.close, fd)
+        for offset, expected in checks:
+            block_io(fd, offset, expected)
         try:
-            for offset, expected in checks:
-                block_io(fd, offset, expected)
-            child = at + (18 if node == 'leaf' else 14)
-            old = os.pread(backing.fileno(), 1, child)
-            assert len(old) == 1
-            try:
+            for member, at in zip(members, offsets, strict=True):
+                backing = stack.enter_context(open(member, 'r+b', buffering=0))
+                child = at + (18 if node == 'leaf' else 14)
+                old = os.pread(backing.fileno(), 1, child)
+                assert len(old) == 1
+                changed.append((backing, child, old))
                 assert os.pwrite(backing.fileno(), bytes([old[0] ^ 1]), child) == 1
                 os.fsync(backing.fileno())
-                for offset, expected in checks:
-                    if node == 'leaf' and offset == BOUNDARY:
+                if len(changed) < len(members):
+                    for offset, expected in checks:
                         block_io(fd, offset, expected)
-                        continue
-                    sentinel = b'\xa7' * BLOCK
-                    page[:] = sentinel
-                    try:
-                        os.preadv(fd, [page], offset)
-                    except OSError as error:
-                        assert error.errno in (errno.EIO, errno.EINVAL) and page[:] == sentinel, error
-                    else:
-                        raise AssertionError(f'warm read returned bytes under damaged volume {node}')
-            finally:
+            for offset, expected in checks:
+                if node == 'leaf' and offset == BOUNDARY:
+                    block_io(fd, offset, expected)
+                    continue
+                sentinel = b'\xa7' * BLOCK
+                page[:] = sentinel
+                try:
+                    os.preadv(fd, [page], offset)
+                except OSError as error:
+                    assert error.errno in (errno.EIO, errno.EINVAL) and page[:] == sentinel, error
+                else:
+                    raise AssertionError(f'warm read returned bytes under damaged volume {node}')
+        finally:
+            for backing, child, old in changed:
                 assert os.pwrite(backing.fileno(), old, child) == 1
                 os.fsync(backing.fileno())
-            for offset, expected in checks:
-                block_io(fd, offset, expected)
-        finally:
-            os.close(fd)
+        for offset, expected in checks:
+            block_io(fd, offset, expected)
+    if len(members) == 2:
+        print(f'one damaged {node} copy fell back to the peer', flush=True)
     print(f'warm reads rejected damage to the volume {node}; restored bytes exact', flush=True)
 
 
@@ -1566,7 +1575,8 @@ def scenario(cli, work, mode, mirror=False, short_peer=False):
                 assert (row / 'short-peer-map').is_file(), 'did not shorten the exact peer map read'
                 print('short peer node read fell back to the guarded mirror', flush=True)
             if node_hold:
-                check_volume_node(member, disks['volume'], at, node_hold)
+                offsets = [at, peer_at] if mirror else [at]
+                check_volume_node(members, disks['volume'], offsets, node_hold)
             if receipt_hold:
                 check_allocation_damage(member, disks['volume'], allocation, receipt)
             export()
@@ -1883,7 +1893,11 @@ if __name__ == '__main__':
         parser.add_argument('--mirror', action='store_true', help='use two raw members for the mounted map or leaf hold')
         parser.add_argument('--short-peer-map', action='store_true', help='shorten the held node on its peer')
         args = parser.parse_args()
-        if args.mirror and args.mode not in ('flush-map-five-level-two-branches-serial',
+        if args.mirror and args.mode not in ('block-read-node-map-serial',
+                                              'block-read-node-map-overlap',
+                                              'block-read-node-leaf-serial',
+                                              'block-read-node-leaf-overlap',
+                                              'flush-map-five-level-two-branches-serial',
                                               'flush-map-five-level-two-branches-overlap',
                                               'flush-map-six-level-last-branches-serial',
                                               'flush-map-six-level-last-branches-overlap',
