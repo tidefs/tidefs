@@ -16362,10 +16362,14 @@ a hard-link alias. It retained the kernel's `FLUSH`, `RELEASE`, and
 settled. Retrying sync and importing cold preserved the overwrite through
 both names. The test does not enable deferred production dispatch.
 
-**Taken — snajpagent, bound private parked-sync cleanup at receive.**
-Stop receiving at the cleanup limit without dropping a received request.
-Keep worker completion independent of the kernel receive queue. This is
-separate from the successor-write ingress experiment.
+**Private parked sync bounds cleanup and drains the worker at shutdown.**
+The receive loop stopped at three cleanup frames. An extra close stayed
+pending in the kernel until the owner collected the result and drained
+the queue. A shutdown control reached the owner even with the queue full.
+It joined the held worker before releasing import custody, returned
+`EINTR` for the sync, and drained the accepted cleanup. Export and fresh
+read-only import verified the unchanged predecessor. Production dispatch
+is unchanged.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed

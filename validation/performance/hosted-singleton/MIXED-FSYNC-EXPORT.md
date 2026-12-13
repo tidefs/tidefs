@@ -188,8 +188,17 @@ mapping drops its last file reference, and `FORGET` when a lookup-only
 entry is invalidated. The fixture retains those requests and applies
 them in arrival order only after collection. The close remains pending
 until then. Both cold imports verify the overwrite through both names.
-This covers the private fixture, not the production adapter's admission
-or handling of shutdown and queue limits.
+The private receive loop stops at three retained cleanup frames; a
+batched forget uses one slot and records every lookup count. An extra
+close waits in the kernel, then completes after the owner collects the
+result and drains the queue. At capacity, only worker completion and
+the out-of-band shutdown control can advance the attempt; other kernel
+requests wait. The shutdown test stops receiving without waiting for a
+kernel request, joins the worker, refuses the parked sync with `EINTR`,
+and drains the accepted cleanup. During the join the import lock and
+worker slot remain held. After export a read-only import selects the
+same predecessor and returns the original bytes through both names.
+These are private fixture checks, not production admission or shutdown.
 
 Run only in a disposable private Linux mount namespace with `/dev/fuse`
 and Python 3 for the mapping helper:
@@ -214,6 +223,12 @@ Integrated mounted custody and replay-cache run log SHA-256:
 
 Integrated alias truncation and deferred cleanup run log SHA-256:
 `1dfec43528de32af38db755bfa9ce6e7166b98a183f5b7a15e804c2e63193dfe`.
+
+Integrated queue limit and shutdown run log SHA-256:
+`7aefe336c0b005e759932085141890e6769cabf49e091db3267ccec1df1b73ff`.
+To run the shutdown case, use
+`mounted_reclaim_shutdown_drains_before_releasing_custody` and a fresh
+empty scratch directory.
 
 On the experiment branch, use the same command with
 `mounted_checked_reclaim_page_replays_a_retained_intent_on_retry` and
