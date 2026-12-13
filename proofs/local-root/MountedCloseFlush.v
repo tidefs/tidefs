@@ -61,3 +61,31 @@ Proof. reflexivity. Qed.
 
 Print Assumptions joined_close_returns_only_root_credit.
 Print Assumptions pending_join_keeps_root_credit.
+
+(* After resolving the handle, both cleanup paths run before the reply.
+   The daemon can remove the close owner's locks if its tracker is usable.
+   The engine unlock is best-effort and does not change the reply. *)
+Definition close_with_record_cleanup r release owners lock_error :=
+  let '(close_error, invalidate, reconcile, retained) := close r release owners in
+  (match close_error with Some _ => close_error | None => lock_error end,
+   invalidate, reconcile, retained,
+   match lock_error with None => true | Some _ => false end).
+
+Theorem failed_flush_releases_record_locks error release owners :
+  close_with_record_cleanup (Refused error) release owners None =
+    (Some error, false, false, owners, true).
+Proof. reflexivity. Qed.
+
+Theorem failed_fallback_release_releases_record_locks error owners :
+  close_with_record_cleanup Unchanged (Some error) owners None =
+    (Some error, false, false, owners, true).
+Proof. reflexivity. Qed.
+
+Theorem record_cleanup_error_does_not_replace_flush_error error cleanup release owners :
+  close_with_record_cleanup (Refused error) release owners (Some cleanup) =
+    (Some error, false, false, owners, false).
+Proof. reflexivity. Qed.
+
+Print Assumptions failed_flush_releases_record_locks.
+Print Assumptions failed_fallback_release_releases_record_locks.
+Print Assumptions record_cleanup_error_does_not_replace_flush_error.

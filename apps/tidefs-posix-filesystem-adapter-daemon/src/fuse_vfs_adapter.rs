@@ -7477,22 +7477,22 @@ impl FuseVfsAdapter {
         } else {
             Ok(())
         };
-        let effect = flush_result?;
-        release_result?;
-        if effect == tidefs_vfs_engine::FlushEffect::ChangedOrUnknown {
-            self.invalidate_inode_metadata_after_engine_write(ino);
-        }
-        // FUSE flush is weaker than the final durability boundary. It may
-        // push bytes toward the engine, but it must not retire any adapter,
-        // worker, shared-tracker, page-cache, or reclaim dirty ownership.
-        self.reconcile_writeback_inode_cache(ino);
-        self.writeback_cache_stats.lock().unwrap().record_flush();
+        let flushed = flush_result.and_then(|effect| {
+            release_result?;
+            if effect == tidefs_vfs_engine::FlushEffect::ChangedOrUnknown {
+                self.invalidate_inode_metadata_after_engine_write(ino);
+            }
+            // FUSE flush is weaker than the final durability boundary. It may
+            // push bytes toward the engine, but it must not retire any adapter,
+            // worker, shared-tracker, page-cache, or reclaim dirty ownership.
+            self.reconcile_writeback_inode_cache(ino);
+            self.writeback_cache_stats.lock().unwrap().record_flush();
+            Ok(())
+        });
         drop(write_cache_reconciliation_guard);
 
-        // Release POSIX locks owned by this lock_owner after flush
-        // completes.  Per FUSE protocol, close() releases locks; flush()
-        // is the callback that fires on every close(), so we release
-        // here regardless of the dirty/clean path taken.
+        // A failed flush still closes the descriptor. Release its POSIX
+        // locks here even if a duplicate keeps RELEASE from running.
         let pid = ctx.pid;
 
         // Release from the engine first (covers the path where setlk
@@ -7515,12 +7515,11 @@ impl FuseVfsAdapter {
         // Release from the DaemonLockDispatch (lock_dispatch path for
         // the adapter-level POSIX lock tracker).  Per FUSE protocol
         // locks are released on close(); flush fires on every close().
-        self.lock_dispatch
-            .lock()
-            .map_err(|_| Errno::EIO)?
-            .release_by_owner_and_inode(lock_owner, ino);
-
-        Ok(())
+        let unlocked = self.lock_dispatch.lock().map_err(|_| Errno::EIO).map(
+            |mut dispatch| dispatch.release_by_owner_and_inode(lock_owner, ino),
+        );
+        // Cleanup must not hide the original writeback or release error.
+        flushed.and(unlocked)
     }
 
     pub fn dispatch_fsync_file(
