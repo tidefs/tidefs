@@ -4789,10 +4789,13 @@ in the requested JSON format. Refusal left the supplied labels and live
 inventory unchanged. An unchanged member still admitted both commands, and
 an unsupported label was also refused after export.
 
-**Taken — snajpagent deeb, shortened backing before explicit dataset routing.**
-Check actual capacity alongside disjoint ranges before explicit dataset
-operations can contact a live owner, including the listing fallback.
-Name-only routing and the retained offline roster are separate.
+**Explicit dataset routing refuses shortened members.** Linux previously
+returned live `dataset list` inventory and accepted `volume create` when a
+32 MiB copy carried a valid label declaring 64 MiB. Both paths now check
+backing capacity alongside disjoint ranges before contacting the live owner.
+The regression verified JSON refusals without changing the catalog, import
+claim, or supplied member. Both commands still worked with the intact member.
+Name-only routing and retained offline custody are unchanged.
 
 **Ordinary dataset operations refuse overlapping explicit member ranges.**
 On Linux, `filesystem get` and `volume create` previously reached the live
