@@ -385,11 +385,14 @@ After the first member `fsync` succeeds on each follower, the [test
 shim](cut-journal.c) holds the thread inside publication. It leaves
 both processes running. All three journals must contain the same
 committed overwrite and the leader must have applied it. Sync the open
-file before releasing either follower. Check the original leader and
-term, then let both followers finish and verify both root copies.
-A second overwrite changes the bytes. A lone voter must refuse sync.
-After restart, require exactly two edits on every voter, the expected
-file contents and committed grant return.
+file, change the bytes and sync again before releasing either follower.
+
+Keep both followers on the first edit. With [one batch of lag](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#replicate-the-next-overwrite-during-follower-publication),
+write 17 can still commit against 16 prior commits. Write 18 must reach
+all three journals but stay uncommitted. Release both followers, check
+that write 18 finishes in the original term and compare both root copies
+on every voter. A lone voter must refuse sync. After restart, check the
+same 18 edits, file contents and committed grant return.
 
 On Linux `6.8.0-147-generic`, `tidefs/tidefs@348fe7b8a` returned `EIO`
 at the first sync with voter 3 leading and again with voter 2 leading.
@@ -398,6 +401,14 @@ five runs with voter 3 leading completed that sync in 3–25 ms. All
 three voters ran on one VM. Separate 96-pair runs with zero and 13
 siblings passed on both builds. Throughput fell in one comparison and
 rose in the other. These runs don't establish a speedup.
+
+At `tidefs/tidefs@c201cd987`, the next `pwrite` failed twice with `EIO`
+while the first sync passed. With the new data reply check, the second
+write and sync took 46–212 ms in three runs of the 18-write test with
+voters 2 and 3 leading. In each run the last write waited until release
+and the journals agreed after restart. Separate 96-pair runs with zero
+and 13 siblings passed before and after the change. These single-VM
+runs isolate the stall, not the cause of every intermittent `EIO`.
 
 ### Deliver a success after the voter closes
 

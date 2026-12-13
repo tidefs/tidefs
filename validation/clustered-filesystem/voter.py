@@ -160,7 +160,7 @@ def main():
     p.add_argument('--stall-edit-followers', action='store_true',
                    help='pause both followers just before the leader checks the first overwrite')
     p.add_argument('--hold-follower-apply', action='store_true',
-                   help='sync while the two followers are publishing the first overwrite')
+                   help='sync and overwrite again while both followers publish the first overwrite')
     election = p.add_mutually_exclusive_group()
     election.add_argument('--sync-election', action='store_true',
                           help='sync an acknowledged overwrite immediately after leader loss')
@@ -906,7 +906,7 @@ def main():
                 'first overwrite changed routes or leaders')
         print(f'voter {leader} completed one overwrite after both followers resumed', flush=True)
 
-    def sync_during_apply(fd):
+    def overwrite_during_apply(fd, mutate):
         leader, term = current_leader()
         pair = tuple(s for s in SLOTS if s != leader)
         arms = [args.work / f'arm-{s}' for s in pair]
@@ -927,10 +927,58 @@ def main():
             require(all(running[s][0].poll() is None and not applied(s, 1, index) for s in pair),
                     'follower exited or finished apply before sync')
             print(f'voter {leader} confirmed sync in {elapsed:.3f}s during follower apply', flush=True)
+            started = time.monotonic()
+            mutate()
+            os.fsync(fd)
+            elapsed = time.monotonic() - started
+            both = committed_edits(journal(leader), 2)
+            end = both[-1][0]
+            require(both[:1] == edits and end == index + 1 and applied(leader, 2, end),
+                    'leader did not publish the second overwrite in order')
+            wait_for(lambda: all(boundary(s)['committed']['index'] >= end for s in pair),
+                     'missing follower commit during publication', interval=.005)
+            require(current_leader() == (leader, term) and all(
+                running[s][0].poll() is None and not applied(s, 1, index)
+                and committed_edits(journal(s), 2) == both for s in pair),
+                'expected both commits in the same term with follower publication still held')
+            print(f'voter {leader} overwrote and synced in {elapsed:.3f}s during follower apply', flush=True)
+
+            # With MAX_BATCH = 16, reply 17 can still acknowledge a new
+            # entry against 16 committed edits. Reply 18 must wait for
+            # apply. Restore the original bytes so the last write matters.
+            for _ in range(15):
+                require(os.pwrite(fd, DATA[7:13], 7) == 6, 'early backpressure')
+            last = index + 16
+            wait_for(lambda: all(boundary(s)['committed']['index'] == last for s in SLOTS),
+                     'followers did not record 17 commits', interval=.005)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                final = pool.submit(mutate)
+                try:
+                    wait_for(lambda: all(len(filesystem_decisions(journal(s), committed_only=False))
+                                         >= 18 for s in pair),
+                             'next write did not reach both follower journals', seconds=2, interval=.005)
+                    time.sleep(.2)  # Exceed a replication RPC interval on every slot.
+                    pending = journal_edits(journal(leader), 18, committed_only=False)
+                    require(not final.done() and pending[:2] == both and current_leader() == (leader, term),
+                            'expected the same leader with the last overwrite pending')
+                    for s in SLOTS:
+                        require(committed_edits(journal(s), 17) == pending[:-1]
+                                and journal_edits(journal(s), 18, committed_only=False) == pending,
+                                f'voter {s} did not hold the last write at the replication limit')
+                finally:
+                    for arm in arms:
+                        arm.unlink(missing_ok=True)
+                final.result(timeout=10)
         finally:
             for arm in arms:
                 arm.unlink(missing_ok=True)
-        wait_for(lambda: all(applied(s, 1, index) for s in pair), 'followers did not finish apply')
+        os.fsync(fd)
+        wait_for(lambda: all(applied(s, 18, last + 1) for s in SLOTS), 'voters did not finish apply')
+        require(current_leader() == (leader, term) and all(
+            committed_edits(journal(s), 18) == pending for s in SLOTS),
+            'a new term or different write completed after releasing the followers')
+        print('write 18 waited behind 17 commits and finished after follower publication', flush=True)
+        return pending
 
     def holder_options(number):
         state = args.work / f'holder-{number}'
@@ -1968,11 +2016,9 @@ def main():
                 if args.delay_edit_reply:
                     original = current_leader()
                     hold.leader = original[0]
-                if args.hold_follower_apply:
-                    sync_during_apply(opened.fileno())
-                elif args.stall_edit_followers:
+                if args.stall_edit_followers:
                     stalled_overwrite(opened.fileno())
-                else:
+                elif not args.hold_follower_apply:
                     require(os.pwrite(opened.fileno(), DATA[:2], 0) == 2, 'identical overwrite failed')
                 if args.delay_edit_reply:
                     slot, size = dropped.get(timeout=1)
@@ -2113,7 +2159,9 @@ def main():
                             'replacement attempt rewrote the sealed filesystem')
                     print(f'unresolved reply {exchanges}: kernel stopped, replacement still fenced', flush=True)
                     return
-            if args.reply_cut and not pending_sync:
+            if args.hold_follower_apply:
+                edits = overwrite_during_apply(opened.fileno(), mutate)
+            elif args.reply_cut and not pending_sync:
                 if reopen:
                     via = 'fresh directory fsync'
                     recover_truncating_open(mount)
@@ -2340,9 +2388,9 @@ def main():
                     'expected the same two renames, overwrite and resize on all voters')
         if (cut_leader or interruptions
                 or (args.overwrite and streams is not None and not args.reply_cut)):
-            if not cut_leader:
+            if not cut_leader and not args.hold_follower_apply:
                 edits = committed_edits(journal(SLOTS[0]), 2)
-            require(all(committed_edits(journal(s), 2) == edits for s in SLOTS),
+            require(all(committed_edits(journal(s), len(edits)) == edits for s in SLOTS),
                     'original journals disagree after cold restart')
         if captured is not None:
             os.fsync(captured)
