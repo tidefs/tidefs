@@ -7031,6 +7031,13 @@ The matched ext4 run was 19.01 s. The row still misses its 1.25× limit;
 authenticated incremental filesystem closure and repeated matched baselines
 remain open.
 
+**Taken — session b851, report directory sync on the ordinary native mount.**
+Exercise `fsync` on a directory descriptor after an ordinary native VFS
+namespace edit and after a publication fence. Require the exact acknowledged
+names after a guest cut and no extra member writes from a rejected sync.
+Cover `ordinary_mount` only, not canonical, FUSE, filesystem-wide sync or
+incremental manifest changes.
+
 **Native `generic/001` passes but misses the matched ext4 median limit.**
 The Linux 7.3.8 frontier-retention build (`ddb0e6d3e`) passed all six
 runs of unchanged `generic/001`, each on a fresh 2 GiB member under the
