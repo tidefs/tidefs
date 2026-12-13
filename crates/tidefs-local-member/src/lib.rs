@@ -38,6 +38,7 @@ pub use pool_join::{FileJoinPort, JoinEdge};
 mod receipt;
 mod receipt_queue;
 pub use receipt_queue::{ReceiptOffer, ReceiptPositions};
+pub mod overwrite_selector;
 mod root;
 pub use pool::{
     AppendRecovery, AttachedNamespace, AttachedVolume, DatasetInventory, DatasetSpec,

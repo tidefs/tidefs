@@ -49,7 +49,7 @@ impl VerifiedChoice {
         self.tag
     }
 
-    fn immediately_follows(self, old: Self) -> bool {
+    pub fn immediately_follows(self, old: Self) -> bool {
         old.choice.generation.checked_add(1) == Some(self.choice.generation)
             && self.choice.predecessor == old.tag
             && match self.choice.root.epoch {
@@ -126,7 +126,8 @@ impl Choice {
         frame: &[u8; FRAME_BYTES],
     ) -> Result<Option<VerifiedChoice>, ChoiceError> {
         let tag = tag(key, &frame[..TAG]);
-        if frame[TAG..] != tag {
+        let observed = blake3::Hash::from_bytes(frame[TAG..].try_into().unwrap());
+        if observed != blake3::Hash::from_bytes(tag) {
             return Ok(None);
         }
         if &frame[..8] != MAGIC || frame[8..24] != identity.pool
