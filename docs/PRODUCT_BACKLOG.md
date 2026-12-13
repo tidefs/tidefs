@@ -4611,6 +4611,11 @@ change before writing, naming the member and selected copy. Neither image
 changes, the claim is released, and the original image still exports.
 Owner-managed export is unchanged.
 
+**Taken — snajpagent deeb, committed-root extent before explicit offline Pool export.**
+Validate the selected label's extent under the offline export claim before
+ordinary or forced export can publish labels. Keep destroy and owner-managed
+export unchanged.
+
 **Explicit offline Pool export refuses shortened members.** Linux reproduced
 successful export after one member image was cut in half. Ordinary and forced
 export now refuse before changing either image, naming the selected label's
