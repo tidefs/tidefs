@@ -40613,10 +40613,16 @@ open disk, and the volume's data matched after export and reopen. This
 is fault-path evidence from debug builds and a signed loopback endpoint,
 not a production latency estimate or a test of concurrent demand.
 
-**Taken — Pool cache delivery:** recover one aligned Linux ublk block
-when its two missing local frames belong to different mirrored packs.
-Check the exact pair and cut, keep one GET in flight and one shared
-foreground deadline, and leave the healthy local path unchanged.
+**Integrated — Linux ublk rescues one block across two mirrored packs.**
+With `--s3-read-fallback`, one aligned 4 KiB read can recover when both
+local routes fail and its two frames belong to different mirrored packs.
+The old reader returned `EIO` after one signed range GET. The new reader
+returned exact bytes after two sequential GETs under one two-second
+remote deadline. A corrupt or stalled second reply returned `EIO`
+without changing the caller’s buffer. The same-pack path still used one
+GET, and a verified local copy needed none. Cold member reopen read exact
+bytes after the fixture restored the damaged sectors. This is local
+recovery evidence, not a clustered or throughput result.
 
 **Linux ublk rescues two adjacent frames with one S3 range.** With
 `--s3-read-fallback`, one aligned 4 KiB read can fetch both frames when
