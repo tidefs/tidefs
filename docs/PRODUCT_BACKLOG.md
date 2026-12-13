@@ -47481,18 +47481,15 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: shorten the frame hash path.**
-Check the longest mapped system path through the BLAKE3 round in
-`gateware/frame/rtl/frame.py`. Reduce dependent arithmetic while keeping
-packet authentication, exact frame digests, reset and backpressure.
-Compare the card's area and device latency, not just the round in isolation.
-
-**Taken — FPGA gateware maintainer: shorten the queue DMA path.**
-Reduce the long combinational path from split-ring addressing through
-DMA bounds checks to the storage service in `gateware/frame/rtl`.
-Preserve the aperture, stop and retirement rules in `proofs/guest-queue`
-and the file-backed device tests. Compare mapped depth, area and cycles.
-A shorter logic path doesn't establish timing closure.
+**Taken — FPGA gateware maintainer: serve guest operations over the card links.**
+Bring the Linux card path up to the existing guest storage contracts.
+Start with the file peer in `gateware/frame/replay/rtl_join` and the
+`tidefs-guest-ring` file dispatcher. Remove the second synthetic virtqueue
+and its packet limits. Exercise the granted namespace operations, priority
+forgets, file and directory sync and recovery from `gateware/frame/linux`.
+Compare block requests with the existing volume owner, including boundary
+I/O and recovery. Both MAC peers still need a service outside the replay.
+Leave DMA and hash depth tuning until guest functionality warrants it.
 
 The [local LiteX bus](../gateware/frame/README.md#provision-the-card-from-litex)
 reduces the configuration and status interface from 1,775 to 84 bits. The card locks its resource map until cold reset. The
