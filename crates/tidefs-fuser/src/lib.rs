@@ -393,6 +393,26 @@ impl KernelConfig {
     }
 }
 
+/// Readiness of the completion descriptors returned by [`Filesystem::completion_sources`].
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompletionReady {
+    /// The read completion source is readable or has reached a terminal event.
+    pub read: bool,
+    /// The write completion source is readable or has reached a terminal event.
+    pub write: bool,
+}
+
+/// Descriptors which notify the owning session of parked work.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Default)]
+pub struct CompletionSources<'a> {
+    /// Read work completion source, when read work is pending.
+    pub read: Option<std::os::fd::BorrowedFd<'a>>,
+    /// Write work completion source, when write work is pending.
+    pub write: Option<std::os::fd::BorrowedFd<'a>>,
+}
+
 /// Filesystem trait.
 ///
 /// This trait must be implemented to provide a userspace filesystem via FUSE.
@@ -406,6 +426,25 @@ pub trait Filesystem {
     /// for the kernel or after the callback returns.
     fn request_demand(&self) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
         None
+    }
+
+    /// Return the completion sources for pending requests, if any.
+    ///
+    /// This does not transfer reply custody or authorize the worker to change
+    /// filesystem state. A filesystem without parked work incurs no poll.
+    #[cfg(target_os = "linux")]
+    fn completion_sources(&self) -> CompletionSources<'_> {
+        CompletionSources::default()
+    }
+
+    /// Settle ready completions on the session owner, without waiting.
+    ///
+    /// The implementation must consume the notification or withdraw its source,
+    /// handle disconnects, and recheck each pending request before replying.
+    /// Filesystem teardown remains responsible for unresolved work custody.
+    #[cfg(target_os = "linux")]
+    fn complete_ready(&mut self, _ready: CompletionReady) -> io::Result<()> {
+        Err(io::Error::other("filesystem did not handle completion readiness"))
     }
 
     /// Initialize filesystem.
