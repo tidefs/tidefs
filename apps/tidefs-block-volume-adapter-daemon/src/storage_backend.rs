@@ -623,7 +623,7 @@ pub struct PoolVolumeBackend {
     #[cfg(all(test, target_os = "linux", feature = "ublk-host"))]
     pack_test_requests: Option<pack_ublk_test::Requests>,
     #[cfg(target_os = "linux")]
-    named_pack_requests: Option<std::sync::mpsc::Receiver<live_named_pack::Request>>,
+    named_pack_requests: Option<live_named_pack::NamedPackRequests>,
 }
 
 impl PoolVolumeBackend {

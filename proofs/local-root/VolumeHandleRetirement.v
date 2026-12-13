@@ -714,3 +714,24 @@ Redirect "named-pack-charge-raw-payload" Eval vm_compute in
   "self.nominate_raw_payloads"%string.
 Print Assumptions named_pack_projection_preserves_ranges.
 Print Assumptions named_pack_projection_omits_raw_key.
+
+(* One informational result lives with the attachment, not the Pool. The
+   worker supplies its exact successful turn after the canonical call returns.
+   Reply delivery cannot change the remembered result or authorize retire. *)
+Definition completed_coalescing {Turn : Type} (previous result : option Turn)
+    (_reply_delivered : bool) : option Turn :=
+  match result with Some done => Some done | None => previous end.
+
+Theorem completed_coalescing_visible_without_reply {Turn : Type}
+    (previous : option Turn) (done : Turn) :
+  completed_coalescing previous (Some done) false = Some done.
+Proof. reflexivity. Qed.
+
+Theorem failed_coalescing_keeps_previous {Turn : Type} (previous : option Turn) delivered :
+  completed_coalescing previous None delivered = previous.
+Proof. reflexivity. Qed.
+
+Redirect "named-pack-coalescing-status" Eval vm_compute in
+  "requests.last_coalescing.as_ref()"%string.
+Print Assumptions completed_coalescing_visible_without_reply.
+Print Assumptions failed_coalescing_keeps_previous.

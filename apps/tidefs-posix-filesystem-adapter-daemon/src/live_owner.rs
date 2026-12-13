@@ -1965,6 +1965,7 @@ fn named_local_packs(
         Ok(result) if request.output.wants_json() => LivePoolAdminResponse::ok_machine_json(json!({
             "pool": request.pool, "volume": volume, "instance": control.instance(),
             "directory": result.directory, "moved": result.moved, "retired": result.retired,
+            "coalescing_turn": result.coalescing_turn, "coalescing_chunk": result.coalescing_chunk,
             "retirement_candidates": result.retirement_candidates.as_ref().map(|keys|
                 keys.iter().map(ToString::to_string).collect::<Vec<_>>()),
             "publication_requires_reopen": result.publication_requires_reopen,
@@ -1983,8 +1984,12 @@ fn named_local_packs(
                     keys.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")),
                 None => String::new(),
             };
+            let coalescing = match (result.coalescing_turn, result.coalescing_chunk) {
+                (Some(turn), Some(chunk)) => format!("; coalescing turn {turn} (chunk {chunk})"),
+                _ => String::new(),
+            };
             let fenced = if result.publication_requires_reopen { "; publication fenced (recovery required)" } else { "" };
-            LivePoolAdminResponse::ok_text(format!("Local packs for {}/{volume}: {directory}{moved}{retired}{candidates}{fenced}\nAttachment instance: {}", request.pool, control.instance()))
+            LivePoolAdminResponse::ok_text(format!("Local packs for {}/{volume}: {directory}{moved}{retired}{coalescing}{candidates}{fenced}\nAttachment instance: {}", request.pool, control.instance()))
         }
         Err(error) => LivePoolAdminResponse::error(1, format!("block local-packs: {error}")),
     }

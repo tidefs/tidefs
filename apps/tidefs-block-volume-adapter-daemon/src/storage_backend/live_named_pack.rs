@@ -5,7 +5,10 @@ use std::{
     fs::File,
     io::{self, Read},
     path::PathBuf,
-    sync::mpsc::{self, Receiver, SyncSender, TrySendError},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, SyncSender, TrySendError},
+    },
     time::{Duration, Instant},
 };
 use tidefs_local_object_store::ObjectKey;
@@ -24,17 +27,40 @@ pub struct NamedPackObservation {
     pub moved: Option<bool>,
     pub retired: Option<bool>,
     pub retirement_candidates: Option<Vec<ObjectKey>>,
+    pub coalescing_turn: Option<u64>,
+    pub coalescing_chunk: Option<u64>,
     pub publication_requires_reopen: bool,
 }
 
 pub struct NamedPackControl {
     instance: String,
     tx: SyncSender<Request>,
+    next_coalescing_turn: AtomicU64,
 }
 
-pub(super) struct Request {
+pub(super) struct NamedPackRequests {
+    inbox: Receiver<Request>,
+    last_coalescing: Option<CompletedCoalescing>,
+}
+
+struct CompletedCoalescing {
+    turn: u64,
+    chunk: u64,
+    candidates: Vec<ObjectKey>,
+}
+
+impl CompletedCoalescing {
+    fn observe(&self, out: &mut NamedPackObservation) {
+        out.coalescing_turn = Some(self.turn);
+        out.coalescing_chunk = Some(self.chunk);
+        out.retirement_candidates = Some(self.candidates.clone());
+    }
+}
+
+struct Request {
     volume: String,
     action: NamedPackAction,
+    coalescing_turn: Option<u64>,
     deadline: Instant,
     reply: mpsc::Sender<Result<NamedPackObservation, String>>,
 }
@@ -48,16 +74,25 @@ impl NamedPackControl {
         if !include!("named_pack_instance.inc") {
             return Err("stale attachment instance; inspect live local-pack status".into());
         }
+        let coalescing_turn = if matches!(action, NamedPackAction::Coalesce(_)) {
+            Some(self.next_coalescing_turn.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+                |turn| turn.checked_add(1)).map_err(|_| "coalescing turn numbers exhausted")?)
+        } else {
+            None
+        };
         let (reply, result) = mpsc::channel();
         let deadline = Instant::now() + Duration::from_secs(2);
-        self.tx.try_send(Request { volume: volume.into(), action, deadline, reply })
+        self.tx.try_send(Request { volume: volume.into(), action, coalescing_turn, deadline, reply })
             .map_err(|error| match error {
                 TrySendError::Full(_) => "live local-pack request slot busy; retry explicitly",
                 TrySendError::Disconnected(_) => "attachment no longer serves local-pack requests",
             })?;
         match result.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(result) => result,
-            Err(_) => Err("local-pack result unknown; inspect the same attachment before retrying".into()),
+            Err(_) => Err(match coalescing_turn {
+                Some(turn) => format!("local-pack result unknown for coalescing turn {turn}; check this turn in status on attachment {} before retrying", self.instance),
+                None => "local-pack result unknown; inspect the same attachment before retrying".into(),
+            }),
         }
     }
 }
@@ -79,14 +114,15 @@ impl PoolVolumeBackend {
         let mut instance = [0u8; 16];
         File::open("/dev/urandom")?.read_exact(&mut instance)?;
         let (tx, rx) = mpsc::sync_channel(1);
-        self.named_pack_requests = Some(rx);
+        self.named_pack_requests = Some(NamedPackRequests { inbox: rx, last_coalescing: None });
         let instance = instance.iter().map(|byte| format!("{byte:02x}")).collect();
-        Ok(Some(NamedPackControl { instance, tx }))
+        Ok(Some(NamedPackControl { instance, tx, next_coalescing_turn: AtomicU64::new(1) }))
     }
 
     pub(super) fn service_named_pack_request(&mut self) {
-        let Some(Request { volume, action, deadline, reply }) = self.named_pack_requests.as_ref()
-            .and_then(|inbox: &Receiver<Request>| inbox.try_recv().ok()) else { return; };
+        let Some(requests) = self.named_pack_requests.as_mut() else { return; };
+        let Ok(Request { volume, action, coalescing_turn, deadline, reply }) =
+            requests.inbox.try_recv() else { return; };
         let result = (|| {
             if Instant::now() >= deadline { return Err("local-pack request expired before starting".into()); }
             let PoolVolumeOwner::Standalone(runtime) = &self.owner else { unreachable!("registered standalone attachment"); };
@@ -98,10 +134,14 @@ impl PoolVolumeBackend {
             let describe = |error: PoolRuntimeError| error.to_string();
             let mut observed = NamedPackObservation {
                 directory: None, moved: None, retired: None, retirement_candidates: None,
-                publication_requires_reopen: false,
+                coalescing_turn: None, coalescing_chunk: None, publication_requires_reopen: false,
             };
             match action {
-                NamedPackAction::Status => {}
+                NamedPackAction::Status => {
+                    if let Some(done) = include!("named_pack_coalescing_status.inc") {
+                        done.observe(&mut observed);
+                    }
+                }
                 NamedPackAction::Configure(path) => {
                     runtime.configure_named_pack_directory(&path).map_err(describe)?;
                 }
@@ -109,7 +149,13 @@ impl PoolVolumeBackend {
                     observed.moved = Some(writer.move_named_pack(&mut runtime, chunk).map_err(describe)?);
                 }
                 NamedPackAction::Coalesce(chunk) => {
-                    observed.retirement_candidates = Some(writer.coalesce_named_packs(&mut runtime, chunk).map_err(describe)?);
+                    let turn = coalescing_turn.expect("queued coalescing request has a turn number");
+                    let candidates = writer.coalesce_named_packs(&mut runtime, chunk).map_err(describe)?;
+                    let done = CompletedCoalescing { turn, chunk, candidates };
+                    done.observe(&mut observed);
+                    // Store the successful result before trying to reply. A
+                    // disconnected or timed-out receiver cannot erase it.
+                    requests.last_coalescing = Some(done);
                 }
                 NamedPackAction::Retire(key) => {
                     observed.retired = Some(runtime.retire_named_pack(key).map_err(describe)?);

@@ -174,6 +174,7 @@ with tempfile.TemporaryDirectory() as work:
             ('named-pack-source-limit', 'tidefs-pool-runtime/src/named_pack_source_limit.inc'),
             ('named-pack-source-charge', 'tidefs-pool-runtime/src/named_pack_source_charge.inc'),
             ('named-pack-retarget-selected', 'tidefs-pool-runtime/src/named_pack_retarget_selected.inc'),
+            ('named-pack-coalescing-status', '../apps/tidefs-block-volume-adapter-daemon/src/storage_backend/named_pack_coalescing_status.inc'),
             ('named-pack-instance', '../apps/tidefs-block-volume-adapter-daemon/src/storage_backend/named_pack_instance.inc')):
         emitted = Path(work, rule + '.out').read_text()
         rendered = re.fullmatch(r'\s*= "([^"]+)"(?:%string)?\s*:\s*string\s*', emitted)
