@@ -36957,6 +36957,11 @@ exercise Linux, not physical power loss or OpenZFS-class throughput.
 | Damaged map and retry | `bcbc727656880197d00b37b647b4ef102b438b34162c61abe5419964614dc970` |
 | Sparse sibling VM cut | `47e62d7bb0eab9599236af73c329cf8d524b90564661e5cc8c00636bf26b41c4` |
 
+**Taken — keep one verified allocation detached across an absent standalone leaf (snajpagent).**
+Use the existing checked two-path map and single-allocation limits.
+Check sibling progress during the allocation receipt, exact zero padding,
+damage refusal and reopen. Keep mounted and dirty paths unchanged.
+
 **Clean standalone cross-leaf reads can verify both leaves outside the Pool lock.**
 On Linux, a sibling read finished while the second leaf was held in flat
 and split maps. The baseline and the over-budget split waited. Damage to
