@@ -138,6 +138,23 @@ Proof. reflexivity. Qed.
 
 Print Assumptions incomplete_relocation_source_preserves_exact_earlier_attempts.
 
+(* The reserved foreground turn may replan once, only before its
+   original deadline. Neither a failed first attempt nor a failed retry
+   authorizes submission of the waiting edit. *)
+Definition retry_reserved (fenced before_deadline : bool) failure :=
+  before_deadline && retry_idle fenced failure 1.
+
+Theorem reserved_retry_requires_unfenced_time fenced live failure :
+  retry_reserved fenced live failure = true -> fenced = false /\ live = true.
+Proof. now destruct fenced, live, failure; simpl; intros H; try discriminate. Qed.
+
+Definition reserved_edit_readmission first_ok retry_allowed retry_ok :=
+  first_ok || (retry_allowed && retry_ok).
+
+Theorem failed_reserved_attempts_never_readmit retry_allowed :
+  reserved_edit_readmission false retry_allowed false = false.
+Proof. now destruct retry_allowed. Qed.
+
 (* On the mounted path a deferred transfer also restores the nomination cursor.
    Replanning from that cursor under a new owner turn requires fresh media
    observations; it cannot turn an incomplete read into omission evidence. *)

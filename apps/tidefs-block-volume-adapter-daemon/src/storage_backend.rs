@@ -1381,9 +1381,14 @@ fn admit_with_checkpoint_turn<'a>(
         }
         let event = turn.event();
         if !guard.standalone_checkpoint_pins_active() {
-            guard
-                .finish_standalone_checkpoint_turn(&turn)
-                .map_err(map_pool_runtime_error)?;
+            if let Err(failure) = guard.finish_standalone_checkpoint_turn(&turn) {
+                if Instant::now() >= end || !guard.raw_retirement_retryable(&failure) {
+                    return Err(map_pool_runtime_error(failure));
+                }
+                // No edit was staged. Replan once with the same owner and
+                // reservation; never reuse an incomplete attempt's witnesses.
+                guard.finish_standalone_checkpoint_turn(&turn).map_err(map_pool_runtime_error)?;
+            }
             // Reopen admission while still holding the owner; a successful
             // retry can then release it before the private copy.
             drop(turn);
