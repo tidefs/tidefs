@@ -121,6 +121,8 @@ pub(crate) struct DispatchState<FS: Filesystem> {
     pub(crate) guest: Option<(u32, u32, u32)>,
     /// Registry of in-flight abort handles keyed by request unique
     abort_registry: AbortRegistry,
+    #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
+    pub(crate) test_interrupt_fsync: bool,
 }
 
 impl<FS: Filesystem> DispatchState<FS> {
@@ -137,6 +139,8 @@ impl<FS: Filesystem> DispatchState<FS> {
             session_owner,
             guest,
             abort_registry: AbortRegistry::default(),
+            #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
+            test_interrupt_fsync: false,
             proto_major: 0,
             proto_minor: 0,
             initialized: false,
@@ -295,7 +299,10 @@ impl<FS: Filesystem> Session<FS> {
     #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
     #[doc(hidden)]
     pub fn run_with_test_receive_gate(&mut self, gate: TestReceiveGate<FS>) -> io::Result<()> {
-        self.run_loop(Some(gate))
+        self.dispatch.test_interrupt_fsync = true;
+        let result = self.run_loop(Some(gate));
+        self.dispatch.test_interrupt_fsync = false;
+        result
     }
 
     fn run_loop(

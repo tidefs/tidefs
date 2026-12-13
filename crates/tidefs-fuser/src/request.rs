@@ -606,7 +606,11 @@ impl<'a> Request<'a> {
                 // can requeue the interrupt if the original request hasn't
                 // been dispatched yet.
                 let target: u64 = x.unique().into();
-                se.signal_abort(target);
+                let _signalled = se.signal_abort(target);
+                #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
+                if se.test_interrupt_fsync && _signalled {
+                    return Ok(None);
+                }
                 return Err(Errno::EAGAIN);
             }
 
@@ -765,12 +769,25 @@ impl<'a> Request<'a> {
                 );
             }
             ll::Operation::FSync(x) => {
+                #[cfg(not(all(target_os = "linux", feature = "test-receive-gate")))]
+                let reply = self.reply();
+                #[cfg(all(target_os = "linux", feature = "test-receive-gate"))]
+                let reply = if se.test_interrupt_fsync {
+                    let unique = self.unique();
+                    self.attach_abort(se.register_abort(unique));
+                    Reply::new(
+                        unique,
+                        AbortClearingReplySender::new(self.ch.clone(), se.abort_registry(), unique),
+                    )
+                } else {
+                    self.reply()
+                };
                 se.filesystem.fsync(
                     self,
                     self.request.nodeid().into(),
                     x.file_handle().into(),
                     x.fdatasync(),
-                    self.reply(),
+                    reply,
                 );
             }
             ll::Operation::OpenDir(x) => {

@@ -16132,9 +16132,13 @@ the durable intent. The same file sync then selected the dirty overwrite
 and replayed data, and both cold reopen modes matched. The test did not
 expose the provisional inode through the live cache or the adapter.
 
-**Taken — snajpagent, interrupt parked `fsync` on the private FUSE mount.**
-Exercise the kernel interrupt while the page is held and verify that the
-owner settles the interrupted attempt before retrying the dirty write.
+**The private FUSE mount settled an interrupted `fsync` without selecting.**
+Linux delivered `FUSE_INTERRUPT` while the worker was held at the selected
+page. New opens were refused until collection, when `fsync` returned
+`EINTR`. The predecessor, live queue, dirty write, and staged claim remained
+intact. A retry on the same descriptor committed the exact overwrite and
+both cold reopen modes matched. This does not test Pool export or change
+production dispatch.
 
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed

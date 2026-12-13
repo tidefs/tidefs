@@ -5,16 +5,18 @@ use crate::{
     RecoveryPolicy, SharedPoolDatasetOwner,
 };
 use fuser::{
-    FileAttr, FileType, Filesystem, ReplyAttr, ReplyData, ReplyEmpty, ReplyEntry, ReplyOpen,
-    ReplyWrite, Request,
+    AbortHandle, FileAttr, FileType, Filesystem, ReplyAttr, ReplyData, ReplyEmpty, ReplyEntry,
+    ReplyOpen, ReplyWrite, Request,
 };
 use nix::poll::{poll, PollFd, PollFlags};
+use nix::sys::{pthread::pthread_kill, signal::Signal};
 use reclaim_persistence::tests::{prepare_bounded_pages, CheckedQueue, FinishedReclaimReadWave};
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
-use std::os::fd::BorrowedFd;
+use std::os::fd::{AsRawFd, BorrowedFd};
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixDatagram;
+use std::os::unix::thread::JoinHandleExt;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::Arc;
 use std::thread;
@@ -33,6 +35,7 @@ struct WorkResult(Arc<()>, FinishedReclaimReadWave);
 
 struct Pending {
     id: Arc<()>,
+    abort: AbortHandle,
     reply: ReplyEmpty,
     checkpoint: CombinedFilesystemCheckpoint,
     prepared: PreparedMountedCommit,
@@ -52,6 +55,7 @@ struct ReclaimMount {
     send: SyncSender<WorkResult>,
     ready: Receiver<WorkResult>,
     settled: SyncSender<Result<crate::CommittedRootSummary>>,
+    interrupted: Option<SyncSender<()>>,
 }
 
 fn attr(ino: u64) -> FileAttr {
@@ -136,6 +140,7 @@ impl ReclaimMount {
         }
         let Pending {
             reply,
+            abort,
             checkpoint,
             prepared,
             mut attempt,
@@ -146,10 +151,20 @@ impl ReclaimMount {
         } = self.parked.take().unwrap();
         let mut guard = self.fs.borrow_mut();
         let fs = &mut *guard;
+        let cancelled = abort.is_aborted();
         let result = (|| {
             worker.join().map_err(|_| FileSystemError::CorruptState {
                 reason: "reclaim worker panicked",
             })?;
+            if cancelled {
+                return Err(FileSystemError::Store(
+                    tidefs_local_object_store::StoreError::Io {
+                        operation: "collect interrupted filesystem sync",
+                        path: fs.store.pool().raw_primary_store().root().to_path_buf(),
+                        source: io::Error::from_raw_os_error(libc::EINTR),
+                    },
+                ));
+            }
             let queue = Arc::clone(&fs.filesystem.reclaim_queue);
             let mut queue = queue.lock().unwrap();
             if queue.entries() != live_queue.entries() {
@@ -199,7 +214,7 @@ impl ReclaimMount {
             Err(error) => {
                 eprintln!("parked checkpoint: {error}");
                 self.settled.try_send(Err(error)).unwrap();
-                reply.error(libc::EIO);
+                reply.error(if cancelled { libc::EINTR } else { libc::EIO });
             }
         }
         Ok(())
@@ -207,6 +222,11 @@ impl ReclaimMount {
 
     fn wait(&mut self, fuse: BorrowedFd<'_>) -> io::Result<()> {
         loop {
+            if self.parked.as_ref().is_some_and(|p| p.abort.is_aborted()) {
+                if let Some(interrupted) = self.interrupted.take() {
+                    interrupted.try_send(()).map_err(io::Error::other)?;
+                }
+            }
             let mut fds = [
                 PollFd::new(&fuse, PollFlags::POLLIN),
                 PollFd::new(&self.wake, PollFlags::POLLIN),
@@ -277,7 +297,7 @@ impl Filesystem for ReclaimMount {
         }
     }
 
-    fn fsync(&mut self, _: &Request<'_>, ino: u64, fh: u64, datasync: bool, reply: ReplyEmpty) {
+    fn fsync(&mut self, req: &Request<'_>, ino: u64, fh: u64, datasync: bool, reply: ReplyEmpty) {
         if ino != SYNC || fh != SYNC || datasync || self.parked.is_some() {
             return reply.error(libc::EBUSY);
         }
@@ -318,6 +338,9 @@ impl Filesystem for ReclaimMount {
         });
         self.parked = Some(Pending {
             id,
+            abort: req
+                .abort_handle()
+                .expect("private session registers fsync interrupts"),
             reply,
             checkpoint,
             prepared,
@@ -428,6 +451,7 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
     let (wake, notify) = UnixDatagram::pair().unwrap();
     let (send, ready) = mpsc::sync_channel(1);
     let (settled, selected) = mpsc::sync_channel(1);
+    let (interrupted, intrusion) = mpsc::sync_channel(1);
     let fixture = ReclaimMount {
         fs: fs.clone(),
         read_inode,
@@ -438,6 +462,7 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         send,
         ready,
         settled,
+        interrupted: Some(interrupted),
     };
     let mut session = fuser::Session::new(fixture, &mount, &[]).unwrap();
     let owner = thread::spawn(move || session.run_with_test_receive_gate(ReclaimMount::wait));
@@ -455,7 +480,12 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
     let start_sync = || {
         let file = sync.try_clone().unwrap();
         let (done, reply) = mpsc::sync_channel(1);
-        let task = thread::spawn(move || done.send(file.sync_all()).unwrap());
+        let task = thread::spawn(move || {
+            // Report the first syscall's errno, even if a wrapper would retry EINTR.
+            let result = nix::unistd::fsync(file.as_raw_fd())
+                .map_err(|error| io::Error::from_raw_os_error(error as i32));
+            done.send(result).unwrap();
+        });
         (task, reply)
     };
     std::fs::write(area.join("armed"), format!("{}\n", page.record_offset)).unwrap();
@@ -534,6 +564,60 @@ fn mounted_checked_reclaim_page_allows_an_exact_open_view() {
         assert!(fs.inode_has_pending_sync_work(sync_inode));
     }
     eprintln!("reclaim checksum refused with EIO; predecessor and dirty overwrite retained");
+
+    std::fs::remove_file(area.join("held")).unwrap();
+    std::fs::remove_file(area.join("release")).unwrap();
+    std::fs::write(area.join("armed"), format!("{}\n", page.record_offset)).unwrap();
+    let (sync_task, reply) = start_sync();
+    let deadline = Instant::now() + WAIT;
+    while !area.join("held").exists() {
+        assert!(
+            Instant::now() < deadline,
+            "interrupted attempt did not reach the page read"
+        );
+        assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        thread::sleep(Duration::from_millis(5));
+    }
+    pthread_kill(sync_task.as_pthread_t(), Signal::SIGUSR1).unwrap();
+    intrusion
+        .recv_timeout(WAIT)
+        .expect("FUSE owner received the kernel interrupt before release");
+    assert!(matches!(reply.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    assert!(matches!(
+        selected.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
+    // Admission remains closed even after the interrupt, until collection.
+    let rejected = std::fs::OpenOptions::new()
+        .write(true)
+        .open(mount.join("sync"));
+    assert_eq!(rejected.unwrap_err().raw_os_error(), Some(libc::EBUSY));
+    std::fs::write(area.join("release"), b"release").unwrap();
+    assert_eq!(
+        reply
+            .recv_timeout(WAIT)
+            .unwrap()
+            .unwrap_err()
+            .raw_os_error(),
+        Some(libc::EINTR)
+    );
+    sync_task.join().unwrap();
+    assert!(
+        matches!(selected.recv_timeout(WAIT).unwrap(), Err(FileSystemError::Store(tidefs_local_object_store::StoreError::Io { source, .. })) if source.raw_os_error() == Some(libc::EINTR))
+    );
+    {
+        let fs = fs.borrow();
+        assert_eq!(fs.store.pool().raw_canonical_selection(), Some(before));
+        assert_eq!(fs.store.pool().stats().total_write_ops, writes);
+        assert_eq!(
+            fs.filesystem.reclaim_queue.lock().unwrap().entries(),
+            held_queue
+        );
+        assert!(fs.filesystem.staged_checkpoint.is_some());
+        assert!(fs.inode_has_pending_sync_work(sync_inode));
+        assert!(!fs.mutation_requires_reopen());
+    }
+    eprintln!("kernel interrupt observed before release; EINTR after collection without selecting");
 
     // Retry through the same file descriptor, without another write. The
     // accepted overwrite was materialized before the failed page check.

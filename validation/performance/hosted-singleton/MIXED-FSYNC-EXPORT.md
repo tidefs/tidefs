@@ -129,10 +129,13 @@ checkpoint builder. The builder returns the actual signed successor and
 candidate queue before checking the selected reclaim pages. During the
 hold, metadata remains dirty and the staged claim stays charged. After
 `EIO`, both remain pending. The test restores the damaged byte and
-retries `fsync` on the same descriptor without another write. The owner
-selects the checkpoint and completes the scoped barrier before replying.
-Both cold reopen modes verify the signed root, exact overwrite,
-independent file, and reclaim queue.
+retries `fsync`. With the page read held again, it signals the client
+thread and waits for the owner to observe the kernel's `FUSE_INTERRUPT`.
+The request remains pending and a new open is refused until collection.
+On release the owner returns `EINTR` without selecting. A final `fsync`
+on the same descriptor, without another write, selects and completes
+the scoped barrier. Both cold reopen modes verify the signed root,
+exact overwrite, independent file, and reclaim queue.
 
 ### Retry a parked checkpoint that folded a durable intent
 
@@ -150,8 +153,9 @@ populating the live inode cache. It exposes only the independent read
 view while parked. Before exposing any replayed inode during a parked
 commit, qualify cache and view rollback as well as root rollback. The
 fixture also bypasses the production adapter's dirty-file sync callback.
-Adapter dirty ranges, interruption and export while held, and untraced
-performance are separate gates. Production dispatch stays synchronous.
+The interrupt trial above does not fold an intent. Adapter dirty ranges,
+export while held, and untraced performance remain separate gates.
+Production dispatch stays synchronous.
 
 Run only in a disposable private Linux mount namespace with `/dev/fuse`:
 
@@ -167,8 +171,9 @@ LD_PRELOAD="$scratch/hold-reclaim-page.so" \
   -- --ignored --nocapture --test-threads=1
 ```
 
-Mounted damage and retry run log SHA-256:
-`4e8a70ebedbab9c988c3d36f30ec61b9503f129faa84efd34ad56c021f457a5a`.
+Mounted damage, interruption, and retry run log SHA-256:
+`f2b9c694910f6b14832b4a6b64097e64448333db98784d9a477211093bd9048e`.
+
 On the experiment branch, use the same command with
 `mounted_checked_reclaim_page_replays_a_retained_intent_on_retry` and
 an empty scratch directory. The intent run log SHA-256 is

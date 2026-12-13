@@ -4,10 +4,26 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+static void interrupt_fsync(int signo)
+{
+    (void)signo;
+}
+
+/* Catch the targeted signal without restarting the client syscall. */
+__attribute__((constructor)) static void install_interrupt_handler(void)
+{
+    if (!getenv("TIDEFS_TEST_RECLAIM_HOLD"))
+        return;
+    struct sigaction action = { .sa_handler = interrupt_fsync };
+    if (sigemptyset(&action.sa_mask) || sigaction(SIGUSR1, &action, NULL))
+        _exit(73);
+}
 
 static void hold_page(int fd, off64_t offset)
 {
