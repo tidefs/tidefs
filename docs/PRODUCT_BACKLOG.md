@@ -41271,10 +41271,13 @@ file’s descriptor and a truncate after all three voters restarted changed
 only that inode and its hard link. A second holder verified both files.
 This covers two moves to vacant names, not replacement of an open inode.
 
-**Taken — session 6952, clustered FUSE handoff with failed stderr.**
-Check the shared `quorum_holder.rs` progress messages after a writer
-queues. A failed diagnostic must not strand the waiting ticket. Cover
-real mounts in `validation/clustered-filesystem` and `QueueRecall.v`.
+**Clustered FUSE handoff with failed stderr.** A failed progress message
+no longer strands a queued writer. At `tidefs/tidefs@26c345f32` a full
+log made the second writer exit with status 101 and blocked a third
+writer after the first had returned its grant. In the [mounted
+checks](../validation/clustered-filesystem/README.md#queued-writer-with-failed-stderr),
+the second writer either mounted and returned its grant or withdrew the
+same ticket on `SIGTERM`. The third writer then read the original bytes.
 
 **Clustered FUSE holder loss during return.** In [four cold restart trials](../validation/clustered-filesystem/README.md#stop-the-holder-before-the-return-reply),
 the two original followers recovered the grant state without the old

@@ -369,7 +369,7 @@ pub fn handle_cluster(cmd: ClusterCommand) {
         #[cfg(target_os = "linux")]
         ClusterCommand::FilesystemMount(args) => {
             if let Err(e) = filesystem_mount::run(args) {
-                eprintln!("cluster filesystem mount: {e}");
+                let _ = writeln!(std::io::stderr(), "cluster filesystem mount: {e}");
                 process::exit(1);
             }
         }

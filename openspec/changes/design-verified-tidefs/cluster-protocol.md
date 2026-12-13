@@ -1052,6 +1052,27 @@ receipt for the original writer cannot release its later grant. Wrong-certificat
 truncated, oversized and bare-FIN returns received no acknowledgement and left
 the competing reader blocked. These are software results, not DMA fencing.
 
+### Keep a queued writer alive when a diagnostic fails
+
+At `tidefs/tidefs@26c345f32`, redirecting the second writer’s standard
+error to `/dev/full` made it exit with status 101 after the voters
+recorded its ticket. All three journals showed the first writer returning
+its grant, but no withdrawal from the second. A third writer could not
+mount. A process exit is not evidence that the voters can retire a ticket.
+
+Treat the waiting ticket and unused-grant messages as progress only.
+On a write error, keep polling the same attempt or finish its existing
+cleanup. Do not retry the message or start another attempt. The mount
+command must also keep its failure status if it cannot print the final
+error. This changes neither the queue nor the mounted I/O path. It adds
+no worker, network call or durable state. A blocked output sink can still
+stall a synchronous write; this addresses returned errors only.
+
+Check the queue record without relying on stderr. Require the second
+writer to mount only after grant return, or to withdraw the same attempt
+on interruption. In both cases require a third writer to mount, read the
+original bytes and return its grant.
+
 ### Queued writer and holder recall poll
 
 Use `queue_writer` when the caller needs exclusive access even if other holders

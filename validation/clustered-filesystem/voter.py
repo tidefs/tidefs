@@ -106,6 +106,7 @@ def main():
     p.add_argument('--virtiofs', action='store_true', help='attach a real ARM64 guest and hand back to host FUSE')
     for name in ('guest-kernel', 'guest-busybox', 'guest-module'):
         p.add_argument('--' + name, type=lambda path: Path(path).resolve(strict=True))
+    p.add_argument('--waiter-log-full', action='store_true', help='send the queued writer diagnostics to /dev/full')
     p.add_argument('--interrupt-waiter', action='store_true',
                    help='stop a queued FUSE holder and require exact withdrawal')
     p.add_argument('--mount-refused', action='store_true',
@@ -161,20 +162,25 @@ def main():
     p.add_argument('--reclaim-peak', choices=('short', 'fit'),
                    help='exercise the two-view peak on an 18- or 19-frame reclaimable arena')
     args = p.parse_args()
+    waiter = args.interrupt_waiter or args.waiter_log_full
+    if waiter and (args.mount_refused or args.virtiofs or args.overwrite or args.resize or args.rename_preflight
+                   or args.reply_cut or args.observe_stream or args.shared_directories or args.exhaust_overwrite
+                   or args.measure_overwrite or args.reclaim_follower):
+        p.error('queued writer tests require a separate run')
     reopen = args.reply_cut == 'reopen'
     if reopen and not args.truncate_open:
         p.error('--reply-cut reopen requires --truncate-open')
     if args.truncate_open:
-        if (not args.mounted or args.mount_refused or args.interrupt_waiter
+        if (not args.mounted or args.mount_refused or waiter
                 or not (args.reply_cut or args.exhaust_reply_cut)):
             p.error('--truncate-open needs --mounted and either --reply-cut or --exhaust-reply-cut')
         args.resize = not args.exhaust_reply_cut
     if args.observe_window:
-        if not args.overwrite or args.reply_cut or args.interrupt_waiter or args.mount_refused:
+        if not args.overwrite or args.reply_cut or waiter or args.mount_refused:
             p.error('--observe-window needs its own mounted overwrite')
         args.observe_stream = True
     if args.reclaim_peak:
-        if args.reclaim_follower or args.mount_refused or args.interrupt_waiter:
+        if args.reclaim_follower or args.mount_refused or waiter:
             p.error('--reclaim-peak needs its own --mounted scenario')
         args.reclaim_follower = True
     timed = args.offline_writes is not None
@@ -184,7 +190,7 @@ def main():
         p.error('--offline-writes needs --small-follower without --one-short or --exhaust-reply-cut')
     if args.one_short and not args.small_follower:
         p.error('--one-short requires --small-follower')
-    if args.cold_takeover and (not args.mounted or args.mount_refused or args.interrupt_waiter
+    if args.cold_takeover and (not args.mounted or args.mount_refused or waiter
             or args.overwrite or args.resize or args.rename_preflight or args.shared_directories
             or args.reply_cut or args.observe_stream or args.exhaust_overwrite or args.measure_overwrite
             or args.reclaim_follower):
@@ -203,7 +209,7 @@ def main():
         p.error('--reclaim-follower needs its own --mounted scenario')
     if args.exhaust_reply_cut and not args.exhaust_overwrite:
         p.error('--exhaust-reply-cut requires --exhaust-overwrite')
-    if args.small_follower and (not args.exhaust_overwrite or args.interrupt_waiter or args.mount_refused):
+    if args.small_follower and (not args.exhaust_overwrite or waiter or args.mount_refused):
         p.error('--small-follower needs its own --mounted --exhaust-overwrite run')
     if args.exhaust_overwrite and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
                                    or args.reply_cut or args.observe_stream or args.measure_overwrite):
@@ -213,7 +219,7 @@ def main():
         p.error('--measure-overwrite needs its own --mounted scenario')
     cut_leader = args.sync_election or args.sync_minority or args.write_election or args.return_cut
     if args.measure_read and (not args.overwrite or cut_leader or args.reply_cut or args.observe_stream
-                              or args.mount_refused or args.interrupt_waiter):
+                              or args.mount_refused or waiter):
         p.error('--measure-read requires a plain mounted overwrite')
     if args.read_siblings and not args.measure_read:
         p.error('--read-siblings requires --measure-read')
@@ -222,7 +228,7 @@ def main():
     if args.lose_slot_one and not cut_leader:
         p.error('--lose-slot-one requires a leader loss scenario')
     if cut_leader and (not args.overwrite or args.reply_cut or args.observe_stream
-                       or args.mount_refused or args.interrupt_waiter):
+                       or args.mount_refused or waiter):
         p.error('leader loss requires its own mounted overwrite')
     if (args.overwrite or args.resize) and not args.mounted:
         p.error('--overwrite and --resize require --mounted')
@@ -314,7 +320,7 @@ def main():
                         '--holder-service-key', certificate(f's{slot}.key'),
                         '--writer-id', 'aa' * 16, 'bb' * 16, '--writer-incarnation', '1', '1',
                         '--writer-certificate', certificate('w1.der'), certificate('w2.der')])
-            if args.interrupt_waiter:
+            if waiter:
                 for flag, value in (('--writer-id', 'cc' * 16),
                                     ('--writer-incarnation', '1'),
                                     ('--writer-certificate', certificate('w3.der'))):
@@ -646,7 +652,7 @@ def main():
         require(fingerprint(member) == checksum, 'control-plane start changed filesystem member')
     print('wrong/missing journal, wrong mode, and repeated bootstrap refused; members unchanged')
 
-    if not (args.mounted or args.virtiofs or args.mount_refused or args.interrupt_waiter):
+    if not (args.mounted or args.virtiofs or args.mount_refused or waiter):
         return
 
     cutting = Event()
@@ -765,32 +771,59 @@ def main():
             for i in SLOTS:
                 start('mounted', i)
         wait_for(lambda: ready(0) and all(boundary(i)['committed']['index'] >= floor for i in SLOTS), 'no voter majority for mounted workload')
-        if args.interrupt_waiter:
+        if waiter:
             first = start_mount(1)
             mounted.append(first)
             before = {i: fingerprint(seeded[i][1][0]) for i in SLOTS}
             target, argv = mount_cmd(2)
             log = args.work / 'holder-2.log'
-            with log.open('wb') as out:
-                waiting = sp.Popen([args.cli, *argv, '--handoff-timeout', '60'], stdout=out, stderr=out)
+            with ExitStack() as streams_out:
+                out = streams_out.enter_context(log.open('wb'))
+                err = streams_out.enter_context(open('/dev/full', 'wb')) if args.waiter_log_full else out
+                waiting = sp.Popen([args.cli, *argv, '--handoff-timeout', '60'], stdout=out, stderr=err)
             mounted.append((target, waiting, log))
-            wait_for(lambda: 'queued writer ticket' in log.read_text(), 'second holder did not queue')
+
+            def committed(kind):
+                # Queue and Withdraw name the same enrolled writer and sequence.
+                owner = bytes.fromhex('bb' * 16) + struct.pack('<QQ', 1, 1)
+                return all(any(p[:6] == b'TDLG\x01' + bytes([kind]) and p[8:40] == bytes.fromhex(POOL + FS)
+                               and p[48:80] == owner for _, _, p in journal_commands(journal(i), committed_only=True))
+                           for i in SLOTS)
+
+            wait_for(lambda: committed(9), 'second holder did not queue')
+            if not args.waiter_log_full:
+                wait_for(lambda: 'queued writer ticket' in log.read_text(), 'missing queue diagnostic')
             require(not target.is_mount(), 'waiting holder attached before grant return')
-            waiting.terminate()
-            status = waiting.wait(timeout=18)
-            print(f'interrupted writer status {status}: {log.read_text().strip()}', flush=True)
+            if args.interrupt_waiter:
+                waiting.terminate()
+                status = waiting.wait(timeout=18)
+                print(f'interrupted writer status {status}: {log.read_text().strip()}', flush=True)
+                wait_for(lambda: committed(10), 'second holder did not withdraw its ticket')
+                require(status == 1, 'interrupted mount did not return its normal error status')
+                if not args.waiter_log_full:
+                    require('withdrawal committed; no filesystem mounted' in log.read_text(),
+                            'second holder did not confirm exact withdrawal')
             sp.run(['umount', first[0]], timeout=10, check=True)
             require(first[1].wait(timeout=15) == 0, f'first holder handback failed: {first[2].read_text()}')
+            if not args.interrupt_waiter:
+                wait_for(lambda: waiting.poll() is not None or target.is_mount(), 'handoff did not finish')
+                attached = target.is_mount()
+                if attached:
+                    require((target / 'source').read_bytes() == DATA, 'queued writer read wrong bytes')
+                    sp.run(['umount', target], timeout=10, check=True)
+                status = waiting.wait(timeout=15)
+                print(f'queued writer status {status}', flush=True)
             third = start_mount(3, '--handoff-timeout', '4')
             mounted.append(third)
-            require(status == 1 and 'withdrawal committed; no filesystem mounted' in log.read_text(),
-                    'second holder did not confirm exact withdrawal')
+            if not args.interrupt_waiter:
+                require(attached and status == 0, 'queued writer failed to mount and hand back its grant')
             require((third[0] / 'source').read_bytes() == DATA, 'replacement saw wrong bytes')
             sp.run(['umount', third[0]], timeout=10, check=True)
             require(third[1].wait(timeout=15) == 0, f'third holder handback failed: {third[2].read_text()}')
             require(all(fingerprint(seeded[i][1][0]) == before[i] for i in SLOTS),
-                    'queue withdrawal changed the filesystem')
-            print('cluster FUSE: interrupted ticket withdrew; distinct successor read exact bytes', flush=True)
+                    'writer handoff changed the filesystem')
+            result = 'interrupted ticket withdrew' if args.interrupt_waiter else 'queued writer mounted and returned its grant'
+            print(f'cluster FUSE: {result}; distinct successor read exact bytes', flush=True)
             return
         if args.mount_refused:
             target, argv = mount_cmd(1)

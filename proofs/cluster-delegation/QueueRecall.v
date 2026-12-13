@@ -105,6 +105,21 @@ Theorem handoff_withdrawal_cannot_attach stopping phase historical :
  phase = Issued historical /\ attach_after_response stopping (HistoricalSerial historical) = None.
 Proof. intro H. split; [now apply withdrawal_after_issue_identifies_same_grant|now destruct stopping]. Qed.
 
+(* The launcher still owns the same attempt when the progress write
+   returns, including when it returns an error. Neither result is a vote
+   or permission to attach. A blocked sink is outside this model. *)
+Inductive progress_result := Printed | OutputError.
+Definition after_ticket (ticket:nat) (result:progress_result) (stopping:bool) :=
+  let phase := Pending ticket in
+  match result with
+  | Printed | OutputError => if stopping then queue_step phase Withdraw else phase
+  end.
+Theorem ticket_output_preserves_attempt ticket result stopping :
+  attach_after_response stopping WaitingTicket = None /\
+  (stopping = false -> after_ticket ticket result stopping = Pending ticket) /\
+  (stopping = true -> after_ticket ticket result stopping = Abandoned).
+Proof. destruct result, stopping; simpl; intuition discriminate. Qed.
+
 (* One sealed holder incarnation. Keep its blockers and its first committed
    retirement index. The retirement itself cannot change either blocker. *)
 Record holder_admission := HolderAdmission {

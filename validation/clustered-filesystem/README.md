@@ -65,6 +65,16 @@ unmounted. A third, separately enrolled holder must then mount and
 read the unchanged file. To shut down an already mounted writer, use
 `umount`; the handoff signal handling only covers the queued wait.
 
+<a id="queued-writer-with-failed-stderr"></a>
+**Queued writer with failed stderr.** Pass `--waiter-log-full` to send
+the second writer’s diagnostics to `/dev/full`. The fixture checks the
+committed queue entry on all three voters before unmounting the first
+writer. The second writer must mount, read the original bytes and return
+its grant. Add `--interrupt-waiter` to stop it instead. It must exit with
+status 1 and all three journals must record withdrawal of its attempt
+before the first writer unmounts. In both runs a third writer must mount
+and read the same file. This tests a write error, not a blocked pipe.
+
 Pass `--mount-refused` to test grant return when Linux rejects FUSE
 setup. The fixture replaces `/dev/fuse` with `/dev/null` in the first
 holder's private mount namespace only. The command must report the

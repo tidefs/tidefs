@@ -277,6 +277,8 @@ pub(super) async fn wait_for_handoff(
     log_prefix: &str,
     unattached: &str,
 ) -> io::Result<(u64, GrantOffer)> {
+    use std::io::Write;
+
     const POLL: Duration = Duration::from_millis(100);
     const CLEANUP: Duration = Duration::from_secs(12);
     let deadline = Instant::now() + budget;
@@ -298,7 +300,10 @@ pub(super) async fn wait_for_handoff(
                 Ok((id, QueueResult::Waiting(t))) => {
                     slot = id;
                     if ticket.is_none() {
-                        eprintln!(
+                        // The voters recorded this ticket. A failed progress
+                        // message must not strand it without a withdrawal.
+                        let _ = writeln!(
+                            io::stderr(),
                             "{log_prefix}: queued writer ticket {t}; waiting for grant returns"
                         );
                         ticket = Some(t);
@@ -352,7 +357,8 @@ pub(super) async fn wait_for_handoff(
             QueueResult::Cancelled => Ok("withdrawal committed"),
             QueueResult::Issued(serial) => {
                 let index = return_serial(client, holder, serial, id).await?;
-                eprintln!(
+                let _ = writeln!(
+                    io::stderr(),
                     "{log_prefix}: previously issued unused grant {serial} returned at committed index {index}"
                 );
                 Ok("unused grant returned")
