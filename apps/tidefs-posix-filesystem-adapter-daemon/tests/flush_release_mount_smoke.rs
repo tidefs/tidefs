@@ -332,3 +332,81 @@ fn mounted_snapshot_allocation_follows_the_last_retaining_name() {
     assert_eq!(fs::read_link(&link).unwrap(), std::path::Path::new("payload"));
     assert_eq!(read_file(&link), [0x42; 32]);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires /dev/fuse and mount permission on a disposable Linux guest"]
+fn mounted_live_allocation_uses_the_inode_ram_budget() {
+    use tidefs_cache_core::BudgetCategory::InodeState;
+    use tidefs_local_filesystem::{
+        LocalFileSystem, LocalFileSystemOpenConfig, LocalStorageAllocatorPolicy,
+        RootAuthenticationKey, content_chunk_size, vfs_engine_impl::VfsLocalFileSystem,
+    };
+
+    let _guard = serial_test_guard();
+    let grain = content_chunk_size() as usize;
+    let original = [vec![0x31; grain], vec![0x52; grain]].concat();
+    let retained_size = grain + 4096;
+    let mut shared = None;
+    let mut mount = MountedVfs::new_with_engine(FS_NAME, |store| {
+        let mut fs = LocalFileSystem::open_with_allocator_policy_and_root_authentication_key(
+            store,
+            LocalFileSystemOpenConfig {
+                options: Default::default(),
+                allocator_policy: LocalStorageAllocatorPolicy::pool_backed(),
+                root_authentication_key: RootAuthenticationKey::demo_key(),
+                encryption: None,
+                compression: None,
+                log_device_device_path: None,
+                recovery_policy: Default::default(),
+                block_devices: None,
+            },
+        ).unwrap();
+        for path in ["/first", "/second"] {
+            fs.create_file(path, 0o600).unwrap();
+            fs.replace_file(path, &original).unwrap();
+        }
+        fs.fsync_all().unwrap();
+        let engine = VfsLocalFileSystem::new(fs);
+        shared = Some(engine.shared_pool_owner());
+        engine
+    });
+    let owner = shared.unwrap();
+    let (governor, dataset) = owner.read_cache_budget();
+    let sibling = [0x71; 16].into();
+    governor.admit_for_partition(sibling, InodeState, 31).unwrap();
+    let inode_arc_bytes = || {
+        let stats = serde_json::to_value(owner.borrow().inode_arc_stats().residency).unwrap();
+        ["record_bytes", "table_bytes", "history_bytes"].into_iter()
+            .map(|field| stats[field].as_u64().unwrap()).sum::<u64>()
+    };
+    let reserve = governor.partition_limit(dataset, InodeState) - governor.partition_used(dataset, InodeState);
+    assert!(reserve > 0);
+    governor.admit_for_partition(dataset, InodeState, reserve).unwrap();
+    let resize = |name| {
+        let path = mount.path(name);
+        let file = OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(retained_size as u64).unwrap();
+        file.sync_all().unwrap();
+        close_fd(file.into_raw_fd()).unwrap();
+        assert_eq!(read_file(&path), &original[..retained_size]);
+    };
+    resize("first");
+    assert_eq!(governor.partition_used(dataset, InodeState), reserve + inode_arc_bytes());
+    governor.release_for_partition(dataset, InodeState, reserve);
+    resize("second");
+    let used = governor.partition_used(dataset, InodeState);
+    let arc = inode_arc_bytes();
+    assert!(used > arc, "live allocation rows bypassed the RAM governor: used={used} ARC={arc}");
+    assert!(used <= governor.partition_limit(dataset, InodeState));
+    assert_eq!(governor.partition_used(sibling, InodeState), 31);
+    eprintln!("live allocation retention charged {} bytes after releasing pressure", used - arc);
+    drop(owner);
+    mount.unmount();
+    assert_eq!(governor.partition_used(dataset, InodeState), 0);
+    assert_eq!(governor.partition_used(sibling, InodeState), 31);
+    mount.mount();
+    for path in ["first", "second"] {
+        assert_eq!(read_file(&mount.path(path)), &original[..retained_size]);
+    }
+}
