@@ -7715,7 +7715,15 @@ fn read_volume_spans(
     within: usize,
     output: &mut [u8],
 ) -> Result<()> {
-    copy_volume_spans(spans, within, output, |span| load_volume_span(pool, span))
+    #[cfg(target_os = "linux")]
+    let mut packed = pool.named_pack_read();
+    copy_volume_spans(spans, within, output, |span| {
+        #[cfg(target_os = "linux")]
+        if let Some(page) = span.pack_page {
+            return Ok(packed.read(span.reference.object_key, page, span.object_blocks, span.reference.digest)?);
+        }
+        load_volume_span(pool, span)
+    })
 }
 
 fn copy_volume_spans(

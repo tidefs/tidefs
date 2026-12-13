@@ -228,11 +228,17 @@ impl Pool {
         self.pack_directory()?.verify_path()
     }
 
+    /// Reuse at most one sealed pack within a read of an authenticated leaf.
+    /// No descriptor is opened until the first packed allocation is read.
+    pub fn named_pack_read(&self) -> NamedPackRead<'_> {
+        NamedPackRead { pool: self, file: None }
+    }
+
     /// Read the entire exact allocation named by an authenticated span.
     pub fn read_named_pack_allocation(
         &self, key: ObjectKey, page: u16, blocks: u16, digest: [u8; 32],
     ) -> Result<Vec<u8>> {
-        self.pack_directory()?.read(key, page, blocks, digest)
+        self.named_pack_read().read(key, page, blocks, digest)
     }
 
     /// Read and authenticate one complete, bounded source pack. The key must
@@ -256,17 +262,10 @@ impl Pool {
         &self,
         ranges: impl IntoIterator<Item = &'a (ObjectKey, u16, u16, [u8; 32])>,
     ) -> Result<()> {
-        let mut ranges = ranges.into_iter().peekable();
-        let Some(_) = ranges.peek() else { return Ok(()); };
-        let directory = self.pack_directory()?;
-        let mut file = None;
+        let mut read = self.named_pack_read();
         let mut bytes = Vec::new();
         for &(key, page, blocks, digest) in ranges {
-            if include!("named_pack_reopen.inc") {
-                file = Some((key, directory.open_sealed(key)?));
-            }
-            let (_, opened) = file.as_ref().expect("observed exact pack key");
-            directory.read_range(opened, page, blocks, digest, &mut bytes)?;
+            read.read_into(key, page, blocks, digest, &mut bytes)?;
         }
         Ok(())
     }
@@ -509,12 +508,32 @@ impl Directory {
         }
         Ok(())
     }
+}
 
-    fn read(&self, key: ObjectKey, page: u16, blocks: u16, digest: [u8; 32]) -> Result<Vec<u8>> {
-        let file = self.open_sealed(key)?;
+/// One sealed descriptor inside a Pool read. Each selected allocation still
+/// needs its own range and digest check, including on a descriptor hit.
+pub struct NamedPackRead<'a> {
+    pool: &'a Pool,
+    file: Option<(ObjectKey, File)>,
+}
+
+impl NamedPackRead<'_> {
+    pub fn read(&mut self, key: ObjectKey, page: u16, blocks: u16, digest: [u8; 32]) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        self.read_range(&file, page, blocks, digest, &mut bytes)?;
+        self.read_into(key, page, blocks, digest, &mut bytes)?;
         Ok(bytes)
+    }
+
+    fn read_into(&mut self, key: ObjectKey, page: u16, blocks: u16, digest: [u8; 32], bytes: &mut Vec<u8>) -> Result<()> {
+        let directory = self.pool.pack_directory()?;
+        let file = &mut self.file;
+        if include!("named_pack_reopen.inc") {
+            // Return the previous descriptor before opening the next key.
+            *file = None;
+            *file = Some((key, directory.open_sealed(key)?));
+        }
+        let (_, opened) = file.as_ref().expect("observed exact pack key");
+        directory.read_range(opened, page, blocks, digest, bytes)
     }
 }
 
