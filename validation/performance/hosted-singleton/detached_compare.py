@@ -48,7 +48,7 @@ def timed(rows, clients, operation, drain=lambda: None):
         drain()
         seconds = (time.monotonic_ns() - start) / 1e9
         ticks = [a - b for a, b in zip(cpu_ticks(), prior)]
-    return dict(seconds=seconds, mib_s=len(rows) * CHUNK / (1 << 20) / seconds,
+    return dict(seconds=seconds, mib_s=sum(len(data) for _, data in rows) / (1 << 20) / seconds,
                 p95_ms=[sorted(column)[ceil(len(rows) * .95) - 1] / 1e6 for column in zip(*samples)],
                 drain_ms=(start + seconds * 1e9 - drain_start) / 1e6,
                 steal_pct=100 * ticks[7] / max(1, sum(ticks)))
@@ -111,11 +111,15 @@ def scenario(args):
         runtime.mkdir(mode=0o700)
         with member.open('xb') as f:
             f.truncate(128 << 20)
+            if args.preallocate:
+                os.posix_fallocate(f.fileno(), 0, 128 << 20)
+                os.fsync(f.fileno())
         name = 'qadetbench' + secrets.token_hex(4)
-        rows = [(point / str(i), hashlib.shake_256(f'detached/{i}'.encode()).digest(CHUNK)) for i in range(args.files)]
+        rows = [(point / str(i), hashlib.shake_256(f'detached/{i}'.encode()).digest(args.bytes))
+                for i in range(args.files)]
         owner = None
         services = []
-        result = dict(arm=args.arm, clients=args.clients, files=args.files)
+        result = dict(arm=args.arm, clients=args.clients, files=args.files, bytes_per_file=args.bytes)
 
         windows = {}
         def launch(role, argv, log):
@@ -173,13 +177,17 @@ def scenario(args):
                     if args.arm != 'zfs':
                         env['TIDEFS_QA_DETACHED_FILE_ROOT'] = '1'
                     if args.arm == 'hosted':
-                        for role, executable, socket in [('writer', args.writer, 'append-write'),
-                                                          ('reader', args.reader, 'manifest-read')]:
+                        providers = [('writer', args.writer, 'append-write')]
+                        if not args.write_only:
+                            providers.append(('reader', args.reader, 'manifest-read'))
+                        for role, executable, socket in providers:
                             service = launch(role, [executable, runtime, str(args.clients)], log)
                             services.append(service)
                             ready((runtime / socket).is_socket, service)
                         env.update(TIDEFS_EXPERIMENT_HOST_APPEND_WRITE=str(runtime),
-                                   TIDEFS_QA_DETACHED_WRITE_INGRESS='1', TIDEFS_EXPERIMENT_HOST_FILE_READ=str(runtime))
+                                   TIDEFS_QA_DETACHED_WRITE_INGRESS='1')
+                        if not args.write_only:
+                            env['TIDEFS_EXPERIMENT_HOST_FILE_READ'] = str(runtime)
                 mount(log, create=True)
                 for path, _ in rows:
                     path.touch(exist_ok=False)
@@ -194,10 +202,11 @@ def scenario(args):
                             at = media.find(data)
                             assert at > 140 and media[at-140:at-132] == b'VLOSREC1'
                             assert media[at-44:at-36] == b'VFSCHNK1' and media[at-52:at-44] == bytes(8)
-                mount(log)
-                phase('first_read', read)
-                phase('repeat_read', read)
-                export()
+                if not args.write_only:
+                    mount(log)
+                    phase('first_read', read)
+                    phase('repeat_read', read)
+                    export()
                 mount(log, readonly=True)
                 for path, data in rows:
                     read(path, data)
@@ -218,11 +227,12 @@ def scenario(args):
             result['trace'] = {name: trace_window(root, member, *window) for name, window in windows.items()}
             if args.arm == 'hosted':
                 # One physical record: 96-byte header, 44-byte content
-                # header, 128 KiB body, 16-byte footer, 112-byte trailer.
-                frame = CHUNK + 268
+                # header, file payload, 16-byte footer, 112-byte trailer.
+                frame = args.bytes + 268
                 assert result['trace']['write'].get('writer.member_splice_bytes') == len(rows) * frame, result['trace']
-                read_bytes = result['trace']['first_read'].get('reader.member_splice_bytes', 0)
-                assert 0 < read_bytes <= len(rows) * frame and read_bytes % frame == 0, result['trace']
+                if not args.write_only:
+                    read_bytes = result['trace']['first_read'].get('reader.member_splice_bytes', 0)
+                    assert 0 < read_bytes <= len(rows) * frame and read_bytes % frame == 0, result['trace']
         assert not list(Path('/sys/fs/fuse/connections').iterdir()) and not command('zpool', 'list', '-Ho', 'name')
     print(json.dumps(result), flush=True)
 
@@ -235,4 +245,10 @@ if __name__ == '__main__':
     parser.add_argument('clients', type=int, choices=(1, 2))
     parser.add_argument('--trace', action='store_true', help='diagnostic member syscall counts; do not time against OpenZFS')
     parser.add_argument('--files', type=int, choices=(4, 16), default=16)
-    scenario(parser.parse_args())
+    parser.add_argument('--bytes', type=int, choices=(4096, 65536, CHUNK), default=CHUNK)
+    parser.add_argument('--write-only', action='store_true', help='skip timed reads; still verify on a read-only reopen')
+    parser.add_argument('--preallocate', action='store_true', help='reserve the entire member on the backing filesystem')
+    args = parser.parse_args()
+    if args.bytes != CHUNK and not args.write_only:
+        parser.error('short payloads require --write-only; the hosted read case uses full chunks')
+    scenario(args)
