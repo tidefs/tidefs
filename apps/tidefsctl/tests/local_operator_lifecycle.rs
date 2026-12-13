@@ -3435,16 +3435,31 @@ fn missing_mirror_rebuild_preserves_mounted_files_and_retained_snapshot() {
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn mounted_noatime_applies_explicit_atime_without_changing_mtime() {
+    check_mounted_explicit_atime(&[], false);
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn mounted_read_atime_policies_preserve_explicit_atime() {
+    for policy in ["relatime", "strictatime"] {
+        check_mounted_explicit_atime(&["--options", policy], true);
+        check_mounted_explicit_atime(&["--options", policy, "--writeback-cache"], true);
+    }
+}
+
+fn check_mounted_explicit_atime(options: &[&str], updates_on_read: bool) {
     use rustix::fs::{futimens, utimensat, AtFlags, Timespec, Timestamps, CWD, UTIME_OMIT};
     use std::os::unix::fs::MetadataExt as _;
 
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "explicit-atime");
     assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
-    pool.mount_again(&[]);
+    pool.mount_again(options);
     let path = pool.mount.join("file");
     fs::write(&path, b"unchanged payload").unwrap();
-    let open = File::open(&path).unwrap();
+    // Test the explicit setter without a read-capable descriptor's close
+    // reconciliation. The separate file below exercises read-driven atime.
+    let open = File::options().write(true).open(&path).unwrap();
     let original = Timestamps {
         last_access: Timespec { tv_sec: 1_100_000_000, tv_nsec: 100 },
         last_modification: Timespec { tv_sec: 1_100_000_002, tv_nsec: 200 },
@@ -3459,7 +3474,7 @@ fn mounted_noatime_applies_explicit_atime_without_changing_mtime() {
         assert_eq!(
             (attr.atime(), attr.atime_nsec()),
             (1_200_000_000, atime_nsec),
-            "explicit atime did not take effect"
+            "explicit atime did not take effect with {options:?}"
         );
         assert_eq!((attr.mtime(), attr.mtime_nsec()), (1_100_000_002, 200));
     };
@@ -3468,7 +3483,18 @@ fn mounted_noatime_applies_explicit_atime_without_changing_mtime() {
     explicit.last_access.tv_nsec = 5678;
     futimens(&open, &explicit).unwrap();
     check(5678);
-    assert_eq!(fs::read(&path).unwrap(), b"unchanged payload");
+    if updates_on_read {
+        let reader = pool.mount.join("reader");
+        fs::write(&reader, b"read-driven atime").unwrap();
+        utimensat(CWD, &reader, &original, AtFlags::empty()).unwrap();
+        let before = fs::metadata(&reader).unwrap();
+        assert_eq!(fs::read(&reader).unwrap(), b"read-driven atime");
+        let after = fs::metadata(&reader).unwrap();
+        assert!(after.atime() > before.atime(), "read did not update atime with {options:?}");
+        assert_eq!((after.ctime(), after.ctime_nsec()), (before.ctime(), before.ctime_nsec()));
+    } else {
+        assert_eq!(fs::read(&path).unwrap(), b"unchanged payload");
+    }
     check(5678);
     open.sync_all().unwrap();
     drop(open);
