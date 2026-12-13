@@ -8009,6 +8009,11 @@ long sibling entries. The native single-link `fsync` control passed.
 Evidence: `m3-signed-pending-alias.0KG00r`, SHA-256
 `84368f7904ee21ac5ebf12b5e6507c0a83ee4a7488b386f8e68d05385e556e56`.
 
+**Taken — session b851, signed install with combined alias unlink.**
+Build the `tidefs/tidefs@149c5fa8f` release closure, install it into an
+empty disconnected receiver, and repeat the native/FUSE crash and readback
+matrix with its exact runtime and Linux kernel.
+
 **Native alias unlink preserves its acknowledged overwrite in one publication.**
 After `O_DSYNC` and `fdatasync`, the rebuilt native VFS module matched ext4
 on Linux 7.3.8 across same- and cross-directory aliases, with zero and
