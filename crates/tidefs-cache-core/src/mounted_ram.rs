@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use std::fs::File;
-use std::io::{self, Read};
+use std::fs::{File, Metadata};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use nix::fcntl::{fcntl, FcntlArg};
 use nix::libc;
-use rustix::fs::{flock, open, openat2, FlockOperation, Mode, OFlags, ResolveFlags};
+use rustix::fs::{
+    fchmod, fchown, flistxattr, flock, open, openat2, renameat, unlinkat, AtFlags,
+    FlockOperation, Mode, OFlags, ResolveFlags,
+};
+use rustix::process::{geteuid, Gid};
 use rustix::io::Errno;
 
 pub(super) enum Admission {
@@ -23,6 +27,7 @@ pub(super) struct Reservation {
 }
 
 const FLAGS: OFlags = OFlags::NOFOLLOW.union(OFlags::NONBLOCK).union(OFlags::CLOEXEC);
+const MAX_SLOTS: u8 = 32;
 const PEER_BYTES: u64 = 128 * 1024;
 const PEER_CELLS: libc::off_t = (crate::MOUNTED_READ_RAM_BYTES / PEER_BYTES) as libc::off_t;
 pub(super) const RUNTIME_ANCHOR: &str = "/run";
@@ -49,7 +54,7 @@ fn same_mount(parent: &File, name: &str, access: OFlags) -> rustix::io::Result<F
     )?))
 }
 
-fn policy_and_slots(anchor: &Path, access: OFlags) -> io::Result<Option<(File, Vec<File>)>> {
+fn open_policy(anchor: &Path) -> io::Result<Option<File>> {
     let flags = OFlags::RDONLY | OFlags::DIRECTORY;
     let anchor = match open(anchor, FLAGS | flags, Mode::empty()) {
         Ok(fd) => File::from(fd),
@@ -69,8 +74,11 @@ fn policy_and_slots(anchor: &Path, access: OFlags) -> io::Result<Option<(File, V
         Err(error) => return Err(error.into()),
     };
     trusted(&policy, false)?;
-    flock(&policy, FlockOperation::NonBlockingLockShared)?;
-    let limit = same_mount(&policy, "limit", OFlags::RDONLY)?;
+    Ok(Some(policy))
+}
+
+fn read_limit(policy: &File) -> io::Result<(u8, File, Metadata)> {
+    let limit = same_mount(policy, "limit", OFlags::RDONLY)?;
     let meta = trusted(&limit, true)?;
     if meta.len() > 15 || meta.nlink() != 1 {
         return Err(io::Error::other("expected a cache RAM limit of at most 15 bytes with one name"));
@@ -81,19 +89,98 @@ fn policy_and_slots(anchor: &Path, access: OFlags) -> io::Result<Option<(File, V
         .trim()
         .parse::<u8>()
         .ok()
-        .filter(|n| *n <= 32)
+        .filter(|n| *n <= MAX_SLOTS)
         .ok_or_else(|| io::Error::other("expected cache RAM reservation count in 0..=32"))?;
+    Ok((count, limit, meta))
+}
 
+fn policy_and_slots(anchor: &Path, access: OFlags) -> io::Result<Option<(File, Vec<File>)>> {
+    let Some(policy) = open_policy(anchor)? else { return Ok(None) };
+    flock(&policy, FlockOperation::NonBlockingLockShared)?;
+    let (count, _, _) = read_limit(&policy)?;
+    let slots = validate_slots(&policy, count, access)?;
+    Ok(Some((policy, slots)))
+}
+
+fn validate_slots(policy: &File, count: u8, access: OFlags) -> io::Result<Vec<File>> {
     // Validate the entire roster even when the first slot is free.
     let mut slots = Vec::with_capacity(usize::from(count));
     for i in 0..count {
-        let slot = same_mount(&policy, &format!("slot-{i}"), access)?;
+        let slot = same_mount(policy, &format!("slot-{i}"), access)?;
         if trusted(&slot, true)?.nlink() != 1 {
             return Err(io::Error::other("cache RAM slot must have exactly one name"));
         }
         slots.push(slot);
     }
-    Ok(Some((policy, slots)))
+    Ok(slots)
+}
+
+/// Change the count in an existing host RAM policy without replacing its slots.
+/// The write is refused while any participating carrier holds the policy lock.
+/// This does not create, remove, or live-resize an existing cache.
+pub fn set_mounted_ram_slots(count: u8) -> io::Result<u8> {
+    if !geteuid().is_root() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "host RAM policy updates require root"));
+    }
+    update_slots(Path::new(RUNTIME_ANCHOR), count)
+}
+
+fn update_slots(anchor: &Path, count: u8) -> io::Result<u8> {
+    if count > MAX_SLOTS {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected cache RAM reservation count in 0..=32"));
+    }
+    let policy = open_policy(anchor)?.ok_or_else(|| io::Error::new(
+        io::ErrorKind::NotFound, "no configured host RAM policy"))?;
+    match flock(&policy, FlockOperation::NonBlockingLockExclusive) {
+        Err(Errno::WOULDBLOCK) => return Err(io::Error::new(
+            io::ErrorKind::WouldBlock, "host RAM policy is held by a carrier or another update")),
+        result => result?,
+    }
+    let (old, limit, meta) = read_limit(&policy)?;
+    validate_slots(&policy, old.max(count), OFlags::RDONLY)?;
+    if old == count {
+        return Ok(old);
+    }
+    require_plain_limit(&limit)?;
+
+    // Readers cannot see a partial count. An interrupted writer may leave
+    // the private temporary name; it is never used for admission.
+    let temp = format!(".limit-{}", std::process::id());
+    match unlinkat(&policy, temp.as_str(), AtFlags::empty()) {
+        Ok(()) | Err(Errno::NOENT) => (),
+        Err(error) => return Err(error.into()),
+    }
+    let mut next = File::from(openat2(
+        &policy, temp.as_str(), FLAGS | OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
+        Mode::RUSR | Mode::WUSR, ResolveFlags::NO_XDEV,
+    )?);
+    let result = (|| -> io::Result<()> {
+        writeln!(next, "{count}")?;
+        if next.metadata()?.gid() != meta.gid() {
+            fchown(&next, None, Some(Gid::from_raw(meta.gid())))?;
+        }
+        fchmod(&next, Mode::from_bits_truncate(meta.mode() & 0o777))?;
+        require_plain_limit(&next)?;
+        next.sync_all()?;
+        renameat(&policy, temp.as_str(), &policy, "limit")?;
+        policy.sync_all().map_err(|error| io::Error::new(error.kind(),
+            format!("host RAM count published but cannot sync policy directory: {error}")))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = unlinkat(&policy, temp.as_str(), AtFlags::empty());
+    }
+    result.map(|()| old)
+}
+
+// Do not silently drop a custom ACL or inherit policy-directory metadata
+// that changes the replacement's accessibility.
+fn require_plain_limit(file: &File) -> io::Result<()> {
+    match flistxattr(file, &mut [] as &mut [u8]) {
+        Ok(0) | Err(Errno::NOTSUP) => Ok(()),
+        Ok(_) => Err(io::Error::other("cache RAM limit has extended attributes; count not changed")),
+        Err(error) => Err(error.into()),
+    }
 }
 
 pub(super) fn reserve(anchor: &Path) -> io::Result<Admission> {

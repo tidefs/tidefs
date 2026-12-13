@@ -283,6 +283,12 @@ fn update_registry_digest_bytes(hasher: &mut blake3::Hasher, bytes: &[u8]) {
 
 pub(crate) const COMMAND_SURFACES: &[CommandSurface] = &[
     CommandSurface {
+        path: "pool cache-ram-slots",
+        class: CommandClass::PublicOperator,
+        routing: RoutingSemantics::NoLivePoolState,
+        summary: "change an existing Linux host RAM cache slot count after reservations drain",
+    },
+    CommandSurface {
         path: "pool create",
         class: CommandClass::PublicOperator,
         routing: RoutingSemantics::OfflineDiscoveryOrImportInput,

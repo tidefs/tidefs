@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith List Lia.
+From Stdlib Require Import Arith Bool List Lia.
 Require Import NodeWorkerSlots.
 Import ListNotations.
 
@@ -317,3 +317,25 @@ Proof. intro H. unfold history_growth. now rewrite (proj2 (Nat.leb_gt _ _) H). Q
 
 Print Assumptions history_growth_fits_room.
 Print Assumptions history_refusal_keeps_funded_resident.
+
+(* On one trusted roster inode, flock gives an exclusive policy update
+   only when no shared reservation is live. Readers see old or new count,
+   with exactly the same slot identities in either committed policy. *)
+Definition update_count (busy ready : bool) (old next : nat) (slots : list nat) :=
+  ((if busy || negb ready then old else next), slots).
+
+Theorem count_update_refuses_live_carrier ready old next slots :
+  update_count true ready old next slots = (old, slots).
+Proof. reflexivity. Qed.
+
+Theorem count_update_keeps_slot_identities busy ready old next slots :
+  snd (update_count busy ready old next slots) = slots.
+Proof. reflexivity. Qed.
+
+Theorem count_update_needs_exclusion_and_prevalidated_roster busy ready old next slots :
+  fst (update_count busy ready old next slots) <> old -> busy = false /\ ready = true.
+Proof. destruct busy, ready; simpl; intuition. Qed.
+
+Print Assumptions count_update_refuses_live_carrier.
+Print Assumptions count_update_keeps_slot_identities.
+Print Assumptions count_update_needs_exclusion_and_prevalidated_roster.
