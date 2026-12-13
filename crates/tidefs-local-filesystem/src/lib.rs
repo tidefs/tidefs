@@ -904,6 +904,18 @@ fn mounted_space_quota_from_catalog(
         })
 }
 
+fn mounted_filesystem_id(catalog: &DatasetCatalog, dataset_path: &str) -> Result<DatasetId> {
+    let id = catalog.mount_lookup(dataset_path).map_err(|_| FileSystemError::CorruptState {
+        reason: "selected filesystem dataset is absent from the canonical catalog",
+    })?;
+    if dataset_path == "root" && id != tidefs_pool_runtime::ROOT_DATASET_ID {
+        return Err(FileSystemError::CorruptState {
+            reason: "canonical root filesystem has a non-reserved dataset ID",
+        });
+    }
+    Ok(id)
+}
+
 fn mounted_access_readonly_from_catalog(
     catalog: &DatasetCatalog,
     dataset_path: &str,
@@ -6661,12 +6673,7 @@ impl PoolDatasetOwner {
         if missing_root {
             return Ok(MountedAccessReadonlyProbe::MissingRootFilesystem);
         }
-        let dataset_id = runtime
-            .dataset_catalog()
-            .mount_lookup(dataset_path)
-            .map_err(|_| FileSystemError::CorruptState {
-                reason: "selected filesystem dataset is absent from the canonical catalog",
-            })?;
+        let dataset_id = mounted_filesystem_id(runtime.dataset_catalog(), dataset_path)?;
         let Some((_path, _parent, dataset_type, _txg, _flags, lifecycle_state)) =
             runtime.dataset_catalog().get_by_id(&dataset_id)
         else {
@@ -6854,12 +6861,7 @@ impl PoolDatasetOwner {
             )?;
             (state, tidefs_pool_runtime::ROOT_DATASET_ID, Vec::new())
         } else {
-            let dataset_id = store
-                .dataset_catalog()
-                .mount_lookup(dataset_path)
-                .map_err(|_| FileSystemError::CorruptState {
-                    reason: "selected filesystem dataset is absent from the canonical catalog",
-                })?;
+            let dataset_id = mounted_filesystem_id(store.dataset_catalog(), dataset_path)?;
             let Some((_path, _parent, dataset_type, _txg, _flags, lifecycle_state)) =
                 store.dataset_catalog().get_by_id(&dataset_id)
             else {

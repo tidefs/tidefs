@@ -42,6 +42,19 @@ Print Assumptions selected_create_cannot_reuse_id_on_retry.
 Print Assumptions no_named_id_is_reserved_root.
 Print Assumptions offline_create_uses_reserved_id_only_for_admitted_root.
 
+(* Mount admission validates an existing catalog binding; it does not
+   replace an invalid ID with the reserved one. *)
+Definition mount_filesystem_id (root_path : bool) (selected : nat * nat) :=
+  if root_path then
+    match selected with (0, 0) => Some selected | _ => None end
+  else Some selected.
+
+Theorem root_mount_requires_reserved_identity selected :
+  mount_filesystem_id true selected = Some selected <-> selected = (0, 0).
+Proof. destruct selected as [[|a] [|b]]; cbn; intuition discriminate. Qed.
+
+Print Assumptions root_mount_requires_reserved_identity.
+
 (* The selected root commits both catalog and typed references. Denote the
    exact path lookup by [name], and the join by stable identity by [root].
    [visible] abstracts the active volume predicate in this committed catalog. *)
