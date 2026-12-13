@@ -527,6 +527,78 @@ must skip empty branches and use cached child counts to get the stated work
 bound. The proof does not check physical aliases, the merge implementation,
 role symmetry, pricing, real failure independence or reservation races.
 
+### Refresh only the paths a debit changes
+
+Two disks in a rack can each take eight units. The rack cap is one.
+Spending eight on the first disk leaves **one** choice for the next
+eight-unit part. Subtracting one from the cached count falsely reports
+zero. The rack array is still `[8]`, but following the old child can spend
+the first disk twice. Neither a count nor an unchanged array identifies
+the next disk.
+
+At `a6303fe7b` the [Pool](../crates/tidefs-local-object-store/src/pool/mod.rs)
+budgets common costs in `batch_member_credit`, calls
+`plan_pool_wide_placement_with_credit` per absent object and debits the
+chosen tails before the next call. Those calls can share a placement epoch
+but **not** a capacity view. Caching `build_ring` by epoch would miss this.
+The target design keeps the Pool in charge of all debits:
+
+1. Pin the verified roster, domain caps, ranking inputs and cost class.
+   Start with the actual limits **after** common charges and older holds.
+   Bind the index to that allocation revision. A new receipt cost for
+   every member is not a one-leaf change. Reprice the class or scan it.
+2. Plan in the batch's private view. After each object, update every
+   affected leaf before planning another. Check the route, full member
+   identity and incarnation, previous limit and ordered revision. A limit
+   can fall and return to the same value. A missing edit, stale route or
+   changed class invalidates the shortcut, not the underlying reservations.
+   Reconstruct the view including earlier debits, or restart the batch.
+3. Keep untouched siblings. Clear cached arrays on the changed paths up
+   to the root. Where an array is missing, combine both child counts with
+   the original cap. Save those counts for descent at **this** request size
+   and revision only. Skip zero-width branches. Use the same preference,
+   tie order and child links as the full walk. A parent with an unchanged
+   array still needs its new child links.
+4. Recheck the plan against current authority and acquire the actual
+   grants before acceptance. On conflict discard the private choices and
+   retry from current quotes. Never install a speculative debit as a common
+   index update. Publish a refreshed index only with its matching view.
+   Keep pinned predecessors charged until release. A restart loses the
+   index, not a hold, placement or replay obligation.
+
+A negative answer for the next object need not rule out the batch. With
+tails of eight and four, placing four on the first disk strands a later
+eight. Try the other order or undo tentative choices in the bounded search
+below. Never relocate an accepted obligation to make the example fit.
+
+For `d` changed leaves in a fully indexed tree, let `u` count distinct
+nodes on their paths, at most `d(h+1)`. Path copying costs `O(h)` per edit
+given the route. Coalesce private changes to retain `O(u)` extra nodes
+when no intermediate view is pinned. For one query, memoizing missing
+counts costs `O(u)` scratch. Counting and picking visit `O(u + w h + 1)`
+nodes, each with at most a search of `W` entries, assuming constant-time
+preference and direct child access. Rebuilding all changed arrays costs
+`O(u W)` when untouched siblings still have theirs. Rebuild only if
+repeated queries justify it. If other arrays were evicted, charge the
+additional descent. When changes cover most of the tree or memory runs
+short, prefer the flat walk over maintaining both forms. If a complete
+walk cannot fit the planning slice, use the [bounded fallback](#when-a-count-cannot-decide).
+
+Count the work **outside** the picker. Today the Pool constructs a device
+vector per call, [replay receipt creation](../crates/tidefs-placement-planner/src/lib.rs)
+searches it for each target, and `receipt_from_decision` builds a map over
+the candidates. Keep the roster lookup with the pinned view. Resolve and
+verify just the selected identities for both receipts. Never infer a site
+from a rack ID or use a short device key alone to identify a physical disk.
+A faster picker does not remove a required all-member receipt write.
+
+[TargetRefresh.v](../proofs/local-root/TargetRefresh.v) checks a path edit
+against replacement by identity on a unique roster. It proves exact counts,
+refusal and ordered targets against the full [search](../proofs/local-root/TargetSearch.v)
+with any mix of valid and missing arrays. This assumes complete, ordered
+changes and the nested, interchangeable case above. It does not check the
+source of those changes, allocator concurrency, runtime costs or grant safety.
+
 ### When a count cannot decide
 
 - **Different roles.** If parity can go only on A but data fits A or B,

@@ -732,9 +732,13 @@ evidence that it used combined file preparation.
    in the [planner](../crates/tidefs-placement-planner/src/lib.rs). Replace
    the per-request ring and domain-reuse pass for these decisions. Keep
    reads of committed objects and replay independent of current ranking.
-   - **Taken — session six:** specify when a maintained placement index
-     can answer from a changing allocation view and when to scan instead.
-     Design and model only; no planner or allocator change.
+   - **Pool and planner:** [refresh changed paths](POOL_WIDE_REDUNDANCY_PLACEMENT_CONTRACT.md#refresh-only-the-paths-a-debit-changes)
+     between objects in one batch. Spend one of two equal tails under a
+     rack cap of one. Require the other disk, then refusal, then reuse after
+     release. Compare ordered receipt targets with the flat walk after each
+     debit. Drop an update, change all receipt costs, evict a subtree and
+     race a grant. No stale allocation or false `ENOSPC`. Count candidate
+     construction and both receipt lookups, not just picker time.
    - Compare the flat and indexed counts and emitted targets with enumeration
      on four disks in two groups. Vary disk limits from 0 to 3, group caps
      from 0 to 2, root cap and requested width from 0 to 4, part size from
