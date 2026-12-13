@@ -5023,27 +5023,44 @@ impl PoolVolume {
         Ok(Some(bytes))
     }
 
-    /// Read a bounded range in up to two leaves using this live export's admitted
-    /// edits. Missing edits (unlike tombstones) require the authenticated path.
+    /// Read a bounded range in up to two dirty leaves. A standalone caller
+    /// can use the captured base to distinguish holes from uncopied data.
     pub fn read_pending_export_blocks(
         &self,
         start_block: u64,
         block_count: u64,
+        use_base_holes: bool,
     ) -> Result<Option<Vec<u8>>> {
         use volume_ranges::BLOCK;
         const MAX_STAGED_READ_BYTES: usize = 128 * 1024;
         let (offset, len) = self.read_bounds(start_block, block_count)?;
-        let within = offset % VOLUME_CHUNK_SIZE;
         if self.export_pin.is_none() || len == 0 || len > MAX_STAGED_READ_BYTES {
             return Ok(None);
         }
         let chunk = (offset / VOLUME_CHUNK_SIZE) as u64;
+        let within = offset % VOLUME_CHUNK_SIZE;
         let first_len = len.min(VOLUME_CHUNK_SIZE - within);
         let range = |chunk, offset, len| {
             let dirty = self.dirty_ranges.get(&chunk)?;
             let start = (offset / BLOCK) as u16;
-            let end = ((offset + len) / BLOCK) as u16;
-            Some(dirty.edits.range(start..end))
+            let end = start + (len / BLOCK) as u16;
+            let edits = dirty.edits.range(start..end);
+            if edits.clone().count() != usize::from(end - start) {
+                if !use_base_holes {
+                    return None;
+                }
+                // The verified spans are disjoint and ordered. Every base
+                // block intersecting the request must have its own edit.
+                let first = dirty.base.partition_point(|span| span.end() <= start);
+                for span in dirty.base[first..].iter().take_while(|span| span.start < end) {
+                    let lo = span.start.max(start);
+                    let hi = span.end().min(end);
+                    if dirty.edits.range(lo..hi).count() != usize::from(hi - lo) {
+                        return None;
+                    }
+                }
+            }
+            Some((start, edits))
         };
         let Some(first) = range(chunk, within, first_len) else { return Ok(None); };
         let second = if first_len == len {
@@ -5052,14 +5069,14 @@ impl PoolVolume {
             let Some(second) = range(chunk + 1, 0, len - first_len) else { return Ok(None); };
             Some(second)
         };
-        let edits = first.chain(second.into_iter().flatten());
-        if edits.clone().count() != len / BLOCK {
-            return Ok(None);
-        }
         let mut bytes = vec![0; len];
-        for ((_, edit), output) in edits.zip(bytes.chunks_exact_mut(BLOCK)) {
-            if let Some(data) = edit {
-                output.copy_from_slice(data);
+        let (left, right) = bytes.split_at_mut(first_len);
+        for ((start, edits), output) in std::iter::once(first).chain(second).zip([left, right]) {
+            for (&block, data) in edits {
+                if let Some(data) = data {
+                    let at = usize::from(block - start) * BLOCK;
+                    output[at..at + BLOCK].copy_from_slice(data);
+                }
             }
         }
         Ok(Some(bytes))
@@ -11327,14 +11344,14 @@ mod tests {
         volume.flush(&mut pool).unwrap();
         volume.write_blocks(&pool, 3, &[2; BLOCK]).unwrap();
         volume.zero_blocks(&pool, 4, 1).unwrap();
-        assert_eq!(volume.read_pending_export_blocks(3, 2).unwrap().unwrap(),
+        assert_eq!(volume.read_pending_export_blocks(3, 2, false).unwrap().unwrap(),
                    volume.read_blocks(&pool, 3, 2).unwrap());
-        assert_eq!(volume.read_pending_export_blocks(4, 1).unwrap().unwrap(), vec![0; BLOCK]);
-        assert!(volume.read_pending_export_blocks(3, 3).unwrap().is_none());
-        assert!(volume.read_pending_export_blocks(3, (PAYLOAD_BLOCKS + 1) as u64).unwrap().is_none());
-        assert!(volume.read_pending_export_blocks(u64::MAX, 1).is_err());
+        assert_eq!(volume.read_pending_export_blocks(4, 1, false).unwrap().unwrap(), vec![0; BLOCK]);
+        assert!(volume.read_pending_export_blocks(3, 3, false).unwrap().is_none());
+        assert!(volume.read_pending_export_blocks(3, (PAYLOAD_BLOCKS + 1) as u64, false).unwrap().is_none());
+        assert!(volume.read_pending_export_blocks(u64::MAX, 1, false).is_err());
         volume.flush(&mut pool).unwrap();
-        assert!(volume.read_pending_export_blocks(3, 2).unwrap().is_none());
+        assert!(volume.read_pending_export_blocks(3, 2, false).unwrap().is_none());
     }
 
     #[test]
@@ -11349,21 +11366,43 @@ mod tests {
         volume.flush(&mut pool).unwrap();
 
         volume.zero_blocks(&pool, boundary, 1).unwrap();
-        assert!(volume.read_pending_export_blocks(boundary - 1, 2).unwrap().is_none());
+        assert!(volume.read_pending_export_blocks(boundary - 1, 2, false).unwrap().is_none());
         volume.write_blocks(&pool, boundary - 1, &[2; BLOCK]).unwrap();
-        assert_eq!(volume.read_pending_export_blocks(boundary - 1, 2).unwrap().unwrap(),
+        assert_eq!(volume.read_pending_export_blocks(boundary - 1, 2, false).unwrap().unwrap(),
                    [[2; BLOCK], [0; BLOCK]].concat());
-        assert!(volume.read_pending_export_blocks(boundary - 2, 3).unwrap().is_none());
-        assert!(volume.read_pending_export_blocks(boundary - 1, 3).unwrap().is_none());
+        assert!(volume.read_pending_export_blocks(boundary - 2, 3, false).unwrap().is_none());
+        assert!(volume.read_pending_export_blocks(boundary - 1, 3, false).unwrap().is_none());
 
         let blocks = 32;
         let first = boundary - 16;
         volume.write_blocks(&pool, first, &vec![7; BLOCK * 16]).unwrap();
         volume.write_blocks(&pool, boundary, &vec![8; BLOCK * 17]).unwrap();
         volume.zero_blocks(&pool, boundary, 1).unwrap();
-        assert_eq!(volume.read_pending_export_blocks(first, blocks).unwrap().unwrap(),
+        assert_eq!(volume.read_pending_export_blocks(first, blocks, false).unwrap().unwrap(),
                    volume.read_blocks(&pool, first, blocks).unwrap());
-        assert!(volume.read_pending_export_blocks(first, blocks + 1).unwrap().is_none());
+        assert!(volume.read_pending_export_blocks(first, blocks + 1, false).unwrap().is_none());
+    }
+
+    #[test]
+    fn prepared_volume_read_overlays_known_holes_in_dirty_leaves() {
+        use volume_ranges::{BLOCK, BLOCKS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "vol", 5);
+        let mut volume = pool.open_volume_export("vol").unwrap();
+        let boundary = u64::from(BLOCKS);
+        volume.write_blocks(&pool, boundary - 3, &[[1; BLOCK], [2; BLOCK]].concat()).unwrap();
+        volume.flush(&mut pool).unwrap();
+        volume.zero_blocks(&pool, boundary - 2, 1).unwrap();
+        volume.write_blocks(&pool, boundary - 1, &[3; BLOCK]).unwrap();
+        assert!(volume.read_pending_export_blocks(boundary - 2, 4, true).unwrap().is_none());
+        volume.write_blocks(&pool, boundary + 2, &[4; BLOCK]).unwrap();
+        let first = boundary - 2;
+        let bytes = volume.read_pending_export_blocks(first, 5, true).unwrap().unwrap();
+        assert_eq!(bytes, [[0; BLOCK], [3; BLOCK], [0; BLOCK], [0; BLOCK], [4; BLOCK]].concat());
+        assert_eq!(bytes, volume.read_blocks(&pool, first, 5).unwrap());
+        assert!(volume.read_pending_export_blocks(first, 5, false).unwrap().is_none());
+        assert!(volume.read_pending_export_blocks(first - 1, 6, true).unwrap().is_none());
     }
 
     #[test]

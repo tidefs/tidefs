@@ -998,7 +998,9 @@ impl BlockVolumeStorageBackend for PoolVolumeBackend {
         // media admission unless the request needs its committed image.
         if self.clustered_authority.is_none() {
             if let Some(payload) = volume
-                .read_pending_export_blocks(start_block, block_count)
+                .read_pending_export_blocks(
+                    start_block, block_count, matches!(&self.owner, PoolVolumeOwner::Standalone(_)),
+                )
                 .map_err(map_pool_runtime_error)?
             {
                 return Ok(BackendReadResult {

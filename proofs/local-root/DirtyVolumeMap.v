@@ -819,3 +819,19 @@ Theorem mapless_export_read_uses_staged_or_zero {Block : Type}
   empty_export_read zero (fun _ => None) staged blocks =
   map (fun b => match staged b with Some v => v | None => zero end) blocks.
 Proof. reflexivity. Qed.
+
+(* The export can omit a payload read only for an edited block or a block
+   absent from the captured base. A miss in the edit list alone is not zero. *)
+Definition overlay_without_payload {Block : Type} (zero : Block)
+    (committed staged : option Block) : option Block :=
+  match staged, committed with
+  | Some v, _ => Some v
+  | None, None => Some zero
+  | None, Some _ => None
+  end.
+
+Theorem overlay_without_payload_matches_read {Block : Type}
+    (zero : Block) committed staged result :
+  overlay_without_payload zero committed staged = Some result ->
+  empty_export_read zero (fun _ => committed) (fun _ => staged) [0] = [result].
+Proof. destruct staged, committed; simpl; congruence. Qed.
