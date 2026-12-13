@@ -3033,6 +3033,12 @@ unchanged. Live remove, replace, and rebuild still pass. The replace test
 reopened the Pool using an exact UTF-8 path containing the literal replacement
 character. The protocol is unchanged and does not carry arbitrary path bytes.
 
+**Taken — snajpagent 1c37, caller-relative device replacement and rebuild destinations.**
+Check which file the owner opens when `device replace` or `device rebuild`
+receives a relative new-member path. Anchor that destination in the caller's
+working directory before routing. Leave existing member selectors, topology
+admission, and exact non-UTF-8 refusal unchanged.
+
 **Local Pool discovery reports malformed base label fields.** The previous
 Linux CLI reported `no label` when both V1 copies had an invalid Pool state.
 The [carrier check](../validation/pool-label-read/README.md) now reports
