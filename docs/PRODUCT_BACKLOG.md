@@ -15663,6 +15663,10 @@ and predecessor at collection. `MountedFinalSync.v` checks stale and
 cancelled results, damage refusal, and dirty cleanup after the barrier.
 No mounted dispatch or new timing result.
 
+**Taken — snajpagent, check dirty cleanup after a parked FUSE sync.**
+Compare the adapter's range and page mirrors with its worker boundary
+after a same-range overwrite. No dispatch change.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
