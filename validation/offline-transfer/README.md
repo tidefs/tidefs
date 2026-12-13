@@ -914,3 +914,20 @@ physical power-loss durability or the clustered carriers on this revision.
 | Signed transfer manifest | `8708f0ca761f3f1835f5a14db46f716a5ae97d3f4c1558d259f513664df7242c` |
 | Receiver runtime manifest | `3d54e7bc28cc2c45de2062b7ce755099a6972e7b71538c75f72dafa6024eb7e3` |
 | Offline install and local gates | `37b612e8c903d39aa551f2e69661996e01c617c6e06e8b11eaf218f929657327` |
+
+### Local recovery on signed 76cb3a726
+
+The default install from `tidefs/tidefs@76cb3a726093c42ec26f5cb5cee600f5c31ffd8f`
+verified 28 closure paths on an empty offline receiver. It refused all eight
+invalid bundle controls before import or profile publication and passed the
+local M2 cut, native FUSE and native block gates with packaged Linux `7.3.8`.
+Fresh guests recovered the selected file bytes and hard link, and verified the
+native volume after first-flush loss and block-map growth. The signer was
+disposable. This result does not qualify the release signing key, the full
+tight-mirror workload, clustered carriers or sustained performance.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Signed transfer manifest | `3aecbaf0dba049b8f19be5731068c6e5508eb26054249923590d650fa01f77c1` |
+| Receiver runtime manifest | `2fc7be1a1fbd0619eb8c53e3d258f96ba8aedabe8b5c5e02f4275d5c54942f15` |
+| Offline install and local gates | `64f90bac7c15a3fdb58f03ca0bc6a738605a7c553af91d4a0519ac0a52056319` |
