@@ -41091,6 +41091,11 @@ entry and sync did not duplicate it. Each mount continued to 104 edits,
 refused the next write and returned its grant after another election.
 These checks do not explain the earlier `EIO` events.
 
+**Taken — session 6952, clustered FUSE lost space refusal on open.**
+Use `validation/clustered-filesystem` to drop the reply to a refused
+`O_TRUNC` at capacity. Check the original file, recovery by a fresh
+directory handle, and eligibility for further edits after sync.
+
 **Clustered FUSE lost `O_TRUNC` reply.** A caller without a retained
 descriptor can now [open the mount root for sync](../validation/clustered-filesystem/README.md#lose-the-truncating-open-reply).
 The handle never lists names. In the mounted test, `fsync` failed with
