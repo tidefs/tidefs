@@ -1769,6 +1769,28 @@ reimport. The 128 warm reads took 324 ms and 48 ms in one pair of
 debug runs with concurrent builds. Use the hit counts to assess the
 admission change, not the timings to predict throughput.
 
+### Detect refusal history losses
+
+Compare `--window-pressure offsets-control` with
+`--window-pressure rotate` at the same Pool limit. In `offsets-control`,
+start each read 4 KiB farther into its file than the previous one.
+The eight readers still request 92 KiB apiece. Check
+`refusal_history_losses` in the Pool's `activity` and the root's
+`mount_activity` in both text and JSON.
+
+With different offsets, the root and Pool both reported four losses
+after eight refusals and 196 after 200. Neither child reported any.
+The owner still remembered four windows. Repeating the newest one
+alone transferred 94,396 bytes and moved the root from
+`uncharged_history` to `datasets`. Three windows remained pending.
+The loss count stayed at 196 through the grant and a child unmount,
+then dropped to zero on reimport.
+
+With matching offsets, the owner reported zero losses and served all
+128 warm reads from cache. With distinct offsets it served none of
+those reads from cache. The loss counter measures forgotten requests,
+not lost file data.
+
 ### See refused reads before a dataset receives space
 
 Run `--file-pressure history` on the child and `--window-pressure history`

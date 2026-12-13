@@ -3786,8 +3786,9 @@ fn pool_status(
                 status[name]["residency"] = json!(read_stats.map(|s| s.pool.residency));
                 status[name]["history"] = json!(read_stats.map(|s| s.pool.history));
                 status[name]["uncharged_history"] = read_stats.map_or(serde_json::Value::Null, |stats| {
-                    serde_json::Value::Array(stats.uncharged_history(&rows).map(|(key, history)| json!({
-                        "dataset_id": key.to_string(), "mount_history": history,
+                    serde_json::Value::Array(stats.uncharged_history(&rows).map(|(key, sample)| json!({
+                        "dataset_id": key.to_string(), "mount_history": sample.history,
+                        "mount_activity": sample.activity,
                     })).collect())
                 });
             } else if let Some(stats) = arc {
@@ -3832,8 +3833,9 @@ fn pool_status(
                     let _ = write!(text, "\n    activity since import: {}", stats.activity);
                     let _ = write!(text, "\n    payload now: {}", stats.residency);
                     let _ = write!(text, "\n    read history: {}", stats.history);
-                    for (key, history) in report.uncharged_history(&rows) {
-                        let _ = write!(text, "\n    uncharged history {key}: {history}");
+                    for (key, sample) in report.uncharged_history(&rows) {
+                        let _ = write!(text, "\n    uncharged history {key}: {}", sample.history);
+                        let _ = write!(text, "\n    uncharged activity {key}: {}", sample.activity);
                     }
                 } else {
                     text.push_str("\n    activity since import: unavailable\n    payload now: unavailable");

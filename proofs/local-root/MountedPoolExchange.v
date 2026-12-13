@@ -228,6 +228,33 @@ Theorem grant_lowers_refusal_counts r pending :
   refused_files next + refused_windows next < refused_files pending + refused_windows pending.
 Proof. intro Present. cbv zeta. rewrite !refusal_counts_partition. now apply grant_reduces_pending. Qed.
 
+(* A fresh group needs a slot after removing any superseded request.
+   Promotion keeps the first three remaining groups. Only the members
+   beyond them contribute to capacity losses. *)
+Definition lost_requests (remaining : list (list refusal)) :=
+  length (concat (skipn 3 remaining)).
+Theorem promotion_accounts_for_every_member group remaining :
+  length (concat (promote group remaining)) + lost_requests remaining =
+  length group + length (concat remaining).
+Proof.
+  unfold promote, lost_requests. rewrite concat_cons, length_app, <- Nat.add_assoc.
+  rewrite <- length_app, <- concat_app, firstn_skipn. reflexivity.
+Qed.
+Theorem room_preserves_refusals remaining :
+  length remaining <= 3 -> lost_requests remaining = 0.
+Proof. intro H. unfold lost_requests. rewrite skipn_all2 by assumption. reflexivity. Qed.
+Theorem full_table_counts_oldest a b c oldest :
+  lost_requests (a :: b :: c :: oldest :: nil) = refused_files oldest + refused_windows oldest.
+Proof. rewrite refusal_counts_partition. unfold lost_requests. simpl. now rewrite app_nil_r. Qed.
+Theorem loss_counter_composes cap prior a b :
+  Nat.min cap (Nat.min cap (prior + lost_requests a) + lost_requests b) =
+  Nat.min cap (prior + lost_requests a + lost_requests b).
+Proof. lia. Qed.
+Print Assumptions promotion_accounts_for_every_member.
+Print Assumptions room_preserves_refusals.
+Print Assumptions full_table_counts_oldest.
+Print Assumptions loss_counter_composes.
+
 (* Split a live history by membership in the same charge snapshot used
    for the primary dataset rows, independent of the sampled byte count. *)
 Definition without_charge (keys : list nat) (active : list nat) :=

@@ -420,14 +420,21 @@ failed attempts since import, including scan bypasses.
 Compare `refusal_groups` with `refusal_capacity` to see how many of the
 four groups per mount are in use. For example, eight matching windows
 on neighboring files can count as eight `refused_windows` but just one
-`refusal_groups` entry. A full table can forget earlier refusals. The
-owner doesn't reserve space or schedule retries for these requests.
+`refusal_groups` entry. The owner doesn't reserve space or schedule
+retries for these requests.
 
-Each active mount contributes its own counts. A dataset with a payload
-charge shows its history under `datasets[].mount_history`. For a dataset
-with history but no payload charge, look under `uncharged_history[]`
-for `dataset_id` and `mount_history`, or find `uncharged history` in
-text status. An empty list means no such datasets. A `null` value means
+To see whether a full table loses requests, check the change in
+`mounted_read_cache.activity.refusal_history_losses`. Replacing a group
+with eight live requests adds eight. Grants, invalidations and resets
+don't count. If losses and `pressure_deferrals` rise together, the owner
+may be forgetting requests before readers return. Check `evictions`
+separately for loss of cached data.
+
+To identify the dataset, look for `dataset_id`, `mount_history` and
+`mount_activity` under `datasets[]` for mounts with a payload charge or
+`uncharged_history[]` for mounts with live hints but no charge. In text
+status, look for `uncharged history` and `uncharged activity`. An empty
+`uncharged_history` list means no such datasets. A `null` value means
 the owner couldn't sample all mounts. Charges and history can change
 between samples. To check for cached file data, use `residency`.
 

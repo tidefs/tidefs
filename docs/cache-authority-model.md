@@ -860,6 +860,25 @@ history and governor samples. Never infer ownership of bytes from a
 hint. A busy cache makes history unavailable, not empty. Check both
 status formats before and after a grant and after reimport.
 
+### Count refusal history losses under pressure
+
+Four occupied groups can mean stable demand or repeated displacement.
+At `tidefs/tidefs@7653dc1b8`, both cases showed the same occupancy.
+Track `refusal_history_losses` in requester activity. Before inserting
+a new group, remove any obsolete request for that inode. If four groups
+remain, count each live member of the displaced group once. Use the same
+member count as the status gauges. A range change alone, a grant, an
+invalidation or a reset costs no losses. The counter saturates at the
+mount and Pool like other read activity. Hits incur no new work.
+
+Use the existing charge snapshot to show `mount_activity` beside
+`mount_history` for a dataset with live hints and no retained payload.
+Do not add a row just for past losses. The Pool keeps activity after a
+mount retires. Verify the counts before and after the first grant, then
+check a fresh import. Compare matching and distinct starting pages at
+the same Pool limit. Neither the decision to grant space nor the byte
+charges should depend on this counter.
+
 ### Group short read histories for nearby inodes
 
 At `tidefs/tidefs@6a0e6bc89`, one file used a full summary even for a

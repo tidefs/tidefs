@@ -329,6 +329,7 @@ pub(crate) struct ReadCacheStats {
     // Requester side of ordinary refills denied net growth. Count each
     // grant at transfer, not by the size of the donor's discarded entry.
     pressure_deferrals: u64,
+    refusal_history_losses: u64,
     pressure_retry_failures: u64,
     sibling_grants: u64,
     sibling_grant_bytes: u64,
@@ -371,6 +372,7 @@ impl ReadCacheStats {
             refused_fills: self.refused_fills.saturating_add(other.refused_fills),
             scan_bypasses: self.scan_bypasses.saturating_add(other.scan_bypasses),
             pressure_deferrals: self.pressure_deferrals.saturating_add(other.pressure_deferrals),
+            refusal_history_losses: self.refusal_history_losses.saturating_add(other.refusal_history_losses),
             pressure_retry_failures: self.pressure_retry_failures.saturating_add(other.pressure_retry_failures),
             sibling_grants: self.sibling_grants.saturating_add(other.sibling_grants),
             sibling_grant_bytes: self.sibling_grant_bytes.saturating_add(other.sibling_grant_bytes),
@@ -412,6 +414,7 @@ impl fmt::Display for ReadCacheStats {
             self.window_summary_repeats, self.window_summary_replacements)?;
         write!(f, " scan_bypasses={} slot_expansions={} slot_fallbacks={} file_history_losses={}",
             self.scan_bypasses, self.slot_expansions, self.slot_fallbacks, self.file_history_losses)?;
+        write!(f, " refusal_history_losses={}", self.refusal_history_losses)?;
         write!(f, " pressure_deferrals={} pressure_retry_failures={} sibling_grants={} sibling_grant_bytes={}",
             self.pressure_deferrals, self.pressure_retry_failures, self.sibling_grants, self.sibling_grant_bytes)
     }
@@ -501,14 +504,14 @@ impl ReadCacheReport {
     pub(crate) fn uncharged_history<'a>(
         &'a self,
         charges: &'a [tidefs_cache_core::governor::GovernorPartitionPressureState],
-    ) -> impl Iterator<Item = (BudgetPartitionKey, &'a ReadCacheHistory)> + 'a {
+    ) -> impl Iterator<Item = (BudgetPartitionKey, &'a ReadCacheSample)> + 'a {
         self.by_dataset.iter().filter_map(move |(key, sample)| {
             let h = &sample.history;
             if h.detailed_files == 0 && h.summary_files == 0 && h.refusal_groups == 0 {
                 return None;
             }
             charges.binary_search_by(|row| row.partition.as_bytes().cmp(key))
-                .is_err().then_some((BudgetPartitionKey::from_bytes(*key), h))
+                .is_err().then_some((BudgetPartitionKey::from_bytes(*key), sample))
         })
     }
 }
@@ -598,6 +601,13 @@ struct RefusalGroup {
 }
 
 impl RefusalGroup {
+    fn members(&self) -> u64 {
+        match &self.range {
+            RefusedRange::Windows { bits, .. } | RefusedRange::Files { bits, .. } => u64::from(bits.count_ones()),
+            RefusedRange::Sizes(sizes) => sizes.iter().filter(|&&size| size != 0).count() as u64,
+        }
+    }
+
     fn new(key: RefusedFill) -> Option<Self> {
         let RefusedFill { ino, generation, window, bytes } = key;
         let bits = 1 << (ino % 32);
@@ -684,7 +694,7 @@ impl RefusalHistory {
         self.0.iter().enumerate().find_map(|(i, row)| Some((i, row.as_ref()?.get(ino)?)))
     }
 
-    fn repeat(&mut self, key: RefusedFill) -> bool {
+    fn record(&mut self, key: RefusedFill, losses: &mut u64) -> bool {
         if let Some((index, old)) = self.find(key.ino) {
             if old == key {
                 self.0[..=index].rotate_right(1);
@@ -698,7 +708,11 @@ impl RefusalHistory {
         } else {
             let Some(group) = RefusalGroup::new(key) else { return false };
             self.0.rotate_right(1);
-            self.0[0] = Some(group);
+            // The oldest group is now at the front. Count only live
+            // requests displaced for space, after removing stale demand.
+            if let Some(old) = self.0[0].replace(group) {
+                *losses = losses.saturating_add(old.members());
+            }
         }
         false
     }
@@ -1422,12 +1436,10 @@ impl ReadCache {
         };
         for group in self.denied.0.iter().flatten() {
             history.refusal_groups += 1;
-            match &group.range {
-                RefusedRange::Files { bits, .. } => history.refused_files += u64::from(bits.count_ones()),
-                RefusedRange::Sizes(sizes) => {
-                    history.refused_files += sizes.iter().filter(|&&size| size != 0).count() as u64;
-                }
-                RefusedRange::Windows { bits, .. } => history.refused_windows += u64::from(bits.count_ones()),
+            if matches!(group.range, RefusedRange::Windows { .. }) {
+                history.refused_windows += group.members();
+            } else {
+                history.refused_files += group.members();
             }
         }
         for summary in self.summaries.iter().flatten() {
@@ -2037,7 +2049,7 @@ impl ReadCache {
                     // A header at page zero is not a whole file. Different
                     // ranges cannot combine their refusals to evict a sibling.
                     let key = RefusedFill { ino, generation, window, bytes: entry_len };
-                    if !self.denied.repeat(key) {
+                    if !self.denied.record(key, &mut self.stats.refusal_history_losses) {
                         self.stats.pressure_deferrals = self.stats.pressure_deferrals.saturating_add(1);
                         return None;
                     }
@@ -2327,6 +2339,41 @@ mod tests {
         cache.clear();
         assert_eq!(cache.table_capacities(), (0, 0));
         assert_eq!(governor.partition_used(dataset, BudgetCategory::DataCache), 0);
+    }
+
+    impl RefusalHistory {
+        fn repeat(&mut self, key: RefusedFill) -> bool {
+            self.record(key, &mut 0)
+        }
+    }
+
+    #[test]
+    fn refusal_losses_count_only_live_members_displaced_for_space() {
+        let mut history = RefusalHistory::default();
+        let mut losses = 0;
+        let file = |ino, bytes| RefusedFill { ino, generation: 1, bytes, window: None };
+        let window = |ino, page| RefusedFill { window: Some(page), ..file(ino, 4096) };
+        for key in [file(1, 512), file(2, 1024), file(3, 1536), file(32, 4096), file(33, 4096),
+                    window(64, 0), window(65, 0), window(66, 0), window(67, 1)] {
+            assert!(!history.record(key, &mut losses));
+        }
+        history.forget(1);
+        assert!(history.record(window(67, 1), &mut losses));
+        assert!(!history.record(window(67, 2), &mut losses));
+        assert_eq!(losses, 0);
+        assert!(!history.record(window(68, 3), &mut losses));
+        assert_eq!(losses, 2); // Two remaining lengths.
+        assert!(!history.record(window(69, 4), &mut losses));
+        assert_eq!(losses, 4); // Two whole files.
+        // Changing a member of the oldest group cancels that member.
+        // Only the two other windows are displaced by the new group.
+        assert!(!history.record(window(65, 5), &mut losses));
+        assert_eq!(losses, 6);
+        history.after_fill(67, FillFunding::Sibling);
+        assert!(!history.record(window(70, 6), &mut losses));
+        history.after_fill(68, FillFunding::Local);
+        assert!(!history.record(window(71, 7), &mut losses));
+        assert_eq!(losses, 6);
     }
 
     #[test]
@@ -3937,6 +3984,7 @@ mod tests {
     fn requester_credit_saturates_across_mounts_without_counting_a_donor() {
         let stats = ReadCacheStats {
             pressure_deferrals: 2,
+            refusal_history_losses: 2,
             pressure_retry_failures: 3,
             sibling_grants: 1,
             sibling_grant_bytes: 4096,
@@ -3944,6 +3992,7 @@ mod tests {
         };
         let prior = ReadCacheStats {
             pressure_deferrals: u64::MAX - 1,
+            refusal_history_losses: u64::MAX - 1,
             pressure_retry_failures: u64::MAX - 2,
             sibling_grants: u64::MAX,
             sibling_grant_bytes: u64::MAX - 4095,
@@ -3951,6 +4000,7 @@ mod tests {
         };
         let total = stats.plus(prior);
         assert_eq!(total.pressure_deferrals, u64::MAX);
+        assert_eq!(total.refusal_history_losses, u64::MAX);
         assert_eq!(total.pressure_retry_failures, u64::MAX);
         assert_eq!(total.sibling_grants, u64::MAX);
         assert_eq!(total.sibling_grant_bytes, u64::MAX);
