@@ -4533,6 +4533,10 @@ pass from one arbitrary owner. Both commands now refuse and list both UUIDs
 without changing either claim. Explicit-device status still identifies each
 Pool, and name-only status and scrub work when only one owner matches.
 
+**Taken — snajpagent 065d, unique live owner for name-only volume clone commands.**
+Refuse snapshot clone create, delete, and promote by name when two reachable
+Pools share that name. Keep explicit-device and offline clone routing unchanged.
+
 **Pool property commands refuse unused paths before contacting the owner.**
 On Linux, `pool set --devices` previously applied an update even with an
 extra blank image. `set`, `get`, and `list-props` now refuse that input.
