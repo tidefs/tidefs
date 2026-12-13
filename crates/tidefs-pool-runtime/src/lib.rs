@@ -4602,6 +4602,10 @@ impl ParkedLocalVolumeFlush {
         &mut self.volume
     }
 
+    pub fn is_packed(&self) -> bool {
+        self.packed.is_some()
+    }
+
     pub fn prepare(&mut self, map: Option<ReadLocalFlushMap>) -> Option<PreparedLocalVolumeFlush<'_>> {
         if let Some(prepared) = self.packed.take() {
             return Some(PreparedLocalVolumeFlush {

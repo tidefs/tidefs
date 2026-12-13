@@ -1444,33 +1444,39 @@ fn flush_ready_volume(
         {
             // Both exports remain exclusive. Nothing is selected until the
             // live owner checks both predecessors and their combined credit.
-            let admission = guard.standalone_checkpoint_admission();
-            // A declined pin is not a request outcome. Joint selection can
-            // still authenticate that predecessor on the guarded path.
             let singleton = guard.can_protect_ordinary_root();
-            let (early, left) = match early {
-                Some(prepared) => (Some(prepared), None),
-                None if singleton => (None, volume.pin_local_flush_map(&guard).ok().flatten()),
-                None => (None, None),
-            };
-            let right = if singleton {
-                other.volume().pin_local_flush_map(&guard).ok().flatten()
+            let (left, right) = if !singleton && early.is_some() && other.is_packed() {
+                // Both packs are complete; map authentication already needs this owner.
+                (early, other.prepare(None))
             } else {
-                None // A mirror still authenticates maps under the owner.
+                let admission = guard.standalone_checkpoint_admission();
+                // A declined pin is not a request outcome. Joint selection can
+                // still authenticate that predecessor on the guarded path.
+                let (early, left) = match early {
+                    Some(prepared) => (Some(prepared), None),
+                    None if singleton => (None, volume.pin_local_flush_map(&guard).ok().flatten()),
+                    None => (None, None),
+                };
+                let right = if singleton {
+                    other.volume().pin_local_flush_map(&guard).ok().flatten()
+                } else {
+                    None // A mirror still authenticates maps under the owner.
+                };
+                let pinned = left.is_some() || right.is_some();
+                drop(guard);
+                let left = left.and_then(tidefs_pool_runtime::PinnedLocalFlushMap::read);
+                let right = right.and_then(tidefs_pool_runtime::PinnedLocalFlushMap::read);
+                if pinned {
+                    admission.read_stage_finished();
+                }
+                let left = match early {
+                    Some(prepared) => Some(prepared),
+                    None => prepare_standalone_pair_side(volume, left),
+                };
+                let right = other.prepare(right);
+                guard = lock_pool_runtime(runtime)?;
+                (left, right)
             };
-            let pinned = left.is_some() || right.is_some();
-            drop(guard);
-            let left = left.and_then(tidefs_pool_runtime::PinnedLocalFlushMap::read);
-            let right = right.and_then(tidefs_pool_runtime::PinnedLocalFlushMap::read);
-            if pinned {
-                admission.read_stage_finished();
-            }
-            let left = match early {
-                Some(prepared) => Some(prepared),
-                None => prepare_standalone_pair_side(volume, left),
-            };
-            let right = other.prepare(right);
-            guard = lock_pool_runtime(runtime)?;
             match (left, right) {
                 (Some(left), Some(right)) => left.try_flush_standalone_pair(right, &mut guard),
                 _ => Ok(false),

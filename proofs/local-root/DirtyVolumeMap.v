@@ -774,3 +774,12 @@ Theorem early_pair_follower_has_same_selection
   finish_packed_pair finish_left finish_right credit (pack left) prepared_follower =
   finish_packed_pair finish_left finish_right credit (pack left) (pack right).
 Proof. reflexivity. Qed.
+
+(* Fully packed pairs can enter the same live selection without a second
+   owner acquisition. Both paths test authority at the selecting owner. *)
+Definition pair_select_admitted (both_packed live : bool) :=
+  if both_packed then live else (true && live).
+
+Theorem one_owner_for_packed_pair_preserves_live_check packed live :
+  pair_select_admitted packed live = live.
+Proof. now destruct packed. Qed.
