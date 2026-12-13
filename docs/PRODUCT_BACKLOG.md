@@ -3197,6 +3197,11 @@ class, a rejected final edit, and a competing claim leave member bytes
 unchanged. Valid enable and disable operations survive separate reopens;
 success is reported after export. Listing and live routing are unchanged.
 
+**Taken — snajpagent deeb, offline named filesystem upgrade.**
+Use the selected filesystem for upgrade, including on an exported Pool with
+no default root. Verify durable flags, sibling isolation and nonwriting
+refusal with a competing claim or wrong authentication key.
+
 **Offline filesystem upgrade holds the exact Pool claim through export.**
 The old CLI changed a fresh member even when the requested filesystem was
 missing. Upgrade now requires an authenticated, existing root filesystem
