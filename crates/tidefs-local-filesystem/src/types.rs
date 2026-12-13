@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use std::collections::BTreeMap;
 use std::env;
-use std::path::PathBuf;
 
 use std::fmt;
 
@@ -831,109 +830,6 @@ impl CrashInjectionBoundary {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CrashRecoveryObservedOutcome {
-    PreviousCommittedRoot,
-    NewCommittedRoot,
-    ExplicitIntegrityOrMediaError,
-}
-
-impl CrashRecoveryObservedOutcome {
-    pub const fn human_name(self) -> &'static str {
-        match self {
-            Self::PreviousCommittedRoot => "previous committed root",
-            Self::NewCommittedRoot => "new committed root",
-            Self::ExplicitIntegrityOrMediaError => "explicit integrity/media error",
-        }
-    }
-
-    pub const fn satisfies(self, expectation: CrashRecoveryExpectation) -> bool {
-        match expectation {
-            CrashRecoveryExpectation::OldCommittedRoot => {
-                matches!(self, Self::PreviousCommittedRoot)
-            }
-            CrashRecoveryExpectation::NewCommittedRoot => matches!(self, Self::NewCommittedRoot),
-            CrashRecoveryExpectation::OldOrNewCommittedRoot => {
-                matches!(self, Self::PreviousCommittedRoot | Self::NewCommittedRoot)
-            }
-            CrashRecoveryExpectation::ExplicitIntegrityOrMediaError => {
-                matches!(self, Self::ExplicitIntegrityOrMediaError)
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CrashRecoveryCaseReport {
-    pub boundary: CrashInjectionBoundary,
-    pub expected: CrashRecoveryExpectation,
-    pub observed: CrashRecoveryObservedOutcome,
-    pub stable_generation: u64,
-    pub candidate_generation: u64,
-    pub selected_generation: Option<u64>,
-    pub object_store_repaired_tail_bytes: u64,
-    pub production_fsck_required: bool,
-}
-
-impl CrashRecoveryCaseReport {
-    pub const fn passed(&self) -> bool {
-        self.observed.satisfies(self.expected) && !self.production_fsck_required
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CrashRecoveryExplicitErrorReport {
-    pub observed: CrashRecoveryObservedOutcome,
-    pub root_slot_records_seen: u64,
-    pub valid_committed_roots_seen: u64,
-    pub production_fsck_required: bool,
-}
-
-impl CrashRecoveryExplicitErrorReport {
-    pub const fn passed(&self) -> bool {
-        self.observed
-            .satisfies(CrashRecoveryExpectation::ExplicitIntegrityOrMediaError)
-            && self.root_slot_records_seen == FILESYSTEM_ROOT_SLOT_COUNT
-            && self.valid_committed_roots_seen == 0
-            && !self.production_fsck_required
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CrashRecoveryMatrixReport {
-    pub design_rule: &'static str,
-    pub matrix_root: PathBuf,
-    pub boundary_cases: Vec<CrashRecoveryCaseReport>,
-    pub explicit_error_case: CrashRecoveryExplicitErrorReport,
-}
-
-impl CrashRecoveryMatrixReport {
-    pub fn cases_executed(&self) -> usize {
-        self.boundary_cases.len() + 1
-    }
-
-    pub fn passed(&self) -> bool {
-        self.boundary_cases
-            .iter()
-            .all(CrashRecoveryCaseReport::passed)
-            && self.explicit_error_case.passed()
-    }
-
-    pub fn previous_root_cases(&self) -> usize {
-        self.boundary_cases
-            .iter()
-            .filter(|case| case.observed == CrashRecoveryObservedOutcome::PreviousCommittedRoot)
-            .count()
-    }
-
-    pub fn new_root_cases(&self) -> usize {
-        self.boundary_cases
-            .iter()
-            .filter(|case| case.observed == CrashRecoveryObservedOutcome::NewCommittedRoot)
-            .count()
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CrashRecoveryExpectation {
     OldCommittedRoot,
     NewCommittedRoot,
@@ -1418,6 +1314,7 @@ pub enum LocalFilesystemDecodeError {
 #[cfg(feature = "replication-io")]
 mod replication_types {
     use super::*;
+    use std::path::PathBuf;
 
     #[repr(u16)]
     #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]

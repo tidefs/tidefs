@@ -6867,30 +6867,6 @@ fn no_production_fsck_failure_model_covers_storage_004_classes() {
 }
 
 #[test]
-fn real_directory_crash_recovery_matrix_reports_only_allowed_outcomes() {
-    let root = temp_root("real-directory-crash-matrix");
-    let report =
-        run_crash_recovery_matrix(&root, options()).expect("run real-directory crash matrix");
-    assert!(report.passed());
-    assert_eq!(
-        report.boundary_cases.len(),
-        CrashInjectionBoundary::ALL.len()
-    );
-    assert_eq!(
-        report.cases_executed(),
-        CrashInjectionBoundary::ALL.len() + 1
-    );
-    assert!(report.previous_root_cases() > 0);
-    assert!(report.new_root_cases() > 0);
-    assert_eq!(
-        report.explicit_error_case.observed,
-        CrashRecoveryObservedOutcome::ExplicitIntegrityOrMediaError
-    );
-    assert!(!report.explicit_error_case.production_fsck_required);
-    cleanup(&root);
-}
-
-#[test]
 fn pre_publish_sync_failure_rolls_back_live_state() {
     let root = temp_root("pre-publish-sync-failure-rolls-back");
     let mut fs = LocalFileSystem::open_with_options(&root, options()).expect("open fs");

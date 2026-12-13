@@ -57,7 +57,6 @@ Pool placement receipts.
 - `sign_root_commit`
 - `LocalFileSystem::open_with_root_authentication_key`
 - `audit_recovery_with_root_authentication_key`
-- `run_crash_recovery_matrix_with_root_authentication_key`
 
 
 The source tests cover:

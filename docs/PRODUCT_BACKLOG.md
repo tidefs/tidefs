@@ -13263,11 +13263,15 @@ member. The crash-injection and ENOSPC reopen checks passed; the latter now
 compares the audited and reopened generations rather than tallying old slots.
 Raw-history consumers in repair and the installed integrity check are unchanged.
 
-**Taken — snajpagent ba0690, crash-matrix diagnostics.** The real-directory crash matrix and the raw-slots-only reopen assertion remain
-red on both the original and the cold-probe candidate. The matrix still
-stages raw slot boundaries that do not select a canonical Pool checkpoint.
-Move its cut points to the actual publication boundaries before using it as
-a release check. The mounted owner audit was not changed.
+**Canonical mounted crash checks.** The
+[FUSE receipt test](../validation/power-cut/README.md#ordinary-fuse-damage-the-selecting-receipt)
+cuts actual Pool publication. On Linux 6.8.0-147 with QEMU 8.2.2, it
+reopened the exact predecessor after damage to an unselected receipt,
+read the exact successor and guard from an intact acknowledged image,
+and refused that image after damage to its selected receipt. The retired
+aggregate runner staged raw slots rather than selecting a Pool checkpoint.
+This does not qualify physical power loss or the remaining raw-slot-only
+development assertions; the runtime audit and recovery paths are unchanged.
 
 For sequential closes, reuse the exact dataset/inode/version/size predecessor
 layout within one exclusive patch rewrite: planning, replacement accounting,
@@ -13471,10 +13475,9 @@ a traced 64-file FUSE directory fsync used 1,536 member reads instead of
 verified the 4,096-file archive slice twice after owner loss and once after
 clean reopen. This is not cross-close batching or archive-scale parity.
 
-The legacy development-store crash matrix fails its first, no-crash row on
-the unchanged `0944e4d8` parent as well as the successor change. Repair the
-matrix path without widening its allowed recovery outcomes. This was separate
-from the ordinary mounted owner-cut check above.
+The retired development-store crash matrix failed its no-crash row on
+both `0944e4d8` and the successor change. This was separate from the
+ordinary mounted owner-cut check above.
 
 Live batch reservations now extend the receipt ceiling through the same sync
 and exact marker readback used by immediate writes, without scanning the

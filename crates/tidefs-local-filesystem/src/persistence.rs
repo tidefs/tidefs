@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use tidefs_dataset_lifecycle::DatasetId;
@@ -1056,6 +1055,7 @@ fn stage_state_with_pool_at_transaction(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn persist_state_with_pool_until_boundary(
     pool: &mut Pool,
     state: &FileSystemState,
@@ -1072,6 +1072,7 @@ pub(crate) fn persist_state_with_pool_until_boundary(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn persist_state_with_pool_at_transaction_until_boundary(
     pool: &mut Pool,
     state: &FileSystemState,
@@ -1172,6 +1173,7 @@ pub(crate) fn sync_store_after_commit_boundary(
     store.sync_all()
 }
 
+#[cfg(test)]
 fn sync_pool_after_commit_boundary(
     pool: &mut Pool,
     boundary: FilesystemCommitBoundary,
@@ -1420,18 +1422,6 @@ fn checked_pool_content_manifest_entries(
     Ok(entries)
 }
 
-pub(crate) fn fs_io_error(
-    operation: &'static str,
-    path: &Path,
-    source: std::io::Error,
-) -> FileSystemError {
-    FileSystemError::Store(StoreError::Io {
-        operation,
-        path: path.to_path_buf(),
-        source,
-    })
-}
-
 #[cfg(test)]
 pub(crate) fn persist_transaction_objects(
     store: &mut LocalObjectStore,
@@ -1518,6 +1508,7 @@ enum ManifestContent<'a> {
         pool: &'a Pool,
         chunk_evidence: Option<&'a mut PublicationChunkEvidence>,
     },
+    #[cfg(test)]
     Prevalidated(&'a BTreeMap<InodeId, Vec<TransactionManifestEntry>>),
 }
 
@@ -1544,8 +1535,9 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
     // Direct snapshot/receive staging has no predecessor admission. Preserve
     // its full namespace write; the separate raw writer still checks exact
     // existing bytes when it carries a selected key.
-    let reuse_namespace =
-        prior_manifest.is_some() || matches!(content, ManifestContent::Prevalidated(_));
+    let reuse_namespace = prior_manifest.is_some();
+    #[cfg(test)]
+    let reuse_namespace = reuse_namespace || matches!(content, ManifestContent::Prevalidated(_));
     let mut manifest_entries = Vec::new();
     let mut current_bytes = Vec::new();
     let mut inodes = state.inodes.values().peekable();
@@ -1653,6 +1645,7 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
                     }
                 }
                 ManifestContent::Receipts { .. } => {}
+                #[cfg(test)]
                 ManifestContent::Prevalidated(entries) => {
                     manifest_entries.extend_from_slice(entries.get(&inode.inode_id).ok_or(
                         FileSystemError::CorruptState {
@@ -1857,6 +1850,7 @@ fn persist_transaction_objects_impl<S: TransactionMetadataStore>(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn publish_root_commit(
     store: &mut LocalObjectStore,
     root: &RootCommitRecord,

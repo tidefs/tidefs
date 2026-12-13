@@ -1,13 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-use std::collections::BTreeMap;
-use std::fs;
-use std::path::Path;
-use std::sync::Arc;
-
-use tidefs_local_object_store::{
-    checksum64, IntegrityDigest64, LocalObjectStore, Pool, StoreOptions,
-};
-use tidefs_types_vfs_core::{Generation, InodeId, NodeKind, ROOT_INODE_ID};
+use tidefs_local_object_store::{checksum64, IntegrityDigest64, LocalObjectStore, Pool};
+use tidefs_types_vfs_core::{InodeId, NodeKind};
 
 use crate::constants::*;
 use crate::dedup::DedupIndex;
@@ -15,196 +8,16 @@ use crate::error::FileSystemError;
 use crate::records::*;
 use crate::types::*;
 use crate::{
-    fs_io_error, persist_state_with_pool_until_boundary, publish_root_commit,
-    root_slot_for_transaction, write_chunked_content,
+    persist_state_with_pool_until_boundary, publish_root_commit, root_slot_for_transaction,
+    write_chunked_content,
 };
 use crate::{FileSystemState, LocalFileSystem, Result};
 
 use crate::{
-    encode_superblock, mode_for_kind, root_authentication_record_for_bytes,
-    root_slot_object_key, transaction_directory_object_key, transaction_inode_object_key,
-    transaction_superblock_object_key, try_encode_inode, validate_name,
+    encode_superblock, root_authentication_record_for_bytes, root_slot_object_key,
+    transaction_directory_object_key, transaction_inode_object_key, transaction_superblock_object_key,
+    try_encode_inode,
 };
-pub(crate) fn prepare_empty_crash_matrix_root(root: &Path) -> Result<()> {
-    if root.exists() {
-        let mut entries =
-            fs::read_dir(root).map_err(|source| fs_io_error("read_dir", root, source))?;
-        if entries
-            .next()
-            .transpose()
-            .map_err(|source| fs_io_error("read_dir", root, source))?
-            .is_some()
-        {
-            return Err(FileSystemError::Unsupported {
-                operation: "run_crash_recovery_matrix",
-                reason: "matrix root must be empty so the validation run cannot overwrite existing storage",
-            });
-        }
-    }
-    fs::create_dir_all(root).map_err(|source| fs_io_error("create_dir_all", root, source))
-}
-
-pub(crate) fn run_crash_recovery_boundary_case(
-    root: &Path,
-    options: StoreOptions,
-    boundary: CrashInjectionBoundary,
-    root_authentication_key: RootAuthenticationKey,
-) -> Result<CrashRecoveryCaseReport> {
-    let mut fs = LocalFileSystem::open_with_root_authentication_key(
-        root,
-        options.clone(),
-        root_authentication_key,
-    )?;
-    fs.create_file("/stable.txt", DEFAULT_FILE_PERMISSIONS)?;
-    fs.write_file("/stable.txt", 0, b"stable-before-crash-matrix")?;
-    fs.sync_all()?;
-    let stable_generation = fs.stats().filesystem_generation;
-
-    let (staged, candidate_path, inode_id, new_bytes) = stage_crash_matrix_file_state(
-        &fs,
-        b"candidate.txt",
-        b"candidate bytes after crash matrix",
-    )?;
-    let candidate_generation = staged.generation;
-    let expected = apply_crash_matrix_boundary(&mut fs, &staged, inode_id, &new_bytes, boundary)?;
-    drop(fs);
-
-    let probe = LocalFileSystem::probe_recovery_with_root_authentication_key(
-        root,
-        options.clone(),
-        root_authentication_key,
-    )?;
-    let observed = classify_crash_matrix_boundary_outcome(
-        CrashMatrixBoundaryClassification {
-            root,
-            options,
-            root_authentication_key,
-            candidate_path: &candidate_path,
-            new_bytes: &new_bytes,
-            stable_generation,
-            candidate_generation,
-        },
-        probe.outcome,
-    )?;
-    Ok(CrashRecoveryCaseReport {
-        boundary,
-        expected,
-        observed,
-        stable_generation,
-        candidate_generation,
-        selected_generation: probe.selected_generation,
-        object_store_repaired_tail_bytes: probe.object_store_repaired_tail_bytes,
-        production_fsck_required: probe.production_recovery_requires_operator_repair(),
-    })
-}
-
-pub(crate) fn run_crash_recovery_explicit_error_case(
-    root: &Path,
-    options: StoreOptions,
-    root_authentication_key: RootAuthenticationKey,
-) -> Result<CrashRecoveryExplicitErrorReport> {
-    // Use the same pool backend as probe_recovery so the corrupt root
-    // slots live in the block-device-backed store that the probe opens,
-    // rather than in a separate directory-based LocalObjectStore.
-    // Route through CrashMatrixStagingAuthority so validation-only raw control
-    // writes stay at one authoritative call site.
-    let mut pool = LocalFileSystem::default_development_pool(root, &options, None, None)?;
-    {
-        let mut staging =
-            CrashMatrixStagingAuthority::validation_only(&mut pool, root_authentication_key);
-        for slot in 0..FILESYSTEM_ROOT_SLOT_COUNT {
-            staging
-                .raw_store()
-                .put(root_slot_object_key(slot), b"invalid root slot bytes")?;
-        }
-    }
-    pool.sync_all()?;
-    drop(pool);
-
-    let probe = LocalFileSystem::probe_recovery_with_root_authentication_key(
-        root,
-        options.clone(),
-        root_authentication_key,
-    )?;
-    if probe.outcome != RecoveryProbeOutcome::ExplicitIntegrityOrMediaError {
-        return Err(FileSystemError::CorruptState {
-            reason: "crash matrix explicit-error case did not classify as integrity/media error",
-        });
-    }
-    if !matches!(
-        LocalFileSystem::open_with_root_authentication_key(root, options, root_authentication_key),
-        Err(FileSystemError::CorruptState { .. })
-    ) {
-        return Err(FileSystemError::CorruptState {
-            reason: "crash matrix explicit-error case unexpectedly mounted",
-        });
-    }
-
-    Ok(CrashRecoveryExplicitErrorReport {
-        observed: CrashRecoveryObservedOutcome::ExplicitIntegrityOrMediaError,
-        root_slot_records_seen: probe.root_slot_records_seen,
-        valid_committed_roots_seen: probe.valid_committed_roots_seen,
-        production_fsck_required: probe.production_recovery_requires_operator_repair(),
-    })
-}
-
-pub(crate) fn stage_crash_matrix_file_state(
-    fs: &LocalFileSystem,
-    name: &[u8],
-    bytes: &[u8],
-) -> Result<(FileSystemState, String, InodeId, Vec<u8>)> {
-    validate_name(name)?;
-    let mut staged = fs.state.clone();
-    let tick = staged.generation.saturating_add(1).max(1);
-    staged.generation = tick;
-    let inode_id = staged.allocate_inode_id();
-    let record = InodeRecord {
-        rdev: 0,
-        inode_id,
-        generation: Generation::new(tick),
-        facets: NodeKind::File.to_facets(),
-        mode: mode_for_kind(NodeKind::File, DEFAULT_FILE_PERMISSIONS),
-        uid: 0,
-        gid: 0,
-        nlink: 1,
-        size: bytes.len() as u64,
-        data_version: tick,
-        metadata_version: tick,
-        posix_time: PosixTimeRecord::now(),
-        xattrs: BTreeMap::new(),
-        dir_storage_kind: 0,
-        xattr_storage_kind: 0,
-        dir_rev: 0,
-        subtree_rev: 0,
-    };
-    Arc::make_mut(&mut staged.inodes).insert(inode_id, record.clone());
-    let root_dir = Arc::make_mut(&mut staged.directories)
-        .get_mut(&ROOT_INODE_ID)
-        .ok_or(FileSystemError::CorruptState {
-            reason: "crash matrix staging found no root directory",
-        })?;
-    root_dir.insert(
-        name.to_vec(),
-        NamespaceEntry {
-            name: name.to_vec(),
-            inode_id,
-            generation: record.generation,
-            facets: record.facets,
-            mode: record.mode,
-        },
-    );
-    if let Some(root_inode) = Arc::make_mut(&mut staged.inodes).get_mut(&ROOT_INODE_ID) {
-        root_inode.size = root_dir.len() as u64;
-        root_inode.data_version = tick;
-        root_inode.metadata_version = tick;
-    }
-    Ok((
-        staged,
-        format!("/{}", String::from_utf8_lossy(name)),
-        inode_id,
-        bytes.to_vec(),
-    ))
-}
 
 pub(crate) fn apply_crash_matrix_boundary(
     fs: &mut LocalFileSystem,
@@ -463,132 +276,14 @@ pub(crate) fn crash_matrix_root_for_staged_state(
     (root, superblock_bytes)
 }
 
-pub(crate) struct CrashMatrixBoundaryClassification<'a> {
-    root: &'a Path,
-    options: StoreOptions,
-    root_authentication_key: RootAuthenticationKey,
-    candidate_path: &'a str,
-    new_bytes: &'a [u8],
-    stable_generation: u64,
-    candidate_generation: u64,
-}
-
-pub(crate) fn classify_crash_matrix_boundary_outcome(
-    params: CrashMatrixBoundaryClassification<'_>,
-    probe_outcome: RecoveryProbeOutcome,
-) -> Result<CrashRecoveryObservedOutcome> {
-    if probe_outcome == RecoveryProbeOutcome::ExplicitIntegrityOrMediaError {
-        return Ok(CrashRecoveryObservedOutcome::ExplicitIntegrityOrMediaError);
-    }
-    let reopened = LocalFileSystem::open_with_root_authentication_key(
-        params.root,
-        params.options,
-        params.root_authentication_key,
-    )?;
-    let reopened_generation = reopened.stats().filesystem_generation;
-    if reopened_generation == params.stable_generation
-        && reopened.read_file("/stable.txt")? == b"stable-before-crash-matrix"
-        && matches!(
-            reopened.lookup(params.candidate_path),
-            Err(FileSystemError::NotFound { .. })
-        )
-    {
-        return Ok(CrashRecoveryObservedOutcome::PreviousCommittedRoot);
-    }
-    if reopened_generation == params.candidate_generation
-        && reopened.read_file(params.candidate_path)? == params.new_bytes
-    {
-        return Ok(CrashRecoveryObservedOutcome::NewCommittedRoot);
-    }
-    Err(FileSystemError::CorruptState {
-        reason: "crash matrix reopened to partial or unexpected namespace truth",
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use tempfile::TempDir;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use tidefs_types_vfs_core::Generation;
 
     use crate::{DatasetInodeAuthority, ROOT_DATASET_ID};
-
-    // ── prepare_empty_crash_matrix_root ──────────────────────────────
-
-    #[test]
-    fn prepare_on_clean_tempdir_creates_directory() {
-        let tmp = TempDir::new().expect("tempdir");
-        let matrix_root = tmp.path().join("crash_matrix");
-        assert!(
-            !matrix_root.exists(),
-            "matrix_root must not exist before prepare"
-        );
-        prepare_empty_crash_matrix_root(&matrix_root).expect("prepare on clean tempdir");
-        assert!(matrix_root.is_dir(), "matrix_root should be a directory");
-    }
-
-    #[test]
-    fn prepare_idempotent_reinitialization() {
-        let tmp = TempDir::new().expect("tempdir");
-        let matrix_root = tmp.path().join("matrix");
-        prepare_empty_crash_matrix_root(&matrix_root).expect("first call");
-        // Second call on the same empty dir should succeed (idempotent).
-        prepare_empty_crash_matrix_root(&matrix_root).expect("second call (idempotent)");
-        assert!(matrix_root.is_dir());
-    }
-
-    #[test]
-    fn prepare_rejects_nonempty_directory() {
-        let tmp = TempDir::new().expect("tempdir");
-        let matrix_root = tmp.path().join("matrix");
-        fs::create_dir(&matrix_root).expect("create dir");
-        // Place a file inside so the directory is non-empty.
-        fs::write(matrix_root.join("validation.log"), b"prior run")
-            .expect("write file inside matrix");
-        let err =
-            prepare_empty_crash_matrix_root(&matrix_root).expect_err("non-empty should error");
-        match err {
-            FileSystemError::Unsupported { operation, .. } => {
-                assert_eq!(operation, "run_crash_recovery_matrix");
-            }
-            other => panic!("expected Unsupported, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn prepare_creates_parent_dirs() {
-        // create_dir_all semantics: intermediate parents are created.
-        let tmp = TempDir::new().expect("tempdir");
-        let matrix_root = tmp.path().join("a").join("b").join("crash_matrix");
-        assert!(!matrix_root.exists());
-        prepare_empty_crash_matrix_root(&matrix_root).expect("prepare with missing parents");
-        assert!(matrix_root.is_dir());
-    }
-
-    #[test]
-    fn prepare_readonly_parent_permission_denied() {
-        let tmp = TempDir::new().expect("tempdir");
-        let readonly = tmp.path().join("ro");
-        fs::create_dir(&readonly).expect("create ro dir");
-        fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o500))
-            .expect("set read-only");
-        let matrix_root = readonly.join("matrix");
-        let result = prepare_empty_crash_matrix_root(&matrix_root);
-        // On Linux as root, permission bits are often ignored -- skip gracefully.
-        if result.is_err() {
-            let err = result.unwrap_err();
-            let msg = format!("{err:?}");
-            assert!(
-                msg.contains("create_dir_all")
-                    || msg.contains("PermissionDenied")
-                    || msg.contains("permission"),
-                "expected permission or create_dir_all error, got {msg}"
-            );
-        }
-        // Restore writability so TempDir can clean up.
-        let _ = fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o700));
-    }
 
     // ── crash_matrix_root_for_staged_state ───────────────────────────
 

@@ -24,7 +24,6 @@ use crate::error::{
     FileSystemError, IncrementalReceiveBaseRootIdentity,
     INCREMENTAL_RECEIVE_BASE_ROOT_CONFLICT_OPERATOR_ACTIONS,
 };
-use crate::fs_io_error;
 use crate::object_keys::*;
 use crate::persist_received_transaction_objects;
 use crate::persistence::get_pool_transaction_manifest_payload;
@@ -39,6 +38,14 @@ use crate::{
 };
 use tidefs_space_accounting::SpaceAccounting;
 use tidefs_types_space_accounting_core::SpaceDomainId;
+
+fn fs_io_error(operation: &'static str, path: &Path, source: std::io::Error) -> FileSystemError {
+    FileSystemError::Store(StoreError::Io {
+        operation,
+        path: path.to_path_buf(),
+        source,
+    })
+}
 
 type LoadedStateWithObjectMaps = (
     FileSystemState,

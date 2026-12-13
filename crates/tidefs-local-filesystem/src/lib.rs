@@ -106,8 +106,6 @@
 //! - **Dedup**: `dedup` provides an in-memory deduplication index.
 //! - **Online verification**: `verify_online` runs a live integrity scan.
 //! - **Root retention**: `plan_root_retention` evaluates root retention policy.
-//! - **Crash recovery matrix**: `run_crash_recovery_matrix` exercises
-//!   recovery across simulated crash points.
 //!
 //! # Root authentication
 //!
@@ -291,6 +289,7 @@ mod commit_group;
 mod constants;
 mod content;
 pub mod crash_hooks;
+#[cfg(test)]
 mod crash_recovery;
 pub mod deadlist;
 mod dedup;
@@ -685,7 +684,8 @@ use tidefs_cleanup_engine::{CleanupEngine, JobExecutor};
 use crate::allocation::*;
 use crate::content::*;
 use crate::crash_hooks::check_crash_hook;
-pub(crate) use crate::crash_recovery::*;
+#[cfg(test)]
+pub(crate) use crate::crash_recovery::apply_crash_matrix_boundary;
 use crate::dedup::DedupIndex;
 pub(crate) use crate::encoding::*;
 use crate::helpers::*;
@@ -1048,63 +1048,6 @@ pub fn plan_root_retention_with_root_authentication_key(
         &state,
         root_authentication_key,
     )
-}
-
-pub fn run_crash_recovery_matrix(
-    root: impl AsRef<Path>,
-    options: StoreOptions,
-) -> Result<CrashRecoveryMatrixReport> {
-    run_crash_recovery_matrix_with_root_authentication_key(
-        root,
-        options,
-        default_root_authentication_key()?,
-    )
-}
-
-pub fn run_crash_recovery_matrix_with_root_authentication_key(
-    root: impl AsRef<Path>,
-    options: StoreOptions,
-    root_authentication_key: RootAuthenticationKey,
-) -> Result<CrashRecoveryMatrixReport> {
-    let matrix_root = root.as_ref().to_path_buf();
-    prepare_empty_crash_matrix_root(&matrix_root)?;
-
-    let mut boundary_cases = Vec::with_capacity(CrashInjectionBoundary::ALL.len());
-    for boundary in CrashInjectionBoundary::ALL {
-        let case_root = matrix_root.join(boundary.stable_id());
-        fs::create_dir_all(&case_root)
-            .map_err(|source| fs_io_error("create_dir_all", &case_root, source))?;
-        let case = run_crash_recovery_boundary_case(
-            &case_root,
-            options.clone(),
-            boundary,
-            root_authentication_key,
-        )?;
-        if !case.passed() {
-            return Err(FileSystemError::CorruptState {
-                reason: "crash matrix observed an outcome outside the allowed recovery set",
-            });
-        }
-        boundary_cases.push(case);
-    }
-
-    let explicit_root = matrix_root.join("explicit-integrity-error");
-    fs::create_dir_all(&explicit_root)
-        .map_err(|source| fs_io_error("create_dir_all", &explicit_root, source))?;
-    let explicit_error_case =
-        run_crash_recovery_explicit_error_case(&explicit_root, options, root_authentication_key)?;
-    if !explicit_error_case.passed() {
-        return Err(FileSystemError::CorruptState {
-            reason: "crash matrix did not observe the explicit integrity/media error case",
-        });
-    }
-
-    Ok(CrashRecoveryMatrixReport {
-        design_rule: PRODUCTION_RECOVERY_DOCTRINE,
-        matrix_root,
-        boundary_cases,
-        explicit_error_case,
-    })
 }
 
 #[derive(Clone, Debug)]
@@ -20606,13 +20549,11 @@ pub mod local_filesystem {
         intent_log_sync_write_latency_cases, no_production_fsck_failure_model_cases,
         page_cache_writeback_mmap_acceptance_cases, plan_root_retention,
         plan_root_retention_with_root_authentication_key, posix_subset_entries,
-        root_slot_object_key, run_crash_recovery_matrix,
-        run_crash_recovery_matrix_with_root_authentication_key, transaction_directory_object_key,
+        root_slot_object_key, transaction_directory_object_key,
         transaction_inode_object_key, transaction_manifest_object_key,
         transaction_superblock_object_key, verify_online,
         verify_online_with_root_authentication_key, CommittedRootSummary, CrashInjectionBoundary,
-        CrashRecoveryCaseReport, CrashRecoveryExpectation, CrashRecoveryExplicitErrorReport,
-        CrashRecoveryMatrixReport, CrashRecoveryObservedOutcome, FileSystemError, FileSystemStatfs,
+        CrashRecoveryExpectation, FileSystemError, FileSystemStatfs,
         FileSystemStats, FilesystemCommitBoundary, FilesystemContentInspectionReport,
         FilesystemContentObjectKind, FilesystemContentObjectRef, FilesystemError,
         FilesystemOptions, FilesystemStats, InodeRecord, IntentLogLatencyClass,
