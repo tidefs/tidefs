@@ -7678,12 +7678,20 @@ clustered backing, cache retention, or an on-board FPGA. Guest b851
 `m4-signed-alias-guest.ShpFf6` evidence manifest:
 `67e801a42b9dd372a73e06f8c03d792a8d9567d624153aa7c40ff552e0355ce1`.
 
-**Taken — session b851, clustered file grant handoff on the alias package.**
-Use the exact signed `tidefs/tidefs@2076d7804` install and its unmodified
-fixtures to check FUSE unmount during a voter election, the corresponding
-minority refusal, and clustered virtiofs return after recall. The package
-includes the retrying idle return used by both carriers. Keep process losses
-distinct from physical fencing of an undrained attachment.
+**Signed install passes clustered file grant return and minority refusal.**
+After a disconnected install of `tidefs/tidefs@2076d7804`, the packaged
+FUSE owner unmounted during a voter election and returned its drained grant.
+With the former leader still down, a second owner mounted on the surviving
+quorum, read the synced bytes, and returned its grant. With only one voter
+left, the first owner's unmount instead reported an unconfirmed recall and
+kept the reservation outstanding. In the clustered virtiofs test, live
+recall returned a drained grant; the successor read the exact synced bytes
+and the old guest made no further edit.
+
+The voters were separate processes on a single Linux VM. These cases do
+not test independent physical nodes or an external fence for a dead,
+undrained owner. Guest b851 `m5-signed-alias-file-grants.efqEuj` evidence
+manifest: `8d7716e110ecffe7ba3f67132a2f9e1a095447b4031003431edc43fdb8eaea61`.
 
 **Native `generic/001` correctness restored after cross-directory rename.**
 The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the
