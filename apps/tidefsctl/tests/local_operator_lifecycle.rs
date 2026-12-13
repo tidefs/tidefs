@@ -7292,6 +7292,64 @@ fn explicit_dataset_commands_report_discovery_refusals_as_json() {
 
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
+fn live_dataset_commands_refuse_unused_supplied_devices() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "dataset-roster");
+    json(pool.create().arg("--no-mount"));
+    let blank = work.path().join("unused.img");
+    File::create(&blank).unwrap().set_len(64 << 20).unwrap();
+    let digest = || {
+        blake3::Hasher::new()
+            .update_reader(File::open(&blank).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let before = digest();
+    let imported = json(ctl()
+        .args(["pool", "import", &pool.name, "--no-mount", "--devices"])
+        .arg(&pool.member));
+    let claim = Path::new("/run/tidefs/import").join(imported["pool_uuid"].as_str().unwrap());
+    let held = fs::read(&claim).unwrap();
+    let volume = format!("{}/vol", pool.name);
+    let create = || {
+        let mut command = ctl();
+        command.args(["volume", "create", &volume, "--size", "1MiB"]);
+        command
+    };
+    let list = || {
+        let mut command = ctl();
+        command.args(["dataset", "list", "--pool", &pool.name]);
+        command
+    };
+    let initial = json(&mut list());
+    for paths in [[&pool.member, &blank], [&blank, &pool.member]] {
+        for (mut command, surface, operation) in [
+            (create(), "volume create", "create"),
+            (list(), "dataset list", "list"),
+        ] {
+            let output = command.arg("--json").arg("--devices").args(paths).output().unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report, serde_json::json!({
+                "ok": false, "command": surface, "operation": operation,
+                "error": "every supplied device must be a selected Pool member",
+            }));
+        }
+    }
+    assert_eq!(json(&mut list())["items"], initial["items"]);
+    assert_eq!(fs::read(&claim).unwrap(), held);
+    assert_eq!(digest(), before);
+    json(create().arg("--devices").arg(&pool.member));
+    let exact = json(list().arg("--devices").arg(&pool.member));
+    assert!(exact["items"].as_array().unwrap().iter().any(|row| row["name"] == volume));
+    pool.export();
+    let offline = json(list().arg("--devices").arg(&pool.member));
+    assert!(offline["items"].as_array().unwrap().iter().any(|row| row["name"] == volume));
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
 fn live_pool_properties_refuse_unused_supplied_devices() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "live-property-roster");
