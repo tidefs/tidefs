@@ -4428,10 +4428,12 @@ no member writes; the mounted volume kept its original name and identity.
 A valid move beneath a filesystem preserved the volume identity on both
 paths. Top-level moves and existing catalog entries are unchanged.
 
-**Taken — snajpagent deeb, selected Pool state agreement before dataset routing.**
-Use import's selected-state check before explicit-device dataset listing or
-mutation can reach the live owner. Background import and snapshot commands
-have separate owners.
+**Explicit-device dataset commands require selected Pool state agreement.**
+On Linux, `dataset list` previously returned live inventory when supplied
+mirror labels mixed Active and Exported states. List and volume creation now
+return a JSON `pool_state` error in either member order. The regression
+verified unchanged live inventory, import claim, and member copies, plus
+success with agreeing members. Name-only requests are unchanged.
 
 **Explicit-device dataset commands require selected device class agreement.**
 On Linux, `dataset list` previously returned live inventory when supplied
