@@ -3499,10 +3499,13 @@ over TideFS ublk and ext4 over a matched OpenZFS zvol. The
 1.120× across the pair, including the final drain. This does not qualify
 other xfstests carriers or the sustained durable-write throughput and p95 gate.
 
-**Taken — session 926a, retest the two timed ext4 recovery rows after the
-standalone write and FLUSH changes.** Run the same pinned `generic/047`
-and `generic/057` inputs on ordinary mirrored ublk and matched zvol, with
-final drain included. No xfstests classification or filesystem changes.
+**Recovery passed; timing missed — integrated mirrored ublk retest.** The
+[matched retest](../validation/mirrored-block-xfstests/README.md#december-13-2026-integrated-retest)
+on `tidefs/tidefs@159e8bde3` passed all 12 cases. `generic/047` and the
+aggregate took 1.323× and 1.299× the zvol medians, above the 1.25× limit.
+`generic/057` took 0.932×. Host contention inflated the first round; each
+of the two later `generic/047` pairs also exceeded the limit. The earlier
+pass does not qualify this revision or explain which change caused the gap.
 
 **Measured — member I/O during mirrored `fdatasync`.** Three
 [matched guest smoke pairs](../validation/sustained-mirror-zvol/README.md#offline-verified-b9c0b688-member-io)

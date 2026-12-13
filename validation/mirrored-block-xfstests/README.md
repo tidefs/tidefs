@@ -9,8 +9,10 @@ FUSE or the native mount, and are not whole-guest crash cuts.
 Use a dedicated Linux QA guest with ublk, ZFS, ext4 and dm-flakey. Do not run
 other storage tests, VMs or builds in the timed window: the upstream row uses
 the fixed `flakey-test` mapping. Use a private `/dev/shm/tfs-timed-block-*`
-directory with at least 3 GiB free after building the inputs. Put the installed
-CLI in `bin/tidefsctl` and a built, clean xfstests `v2023.05.14` checkout
+directory with at least 3 GiB free after building the inputs. Stage it as
+root so login-session cleanup cannot remove user-owned inputs between the
+pilot and measured runs. Put the installed CLI in `bin/tidefsctl` and a
+built, clean xfstests `v2023.05.14` checkout
 (`33144e0693b5d70c81e5cf142d02e5e6dd7bd5ce`) in `xfstests` under that directory.
 The rows and expected outputs are unchanged upstream inputs. From this checkout:
 
@@ -52,3 +54,29 @@ volume/test-device setup and clean teardown are outside the timed interval.
 - Complete run log SHA-256: `52e37d598794445510b6a968411895235eaae582f01b7d33fa66f7ad1f94f846`.
   This source predates the off-lock mirrored FLUSH packing change; qualify
   that or any publication change on its own affected revision.
+
+## December 13, 2026 integrated retest
+
+All 12 measured recovery cases matched the pinned expected output and
+cleaned up. `generic/057` met the 1.25× elapsed-time limit; `generic/047`
+and the aggregate did not. Times include final drain. The gate remains
+unmet on this revision.
+
+| Row | Zvol trials (s) | Zvol median (s) | Ublk trials (s) | Ublk median (s) | Ublk/zvol |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| generic/047 | 346.420 / 19.787 / 19.062 | 19.787 | 212.609 / 26.175 / 25.003 | 26.175 | 1.323× |
+| generic/057 | 21.888 / 1.288 / 1.289 | 1.289 | 1.217 / 1.201 / 1.162 | 1.201 | 0.932× |
+| Both rows | 368.308 / 21.076 / 20.351 | 21.076 | 213.826 / 27.375 / 26.165 | 27.375 | 1.299× |
+
+The QA guest recorded 28% CPU steal across the run, not separately per
+case. The first round was much slower on both carriers. Both later
+`generic/047` pairs also exceeded the limit (1.323× and 1.312×). The run
+does not isolate a cause or measure physical power-loss behavior.
+
+- TideFS source `159e8bde3ee4bd84ac1f23e51681f1ab75d3fd37`. Built with
+  Rust 1.88.0 using `cargo build --locked --offline --release -p tidefsctl --features block-volume`.
+  CLI SHA-256: `6464ebc16d8a8b08c3f430f1f5fbb2fa5831d8a18489009db6ca5e82267f1d3b`.
+- Kernel `7.0.0-44-generic`, ZFS userspace `2.2.2-0ubuntu9.5`, ZFS module
+  `2.4.1-1ubuntu5.1`, and mke2fs `1.47.0`; same guest for both carriers.
+- Complete measured log SHA-256:
+  `32bf9441af80d05eaddb988423cf20603cc5df53dd9980049dbf4cadf115687b`.
