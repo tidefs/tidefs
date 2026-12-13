@@ -432,6 +432,45 @@ dominate CPU, I/O, and eventual capacity on both a small single node and a
 busy system. Safe projection and bounded foreground admission remain separate
 requirements; this operation does not qualify either performance gate.
 
+### Remove one of several native file links
+
+The existing native unlink planner treats a regular-file unlink as retirement
+of its final name. When an admitted inode has more than one link, publish the
+parent edit and the updated file inode together instead. Remove only the named
+edge, decrement the parent entry count and inode link count, and update times
+and revisions. Preserve the inode allocation, file layout, content receipts and
+all other names. An open read descriptor still points to the live inode; do
+not create a detached pin. Keep the existing refusal of open writers until the
+interaction with the pending range journal is covered. Do not route the
+non-last-link case through garbage collection or create a new wire format.
+
+Use the existing checked directory removal and signed graph publication. The
+ordinary foreground edit adds one changed inode to the unlink graph. It does
+not copy file contents or walk their graph to retire it. Whole-manifest work
+and the raw writer still limit cost and concurrency; keep the existing
+reservation, admission and fence rules. Budget and publication failure still
+refuse or fence according to whether staging started.
+
+A prepared graph with unchanged inode allocation and a one-step positive link
+count decrement is a candidate, not an authority. Find the one old alias of
+that inode in the edited parent that is absent from the candidate directory;
+remaining aliases can share that parent. Replan from the selected root, bind
+both inode changes and the directory edit, and check the exact prepared graph
+and receipts before sealing. No match, multiple missing names, a split count
+or a changed data reference cannot authorize repair. Keep last-link removal's
+separate allocation-bitmap check. The [namespace model] checks the visible
+transition and assumes sound equality of the replanned graph.
+
+Require native and FUSE readback after acknowledged and prepared selector
+cuts, with both names before selection and just the exact surviving binding
+after it. Also exercise intact repair, damaged prepare refusal without writes,
+a retained read descriptor, and same- and cross-parent inline and indexed
+cases. Compare live semantics with ext4 and retain last-link and link-creation
+regressions. A failure in any of these cases rejects the edit; this narrowly
+scoped correctness fix does not clear native performance parity.
+
+[namespace model]: ../../proofs/local-namespace/NativeAliasUnlink.v
+
 ### Refill native named filesystem rollover credit
 
 The unchanged `generic/001` on `f0a0a4958` completed four iterations before

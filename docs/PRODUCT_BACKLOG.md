@@ -7477,12 +7477,18 @@ logs. Archive (71,860,579 bytes) SHA-256:
 Evidence manifest SHA-256:
 `494ff3fc6e27f9d938644eb4c9bbd3cc81ff6ecf147e4eedcb9c4e864b4bb810`.
 
-**Taken — session b851, ordinary native hard-link removal.**
-Try removing one of two selected names on the signed native mount. Compare
-with a local reference using the same two names and held descriptor. The
-surviving binding must keep its inode, contents and allocation; its link
-count must agree with the visible namespace before and after a cut. Start
-by running the signed package without changing the product.
+**Taken — session b851, ordinary native hard-link removal.** The signed
+`tidefs/tidefs@928cef72c` install returned `EOPNOTSUPP` from `unlinkat(2)` for
+same- and cross-parent aliases with inline and indexed directories. In 16
+cold boots both names, the held inode with link count two, file data and
+whole member bytes stayed unchanged. The four equivalent ext4 cases removed
+only the requested name and kept the held descriptor, data and surviving
+name with link count one. This was a correctness comparison, not timing.
+
+Use the [non-last-link recovery rule](design/bounded-metadata-publication.md#remove-one-of-several-native-file-links)
+to admit the complete transaction without weakening last-link retirement.
+Guest b851 `m3-signed-native-alias-unlink.pbcsOr` evidence manifest:
+`6be6e5e8d2c9d9383d578d02c372e864acf170153e46df8a2449bd520bdd7e09`.
 
 **Native `generic/001` correctness restored after cross-directory rename.**
 The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the
