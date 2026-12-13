@@ -548,8 +548,12 @@ both control page and data reuse; raising the bound is not a performance fix.
 that issue needs convergence, verified selection, old-provider fencing, and
 a strictly newer epoch. It also checks retained-slot exclusion, the effect
 of discarding volatile release state, birth non-aliasing, refusal of an
-unverified winner, and the retirement admission inequality. It does not
-model the disk chooser, tree decoder, graph traversal or actual fence.
+unverified winner, and the retirement admission inequality. The read slot
+model separates physical pins from buffer credit. An uncollected terminal
+read still pins its birth; a stale ticket cannot return bytes or drop the
+pin. Delivering a current result releases the pin and keeps its byte credit.
+The model does not check the disk chooser, tree decoder, graph traversal,
+transport or actual fence.
 
 #### Reject the design at the relevant cut
 

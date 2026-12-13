@@ -83,9 +83,63 @@ Theorem selecting_one_grant_preserves_retirement_limit current pending incoming 
   current + actual + pending <= limit.
 Proof. unfold grants_fit. rewrite Nat.leb_le. lia. Qed.
 
+(* The owner tracks a read by its ticket and full allocation birth, not by
+   grain alone. The terminal-pending state still carries a physical pin;
+   a delivered buffer instead holds only the charge for resident bytes. *)
+Record grain_birth := GrainBirth { grain : nat; writer_epoch : nat; serial : nat }.
+Record read_ticket := ReadTicket { import_owner : nat; read_serial : nat }.
+Definition ticket_eq x y := (import_owner x =? import_owner y) && (read_serial x =? read_serial y).
+Definition birth_eq x y := (grain x =? grain y) && (writer_epoch x =? writer_epoch y) && (serial x =? serial y).
+
+Lemma exact_read_birth x y : birth_eq x y = true <-> x = y.
+Proof.
+  destruct x, y. unfold birth_eq; simpl. rewrite !andb_true_iff, !Nat.eqb_eq.
+  split; [intros [[-> ->] ->] | intros [= -> -> ->]]; auto.
+Qed.
+
+Inductive read_slot := Empty | Reading (t : read_ticket) (b : grain_birth)
+  | Complete (t : read_ticket) (b : grain_birth) | ReplyBuffer.
+Definition pinned (b : grain_birth) (r : read_slot) :=
+  match r with Reading _ x | Complete _ x => birth_eq b x | _ => false end.
+Definition charged r := match r with Empty => false | _ => true end.
+Definition collect_read r message current dirty :=
+  match r with
+  | Complete t b => if ticket_eq message t
+                    then if birth_eq b current && negb dirty then (ReplyBuffer, true) else (Empty, false)
+                    else (r, false)
+  | _ => (r, false)
+  end.
+
+Theorem uncollected_ended_read_still_blocks_retirement t b : pinned b (Complete t b) = true.
+Proof. simpl. now apply exact_read_birth. Qed.
+
+Theorem a_read_does_not_pin_another_birth t a b : a <> b -> pinned a (Complete t b) = false.
+Proof. intros Different. simpl. destruct (birth_eq a b) eqn:E; [|reflexivity]. now apply exact_read_birth in E. Qed.
+
+Theorem stale_completion_neither_releases_pin_nor_replies t x b current dirty :
+  t <> x -> collect_read (Complete t b) x current dirty = (Complete t b, false).
+Proof.
+  intros Different. simpl. unfold ticket_eq. destruct t, x. simpl in *.
+  destruct (_ && _) eqn:E; [|reflexivity].
+  rewrite andb_true_iff, !Nat.eqb_eq in E. destruct E as [-> ->]. contradiction.
+Qed.
+
+Theorem delivered_read_keeps_buffer_credit t x b current dirty next :
+  collect_read (Complete t b) x current dirty = (next, true) ->
+  b = current /\ dirty = false /\ pinned b next = false /\ charged next = true.
+Proof.
+  simpl. destruct (ticket_eq _ _); [|discriminate].
+  destruct (birth_eq _ _ && negb _) eqn:E; [|discriminate].
+  intros [= <-]. rewrite andb_true_iff, exact_read_birth, negb_true_iff in E. simpl. intuition.
+Qed.
+
 Print Assumptions issue_requires_new_epoch_and_repaired_copies.
 Print Assumptions deferred_release_does_not_make_retained_slots_free.
 Print Assumptions cold_may_recover_abandoned_work_only_outside_live_closure.
 Print Assumptions earlier_epoch_cannot_match_new_allocation.
 Print Assumptions unverified_winner_cannot_fall_back.
 Print Assumptions selecting_one_grant_preserves_retirement_limit.
+Print Assumptions uncollected_ended_read_still_blocks_retirement.
+Print Assumptions a_read_does_not_pin_another_birth.
+Print Assumptions stale_completion_neither_releases_pin_nor_replies.
+Print Assumptions delivered_read_keeps_buffer_credit.
