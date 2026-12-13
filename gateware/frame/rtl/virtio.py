@@ -173,6 +173,17 @@ class VirtioFunction(LiteXModule):
         ]
 
 
+class DdrLayout(LiteXModule):
+    """Disjoint queue reservations inside one aligned MiB of DDR."""
+
+    def __init__(self):
+        self.region = Signal(9)
+        self.hip, self.fs, self.blk = Signal(11), Signal(11), Signal(12)
+        self.comb += [self.hip.eq(Cat(C(0, 2), self.region)),
+                      self.fs.eq(Cat(C(1, 2), self.region)),
+                      self.blk.eq(Cat(C(7, 3), self.region))]
+
+
 class VirtioCard(LiteXModule):
     """Function 0: one block queue. Function 1: hiprio and file requests."""
 
@@ -201,14 +212,13 @@ class VirtioCard(LiteXModule):
             for field in ('dma_valid', 'dma_ready', 'dma_write', 'dma_address', 'dma_size',
                           'dma_data', 'ack_valid', 'ack_failed', 'ack_data'):
                 setattr(self, prefix + '_' + field, getattr(q, field))
-        # One aligned MiB. Prefixes 00 and 01 select separate 256 KiB
-        # slots. Block traffic uses the last 128 KiB and cannot alias them.
-        self.ddr_region = Signal(9)
+        self.layout = layout = DdrLayout()
+        self.ddr_region = layout.region
         stores, services = [], []
         for number, (prefix, queue) in enumerate(zip(('hip', 'fs'), fs.queues)):
             q = FileService(queue, number == 0)
             self.submodules += q
-            self.comb += q.store.extent.eq(Cat(C(number, 2), self.ddr_region))
+            self.comb += q.store.extent.eq((layout.hip, layout.fs)[number])
             stores.append((prefix + '_ddr_', q.store))
             services.append(q)
         self.file_link = files = FileLink(self.cold_reset, *services)
@@ -225,9 +235,22 @@ class VirtioCard(LiteXModule):
                           'tx_valid', 'tx_ready', 'tx_last', 'tx_keep', 'tx_data',
                           'rx_valid', 'rx_last', 'rx_good', 'rx_keep', 'rx_data'):
                 setattr(self, prefix + field, getattr(port, field))
-        self.comb += staging.store.extent.eq(Cat(C(7, 3), self.ddr_region))
-        for prefix, store in stores + [('ddr_', staging.store)]:
+        self.comb += staging.store.extent.eq(layout.blk)
+        stores.append(('ddr_', staging.store))
+        self._ddr_clients = tuple(store.dram for _, store in stores)
+        for prefix, store in stores:
             for field in ('cmd_valid', 'cmd_ready', 'cmd_we', 'cmd_addr',
                           'wdata_valid', 'wdata_ready', 'wdata_data', 'wdata_we',
                           'rdata_valid', 'rdata_ready', 'rdata_data'):
                 setattr(self, prefix + field, getattr(store, field))
+
+    def connect_ddr(self, crossbar):
+        """Bind once before finalization. Do not silently drop high address bits."""
+        if not self._ddr_clients:
+            raise ValueError('TideFS DDR ports already connected')
+        for client in self._ddr_clients:
+            port = crossbar.get_port()
+            if (port.address_width, port.data_width) != (client.address_width, client.data_width):
+                raise ValueError('TideFS requires 24-bit word addresses and 256-bit native data')
+            self.comb += client.connect(port)
+        self._ddr_clients = ()

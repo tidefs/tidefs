@@ -205,8 +205,12 @@ checks the wiring and compares reopened bytes with the guest writes.
 
 ### Block payload staging
 
-`card.sh` runs [Payload.ys](Payload.ys) on the generated LiteX controls.
-[Payload.sv](Payload.sv) checks two reset and induction pairs:
+`card.sh` runs [Payload.ys](Payload.ys) on the generated LiteX layout and
+controls. For any region and legal word indices, `ddr_partition` in
+[Payload.sv](Payload.sv) checks the three base offsets, strict separation
+and containment in the reserved MiB. It checks address construction, not
+which address the controller selects. Two reset and induction pairs check
+the controls:
 
 - `payload_step` tracks accepted commands and data events, the page
   cursor, and digest decisions. The port retains each write offer until
@@ -221,6 +225,8 @@ These checks assume the queue and attachment obey the lengths, that the
 operation stays fixed, and that data events and hash verdicts are truthful.
 They don't prove data contents or progress. The [DDR replay](../../gateware/frame/README.md#stage-block-payloads-in-ddr)
 compares the transferred bytes and injects faults at the native port.
+The [shared controller test](../../gateware/frame/README.md#boot-linux-against-the-litex-card)
+checks the upstream crossbar and controller in simulation, not by SAT.
 
 ### Filesystem staging
 

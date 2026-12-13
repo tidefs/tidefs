@@ -9,6 +9,7 @@ from litex.gen.fhdl import verilog
 from migen import ClockDomain, Signal
 
 from block import BlockControl, BlockPlan, VolumeControl
+from ddr_sim import DdrSim
 from dram import DramControl, DramFrame
 from file_link import FileExchange, FrameChoice
 from files import FileControl, FileHeader
@@ -17,7 +18,7 @@ from join import JoinSlot
 from link import LinkControl, MacCapture
 from payload import PayloadControl, PayloadStore
 from ports import RingCursor, StageReader
-from virtio import FunctionState, VirtioCard
+from virtio import DdrLayout, FunctionState, VirtioCard
 from virtqueue import BlockSpan, FileSpan, QueueBeat, QueueCommit, QueueDma, QueueInterrupt, SplitQueue
 
 
@@ -29,7 +30,7 @@ TOPS = dict(frame_choice=FrameChoice, file_exchange=FileExchange,
             block_plan=BlockPlan, block_control=BlockControl,
             queue_beat=QueueBeat, queue_interrupt=QueueInterrupt,
             block_span=BlockSpan, file_span=FileSpan,
-            virtio_card=VirtioCard, function_state=FunctionState,
+            virtio_card=VirtioCard, ddr_layout=DdrLayout, ddr_sim=DdrSim, function_state=FunctionState,
             split_queue=SplitQueue, queue_dma=QueueDma, queue_commit=QueueCommit,
             dram_control=DramControl, dram_frame=DramFrame, join_slot=JoinSlot,
             frame_hash=FrameHash, frame_check=FrameCheck,
@@ -43,7 +44,8 @@ def build(top, path):
         if isinstance(signal, Signal) and not name.startswith('_'):
             signal.name_override = name
             ports.add(signal)
-    if top not in ('frame_check', 'file_header', 'queue_beat', 'block_span', 'file_span', 'block_plan'):
+    if top not in ('ddr_layout', 'frame_check', 'file_header', 'queue_beat',
+                   'block_span', 'file_span', 'block_plan'):
         module.cd_sys = ClockDomain('sys', reset_less=True)
         module.cd_sys.clk.name_override = 'clk'
         ports.add(module.cd_sys.clk)

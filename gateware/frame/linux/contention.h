@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+// Drive the same BAR and DMA interface as Linux. Cancel before the card
+// can send any packet. No peer or second implementation of DDR is needed.
+#pragma once
+
+static void configure(Board &b, bool file, unsigned epoch) {
+    auto wr = [&](unsigned at, unsigned n, unsigned value) { b.bar(file, true, at, n, value); };
+    wr(20, 1, 1); wr(20, 1, 3);
+    wr(12, 4, file ? 0 : 6); wr(8, 4, 1); wr(12, 4, 19); wr(20, 1, 11);
+    for (unsigned q = 0; q <= unsigned(file); ++q) {
+        constexpr unsigned bytes = 8192;
+        unsigned offset = q * 16384, base = Endpoint::first + offset;
+        auto *ram = (file ? b.fs : b.block).ram + offset;
+        memset(ram, 0, 16384);
+        auto put = [&](unsigned at, unsigned value) { memcpy(ram + at, &value, 4); };
+        put(256, 1u << 16); // available index 1, head 0
+        put(0, base + 4096);
+        if (!file) {
+            put(8, 4112); put(12, 0x10001); put(16, base + 8208);
+            put(24, 4096); put(28, 0x20001); put(32, base + 2048);
+            put(40, 1); put(44, 2);
+        } else {
+            put(8, bytes);
+            if (q) {
+                put(12, 0x10001); put(16, base + 2048); put(24, 16); put(28, 2);
+            }
+        }
+        for (unsigned i = 0; i < bytes; ++i)
+            ram[4096 + (file ? 0 : 16) + i] = 37*i + (i >> 8) + 71*(file+q) + 23*epoch;
+        if (file) {
+            put(4096, bytes); put(4100, q ? 16 : 42); put(4104, epoch + 1);
+        } else put(4096, 1); // block OUT, sector 0
+        wr(22, 2, q); wr(24, 2, 8);
+        wr(32, 4, base); wr(40, 4, base + 256); wr(48, 4, base + 512); wr(28, 2, 1);
+    }
+    wr(20, 1, 15);
+    require(b.bar(file, false, 20, 1, 0) == 15, "stress driver admission");
+}
+
+static void contention() {
+    Board b;
+    for (Endpoint *e : {&b.block, &b.fs}) {
+        auto p = mmap(nullptr, Endpoint::limit - Endpoint::first, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        require(p != MAP_FAILED, "stress DMA memory");
+        e->ram = static_cast<uint8_t *>(p);
+        e->put(4, 2, 4); // bus master
+    }
+    auto &c = b.c;
+    c.sectors = 16;
+    c.net_minimum_generation = c.file_minimum_generation = 1;
+    b.power_on();
+    auto &v = b.volume, &h = b.hip, &f = b.ordinary;
+    // Reset each function during write demand while its neighbour keeps
+    // running. Then make all three drain a burst across a bank boundary.
+    for (unsigned epoch = 0; epoch < 3; ++epoch) {
+        configure(b, false, epoch); configure(b, true, epoch);
+        b.bar(false, true, 0x100, 2, 0);
+        b.bar(true, true, 0x100, 2, 0); b.bar(true, true, 0x104, 2, 1);
+        bool blk_stop = false, fs_stop = false, blk_done = false, fs_done = false;
+        unsigned overlap = 0, clocks = 0;
+        while (!(blk_done && fs_done)) {
+            require(++clocks < 30000, "stuck shared DDR");
+            // All three must own or request words in bank zero at once.
+            if (v.issued < 128 && h.issued < 128 && f.issued < 128 &&
+                !v.drained() && !h.drained() && !f.drained()) ++overlap;
+            if (!blk_stop && (epoch == 0 ? v.stores >= 8 && v.issued > v.stores : v.reads > v.loads))
+                c.blk_flr = blk_stop = true;
+            bool fs_reading = h.reads && f.reads && (h.reads > h.loads || f.reads > f.loads);
+            if (!fs_stop && (epoch == 1 ? h.stores >= 8 && h.issued > h.stores : fs_reading))
+                c.fs_flr = fs_stop = true;
+            b.tick();
+            require(!c.blk_irq && !c.fs_irq && !c.net_tx_valid && !c.file_tx_valid &&
+                    !(c.blk_dma_write && c.blk_dma_valid) &&
+                    !(c.fs_dma_write && c.fs_dma_valid) && !(c.hip_dma_write && c.hip_dma_valid),
+                    "cancelled request escaped");
+            blk_done |= c.blk_reset_done;
+            fs_done |= c.fs_reset_done;
+        }
+        require(overlap && blk_stop && fs_stop, "no three-way DDR contention");
+        b.tick(); // reset_done is combinational. Clear status on its rising clock edge.
+        require(b.bar(false, false, 20, 1, 0) == 0 && b.bar(true, false, 20, 1, 0) == 0,
+                "incomplete function reset");
+        cerr << "DDR contention " << epoch << ": " << clocks << " clocks, " << overlap
+             << " with three ports pending, returns " << v.loads << '/' << f.loads << '/' << h.loads << endl;
+        require(v.loads == (epoch == 0 ? 0 : 256) && h.loads == (epoch == 1 ? 0 : 256) &&
+                f.loads == h.loads, "incomplete burst across banks");
+        auto check = [](Ddr &port, const uint8_t *payload) {
+            require(port.drained() && port.stores && port.stores <= 256, "bad reset drain");
+            require(!memcmp(port.words.data(), payload, port.stores*32), "wrong guest bytes");
+            port.clear();
+        };
+        check(v, b.block.ram + 4096 + 16);
+        check(h, b.fs.ram + 4096);
+        check(f, b.fs.ram + 16384 + 4096);
+    }
+    c.final();
+    cerr << "PASSED shared DDR arbitration, function reset and reuse" << endl;
+}

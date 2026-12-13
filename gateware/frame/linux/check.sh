@@ -28,12 +28,13 @@ cc -static -Os -Wall -Werror -o "$work/root/bin/probe" "$here/probe.c"
 python3 -B "$rtl/build.py" join_slot "$work/join.v"
 iverilog -g2012 -Wall -o "$work/join" -s verify_io_test "$work/join.v" "$rtl/verify_io_tb.sv"
 cargo build --locked -p tidefs-frame-rtl-replay --example rtl_join
-python3 -B "$rtl/build.py" virtio_card "$work/card.v"
-verilator --cc --exe --build -j 3 --top-module tidefs_virtio_card --Mdir "$work/obj" \
+python3 -B "$rtl/build.py" ddr_sim "$work/card.v"
+verilator --cc --exe --build -j 3 --top-module tidefs_ddr_sim --Mdir "$work/obj" \
     -Wno-fatal "$work/card.v" "$here/card.cpp" >"$work/build.log" 2>&1 || {
     tail -50 "$work/build.log" >&2
     exit 1
 }
 sed -n 's/^%Warning-\([^:]*\):.*/\1/p' "$work/build.log" | sort | uniq -c
-python3 -B "$here/boot.py" "$kernel" "$work/guest.cpio" "$work/obj/Vtidefs_virtio_card" \
+"$work/obj/Vtidefs_ddr_sim" --contention </dev/null
+python3 -B "$here/boot.py" "$kernel" "$work/guest.cpio" "$work/obj/Vtidefs_ddr_sim" \
     "$CARGO_TARGET_DIR/debug/examples/rtl_join" "$work/join"

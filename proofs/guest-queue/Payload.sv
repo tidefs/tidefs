@@ -129,3 +129,19 @@ module volume_step(input clk, cold_reset, cancel, input [2:0] op,
     end
     assign transition = phase==next;
 endmodule
+
+// Independent word offsets in a reserved MiB. Keep an extra bit so that
+// wrapping in the final region cannot turn an escaped address into a pass.
+module ddr_partition(input [8:0] region, input [12:0] priority_index, ordinary_index,
+    input [11:0] block_index, output invariant);
+    wire [10:0] hip, fs;
+    wire [11:0] blk;
+    tidefs_ddr_layout dut(.*);
+    wire [24:0] base = {1'b0,region,15'd0};
+    wire [24:0] p = {1'b0,hip,priority_index};
+    wire [24:0] f = {1'b0,fs,ordinary_index};
+    wire [24:0] b = {1'b0,blk,block_index};
+    assign invariant = priority_index>=4224 || ordinary_index>=4224 ||
+        (p==base+priority_index && f==base+8192+ordinary_index && b==base+28672+block_index &&
+         base<=p && p<f && f<b && b<base+32768);
+endmodule

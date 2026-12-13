@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
-// Clock the LiteX card. Only the DDR controller, MACs and endpoint are models.
-#include "Vtidefs_virtio_card.h"
+// Clock the LiteX card with LiteDRAM and a DFI-level DDR3 model.
+#include "Vtidefs_ddr_sim.h"
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-using Card = Vtidefs_virtio_card;
+using Card = Vtidefs_ddr_sim;
 using namespace std;
 
 static void require(bool valid, const char *why) {
@@ -60,35 +60,44 @@ struct Mac {
     }
 };
 
-// Each accepted command owns the data phase on the following edge.
-// This models three native ports into a single, disjointly reserved MiB.
+// A passive scoreboard. Only LiteDRAM drives data and decides when to
+// service each port. Each queue may have one store or a burst of reads.
 struct Ddr {
     using Word = array<uint32_t, 8>;
     vector<Word> words;
-    unsigned base, address = 0, stores = 0, loads = 0;
-    bool write = false, read = false;
+    unsigned base, issued = 0, stores = 0, reads = 0, loads = 0;
+    unsigned held = 0, total = 0;
+    bool stalled = false;
 
     Ddr(unsigned start, unsigned count) : words(count), base(start) {}
-    void drive(CData &ready, CData &valid, VlWide<8> &data) {
-        ready = write;
-        valid = read;
-        if (read) memcpy(&data[0], words[address].data(), 32);
-    }
-    void capture(bool cmd, bool we, uint32_t at, bool valid, uint32_t lanes,
-                 const VlWide<8> &data, bool ready) {
-        require(write == valid && ready, "DDR data reservation");
-        if (write) {
-            require(lanes == UINT32_MAX, "partial DDR store");
-            memcpy(words[address].data(), &data[0], 32);
-            ++stores;
+    bool drained() const { return !stalled && issued == stores && reads == loads; }
+    bool complete() const { return drained() && loads && loads == stores; }
+    void clear() { issued = stores = reads = loads = 0; }
+    void check(bool cmd, bool ready, bool we, unsigned at,
+               bool valid, bool demand, uint32_t lanes, const VlWide<8> &data,
+               bool returned, bool receive, const VlWide<8> &result) {
+        require(receive && valid == (stores < issued), "DDR data reservation");
+        if (demand) {
+            require(valid && lanes == UINT32_MAX, "missing DDR store");
+            memcpy(words[stores++].data(), &data[0], 32);
         }
-        if (read) ++loads;
-        write = cmd && we;
-        read = cmd && !we;
-        if (cmd) {
-            address = at - base;
-            require(address < words.size(), "DDR address outside queue allocation");
+        if (returned) {
+            ++total;
+            require(loads < reads, "unexpected DDR return");
+            require(!memcmp(words[loads++].data(), &result[0], 32), "DDR data mismatch");
         }
+        unsigned offer = (at << 1) | we;
+        require(!stalled || (cmd && offer == held), "changed DDR offer");
+        stalled = cmd && !ready;
+        held = offer;
+        if (!cmd || !ready) return;
+        if (we && reads) {
+            require(complete(), "incomplete DDR pass");
+            clear();
+        }
+        unsigned index = we ? issued++ : reads++;
+        require(at == base + index && index < words.size(), "DDR address outside queue allocation");
+        require(we ? issued == stores + 1 : (issued == stores && reads <= stores), "DDR order");
     }
 };
 
@@ -99,17 +108,10 @@ struct Board {
     bool resetting_file = false;
     Endpoint block{false}, fs{true};
     Mac net, file;
-    Ddr volume{7*4096, 4096}, hip{0, 4224}, ordinary{8192, 4224};
+    static constexpr unsigned region = 511, base = region << 15;
+    Ddr volume{base + 7*4096, 4096}, hip{base, 4224}, ordinary{base + 8192, 4224};
 
     Board() {
-        string name, serial;
-        cin >> name >> hex >> c.sectors >> c.net_minimum_generation >> serial;
-        require(name == "attach" && serial.size() == 40, "no block attachment");
-        for (int i = 0; i < 5; ++i)
-            c.vol_serial[i] = stoul(serial.substr(32-8*i, 8), nullptr, 16);
-        cout << "mount 1" << endl;
-        cin >> name >> c.file_minimum_generation;
-        require(name == "mounted" && c.file_minimum_generation, "no file attachment");
         c.net_mac_local = 0x010000000002; c.net_mac_peer = 0x020000000002;
         c.file_mac_local = 0x030000000002; c.file_mac_peer = 0x040000000002;
         c.net_session = c.file_session = 1;
@@ -123,8 +125,19 @@ struct Board {
         c.blk_base = c.fs_base = Endpoint::first;
         c.blk_limit = c.fs_limit = Endpoint::limit;
         c.blk_dma_ready = c.fs_dma_ready = c.hip_dma_ready = 1;
-        c.ddr_cmd_ready = c.hip_ddr_cmd_ready = c.fs_ddr_cmd_ready = 1;
-        c.ddr_region = 0;
+        c.ddr_region = region;
+    }
+    void attach() {
+        string name, serial;
+        cin >> name >> hex >> c.sectors >> c.net_minimum_generation >> serial;
+        require(name == "attach" && serial.size() == 40, "no block attachment");
+        for (int i = 0; i < 5; ++i)
+            c.vol_serial[i] = stoul(serial.substr(32-8*i, 8), nullptr, 16);
+        cout << "mount 1" << endl;
+        cin >> name >> c.file_minimum_generation;
+        require(name == "mounted" && c.file_minimum_generation, "no file attachment");
+    }
+    void power_on() {
         c.cold_reset = 1;
         c.clk = 0; c.eval(); c.clk = 1; c.eval();
         c.cold_reset = 0;
@@ -132,15 +145,18 @@ struct Board {
 
     uint32_t tick() {
         c.clk = 0;
-#define DRIVE(model, p) model.drive(c.p##_wdata_ready, c.p##_rdata_valid, c.p##_rdata_data)
-        DRIVE(volume, ddr); DRIVE(hip, hip_ddr); DRIVE(ordinary, fs_ddr);
-#undef DRIVE
         net.drive(c.net_rx_valid, c.net_rx_data, c.net_rx_last);
         file.drive(c.file_rx_valid, c.file_rx_data, c.file_rx_last);
         c.eval();
         uint32_t result = c.bar_result;
-#define DDR(model, p) model.capture(c.p##_cmd_valid, c.p##_cmd_we, c.p##_cmd_addr, \
-        c.p##_wdata_valid, c.p##_wdata_we, c.p##_wdata_data, c.p##_rdata_ready)
+        if (c.blk_reset_done) require(volume.drained(), "block released live DDR");
+        if (c.fs_reset_done) require(hip.drained() && ordinary.drained(), "file released live DDR");
+        require(c.ddr_wdata_ready + c.hip_ddr_wdata_ready + c.fs_ddr_wdata_ready <= 1 &&
+                c.ddr_rdata_valid + c.hip_ddr_rdata_valid + c.fs_ddr_rdata_valid <= 1,
+                "shared DDR bus has two owners");
+#define DDR(model, p) model.check(c.p##_cmd_valid, c.p##_cmd_ready, c.p##_cmd_we, c.p##_cmd_addr, \
+        c.p##_wdata_valid, c.p##_wdata_ready, c.p##_wdata_we, c.p##_wdata_data, \
+        c.p##_rdata_valid, c.p##_rdata_ready, c.p##_rdata_data)
         DDR(volume, ddr); DDR(hip, hip_ddr); DDR(ordinary, fs_ddr);
 #undef DDR
         net.transmit("packet", c.net_tx_valid, c.net_tx_data, c.net_tx_keep, c.net_tx_last);
@@ -198,18 +214,25 @@ struct Board {
         require(resetting_file && c.file_fenced, "file session not retired on shutdown");
         require(block.interrupts && fs.interrupts && net.packets && file.packets,
                 "missing interrupt or storage traffic");
-        require(volume.loads && ordinary.loads && hip.loads && volume.loads == volume.stores &&
-                ordinary.loads == ordinary.stores && hip.loads == hip.stores, "DDR traffic");
+        require(volume.complete() && hip.complete() && ordinary.complete(), "DDR traffic");
         cerr << "IRQ " << block.interrupts << '/' << fs.interrupts << ", MAC frames "
-             << net.packets << '/' << file.packets << ", DDR words " << volume.loads << '/'
-             << ordinary.loads << '/' << hip.loads << endl;
+             << net.packets << '/' << file.packets << ", DDR words " << volume.total << '/'
+             << ordinary.total << '/' << hip.total << endl;
         c.final();
     }
 };
 
+#include "contention.h"
+
 int main(int argc, char **argv) try {
+    if (argc == 2 && string(argv[1]) == "--contention") {
+        contention();
+        return 0;
+    }
     require(argc == 3, "expected two PCI proxy sockets");
     Board board;
+    board.attach();
+    board.power_on();
     board.run(stoi(argv[1]), stoi(argv[2]));
     return 0;
 } catch (const exception &e) {

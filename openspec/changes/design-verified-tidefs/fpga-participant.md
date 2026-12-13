@@ -56,6 +56,36 @@ and remote commit latency can each limit throughput; bound in-flight work
 rather than assuming more DDR removes either limit. The software participant
 must remain usable without a card or a change to the durable format.
 
+### Share the DDR3 controller
+
+The Linux test at `tidefs/tidefs@062505b8f` returned data one clock after
+accepting each command on three independent memory models. It could miss
+an address truncated by the controller port, a lost return at a bank
+change, or a reset that breaks another queue's transfer.
+
+Use three native ports from one LiteDRAM crossbar. Keep the queue engines
+and controller in `sys`. Require 24 word address bits and 256 data bits
+before connecting. The reference has two MT41K128M16 devices in one rank,
+four phases and a nominal 100 MHz system clock. This gives 512 MiB and
+one 32-byte word per DDR3 burst. Address bits 7 through 9 select the bank
+with the default row-bank-column mapping. The first 128 words of all three
+reservations therefore compete for one bank. Don't replace the crossbar
+with a card-side arbiter or assume one demand per cycle. The bank lock
+and delayed data phases belong to LiteDRAM. An active controller can
+request a word or deliver one even after the host resets a function.
+
+Prove the disjoint addresses for every region and legal index. Recheck
+`payload_step` and `function_step` for stalls, cancellation and ownership
+through reset. Those proofs assume truthful in-order data events. Check
+that assumption on the actual upstream crossbar and controller with its
+DFI-level PHY model, not an implementation of those IP blocks in TideFS.
+Compare every store and return, force same-bank traffic and cross a bank
+boundary. Reset during writes and during readback. Require no early reset
+completion, no publication and safe reuse, then boot Linux on the same
+build and check the same recovered bytes. Keep the native-port fault
+bench for damaged or missing returns. This test cannot establish timing,
+PHY calibration, fair service under arbitrary traffic or link bandwidth.
+
 ### Test both functions with Linux drivers
 
 At `tidefs/tidefs@15109e2d4` the card replay chooses the negotiated
@@ -74,7 +104,7 @@ in the proxy. The card still owns all three rings. This exercises the
 in `proofs/guest-queue`. It does not test address translation or isolation
 between untrusted guests. Reject migration or live memory reassignment.
 
-Run the generated card with a clocked DDR model and return Ethernet frames
+Run the generated card with shared LiteDRAM and return Ethernet frames
 from the same two storage owners as the fault replay. Bound the guest run
 and fail on lost peer contact, a failed mount, missing interrupts, missing
 traffic or mismatched bytes. Exercise direct block I/O, mount and change

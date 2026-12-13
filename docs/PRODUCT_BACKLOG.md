@@ -43822,19 +43822,27 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: integrate the three LiteDRAM ports.**
-Connect the card in `gateware/frame` to a shared LiteDRAM crossbar. Check
-that simultaneous block and file traffic and resets preserve command and
-data ownership in a realistic DDR3 configuration. Keep the controller and
-PHY external. Rerun guest I/O with shared arbitration.
+**Taken — FPGA gateware maintainer: connect the two MAC clock domains.**
+Bridge both `gateware/frame` frame streams to independently clocked
+10 GbE MAC client ports in LiteX. Check complete frames, stalls, overload,
+link loss and reset with different clock ratios. Reuse the Linux card
+boot and the existing storage owners. Keep the MAC and PHY external.
+
+The [DDR3 test](../gateware/frame/README.md#connect-the-three-ddr-ports)
+now runs the card with one upstream LiteDRAM crossbar and controller.
+Three distinct 8 KiB transfers contested the same bank. Reset during
+write demand and readback drained without misrouting data, publishing
+results or resetting the controller. The card reused the space. SAT
+checked the address partition, not DDR arbitration or PHY behavior.
 
 [Linux 6.8 on x86-64](../gateware/frame/README.md#boot-linux-against-the-litex-card)
 drove both functions on the Verilated LiteX card through QEMU's PCI proxy.
 Direct block write, flush and readback passed. The mounted filesystem
 refused an oversized write without changing the file. A 4,032-byte write,
 `fsync`, `syncfs`, readback and unmount passed. Both file-backed members
-reopened with the expected bytes. The boot used modeled DDR, MACs and
-endpoint, not a board or a production storage server.
+reopened with the expected bytes. The boot passed with shared LiteDRAM,
+a simulated DDR3 PHY, two modeled MACs and a modeled PCI endpoint. It is
+not a board or production server test.
 
 The [guest ring](../proofs/virtiofs-lookup-reply/README.md) now offers an
 explicit x86-64 regular-file flag policy and handles root `SYNCFS`. The
@@ -43862,10 +43870,11 @@ session. The new session rejected a delayed acknowledgment and read all
 513 written bytes back through the card. The replay checked the root at
 every takeover. It doesn't boot a guest or exercise a production server.
 
-Before the block framing change, Yosys 0.33 mapped the card to 95 RAMB36E1
-blocks, 21,109 flip-flops and an estimated 39,959 logic cells for `xc7`.
-The replay ran on generated RTL, not the mapped card. Clock closure and
-board qualification remain open.
+With the DDR layout and split block headers, Yosys 0.33 mapped the card
+core to 95 RAMB36E1 blocks, 21,130 flip-flops and an estimated 41,228
+logic cells for `xc7`. This excludes the external controller, MACs and
+PCIe endpoint. The replay ran on generated RTL, not the mapped card.
+Clock closure and board qualification remain open.
 
 Both file queues [stage packets in DDR](../gateware/frame/README.md#stage-filesystem-packets-in-ddr).
 The ordinary and priority ports have independent reservations. The BAR

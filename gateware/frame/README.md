@@ -168,8 +168,9 @@ stock `virtio_pci`, `virtio_blk` and `virtiofs` drivers. The test uses
 QEMU 8.2's `x-pci-proxy-dev` twice in one PCI slot. The [endpoint model](linux/endpoint.h)
 provides configuration space, translates BAR accesses, performs the DMA
 transfers requested by the card and routes level interrupts. It does not
-parse descriptors. Verilator runs `virtio_card` from the same LiteX build
-as the fault replay. The [bench](linux/card.cpp) models the DDR data phases
+parse descriptors. Verilator runs the same LiteX card as the fault replay,
+connected to [one shared DDR3 controller](#connect-the-three-ddr-ports).
+The [bench](linux/card.cpp) checks the DDR transfers without driving them
 and connects the two MAC streams to the file-backed storage owners.
 
 Use a disposable Linux x86-64 host with KVM and a single trusted guest.
@@ -188,6 +189,15 @@ release=6.8.0-155-generic
 gateware/frame/linux/check.sh "/boot/vmlinuz-$release" \
     "/lib/modules/$release/kernel/fs/fuse/virtiofs.ko.zst"
 ```
+
+Before starting Linux, the script runs a [contention test](linux/contention.h)
+on the same executable. All three queues stage different 8 KiB inputs
+in the last MiB of DDR. The test resets each function during a pending
+write while the other continues. It also resets both during readback.
+It checks every store against guest RAM and every return against the
+stored bytes. The card must drain before reset completes, send nothing
+to the peer, leave guest memory untouched and accept new work without
+a controller reset. Look for `PASSED shared DDR arbitration`.
 
 The guest has no host disk or network device. It mounts `tidefs` read-write,
 checks a 4 KiB direct block write, flush and readback, and checks `ENOENT`
@@ -345,10 +355,22 @@ packet length cannot move a queue into another queue's space.
 | `fs_ddr_*` | Filesystem ordinary | 256 KiB | 132 KiB |
 | `ddr_*` | Block | 896 KiB | 128 KiB of sector data |
 
-Use three 256-bit LiteDRAM native ports in the card clock domain on a
-shared controller. Return one data event per accepted command, in order,
-on a later clock. The controller must make writes visible to the following
-read pass and allow all three ports to make progress.
+Before finalizing a LiteX SoC, call `card.connect_ddr(soc.sdram.crossbar)`
+once on the [VirtioCard](rtl/virtio.py) instance. The card requests three
+native bidirectional ports in `sys`. The method rejects other address or
+data widths. Don't also drive the native signals from another controller.
+Provide fair service and return one data event per accepted command, in
+order, on a later clock. Make writes visible to the following read pass.
+The card keeps a write word available until demand and reserves space for
+all read returns. A function reset must not reset the crossbar, controller
+or PHY. Coordinate `cold_reset` with the whole memory path.
+
+The [simulation build](rtl/ddr_sim.py) uses the upstream LiteDRAM crossbar,
+controller and `SDRAMPHYModel` with two x16 MT41K128M16 devices in one
+rank. The DDR3-800 model uses a 100 MHz system clock and four phases.
+It has eight banks, 512 MiB of memory and a 256-bit native datapath.
+Use `ddr_sim` only for simulation. Supply your own initialized DDR3 core
+and PHY on a board. This test doesn't cover calibration or timing closure.
 
 ### Stage filesystem packets in DDR
 
