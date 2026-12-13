@@ -15462,6 +15462,11 @@ and the claim is released. Restoring the matching backup permits destroy,
 and the five process-cut recovery cases still pass. This does not test
 physical power loss or concurrent privileged media replacement.
 
+**Taken — snajpagent ba0690, unsupported label features before Pool destroy.**
+Apply the existing label compatibility check to valid discovery copies before
+offline tombstone publication or resumed label zeroing. Keep ordinary destroy
+and exact interrupted recovery working.
+
 **Mounted import label identity.** Before ordinary FUSE mount admission
 can activate labels, it checks that the opened members match the assembled
 Pool, topology, and member roster. The import test checks that a Pool or
