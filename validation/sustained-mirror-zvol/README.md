@@ -849,3 +849,40 @@ remains the evidence for the performance shortfall.
 
 CLI SHA-256: `f5445017ad026346c47572ed9871111afbdc07bdeeaf4e6dc7c632dbd98e9115`.
 Console SHA-256: `d628b3ea308647fdec0552dd787eb5bc284db8170181dda6cfa833c8d01c80c1`.
+
+### Where the volume tail spent its time on `29a174f2f`
+
+In the first matched pair on December 13, 2026, 90.2% of the TideFS
+volume replies came after the last file `fsync`. Subsequent volume calls
+spent 197.593 s in `pwrite` and 64.365 s in `fsync`. Most of the tail was
+in the write call itself, not the following sync. This locates the delay
+at the application boundary; it does not separate owner-lock waits,
+checkpoint work, media I/O, or the cost of staging the next block.
+
+Both two-vCPU KVM guests used Linux `7.0.0-44-generic` and the same
+256 MiB-per-member mirror geometry. The TideFS guest used the signed,
+disconnected-install CLI from `29a174f2fcfb577dea2a078cc314a4da8100ff6d`
+(SHA-256 `0ee37dbea2dc1ed1a1b0a41126b32a388289e6fb49297a760c6c27c41dbd43d6`),
+with the fixture from `d821b1a79` (published as `a1ab8eb62`). Each arm
+ran 12,289 volume and 1,536 file writes with a separate `fsync` after
+each 4 KiB write. After clean export, both fresh guests verified the live
+and saved data and completed the rollback check. This pair is diagnostic,
+not a substitute for the three-pair performance verdict. The kernel is
+the comparator kernel, not the packaged carrier kernel.
+
+| Arm | Volume replies left | Tail (s) | `pwrite` (s) | `fsync` (s) | Other (s) | Through export (writes/s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| OpenZFS | 10,776 | 30.431 | 2.341 | 27.949 | 0.141 | 394.485 |
+| TideFS | 11,084 | 262.104 | 197.593 | 64.365 | 0.146 | 30.545 |
+
+Log SHA-256 (write guest, then fresh reopen guest):
+
+- `zvol-write`: `5dedb5b790679ed0c06cfdf396b31099a2bfe28e938bc47d18c7be895fd0274b`
+- `zvol-reopen`: `e5a1b02d9d50ab4b266e8b7aa1185effd32047f0abedbcdce074bfa2782b45b6`
+- `ublk-write`: `45377c1273c77255093a750c59c53fdc6c9be8ad1bb64751ede5f899fa3c0a32`
+- `ublk-reopen`: `db02a91205c4d346017176400663a8cab5b31d142bcd749e239d5b43088b3bed`
+
+The first setup refused stale comparator library hashes before booting a
+guest. The measured run used the same pinned kernel and OpenZFS tools
+with a freshly hashed runtime-library snapshot; no failed setup is a
+sample. The new fixture measurements do not affect acceptance limits.

@@ -972,11 +972,11 @@ qualification programs. Extend the linked fixtures where a case is missing.
     passed clean recovery and rollback. Median throughput through export
     was 32.062 writes/s against 394.411 on OpenZFS. Even the shortest
     interval from last file sync to last volume sync was 243.852 s.
-    **Taken — session four: measure the mixed mirror's volume tail.**
-    Count acknowledged volume writes and time spent in write and sync after
-    the last file reply. Use the existing two-writer fixture and cold check;
-    keep the measurements separate from the performance verdict. This does
-    not change publication or take over the mirrored overwrite design.
+    The [first timed pair on `29a174f2f`](../validation/sustained-mirror-zvol/README.md#where-the-volume-tail-spent-its-time-on-29a174f2f)
+    reopened exactly on both carriers. TideFS spent 197.593 of 262.104 s
+    after the last file sync in volume `pwrite`, versus 64.365 s in
+    volume `fsync`. Diagnose the mounted write path too; reducing only
+    the separate flush call cannot remove most of this measured tail.
     **Pool publisher:** separate outstanding file work, ordinary publication
     and reuse waits on both sides of that reply. Compare each writer alone
     and together with the same owner, saved views and mirror geometry.
