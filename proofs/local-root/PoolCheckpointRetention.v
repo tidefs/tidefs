@@ -96,8 +96,9 @@ Theorem named_history_survives_partial_or_unselected_checkpoint owner scan detac
   consume_named_history owner scan detached pairs selected = false.
 Proof. now destruct owner, scan, detached, pairs, selected; cbn; intuition discriminate. Qed.
 
-(* In a singleton the ordinary Pool root can select a release cursor before
-   the raw inventory drops the earlier nominations. The cursor holds only
+(* On a mounted singleton or complete mirror the ordinary Pool root can
+   select a release cursor before the raw inventory drops the earlier
+   nominations. The cursor holds only
    object keys; the inventory must still keep all pinned objects. Assume
    pins come from selected immutable graphs, and both selectors preserve
    their predecessors until selection. Staging a cursor is not selection. *)
@@ -128,6 +129,27 @@ Proof.
   rewrite andb_true_r. now apply Ordered.
 Qed.
 
+(* Each member selects its own inventory. The mounted owner first selects
+   the cursor through the ordinary mirrored root path, then protects the
+   exact held graph in both inventory plans. For each member, the old
+   history or the cursor preserves the nomination, even at a split cut. *)
+Theorem detached_pin_mirror_cut_keeps_bytes_and_nominations published left right a b k :
+  pinned k = true -> reachable k = false -> In k a -> In k b ->
+  (left || right = true -> unowned_pin k = true -> published = true) ->
+  In k (retained left hold_for_checkpoint a) /\
+  In k (retained right hold_for_checkpoint b) /\
+  (negb left || successor_cursor published k = true) /\
+  (negb right || successor_cursor published k = true).
+Proof.
+  intros P R A B Ordered. repeat split.
+  - now apply detached_pin_never_omitted.
+  - now apply detached_pin_never_omitted.
+  - apply detached_pin_nomination_survives_the_two_selectors; auto.
+    intros L U. apply Ordered; [now rewrite L|exact U].
+  - apply detached_pin_nomination_survives_the_two_selectors; auto.
+    intros H U. apply Ordered; [now rewrite H, orb_true_r|exact U].
+Qed.
+
 Theorem unrelated_nominated_key_can_retire (history : list Key) k :
   pinned k = false -> reachable k = false -> owned_by_cursor k = false ->
   ~ In k (retained true hold_for_checkpoint history).
@@ -139,6 +161,7 @@ End DetachedCursor.
 
 Print Assumptions detached_pin_never_omitted.
 Print Assumptions detached_pin_nomination_survives_the_two_selectors.
+Print Assumptions detached_pin_mirror_cut_keeps_bytes_and_nominations.
 Print Assumptions unrelated_nominated_key_can_retire.
 
 (* The owner admits the whole scan or keeps all named nomination history.

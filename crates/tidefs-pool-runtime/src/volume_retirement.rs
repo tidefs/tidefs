@@ -201,7 +201,7 @@ pub(super) fn checkpoint(
     let mut permits_file_payload = permits_file_payload;
     match select(
         runtime,
-        caller == CheckpointCaller::Mounted && !named_mirror,
+        caller == CheckpointCaller::Mounted,
         caller == CheckpointCaller::Mounted,
         root_birth_limit,
         None,
@@ -251,7 +251,8 @@ fn select(
     let detached = pins.roots.values().copied()
         .filter(|pin| !protected.volume_roots.contains(&pin.object_key))
         .collect::<Vec<_>>();
-    // Only the mounted singleton drives selected cursors between writes.
+    // Mounted singletons and complete mirrors can drain the existing cursor.
+    // Standalone and offline callers must keep the original nominations.
     if !can_drain_selected_cursor && !detached.is_empty() {
         return Ok(None);
     }
