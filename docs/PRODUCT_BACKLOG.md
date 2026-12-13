@@ -2871,6 +2871,11 @@ publication, and export. Check no member writes on missing and wrong-kind
 targets, and verify a valid destroy on reopen. Filesystem destroy, resize,
 and live-owner behavior are outside this slice.
 
+**Taken — snajpagent bb61, offline dataset creation admission.** Check the
+selected catalog before writable recovery for `filesystem create` and
+`volume create` with explicit members. Keep the exact claim and handles
+through publication and export. Mounted creation and automount are unchanged.
+
 **Offline `pool set` holds the exact Pool claim through close and export.**
 The old setter reported success while another process held the claim. The
 Linux regression now refuses in that case on both a fresh and initialized
