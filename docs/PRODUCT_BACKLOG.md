@@ -582,10 +582,10 @@ evidence that it used combined file preparation.
      [named identity checks](../validation/local-dataset-identity/README.md),
      collision refusal and unrelated native opens after cold reopen. The
      catalog guard and passing both installed boundary cases remain open.
-     Do not treat prevention as recovery of an already affected Pool.
-     **Taken — session six:** test offline reversal on disposable copies
-     after a failed import and specify recovery checks for existing images.
-     The preventive catalog change is separate and available.
+     [Offline reversal on copies](../validation/local-volume-snapshot-identity/README.md#recovery-on-copies-after-a-failed-import)
+     restored access to the affected test images on `1fcd0f3c5`. Recheck
+     with the preventive fix installed. Require collision refusal if the
+     original name is occupied. No automatic rename during import.
   2. **Runtime:** replace the repeated linear ID scan in
      `validate_catalog_root_types` with one complete join. Check duplicate,
      stale, missing and wrong-kind bindings. Compare incremental verification

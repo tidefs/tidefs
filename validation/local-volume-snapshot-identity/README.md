@@ -72,7 +72,7 @@ a new foreground import. They used the same CLI and setup:
 
 | Derived component | Mounted rename | Offline rename |
 | --- | --- | --- |
-| 255 bytes | Reopened, verified both IDs and the volume ID, live bytes, rollback and hole | Same |
+| 255 bytes | Reopened, verified both snapshot IDs and the volume ID, live bytes, rollback and hole | Same |
 | 256 bytes | Live listing retained the snapshot ID, export succeeded, next mount failed | Rename succeeded, next mount failed |
 
 Both failures reported `snapshot authority lineage could not be inspected
@@ -81,3 +81,31 @@ checks snapshot lineage before deciding whether a snapshot belongs to that
 filesystem. A volume rename can therefore prevent **filesystem** access.
 The failed opens establish loss of access, not destruction of payloads.
 Do not skip the lineage check or drop the snapshot to make import succeed.
+
+### Recovery on copies after a failed import
+
+Two more `1fcd0f3c5` fixtures reproduced the 256-byte rename and the
+lineage failure, one per rename mode. After the failed owner exited and
+the mount and attachments were gone, each test set aside the member and
+made two copies. Only one copy at a time occupied the original path.
+Each copy matched the failed member's SHA-256 before use. The original
+hash stayed unchanged throughout.
+
+On all four copies, offline `volume rename` with explicit `--devices`
+changed `renamed2` back to `source`. Nothing changed the tag. Two fresh
+foreground imports each checked the volume ID, both snapshot IDs and
+properties, live data and the adjacent hole. The second import rolled
+back to the long tag on one copy and to `@saved` on the other. Fresh
+ublk reads returned the synced page or zeroes respectively, followed by
+zeroes in the next page. Both results survived another export and import.
+
+This is a test of a single file-backed member with a known, vacant
+original name. It does not qualify repair of other catalog defects or
+authorize changes to the only copy. Rollback here tests retained data
+on disposable copies; it is **not** part of restoring access. Repeat the
+inverse rename on a copy of an affected image with the preventive fix
+installed. Do not silently shorten names or ignore invalid rows on open.
+
+Reversal log SHA-256, mounted-origin then offline-origin:
+`8b51040a25a5694d7d6402ddbd8166cd054eb8c2d6b2980a0f0a619df5d05438`,
+`36ab9a84ded5690b4fbfae4f60661cc7e54fb39d21ef6fc7bdd8c4aaa83ee9d0`.
