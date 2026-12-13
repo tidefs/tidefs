@@ -25,6 +25,11 @@ pub(super) struct PackPin {
     pid: u32,
 }
 impl PackPin {
+    #[cfg(target_os = "linux")]
+    pub(super) fn file(&self) -> &File {
+        &self.candidate.as_ref().expect("live pack pin").file
+    }
+
     pub(super) fn body_frames(&self) -> usize {
         // The seal path supplies the size of the complete object, including
         // its header, before creating any placements that hold this pin.

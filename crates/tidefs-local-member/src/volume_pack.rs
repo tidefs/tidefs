@@ -523,7 +523,7 @@ impl VolumePackPlan {
         }
         // Linked and verified bytes are not permission to change placement.
         #[cfg(target_os = "linux")]
-        self.destination.check_directory_quota()?;
+        self.destination.check_receipt_quota(&receipt.places)?;
         self.done.extend(receipt.places);
         Ok(())
     }

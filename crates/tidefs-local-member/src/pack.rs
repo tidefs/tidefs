@@ -390,6 +390,21 @@ impl PackDirectory {
     }
 
     #[cfg(target_os = "linux")]
+    pub(super) fn check_receipt_quota(&self, places: &[PackedFrame]) -> Result<(), Error> {
+        self.check_directory_quota()?;
+        if let Some(expected) = self.quota {
+            // A receipt covers one pack. Check the charged inode through
+            // its existing pin, not the name or the directory's inheritance.
+            let first = places.first().ok_or(Error::InvalidPack)?;
+            if !self.owns_pin(&first.pin) {
+                return Err(Error::WriterFenced);
+            }
+            expected.check(first.pin.file(), false)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
     pub(super) fn check_directory_owner(&self) -> Result<(), Error> {
         // Every worker pins the marker state it admitted, even when it
         // requested no quota IDs. A new owner requires fresh admission.
