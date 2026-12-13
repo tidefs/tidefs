@@ -5715,6 +5715,7 @@ impl Pool {
     pub fn trial_write_body(&mut self, slot: u8, key: ObjectKey, bytes: &[u8]) -> Result<(u64, u64)> {
         self.trial_body_group()?.ok_or(StoreError::NoSpace)?;
         self.ensure_writable("write detached allocation")?;
+        self.trial_require_free_file_slot(slot)?;
         let birth = self.allocate_placement_receipt_generation()?;
         let sum = self.devices[0].store_mut().trial_write_body(slot, birth, key, bytes)?;
         Ok((birth, sum))

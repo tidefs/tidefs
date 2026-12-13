@@ -122,6 +122,7 @@ pub struct PendingDetachedFileWrite {
     body: DetachedBody,
     write: crate::store::raw_allocation_group::DetachedWrite,
     slot: TransferSlot,
+    arena: ([u8; 16], std::ops::Range<u64>),
 }
 
 #[cfg(target_os = "linux")]
@@ -196,6 +197,15 @@ impl Pool {
         occupied
     }
 
+    pub(super) fn trial_require_free_file_slot(&self, slot: u8) -> Result<()> {
+        let bit = 1_u32.checked_shl(u32::from(slot)).ok_or_else(invalid)?;
+        if self.unavailable_detached_file_slots() & bit != 0 {
+            return Err(crate::store::io_error("write reserved detached slot", &self.config.root_path,
+                std::io::ErrorKind::WouldBlock.into()));
+        }
+        Ok(())
+    }
+
     #[cfg(target_os = "linux")]
     pub fn trial_enable_hosted_detached_writer(&mut self, directory: PathBuf, import_fence: &Arc<fs::File>) -> Result<()> {
         self.trial_check_detached_file_writer()?;
@@ -224,6 +234,7 @@ impl Pool {
         let used = self.unavailable_detached_file_slots();
         let slot = (0_u8..32).find(|&slot| used & (1 << slot) == 0).ok_or(StoreError::NoSpace)?;
         self.trial_verify_allocation_selectors()?;
+        let arena = self.trial_body_group()?.ok_or_else(invalid)?;
         let birth = self.allocate_placement_receipt_generation()?;
         if birth == 0 || birth & DETACHED_FILE_BIRTH != 0 { return Err(invalid()); }
         let body = DetachedBody { slot, birth, len: bytes.len() as u64, key,
@@ -234,15 +245,15 @@ impl Pool {
         let bit = 1 << slot;
         let slots = Arc::clone(&self.detached_file.transfer_slots);
         slots.fetch_or(bit, Ordering::Release);
-        Ok(Some(PendingDetachedFileWrite { body, write, slot: TransferSlot { slots, bit } }))
+        Ok(Some(PendingDetachedFileWrite { body, write, slot: TransferSlot { slots, bit }, arena }))
     }
 
     #[cfg(target_os = "linux")]
     pub fn trial_collect_detached_file_write(&mut self, mut pending: PendingDetachedFileWrite, keep: bool)
         -> Result<Option<PendingDetachedFileWrite>>
     {
-        self.trial_body_group()?.ok_or_else(invalid)?;
-        if self.canonical_root_selection_uncertain || self.detached_file.completed_write.is_some()
+        if self.trial_body_group()?.as_ref() != Some(&pending.arena)
+            || self.canonical_root_selection_uncertain || self.detached_file.completed_write.is_some()
             || !Arc::ptr_eq(&self.detached_file.transfer_slots, &pending.slot.slots)
             || self.detached_file.transfer_slots.load(Ordering::Acquire) != pending.slot.bit
             || self.occupied_detached_file_slots() & (1 << pending.body.slot) != 0
