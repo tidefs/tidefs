@@ -23659,6 +23659,11 @@ sources returned their grants. This validates the fixed-slot handoff in
 this fixture, not latency isolation, a package release, or parity. No
 runtime changes landed.
 
+**Taken — Pool cache delivery:** trace the first uncached read after restored
+quorum in the experimental zero-slot fixture. Keep application retries off.
+Distinguish witness, pair lookup and peer receive from publication; leave
+the separate successor-writer diagnosis to its owner.
+
 **Verified — a promoted voter refuses a changed experimental peer RAM limit.**
 On `tidefs/tidefs@4583e1cd6`, the promoted voter refused a zero-to-one or
 one-to-zero slot change on its existing journal. The journal files and
