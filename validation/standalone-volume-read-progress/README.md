@@ -45,6 +45,10 @@ for a read across the 1 MiB leaf boundary. This holds the second allocation's
 receipt. Add `--require-overlap` for the candidate. The fallback check damages
 that receipt, then damages the second allocation outside the returned slice.
 
+Replace `--cross-leaf-receipt` with `--same-leaf-receipt` to test two
+allocations within one leaf. The reply must include the zero block between
+them. The second receipt and allocation get the same damage checks.
+
 The hold establishes sibling progress, not speed. It does not cover
 writes during the hold or mounted and clustered carriers.
 
