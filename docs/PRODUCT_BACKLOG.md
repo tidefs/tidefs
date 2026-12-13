@@ -19335,6 +19335,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, keep interleaved inode demand under pressure.**
+Check the single reuse hint when strict metadata reads alternate between
+refused records. Test bounded history and local replacement with a quiet
+sibling, without changing clean-record or funding requirements.
+
 **Alternating reads can reclaim cold sibling space under Pool pressure.**
 The [mounted pressure check](../validation/mounted-ram-admission/README.md)
 saw 36 further refusals for two files on `tidefs/tidefs@5cfbe8435`.
