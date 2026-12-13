@@ -1812,6 +1812,16 @@ fn open_admitted_members(
     Ok(devices)
 }
 
+/// Verify selected member ranges before returning a live owner receipt for an
+/// explicit roster. The owner performs no I/O on these read-only handles.
+#[cfg(target_os = "linux")]
+pub fn verify_import_member_ranges(tree: &DeviceType) -> Result<(), ImportError> {
+    if tree.leaf_count() < 2 {
+        return Ok(());
+    }
+    open_admitted_members(tree, &BTreeMap::new(), true).map(drop)
+}
+
 /// Compare full member ranges, not just label slots or their device numbers.
 #[cfg(target_os = "linux")]
 fn verify_disjoint_member_ranges(devices: &mut [DeviceHandle]) -> Result<(), ImportError> {

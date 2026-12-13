@@ -1147,14 +1147,16 @@ fn handle_pool_import(
             "pool import requires every supplied device to be a selected Pool member",
         );
     }
-    super::live_owner::route_reachable_owner_for_uuid_with_format_and_args(
-        "pool",
-        "import",
-        &pool_name,
-        config.pool_uuid,
-        json,
-        owner_args,
-    );
+    if super::live_owner::reachable_owner_for_uuid(&pool_name, config.pool_uuid) {
+        // The live owner does not open the requester's paths. Check the
+        // same physical-range rule here before it can return a receipt.
+        #[cfg(target_os = "linux")]
+        tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
+            .unwrap_or_else(|error| exit_pool_import_error(&pool_name, json, &error.to_string()));
+        super::live_owner::route_imported_with_format_and_args(
+            "pool", "import", &pool_name, config.pool_uuid, json, owner_args,
+        );
+    }
 
     let launch = || -> Result<(u32, Option<PathBuf>), String> {
         let mut mount = super::auto_mount::AutoMount::prepare_import(mountpoint.as_deref(), config.pool_uuid, !no_mount)?;
