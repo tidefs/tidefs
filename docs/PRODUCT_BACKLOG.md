@@ -1344,6 +1344,12 @@ flush on the preceding write would have even less time once the journal
 writes arrive. See the [submission intervals](../validation/mirrored-block-xfstests/README.md#before-the-ordered-journal-commit).
 Keep the existing recovery and ordering rules; this was not a timing pass.
 
+**Taken — session 926a, coalesce a repeated slice of one named pack.**
+Check on the live raw singleton ublk owner that two surviving references
+to the same packed slice do not prevent trimming the pack. Keep the existing
+read verification, selected-root retirement rules and cold snapshot checks.
+No format, new carrier, scheduler or foreground durability change.
+
 **A failed seal leaves no named staging pack.**
 The raw singleton ublk owner seals, syncs and verifies a new unnamed
 inode before linking it. The [Linux fixture](../validation/pack-power/README.md#seal-before-creating-the-staging-name)
