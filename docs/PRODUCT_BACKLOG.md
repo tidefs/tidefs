@@ -9137,12 +9137,17 @@ automatically created directory has not been synced on its parent, a fresh
 read-only import after owner loss can fail trying to recreate that directory.
 The recovery comparison above seeded and synced the mount directory first.
 
-**Taken — snajpagent, durable named FUSE mount directory:** make live
-`filesystem create` with automatic mounting preserve the parent namespace
-needed by a subsequent read-only import. Kill the owner immediately after
-successful create, without a separate parent sync; a fresh read-only import
-must mount the named dataset without modifying media. Preserve refusal for
-nonempty mountpoints and leave explicit `--no-mount` untouched.
+**Named FUSE mounts recover read-only after owner loss.** Live `filesystem
+create` checks the automatic mount path and syncs its parent namespace before
+selecting the child in the catalog. A failed barrier stops the create before
+catalog mutation. The Linux operator test killed the owner immediately after
+successful create, without a separate parent sync, and remounted both `data`
+and `root/data` in independent read-only imports. Each refused writes with
+`EROFS` and left the member byte-for-byte unchanged. The old build failed trying
+to recreate the lost directory under the read-only root. The existing named
+lifecycle test still verifies nonempty-path refusal and `--no-mount`. This
+covers new live automatic creates, not repair of older missing directories or
+physical power loss.
 
 **Sparse growth from zero in mounted FUSE writeback:** preparation charges
 only touched chunks. On Linux root fsync finished during the held empty
