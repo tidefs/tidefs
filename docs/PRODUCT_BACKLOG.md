@@ -1585,6 +1585,12 @@ also refused retirement without unlinking at 135,121 bytes. Both cases
 recovered exact live and snapshot volumes. The fast replacement limit
 and foreground durability rules did not change.
 
+**Taken — session 926a, recover a late local-pack coalescing reply.**
+Hold an actual raw singleton ublk coalescing publication past its control
+request deadline. Check whether the same attachment can report the exact
+former pack keys without reexecuting the completed move. Keep scope to
+this control reply; no scheduler, format, or authority change.
+
 **Raw volume payload keys no longer exhaust the live pack retirement scan.**
 The raw singleton ublk owner retired an unused pack beside 1,056 unrelated
 raw allocations. The [live and cold test](../validation/pack-power/README.md#retire-a-pack-beside-many-raw-volume-allocations)
