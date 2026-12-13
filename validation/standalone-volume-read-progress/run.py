@@ -460,7 +460,7 @@ def check_warmed_mapping(member, disk, at, leaf, pair_boundary=None, full_hole=N
         print('warm populated and sparse reads refused damaged map; restored bytes exact', flush=True)
 
 
-def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor, mapped_padding, bottom_flush_width, short_map_occupied, first_follower_during_sync, pair_refused_reads):
+def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_receipt, hold_map, hold_leaf, offset, write_sibling, exhaust_while_pinned, resume_at, zeroout, flush_primary, fault_flush_map, flush_pair, cold_receipts, edit_primary, edit_map_level, pair_mirror, pair_boundary, pending_read, hold_edit_copy, unseeded_primary, first_pair, hold_pair_encoding, hold_pair_map, pair_map_level, pair_map_split, hold_edit_decode, hold_read_decode, hold_payload_assembly, hold_serial_pack, short_flush_map, wide_flush_map, expected_generations, pack_during_sync, encode_during_sync, overflow_during_sync, serial_credit, credit_miss_pack, late_serial, pair_in_flight, early_follower, expired_turn, packed_pair_owner, staged_receipt, cross_leaf_receipt, same_leaf_receipt, interior_read, cross_leaf_map, absent_neighbor, mapped_padding, bottom_flush_width, short_map_occupied, first_follower_during_sync, pair_refused_reads, pair_refused_leader):
     if os.geteuid() != 0:
         raise ValueError("run as root in a disposable Linux guest")
     if not Path("/dev/ublk-control").is_char_device():
@@ -865,7 +865,8 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             del probed_env['TIDEFS_TEST_STALL_READ']  # Hold the clean member sync, not a read.
             sync_arm, sync_held, sync_gate = arm, held, gate
             if hold_pair_map:
-                allocation, _ = allocation_positions(image, payload('primary'))
+                kept_side = 'sibling' if pair_refused_leader else 'primary'
+                allocation, _ = allocation_positions(image, payload(kept_side))
                 node, _ = map_positions(image, allocation, pair_map_level, bottom=True)
                 node_offset = row / 'pair-map-offset'
                 node_offset.write_text(str(node))
@@ -878,10 +879,20 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                                   TIDEFS_TEST_STALL_MANIFEST='volume-map',
                                   TIDEFS_TEST_STALL_MAP_OFFSET=str(node_offset))
                 if pair_refused_reads:
-                    follower_allocation, _ = allocation_positions(image, payload('sibling'))
-                    follower_node, _ = map_positions(image, follower_allocation, pair_map_level, bottom=True)
-                    read_log = row / 'leader-map-reads'
+                    damaged_side = 'primary' if pair_refused_leader else 'sibling'
+                    damaged_allocation, _ = allocation_positions(image, payload(damaged_side))
+                    damaged_node, _ = map_positions(image, damaged_allocation, pair_map_level, bottom=True)
+                    damage_at = damaged_node + 14
+                    read_log = row / 'healthy-map-reads'
                     probed_env['TIDEFS_TEST_VOLUME_NODE_READS'] = str(read_log)
+
+                    def damage_pair_map():
+                        with Path(member).open('r+b', buffering=0) as backing:
+                            original = os.pread(backing.fileno(), 1, damage_at)
+                            assert len(original) == 1
+                            assert os.pwrite(backing.fileno(), bytes([original[0] ^ 1]), damage_at) == 1
+                            os.fsync(backing.fileno())
+                            return original
                 if pair_mirror:
                     # The receipt can direct the guarded read to either copy.
                     peer_allocation, _ = allocation_positions(images[1], payload('primary'))
@@ -920,12 +931,13 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
             # Warm the writable import's receipt reservation before making the pair.
             direct_write(devices['guard'], payload('guard'))
             mode = 'flush-fenced' if fault else 'flush'
-            first = start_actor('primary', devices['primary'], 1, mode=mode)
+            first = start_actor('primary', devices['primary'], 1,
+                                mode='flush-fault' if pair_refused_leader else mode)
             if pair_map_split:
                 direct_write(devices['primary'], payload('primary-right-overwrite')[:BLOCK],
                              pair_map_split, sync=False)
             second = start_actor('sibling', devices['sibling'], 1,
-                                 mode='flush-fault' if pair_refused_reads else mode)
+                                 mode='flush-fault' if pair_refused_reads and not pair_refused_leader else mode)
             if wide_offsets or overflow_during_sync or pair_in_flight:
                 serial = start_actor('serial', devices['serial'], 1, mode='flush')
                 for at in wide_offsets:
@@ -1008,6 +1020,9 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                     print('follower packing ' + ('overlapped the held sync' if early else 'waited'), flush=True)
             if hold_pair_encoding:
                 (encoding / 'arm').touch(exist_ok=False)
+            if pair_refused_leader:
+                # The leader's map is read first. Damage it after staging, before either read.
+                original = damage_pair_map()
             if hold_pair_map:
                 arm.touch(exist_ok=False)
             os.write(sync_gate, b'g')
@@ -1097,20 +1112,14 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 deadline = time.monotonic() + 5
                 while not held.exists() and time.monotonic() < deadline:
                     time.sleep(.01)
-                assert held.exists(), 'pair did not read the exact primary map'
+                assert held.exists(), 'pair did not read the exact requested map'
                 blocker = start_actor('guard', devices['guard'], 1, mode='flush-clean')
                 start(blocker)
                 overlap = bool(select([blocker.stdout], [], [], 1.5)[0])
                 assert not select([first.stdout, second.stdout], [], [], 0)[0], 'pair replied before map release'
                 assert [max(pool_root_generations(path)) for path in images] == before, 'pair selected before map release'
-                if pair_refused_reads:
-                    # Both edits are staged. Damage just the follower's committed map.
-                    damage_at = follower_node + 14
-                    with Path(member).open('r+b', buffering=0) as backing:
-                        original = os.pread(backing.fileno(), 1, damage_at)
-                        assert len(original) == 1
-                        assert os.pwrite(backing.fileno(), bytes([original[0] ^ 1]), damage_at) == 1
-                        os.fsync(backing.fileno())
+                if pair_refused_reads and not pair_refused_leader:
+                    original = damage_pair_map()
                 if overlap:
                     synced(blocker)
                 os.write(gate, b'g')
@@ -1144,20 +1153,22 @@ def run(cli, scratch, require_overlap, primary_blocks, hold_receipt, check_recei
                 finally:
                     os.close(fd)
             if pair_refused_reads:
-                synced(first)
-                assert select([second.stdout], [], [], 15)[0]
-                assert second.stdout.readline() == b'refused\n', 'follower did not independently return EIO'
-                assert max(pool_root_generations(image)) == before[0] + 1, 'only the leader may select before retry'
+                healthy, damaged = (second, first) if pair_refused_leader else (first, second)
+                role = 'follower' if pair_refused_leader else 'leader'
+                synced(healthy)
+                assert select([damaged.stdout], [], [], 15)[0]
+                assert damaged.stdout.readline() == b'refused\n', 'damaged request did not independently return EIO'
+                assert max(pool_root_generations(image)) == before[0] + 1, 'only the healthy side may select before retry'
                 reads = read_log.read_bytes()
                 assert reads == b'r' * pair_refused_reads, reads
-                print(f'clean pair refusal published only the leader; exact leader map reads: {len(reads)}', flush=True)
+                print(f'clean pair refusal published only the {role}; exact {role} map reads: {len(reads)}', flush=True)
                 with Path(member).open('r+b', buffering=0) as backing:
                     assert os.pwrite(backing.fileno(), original, damage_at) == 1
                     os.fsync(backing.fileno())
-                second.stdin.write(b'g')
-                second.stdin.flush()
-                synced(second)
-                print('repaired follower retried on its original descriptor', flush=True)
+                damaged.stdin.write(b'g')
+                damaged.stdin.flush()
+                synced(damaged)
+                print('repaired request retried on its original descriptor', flush=True)
             elif fault:
                 for actor in (first, second):
                     assert select([actor.stdout], [], [], 15)[0]
@@ -1886,7 +1897,9 @@ if __name__ == "__main__":
         parser.add_argument('--hold-pair-map', action='store_true',
                             help='hold the exact primary map during a populated FLUSH pair')
         parser.add_argument('--pair-refused-reads', type=int, choices=(1, 2),
-                            help='damage the follower and count exact leader map reads before retry')
+                            help='count exact healthy-side map reads after clean pair refusal')
+        parser.add_argument('--pair-refused-leader', action='store_true',
+                            help='damage the leader instead and count follower map reads')
         parser.add_argument('--pair-map-level', type=int, choices=(1, 2, 3, 4), default=0,
                             help='seed the pair with two to five map levels; a map hold targets the bottom node')
         parser.add_argument('--pair-map-split', choices=PAIR_BOUNDARIES,
@@ -1907,6 +1920,8 @@ if __name__ == "__main__":
         if args.hold_pair_map and (args.flush_pair != 'success' or args.first_flush_pair
                                    or args.hold_pair_encoding):
             parser.error('--hold-pair-map needs a populated --flush-pair success without an encoder hold')
+        if args.pair_refused_leader and not args.pair_refused_reads:
+            parser.error('--pair-refused-leader needs --pair-refused-reads')
         if args.pair_refused_reads and (not args.hold_pair_map or not args.require_overlap
                                        or args.pair_map_split or args.pair_mirror or args.pair_map_level):
             parser.error('--pair-refused-reads needs a flat singleton --hold-pair-map --require-overlap')
@@ -2126,4 +2141,4 @@ if __name__ == "__main__":
             args.first_flush_pair, args.hold_pair_encoding, args.hold_pair_map, args.pair_map_level,
             PAIR_BOUNDARIES.get(args.pair_map_split), args.hold_edit_decode, args.hold_read_decode, args.hold_payload_assembly,
             args.hold_serial_pack, args.short_flush_map, args.wide_flush_map, args.expect_generations, args.pack_during_sync, args.encode_during_sync,
-            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor, args.mapped_padding, args.bottom_flush_width, args.short_map_occupied, args.first_follower_during_sync, args.pair_refused_reads)
+            args.overflow_during_sync, args.serial_credit, args.credit_miss_pack, args.late_serial, args.pair_in_flight, args.early_follower, args.expired_turn, args.packed_pair_owner, args.staged_receipt, args.cross_leaf_receipt, args.same_leaf_receipt, args.interior_read, args.cross_leaf_map, args.absent_neighbor, args.mapped_padding, args.bottom_flush_width, args.short_map_occupied, args.first_follower_during_sync, args.pair_refused_reads, args.pair_refused_leader)
