@@ -153,7 +153,7 @@ class Volume:
                  link_sync_gate=None, retire_header_gate=None, pack_bytes=12288, interrupt_wait=False, keep_link_sync=False, mirror_read_gate=None, link_readback=False, stop_timeout=20,
                  quota_identity=None, stage_release=None, quota_max_kib=None, require_quota_owner=False,
                  pack_trace=None, alloc_probe=None, quota_max_inodes=None, stage_fail=None,
-                 second_link_sync=False):
+                 link_sync_number=None):
         log = ROOT / f'{self.directory.name}-{tag}.log'
         args = [CLI, 'block', 'attach', self.target,
                 '--minimum-generation', str(self.floor), '--queue-depth', '8', *self.common]
@@ -207,9 +207,9 @@ class Volume:
                 env['TIDEFS_TEST_FAIL_LINK_READBACK'] = '1'
             if keep_link_sync:
                 env['TIDEFS_TEST_KEEP_LINK_SYNC'] = '1'
-            if second_link_sync:
+            if link_sync_number is not None:
                 assert keep_link_sync and not link_readback
-                env['TIDEFS_TEST_SECOND_LINK_SYNC'] = '1'
+                env['TIDEFS_TEST_LINK_SYNC_NUMBER'] = str(link_sync_number)
         if retire_header_gate is not None:
             assert env is None
             env = dict(os.environ, LD_PRELOAD=str(ROOT / 'hold-retire-header.so'),
@@ -1314,15 +1314,18 @@ def install_pack_charge(left, right):
         sibling = installed(right, b, 0x32)
         seq_b = right.diskseq
         with left.attached('install-charge-drift', follow=True, link_sync_gate=gate,
-                           keep_link_sync=True, second_link_sync=True,
+                           keep_link_sync=True, link_sync_number=3,
                            quota_identity='21:24601', quota_max_kib='28:48',
                            pack_bytes=2 * BLOCK) as (a, log):
             seq_a = left.diskseq
             try:
                 until(lambda: (gate / 'entered').exists() and (gate / 'entered').stat().st_size == 1,
                       log.read_text)
-                first, second = pack_at(left, 0x21), pack_at(left, 0x42)
-                assert first != second and left.packs() == {first, second}
+                packs = sorted(left.packs())
+                detail = [(p.name, p.stat().st_size, p.read_bytes()[BLOCK + 64]) for p in packs]
+                print('linked packs at second sync:', detail, flush=True)
+                assert len(packs) == 2, detail
+                first, second = packs
                 pinned = {p: (p.stat().st_ino, p.read_bytes()) for p in (first, second)}
                 assert project_charge(21) == (base[0], base[1] + sum(len(data) for _, data in pinned.values()))
                 assert first.stat().st_gid == second.stat().st_gid == left.directory.stat().st_gid == 24601

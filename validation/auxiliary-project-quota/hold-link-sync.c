@@ -51,8 +51,8 @@ int fsync(int fd)
     ssize_t n = readlink(proc, path, sizeof path);
     if (n < 0 || (size_t)n != strlen(dir) || memcmp(path, dir, (size_t)n))
         return sync(fd);
-    if (getenv("TIDEFS_TEST_SECOND_LINK_SYNC") && ++directory_syncs != 2)
-        return sync(fd);
+    const char *selected = getenv("TIDEFS_TEST_LINK_SYNC_NUMBER");
+    if (selected && ++directory_syncs != (unsigned)strtoul(selected, NULL, 10)) return sync(fd);
     if (snprintf(entered, sizeof entered, "%s/entered", gate) >= (int)sizeof entered ||
         snprintf(release, sizeof release, "%s/release", gate) >= (int)sizeof release) _exit(81);
     int event = open(entered, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL, 0600);
