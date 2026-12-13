@@ -41845,19 +41845,27 @@ controller that can cut power to both the test machine and the device.
 
 ### M6: present virtio-fs and virtio-blk from a LiteX storage card
 
-**Taken — FPGA gateware maintainer: stage block payloads in external DDR.**
-Connect the card's block path to a LiteDRAM native port in `gateware`.
-Check ownership and draining in `proofs`. Exercise guest writes, reads,
-stalls, corruption, and reset through the BAR replay. Keep the memory
-controller and PHY outside TideFS. Don't treat staging as a stable write.
+**Taken — FPGA gateware maintainer: carry block I/O across a 10 GbE MAC boundary.**
+Replace direct storage signals on the LiteX card with frame streams and a
+file-backed test peer. Bind requests, payloads, and replies to the active
+attachment and operation. Check damage, loss, reordering, and stale replies
+through the BAR replay. Keep the MAC, PHY, and PCIe endpoint outside TideFS.
+
+The [block DDR path](../gateware/frame/README.md#stage-block-payloads-in-ddr)
+passed the file-backed BAR replay on generated RTL. Damaged readback
+prevented a storage write and left guest read data untouched. Reset waited
+for a late return. The standalone 128 KiB case took 81,223 clocks with
+stalls and two hash passes. Yosys mapped the front end with DDR staging
+to 29 RAMB36E1 blocks, 7,588 flip-flops, and an estimated 15,534 logic
+cells for `xc7`. These are synthesis estimates, not timing or board results.
 
 The [block service](../gateware/frame/README.md#execute-a-block-request)
 replayed against a file-backed TideFS member on generated RTL and mapped
 7-series logic. Both writes survived reopen, including the write without
 negotiated flush. Short reads and unconfirmed writes returned errors.
-The front end with block service mapped to 4,640 flip-flops, 84 RAM64M
-cells, and an estimated 9,904 logic cells. The replay still supplies the
-filesystem replies and connects neither DDR nor a storage peer.
+Before DDR staging, the front end with block service mapped to 4,640
+flip-flops, 84 RAM64M cells, and an estimated 9,904 logic cells. The BAR
+replay still supplies filesystem replies and uses no network storage.
 
 The [dual-function BAR replay](../gateware/frame/README.md#connect-the-virtio-functions)
 passed on source and mapped 7-series logic. The filesystem priority queue

@@ -176,15 +176,15 @@ on a clock edge with both `valid` and `ready` asserted.
 1. Accept `vol_command_id`, `vol_op` (0 read, 1 write, 2 flush),
    `vol_sector` in 512-byte units, and `vol_length` in bytes. Reserve
    storage for the whole operation before accepting it.
-2. For a write, accept the low `vol_sink_size` bytes of `vol_sink_data`
-   through `vol_sink_last`. Beats can be short at descriptor boundaries.
+2. For a write, accept 16-byte beats of `vol_sink_data` through
+   `vol_sink_last`. The card packs short guest spans before storage.
 3. Return `vol_result_id`, `vol_result_ok`, `vol_result_bytes`, and
    `vol_result_stable`. The card discards stale IDs. A successful result
    must cover the exact command length. Writes and flushes also require
    a stable receipt. A write error doesn't prove the write didn't commit.
-4. For a successful read, keep the full checked result available until
-   consumed. Supply the low `vol_source_size` bytes of `vol_source_data`
-   on each handshake. Don't release the buffer on a stall.
+4. For a successful read, supply exactly `vol_length` bytes in 16-byte
+   beats of `vol_source_data`, low byte first. Hold the beat on a stall.
+   The card checks its DDR copy before offering the read to the guest.
 
 On `vol_cancel`, stop delivery and drain the reserved operation. Assert
 `vol_storage_idle` only when no old operation can use the attachment or
@@ -199,6 +199,34 @@ Run `gateware/frame/rtl/check-queue.sh` from the repository root. The
 It also tests split buffers, short reads, stale completions, missing
 stability, and a write without negotiated flush. This checks the storage
 interface, not the provenance of a remote receipt or power-loss recovery.
+
+### Stage block payloads in DDR
+
+Connect `ddr_*` to a 256-bit LiteDRAM native port in the card clock
+domain. Reserve one exclusive 128 KiB extent. Set `ddr_extent` to the
+upper 12 bits of its 24-bit **word** address. Keep the reservation until
+reset completes. Neither a sector number nor a guest address selects the
+extent. Return one data event per accepted command, in order, on a later
+clock. The controller must make writes visible to the following read pass.
+
+[PayloadStore](rtl/payload.py) sends guest writes and storage reads
+through that extent. It hashes each 4 KiB page before storage in DDR,
+then captures the entire DDR return burst in block RAM. It hashes the
+captured bytes again. The last partial page gets zero padding at the hash
+input only. This is a check on a temporary copy of raw sectors, not a
+canonical frame check or evidence of durability.
+
+The card releases the captured copy only if all pages match. A mismatch
+returns an I/O error without issuing a storage write or changing guest
+read data. Cancellation stops delivery but drains outstanding memory
+traffic. A missing return prevents reuse. Reset the whole memory path
+before asserting `cold_reset` if a transfer can no longer retire.
+
+`check-queue.sh` also runs the [extent test](rtl/payload_tb.sv). It
+checks a full 128 KiB payload, a partial last page, a damaged last word,
+and cancellation with either a stalled command or an outstanding write.
+The [control proofs](../../proofs/guest-queue/README.md#block-payload-staging)
+check the native port and storage handshakes separately.
 
 ### Own a guest split ring
 

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
+design -save source
+prep -flatten -top payload_step
+check -assert
+sat -verify -seq 2 -set-at 1 cold_reset 1 -prove-skip 1 -prove invariant 1 -prove transition 1
+sat -verify -seq 2 -set-at 1 invariant 1 -prove-skip 1 -prove invariant 1 -prove transition 1
+design -load source
+prep -flatten -top volume_step
+check -assert
+sat -verify -seq 2 -set-at 1 cold_reset 1 -prove-skip 1 -prove invariant 1 -prove transition 1
+sat -verify -seq 2 -set-at 1 invariant 1 -prove-skip 1 -prove invariant 1 -prove transition 1

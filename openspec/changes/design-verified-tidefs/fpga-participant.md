@@ -56,6 +56,37 @@ and remote commit latency can each limit throughput; bound in-flight work
 rather than assuming more DDR removes either limit. The software participant
 must remain usable without a card or a change to the durable format.
 
+### Stage a block payload before release
+
+At `149b51cbc` the storage test holds a whole read result on behalf of
+the card. Give the card its own 128 KiB staging extent in external DDR.
+A raw sector stream isn't a canonical frame. Use the fixed 4 KiB BLAKE3
+engine to fingerprint each page locally, padding the last page with zeros
+for hashing only. Keep the digests on chip. They check a volatile copy,
+not the peer's identity, the durable format, or a storage receipt.
+
+Pack incoming bytes into 32-byte words regardless of guest descriptor
+boundaries. Hold a word from command offer through write demand. Reserve
+one on-chip return bank for the **whole** operation, not one bank per
+queued request. After all DDR writes retire, read the extent into that
+bank. Compare each page with its input digest. Release only this frozen
+copy, and only after all pages pass. Rechecking one page at a time during
+release would let a bad final page change the start of a guest buffer.
+A second DDR fetch after checking would trust bytes that nobody checked.
+
+Delay the external write command until the guest data passes. For reads,
+wait for the matched storage result and check all returned bytes before
+offering success to the block queue. No data crosses this path for flush
+or identity. Cancellation suppresses release but cannot withdraw a native
+command or discard its debt. Preserve the extent through the final return.
+
+The return bank costs 128 KiB of block RAM. One lane serializes memory,
+two hash passes, and consumer stalls. Don't replicate that cost per slot.
+Measure resource use and exercise maximum length, split spans, corrupt
+returns, backpressure, and reset with a late return. Compare reopened
+member bytes and guest completions with the direct storage replay. Reject
+any early payload, storage mutation on failed staging, or cross-reset use.
+
 ### Execute a stable block operation
 
 At `de6092afc` the card replay can complete a flush without contacting

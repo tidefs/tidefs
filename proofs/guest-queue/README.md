@@ -193,3 +193,21 @@ The model takes the parsed header, lengths, and storage result as inputs.
 It doesn't prove the validity of the attachment, the contents of the read
 stream, or the storage receipt. The [file-backed replay](../../gateware/frame/README.md#execute-a-block-request)
 checks the wiring and compares reopened bytes with the guest writes.
+
+### Block payload staging
+
+`card.sh` runs [Payload.ys](Payload.ys) on the generated LiteX controls.
+[Payload.sv](Payload.sv) checks two reset and induction pairs:
+
+- `payload_step` tracks accepted commands and data events, the page
+  cursor, and digest decisions. The port retains each write offer until
+  acceptance and drains the current memory phase on cancellation. It
+  cannot report a checked extent until the last page matches.
+- `volume_step` checks routing. The storage write offer and guest read
+  result both require a verified extent. A failed check releases the bank
+  only with the error result or on cancellation.
+
+These checks assume the queue and attachment obey the lengths, that the
+operation stays fixed, and that data events and hash verdicts are truthful.
+They don't prove data contents or progress. The [DDR replay](../../gateware/frame/README.md#stage-block-payloads-in-ddr)
+compares the transferred bytes and injects faults at the native port.

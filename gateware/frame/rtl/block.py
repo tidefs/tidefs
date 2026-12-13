@@ -4,6 +4,8 @@
 from litex.gen import LiteXModule
 from migen import C, Cat, If, Mux, Signal
 
+from payload import PayloadStore
+
 
 READ, WRITE, FLUSH, ID, IO_ERROR, UNSUPPORTED = range(6)
 
@@ -128,3 +130,109 @@ class BlockService(LiteXModule):
             self.sector.eq(plan.sector), serial.eq(self.serial)
         ).Elif(ctrl.output_valid & ctrl.output_ready & (ctrl.op == ID),
             serial.eq(serial >> Cat(C(0, 3), q.output_size)))
+
+
+class VolumeControl(LiteXModule):
+    """Route a single reserved operation through its DDR integrity check."""
+
+    def __init__(self):
+        self.cold_reset, self.cancel, self.op, self.phase = Signal(), Signal(), Signal(3), Signal(4)
+        self.request, self.word_last, self.start_ready = Signal(), Signal(), Signal()
+        self.verified, self.damaged, self.source_last = Signal(), Signal(), Signal()
+        self.offer_ready, self.sent, self.response, self.matched = (Signal() for _ in range(4))
+        self.read_ok, self.accept_result = Signal(), Signal()
+        self.idle, self.admit, self.start, self.write_input, self.read_input = (Signal() for _ in range(5))
+        self.offer, self.transmit, self.receive, self.pass_result = (Signal() for _ in range(4))
+        self.local_result, self.local_ok, self.deliver, self.release_bank = (Signal() for _ in range(4))
+        idle, write, test, issue, send, wait, read, check, data = range(9)
+        phase = self.phase
+        live = ~self.cold_reset & ~self.cancel
+        ok = self.verified & ~self.damaged
+        writing = self.op == WRITE
+        admit_write = self.admit & self.request & writing
+        result = self.receive & self.response & self.matched
+        fetch = result & (self.op == READ) & self.read_ok
+        reject = ((phase == check) | (phase == test)) & self.damaged
+        self.comb += [
+            self.idle.eq(phase == idle), self.admit.eq(live & self.idle & self.start_ready),
+            self.start.eq(admit_write | fetch), self.write_input.eq(live & (phase == write)),
+            self.read_input.eq(live & (phase == read)),
+            self.offer.eq(live & (phase == issue) & (~writing | ok)),
+            self.transmit.eq(live & (phase == send) & ok),
+            self.receive.eq(live & (phase == wait) & self.accept_result & self.start_ready),
+            self.pass_result.eq(result & ~fetch),
+            self.local_ok.eq(live & (phase == check) & ok),
+            self.local_result.eq(self.local_ok | (live & reject)),
+            self.deliver.eq(live & (phase == data) & ok),
+            self.release_bank.eq((self.transmit & self.sent) | (self.deliver & self.source_last) |
+                                 (live & reject & self.accept_result)),
+        ]
+        self.sync += If(~live, phase.eq(idle))\
+            .Elif(self.admit & self.request, phase.eq(Mux(writing, write, issue)))\
+            .Elif(self.write_input & self.word_last, phase.eq(test))\
+            .Elif((phase == test) & ok, phase.eq(issue))\
+            .Elif(self.offer & self.offer_ready, phase.eq(Mux(writing, send, wait)))\
+            .Elif(self.transmit & self.sent, phase.eq(wait))\
+            .Elif(result, phase.eq(Mux(fetch, read, idle)))\
+            .Elif(self.read_input & self.word_last, phase.eq(check))\
+            .Elif(self.local_result & self.accept_result, phase.eq(Mux(self.local_ok, data, idle)))\
+            .Elif(self.deliver & self.source_last, phase.eq(idle))
+
+
+class StagedVolume(LiteXModule):
+    """The storage attachment exchanges full 16-byte beats, not guest spans."""
+
+    def __init__(self, service):
+        ctrl = service.control
+        self.route = route = VolumeControl()
+        self.store = store = PayloadStore()
+        self.storage_idle, self.command_ready = Signal(), Signal()
+        self.sink_valid, self.sink_ready, self.sink_last = Signal(), Signal(), Signal()
+        self.sink_data = Signal(128)
+        self.result_valid, self.result_id, self.result_ok = Signal(), Signal(64), Signal()
+        self.result_stable, self.result_bytes = Signal(), Signal(18)
+        self.source_valid, self.source_ready, self.source_data = Signal(), Signal(), Signal(128)
+        # A storage transfer is always sector sized, so the final beat is
+        # full. Guest beats are variable sized and can cross DDR words.
+        left = Signal(14)
+        incoming = self.source_valid & self.source_ready
+        outgoing = self.sink_valid & self.sink_ready
+        self.sync += If(route.start,
+            left.eq(ctrl.length[4:])
+        ).Elif(incoming | outgoing, left.eq(left - 1))
+        self.comb += [
+            route.cold_reset.eq(ctrl.cold_reset), route.cancel.eq(ctrl.cancel),
+            route.op.eq(ctrl.op), route.request.eq(ctrl.command_valid),
+            ctrl.command_ready.eq(route.admit),
+            ctrl.storage_idle.eq(self.storage_idle & route.idle & store.idle),
+            route.offer_ready.eq(self.command_ready), route.sent.eq(outgoing & self.sink_last),
+            route.response.eq(self.result_valid), route.matched.eq(self.result_id == ctrl.command_id),
+            route.read_ok.eq(self.result_ok & (self.result_bytes == ctrl.length)),
+            route.accept_result.eq(ctrl.result_ready),
+            ctrl.result_valid.eq(route.pass_result | route.local_result),
+            ctrl.result_id.eq(Mux(route.local_result, ctrl.command_id, self.result_id)),
+            ctrl.result_bytes.eq(Mux(route.local_result, ctrl.length, self.result_bytes)),
+            ctrl.result_ok.eq(Mux(route.local_result, route.local_ok, self.result_ok)),
+            ctrl.result_stable.eq(route.pass_result & self.result_stable),
+            store.cold_reset.eq(ctrl.cold_reset), store.cancel.eq(ctrl.cancel),
+            store.start.eq(route.start), store.words.eq(ctrl.length[5:]),
+            route.start_ready.eq(store.idle), store.release_bank.eq(route.release_bank),
+            route.verified.eq(store.verified), route.damaged.eq(store.damaged),
+            store.sink_valid.eq((route.write_input & ctrl.sink_valid) |
+                                (route.read_input & self.source_valid)),
+            store.sink_data.eq(Mux(route.write_input, service.sink_data, self.source_data)),
+            store.sink_size.eq(Mux(route.write_input, service.sink_size, 16)),
+            ctrl.sink_ready.eq(route.write_input & store.sink_ready),
+            self.source_ready.eq(route.read_input & store.sink_ready),
+            route.word_last.eq((ctrl.sink_valid & ctrl.sink_ready & service.sink_last) |
+                               (incoming & (left == 1))),
+            self.sink_data.eq(store.source_data), self.sink_last.eq(left == 1),
+            self.sink_valid.eq(route.transmit & store.source_valid),
+            service.source_data.eq(store.source_data),
+            ctrl.source_valid.eq(route.deliver & store.source_valid),
+            store.source_ready.eq((route.transmit & self.sink_ready) |
+                                  (route.deliver & ctrl.source_ready)),
+            store.source_size.eq(Mux(route.transmit, 16, service.source_size)),
+            route.source_last.eq(ctrl.source_valid & ctrl.source_ready &
+                                 (ctrl.remaining == service.source_size)),
+        ]

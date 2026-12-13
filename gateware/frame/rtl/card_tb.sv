@@ -24,7 +24,16 @@ module card_test;
   wire [2:0] vol_op;
   wire vol_cancel, vol_command_valid, vol_sink_valid, vol_sink_last;
   wire vol_result_ready, vol_source_ready;
-  wire [4:0] vol_sink_size, vol_source_size;
+  wire [11:0] ddr_extent=12'hfff;
+  wire ddr_cmd_valid, ddr_cmd_we, ddr_wdata_valid, ddr_rdata_ready;
+  wire [23:0] ddr_cmd_addr;
+  wire [255:0] ddr_wdata_data;
+  wire [31:0] ddr_wdata_we;
+  reg ddr_cmd_ready=0, ddr_wdata_ready=0, ddr_rdata_valid=0;
+  reg [255:0] ddr_rdata_data, memory[0:15];
+  integer issued=0, stored=0, reads=0, returned=0, passes=0;
+  reg corrupt=0, hold_return=0, stalled=0;
+  reg [24:0] held;
   wire [127:0] vol_sink_data;
   reg vol_command_ready=0, vol_sink_ready=0, vol_result_valid=0, vol_source_valid=0;
   reg vol_result_ok=0, vol_result_stable=0;
@@ -60,7 +69,12 @@ module card_test;
     integer q,j,a;
     begin
       cycles=cycles+1;
-      if(cycles>9000) $fatal(1,"card timeout");
+      if(cycles>26000) $fatal(1,"card timeout DDR %0d/%0d %0d/%0d",stored,issued,returned,reads);
+      ddr_cmd_ready=cycles%5!=1;
+      ddr_wdata_ready=stored<issued && cycles%4!=3;
+      ddr_rdata_valid=returned<reads && cycles%3!=2 && !(hold_return && returned==15);
+      ddr_rdata_data=ddr_rdata_valid ? memory[returned] : 'x;
+      if(corrupt && returned==15) ddr_rdata_data[255]=~ddr_rdata_data[255];
       ack=pending & ~hold_dma;
       for(q=0;q<3;q=q+1) if(ack[q]) begin
         a=offset[q]; response[q]=0;
@@ -71,7 +85,36 @@ module card_test;
         if(store[q] && a%4096==514) releases[q]=releases[q]+1;
       end
       #1;
+      if(!cold_reset) begin
+        if(!ddr_rdata_ready || ddr_wdata_valid!==(stored<issued)) $fatal(1,"unserved native data");
+        if(stalled && (!ddr_cmd_valid || {ddr_cmd_we,ddr_cmd_addr}!==held)) $fatal(1,"lost DDR offer");
+        stalled=ddr_cmd_valid && !ddr_cmd_ready; held={ddr_cmd_we,ddr_cmd_addr};
+        if(ddr_wdata_valid && ddr_wdata_ready) begin
+          if(ddr_wdata_we!=='1) $fatal(1,"short DDR word");
+          for(j=0;j<32;j=j+1)
+            if(ddr_wdata_data[8*j+:8]!==(((32*stored+j)*13+1)&255)) $fatal(1,"DDR input at %0d:%0d",stored,j);
+          memory[stored]=ddr_wdata_data; stored=stored+1;
+        end
+        if(ddr_rdata_valid) begin
+          memory[returned]=~memory[returned]; // never reread after verification
+          returned=returned+1;
+          if(returned==16) begin
+            issued=0; stored=0; reads=0; returned=0; passes=passes+1;
+          end
+        end
+        if(ddr_cmd_valid && ddr_cmd_ready) begin
+          if(ddr_cmd_addr!=={ddr_extent,12'b0}+(ddr_cmd_we ? issued : reads)) $fatal(1,"DDR address");
+          if(ddr_cmd_we) begin
+            if(issued==16 || reads!=0) $fatal(1,"unreserved write");
+            issued=issued+1;
+          end else begin
+            if(stored!=16 || reads==16) $fatal(1,"unreserved read");
+            reads=reads+1;
+          end
+        end
+      end
       if(blk_reset_done) begin
+        if(stalled || issued!=stored || returned!=reads) $fatal(1,"DDR reuse before drain");
         if(pending[0] || !idle[0]) $fatal(1,"reset acknowledged before drain");
         resets=resets+1;
       end
@@ -92,15 +135,14 @@ module card_test;
         end
       end
       if(vol_sink_valid && vol_sink_ready) begin
-        if(sent+vol_sink_size>512 || !vol_sink_size) $fatal(1,"write overflow");
-        for(j=0;j<vol_sink_size;j=j+1) stage[(sent+j)*8+:8]=vol_sink_data[j*8+:8];
-        sent=sent+vol_sink_size;
+        if(sent>=512) $fatal(1,"write overflow");
+        stage[sent*8+:128]=vol_sink_data; sent=sent+16;
         if(vol_sink_last!==(sent==512)) $fatal(1,"wrong write boundary");
       end
       if(vol_source_valid && vol_source_ready) begin
-        consumed=consumed+vol_source_size;
-        if(consumed>512 || !vol_source_size) $fatal(1,"read overflow");
-        stage<=stage>>(vol_source_size*8);
+        consumed=consumed+16;
+        if(consumed>512) $fatal(1,"read overflow");
+        stage<=stage>>128;
       end
       pending=cold_reset ? 0 : (pending & ~ack) | offer;
       clk=1;
@@ -214,7 +256,7 @@ module card_test;
       rd(0,'h200,1); rd(0,'h200,0);
     end
   endtask
-  localparam LIVE=0, SHORT=1, UNSTABLE=2, CANCEL=3;
+  localparam LIVE=0, SHORT=1, UNSTABLE=2, CANCEL=3, DAMAGED=4;
   task volume(input integer op, input integer cut);
     integer n;
     begin
@@ -247,7 +289,7 @@ module card_test;
         idle[0]=1; repeat(5) tick; rd(0,20,0);
         if(blk_irq || ram[1024]!=='hff) $fatal(1,"published after reset");
       end else begin
-        if(cut==LIVE) begin
+        if(cut==LIVE || cut==DAMAGED) begin
           $display("volume %d %d %d %d %01024h",vol_op,vol_sector,vol_length,flush_negotiated,stage); $fflush();
           if(!$fgets(line,32'h80000000) || $sscanf(line,"done %h",stage)!=1)
             $fatal(1,"lost member result");
@@ -255,7 +297,7 @@ module card_test;
         vol_result_id=previous_id; vol_result_valid=1;
         vol_result_bytes=cut==SHORT ? n-1 : n; vol_result_stable=cut!=UNSTABLE;
         tick; vol_result_valid=0;
-        if(op==0 && cut==LIVE) begin
+        if(op==0 && (cut==LIVE || cut==DAMAGED)) begin
           while(consumed<n) begin
             vol_source_valid=cycles%4!=0; tick;
           end
@@ -285,6 +327,13 @@ module card_test;
     post(4,0,0,0); volume(2,LIVE);
     post(0,15,512,0); volume(0,LIVE);
     check_local(8,0,20,0,0,20);
+    if(passes!=2) $fatal(1,"missing DDR pass");
+    corrupt=1; post(0,15,512,0); volume(0,DAMAGED);
+    for(saved=0;saved<512;saved=saved+1)
+      if(ram[1280+saved]!=='hcd) $fatal(1,"exposed damaged read");
+    post(1,15,512,1); complete_block(1,0); previous_id=previous_id+1;
+    if(passes!=4) $fatal(1,"missing damaged pass");
+    corrupt=0;
     post(0,15,512,0); volume(0,SHORT);
     if(ram[1280]!=='hcd) $fatal(1,"short result changed payload");
     post(1,15,512,1); volume(1,UNSTABLE);
@@ -293,7 +342,16 @@ module card_test;
     check_local(1,15,512,0,1,0);
     check_local(7,0,0,0,2,0);
     check_local(4,1,0,0,1,0);
-    post(4,0,0,0); volume(2,CANCEL);
+    hold_return=1; post(1,15,512,1);
+    while(returned!=15 || reads!=16) tick;
+    saved=resets; blk_flr=1; tick; blk_flr=0;
+    repeat(20) tick; rd(0,20,15);
+    if(resets!=saved || blk_irq || vol_command_valid || ram[1024]!=='hff) $fatal(1,"early DDR reset");
+    hold_return=0; repeat(7) tick; rd(0,20,0);
+    if(resets!=saved+1 || passes!=6) $fatal(1,"lost DDR drain");
+    previous_id=previous_id+1;
+    setup(0); negotiate(0); ring(0,0,0); wr(0,20,1,15); wr(0,'h100,3,0);
+    volume(2,CANCEL);
     setup(0); negotiate(0); ring(0,0,0); wr(0,20,1,15); wr(0,'h100,3,0);
     volume(2,LIVE);
     // Withhold the next block retirement and a service lease independently.
@@ -337,6 +395,8 @@ module card_test;
     end
     rd(0,'h200,2); rd(0,20,79);
     if(releases[0]!=0) $fatal(1,"published oversize request");
+    if(passes!=7) $fatal(1,"unexpected DDR traffic");
+    $display("PASSED seven block DDR passes, corruption and reset drain");
     $display("PASSED virtio BAR, three queues, IRQ suppression, isolation and reset");
     $finish;
   end

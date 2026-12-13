@@ -4,7 +4,7 @@
 from litex.gen import LiteXModule
 from migen import C, Case, Cat, If, Mux, Signal
 
-from block import BlockService
+from block import BlockService, StagedVolume
 from virtqueue import BlockSpan, SplitQueue, table_ranges
 
 
@@ -203,11 +203,17 @@ class VirtioCard(LiteXModule):
                           'output_valid', 'output_ready', 'output_size', 'output_data'):
                 setattr(self, prefix + '_' + field, getattr(q, field))
         self.volume = volume = BlockService(blk.queues[0], self.sectors, self.flush_negotiated)
-        for field in ('serial', 'sector', 'sink_data', 'sink_size', 'sink_last',
-                      'source_data', 'source_size'):
-            setattr(self, 'vol_' + field, getattr(volume, field))
-        for field in ('cancel', 'storage_idle', 'command_valid', 'command_ready', 'command_id',
-                      'op', 'length', 'sink_valid', 'sink_ready', 'result_valid', 'result_ready',
-                      'result_id', 'result_ok', 'result_stable', 'result_bytes',
-                      'source_valid', 'source_ready'):
+        self.staging = staging = StagedVolume(volume)
+        self.vol_serial, self.vol_sector = volume.serial, volume.sector
+        self.vol_command_valid = staging.route.offer
+        self.vol_result_ready = staging.route.receive
+        for field in ('cancel', 'command_id', 'op', 'length'):
             setattr(self, 'vol_' + field, getattr(volume.control, field))
+        for field in ('storage_idle', 'command_ready', 'sink_valid', 'sink_ready', 'sink_data',
+                      'sink_last', 'result_valid', 'result_id', 'result_ok', 'result_stable',
+                      'result_bytes', 'source_data', 'source_valid', 'source_ready'):
+            setattr(self, 'vol_' + field, getattr(staging, field))
+        for field in ('extent', 'cmd_valid', 'cmd_ready', 'cmd_we', 'cmd_addr',
+                      'wdata_valid', 'wdata_ready', 'wdata_data', 'wdata_we',
+                      'rdata_valid', 'rdata_ready', 'rdata_data'):
+            setattr(self, 'ddr_' + field, getattr(staging.store, field))

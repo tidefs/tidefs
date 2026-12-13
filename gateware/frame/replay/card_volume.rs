@@ -128,7 +128,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             writeln!(input, "{reply}")?;
         }
-        if local != 7 || seen != [(2, 0), (1, 15), (2, 0), (0, 15), (2, 0), (1, 14)] {
+        if local != 7 || seen != [(2, 0), (1, 15), (2, 0), (0, 15), (0, 15), (2, 0), (1, 14)] {
             return Err("missing member transaction".into());
         }
         Ok(())
