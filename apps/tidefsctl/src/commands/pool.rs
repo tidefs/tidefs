@@ -279,9 +279,9 @@ pub enum PoolCommand {
         force: bool,
     },
 
-    /// Check the mounted filesystem, or the root filesystem offline with explicit devices
+    /// Check the mounted filesystem, or one filesystem on an exported Pool
     IntegrityCheck {
-        /// Pool name. Imported pools route to the live owner.
+        /// Pool name. Without --dataset, imported Pools route to the live owner.
         #[arg(value_parser = parse_pool_name)]
         pool: String,
 
@@ -309,6 +309,15 @@ pub enum PoolCommand {
         /// Device paths for pool-label, committed-root, and intent-log checks
         #[arg(short = 'd', long = "devices", num_args = 1..)]
         devices: Option<Vec<PathBuf>>,
+
+        /// Filesystem path within the exported Pool (default: root for offline checks).
+        #[arg(
+            long,
+            requires = "devices",
+            conflicts_with_all = ["backing_dir", "canonical_member"],
+            value_parser = crate::parser::parse_dataset_path,
+        )]
+        dataset: Option<String>,
 
         /// Verify one offline canonical member file; pool must be its 32-hex ID.
         #[arg(long, requires = "devices", conflicts_with_all = ["backing_dir", "max_records", "max_bytes"])]
@@ -619,6 +628,7 @@ pub fn handle_pool(cmd: PoolCommand) {
             max_records,
             max_bytes,
             devices,
+            dataset,
             canonical_member,
             minimum_generation,
             expected_root_digest,
@@ -642,6 +652,7 @@ pub fn handle_pool(cmd: PoolCommand) {
                     max_records.is_some(),
                     max_bytes.is_some(),
                     devices,
+                    dataset,
                 );
             }
         }
@@ -1592,6 +1603,7 @@ fn handle_pool_integrity_check(
     has_record_limit: bool,
     has_byte_limit: bool,
     devices: Option<Vec<PathBuf>>,
+    dataset: Option<String>,
 ) {
     if let Some(error) =
         tidefs_vfs_engine::integrity_check_limit_error(has_record_limit, has_byte_limit)
@@ -1677,27 +1689,30 @@ fn handle_pool_integrity_check(
             "pool integrity-check requires every supplied device to be a selected Pool member",
         );
     }
-    super::live_owner::route_or_refuse_active_for_uuid_with_lazy_args(
-        "pool",
-        "integrity-check",
-        &pool,
-        config.pool_uuid,
-        config.state == tidefs_types_pool_label_core::PoolState::Active,
-        json,
-        || {
-            tidefs_pool_import::verify_selected_label_features(&features).unwrap_or_else(|error| {
-                exit_offline_integrity_error(&pool, device_paths.len(), json, &error.to_string())
-            });
-            #[cfg(target_os = "linux")]
-            tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
-                .unwrap_or_else(|error| {
-                    exit_offline_integrity_error(
-                        &pool, device_paths.len(), json, &error.to_string(),
-                    )
+    // A live owner verifies its mounted filesystem, not the explicit selector.
+    if dataset.is_none() {
+        super::live_owner::route_or_refuse_active_for_uuid_with_lazy_args(
+            "pool",
+            "integrity-check",
+            &pool,
+            config.pool_uuid,
+            config.state == tidefs_types_pool_label_core::PoolState::Active,
+            json,
+            || {
+                tidefs_pool_import::verify_selected_label_features(&features).unwrap_or_else(|error| {
+                    exit_offline_integrity_error(&pool, device_paths.len(), json, &error.to_string())
                 });
-            live_args
-        },
-    );
+                #[cfg(target_os = "linux")]
+                tidefs_pool_import::verify_import_member_ranges(&config.device_tree)
+                    .unwrap_or_else(|error| {
+                        exit_offline_integrity_error(
+                            &pool, device_paths.len(), json, &error.to_string(),
+                        )
+                    });
+                live_args
+            },
+        );
+    }
 
     let root_authentication_key =
         match super::required_root_authentication_key("pool integrity-check") {
@@ -1711,8 +1726,13 @@ fn handle_pool_integrity_check(
     let report = tidefs_pool_import::with_exported_pool(
         &device_paths, lock_dir, config.pool_uuid, &metadata_dir, &options,
         |admitted| {
-            let mut filesystem = LocalFileSystem::inspect_read_only_pool(
-                admitted, options.clone(), root_authentication_key,
+            let mut filesystem = LocalFileSystem::open_mounted_on_pool(
+                admitted,
+                dataset.as_deref().unwrap_or("root"),
+                options.clone(),
+                Default::default(),
+                root_authentication_key,
+                RecoveryPolicy::ReadOnly,
             ).map_err(|error| format!("read-only Pool open failed: {error}"))?;
             OfflinePoolIntegrityReport::collect(&mut filesystem)
         },

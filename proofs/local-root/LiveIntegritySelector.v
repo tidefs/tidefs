@@ -79,3 +79,25 @@ Proof. reflexivity. Qed.
 
 Print Assumptions integrity_report_covers_only_the_checked_dataset.
 Print Assumptions refused_inspection_reports_no_checked_dataset.
+
+(* An explicit offline selector is not a request for the live owner's
+   filesystem. Only the exact filesystem resolved under the offline claim
+   can contribute evidence. A missing, non-filesystem, or unauthenticated
+   entry is represented by None. *)
+Definition explicit_offline_inspection (claim : bool) (exact_filesystem : option nat)
+    (verdict : bool) : option (nat * bool) :=
+  if claim then option_map (fun dataset => (dataset, verdict)) exact_filesystem else None.
+
+Theorem explicit_selection_never_uses_live_authority exact_filesystem verdict :
+  reported_filesystems (explicit_offline_inspection false exact_filesystem verdict) = [].
+Proof. reflexivity. Qed.
+
+Theorem explicit_selection_reports_only_the_admitted_filesystem exact_filesystem verdict dataset :
+  In dataset (reported_filesystems (explicit_offline_inspection true exact_filesystem verdict))
+  <-> exact_filesystem = Some dataset.
+Proof.
+  destruct exact_filesystem as [selected|]; simpl; intuition congruence.
+Qed.
+
+Print Assumptions explicit_selection_never_uses_live_authority.
+Print Assumptions explicit_selection_reports_only_the_admitted_filesystem.
