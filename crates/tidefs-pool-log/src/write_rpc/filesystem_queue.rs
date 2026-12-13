@@ -3,6 +3,20 @@ use super::*;
 use crate::filesystem_apply::Edit;
 use tidefs_delegation_rpc::{authority::WriteStatus, GrantOffer, Holder, Use};
 
+struct ObservationFailure {
+    error: io::Error,
+    election_possible: bool,
+}
+
+impl From<io::Error> for ObservationFailure {
+    fn from(error: io::Error) -> Self {
+        Self {
+            error,
+            election_possible: false,
+        }
+    }
+}
+
 struct Pending {
     seq: Nz,
     before: [u8; 32],
@@ -125,8 +139,18 @@ impl FilesystemQueue<'_> {
         publish: impl FnOnce(FilesystemResult) -> T,
     ) -> io::Result<T> {
         self.first_failed_route = None;
+        self.observe_once(req, publish).await.map_err(|e| e.error)
+    }
+
+    async fn observe_once<T>(
+        &mut self,
+        req: FilesystemObservation<'_>,
+        publish: impl FnOnce(FilesystemResult) -> T,
+    ) -> Result<T, ObservationFailure> {
         self.open()?;
         let mut publish = Some(publish);
+        let mut only_interruptions = true;
+        let mut closures = 0;
         let mut err = denied();
         for id in voter_slots(self.voter)? {
             let got = self
@@ -143,13 +167,23 @@ impl FilesystemQueue<'_> {
                 Err(e) => {
                     self.first_failed_route.get_or_insert((id, e.kind()));
                     if publish.is_none() {
-                        return Err(e);
+                        return Err(e.into());
+                    }
+                    only_interruptions &= interrupted(&e);
+                    // Each slot occurs once. A follower can close without
+                    // answering during an election. This is not a vote.
+                    use io::ErrorKind::{BrokenPipe, ConnectionReset, UnexpectedEof};
+                    if matches!(e.kind(), UnexpectedEof | ConnectionReset | BrokenPipe) {
+                        closures += 1;
                     }
                     err = e;
                 }
             }
         }
-        Err(err)
+        Err(ObservationFailure {
+            error: err,
+            election_possible: only_interruptions && closures >= 2,
+        })
     }
 
     pub async fn rename(&mut self, from: &[u8], to: &[u8]) -> io::Result<()> {
@@ -206,7 +240,33 @@ impl FilesystemQueue<'_> {
                 Err(e) => return Err(e),
             }
         }
-        self.observe(FilesystemObservation::Barrier, |_| ()).await
+        // Repeat only the independent barrier, never resolution of an edit.
+        // Keep the first sweep's existing per-route timeouts. Additional
+        // sweeps share one call budget starting before that first sweep.
+        use tokio::time::{sleep_until, timeout_at, Instant};
+        self.first_failed_route = None;
+        let deadline = Instant::now() + LIMIT;
+        let barrier = FilesystemObservation::Barrier;
+        let mut failure = match self.observe_once(barrier, |_| ()).await {
+            Ok(()) => return Ok(()),
+            Err(failure) => failure,
+        };
+        for delay in [250, 500, 1000] {
+            let wake = Instant::now() + Duration::from_millis(delay);
+            if !failure.election_possible || wake >= deadline {
+                break;
+            }
+            sleep_until(wake).await;
+            if Instant::now() >= deadline {
+                break;
+            }
+            match timeout_at(deadline, self.observe_once(barrier, |_| ())).await {
+                Ok(Ok(())) if Instant::now() < deadline => return Ok(()),
+                Ok(Err(next)) => failure = next,
+                _ => return Err(io::ErrorKind::TimedOut.into()),
+            }
+        }
+        Err(failure.error)
     }
 
     async fn resolve_pending(&mut self) -> io::Result<()> {

@@ -55,6 +55,34 @@ Bound targets to 3 voters plus one learner in reference experiments. Cap in-flig
 
 Pool-wide quota, snapshot pins and replicated *logical* reservation limits participate in deterministic state-machine decisions. A follower's private ENOSPC, allocator layout or device failure must not make it apply a different short count or errno. It either durably stages the complete entry and acknowledges, or withholds acknowledgment and reports its degraded state. Reserve enough local headroom for the log plus later apply/checkpoint, or stop that voter and repair; a committed logical command is never rolled back just because one follower cannot realize it. The selected reply count is bound to the committed command/result. Thin-provisioned growth outside that envelope is a refusal, not replicated success based on one node's free-space reading.
 
+### Sync after a filesystem leader disappears
+
+After a successful overwrite a holder can lose the leader before the next
+`fsync`. At `602468fde` a single sweep of the three routes failed in
+10–11 ms in three mounted trials, before the 420–720 ms election timer.
+Waiting for the old leader to respond cannot fix that case. An acknowledged
+write is not a fresh barrier and a new election does not resolve an unknown
+edit by itself.
+
+Resolve any pending edit once by the existing queue rule. Only the final
+read-only barrier may repeat a sweep. Require transport interruptions on
+all three routes and connection closures on at least two distinct routes.
+This is a reason to wait, not evidence of a vote. Refused connections alone,
+a local gate failure or a malformed reply cannot justify another sweep.
+Keep ordinary reads and the first sweep unchanged. Wait 250, 500 and 1000 ms
+between additional sweeps, stopping at the first successful barrier or when
+the condition no longer holds. Fit all additional work inside three seconds
+from the first sweep's start. The original sweep still has its existing
+per-route limits. A slow first sweep can consume the whole retry window.
+
+This bounds the extra work to nine route calls on the fixed roster with no
+new worker, log entry or protocol change. Failed attempts contribute no
+votes. Every attempt rechecks the pin, grant, root and applied state with
+a fresh round. This also applies to the guest using the same queue. An
+extended election may still fail. Reject the change if the original file
+descriptor cannot sync through a prompt election, if one voter can confirm
+sync, or if the barrier repeats a mutation or changes grant return.
+
 ### Diagnose a failed mounted write
 
 Two `pwrite` calls can leave identical published journals but different

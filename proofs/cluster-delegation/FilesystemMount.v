@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Bool.
+From Stdlib Require Import Bool PeanoNat Lia.
 Require FilesystemApply.
 
 (* A transport failure may conceal a committed rename. No subsequent
@@ -79,6 +79,45 @@ Proof.
   unfold directory_sync; cbn. destruct (exact && retry) eqn:E.
   - intro H. now apply andb_true_iff in E.
   - rewrite andb_false_r. discriminate.
+Qed.
+
+(* Only the final observation can cross an election. An interrupted sweep
+   is not a partial confirmation. Its pair of closed routes permits waiting
+   but supplies no votes or edit decision to a later sweep. *)
+Inductive barrier_trace :=
+| Answer (fresh_majority : bool)
+| Miss (only_interrupts two_closed in_time : bool) (later : barrier_trace).
+Fixpoint barrier_ok (fuel : nat) trace :=
+  match trace with
+  | Answer fresh => fresh
+  | Miss interrupted closed timely rest =>
+      match fuel with
+      | O => false
+      | S n => interrupted && closed && timely && barrier_ok n rest
+      end
+  end.
+Fixpoint final_answer trace :=
+  match trace with Answer fresh => fresh | Miss _ _ _ rest => final_answer rest end.
+Fixpoint sweeps trace :=
+  match trace with Answer _ => 1 | Miss _ _ _ rest => S (sweeps rest) end.
+Theorem sync_recheck_bounded fuel trace :
+  barrier_ok fuel trace = true -> final_answer trace = true /\ sweeps trace <= S fuel.
+Proof.
+  revert trace. induction fuel; intros [fresh|i p t rest]; simpl; try discriminate.
+  - intro H. split; [assumption|lia].
+  - intro H. split; [assumption|lia].
+  - rewrite andb_true_iff. intros [_ H]. apply IHfuel in H as [F L]. split; [assumption|lia].
+Qed.
+Theorem sync_recheck_needs_pair fuel i p t rest :
+  barrier_ok fuel (Miss i p t rest) = true -> i = true /\ p = true /\ t = true.
+Proof. destruct fuel; simpl; try discriminate. repeat rewrite andb_true_iff. tauto. Qed.
+Theorem sync_recheck_never_resolves_edit live exact retry trace :
+  directory_sync live Pending exact retry (barrier_ok 3 trace) = true ->
+  exact = true /\ retry = true /\ final_answer trace = true /\ sweeps trace <= 4.
+Proof.
+  intro H. pose proof (pending_directory_sync_requires_exact_quorum _ _ _ _ H) as E.
+  apply directory_sync_requires_live_handle_and_fresh_barrier in H as [_ H].
+  apply sync_recheck_bounded in H. tauto.
 Qed.
 
 (* A forwarded SYNCFS has no handle. It runs the same queue barrier. A
