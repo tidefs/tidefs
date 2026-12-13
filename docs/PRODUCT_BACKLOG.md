@@ -13710,6 +13710,12 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
+**Taken — snajpagent, check the exact selector seal for file `fdatasync`.**
+Try the existing mounted file `fsync` seal check after the data-only
+root commit. Check the real Linux FUSE reply, dirty-tail fallback, exact
+reopen and matched durable-write cost. Keep directory, mount and volume
+barriers unchanged.
+
 **Final scoped sync on the current raw singleton, private:** a fresh,
 unchanged selector covered the clean file-sync tail in both mounted
 traces. Dirty Store authority used the original sync; an uncertain
