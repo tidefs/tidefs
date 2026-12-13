@@ -52,6 +52,25 @@ __attribute__((constructor)) static void start(void)
     if (output < 0) _exit(82);
 }
 
+/* The benchmark has exactly two logical rows in its live leaf. Keep this
+ * classifier scoped to that fixture instead of guessing at other layouts. */
+static uint64_t changed_rows(int fd, const unsigned char *old, const unsigned char *next)
+{
+    if (!memcmp(old + LOGICAL, next + LOGICAL, LOGICAL_SIZE)) return 0;
+    unsigned char a[FRAME], b[FRAME];
+    const unsigned char header[] = {1, 0, 1, 0, 0, 0, 2, 0};
+    if (pread64(fd, a, FRAME, ARENA + word(old, LOGICAL) * FRAME) != FRAME ||
+        pread64(fd, b, FRAME, ARENA + word(next, LOGICAL) * FRAME) != FRAME ||
+        memcmp(a + 64, header, sizeof header) || memcmp(b + 64, header, sizeof header)) _exit(88);
+    uint64_t count = 0;
+    for (size_t offset = 128; offset < 128 + 2 * 88; offset += 88) {
+        if (memcmp(a + offset, b + offset, 24)) _exit(89);
+        if (memcmp(a + offset + 24, b + offset + 24, 64)) ++count;
+    }
+    if (!count) _exit(90);
+    return count;
+}
+
 static void classify(int fd, const void *buf)
 {
     unsigned char prior[FRAME], old[FRAME], next[FRAME];
@@ -61,7 +80,7 @@ static void classify(int fd, const void *buf)
         pread64(fd, next, FRAME, ARENA + word(buf, 48) * FRAME) != FRAME ||
         memcmp(old + 64, "TIDAROT1", 8) || memcmp(next + 64, "TIDAROT1", 8)) _exit(83);
     row = (struct sample){ .generation = word(buf, 40),
-                           .overwrite = memcmp(old + LOGICAL, next + LOGICAL, LOGICAL_SIZE) != 0 };
+                           .overwrite = changed_rows(fd, old, next) };
 }
 
 ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)

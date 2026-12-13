@@ -522,6 +522,55 @@ def run(binaries, scratch):
             assert pread(member, DATA + 2 * GRAIN, GRAIN) == b"q" * GRAIN
             unmount(target, owner)
             print(f"PASS: process cut at combined {stage} selects the exact body and retirement together", flush=True)
+        for index, stage in enumerate(("witness", "one-normal")):
+            spec = (scratch / f"group-{stage}", scratch / f"mount-group-{stage}", f"arena-qa-group-{stage}",
+                    f"{0x51 + index:02x}" * 16, "55" * 16, "56" * 16)
+            member, target, name, pool, dev, dataset = spec
+            target.mkdir()
+            subprocess.run([binaries / "tidefs-arena-seed", member, name, pool, dev, dataset, "6"],
+                           input=KEY, check=True, timeout=6)
+            arm, ready = (scratch / f"group-{stage}-{marker}" for marker in ("arm", "ready"))
+            env = dict(os.environ, LD_PRELOAD=str(shim), TIDEFS_ARENA_QA_STAGE=stage,
+                       TIDEFS_ARENA_QA_ARM=str(arm), TIDEFS_ARENA_QA_READY=str(ready),
+                       TIDEFS_ARENA_QA_MEMBER=str(member))
+            owner = mount(*spec, env=env)
+            old = pread(member, COPIES[0], FRAME)
+            idle, idle_service = owner_socket_count(owner), owner_socket_count(write)
+            arm.touch()
+            os.kill(write.pid, signal.SIGSTOP)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as threads:
+                requests = [threads.submit(overwrite, target / file, byte)
+                            for file, byte in (("alpha", 0x79), ("beta", 0x7a))]
+                try:
+                    until(lambda: owner_socket_count(owner) == idle + 2, "two independently posted writes")
+                    os.kill(owner.pid, signal.SIGSTOP)
+                    until(lambda: "State:\tT" in pathlib.Path(f"/proc/{owner.pid}/status").read_text(), "stopped Pool")
+                    os.kill(write.pid, signal.SIGCONT)
+                    # Wait for both physical bodies and the service to close
+                    # both reply sockets before dispatching another owner turn.
+                    until(lambda: {pread(member, DATA + grain * GRAIN, GRAIN) for grain in (2, 3)}
+                          == {b"y" * GRAIN, b"z" * GRAIN} and owner_socket_count(write) == idle_service,
+                          "two terminal host placements")
+                    os.kill(owner.pid, signal.SIGCONT)
+                    until(ready.exists, f"group {stage} cut")
+                    a, b, witness = [pread(member, offset, FRAME) for offset in COPIES]
+                    assert word(witness, 40) == word(old, 40) + 1
+                    assert allocation_state(member, witness, 2) == allocation_state(member, witness, 3) == 1
+                    assert (a == b == old) if stage == "witness" else (a, b) in ((old, witness), (witness, old))
+                    assert all(not request.done() for request in requests)
+                finally:
+                    os.kill(write.pid, signal.SIGCONT)
+                    kill_owner(target, owner)
+                for request in requests:
+                    expect_io({errno.ENOTCONN, errno.EIO}, lambda: request.result(timeout=6))
+            owner = mount(*spec)
+            chosen = pread(member, COPIES[0], FRAME)
+            expected = 0 if stage == "witness" else 1
+            assert allocation_state(member, chosen, 2) == allocation_state(member, chosen, 3) == expected
+            assert pread(target / "alpha", 0, GRAIN) == (b"y" if expected else b"A") * GRAIN
+            assert pread(target / "beta", 0, GRAIN) == (b"z" if expected else b"B") * GRAIN
+            unmount(target, owner)
+            print(f"PASS: process cut at grouped {stage} recovers both placements or neither", flush=True)
     finally:
         for target in reversed(mounted):
             if os.path.ismount(target):

@@ -107,12 +107,13 @@ def split_barriers(path, window):
     assert chosen and len({r[0] for r in chosen}) == len(chosen)
     totals = {}
     for label, kind in (("retirement", 0), ("overwrite", 1)):
-        group = [r for r in chosen if r[1] == kind]
+        group = [r for r in chosen if bool(r[1]) == kind]
         if not group:
             continue
         witness = sum(r[3] - r[2] for r in group)
         normal = sum(r[5] - r[4] for r in group)
-        totals[label] = dict(count=len(group), witness_ms=witness / 1e6, normal_ms=normal / 1e6,
+        totals[label] = dict(count=len(group), edits=sum(r[1] for r in group), pairs=sum(r[1] == 2 for r in group),
+                             witness_ms=witness / 1e6, normal_ms=normal / 1e6,
                              between_ms=sum(r[4] - r[3] for r in group) / 1e6)
     return totals
 
@@ -218,7 +219,7 @@ def run_arm(root, binaries, stock, kind, clients, round_no, disk, trace=None):
         after = disk_stat()
         if trace is not None:
             row["barriers"] = split_barriers(barrier_log, window)
-            assert row["barriers"]["overwrite"]["count"] == clients * STEPS
+            assert row["barriers"]["overwrite"]["edits"] == clients * STEPS
         assert member.stat().st_size == SIZE
         detach()
         begin = time.monotonic_ns()
