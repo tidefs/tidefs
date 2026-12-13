@@ -2594,6 +2594,11 @@ read-only owner supplies the live mountpoint. Hiding its endpoint leaves the
 import claim intact and causes refusal rather than an offline reopen.
 Offline properties, snapshot listing, and mutation commands are unchanged.
 
+**Taken — snajpagent bb61, opened roster for offline inspection.** Keep the
+admitted read-only member handles through `dataset list` and `pool
+integrity-check` on mirrors. Check handle and label authority under the
+existing import claim. Snapshot listing and writable import are separate work.
+
 **Taken — snajpagent deeb, nonwriting offline snapshot listing.** Make
 `snapshot list --devices` read an exported Pool without activating or rewriting
 it. Keep import exclusion, live-owner routing, and the current snapshot scope;
