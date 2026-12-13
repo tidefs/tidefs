@@ -1716,6 +1716,10 @@ fn handle_pool_integrity_check(
     let report = tidefs_pool_import::with_exported_pool(
         &device_paths, lock_dir, config.pool_uuid, &metadata_dir, &options,
         |admitted| {
+            let admitted_name = &admitted.config().name;
+            if admitted_name != &pool {
+                return Err(format!("opened members belong to Pool '{admitted_name}', not '{pool}'"));
+            }
             let mut filesystem = LocalFileSystem::open_mounted_on_pool(
                 admitted,
                 dataset.as_deref().unwrap_or("root"),

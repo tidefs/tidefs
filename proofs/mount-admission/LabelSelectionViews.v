@@ -308,3 +308,15 @@ Section LabelReport.
     views (fun c : copy => c) (fun c => c) None = (None, None).
   Proof. split; reflexivity. Qed.
 End LabelReport.
+
+(* Discovery selects the claim UUID. Evidence under an operator's Pool name
+   also requires the name on the roster reopened under that claim. *)
+Definition named_inspection_admitted requested admitted same_uuid :=
+  andb same_uuid (Nat.eqb requested admitted).
+
+Theorem offline_inspection_requires_the_admitted_name requested admitted same_uuid :
+  named_inspection_admitted requested admitted same_uuid = true -> requested = admitted.
+Proof. unfold named_inspection_admitted. destruct same_uuid; simpl; try discriminate.
+  apply Nat.eqb_eq. Qed.
+
+Print Assumptions offline_inspection_requires_the_admitted_name.
