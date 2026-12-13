@@ -205,6 +205,19 @@ skips malformed lines and replaces earlier values for the same key.
 After that conversion the owner cannot distinguish omission from a broken
 request or a single value from a conflict.
 
+**The mismatch survives import.** In a [mounted comparison](../validation/local-dataset-identity/README.md#where-mounted-writes-landed-after-owner-creation)
+on `67ef41f22`, a file and a volume carrying `replicated=2` each left
+their data on only one of two available members of a `single` Pool.
+On a two-copy Pool both pages marked `single` appeared on both members.
+In [Pool](../crates/tidefs-local-object-store/src/pool/mod.rs),
+`plan_pool_wide_placement_with_credit` derives the target count from Pool
+properties and `receipt_from_decision` uses the same source for shard roles.
+Pass the same resolved binding to both. Changing just the count would
+leave the receipt describing a different layout. At cutover check the
+selected payload receipts against the dataset binding and the actual
+records. A typed root can legitimately have stronger protection than its
+private payload.
+
 **First implementation task.** At `3607ec183` the [filesystem owner](../crates/tidefs-local-filesystem/src/lib.rs)
 stages the initial filesystem transaction before calling
 [`PoolRuntime::create_dataset_with_initial_metadata`](../crates/tidefs-pool-runtime/src/lib.rs).

@@ -77,3 +77,52 @@ and rejected both an unrelated error and a placement error returned after
 a successful create. Those simulations do not establish owner behavior.
 When placement ships, replace the blanket refusal for supported inputs
 with the bound policy and payload checks above.
+
+## Where mounted writes landed after owner creation
+
+On the Linux install of `67ef41f22`, FUSE and ublk followed the Pool width after
+import, even when the catalog held the opposite placement string. These
+datasets came from the public library methods, **not** from a successful
+CLI request for placement. The [CLI refusal check](#explicit-placement-before-the-catalog-change)
+tests a different boundary.
+
+| Pool setting on two 128 MiB members | Stored `layout.placement` | Members containing the file page | Members containing the volume page |
+| --- | --- | ---: | ---: |
+| `single` | absent | 1 | 1 |
+| `single` | `single` | 1 | 1 |
+| `single` | `replicated=2` | 1 | 1 |
+| `replicated=2` | absent | 2 | 2 |
+| `replicated=2` | `single` | 2 | 2 |
+| `replicated=2` | `replicated=2` | 2 | 2 |
+
+To reproduce the comparison on that revision:
+
+1. Use the default installed `tidefsctl` to create two fresh Pools with
+   `--no-mount --file-devices`, one per setting. Give each two regular
+   files. Use the same test root authentication key throughout.
+2. With no live owner, use the [library calls](../../crates/tidefs-local-filesystem/examples/placement_refusal.rs)
+   from the same source revision. Open the labelled members with their
+   Pool name and width. For each row create a named filesystem and an
+   8 MiB volume with `next_named_dataset_id`, default create flags and
+   local sync. Pass an empty blob or the indicated `key=value` line with
+   a trailing newline. Close, reopen, record IDs, decoded local properties
+   and typed root receipt widths, then close again.
+3. Import with the installed CLI. For each pair mount the filesystem and
+   attach the volume together. Write different 4 KiB pages at offset zero
+   to a new file and the volume. Sync volume then file. Detach and unmount.
+   Export, import and read the pairs in reverse order. Check the entire
+   file and volume, including the zero tail. Export again.
+4. Compare both images before writing and after each export. This run used
+   the first 4,096 bytes of SHAKE256 over `measure:` followed by the name
+   (`fs` or `vol` followed by `omit`, `one` or `two`). No page occurred
+   before writing. Each match stayed at the same offset through readback.
+   All 18 matches fell inside framed records. File bytes started 44 bytes
+   into a 4,140-byte payload. Volume bytes filled a 4,096-byte payload.
+5. Reopen through the library and compare the IDs, properties and typed
+   root receipt widths with step 2.
+
+All 12 datasets reopened with the expected contents. The IDs and local
+values were unchanged and the typed root receipts still named the Pool
+width. The scan counts exact bytes on fresh images, not selected payload
+receipts or independent recovery routes. It cannot certify protection
+after a member loss or distinguish stale copies after an overwrite.
