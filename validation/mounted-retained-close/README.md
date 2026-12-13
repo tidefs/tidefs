@@ -84,12 +84,27 @@ Both repetitions of each mode passed. The test covers local permit
 pressure, not the dirty-byte ceiling, physical out-of-space, or
 cross-dataset credit sharing.
 
+## Create a snapshot of retained data
+
+`snapshot create` drained the retained file before selecting the
+snapshot. After killing the owner, a fresh read-only mount returned the
+exact target and guard bytes from both the live filesystem and
+`snapshot extract`.
+
+With the member barrier fault on the retained file, creation failed
+before publishing the snapshot. The retry was refused without direct
+device fallback, and the target's `fsync` returned `EIO`. The fresh
+read-only mount recovered the empty target and the synced guard, and
+`snapshot extract` reported that the snapshot did not exist. Each case
+passed twice. The fixture injects the failure in the source drain, not
+in the later snapshot publication.
+
 To reproduce, build the trial CLI and the member-error interposer in
 `validation/mounted-close-member-write-failure/fail.c`. Use the usual
 private mount namespace and dedicated ext4 scratch: run `run.py` with
 `CLI SCRATCH FAIL_SO stock-error before-sync after-sync sync-error export export-error peer-sync peer-sync-error`.
 Add `pressure-before pressure-drain pressure-export pressure-error` to
-run the permit checks.
+run the permit checks. Use `snapshot snapshot-error` for snapshot creation.
 For the archive use `../source-tree-slice/compare.py` with the trial CLI
 as the stock executable and `--retained-close-pairs --owner-cuts`.
 
@@ -103,3 +118,4 @@ as the stock executable and `--retained-close-pairs --owner-cuts`.
 | Linux export cases and close/sync regressions | `f5ac8a35ae57c6679614e8996efb9a8f6032a61ffb673330ec1bcc1367216796` |
 | Linux peer sync and full focused regression run | `8dfa94c1b37a1f1a7a215f520c12ab0ba57d0edfdad830ffb6c36cdca7beeef9` |
 | Linux permit saturation and full regression | `275a764c947d75ec2256f32872298082a23ab3dd144d9a11e28e6a7a34532ce6` |
+| Linux snapshot creation and focused regression | `08475a5b753c1f89a874bffdc6d45f86350df68c4ef689085898bbb984f328a7` |

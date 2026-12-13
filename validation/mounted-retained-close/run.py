@@ -88,9 +88,21 @@ def run(args, mode):
         owner = None
         live = []
 
-        def ctl(*argv, check=True):
-            return sp.run([args.cli, 'pool', *argv], env=env, check=check,
+        def cli(*argv, check=True):
+            return sp.run([args.cli, *argv], env=env, check=check,
                           stdin=sp.DEVNULL, capture_output=True, timeout=30)
+
+        def ctl(*argv, check=True):
+            return cli('pool', *argv, check=check)
+
+        def verify_snapshot(present):
+            captured = cli('snapshot', 'extract', name + '@retained', '/target', check=False)
+            if present:
+                assert captured.returncode == 0 and captured.stdout == DATA, captured
+                assert cli('snapshot', 'extract', name + '@retained', '/guard').stdout == GUARD
+            else:
+                assert captured.returncode != 0 and not captured.stdout, captured
+                assert b'not found' in captured.stderr.lower(), captured
 
         def mount(phase, *, retain=False, fault=False, readonly=False):
             nonlocal owner
@@ -194,6 +206,25 @@ def run(args, mode):
                         else:
                             os.fsync(peer_fd)
                             print('dirty peer sync completed; checking which files reached the selected root', flush=True)
+                    elif mode.startswith('snapshot'):
+                        # Reopen no handle to the target before the admin trigger.
+                        verify_snapshot(False)
+                        with member.open('rb') as raw, mmap.mmap(raw.fileno(), 0, access=mmap.ACCESS_READ) as media:
+                            assert media.find(MARKER) == -1, 'target reached member before snapshot creation'
+                        assert 'S8_INJECTED_' not in (base / 'live.log').read_text()
+                        result = cli('snapshot', 'create', name + '@retained', check=False)
+                        if mode == 'snapshot-error':
+                            assert result.returncode != 0 and b'failed to create' in result.stderr, result
+                            assert b'sync prepublication batch' in result.stderr, result
+                            assert (base / 'live.log').read_text().count('S8_INJECTED_MEMBER_BARRIER') == 1
+                            retry = cli('snapshot', 'create', name + '@retained', check=False)
+                            assert retry.returncode != 0 and not retry.stdout, retry
+                            assert b'refusing to fall back to direct device access' in retry.stderr, retry
+                            rd = os.open(target, os.O_RDONLY)
+                            live.append(rd)
+                            expect_eio(lambda: os.fsync(rd))
+                        else:
+                            assert result.returncode == 0 and b'created' in result.stdout, result
                     elif not mode.startswith('export'):
                         # Keep the new read handle open. Its close would otherwise use
                         # the ordinary path and could materialize this dirty inode.
@@ -221,8 +252,10 @@ def run(args, mode):
                 assert 'FUSE filesystem teardown: Input/output error' in log
                 assert 'Pool label export withheld' in log
             mount('reopen', readonly=True)
-            expected = DATA if mode in ('after-sync', 'export', 'peer-sync') else b''
+            expected = DATA if mode in ('after-sync', 'export', 'peer-sync', 'snapshot') else b''
             verify(expected)
+            if mode.startswith('snapshot'):
+                verify_snapshot(mode == 'snapshot')
             if mode == 'export-error':
                 export(preserve_active=True)
             elif mode in ('export', 'pressure-export'):
@@ -260,7 +293,7 @@ for name in ('cli', 'scratch', 'fault'):
     parser.add_argument(name, type=lambda s: Path(s).resolve(strict=True))
 parser.add_argument('modes', nargs='+', choices=('before-sync', 'after-sync', 'stock-error', 'sync-error', 'export', 'export-error',
                               'peer-sync', 'peer-sync-error', 'pressure-before', 'pressure-drain',
-                              'pressure-export', 'pressure-error'))
+                              'pressure-export', 'pressure-error', 'snapshot', 'snapshot-error'))
 args = parser.parse_args()
 if (os.geteuid() != 0 or os.readlink('/proc/self/ns/mnt') == os.readlink('/proc/1/ns/mnt')
         or not args.scratch.is_mount() or any(Path('/run/tidefs').iterdir())
