@@ -31225,6 +31225,23 @@ claim the standalone replayable or native writers, or the mirrored path.
 Do not change the durable reply until the mounted owner proves exact recovery
 and measures through drain against OpenZFS.
 
+The private codec reconstructed exact bytes from every two-sector subset
+on a disposable Linux loop and refused partial and conflicting records.
+A stale sector counts as absent only when the selected checkpoint covers
+its exact base, digest and slot. The codec does not establish that the
+mounted owner supplies that coverage or that sector losses are independent.
+
+Keep the two-image pair as the timing control. Across six 192-write rounds,
+its member-only median was 2,373 IOPS at 0.569 ms p95. Three separate
+4 KiB transfers reached 1,949 at 0.655 ms. Joining two adjacent sectors in
+one transfer raised that to 2,156 at 0.593 ms, still behind the pair despite
+writing 12 KiB rather than 16 KiB. These runs verified each write after
+one sync; they excluded Pool admission, replay, and checkpoint drain.
+Do not choose the three-sector layout for throughput from these results.
+Use the reserved extent and selected coverage for the mounted comparison.
+Evidence SHA-256: `0a06e7bd82988cc17d657badd5c2b07923e652ee68842325790628a4412b9446`,
+`5f320998162c3b1159c846f8304ee65a6056015a28a131407cbe609d5cb3c34b`.
+
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
 pairs restored all 61 files in the first refill. In fresh Strict and
