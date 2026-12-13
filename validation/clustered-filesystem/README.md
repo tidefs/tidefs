@@ -543,3 +543,24 @@ A pending outcome describes the moment of failure, even if a later sync
 succeeded. The line on standard error does not establish whether the
 grant returned. Check the command status and replacement mount separately.
 The ordinary capacity control expects no such line for `ENOSPC`.
+
+### Sync during a leader election
+
+```sh
+sudo unshare -mn --propagation private python3 validation/clustered-filesystem/voter.py \
+    CLI NEW_WORK_DIR --mounted --overwrite --sync-election
+```
+
+Stop the leader immediately after it acknowledges the second overwrite.
+Call `fsync` once on the same descriptor without waiting for an election.
+Require a committed newer term at return and the same two edit records
+on both survivors. Check the original inode and bytes, stop a second
+voter and require `EIO` on sync. Restart all three voters and check cold
+readback, grant return and access by a different holder.
+
+With three voters and a FUSE client on one Linux VM, the CLI at `602468fde`
+returned `EIO` in 11, 10 and 10 ms after losing voter 2. With the new
+barrier, sync succeeded in 1.987, 1.923 and 1.850 seconds after losing
+voter 3. The subsequent minority syncs failed in 13, 8 and 14 ms. Elections
+chose the leaders, so the two groups did not lose the same slot. These
+process stops test recovery, not a latency guarantee or physical power loss.

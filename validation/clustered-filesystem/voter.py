@@ -78,6 +78,8 @@ def main():
     p.add_argument("--mounted", action="store_true", help="exercise real quorum FUSE I/O and clean handback")
     p.add_argument('--reply-cut', choices=('retry', 'syncfs', 'abandon'),
                    help='drop encrypted mutation replies; recover by fsync or syncfs, or abandon')
+    p.add_argument('--sync-election', action='store_true',
+                   help='sync an acknowledged overwrite immediately after leader loss')
     p.add_argument('--observe-stream', action='store_true',
                    help='test bounded observation TLS reuse and force a warm stream closed')
     edit = p.add_mutually_exclusive_group()
@@ -144,6 +146,8 @@ def main():
     if args.measure_overwrite and (not args.mounted or args.overwrite or args.resize or args.rename_preflight
                                    or args.reply_cut or args.observe_stream):
         p.error('--measure-overwrite needs its own --mounted scenario')
+    if args.sync_election and (not args.overwrite or args.reply_cut or args.observe_stream):
+        p.error('--sync-election requires a mounted overwrite without reply or stream cuts')
     if (args.overwrite or args.resize) and not args.mounted:
         p.error('--overwrite and --resize require --mounted')
     if args.rename_preflight and (not args.mounted or args.overwrite or args.resize):
@@ -1226,6 +1230,25 @@ def main():
                     require(os.pread(opened.fileno(), len(expected) + 3, 0) == expected,
                             'refused post-recovery append changed file bytes')
                 print(f'lost reply {exchanges}: {via} did not republish the committed edit', flush=True)
+            elif args.sync_election:
+                leader = next(i for i in SLOTS if reported(i, 'confirmed a fresh majority'))
+                term = boundary(leader)['committed']['leader_id']
+                mutate()
+                kill(leader)
+                # No election wait and no second application call to fsync.
+                started = time.monotonic()
+                try:
+                    os.fsync(opened.fileno())
+                finally:
+                    print(f'first sync after losing voter {leader}: {time.monotonic() - started:.3f}s',
+                          flush=True)
+                pair = tuple(running)
+                require(any(boundary(s)['committed']['leader_id'] > term for s in pair),
+                        'sync succeeded before a new term committed')
+                wait_for(lambda: ready(term, pair), 'no fresh majority after sync')
+                edits = committed_edits(journal(leader), 2)
+                require(all(committed_edits(journal(s), 2) == edits for s in pair),
+                        'sync lost or duplicated the acknowledged overwrite')
             else:
                 mutate()
             if captured is not None:
@@ -1238,12 +1261,14 @@ def main():
             require((mount / dest).read_bytes() == expected, 'wrong bytes after mutation')
             require(os.pread(opened.fileno(), len(expected), 0) == expected, 'pre-existing FD lost bytes')
             os.fsync(opened.fileno())
-            spare = next(i for i in SLOTS if reported(i, 'confirmed a fresh majority'))
-            for i in SLOTS:
+            spare = next(i for i in running if reported(i, 'confirmed a fresh majority'))
+            for i in tuple(running):
                 if i != spare:
-                    p, _ = running.pop(i)
-                    p.kill()
-                    p.wait(timeout=5)
+                    kill(i)
+            if args.sync_election:
+                started = time.monotonic()
+                fail_with(errno.EIO, lambda: os.fsync(opened.fileno()), 'minority acknowledged file sync')
+                print(f'minority sync refused in {time.monotonic() - started:.3f}s', flush=True)
             try:
                 os.pread(opened.fileno(), len(DATA), 0)
             except OSError as exc:

@@ -39196,15 +39196,17 @@ In one run the new majority recovered write 37, then `fsync` returned
 `EIO` after write 61. All three voters had applied 61 edits through
 index 67, and their vote terms exceeded the last committed term. The
 three final journal cuts and the 0, 24 and 96 missed-write controls
-completed. Trace the sync barrier during a leadership change before
-attributing this failure or comparing admission times.
+completed. The controlled leader loss below reproduces an early barrier
+failure, but does not establish the cause of the failure at write 61.
 
-**Taken — session 6952, clustered FUSE sync through an election.**
-Check `fsync` on a retained descriptor immediately after leader loss.
-Keep the final barrier within a bounded wait for a fresh majority and
-refuse a minority. Scope: the filesystem holder queue, its proof and
-`validation/clustered-filesystem`. No voter election changes, block
-routes or retries of unknown mutations.
+**Clustered FUSE sync through an election.** The holder can now
+[recheck the final barrier](../openspec/changes/design-verified-tidefs/cluster-protocol.md#sync-after-a-filesystem-leader-disappears)
+when two voter connections close during an interrupted sweep. It does
+not resend an edit. In [three mounted trials](../validation/clustered-filesystem/README.md#sync-during-a-leader-election),
+the first `fsync` after leader loss succeeded on the surviving pair.
+A lone voter still refused sync. Longer elections can exhaust the wait.
+This does not change write admission or the handling of an unresolved
+edit that cannot reach a majority.
 
 **Open — clustered FUSE follower replay capacity.** The
 [reserve](../openspec/changes/design-verified-tidefs/cluster-protocol.md#reserve-replay-space-for-clustered-filesystem-edits)
