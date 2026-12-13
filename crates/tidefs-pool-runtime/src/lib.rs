@@ -15004,6 +15004,61 @@ mod tests {
     }
 
     #[test]
+    fn combined_checkpoint_and_successor_must_fit_the_same_frontier() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut owner = runtime(dir.path());
+        owner.create_dataset_with_root(
+            "root", ROOT_DATASET_ID, DatasetType::Filesystem, Vec::new(),
+            DatasetFlags::NONE, SyncGuarantee::Local, 1, b"predecessor",
+        ).unwrap();
+        let key = ObjectKey::from_name(b"combined checkpoint successor fixture");
+        let transaction = [(key, vec![0x31; 8192])];
+        let update = DatasetRootUpdate {
+            dataset_id: ROOT_DATASET_ID, kind: DatasetRootKind::Filesystem,
+            semantic_generation: 2, bytes: b"checkpoint", unwritten_bytes: 0,
+        };
+        // Leave the actual physical tail full except for the checkpoint and
+        // enough credit to fit this competitor separately under normal admission.
+        // An existing transient peer spends most of that tail in both arms.
+        let initial = owner.plan_combined_filesystem_checkpoint(&update, None, &transaction)
+            .unwrap().expect("ordinary raw checkpoint");
+        let credit = owner.pool.combined_raw_checkpoint_headroom(&initial.entries, initial.len, 0)
+            .unwrap().expect("priced checkpoint");
+        let growth = owner.pool.data_object_append_cost(initial.len as u64).unwrap()
+            .saturating_sub(owner.canonical_root_append_cost());
+        let available = owner.physical_capacity().unwrap().available_bytes;
+        let mut peer = owner.payload_claim();
+        // Pick the exact joint edge. Do not move the frontier to create it.
+        // The peer is a payload-only debit. The successor owns one root.
+        let cost = credit.min(available) - 128 * 1024;
+        let peer_cost = credit - cost - growth;
+        peer.replace(&owner, peer_cost, peer_cost).unwrap();
+        let frontier = owner.pool.raw_member_next_records();
+        let generation = owner.generation();
+        let mut independent = owner.payload_claim();
+        independent.replace_filesystem(&owner, ROOT_DATASET_ID, 0, std::iter::empty(), cost + 1).unwrap();
+        drop(independent);
+        assert!(owner.try_hold_combined_filesystem_successor(&update, None, &transaction, cost + 1)
+            .unwrap().is_none());
+        assert_eq!(owner.pending_payload.total(), peer_cost);
+        assert_eq!(owner.pool.raw_member_next_records(), frontier);
+        assert_eq!(owner.generation(), generation);
+        assert!(owner.pool.get(DeviceIoClass::Data, key).unwrap().is_none());
+        let successor = owner.try_hold_combined_filesystem_successor(&update, None, &transaction, cost)
+            .unwrap().expect("the exact joint cost fits");
+        assert_eq!(owner.pending_payload.total(), peer_cost + cost);
+        assert_eq!(owner.pool.raw_member_next_records(), frontier);
+        assert!(owner.try_publish_combined_filesystem_checkpoint(&update, None, &transaction).unwrap());
+        assert_eq!(successor.reserved_bytes(), cost + growth);
+        assert_eq!(peer.reserved_bytes(), peer_cost);
+        assert_eq!(owner.generation(), generation + 1);
+        drop((peer, successor));
+        let owner = reopen(owner);
+        assert_eq!(owner.load_dataset_root(ROOT_DATASET_ID, DatasetRootKind::Filesystem).unwrap(), b"checkpoint");
+        assert_eq!(owner.pool.get(DeviceIoClass::Data, key).unwrap().as_deref(), Some(transaction[0].1.as_slice()));
+    }
+
+    #[test]
     fn combined_filesystem_checkpoint_declines_before_writes_and_keeps_selected_data() {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = runtime(dir.path());
