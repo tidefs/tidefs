@@ -122,6 +122,23 @@ Print Assumptions reopening_does_not_restore_stale_slots.
 Print Assumptions new_view_requires_install_and_unfenced_owner.
 Print Assumptions closing_admission_cannot_release_an_active_pin.
 
+(* The current dataset root alone cannot admit a replacement. A sibling
+   publication can invalidate the wider Pool capture while that root is
+   unchanged. Test the capture under the same owner as withdrawal. *)
+Definition selection_gate (capture_current evidence_current admitted : bool) g :=
+  if capture_current && evidence_current && admitted then before_selector g else g.
+
+Theorem stale_pool_capture_preserves_gate evidence_current admitted g :
+  selection_gate false evidence_current admitted g = g.
+Proof. reflexivity. Qed.
+
+Theorem current_admitted_selection_closes_gate g v :
+  admit (selection_gate true true true g) v = false.
+Proof. reflexivity. Qed.
+
+Print Assumptions stale_pool_capture_preserves_gate.
+Print Assumptions current_admitted_selection_closes_gate.
+
 (* One charge belongs to the view, not to its handles. A reader admitted
    before withdrawal may still hold the view; withdrawal only closes entry. *)
 Inductive Residence := Parked (readers : nat) | Withdrawn (other_readers : nat) | Gone.

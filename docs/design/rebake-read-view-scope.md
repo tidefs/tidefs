@@ -140,6 +140,14 @@ and a sibling read returned exact bytes. Cold reopen kept the predecessor
 and snapshot. The fixture still closes all detached views before admitted
 selector work; this does not enable production rebake.
 
+A sibling `fsync` can also change the Pool selection without changing
+the source dataset root or any validated birth. The signed installer
+checks the exact Pool capture under the same owner borrow before clearing
+the view table. Runtime still classifies the stale attempt; it cannot reach
+the final read or publication on that attempt. On a Linux loop member,
+both views stayed installed and returned exact bytes. Removing the
+capture check withdrew both views. See the [refusal and recovery test](../validation/performance/hosted-singleton/REBAKE-SEAL-TIMING.md#preserve-detached-views-on-a-stale-pool-capture).
+
 ## Acceptance on the mounted carrier
 
 [RebakeReadViewScope.v](../../proofs/local-root/RebakeReadViewScope.v)

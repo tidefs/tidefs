@@ -22194,9 +22194,12 @@ returned exact bytes, and cold reopen kept the predecessor and snapshot.
 The fixture still withdraws views before admitted selection. No release
 path changed.
 
-**Taken — snajpagent, preserve rebake views when a sibling sync stales the Pool capture.**
-Exercise the mounted installer with an unchanged source dataset root and
-a stale Pool selection. Verify refusal before view withdrawal or I/O.
+**A stale Pool capture no longer withdraws rebake read views.**
+On a Linux loop member, a sibling `fsync` left the source dataset root
+unchanged but invalidated the Pool capture. The signed fixture refused
+without withdrawing either detached view or spending publication credit.
+Cold reopen kept the predecessor and the sibling write. Removing the
+check withdrew both views. Mounted rebake remains disabled.
 
 **Start operational signed rebake under exclusive Pool custody.**
 The [first carrier design](design/deferred-service-budget.md#run-the-first-signed-move-under-exclusive-pool-custody)

@@ -838,7 +838,11 @@ impl Validated {
             self.selection_started = true;
             return Ok(Some(FilesystemReplacementOutcome::EvidenceChanged));
         }
-        if !admit()? {
+        // The attached filesystem can still name the same root after a
+        // sibling commit. Reject the obsolete Pool capture before the
+        // installer withdraws views. Let Runtime classify the refusal so
+        // owner/attempt checks and the reopen fence keep their precedence.
+        if runtime.filesystem_replacement_source(&self.captured).is_some() && !admit()? {
             return Ok(None);
         }
         self.selection_started = true;

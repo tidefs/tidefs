@@ -2639,9 +2639,12 @@ mod prior_manifest_tests {
             )
             .unwrap();
         let primary = SharedPoolDatasetOwner::new(primary);
+        let mut foreground_guard = vec![0x95; 256 * 1024];
+        let mut foreground_inode = None;
         if case == RebakeCase::ForegroundFsync {
             let mut owner = primary.borrow_mut();
-            owner.create_file("/guard", 0o600).unwrap();
+            foreground_inode = Some(owner.create_file("/guard", 0o600).unwrap().inode_id);
+            owner.write_file("/guard", 0, &foreground_guard).unwrap();
             owner.sync_all().unwrap();
         }
         let child = primary.attach_filesystem("child", false).unwrap();
@@ -3541,7 +3544,8 @@ mod prior_manifest_tests {
                 let mut owner = primary.borrow_mut();
                 let generation = owner.pool_runtime().generation();
                 eprintln!("off-owner-rebake: foreground begin");
-                owner.write_file("/guard", 0, b"foreground guard").unwrap();
+                foreground_guard[..16].copy_from_slice(b"foreground guard");
+                owner.write_file("/guard", 0, &foreground_guard[..16]).unwrap();
                 owner.fsync_file("/guard").unwrap();
                 eprintln!("off-owner-rebake: foreground end");
                 assert!(owner.pool_runtime().generation() > generation);
@@ -3599,22 +3603,59 @@ mod prior_manifest_tests {
             assert!(!slot.start(|| reserve(&budget), |_| panic!("closed worker")));
             checked
         };
-        if matches!(case, RebakeCase::ForegroundFsync | RebakeCase::Cancel
-            | RebakeCase::ValidationReadShort | RebakeCase::DemandAtCollection) {
+        if let Some(sibling) = foreground_inode {
+            let (result, _) = checked.expect("live worker result");
+            let mut validated = result.unwrap();
+            child.publish_open_read(inode, 9, 1);
+            primary.publish_open_read(sibling, 10, 1);
+            let view_count = || child.open_file_reads.lock().unwrap().iter().flatten().count();
+            assert_eq!(view_count(), 2);
+            let (stats, frontier) = {
+                let owner = child.borrow();
+                let runtime = owner.pool_runtime();
+                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                assert!(runtime.filesystem_replacement_source(&before).is_none());
+                (runtime.pool().stats(), runtime.pool().raw_member_next_records())
+            };
+            assert_eq!(validated.remaining_final_read(), final_read);
+            let (outcome, displaced) = try_select_and_install_file(
+                &child, &mut validated, old_reference, inode, &demand,
+            ).unwrap().expect("terminal stale refusal");
+            assert_eq!(outcome, FilesystemReplacementOutcome::StaleCapture);
+            assert!(displaced.is_none());
+            assert_eq!(validated.remaining_commit(), funded_commit);
+            assert_eq!(validated.remaining_final_read(), final_read);
+            assert_eq!(view_count(), 2, "stale Pool capture must not withdraw open views");
+            {
+                let owner = child.borrow();
+                let runtime = owner.pool_runtime();
+                assert_eq!(runtime.pool().stats().total_read_ops, stats.total_read_ops);
+                assert_eq!(runtime.pool().stats().total_write_ops, stats.total_write_ops);
+                assert_eq!(runtime.pool().raw_member_next_records(), frontier);
+                assert_eq!(runtime.dataset_root(id), Some(&old_reference));
+                assert!(!runtime.publication_requires_reopen());
+            }
+            assert_eq!(child.read_open_range(inode, 9, 1, offset, len).unwrap().unwrap(), read_expected);
+            assert_eq!(primary.read_open_range(sibling, 10, 1, 0, len).unwrap().unwrap(), foreground_guard);
+            drop(old_read);
+            primary.detach_filesystem(child).unwrap();
+            primary.into_inner().close_mounted().unwrap();
+            let fs = open_child_read_only().unwrap();
+            assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
+            assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
+            assert_eq!(fs.read_file("/data").unwrap(), expected);
+            drop(fs);
+            assert_eq!(open(RecoveryPolicy::ReadOnly).read_file("/guard").unwrap(), foreground_guard);
+            eprintln!("signed rebake: stale Pool capture preserved both detached views");
+            return;
+        }
+        if matches!(case, RebakeCase::Cancel | RebakeCase::ValidationReadShort | RebakeCase::DemandAtCollection) {
             let mut owner = child.borrow_mut();
             let runtime = owner.pool_runtime_mut("refuse completed optional validation").unwrap();
             let before = runtime.pool().stats();
             let frontier = runtime.pool().raw_member_next_records();
             eprintln!("supervised-rebake: refusal begin");
-            if case == RebakeCase::ForegroundFsync {
-                let (result, _) = checked.expect("live worker result");
-                let mut validated = result.unwrap();
-                let final_before = validated.remaining_final_read();
-                assert_eq!(final_before, final_read);
-                assert_eq!(validated.select(runtime).unwrap(), FilesystemReplacementOutcome::StaleCapture);
-                assert_eq!(validated.remaining_commit(), funded_commit);
-                assert_eq!(validated.remaining_final_read(), final_before);
-            } else if let Some((before_validation, writes)) = short_start {
+            if let Some((before_validation, writes)) = short_start {
                 let (result, left) = checked.expect("terminal short validation");
                 assert!(matches!(result, Err(FileSystemError::CorruptState {
                     reason: "rebake read grant cannot cover signed rows",
@@ -3647,10 +3688,6 @@ mod prior_manifest_tests {
             assert_eq!(fs.pool_runtime().dataset_root(id), Some(&old_reference));
             assert_eq!(fs.pool_runtime().load_snapshot_root(snapshot_id).unwrap(), snapshot);
             assert_eq!(fs.read_file("/data").unwrap(), expected);
-            if case == RebakeCase::ForegroundFsync {
-                drop(fs);
-                assert_eq!(open(RecoveryPolicy::ReadOnly).read_file("/guard").unwrap(), b"foreground guard");
-            }
             return;
         }
         let (result, left) = checked.expect("live worker result");

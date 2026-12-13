@@ -250,6 +250,25 @@ latency. Mounted rebake remains disabled.
 | Regression reproduced without the check | `b3a6c73557e3eefb9ba3e18d659ecd7f1ba2aa716a5e2ab0a81909f46d6c1188` |
 | Rebased repeat at `tidefs/tidefs@675cd898e` | `7c3491d452de4394269470147872f16457a52abe84ba24f3f98609d7e235d740` |
 
+## Preserve detached views on a stale Pool capture
+
+Run `signed_serial_rebake_refuses_after_foreground_fsync` on a fresh
+64 MiB Linux loop member without a preload shim. The fixture pauses the
+validator while a sibling filesystem completes `fsync`. The source
+dataset still names its predecessor, but the Pool capture is stale.
+The installer returns `StaleCapture` with unchanged member operation
+counters, append frontier, and publication credit. Both detached views
+return exact bytes, and cold reopen verifies the predecessor, retained
+snapshot root, and sibling write. Removing only the pre-withdrawal capture
+check made the same test find zero views instead of two. This tests the
+signed installer and Pool, not production mounted dispatch.
+
+The focused loop pair ran at `tidefs/tidefs@effbe79e9` with the change
+and removal control applied. Log SHA-256:
+`36707891c0340b74c6072434b558185c829064ecf426e949385312c5112b31bc`.
+The broader file-backed signed suite passed 14 cases; its injected
+staging-barrier error case was not run.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.
