@@ -1,0 +1,28 @@
+(* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
+From Stdlib Require Import List.
+
+(* The Pool reader distinguishes an absent selection from read failure.
+   An authenticated filesystem root is identified by its exact generation
+   here; the runtime additionally verifies the selected bytes and graph.
+   Raw slot observations are diagnostic only. *)
+Inductive selection := Absent | Selected (generation : nat) | Failed.
+Inductive report := Empty | Committed (generation : nat) | Refused.
+
+Definition probe (selected : selection) (raw_slots : list nat) : report :=
+  match selected, raw_slots with
+  | Selected generation, _ => Committed generation
+  | Failed, _ => Refused
+  | Absent, nil => Empty
+  | Absent, _ => Refused
+  end.
+
+Theorem reports_only_verified_selection selected raw_slots generation :
+  probe selected raw_slots = Committed generation <-> selected = Selected generation.
+Proof. destruct selected, raw_slots; simpl; split; congruence. Qed.
+
+Theorem does_not_fall_back_after_selected_failure raw_slots :
+  probe Failed raw_slots = Refused.
+Proof. now destruct raw_slots. Qed.
+
+Print Assumptions reports_only_verified_selection.
+Print Assumptions does_not_fall_back_after_selected_failure.

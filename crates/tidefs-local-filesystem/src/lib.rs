@@ -7415,14 +7415,50 @@ impl PoolDatasetOwner {
         options: StoreOptions,
         root_authentication_key: RootAuthenticationKey,
     ) -> Result<RecoveryProbeReport> {
-        let mut store = Self::default_development_pool(root.as_ref(), &options, None, None)?;
-        let mut authority = MountedOpenRecoveryAuthority::raw_only_for_dataset(
-            &mut store,
-            tidefs_pool_runtime::ROOT_DATASET_ID,
-            root_authentication_key,
-            RecoveryPolicy::default(),
-        );
-        authority.recovery_probe_report()
+        let pool = Self::default_development_pool_with_min_image_bytes(
+            root.as_ref(),
+            &options,
+            None,
+            None,
+            DEFAULT_LOCAL_FILESYSTEM_DEVELOPMENT_DEVICE_IMAGE_BYTES,
+            RecoveryPolicy::ReadOnly,
+        )?;
+        let mut runtime = PoolRuntime::open(pool)?;
+        if runtime.dataset_catalog().contains("root") {
+            let dataset_id = runtime.dataset_catalog().mount_lookup("root").map_err(|_| {
+                FileSystemError::CorruptState {
+                    reason: "selected filesystem dataset is absent from the canonical catalog",
+                }
+            })?;
+            return match recovery_probe_canonical_dataset(
+                &mut runtime,
+                dataset_id,
+                root_authentication_key,
+            ) {
+                Err(FileSystemError::CorruptState { .. }) => {
+                    let mut report = RecoveryProbeReport::empty_with_replay_tail(0);
+                    report.root_slot_count = 1;
+                    report.root_slot_records_seen = 1;
+                    report.root_slot_candidates_seen = 1;
+                    report.outcome = RecoveryProbeOutcome::ExplicitIntegrityOrMediaError;
+                    Ok(report)
+                }
+                report => report,
+            };
+        }
+
+        // Without a canonical filesystem, inspect raw slots only to
+        // distinguish an empty Pool from unowned filesystem evidence.
+        let mut report = recovery_probe_pool(runtime.pool_mut(), root_authentication_key)?;
+        if report.root_slot_records_seen != 0 {
+            report.valid_committed_roots_seen = 0;
+            report.selected_slot = None;
+            report.selected_transaction_id = None;
+            report.selected_generation = None;
+            report.selected_inode_count = None;
+            report.outcome = RecoveryProbeOutcome::ExplicitIntegrityOrMediaError;
+        }
+        Ok(report)
     }
 
     pub fn recovery_probe_report(&mut self) -> Result<RecoveryProbeReport> {
