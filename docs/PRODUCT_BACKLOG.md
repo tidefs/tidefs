@@ -13791,6 +13791,11 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
+**Taken — snajpagent, reverse the parked successor completion order.**
+Hold the whole-write worker after ingress while the first checkpoint
+selects. Qualify the exact successor boundary on writable reopen as well
+as on the selected image. Keep the fixture out of production dispatch.
+
 **A later FUSE write reached the shared worker before selection.**
 The [private ingress fixture](../validation/mounted-successor-ingress/README.md)
 prepared one 64 KiB write while the first checkpoint was held. A second
