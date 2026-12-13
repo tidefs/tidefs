@@ -729,14 +729,21 @@ quorum, saved route and wire format are unchanged. See the [operator procedure](
 - Installed CLI SHA-256: `59a5aedde7f46498a87b48baf0214dc95778f9dc3331f4b1e9e8e897b6d12149`.
 - Promoted consensus renewal (29 Linux boots): `98efbad7d4f1d13650ff2834c38b6064a46e5e3cca94ee213c6a43bfaee0398b`.
 
-**Taken — session nine, recover an abandoned clustered block writer ticket:**
-Expose exact, authenticated cancellation of a still-waiting writer ticket
-through `tidefsctl`. A stopped waiter can keep the volume reserved after
-its host dies. Use the existing quorum operation, not a local marker reset
-or forced release. Wrong tickets, other holders, minorities, and already
-issued grants must remain unaffected. Exercise an interrupted Linux writer
-handoff on the installed CLI, followed by exact data and committed return
-through a different holder.
+**Delivered — session nine, recover an abandoned clustered block writer ticket:**
+The installed Linux ublk fixture killed a queued writer before it attached.
+After the active writer returned at index 6, status confirmed no grants,
+but the abandoned ticket still blocked maintenance. A different enrolled
+writer, the wrong key, a minority, and the wrong ticket could not cancel it.
+The original writer confirmed and repeated its exact cancellation without
+opening a device or resetting its activation marker. A distinct writer
+verified both old blocks, synced and read back a third, and returned at
+index 13. Rocq checked exact ownership and grant preservation.
+[Operator procedure](CLUSTERED_BLOCK_OPERATIONS.md#cancel-an-abandoned-writer-ticket).
+A missing ticket or expired writer credential remains unrecoverable through
+this command.
+
+- Installed CLI SHA-256: `bd9fbcca8f37ed75d0ecb916e41a4765331d3d85beb30983c5c433c1bb98270e`.
+- Abandoned ticket recovery (eight Linux boots): `2edd091341d3f7f65d80670fc21c3d248e87881b22b7392d12b3a5209e2d486d`.
 
 ### Shared storage implementation
 
