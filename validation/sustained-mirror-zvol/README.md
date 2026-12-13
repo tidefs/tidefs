@@ -266,6 +266,22 @@ SHA-256 of diagnostic CLI, 2 GiB console and 1 GiB console, respectively:
 `6c485a3461845eb0dfdb1ee6b723352e7defb3a506906316ea33be49144868dd`,
 `83b91c2fe7b8c6c32f0f1c4e1025cda06014d5e4a1328524a5c4459ecac4f11a`.
 
+#### Generation density on the exported mirror
+
+The [same current slots](#receipt-locality-on-the-exported-mirror) held
+73,822 distinct generations per member, from 1 to 96,229 with 22,407
+holes. Both members' last reservation markers read 98,343. All current
+receipt keys and full payloads matched across members. This is a useful
+input for [direct indexing](../../docs/design/adaptive-storage.md#avoid-sorting-a-dense-generation-range),
+not evidence that older pools stay dense.
+
+This read-only count used the previously imported images. In receipt-key
+order take the little-endian `u64` generation at payload offset 48 in each
+selected [V3 receipt](../../crates/tidefs-local-object-store/src/placement_receipt_wire.rs).
+The concatenated generations on each member had SHA-256
+`f7a0e47afa215b62b573d5e45562b216e28283098028b1e387f581bbbbe0c45f`.
+Reading the last marker here does not replace Pool's authority check.
+
 #### Receipt locality on the exported mirror
 
 **Keep exact reads for this layout.** In waves of 256 keys, even an

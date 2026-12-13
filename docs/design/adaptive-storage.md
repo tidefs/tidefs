@@ -685,6 +685,47 @@ unequal copies, missing rows, a conflict straddling a window and a frame
 failure after an earlier semantic error. Reject a smaller allocation that
 loses the gain to extra reads or delays first verified access.
 
+#### Avoid sorting a dense generation range
+
+For the [two-member check](#check-a-mirror-ceiling-without-two-maps-of-receipts)
+only, try direct indexing when the admitted receipt limit `D` is positive
+and at most the combined slot count `R`. Use the old limit on an interrupted
+reservation. On a sparse or unknown range, start with the pair sort. Never
+size a table from a receipt read off disk. Reserve the **same** `R` pairs
+and sort scratch before choosing the direct path. It saves comparisons
+on dense inputs, not worst-case memory.
+
+After exact duplicate removal, number rows by their **original** position
+starting at one, keeping gaps. Track the maximum separately. For generation
+`g` in `1..D`, store the least rank seen in slot `g−1`, with zero for empty.
+On a repeat at rank `r` with saved rank `p`, offer `max(p,r)` as a conflict
+and keep `min(p,r)` in the slot. Keep the earliest conflict across all
+offers. If one generation arrives at ranks 9, 2, 5, its first conflict in
+member order is 5, neither 2 nor 9. A seen bit cannot recover that rank.
+
+Pack two `u64` slots in each reserved pair. Initialize only the first
+`ceil(D/2)` pairs. On the first `g > D`, **do not return a ceiling error**.
+Expand the initialized length to `D` pairs. Walk slots backwards, writing
+each occupied rank to pair `g−1` as `(g, rank)` and marking empty pairs.
+Read a slot before writing its pair. The write cannot touch lower slots.
+Compact occupied pairs forwards. Append the triggering row and the remaining
+representatives, then sort once. Take the least original conflict rank
+across the saved conflict and all sorted runs. Still apply the full error
+order above. This switch needs no reread: each retained pair replaces at
+least one input row. Check sizes and rank arithmetic before admission.
+
+The [measured mirror](../../validation/sustained-mirror-zvol/README.md#generation-density-on-the-exported-mirror)
+would initialize 786,752 bytes and take `O(D + R)` work without switching.
+The switch costs `O(D + R log R)` in the worst case. Compare against just
+sorting: initialization and scattered updates can cost more than they save.
+Keep the simpler sort unless the switch improves verified cold access.
+
+In [SingleSlotReceiptCeiling.v](../../proofs/local-root/SingleSlotReceiptCeiling.v),
+`ConflictRank.first_conflict` checks generation uniqueness at every original
+rank cut. `switch_to_sort` preserves it when compaction emits exactly one
+minimum per occupied slot and sorting preserves the remaining rows. Neither
+proves packed writes, I/O order or precedence over other errors.
+
 ### Reuse verification within one import
 
 **Proposal.** Keep the read-only access check. Avoid repeating a pure

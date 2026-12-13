@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Stdlib Require Import Arith List Lia.
+From Stdlib Require Import Arith List Lia Permutation.
 
 Section SingleSlot.
   Context {receipt physical_key object_key : Type}.
@@ -156,3 +156,85 @@ End SingleSlot.
 
 Print Assumptions deletion_successor_from_one_slot.
 Print Assumptions compact_mirror_ceiling.
+
+(* Representatives arrive in physical key order, not original member
+   order. Each carries (generation, original rank). At every rank cut,
+   check the same prefix the member-ordered reader would have seen. *)
+Module ConflictRank.
+Definition through cut := flat_map (fun row : nat * nat =>
+  if snd row <=? cut then cons (fst row) nil else nil).
+Definition reached cut (v : option nat) :=
+  match v with Some r => r <= cut | None => False end.
+Definition earlier (x y : option nat) :=
+  match x, y with
+  | Some a, Some b => Some (Nat.min a b)
+  | None, _ => y
+  | _, None => x
+  end.
+
+Record summary := { least : nat -> option nat; conflict : option nat }.
+Definition empty := {| least := fun _ => None; conflict := None |}.
+Definition add g rank s :=
+  let old := least s g in
+  {| least := fun k => if k =? g then earlier (Some rank) old else least s k;
+     conflict := earlier (conflict s) (option_map (Nat.max rank) old) |}.
+Fixpoint scan rows :=
+  match rows with
+  | nil => empty
+  | (g,r) :: tail => add g r (scan tail)
+  end.
+
+Lemma earlier_spec c a b :
+  reached c (earlier a b) <-> reached c a \/ reached c b.
+Proof. destruct a,b; simpl; try tauto; lia. Qed.
+Lemma pair_spec c r a :
+  reached c (option_map (Nat.max r) a) <-> r <= c /\ reached c a.
+Proof. destruct a; simpl; [lia|tauto]. Qed.
+
+Theorem first_conflict rows c :
+  (forall g, reached c (least (scan rows) g) <-> In g (through c rows)) /\
+  (~ reached c (conflict (scan rows)) <-> NoDup (through c rows)).
+Proof.
+  induction rows as [|[g r] tail [Seen Clean]].
+  - simpl. split; [tauto|]. split; [intros; constructor|tauto].
+  - unfold through in *. cbn [scan flat_map snd fst add least conflict]. split.
+    + intro k. destruct (Nat.eq_dec k g) as [->|Ne].
+      * rewrite Nat.eqb_refl, earlier_spec, Seen. simpl.
+        destruct (r <=? c) eqn:E; [apply Nat.leb_le in E|apply Nat.leb_gt in E];
+          simpl; intuition lia.
+      * rewrite (proj2 (Nat.eqb_neq k g) Ne), Seen.
+        destruct (r <=? c); simpl; intuition congruence.
+    + rewrite earlier_spec, pair_spec, Seen. destruct (r <=? c) eqn:E.
+      * apply Nat.leb_le in E. simpl. rewrite NoDup_cons_iff. tauto.
+      * apply Nat.leb_gt in E. simpl. intuition lia.
+Qed.
+
+(* If a generation does not fit, compact the table to one row per
+   occupied slot, retaining the best conflict separately. Sorting these
+   rows together with the unconsumed input preserves every rank cut. *)
+Lemma same_tail (xs ys zs : list nat) :
+  (forall g, In g ys <-> In g zs) -> NoDup zs ->
+  (NoDup (xs ++ ys) <-> NoDup ys /\ NoDup (xs ++ zs)).
+Proof.
+  intros Same Unique. induction xs as [|x xs IH]; simpl; [tauto|].
+  rewrite !NoDup_cons_iff, !in_app_iff, Same, IH. tauto.
+Qed.
+
+Theorem switch_to_sort done kept rest sorted c :
+  (forall g, reached c (least (scan done) g) <-> In g (through c kept)) ->
+  NoDup (through c kept) -> Permutation (rest ++ kept) sorted ->
+  (NoDup (through c (rest ++ done)) <->
+     ~ reached c (conflict (scan done)) /\ NoDup (through c sorted)).
+Proof.
+  intros Keep Unique Order. destruct (first_conflict done c) as [Seen Clean].
+  rewrite Clean. unfold through in *. rewrite <- Order, !flat_map_app.
+  apply same_tail; [intro g; now rewrite <- Seen, Keep|exact Unique].
+Qed.
+
+Example later_member_seen_first :
+  conflict (add 4 5 (add 4 2 (add 4 9 empty))) = Some 5.
+Proof. reflexivity. Qed.
+End ConflictRank.
+
+Print Assumptions ConflictRank.first_conflict.
+Print Assumptions ConflictRank.switch_to_sort.
