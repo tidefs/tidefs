@@ -4194,8 +4194,16 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
     assert_eq!(get_workers(None)["value"], 2);
     let unknown = "unsupported feature flags 0x8000000000000000";
     let valid_layout = layout.unwrap();
-    let refuse = |label: tidefs_types_pool_label_core::PoolLabelV1, layout: &DeviceLayoutV1Bytes, reason: &str| {
-        let rejects_snapshot = reason == unknown || label.features_incompat & features::ENCRYPTION_INCOMPAT != 0;
+    let assert_snapshot_refusal = |reason: &str| {
+        let before = [&pool.member, &altered].map(|path| fingerprint(path));
+        for (command, output) in [("list", list_snapshots(&altered)), ("hold", hold_snapshot(&altered))] {
+            assert_eq!(output.status.code(), Some(1), "snapshot {command}: expected {reason}: {output:?}");
+            assert!(output.stdout.is_empty(), "snapshot {command}: {output:?}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
+        }
+        assert_eq!([&pool.member, &altered].map(|path| fingerprint(path)), before);
+    };
+    let refuse = |label, layout: &DeviceLayoutV1Bytes, reason: &str| {
         let label = seal_label_with_all_extensions(label, Some(layout), roster.as_deref(), lifecycle).unwrap();
         let mut bytes = vec![0; POOL_LABEL_SIZE];
         encode_label_with_all_extensions(&label, Some(layout), roster.as_deref(), lifecycle, &mut bytes).unwrap();
@@ -4203,16 +4211,8 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
             file.write_all_at(&bytes, offset).unwrap();
         }
         file.sync_all().unwrap();
-        if rejects_snapshot {
-            let before = [&pool.member, &altered].map(|path| fingerprint(path));
-            for (command, output) in [("list", list_snapshots(&altered)), ("hold", hold_snapshot(&altered))] {
-                assert_eq!(output.status.code(), Some(1), "snapshot {command}: expected {reason}: {output:?}");
-                assert!(output.stdout.is_empty(), "snapshot {command}: {output:?}");
-                assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
-            }
-            assert_eq!([&pool.member, &altered].map(|path| fingerprint(path)), before);
-            assert_eq!(fs::read(&claim).unwrap(), held);
-        }
+        assert_snapshot_refusal(reason);
+        assert_eq!(fs::read(&claim).unwrap(), held);
         let output = import(&altered).arg("--json").output().unwrap();
         assert_eq!(output.status.code(), Some(1), "expected {reason}: {output:?}");
         assert!(output.stderr.is_empty(), "{output:?}");
@@ -4284,7 +4284,8 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
     wrong_size.device_size_bytes += 4096;
     let mut encoded_wrong_size = valid_layout;
     encode_device_layout_v1(&wrong_size, &mut encoded_wrong_size);
-    refuse(decode_label(&original).unwrap(), &encoded_wrong_size, "DeviceLayoutV1 device size mismatch");
+    let wrong_size_reason = "DeviceLayoutV1 device size mismatch";
+    refuse(decode_label(&original).unwrap(), &encoded_wrong_size, wrong_size_reason);
 
     let exact = json(&mut import(&pool.member));
     assert_eq!(exact["already_owned"], true);
@@ -4309,6 +4310,14 @@ fn pool_import_refuses_unsupported_selected_labels_before_owner_reuse() {
     assert!(String::from_utf8_lossy(&holds()).contains("holds=1"));
     pool.export();
     assert_eq!(get_workers(Some(&pool.member))["value"], 4);
+    let exported_inventory = success(list_snapshots(&pool.member));
+    let exported_text = String::from_utf8_lossy(&exported_inventory);
+    assert!(exported_text.contains("snapshot entry 'retained'"), "{exported_text}");
+    assert!(exported_text.contains("holds=1"), "{exported_text}");
+    assert!(!claim.exists());
+    assert_snapshot_refusal(wrong_size_reason);
+    assert!(!claim.exists());
+    assert_eq!(success(list_snapshots(&pool.member)), exported_inventory);
 }
 
 #[test]
