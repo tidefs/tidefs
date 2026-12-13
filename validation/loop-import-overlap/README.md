@@ -41,5 +41,11 @@ must accept the adjacent pair. Destroy with
 `--zero-superblock` must then zero both label copies on each adjacent member.
 The fixture destroys only the adjacent copies it created.
 
+With a `tidefsctl` built with the `block-volume` feature, append
+`--block-attach` to that command. The additional check targets a missing
+volume. It verifies that disjoint paths reach the owner, but overlapping
+paths are refused in both orders before owner routing or standalone setup.
+It does not require or qualify a successful native ublk attach.
+
 The test uses disposable file-backed loops with independently checked kernel
 geometry. It does not simulate physical power loss or stacked block devices.

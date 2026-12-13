@@ -11,8 +11,9 @@ import sys
 import time
 from pathlib import Path
 
-if len(sys.argv) != 3:
-    raise SystemExit(f"usage: {sys.argv[0]} CLI SCRATCH")
+if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != '--block-attach'):
+    raise SystemExit(f"usage: {sys.argv[0]} CLI SCRATCH [--block-attach]")
+check_block_attach = len(sys.argv) == 4
 cli = Path(sys.argv[1]).resolve(strict=True)
 root = Path(sys.argv[2]).resolve(strict=True)
 if not root.is_dir() or root.stat().st_uid != os.geteuid() or root.stat().st_mode & 0o077 or any(root.iterdir()):
@@ -240,6 +241,37 @@ def test(row):
         assert digest(merged) == before and (digest(separate), digest(shared)) == originals
         print('LIVE-DATASET-LIST-OVERLAP-REFUSED-UNCHANGED', flush=True)
 
+        if check_block_attach:
+            disk_record = Path('/run/tidefs/pools') / pool_guid / 'ublk-disk'
+
+            # A missing volume cannot publish a disk even on a ublk-capable host.
+            def attach(paths=()):
+                args = ('--devices', *paths) if paths else ()
+                return sp.run([cli, 'block', 'attach', f'{pool}/missing', *args],
+                              env=env, text=True, capture_output=True, timeout=30)
+
+            named = attach()
+            assert named.returncode == 1 and not named.stdout, named
+            assert 'live owner for imported pool' in named.stderr, named
+            assert ('ublk host preflight' in named.stderr or
+                    "open Pool volume 'missing'" in named.stderr), named
+            exact = attach((old, survivor))
+            assert (exact.returncode, exact.stdout, exact.stderr) == (1, '', named.stderr), exact
+
+            def refuse_block_attach_overlap():
+                for paths in ((first, second), (second, first)):
+                    result = attach(paths)
+                    assert result.returncode == 1 and not result.stdout, result
+                    assert 'overlapping Pool member media ranges' in result.stderr, result
+                    assert all(p in result.stderr for p in paths), result
+                    assert 'live owner for imported pool' not in result.stderr, result
+                    assert not disk_record.exists() and digest(merged) == before
+
+            refuse_block_attach_overlap()
+            assert owner.poll() is None and os.path.ismount(mnt)
+            assert claim.read_bytes() == held and path.read_bytes() == payload
+            assert (digest(separate), digest(shared)) == originals
+            print('LIVE-BLOCK-ATTACH-OVERLAP-REFUSED-UNCHANGED', flush=True)
         held_inode = claim.stat().st_ino
         for flags, paths in (((), (first, second)), (('--force',), (second, first))):
             proc = sp.run([cli, 'pool', 'export', pool, *flags, '--devices', *paths],
@@ -256,6 +288,10 @@ def test(row):
         export('--devices', old, survivor)
         assert not claim.exists(), claim
         print('LIVE-EXPORT-OVERLAP-REFUSED-UNCHANGED', flush=True)
+        if check_block_attach:
+            refuse_block_attach_overlap()
+            assert not claim.exists(), claim
+            print('OFFLINE-BLOCK-ATTACH-OVERLAP-REFUSED-UNCHANGED', flush=True)
         detach(survivor)
         detach(old)
 
