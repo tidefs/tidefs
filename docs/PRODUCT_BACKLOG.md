@@ -945,6 +945,10 @@ evidence that it used combined file preparation.
      original fields, including identical repetitions and a valid value
      after a malformed one. Keep the unrelated volume write payable
      through every refusal and reopen.
+     **Taken — session six:** check the direct owner property edit after
+     ordinary file and volume creation. Specify refusal and reopen tests
+     for placement changes through the mutable catalog. No changes to
+     runtime, CLI or offline admission.
      **Check the payload after import.** On `67ef41f22` [mounted writes](../validation/local-dataset-identity/README.md#where-mounted-writes-landed-after-owner-creation)
      followed the Pool width in all 12 datasets, including both conflicting
      settings. At cutover keep the roster fixed and exchange the file and
