@@ -526,9 +526,14 @@ fn offline_volume_rollback_with_a_failed_inventory_keeps_the_predecessor() {
 
 fn check_faulted_rollback(fill: bool) {
     let work = tempfile::tempdir().unwrap();
+    let fault = compile_selector_fault(work.path());
+    check_offline_mirror_rollback(Some(&fault), fill);
+}
+
+fn compile_selector_fault(dir: &Path) -> PathBuf {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/local_operator_lifecycle/rollback_selector_fault.c");
-    let fault = work.path().join("rollback_selector_fault.so");
+    let fault = dir.join("rollback_selector_fault.so");
     success(
         Command::new("cc")
             .args(["-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC"])
@@ -539,7 +544,111 @@ fn check_faulted_rollback(fill: bool) {
             .output()
             .unwrap(),
     );
-    check_offline_mirror_rollback(Some(&fault), fill);
+    fault
+}
+
+#[test]
+#[ignore = "requires a C compiler and writable TideFS runtime directories"]
+fn offline_volume_clone_selector_failure_releases_the_claim_without_export() {
+    use tidefs_dataset_lifecycle::{DatasetFlags, DatasetId, SyncGuarantee};
+    use tidefs_local_object_store::{PoolRedundancyPolicy, StoreOptions};
+    use tidefs_pool_runtime::PoolRuntime;
+
+    let work = tempfile::tempdir().unwrap();
+    let pool = format!(
+        "cli-{}-clone-recovery",
+        work.path().file_name().unwrap().to_string_lossy()
+    );
+    let members = [work.path().join("left.img"), work.path().join("right.img")];
+    for member in &members {
+        File::create(member).unwrap().set_len(64 << 20).unwrap();
+    }
+    let created = json(
+        ctl()
+            .args(["pool", "create", &pool, "--file-devices", "--no-mount"])
+            .args(["--redundancy", "replicated=2", "--devices"])
+            .args(&members),
+    );
+    assert_eq!(created["state"], "EXPORTED");
+    let policy = PoolRedundancyPolicy::Replicated { copies: 2 };
+    let options = StoreOptions::default();
+    let mut runtime =
+        PoolRuntime::open_block_devices(work.path(), &members, &pool, policy, &options).unwrap();
+    runtime
+        .create_volume(
+            "data",
+            DatasetId::from_bytes([13; 16]),
+            4 << 20,
+            Vec::new(),
+            DatasetFlags::NONE,
+            SyncGuarantee::Local,
+        )
+        .unwrap();
+    let mut data = runtime.open_volume("data").unwrap();
+    data.write_blocks(&runtime, 0, &[0x51; 4096]).unwrap();
+    data.flush(&mut runtime).unwrap();
+    let retained = runtime.create_volume_snapshot("data@saved").unwrap();
+    drop(data);
+    drop(runtime);
+
+    let fault = compile_selector_fault(work.path());
+    let failure = ctl()
+        .args([
+            "snapshot",
+            "clone",
+            "create",
+            &format!("{pool}/copy"),
+            &format!("{pool}/data@saved"),
+            "--devices",
+        ])
+        .args(&members)
+        .env("LD_PRELOAD", &fault)
+        .env("TIDEFS_TEST_ROLLBACK_MEMBER", &members[1])
+        .output()
+        .unwrap();
+    assert_eq!(failure.status.code(), Some(1), "{failure:?}");
+    assert!(failure.stdout.is_empty(), "{failure:?}");
+    let error = String::from_utf8_lossy(&failure.stderr);
+    assert!(
+        error.contains("injected mirrored rollback selector EIO"),
+        "{error}"
+    );
+    assert!(
+        error.contains("Pool not cleanly exported; reopen"),
+        "{error}"
+    );
+    let uuid = created["pool_guid"].as_str().unwrap().replace('-', "");
+    let claim = Path::new("/run/tidefs/import").join(uuid);
+    let probe = std::fs::symlink_metadata(&claim);
+    assert!(
+        matches!(&probe, Err(error) if error.kind() == std::io::ErrorKind::NotFound),
+        "uncertain clone creation left an import claim after exit: {probe:?}"
+    );
+
+    let labels = json(ctl().args(["pool", "scan", "--devices"]).args(&members));
+    assert!(
+        labels["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|member| member["pool_state"] == "ACTIVE"),
+        "{labels}"
+    );
+    let reopened =
+        PoolRuntime::open_block_devices_read_only(work.path(), &members, &pool, policy, &options)
+            .unwrap();
+    assert_eq!(
+        reopened.volume_snapshot_summary_at("data@saved").unwrap(),
+        retained
+    );
+    assert_eq!(
+        reopened
+            .open_volume("data")
+            .unwrap()
+            .read_blocks(&reopened, 0, 1)
+            .unwrap(),
+        [0x51; 4096]
+    );
 }
 
 fn check_offline_mirror_rollback(selector_fault: Option<&Path>, fill: bool) {
