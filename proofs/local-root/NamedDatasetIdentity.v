@@ -1,5 +1,5 @@
 (* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note *)
-From Coq Require Import Arith Lia.
+From Stdlib Require Import Arith Lia.
 
 (* One Pool's serialized administrative root history. A creation allocates the
    next durable generation with the catalog entry. Rename and destroy keep
@@ -61,3 +61,58 @@ Section ExportLookup.
 End ExportLookup.
 
 Print Assumptions named_volume_uses_exact_typed_reference.
+
+Module LostReply.
+(* Two distinct invocations in one Pool may request the same path, kind,
+   properties and geometry. Both can resolve the same birth policy. *)
+Record request := Create { invocation : nat; intent : nat }.
+Definition state pool prior (binding : nat) r :=
+  (named_id pool prior, intent r, binding).
+
+(* Even giving the checker the full original intent and resolved binding
+   cannot distinguish A selected from A abandoned followed by B selected. *)
+Theorem state_cannot_name_winner pool prior binding args :
+  let a := Create 0 args in
+  let b := Create 1 args in
+  ~ exists won : request -> (nat * nat * nat * nat) -> bool,
+      won a (state pool prior binding a) = true /\
+      won a (state pool (recover_generation prior false) binding b) = false.
+Proof.
+  cbn zeta. intros [won [A B]].
+  unfold state, recover_generation in A, B. cbn in A, B. congruence.
+Qed.
+
+(* The adapter supplies a verified birth from the selected catalog and
+   its typed root, never a prepared record or a current policy guess.
+   The binding includes the selected identity and the birth policy. *)
+Section Evidence.
+Context {Binding : Type}.
+Variable stamp : request -> nat.
+Definition observe (birth : option (request * Binding)) :=
+  match birth with
+  | Some (winner, value) => Some (stamp winner, value)
+  | None => None
+  end.
+Definition confirm wanted (evidence : option (nat * Binding)) :=
+  match evidence with
+  | Some (tag, value) => if Nat.eqb (stamp wanted) tag then Some value else None
+  | None => None
+  end.
+
+(* No evidence means unknown, not proof of failure. Distinct stamps
+   are a premise on actual attempts, not a proof about a digest. *)
+Theorem confirm_exact wanted birth value :
+  (forall other result, birth = Some (other, result) ->
+     stamp wanted = stamp other -> wanted = other) ->
+  (confirm wanted (observe birth) = Some value <-> birth = Some (wanted, value)).
+Proof.
+  destruct birth as [[other result]|]; cbn; intro distinct.
+  - destruct (Nat.eqb_spec (stamp wanted) (stamp other)) as [E|E].
+    + rewrite (distinct other result eq_refl E). split; congruence.
+    + split; [discriminate|]. intro H. inversion H; subst. contradiction.
+  - split; discriminate.
+Qed.
+End Evidence.
+Print Assumptions state_cannot_name_winner.
+Print Assumptions confirm_exact.
+End LostReply.

@@ -157,8 +157,8 @@ Validate at the accepting owner even for a request that bypasses the CLI.
 Resolve in the common catalog transaction before either engine constructs
 the first root. Keep the canonical-member route's property refusal until it
 can honor that same transaction. An unavailable live owner is not permission
-to open a second writer. If the reply is lost, inspect the selected ID and
-binding; finding a matching name alone cannot establish success.
+to open a second writer. If the reply is lost, [identify the create](#which-create-won)
+before attributing the selected dataset to the caller.
 
 Serve `get layout.placement`, `get all` and `list-props` through the same
 [property rows](../crates/tidefs-local-filesystem/src/operator_properties.rs)
@@ -174,6 +174,59 @@ missing disk can leave `replicated=2` active but degraded. Without current
 coverage evidence report unknown, not healthy. A successful read from one
 replica says nothing about the other. If the binding itself cannot be
 authenticated, fail the query rather than reporting an inferred policy.
+
+#### Which create won?
+
+A dataset ID identifies a selected dataset, not an attempt. At `d032e539e`
+both create routes use [PoolRuntime::next_named_dataset_id](../crates/tidefs-pool-runtime/src/lib.rs).
+The ID combines a Pool prefix and the next generation. Consider two
+requests for `tank/v` with the same geometry and two-copy policy:
+
+1. A wins at generation 19 and loses the reply.
+2. A stops before selection. Recovery finds generation 18. B wins at 19.
+
+Even the ID, original request arguments and resolved policy can agree
+in both histories. The first caller must not take ownership of B's volume.
+Changing how the CLI compares those fields cannot tell the histories apart.
+
+**Cutover rule.** Before dispatch the caller keeps a fresh invocation
+value and the original arguments. Carry them through the existing
+[live request](../crates/tidefs-vfs-engine/src/lib.rs) or offline call.
+In the common create transaction, bind a fixed-size creation stamp to
+the full Pool GUID, invocation and canonical request. Include path, kind,
+geometry, sync and properties, distinguishing omission from an explicit
+value. Exclude output format, member path aliases and transport. The owner
+checks the request and resolves the parent and policy as above. Select
+the stamp with the dataset ID, original policy and source revision and
+the first typed root. A prepared object or matching receipt is insufficient.
+
+After a lost reply, perform a **read-only** check through the authorized
+owner or recovered root. Match the stamp on a verified catalog entry
+joined to its typed root. Report creation separately from the current
+name, active policy and any later mount or attach result. Keep the stamp
+through rename and policy change. A new clone or recreation must not copy
+it. A different stamp, a missing entry after deletion, or loss of the
+caller's invocation leaves the original outcome unknown. Never turn that
+answer into a second create. A stamp confers no authority to open, alter
+or delete a dataset. Fail on inconsistent authenticated evidence.
+
+Start with exact path lookup. [DatasetCatalog::get_by_id](../crates/tidefs-dataset-catalog/src/lib.rs)
+walks the entries at this revision. Use a known ID to find a renamed
+entry only with a bounded index tied to the selected root. Otherwise
+report unknown rather than scanning the catalog. Keep one stamp per
+retained birth, not a history of attempts. With a 32-byte stamp a million
+births add 32 MB before framing and replication. Count that cost in the
+catalog and pending root prices.
+
+[NamedDatasetIdentity.v](../proofs/local-root/NamedDatasetIdentity.v)
+checks the ambiguity and the positive match (`LostReply`). It assumes
+distinct stamps for distinct attempts and a verified selected binding.
+It does not prove uniqueness of issued values, digest security, retention
+or wire support. Test both histories through the [installed identity
+fixture](../validation/local-dataset-identity/README.md), exchanging live
+and offline routes. Include an omitted policy and an explicit equal one,
+rename and recreation. Compare catalog growth and cold lookup cost. Reject
+any false success or reconciliation that mutates either member.
 
 #### Separate Pool membership from verified protection
 
