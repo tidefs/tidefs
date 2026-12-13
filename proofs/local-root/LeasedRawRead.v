@@ -894,3 +894,20 @@ Theorem expired_pin_wait_needs_no_owner g pins :
   reacquire_after_pin_wait true = false /\
   expire_turn g pins = (OpenTurn, (g, pins)).
 Proof. now split. Qed.
+
+(* A wakeup is not an owner grant. A checkpoint can begin only after
+   owner admission before expiry, with all read pins drained. *)
+Definition begin_reserved_checkpoint (owner : bool) (now deadline : nat)
+    (pins : pin_state) : bool :=
+  match owner, pins with
+  | true, Free => (now <? deadline)%nat
+  | _, _ => false
+  end.
+
+Theorem reserved_checkpoint_requires_timely_owner owner now deadline pins :
+  begin_reserved_checkpoint owner now deadline pins = true ->
+  owner = true /\ (now < deadline)%nat /\ pins = Free.
+Proof.
+  destruct owner, pins; try discriminate.
+  intros H. apply Nat.ltb_lt in H. auto.
+Qed.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 use std::fmt;
 use std::sync::{Arc, Condvar, LockResult, Mutex, MutexGuard, TryLockError, TryLockResult};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tidefs_block_volume_adapter_core::{
     BlockRangeRecord, BlockVolumeCompletionClass, BlockVolumeFileImage, BlockVolumeFileImageError,
@@ -1319,8 +1319,11 @@ fn admit_with_checkpoint_turn<'a>(
     let turn = admission
         .reserve()
         .expect("open standalone admission under the owner");
-    let end = Instant::now() + std::time::Duration::from_secs(1);
+    let end = Instant::now() + Duration::from_secs(1);
     loop {
+        if Instant::now() >= end {
+            return Err(map_pool_runtime_error(error));
+        }
         let event = turn.event();
         if !guard.standalone_checkpoint_pins_active() {
             guard
@@ -1336,12 +1339,18 @@ fn admit_with_checkpoint_turn<'a>(
         };
         drop(guard);
         turn.wait(event, remaining);
-        // Expiry only withdraws admission; the original refusal needs no
-        // owner. In particular, a clean FLUSH can be in a member barrier.
-        if Instant::now() >= end {
-            return Err(map_pool_runtime_error(error));
-        }
-        guard = lock_pool_runtime(runtime)?;
+        // A pin wakeup does not make the owner free. Bound this rare
+        // reacquisition without adding work to ordinary owner unlocks.
+        guard = loop {
+            let Some(remaining) = end.checked_duration_since(Instant::now()) else {
+                return Err(map_pool_runtime_error(error));
+            };
+            match runtime.try_lock() {
+                Ok(guard) => break guard,
+                Err(TryLockError::Poisoned(_)) => return Err(poisoned_pool_owner()),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(remaining.min(Duration::from_millis(1))),
+            }
+        };
     }
 }
 
