@@ -25522,10 +25522,11 @@ matched root-only daemon returned the different bytes of a same-named root
 snapshot instead. The fixed path kept the import claim until unmount and
 left the member unchanged. Legacy `--store` remains root-only.
 
-**Taken — snajpagent 841f, unique live owner for snapshot extraction.**
-A name-only extraction must refuse when two reachable Pool UUIDs have the
-same name. Do not select either owner or create output in that case.
-Keep explicit exported members, send, and other owner routing unchanged.
+**Name-only snapshot extraction refuses ambiguous live ownership.** On Linux,
+two reachable FUSE owners with the same Pool name and different UUIDs caused
+both stdout and file extraction to refuse without publishing output. With one
+owner reachable, extraction returned that Pool's saved bytes. Explicit exported
+members, send, and other owner routing are unchanged.
 
 **Recover one file from an exported filesystem snapshot without mounting.**
 With `snapshot extract POOL/FILESYSTEM@SNAP PATH --devices MEMBER...`, Linux
