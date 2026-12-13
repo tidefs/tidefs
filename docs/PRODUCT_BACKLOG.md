@@ -26014,10 +26014,12 @@ mount without changing the members or retaining the import claim. A new
 relative destination still serves the retained bytes read-only. The check is
 made before mounting; keep the destination unchanged until the mount starts.
 
-**Taken — snajpagent, truthful live-owner refusal for scheduled snapshot prune.**
-Route policy, plan, control, status, refusal, and result commands to one exact
-live Pool owner. Return a nonzero unsupported response without enabling
-scheduling or deletion.
+**Scheduled snapshot prune no longer reports success for unavailable work.**
+All seven subcommands returned zero before the fix, even for a nonexistent
+Pool. Linux QA verified that a unique live owner returns a nonzero “not
+implemented” refusal, while ambiguous or absent owners also fail. Snapshot
+inventories stayed unchanged and manual prune still worked. Scheduled job
+admission and execution remain unimplemented.
 
 **Name-only snapshot extraction refuses ambiguous live ownership.** On Linux,
 two reachable FUSE owners with the same Pool name and different UUIDs caused
