@@ -4957,7 +4957,8 @@ fn snapshot_export_keeps_the_claim_without_writing_the_member() {
 
     let work = tempfile::tempdir().unwrap();
     let mut pool = Pool::new(work.path(), "snapshot-export-custody");
-    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    let created = json(pool.create().arg("--no-mount"));
+    assert_eq!(created["state"], "EXPORTED");
     pool.mount_again(&[]);
     let file = pool.mount.join("file");
     let write = |bytes: &[u8]| {
@@ -4981,14 +4982,35 @@ fn snapshot_export_keeps_the_claim_without_writing_the_member() {
     let labels = tidefs_pool_scan::scan_labels(members).unwrap();
     let selected = tidefs_pool_scan::PoolAssembler::assemble(&labels, None).unwrap();
     let lock_dir = Path::new("/run/tidefs/import");
+    let claim = lock_dir.join(created["pool_guid"].as_str().unwrap().replace('-', ""));
     let digest = || blake3::Hasher::new().update_reader(File::open(&member).unwrap()).unwrap().finalize();
     let before = digest();
     let watch = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
     inotify::add_watch(&watch, &member, WatchFlags::MODIFY).unwrap();
+    let missing_snapshot = format!("{}@absent", pool.name);
+    let export = |source: &str, mountpoint: &Path| {
+        let mut command = ctl();
+        command.args(["snapshot", "export", source]).arg(mountpoint).arg("--store").arg(&store);
+        command
+    };
+    for (name, source, key, reason) in [
+        ("missing", &missing_snapshot, "42", "not found"),
+        ("wrong-key", &snapshot, "43", "root authentication"),
+    ] {
+        let parent = work.path().join(name);
+        let destination = parent.join("destination");
+        let output = export(source, &destination).env(KEY, key.repeat(32)).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason), "{output:?}");
+        assert!(!parent.exists(), "refused snapshot export created {}", parent.display());
+        assert!(!claim.exists(), "refused snapshot export leaked the import claim");
+    }
+    pool.mount = work.path().join("new-export-mount");
+    let file = pool.mount.join("file");
+    assert!(!pool.mount.exists());
     let output_path = work.path().join("snapshot-export.log");
     let log = File::create(&output_path).unwrap();
-    pool.child = Some(ctl().args(["snapshot", "export", &snapshot]).arg(&pool.mount)
-        .arg("--store").arg(&store).stdout(Stdio::from(log.try_clone().unwrap()))
+    pool.child = Some(export(&snapshot, &pool.mount).stdout(Stdio::from(log.try_clone().unwrap()))
         .stderr(Stdio::from(log)).spawn().unwrap());
     let deadline = Instant::now() + Duration::from_secs(8);
     while !Command::new("mountpoint").arg("-q").arg(&pool.mount).status().unwrap().success() {
