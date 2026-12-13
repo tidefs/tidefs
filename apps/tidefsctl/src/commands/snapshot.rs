@@ -156,7 +156,7 @@ pub enum SnapshotCommand {
     Export(SnapshotExportArgs),
     /// Extract one file from a snapshot through the live owner
     Extract(SnapshotExtractArgs),
-    /// Verify the authenticated root and data of a retained filesystem snapshot
+    /// Verify a retained local filesystem or volume snapshot without repairing it
     Scrub(SnapshotScrubArgs),
 }
 

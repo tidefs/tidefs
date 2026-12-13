@@ -952,22 +952,28 @@ support erasure-coded or clustered rebuild, activate hot spares, establish
 simultaneous multi-mounted atomicity, or make a support or production-readiness
 claim.
 
-Use `tidefsctl snapshot scrub <dataset>@<snapshot> --json` to verify one
-retained local filesystem snapshot through the live owner of its mounted
-source. Use `<pool>@<snapshot>` for the root filesystem. The command checks
-the authenticated retained transaction and its receipted content; it neither
-repairs nor falls back to the current filesystem root. Missing snapshots,
-wrong sources, and integrity failures return nonzero. The same command also
-verifies named volume snapshots through a local FUSE or standalone ublk owner.
+<a id="verify-local-data"></a>
+
+Use `tidefsctl snapshot scrub <pool>/<dataset>@<snapshot> --json` to verify
+one retained local snapshot. Use `<pool>@<snapshot>` for the root filesystem.
+The live command uses the mounted filesystem's owner or, for a named volume,
+the local FUSE or standalone ublk owner. To check a snapshot on an exported
+Pool without mounting it, add `--devices <member>...` and list its members.
+Filesystem snapshot scrub checks the selected snapshot descriptor, the
+captured filesystem root, the retained transaction, and its receipted content.
+It does not fall back to the current filesystem root. Missing snapshots,
+wrong sources, and integrity failures return nonzero.
 
 Use `tidefsctl volume scrub <pool>/<volume>` (optionally `--json`) to verify
 one live local volume through its current Pool owner. It checks the committed
 generation selected when the scan starts, not unsynced writes or later commits.
-On a single-copy Pool, both commands require a current placement receipt and
-verify the referenced object against the committed digest. On a two-copy local
-mirror, both copies must match. Readable bytes alone do not pass either check.
-Other volume layouts verify logical objects using the Pool's read policy, not
-every copy or shard. Neither command detaches volumes or attempts repairs.
+For live and retained volumes, scrub checks the current receipt and expected
+digest of each ordinary object. On replicated and erasure-coded layouts, it
+requires every copy or shard named by that receipt. A readable replica or a
+reconstructed stripe alone does not pass. For packed allocations, scrub
+checks the referenced bytes. At scan completion, it also verifies that the
+configured path still names the directory held open by the owner. Neither
+command detaches volumes or attempts repairs.
 The named-volume reports label the scope `committed-volume` or
 `retained-volume-snapshot` in JSON. If the owner cannot establish a snapshot's
 source kind, the failed report uses `scope: null` in JSON and omits the scope

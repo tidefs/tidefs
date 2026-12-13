@@ -8921,9 +8921,9 @@ passes. Offline scrub refuses the replacement too and passes again after the
 original directory is restored. The check observes the directory binding at
 scan completion; it does not prevent later changes to the namespace.
 
-**Taken — snajpagent, local snapshot and volume scrub operator guidance.**
-Bring the README examples and target coverage in line with verified live
-and exported behavior. Do not change runtime behavior or claim new support.
+The [operator guide](../README.md#verify-local-data) describes live and
+exported snapshot scrub, including exact receipt-target and pack checks
+for volumes. CLI help now names both filesystem and volume snapshots.
 
 <a id="installed-named-volume-live-scrub"></a>
 **Installed live named-volume scrub distinguishes current from retained data.**
