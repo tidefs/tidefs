@@ -9996,6 +9996,13 @@ queue. A first candidate must refuse those accesses at the originating
 kernel, not depend on a cooperative `O_DIRECT` caller. No runtime path
 or physical fence is established yet.
 
+**Taken — session b851, separate native rename live-set cost from raw history.**
+Use the installed `921ccfd9df` package and the same two held-directory
+paths. Compare fixed live entries with and without older FUSE edits to
+an unrelated binding, then compare fixed edit history with different
+live sets where feasible. Record selection/span changes and reader and
+writer CPU/I/O; do not extend the native edit surface or weaken barriers.
+
 **Taken — session b851, bounded authenticated native filesystem edit.**
 The [native manifest requirements](design/bounded-metadata-publication.md#what-native-edits-need-from-the-shared-manifest)
 identify the proof and publication boundary for an authenticated regular-file
