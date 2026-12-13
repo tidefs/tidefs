@@ -9897,8 +9897,16 @@ fn block_attach_refuses_invalid_selected_labels_before_contacting_the_owner() {
     larger.device_size_bytes += 4096;
     let mut mismatched = layout;
     encode_device_layout_v1(&larger, &mut mismatched);
-    write_label(label, &mismatched);
+    write_label(label.clone(), &mismatched);
     refuse("DeviceLayoutV1 device size mismatch");
+    write_label(label.clone(), &layout);
+    // Leave the valid primary intact on the copy, but remove backing bytes.
+    let full_size = file.metadata().unwrap().len();
+    let short_size = full_size / 2;
+    file.set_len(short_size).unwrap();
+    file.sync_all().unwrap();
+    let capacity_error = format!("member has {short_size} bytes, label declares {full_size}");
+    refuse(&capacity_error);
     assert_eq!(fs::read(&claim).unwrap(), held);
     assert!(!disk.exists());
 
@@ -9906,6 +9914,9 @@ fn block_attach_refuses_invalid_selected_labels_before_contacting_the_owner() {
     assert_eq!(exact.status.code(), Some(1), "{exact:?}");
     assert!(String::from_utf8_lossy(&exact.stderr).contains("live owner for imported pool"), "{exact:?}");
     pool.export();
+    refuse(&capacity_error);
+    file.set_len(full_size).unwrap();
+    write_label(label, &mismatched);
     refuse("DeviceLayoutV1 device size mismatch");
     write_label(encrypted, &layout);
     refuse(encryption_error);
