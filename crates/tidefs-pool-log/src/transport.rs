@@ -115,6 +115,7 @@ pub struct Peer {
 pub trait CanonicalNetwork: RaftNetworkFactory<Types> {
     fn roster_for(&self, domain: &Domain, slot: u64) -> io::Result<[u8; 32]>;
     fn genesis_seal(&self) -> Option<[u8; 32]> { None }
+    fn learner_identity(&self) -> Option<&BlockLearner> { None }
 
     /// Learner replication may not disclose payload from an effective but
     /// uncommitted membership. No observer means no learner traffic.
@@ -129,6 +130,7 @@ struct Inner {
     roster: Option<[u8; 32]>,
     wire_root: [u8; 32],
     genesis_seal: Option<[u8; 32]>,
+    learner_identity: Option<BlockLearner>,
     me: Sender,
     peers: [Peer; 3],
     accept: TlsAcceptor,
@@ -198,16 +200,17 @@ impl VoterNet {
 
     pub fn for_block_learner(
         roster: &BlockRoster,
+        identity: BlockLearner,
         roots: RootCertStore,
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
     ) -> io::Result<Self> {
         let leaf = chain.first().ok_or_else(denied)?;
         let pin = *blake3::hash(leaf.as_ref()).as_bytes();
-        if roster.contains_pin(pin) {
+        if identity.pin != pin || roster.contains_pin(pin) {
             return Err(denied());
         }
-        Self::configure(roster.domain().clone(), LEARNER, roster.voters().clone(), roots, chain, key, Some(roster.seal()), Some(pin))
+        Self::configure(roster.domain().clone(), LEARNER, roster.voters().clone(), roots, chain, key, Some(roster.seal()), Some(identity))
     }
 
     fn configure(
@@ -218,9 +221,9 @@ impl VoterNet {
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
         roster: Option<[u8; 32]>,
-        learner_pin: Option<[u8; 32]>,
+        learner_identity: Option<BlockLearner>,
     ) -> io::Result<Self> {
-        let incarnation = if learner_pin.is_some() && me == LEARNER && roster.is_some() {
+        let incarnation = if learner_identity.is_some() && me == LEARNER && roster.is_some() {
             1
         } else {
             let local = &peers[peer_index(me)?];
@@ -250,8 +253,8 @@ impl VoterNet {
         let connect = crate::tls::client(ALPN, roots, chain, key)?;
         let wire_root = wire::peer_root(&domain, roster);
         let genesis_seal = roster;
-        let roster = roster.map(|seal| match learner_pin {
-            Some(pin) => crate::block_learner::member_seal(seal, pin),
+        let roster = roster.map(|seal| match &learner_identity {
+            Some(identity) => crate::block_learner::member_seal(seal, identity.pin),
             None => seal,
         });
         Ok(Self(Arc::new(Inner {
@@ -259,6 +262,7 @@ impl VoterNet {
             roster,
             wire_root,
             genesis_seal,
+            learner_identity,
             me,
             peers,
             accept,
@@ -447,6 +451,7 @@ impl VoterNet {
 
 impl CanonicalNetwork for VoterNet {
     fn genesis_seal(&self) -> Option<[u8; 32]> { self.0.genesis_seal }
+    fn learner_identity(&self) -> Option<&BlockLearner> { self.0.learner_identity.as_ref() }
 
     fn roster_for(&self, domain: &Domain, slot: u64) -> io::Result<[u8; 32]> {
         let n = &self.0;

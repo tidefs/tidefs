@@ -137,6 +137,7 @@ impl Voter {
         replay_canonical(&mut store, &mut applied).await?;
         let replacement_service = replacement_server.and_then(|server| server.replacement_identity());
         if node == block_learner::LEARNER {
+            applied.check_learner_consensus(network.learner_identity())?;
             applied.check_candidate_service(replacement_service)?;
         }
         let membership = applied.clone();

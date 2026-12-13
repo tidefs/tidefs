@@ -63,6 +63,7 @@ set -- "$@" expired_endpoint_keeps_pin_without_counting
 set -- "$@" preflight_expiry_after_last_valid_second
 set -- "$@" replacement_receipt_requires_saved_exact_intent replacement_without_intent_requires_probe
 set -- "$@" saved_intent_needs_exact_local_service pure_learner_without_service_cannot_nominate
+set -- "$@" learner_reopen_requires_exact_admitted_consensus
 set -- "$@" expired_endpoint_stops_block_exchange block_exchange_ends_at_first_leaf
 set -- "$@" service_expiry_stops_both_listeners stopped_service_does_not_restart_on_clock_change
 printf 'Require Import Holder CountedHolder StageDrain PeerFrame PairLookup CachePublish PeerCache BlockCacheRead CanonicalBlockWitness FrameDemand Reservations TryAcquire InFlightOffer CommittedWrite PoolApply WriterRead WriteHistory QuorumCut VoterReplacement CommittedPrefix WriterWait CrashReplay QueueRecall VoterReply ReturnWire ReleaseReceipt RecallWorker SplitIngress AlignedBlock ClusteredZeroout DeviceDrain FilesystemApply FilesystemSeed FilesystemBinding FilesystemStart FilesystemCursor FilesystemIngress FilesystemRead FilesystemEditStream FilesystemMount GuestFilesystem VolumeEnrollment.\n' > Audit.v

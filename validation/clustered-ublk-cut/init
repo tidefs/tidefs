@@ -285,14 +285,21 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensu
             [ "$mode" != learner-wrong-service ] || service_address=192.0.2.6:19212
             set -- "$@" --service-address "$service_address" --service-name ls1 --service-certificate /cert/ls1.der --service-private-key /cert/ls1.key
         fi
+        peer_address=192.0.2.6:19201
+        [ "$mode" != learner-wrong-consensus-route ] || peer_address=192.0.2.6:19211
         serve() { exec tidefsctl cluster volume-learner --deployment /deployment.toml serve \
-            --address 192.0.2.6:19201 --name learner --certificate "/cert/$leaf.der" \
+            --address "$peer_address" --name learner --certificate "/cert/$leaf.der" \
             --private-key "/cert/$leaf.key" --state-dir /state/private/learner --devices /dev/vdb "$@"; }
-        if [ "$mode" = learner-no-service ] || [ "$mode" = learner-wrong-service ]; then
-            (serve "$@") >/service-reopen.log 2>&1 &
+        case "$mode" in
+        learner-no-service|learner-wrong-service|learner-wrong-consensus-route)
+            case "$mode" in
+                learner-wrong-consensus-route) expected='committed learner consensus identity';;
+                *) expected='committed holder-service identity';;
+            esac
+            (serve "$@") >/learner-reopen.log 2>&1 &
             pid=$!
             attempts=0
-            while kill -0 "$pid" && ! grep -Fq 'listening on' /service-reopen.log; do
+            while kill -0 "$pid" && ! grep -Fq 'listening on' /learner-reopen.log; do
                 attempts=$((attempts+1))
                 [ "$attempts" -lt 100 ] || break
                 sleep 0.1
@@ -300,15 +307,16 @@ create|seed-interrupt|reopen|reopen-joint|reopen-minority|probe-expired-consensu
             if kill -0 "$pid"; then kill -KILL "$pid" || :; fi
             rc=0
             wait "$pid" || rc=$?
-            cat /service-reopen.log
-            [ "$rc" = 1 ] && grep -Fq 'committed holder-service identity' /service-reopen.log ||
-                fail 'no startup refusal for the promoted voter with an invalid service'
-            ! grep -Eq 'listening on|holder service on|journal ID' /service-reopen.log ||
-                fail 'promoted voter started with an invalid service'
-            echo "CUT-PROMOTED-SERVICE-REFUSED $mode"
+            cat /learner-reopen.log
+            [ "$rc" = 1 ] && grep -Fq "$expected" /learner-reopen.log ||
+                fail "no startup refusal for $mode"
+            ! grep -Eq 'listening on|holder service on|journal ID' /learner-reopen.log ||
+                fail "promoted voter started in $mode"
+            echo "CUT-PROMOTED-REOPEN-REFUSED $mode"
             poweroff -f
             exit 0
-        fi
+            ;;
+        esac
         if [ "$mode" = probe-expired-replacement-service ]; then
             rc=0
             (serve "$@") >/expiry.log 2>&1 || rc=$?

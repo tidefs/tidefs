@@ -98,11 +98,11 @@ the configuration is joint. Resume only after fresh successor quorum
 status confirms the expected intent and hold. This procedure does not
 recover a lost quorum or authorize reclaiming a holder's device.
 
-After the replacement intent commits, restart the candidate with the same
-holder-service address, name, certificate, and key. Without that identity,
-the candidate refuses to start rather than voting without a reachable
-holder service. Keep the service credentials with the candidate's restart
-configuration. An offline member-only rebuild does not start either listener.
+When restarting an admitted candidate, use its recorded consensus address,
+name, certificate, and key. After the replacement intent commits, keep the
+recorded holder-service address, name, certificate, and key too. The
+candidate refuses to serve if its restart configuration disagrees with
+these records. An offline member-only rebuild does not start either listener.
 
 A retry after candidate credential expiry is not a new identity check. The
 operator and responding voter must still authenticate. Only the exact intent

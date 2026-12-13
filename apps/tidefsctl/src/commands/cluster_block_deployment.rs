@@ -1143,8 +1143,8 @@ pub(in crate::commands::cluster) fn learner(args: LearnerArgs) -> io::Result<i32
             })
         }
         LearnerCommand::Serve { candidate, private_key, service, state_dir, devices, create, rebuild_member } => {
-            let (_, cert) = deploy.learner(&candidate, &roster)?;
-            let net = VoterNet::for_block_learner(&roster, deploy.roots.clone(), vec![cert.clone()], key(&private_key)?)
+            let (identity, cert) = deploy.learner(&candidate, &roster)?;
+            let net = VoterNet::for_block_learner(&roster, identity, deploy.roots.clone(), vec![cert.clone()], key(&private_key)?)
                 .map_err(|e| configuration_error("local learner identity", e))?;
             check_directory(&state_dir, create)?;
             if devices.iter().any(|p| !p.is_absolute()) {

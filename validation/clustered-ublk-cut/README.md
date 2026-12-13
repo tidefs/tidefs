@@ -480,6 +480,11 @@ service address. Neither attempt may start a listener. Restart the same
 journal with the committed service; the successor majority must resume
 the hold and serve exact Linux ublk I/O.
 
+Use `--check-promoted-consensus` instead to restart with the same leaf and
+journal but the wrong consensus port. The candidate must refuse to serve.
+Restoring the recorded port must recover the same successor quorum and
+exact Linux ublk I/O.
+
 Add `--replacement-reader` and `--rxe-root` to test the read path after
 that write. With only the promoted voter and one original voter online,
 a separate Linux ublk guest reads exact bytes, first over RXE and then

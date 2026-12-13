@@ -572,11 +572,14 @@ journal, slot 4 led the successor quorum, resumed the exact hold, and served
 verified Linux ublk reads, a synced write, and grant return. The check does
 not rotate credentials or change membership or grant rules.
 
-**Taken — session nine, block learner consensus restart:** verify that
-slot 4 refuses an address or name different from its committed admission,
-even with the same consensus leaf and journal. Verify exact ublk recovery
-with the recorded route. This covers `volume-learner serve` and leaves
-credential renewal, membership and grant rules unchanged.
+**Block learners require the committed consensus identity on restart.**
+Installed `--block-replace --check-promoted-consensus` reproduced a promoted
+voter listening on the wrong port with its original leaf and journal. The
+fixed voter refused that restart. Restoring the recorded port let a majority
+including slot 4 resume the exact hold, read two committed blocks, sync and
+verify a third, and return the grant. The promoted holder-service and pure
+nonvoting-learner checks also passed. No credential renewal, membership or
+grant rules changed.
 
 ### Shared storage implementation
 

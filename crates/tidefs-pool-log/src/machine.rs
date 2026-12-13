@@ -270,6 +270,20 @@ impl Machine {
         self.0.try_lock().ok()?.held_learner(hold)
     }
 
+    pub(super) fn check_learner_consensus(&self, local: Option<&BlockLearner>) -> std::io::Result<()> {
+        // The journal binding pins the leaf. The admitted descriptor also
+        // pins the address and name that other voters use to reach slot 4.
+        let s = self.0.lock().unwrap();
+        let admitted = s.members.membership().get_node(&block_learner::LEARNER);
+        if let Some(LogNode::Learner(expected)) = admitted {
+            if local != Some(expected) {
+                return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,
+                    "slot 4 requires the committed learner consensus identity (address, name and certificate)"));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn replacement(&self) -> (BlockVoting, Option<(Nz, Replacement)>) {
         let s = self.0.lock().unwrap();
         (s.voting, s.replacement.clone())

@@ -167,6 +167,26 @@ Theorem pure_learner_without_service_cannot_nominate :
   local_candidate_can_nominate Original None None = false.
 Proof. split; reflexivity. Qed.
 
+(* The journal binding checks the leaf; reopening slot 4 also checks the
+   address and name in its applied admission before starting Raft. *)
+Record consensus_identity := ConsensusIdentity { address : nat; name : nat; pin : nat }.
+Definition learner_start admission local :=
+  match admission, local with
+  | None, _ => true
+  | Some expected, Some configured =>
+      (address expected =? address configured) && (name expected =? name configured)
+      && (pin expected =? pin configured)
+  | Some _, None => false
+  end.
+
+Theorem learner_reopen_requires_exact_admitted_consensus expected local :
+  learner_start (Some expected) local = true -> local = Some expected.
+Proof.
+  destruct expected as [ea en ep], local as [[la ln lp]|]; simpl; try discriminate.
+  repeat rewrite andb_true_iff. intros [[A N] P].
+  apply Nat.eqb_eq in A, N, P. now subst.
+Qed.
+
 Theorem old_two_including_retired_cannot_confirm active :
   ~ can_serve (Selection Replaced active) One (fun s => s = One \/ s = Three).
 Proof.
