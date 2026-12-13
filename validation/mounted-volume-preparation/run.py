@@ -515,7 +515,8 @@ def scenario(cli, work, mode):
     branch_actor = mode.rsplit('-', 1)[0]
     for label, floor in (('three-level', OUTER_RADIX_BOUNDARY),
                          ('four-level', DEEP_RADIX_BOUNDARY),
-                         ('five-level', FIFTH_LEVEL_BOUNDARY)):
+                         ('five-level', FIFTH_LEVEL_BOUNDARY),
+                         ('six-level', SIXTH_LEVEL_BOUNDARY)):
         prefix = f'flush-map-{label}-'
         if mode.startswith(prefix):
             branch_map_floor = floor
@@ -1693,6 +1694,10 @@ if __name__ == '__main__':
                                              'flush-map-five-level-branch-serial',
                                              'flush-map-five-level-branch-overlap',
                                              'flush-map-five-level-two-branches-serial',
+                                             'flush-map-five-level-two-branches-overlap',
+                                             'flush-map-six-level-branch-serial',
+                                             'flush-map-six-level-branch-overlap',
+                                             'flush-map-six-level-two-branches-serial',
                                              'full-serial', 'full-overlap',
                                              'cold-serial', 'cold-overlap', 'cold-fallback',
                                              'cold-clean-serial', 'cold-clean-overlap',
