@@ -15826,6 +15826,10 @@ sync returned the injected `EIO`. The test does not run reclaim or
 change production dispatch. Run log SHA-256:
 `deaafb0f504b6580b22d5e6eace23a604064342cebc4f78d7b213d8345231cd8`.
 
+**Taken — snajpagent, consume checked reclaim pages at the queue encoder.**
+Compare the exact next queue from an owner-checked worker result with the
+ordinary strict path. Keep mounted publication on the ordinary path.
+
 **Rebake handoff after foreground commit, private Linux FUSE trial:**
 in two runs a write and `fsync` on another inode selected signed
 transaction 13 while the worker validated a staged transaction 9 over
