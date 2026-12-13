@@ -2370,9 +2370,9 @@ impl DetachedMemberRead {
         self, key: ObjectKey, requirement: Option<(u64, u64)>, directory: &Path, fence: &fs::File,
     ) -> Result<Option<HostedObjectRead>> {
         use crate::host_file_read::FrameReadKind;
-        let Some(copy) = self.source.raw.record(placement_receipt_object_key(key)) else { return Ok(None); };
-        let Some(payload) = self.source.raw.record(key) else { return Ok(None); };
-        if copy.stored_len() > 4096 || !payload.precedes(&copy) {
+        let Some([payload, copy]) = self.source.raw.leased_receipt_pair(key, placement_receipt_object_key(key))
+            else { return Ok(None); };
+        if copy.stored_len() > 4096 {
             return Ok(None);
         }
         let kind = if let Some((_, len)) = requirement {

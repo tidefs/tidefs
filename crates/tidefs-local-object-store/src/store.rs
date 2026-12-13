@@ -910,6 +910,15 @@ impl RawReadSource {
         (payload.sequence < copy.sequence).then_some((payload, copy))
     }
 
+    /// Project both indexed locations under one view of the raw index.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn leased_receipt_pair(&self, key: ObjectKey, receipt: ObjectKey)
+        -> Option<[LeasedRawRecord; 2]>
+    {
+        let (payload, copy) = self.receipt_pair(key, receipt)?;
+        Some([payload, copy].map(|location| LeasedRawRecord { location, checksum: None }))
+    }
+
     pub(crate) fn record(&self, key: ObjectKey) -> Option<LeasedRawRecord> {
         // The detached Pool path hashes payloads against a validated exact
         // receipt in addition to the raw record's integrity checks.

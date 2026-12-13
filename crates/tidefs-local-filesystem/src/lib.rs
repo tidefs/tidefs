@@ -2709,9 +2709,8 @@ impl SharedPoolOwnerGuard<'_> {
         fuse_statfs::engine_statfs(&mut self.owner.owner).map_err(|error| error.to_errno())
     }
 
-    /// Idle protection planning changes only scratch state. Withdraw the open
-    /// read view before any actual handoff to reclaim or physical checkpoint, not
-    /// before inspecting the retained roots or advancing a planning cursor.
+    /// Reclaim planning may proceed with a raw read pinned. Do not revoke an
+    /// admitted read for a handoff while its singleton range is still pinned.
     pub fn idle_reclaim_slice(
         &mut self,
         max_items: usize,
@@ -2721,7 +2720,16 @@ impl SharedPoolOwnerGuard<'_> {
         let open_reads = self.open_reads;
         self.owner.idle_reclaim_slice_with_barrier(
             max_items, max_checks, max_checks, max_check_time, IdleReclaimTrigger::Ordinary,
-            || { open_reads.lock().unwrap().fill(None); },
+            |owner| {
+                let mut views = open_reads.lock().unwrap();
+                // Admission pins under this same lock. After the views are
+                // withdrawn no newly admitted detached read can cross this turn.
+                if owner.store.pool().raw_singleton_read_pins_active() {
+                    return false;
+                }
+                views.fill(None);
+                true
+            },
         )
     }
 
@@ -2741,7 +2749,7 @@ impl SharedPoolOwnerGuard<'_> {
         for _ in 0..8 {
             let turn = owner.idle_reclaim_slice_with_barrier(
                 16, 256, 4096, Duration::MAX, IdleReclaimTrigger::BeforeVolumeWrite,
-                || { open_reads.lock().unwrap().fill(None); },
+                |_| { open_reads.lock().unwrap().fill(None); true },
             )?;
             if !turn.preparing { break; }
         }
@@ -2766,7 +2774,7 @@ impl SharedPoolOwnerGuard<'_> {
             }
             let turn = owner.idle_reclaim_slice_with_barrier(
                 16, 256, 4096, remaining, IdleReclaimTrigger::Ordinary,
-                || { open_reads.lock().unwrap().fill(None); },
+                |_| { open_reads.lock().unwrap().fill(None); true },
             )?;
             if !turn.preparing {
                 return Ok(turn.checkpoint_bytes != 0);
@@ -2823,7 +2831,7 @@ impl SharedPoolOwnerGuard<'_> {
         for _ in 0..8 {
             let Ok(turn) = self.owner.idle_reclaim_slice_with_barrier(
                 16, 256, 4096, Duration::MAX, IdleReclaimTrigger::Ordinary,
-                || { open_reads.lock().unwrap().fill(None); },
+                |_| { open_reads.lock().unwrap().fill(None); true },
             ) else {
                 // The completed file sync is still valid. Idle reclaim has
                 // fenced the owner if a later durable handoff is uncertain.
@@ -8309,7 +8317,7 @@ impl PoolDatasetOwner {
         max_check_time: Duration,
     ) -> Result<IdleReclaimSlice> {
         self.idle_reclaim_slice_with_barrier(
-            max_items, max_checks, max_checks, max_check_time, IdleReclaimTrigger::Ordinary, || {},
+            max_items, max_checks, max_checks, max_check_time, IdleReclaimTrigger::Ordinary, |_| true,
         )
     }
 
@@ -8320,7 +8328,7 @@ impl PoolDatasetOwner {
         max_visits: usize,
         max_check_time: Duration,
         trigger: IdleReclaimTrigger,
-        mut before_mutation: impl FnMut(),
+        mut before_mutation: impl FnMut(&Self) -> bool,
     ) -> Result<IdleReclaimSlice> {
         if max_items == 0 || !self.has_idle_reclaim_work()
             || self.store.raw_mirror_checkpoint_waits_for_payload_claims()
@@ -8330,7 +8338,9 @@ impl PoolDatasetOwner {
         if self.store.has_mounted_volume_reclaim_work() {
             let operation = "resume mounted volume release";
             self.ensure_mutation_allowed(operation)?;
-            before_mutation();
+            if !before_mutation(self) {
+                return Ok(IdleReclaimSlice::default());
+            }
             match self.store.resume_mounted_volume_reclaim(max_items) {
                 Ok(entries_drained) if entries_drained != 0 => {
                     return Ok(IdleReclaimSlice { entries_drained, ..IdleReclaimSlice::default() });
@@ -8409,7 +8419,10 @@ impl PoolDatasetOwner {
                     }
                 }
             }
-            before_mutation();
+            if !before_mutation(self) {
+                self.filesystem.checkpoint_reclaim_cursor = previous_cursor;
+                return Ok(IdleReclaimSlice::default());
+            }
             match self
                 .store
                 .checkpoint_mounted_raw_retirement(
@@ -8472,7 +8485,6 @@ impl PoolDatasetOwner {
         let pool_generation = generation;
         if let Some(protection) = &self.filesystem.idle_reclaim_protection {
             if protection.pool_generation == pool_generation {
-                self.filesystem.idle_reclaim_turn_owed = false;
                 let keys = Arc::clone(&protection.keys);
                 let batch = self.peek_reclaim_batch(max_items, true);
                 if matches!(trigger, IdleReclaimTrigger::BeforeVolumeWrite)
@@ -8480,10 +8492,14 @@ impl PoolDatasetOwner {
                 {
                     // No file handoff is possible in this turn. Advance to
                     // the next batch without changing either reclaim queue.
+                    self.filesystem.idle_reclaim_turn_owed = false;
                     self.filesystem.mounted_reclaim_cursor = batch.last().map(|(key, _)| *key);
                     return Ok(IdleReclaimSlice::default());
                 }
-                before_mutation();
+                if !before_mutation(self) {
+                    return Ok(IdleReclaimSlice::default());
+                }
+                self.filesystem.idle_reclaim_turn_owed = false;
                 return match self.drain_idle_queue(batch, &keys) {
                     Ok(stats) => Ok(IdleReclaimSlice {
                         entries_drained: stats.entries_drained,
@@ -23563,7 +23579,7 @@ mod orphan_index_integration_tests {
             let mut withdrawals = 0;
             let result = fs.idle_reclaim_slice_with_barrier(
                 1, 256, 4096, Duration::MAX, IdleReclaimTrigger::BeforeVolumeWrite,
-                || withdrawals += 1,
+                |_| { withdrawals += 1; true },
             ).unwrap();
             assert_eq!(result.entries_drained, 0);
             assert_eq!(withdrawals, 0);
@@ -23575,7 +23591,7 @@ mod orphan_index_integration_tests {
             fs.filesystem.idle_reclaim_turn_owed = true;
             let result = fs.idle_reclaim_slice_with_barrier(
                 1, 256, 4096, Duration::MAX, IdleReclaimTrigger::BeforeVolumeWrite,
-                || withdrawals += 1,
+                |_| { withdrawals += 1; true },
             );
             assert_eq!(withdrawals, 1);
             if damage {
