@@ -2624,9 +2624,14 @@ a clean integrity report, and unchanged images on a singleton and a mirror.
 An exported mirror with split receipt markers still refuses offline inspection.
 Mounted recovery, snapshot listing, and writable import are unchanged.
 
-**Taken — snajpagent bb61, offline inspection on Linux loop ranges.**
-Extend the loop import fixture to verify overlap refusal and an adjacent
-control for offline dataset listing and Pool integrity checking.
+**Offline inspection refuses overlapping Linux loop ranges.** The previous
+CLI returned a successful dataset listing from two valid member labels whose
+backing windows overlapped. On Linux `6.8.0-147-generic`, the
+[loop fixture](../validation/loop-import-overlap/README.md) verified that
+dataset listing and integrity checking both refuse the overlap and release
+the claim. On adjacent windows, listing returned the root and integrity
+passed. Neither command changed the backing image in any case. The FUSE
+reopen returned the exact synced file, and the fixture detached its loops.
 
 **Offline snapshot listing no longer activates exported members.** The old
 `snapshot list --devices` changed a fresh member even with no snapshots. The

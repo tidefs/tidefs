@@ -18,7 +18,11 @@ changing the whole backing image. Adjacent windows containing the original
 members must import, return the exact acknowledged bytes, and export. A second
 read-only mount checks the same bytes and member identities. Offline forced
 export and both destroy variants must refuse the overlap and leave the image
-unchanged. Forced export must accept the adjacent pair. Destroy with
+unchanged. Offline dataset listing and Pool integrity checking must also
+refuse the overlap, release the import claim, and leave the image unchanged.
+On adjacent ranges, they must return the root dataset and a passing integrity
+report, respectively, without changing the image. Forced export must accept
+the adjacent pair. Destroy with
 `--zero-superblock` must then zero both label copies on each adjacent member.
 The fixture destroys only the adjacent copies it created.
 

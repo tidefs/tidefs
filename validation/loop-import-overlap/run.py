@@ -186,6 +186,21 @@ def test(row):
             assert not claim.exists(), claim
             assert digest(merged) == before
             print(f'OFFLINE-REFUSED-UNCHANGED {command} {flags}', flush=True)
+        for command, paths, success_key in (
+            (('dataset', 'list', '--pool', pool), (second, first), 'ok'),
+            (('pool', 'integrity-check', pool), (first, second), 'pass'),
+        ):
+            proc = sp.run([cli, *command, '--json', '--devices', *paths],
+                          env=env, text=True, capture_output=True, timeout=30)
+            assert proc.returncode == 1, proc
+            report = json.loads(proc.stdout)
+            assert report[success_key] is False and 'items' not in report, report
+            message = report['error']
+            assert 'overlapping Pool member media ranges' in message, report
+            assert all(p in message for p in paths), report
+            assert not claim.exists(), claim
+            assert digest(merged) == before
+            print(f'OFFLINE-INSPECTION-REFUSED-UNCHANGED {command[:2]}', flush=True)
         detach(second)
         detach(first)
 
@@ -205,6 +220,19 @@ def test(row):
             export()
             assert not claim.exists(), claim
         print('ADJACENT-EXACT', flush=True)
+        before_inspection = digest(merged)
+        catalog = json.loads(ctl('dataset', 'list', '--pool', pool, '--json',
+                                 '--devices', second, first).stdout)
+        assert catalog['ok'] is True, catalog
+        assert [(r['name'], r['type'], r['mountpoint']) for r in catalog['items']] == [
+            (pool, 'filesystem', None),
+        ], catalog
+        assert not claim.exists() and digest(merged) == before_inspection
+        check = json.loads(ctl('pool', 'integrity-check', pool, '--json',
+                               '--devices', first, second).stdout)
+        assert check['pass'] is True and check['device_count'] == 2, check
+        assert not claim.exists() and digest(merged) == before_inspection
+        print('OFFLINE-INSPECTION-ADJACENT-EXACT', flush=True)
         ctl('pool', 'export', pool, '--force', '--devices', second, first)
         assert not claim.exists(), claim
         before_destroy = digest(merged)
