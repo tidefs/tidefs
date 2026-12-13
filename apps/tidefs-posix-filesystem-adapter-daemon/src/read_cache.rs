@@ -326,6 +326,12 @@ pub(crate) struct ReadCacheStats {
     fill_bytes: u64,
     refused_fills: u64,
     scan_bypasses: u64,
+    // Requester side of ordinary refills denied net growth. Count each
+    // grant at transfer, not by the size of the donor's discarded entry.
+    pressure_deferrals: u64,
+    pressure_retry_failures: u64,
+    sibling_grants: u64,
+    sibling_grant_bytes: u64,
     slot_expansions: u64,
     slot_fallbacks: u64,
     file_history_losses: u64,
@@ -364,6 +370,10 @@ impl ReadCacheStats {
             fill_bytes: self.fill_bytes.saturating_add(other.fill_bytes),
             refused_fills: self.refused_fills.saturating_add(other.refused_fills),
             scan_bypasses: self.scan_bypasses.saturating_add(other.scan_bypasses),
+            pressure_deferrals: self.pressure_deferrals.saturating_add(other.pressure_deferrals),
+            pressure_retry_failures: self.pressure_retry_failures.saturating_add(other.pressure_retry_failures),
+            sibling_grants: self.sibling_grants.saturating_add(other.sibling_grants),
+            sibling_grant_bytes: self.sibling_grant_bytes.saturating_add(other.sibling_grant_bytes),
             slot_expansions: self.slot_expansions.saturating_add(other.slot_expansions),
             slot_fallbacks: self.slot_fallbacks.saturating_add(other.slot_fallbacks),
             file_history_losses: self.file_history_losses.saturating_add(other.file_history_losses),
@@ -401,7 +411,9 @@ impl fmt::Display for ReadCacheStats {
         write!(f, " window_summary_repeats={} window_summary_replacements={}",
             self.window_summary_repeats, self.window_summary_replacements)?;
         write!(f, " scan_bypasses={} slot_expansions={} slot_fallbacks={} file_history_losses={}",
-            self.scan_bypasses, self.slot_expansions, self.slot_fallbacks, self.file_history_losses)
+            self.scan_bypasses, self.slot_expansions, self.slot_fallbacks, self.file_history_losses)?;
+        write!(f, " pressure_deferrals={} pressure_retry_failures={} sibling_grants={} sibling_grant_bytes={}",
+            self.pressure_deferrals, self.pressure_retry_failures, self.sibling_grants, self.sibling_grant_bytes)
     }
 }
 
@@ -1848,23 +1860,24 @@ impl ReadCache {
                     // ranges cannot combine their refusals to evict a sibling.
                     let key = RefusedFill { ino, generation, window, bytes: entry_len };
                     if !self.denied.repeat(key) {
+                        self.stats.pressure_deferrals = self.stats.pressure_deferrals.saturating_add(1);
                         return false;
                     }
-                    let Some(pool) = self.pressure.as_ref().and_then(Weak::upgrade) else {
-                        return false;
+                    let request = FundingRequest {
+                        recipient: *dataset,
+                        growth,
+                        max_victim: if window.is_some() { growth.saturating_mul(2) } else { usize::MAX },
                     };
                     // Detach may be joining this callback. Never wait here.
-                    let Ok(mut mounts) = pool.try_lock() else {
-                        return false;
-                    };
-                    let max_victim = if window.is_some() {
-                        growth.saturating_mul(2)
-                    } else {
-                        usize::MAX
-                    };
-                    if !mounts.try_fund(FundingRequest { recipient: *dataset, growth, max_victim }) {
+                    let funded = self.pressure.as_ref().and_then(Weak::upgrade).is_some_and(|pool| {
+                        pool.try_lock().is_ok_and(|mut mounts| mounts.try_fund(request))
+                    });
+                    if !funded {
+                        self.stats.pressure_retry_failures = self.stats.pressure_retry_failures.saturating_add(1);
                         return false;
                     }
+                    self.stats.sibling_grants = self.stats.sibling_grants.saturating_add(1);
+                    self.stats.sibling_grant_bytes = self.stats.sibling_grant_bytes.saturating_add(growth as u64);
                 }
             }
         }
@@ -2195,6 +2208,12 @@ mod tests {
 
         cache.insert(4, b"4444", 2);
         assert_eq!((cache.stats.refused_fills, cache.stats.scan_bypasses), (1, 0));
+        assert_eq!((cache.stats.pressure_deferrals, cache.stats.pressure_retry_failures), (1, 0));
+        // No mount inventory: a qualified retry cannot move credit.
+        cache.insert(4, b"4444", 2);
+        assert_eq!((cache.stats.pressure_deferrals, cache.stats.pressure_retry_failures), (1, 1));
+        assert_eq!((cache.stats.sibling_grants, cache.stats.sibling_grant_bytes), (0, 0));
+        assert_eq!(cache.stats.refused_fills, 2);
         assert_eq!(cache.order, [1, 2, 3]);
         assert_eq!(cache.data[&1].chances, 1);
         assert_eq!(cache.data[&2].chances, 0);
@@ -3546,6 +3565,30 @@ mod tests {
     }
 
     #[test]
+    fn requester_credit_saturates_across_mounts_without_counting_a_donor() {
+        let stats = ReadCacheStats {
+            pressure_deferrals: 2,
+            pressure_retry_failures: 3,
+            sibling_grants: 1,
+            sibling_grant_bytes: 4096,
+            ..ReadCacheStats::default()
+        };
+        let prior = ReadCacheStats {
+            pressure_deferrals: u64::MAX - 1,
+            pressure_retry_failures: u64::MAX - 2,
+            sibling_grants: u64::MAX,
+            sibling_grant_bytes: u64::MAX - 4095,
+            ..ReadCacheStats::default()
+        };
+        let total = stats.plus(prior);
+        assert_eq!(total.pressure_deferrals, u64::MAX);
+        assert_eq!(total.pressure_retry_failures, u64::MAX);
+        assert_eq!(total.sibling_grants, u64::MAX);
+        assert_eq!(total.sibling_grant_bytes, u64::MAX);
+        assert_eq!(total.sibling_evictions, 0);
+    }
+
+    #[test]
     fn probe_times_stay_separate_across_mounts_and_saturate() {
         use std::time::Duration;
         let mut a = ReadCache::new(1);
@@ -4030,6 +4073,7 @@ mod tests {
         assert_eq!(cache.stats.sibling_evictions, 0);
         assert_eq!((cache.stats.slot_expansions, cache.stats.slot_fallbacks), (0, 1));
         assert_eq!(cache.stats.refused_fills, 0);
+        assert_eq!((cache.stats.pressure_deferrals, cache.stats.pressure_retry_failures), (0, 0));
         assert_eq!(governor.total_used(), 2 * home);
         assert_eq!(cache.get_range(1, 0, 3, 8), Some(b"new".to_vec()));
     }

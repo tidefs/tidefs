@@ -1676,6 +1676,29 @@ Paced-run log SHA-256:
 - 600 ms: `26c1650f05729cc3c2fadc39d7c3c4dfcb2b28be1e250714ad87eb18351a742b`
 - 1,200 ms: `bc0216f6bf828747588aae92551ad09b691d2a491d893ee8693e9c89ec02ba36`
 
+### Track refill pressure by dataset
+
+Run `run.py` with each option below on the Linux FUSE owner. Compare
+`mounted_read_cache.activity` with the receiving dataset's `mount_activity`
+and both text rows. The other datasets reported zero requester events.
+The donor reported one `sibling_evictions` event per grant. Recheck after
+unmounting a sibling, then export and reimport to check the reset.
+
+| Option | Deferrals | Failed retries | Grants | Bytes granted |
+|---|---:|---:|---:|---:|
+| `--pool-payload` | 1 | 0 | 1 | 65,724 |
+| `--refused-refill` | 1 | 0 | 1 | 61,440 |
+| `--window-pressure funded` | 3 | 1 | 1 | 65,724 |
+| `--window-pressure alternate` | 3 | 0 | 2 | 164,036 |
+
+Each grant matched the receiver's net charge increase. The first 64 KiB
+file needed 188 bytes of tables. With 256 entries resident, the receiver
+reused its tables and replaced a 4 KiB file. In the window check, the
+owner refused to evict a 96 KiB entry for a repeated 32 KiB request.
+The larger request qualified for a grant. In the separate
+`--replacement hot-scan-stats` check, the Pool and dataset recorded 256
+scan bypasses and zero events in all four pressure counters.
+
 ### Count scan bypasses
 
 Run `run.py --replacement hot-scan-stats` for the [full hot set](#scan-a-full-hot-set).

@@ -24129,10 +24129,12 @@ Every packed run reported over 62,000 frame hits and no pack fallbacks.
 All reads were exact, and clean detach removed the packs. Keep the
 member route as the default; no runtime or planner behavior changed.
 
-**Taken — session 1550, show who gets payload credit under pressure.**
-Distinguish a first refused refill, a repeat that cannot get credit and
-a successful sibling exchange in Pool and active dataset status. Check
-whole files, read windows and scan bypasses on the mounted owner.
+**Pool status shows which dataset receives payload credit under pressure.**
+The requester counts deferrals, failed retries, grants and bytes received.
+[Mounted checks](../validation/mounted-ram-admission/README.md#track-refill-pressure-by-dataset)
+matched the net charge increase for whole files and windows. A failed
+retry can mean a busy mount or no suitable victim. The counter doesn't
+distinguish those causes.
 
 **Local file release checks for links before scanning other handles.**
 With [8,192 unrelated readers](../validation/mounted-ram-admission/README.md#close-beside-8192-unrelated-readers),

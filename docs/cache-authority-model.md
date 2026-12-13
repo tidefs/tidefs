@@ -727,6 +727,30 @@ Compare 127-file scans on a writable mount. Check Pool and dataset
 charges, bypass counts and exact reads on the next two passes. Keep
 the entry-limit scan and mixed-pressure trim as controls.
 
+### Show which dataset receives credit under pressure
+
+At `tidefs/tidefs@2e165d08a`, the donor reports `sibling_evictions`,
+but the requester cannot distinguish a first refusal from a failed
+retry. Count the decision on the requesting mount when the governor
+denies net growth for an ordinary replacement. Classify that decision
+once, after pricing local victims and table growth:
+
+- `pressure_deferrals`: no matching refusal in the four recent hints.
+- `pressure_retry_failures`: the hint matched but the owner could not
+  arrange a transfer. This includes a busy or missing mount inventory.
+- `sibling_grants`: one sibling transferred the full growth charge.
+  Add that charge to `sibling_grant_bytes`. The donor can release more
+  bytes than it transfers. The requester can also replace a local copy.
+
+The first two outcomes count toward `refused_fills`. A scan bypass,
+optional table expansion and in-place window extension do not enter
+this decision. Leave those counters and the credit policy unchanged.
+Use four saturating 64-bit counters under the existing mount lock, with
+no new read-hit work or cross-mount sampling on a miss. Sum active and
+retired mounts for Pool status. Compare the receiver's credit with its
+charge increase, including a replacement that releases local bytes.
+Check that unrelated datasets and scan bypasses report no grants.
+
 ### Count skipped scan fills
 
 At `tidefs/tidefs@fbb6603ec`, 256 skipped fills protecting a hot set

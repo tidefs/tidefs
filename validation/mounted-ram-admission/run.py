@@ -608,6 +608,11 @@ def read_after_writes(cli, scratch):
         pool.export()
 
 
+def pressure_counts(deferred=0, failed=0, grants=0, credit=0):
+    return dict(pressure_deferrals=deferred, pressure_retry_failures=failed,
+                sibling_grants=grants, sibling_grant_bytes=credit)
+
+
 def check_single_dataset_activity(pool, want):
     cache = pool.status()['mounted_read_cache']
     [row] = cache['datasets']
@@ -750,6 +755,8 @@ def hot_scan(pool, paths, contents, bound, mode):
                 assert row['mount_residency'] == cache['residency'], row
             for counters in (cache['activity'], row['mount_activity']):
                 assert counters['scan_bypasses'] == counters['refused_fills'] == count, counters
+                if mode == 'hot-scan-stats':
+                    assert all(counters[key] == 0 for key in pressure_counts()), counters
             text = pool.status(text=True).splitlines()
             for label in ('activity since import:', 'active mounts:'):
                 [line] = [line for line in text if label in line]
@@ -1497,6 +1504,23 @@ def pool_payload_budget(cli, scratch, refill=False, window=None):
         assert all(want <= rows[key] <= want + (32 << 10) for key, want in expected.items()), (expected, rows)
         return rows
 
+    def check_credit(recipient, want):
+        cache = pool.status()['mounted_read_cache']
+        text = pool.status(text=True).splitlines()
+
+        def check(stats, label, expected):
+            [line] = [line for line in text if label in line]
+            for key, value in expected.items():
+                assert stats[key] == value, (key, stats, expected)
+                assert f'{key}={value}' in line.split(), line
+
+        check(cache['activity'], 'activity since import:', want)
+        assert any(row['dataset_id'] == recipient for row in cache['datasets']), cache
+        for row in cache['datasets']:
+            dataset = row['dataset_id']
+            label = f"{dataset}: {row['retained_bytes']} bytes, active mounts: "
+            check(row['mount_activity'], label, want if dataset == recipient else pressure_counts())
+
     with ExitStack() as cleanup:
         cleanup.callback(pool.close)
         policy = configure('one')
@@ -1577,6 +1601,7 @@ def pool_payload_budget(cli, scratch, refill=False, window=None):
                     return
                 both()  # The first success clears both hints.
                 pool.activity(hits=0, window_refused_fills=3, window_fills=1, sibling_evictions=1)
+                pool.activity(pressure_deferrals=3, pressure_retry_failures=0, sibling_grants=1)
                 both()  # First file hits, second now qualifies again.
                 refused = 3
             elif window:
@@ -1586,6 +1611,8 @@ def pool_payload_budget(cli, scratch, refill=False, window=None):
                     probe(0, request // 2)
                 pool.activity(hits=0, refused_fills=2, sibling_evictions=0)
                 assert retained(charges) == before
+                if window != 'control':
+                    pool.activity(**pressure_counts(deferred=1, failed=1))
                 # The same page with a different length must qualify again.
                 # So must a new page at the same length and generation.
                 for index, start in enumerate((0, request), 3):
@@ -1598,6 +1625,7 @@ def pool_payload_budget(cli, scratch, refill=False, window=None):
                 assert pending.read(request) == waiting_data
                 assert retained(charges) == before
                 pool.activity(hits=0, refused_fills=1, sibling_evictions=0, scan_bypasses=0)
+                pool.activity(**pressure_counts(deferred=1))
                 refused = 1
 
             def reread():
@@ -1624,6 +1652,11 @@ def pool_payload_budget(cli, scratch, refill=False, window=None):
             filled = pool.activity(hits=int(alternating), refused_fills=refused, sibling_evictions=copies,
                                    evictions=copies + int(refill),
                                    evicted_bytes=copies * size + (small if refill else 0))
+            credit = after[waiting_id] - before.get(waiting_id, 0)
+            failed = int(window == 'funded')
+            want = pressure_counts(refused - failed, failed, copies, credit)
+            check_credit(waiting_id, want)
+            print('Requester pressure:', want, flush=True)
             repeat = both if alternating else reread
             rounds = 16 if window else 1
             for _ in range(rounds):
@@ -1641,6 +1674,7 @@ def pool_payload_budget(cli, scratch, refill=False, window=None):
             repeat()
             hits += copies
             pool.activity(hits=hits, hit_bytes=hits * request, sibling_evictions=copies)
+            check_credit(waiting_id, want)
             if window:
                 pool.activity(window_hits=hits, window_hit_bytes=hits * request,
                               window_fills=copies, window_fill_bytes=copies * request,
@@ -1650,6 +1684,7 @@ def pool_payload_budget(cli, scratch, refill=False, window=None):
 
         pool.mount('reopen', '--read-only')
         assert mounted(waiting)
+        pool.activity(**pressure_counts())
         assert (reader / 'keep').read_bytes() == waiting_data
         if alternating:
             assert (reader / 'other').read_bytes() == other_data

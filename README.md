@@ -347,7 +347,26 @@ whole files and partial read windows. `refused_fills` counts rejected
 attempts. A first partial read makes no fill attempt. `evictions` and
 `evicted_bytes` measure capacity removals. `sibling_evictions` counts the subset displaced by
 another dataset in the same Pool. `invalidations` counts entries discarded by
-explicit invalidation or a cache clear. Byte counters exclude table overhead.
+explicit invalidation or a cache clear. Payload byte counters exclude
+table overhead.
+
+To diagnose a rise in `refused_fills`, compare these counters over the
+same interval. `scan_bypasses` counts whole-file fills the owner skipped
+to protect hot files. If the Pool governor denies the extra space for
+an ordinary refill, the requesting mount records one of three outcomes:
+
+- `pressure_deferrals`: the owner waits for another read of the same
+  file or range before asking a sibling to give up space.
+- `pressure_retry_failures`: the read repeated, but the owner couldn't
+  get space. The sibling mounts may be busy or have no suitable victim.
+- `sibling_grants`: a sibling gave up an entry. `sibling_grant_bytes`
+  counts the increase in the recipient's charge, including table growth
+  and subtracting the space it reclaimed locally.
+
+Deferrals and failed retries count toward `refused_fills`. Other failures,
+such as a refused window extension, can also raise that total. The donor
+records `sibling_evictions`. It can give up more bytes than the recipient
+needs.
 
 To see how much work partial copies serve, check `window_hits` and
 `window_hit_bytes`. For admission, check `window_fills`, `window_fill_bytes`
