@@ -41170,6 +41170,11 @@ file’s descriptor and a truncate after all three voters restarted changed
 only that inode and its hard link. A second holder verified both files.
 This covers two moves to vacant names, not replacement of an open inode.
 
+**Taken — session 6952, clustered FUSE handoff with failed stderr.**
+Check the shared `quorum_holder.rs` progress messages after a writer
+queues. A failed diagnostic must not strand the waiting ticket. Cover
+real mounts in `validation/clustered-filesystem` and `QueueRecall.v`.
+
 **Clustered FUSE holder loss during return.** In [four cold restart trials](../validation/clustered-filesystem/README.md#stop-the-holder-before-the-return-reply),
 the two original followers recovered the grant state without the old
 holder or leader. A recall alone blocked a new writer. A committed
