@@ -10274,6 +10274,66 @@ fn explicit_dataset_commands_refuse_unsupported_selected_labels() {
 
 #[test]
 #[ignore = "requires writable TideFS runtime directories"]
+fn explicit_dataset_commands_refuse_shortened_backing_before_owner_routing() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "dataset-short-member");
+    File::options().write(true).open(&pool.member).unwrap().set_len(64 << 20).unwrap();
+    json(pool.create().arg("--no-mount"));
+    let copy = work.path().join("member-copy.img");
+    let full_size = fs::copy(&pool.member, &copy).unwrap();
+    let short_size = full_size / 2;
+    // The primary still declares the original capacity. Only the detached
+    // copy is truncated; the live owner retains the whole member.
+    let file = File::options().write(true).open(&copy).unwrap();
+    file.set_len(short_size).unwrap();
+    file.sync_all().unwrap();
+    let digest = || blake3::Hasher::new().update_reader(File::open(&copy).unwrap()).unwrap().finalize();
+    let before = digest();
+    let owner = json(ctl().args(["pool", "import", &pool.name, "--no-mount", "--devices"]).arg(&pool.member));
+    let claim = Path::new("/run/tidefs/import").join(owner["pool_uuid"].as_str().unwrap());
+    let held = fs::read(&claim).unwrap();
+    let volume = format!("{}/vol", pool.name);
+    let list = || {
+        let mut command = ctl();
+        command.args(["dataset", "list", "--pool", &pool.name]);
+        command
+    };
+    let create = || {
+        let mut command = ctl();
+        command.args(["volume", "create", &volume, "--size", "1MiB"]);
+        command
+    };
+    let items = json(&mut list())["items"].clone();
+    let read = list().args(["--json", "--devices"]).arg(&copy).output().unwrap();
+    let write = create().args(["--json", "--devices"]).arg(&copy).output().unwrap();
+    let codes = (read.status.code(), write.status.code());
+    if codes != (Some(1), Some(1)) {
+        pool.export();
+    }
+    assert_eq!(
+        codes, (Some(1), Some(1)),
+        "list: {read:?}; create: {write:?}",
+    );
+    let reason = format!("member has {short_size} bytes, label declares {full_size}");
+    for (command, operation, output) in [("dataset list", "list", read), ("volume create", "create", write)] {
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let error = report["error"].as_str().unwrap();
+        assert!(error.contains(&reason), "{report}");
+        assert_eq!(report, serde_json::json!({"ok": false, "command": command, "operation": operation, "error": error}));
+    }
+    assert_eq!(json(&mut list())["items"], items);
+    assert_eq!(fs::read(&claim).unwrap(), held);
+    assert_eq!(digest(), before);
+
+    json(create().arg("--devices").arg(&pool.member));
+    let exact = json(list().arg("--devices").arg(&pool.member));
+    assert!(exact["items"].as_array().unwrap().iter().any(|row| row["name"] == volume));
+    pool.export();
+}
+
+#[test]
+#[ignore = "requires writable TideFS runtime directories"]
 fn explicit_dataset_commands_refuse_disagreeing_labels_before_owner_routing() {
     use std::os::unix::fs::FileExt;
     use tidefs_types_pool_label_core::{
