@@ -966,6 +966,20 @@ Proof.
   now apply (mirror_map_reuse_checks_every_descendant nodes left right).
 Qed.
 
+(* Mounted mirrors may spend the two-path budget, but a third path
+   or a standalone caller still has the smaller limit. *)
+Definition mirror_map_budget mounted paths :=
+  if mounted && (paths <=? 2) then 10 else 8.
+
+Theorem mounted_mirror_wide_walk_needs_two_paths mounted paths nodes :
+  8 < nodes -> nodes <= mirror_map_budget mounted paths ->
+  mounted = true /\ paths <= 2 /\ 2 * (1 + nodes) <= 22.
+Proof.
+  unfold mirror_map_budget. intros H G.
+  destruct (mounted && (paths <=? 2)) eqn:E; [|lia].
+  apply andb_true_iff in E as [M P]. apply Nat.leb_le in P. repeat split; try assumption; lia.
+Qed.
+
 (* When every requested block has an admitted edit, the old image is
    irrelevant. A zero is an edit just like a nonzero replacement. *)
 Definition fully_staged {Block : Type} (edit : nat -> option Block) blocks :=

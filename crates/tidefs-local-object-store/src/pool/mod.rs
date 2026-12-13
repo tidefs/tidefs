@@ -2429,7 +2429,7 @@ pub struct MirrorMapWalk<'a> {
 impl MirrorMapWalk<'_> {
     pub fn read_map_descendants(
         self, level: u8, budget: usize, select: impl FnMut(&[u8], u8, u64, MapReference) -> Option<MapEdges>,
-    ) -> Option<(ObservedMirrorMapNode, [Option<ObservedMirrorMapNode>; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS])> {
+    ) -> Option<(ObservedMirrorMapNode, [Option<ObservedMirrorMapNode>; PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS])> {
         let MirrorMapRoot { copies, digest } = self.root;
         let root = copies[0].payload.key;
         walk_map_descendants(level, budget, (root, digest), |(key, digest)| {

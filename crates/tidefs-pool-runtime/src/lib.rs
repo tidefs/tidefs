@@ -5108,7 +5108,7 @@ enum FlushMapEvidence {
 
 struct MirrorFlushMapEvidence {
     node: ObservedMirrorMapNode,
-    children: [Option<ObservedMirrorMapNode>; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS],
+    children: [Option<ObservedMirrorMapNode>; PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS],
 }
 
 type FlushMapEdges = [Option<(u64, ObjectKey, [u8; 32])>; PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS];
@@ -5163,7 +5163,7 @@ impl LocalFlushMapPlan {
     }
 
     fn read_mirror(self, walk: MirrorMapWalk<'_>) -> Option<ReadLocalFlushMap> {
-        let (level, budget) = (self.level, self.budget.min(PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS));
+        let (level, budget) = (self.level, self.budget);
         self.finish(|select| {
             let (node, children) = walk.read_map_descendants(level, budget, select)?;
             Some(FlushMapEvidence::Mirror(Box::new(MirrorFlushMapEvidence { node, children })))
@@ -6711,7 +6711,8 @@ impl PoolVolume {
     /// Select a bounded published map without reading member bytes.
     /// If this refuses, the caller retains its existing guarded fallback.
     pub fn pin_local_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
-        let Some(plan) = self.plan_local_flush_map(runtime)? else { return Ok(None); };
+        let limit = PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS;
+        let Some(plan) = self.plan_local_flush_map(runtime, limit)? else { return Ok(None); };
         let walk = runtime.pool().prepare_published_member_node_walk(plan.map.object_key, plan.map.digest);
         Ok(walk.ok().flatten().map(|walk| PinnedLocalFlushMap { plan, walk: LocalFlushMapRead::Singleton(walk) }))
     }
@@ -6719,13 +6720,22 @@ impl PoolVolume {
     /// Verify a bounded map on a singleton or complete raw mirror. The
     /// caller must already own the preparation credit for its pack.
     pub fn pin_coupled_local_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
+        self.pin_coupled_flush_map_with_limit(runtime, PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS)
+    }
+
+    /// Mounted preparation can use the full two-path limit on a mirror too.
+    pub fn pin_mounted_local_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<PinnedLocalFlushMap>> {
+        self.pin_coupled_flush_map_with_limit(runtime, PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS)
+    }
+
+    fn pin_coupled_flush_map_with_limit(&self, runtime: &PoolRuntime, mirror_limit: usize) -> Result<Option<PinnedLocalFlushMap>> {
         if runtime.can_protect_ordinary_root() {
             return self.pin_local_flush_map(runtime);
         }
-        if !runtime.can_protect_coupled_raw_root() || !self.local_flush_map_fits(self.root.geometry.map_level()) {
+        if !runtime.can_protect_coupled_raw_root() {
             return Ok(None);
         }
-        let Some(plan) = self.plan_local_flush_map(runtime)? else { return Ok(None); };
+        let Some(plan) = self.plan_local_flush_map(runtime, mirror_limit)? else { return Ok(None); };
         let walk = runtime.pool().prepare_mirror_map_pair([Some((plan.map.object_key, plan.map.digest)), None]);
         Ok(walk.ok().flatten().map(|walk| PinnedLocalFlushMap { plan, walk: LocalFlushMapRead::Mirror(walk) }))
     }
@@ -6735,12 +6745,12 @@ impl PoolVolume {
     /// Either declined side can fall back alone.
     pub fn pin_local_flush_map_pair(&self, other: &Self, runtime: &PoolRuntime) -> Option<PinnedLocalFlushMapPair> {
         let singleton = runtime.can_protect_ordinary_root();
-        let plans = [self, other].map(|volume| {
-            if !singleton && !volume.local_flush_map_fits(volume.root.geometry.map_level()) {
-                return None;
-            }
-            volume.plan_local_flush_map(runtime).ok().flatten()
-        });
+        let limit = if singleton {
+            PreparedMemberNodeWalk::MAX_TWO_PATH_FLUSH_DESCENDANTS
+        } else {
+            PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS
+        };
+        let plans = [self, other].map(|volume| volume.plan_local_flush_map(runtime, limit).ok().flatten());
         let maps = std::array::from_fn(|side| plans[side].as_ref().map(|p| (p.map.object_key, p.map.digest)));
         let walks = if singleton {
             LocalFlushMapPairRead::Singleton(runtime.pool().prepare_published_member_map_pair(maps).ok().flatten()?)
@@ -6750,7 +6760,7 @@ impl PoolVolume {
         Some(PinnedLocalFlushMapPair { plans, walks })
     }
 
-    fn plan_local_flush_map(&self, runtime: &PoolRuntime) -> Result<Option<LocalFlushMapPlan>> {
+    fn plan_local_flush_map(&self, runtime: &PoolRuntime, limit: usize) -> Result<Option<LocalFlushMapPlan>> {
         if !self.can_prepare_local_flush() {
             return Ok(None);
         }
@@ -6777,6 +6787,7 @@ impl PoolVolume {
             } else {
                 PreparedMemberNodeWalk::MAX_FLUSH_DESCENDANTS
             };
+            budget = budget.min(limit);
             if !self.local_flush_map_fits_budget(level, budget) {
                 return Ok(None);
             }
