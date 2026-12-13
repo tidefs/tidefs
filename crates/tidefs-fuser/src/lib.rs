@@ -408,6 +408,23 @@ pub trait Filesystem {
         None
     }
 
+    /// Optional Linux descriptor that wakes this session for deferred replies.
+    /// A filesystem may expose it only while it has work to collect. It must
+    /// keep the descriptor in place until the next filesystem callback.
+    #[cfg(target_os = "linux")]
+    fn completion_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        None
+    }
+
+    /// Consume the readiness indication and collect a bounded set of results.
+    /// Called only by the native Linux receive loop, on the dispatch thread.
+    /// Do not wait for a worker or for a future kernel request here. A terminal
+    /// descriptor error instead exits the session and calls `destroy`.
+    #[cfg(target_os = "linux")]
+    fn collect_completions(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+
     /// Initialize filesystem.
     /// Called before any other filesystem method.
     /// The kernel module connection can be configured using the KernelConfig object

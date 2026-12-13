@@ -39,6 +39,13 @@ pub const MAX_WRITE_SIZE: usize = 16 * 1024 * 1024;
 /// up to MAX_WRITE_SIZE bytes in a write request, we use that value plus some extra space.
 const BUFFER_SIZE: usize = MAX_WRITE_SIZE + 4096;
 
+#[cfg(target_os = "linux")]
+enum SessionWork {
+    Receive,
+    ReceiveThenCollect,
+    Collect,
+}
+
 struct DispatchDemand<'a>(&'a AtomicBool);
 
 impl<'a> DispatchDemand<'a> {
@@ -312,6 +319,43 @@ impl<FS: Filesystem> Session<FS> {
         result
     }
 
+    #[cfg(target_os = "linux")]
+    fn wait_for_session_work(&self) -> io::Result<SessionWork> {
+        use std::os::fd::AsRawFd;
+
+        let Some(completion) = self.dispatch.filesystem.completion_fd() else {
+            return Ok(SessionWork::Receive);
+        };
+        let mut fds = [
+            libc::pollfd { fd: self.ch.as_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: completion.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+        ];
+        loop {
+            // SAFETY: both descriptors and the two poll slots stay live for the call.
+            if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
+            let terminal = libc::POLLERR | libc::POLLHUP | libc::POLLNVAL;
+            if fds[0].revents & terminal != 0 {
+                // The existing device read reports unmount or carrier abort.
+                return Ok(SessionWork::Receive);
+            }
+            if fds[1].revents & terminal != 0 {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "FUSE completion source closed"));
+            }
+            match (fds[0].revents & libc::POLLIN != 0, fds[1].revents & libc::POLLIN != 0) {
+                (true, true) => return Ok(SessionWork::ReceiveThenCollect),
+                (true, false) => return Ok(SessionWork::Receive),
+                (false, true) => return Ok(SessionWork::Collect),
+                (false, false) => continue,
+            }
+        }
+    }
+
     fn run_loop(
         &mut self,
         #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
@@ -325,10 +369,29 @@ impl<FS: Filesystem> Session<FS> {
             buffer.deref_mut(),
             std::mem::align_of::<abi::fuse_in_header>(),
         );
+        #[cfg(target_os = "linux")]
+        let mut collect_after_receive = false;
         loop {
+            #[cfg(target_os = "linux")]
+            if std::mem::take(&mut collect_after_receive) {
+                // One already-ready kernel frame had priority. Do not let
+                // another frame be received before servicing this wake.
+                let _demand = demand.as_deref().map(DispatchDemand::enter);
+                self.dispatch.filesystem.collect_completions()?;
+            }
             #[cfg(all(target_os = "linux", any(test, feature = "test-receive-gate")))]
             if let Some(gate) = receive_gate {
-                gate(&mut self.dispatch.filesystem, self.ch.test_fd())?;
+                gate(&mut self.dispatch.filesystem, self.ch.as_fd())?;
+            }
+            #[cfg(target_os = "linux")]
+            match self.wait_for_session_work()? {
+                SessionWork::Receive => {}
+                SessionWork::ReceiveThenCollect => collect_after_receive = true,
+                SessionWork::Collect => {
+                    let _demand = demand.as_deref().map(DispatchDemand::enter);
+                    self.dispatch.filesystem.collect_completions()?;
+                    continue;
+                }
             }
             // Read the next request from the given channel to kernel driver
             // The kernel driver makes sure that we get exactly one request per read
