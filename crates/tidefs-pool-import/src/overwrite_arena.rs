@@ -136,3 +136,105 @@ fn identify(
     device.label_offset = offset;
     Ok((config, geometry, label))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tidefs_canonical_frame::overwrite_arena::{DATA_START, GRAIN_BYTES};
+    use tidefs_types_pool_label_core::{encode_label, PoolLabelV1};
+
+    const ID: Identity = Identity { pool: [0x55; 16], member: [0x66; 16] };
+    const CAPACITY: u64 = DATA_START + 4 * GRAIN_BYTES + POOL_LABEL_SIZE as u64;
+
+    fn fixture(directory: &Path) -> (std::path::PathBuf, File) {
+        let path = directory.join("member");
+        let file = std::fs::OpenOptions::new().create_new(true).read(true).write(true).open(&path).unwrap();
+        file.set_len(CAPACITY).unwrap();
+        let mut label = PoolLabelV1::new(ID.pool, ID.member, "arena-test");
+        label.pool_state = PoolState::Exported;
+        label.features_incompat = POOL_LABEL_V1 | OVERWRITE_ARENA_INCOMPAT;
+        label.device_capacity_bytes = CAPACITY;
+        let mut buf = vec![0; POOL_LABEL_SIZE];
+        encode_label(&label, &mut buf).unwrap();
+        file.write_all_at(&buf, 0).unwrap();
+        file.write_all_at(&buf, CAPACITY - POOL_LABEL_SIZE as u64).unwrap();
+        file.sync_data().unwrap();
+        (path, file)
+    }
+
+    #[test]
+    fn same_import_claim_and_member_survive_path_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, file) = fixture(dir.path());
+        let locks = dir.path().join("locks");
+        let member = admit(&path, &locks, ID, false).unwrap();
+        assert_eq!(member.identity(), ID);
+        assert_eq!(member.geometry().grains(), 4);
+        assert!(!member.is_read_only());
+        assert!(matches!(admit(&path, &locks, ID, false), Err(ImportError::AlreadyImported { .. })));
+        let retained = dir.path().join("retained");
+        std::fs::rename(&path, &retained).unwrap();
+        fixture(dir.path());
+        file.write_all_at(&[0x5a], DATA_START).unwrap();
+        let mut byte = [0];
+        member.member().read_exact_at(&mut byte, DATA_START).unwrap();
+        assert_eq!(byte, [0x5a]);
+        member.export().unwrap();
+        let reopened = admit(&retained, &locks, ID, true).unwrap();
+        assert!(reopened.is_read_only());
+        assert!(reopened.member().write_at(&[0x11], DATA_START).is_err());
+        reopened.export().unwrap();
+    }
+
+    #[test]
+    fn legacy_import_and_export_refuse_before_touching_media() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, file) = fixture(dir.path());
+        let paths = [path];
+        let locks = dir.path().join("locks");
+        for read_only in [true, false] {
+            assert!(matches!(
+                super::super::pool_import_owned_for_filesystem_mount(&paths, &locks, read_only),
+                Err(ImportError::IncompatibleFeatures { unsupported: OVERWRITE_ARENA_INCOMPAT }),
+            ));
+        }
+        assert!(matches!(super::super::pool_export(&paths, &locks, true),
+            Err(ImportError::IncompatibleFeatures { unsupported: OVERWRITE_ARENA_INCOMPAT })));
+        let mut expected = vec![0; POOL_LABEL_SIZE];
+        let mut observed = vec![0; POOL_LABEL_SIZE];
+        file.read_exact_at(&mut expected, CAPACITY - POOL_LABEL_SIZE as u64).unwrap();
+        file.read_exact_at(&mut observed, 0).unwrap();
+        assert_eq!(observed, expected);
+        let decoded = tidefs_types_pool_label_core::decode_label(&observed).unwrap();
+        assert_eq!(decoded.features_incompat, POOL_LABEL_V1 | OVERWRITE_ARENA_INCOMPAT);
+        assert_eq!(decoded.pool_state, PoolState::Exported);
+    }
+
+    #[test]
+    fn wrong_identity_capacity_or_redundant_label_refuses_before_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, file) = fixture(dir.path());
+        let locks = dir.path().join("locks");
+        assert!(admit(&path, &locks, Identity { member: [0x77; 16], ..ID }, false).is_err());
+        file.set_len(CAPACITY + 4096).unwrap();
+        assert!(admit(&path, &locks, ID, false).is_err());
+        file.set_len(CAPACITY).unwrap();
+        file.write_all_at(&[0xff], CAPACITY - POOL_LABEL_SIZE as u64).unwrap();
+        assert!(admit(&path, &locks, ID, false).is_err());
+        assert!(!locks.exists());
+    }
+
+    #[test]
+    fn delegated_io_prevents_release_of_the_exact_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, _) = fixture(dir.path());
+        let locks = dir.path().join("locks");
+        let member = admit(&path, &locks, ID, false).unwrap();
+        let custody = member.retain_member_io().unwrap();
+        assert!(matches!(member.export(), Err(ImportError::MemberIoInFlight { pool_uuid }) if pool_uuid == ID.pool));
+        let current = File::open(locks.join(hex_uuid(&ID.pool))).unwrap();
+        assert_eq!(rustix::fs::flock(&current, rustix::fs::FlockOperation::NonBlockingLockExclusive), Err(rustix::io::Errno::WOULDBLOCK));
+        drop(custody);
+        rustix::fs::flock(&current, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    }
+}
