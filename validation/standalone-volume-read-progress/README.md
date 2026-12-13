@@ -66,7 +66,8 @@ for the guarded control with three allocations.
 
 Use `--full-cross-padded-pair` to start the 1 MiB read at a 512 KiB offset,
 with one allocation in each leaf. The hold targets the right allocation's
-receipt.
+receipt. Use `--full-cross-absent-leaf left` or `--full-cross-absent-leaf right`
+for the same read with one leaf missing. The hold targets the sole allocation.
 
 The hold establishes sibling progress, not speed. It does not cover
 mounted or clustered carriers.
