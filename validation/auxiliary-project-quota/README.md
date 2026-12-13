@@ -800,6 +800,16 @@ writing to the volume. It checks all twelve exact objects and the original
 attachments before killing the owner. With the gateway stopped, separate
 cold live and snapshot attaches check every seeded sector.
 
+On the experimental bounded-retry branch, run `mirror-retry-bound`
+without VersityGW. A loopback HTTP fixture accepts two signed packs and
+rejects the other ten on the first pass. It then accepts writes without a
+new volume commit. Check that the worker indexes at most eight failed
+starts, makes one full retry pass, and reads back all twelve exact objects.
+The full pass also verifies the two packs the endpoint already had. For
+the control, run the same case with the preceding binary and
+`TIDEFS_TEST_MIRROR_RETRY_CONTROL=1`. Both runs verify original-descriptor
+reads, a warm sibling, and cold live and snapshot bytes.
+
 ## Retry after a newly linked pack cannot be read back
 
 Run `link-readback-s3` with `TIDEFS_TEST_VERSITYGW`. This arm completes the
