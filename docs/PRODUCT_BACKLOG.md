@@ -13025,9 +13025,14 @@ worker timeout returned `EIO`; owner loss and timeout preserved the
 predecessor when import resumed after the worker released custody.
 The trial (`tidefs/tidefs@4348b5d3f`) preserves the explicit sync path.
 It does not reduce the serial caller's barrier count or qualify archive
-throughput. Use bounded allocation groups and a ready commit set to
-extend past the fixed arena. The format stays on its experiment branch. Existing carrier, allocator, repair
-and membership claims keep their current owners.
+throughput. A wider directory trial created 272 ordinary files in a
+320-slot arena. A snapshot kept slot 256 occupied until removal; reuse
+advanced its birth. Read-only import verified all 274 expected files
+after an owner cut (tidefs/tidefs@89a593fb5). This trial still uses one
+reserved span and one flat directory. It does not show bounded commit
+cost as live data grows. Test the stock archive and replace full-directory
+publication with bounded updates before qualifying the format. Existing
+carrier, allocator, repair and membership claims keep their current owners.
 
 **Taken — Pool transaction buffer and shared foreground execution (snajpagent):**
 Use the [transaction writeback handoff](design/transaction-writeback.md)
