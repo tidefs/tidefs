@@ -19,7 +19,7 @@ use rustix::fs::{flock, FlockOperation};
 use serde::{Deserialize, Serialize};
 
 use tidefs_local_object_store::device_layout::decode_device_layout_v1;
-use tidefs_local_object_store::pool::{AdmittedVolumeMember, AdmittedVolumeOpen};
+use tidefs_local_object_store::pool::{AdmittedPoolMember, AdmittedPoolOpen};
 use tidefs_local_object_store::{
     DeviceBacking, DeviceClass as StoreDeviceClass, DeviceConfig, DeviceKind, DeviceMediaClass,
     Pool, PoolConfig as StorePoolConfig, PoolProperties, PoolRedundancyPolicy, StoreOptions,
@@ -366,7 +366,7 @@ pub struct PoolImportOwner {
 
 #[derive(Debug)]
 enum OwnedLabels {
-    Unchanged,
+    Unchanged { devices: Vec<DeviceHandle> },
     PendingActivation {
         devices: Vec<DeviceHandle>,
         recovery_commit_group: u64,
@@ -393,9 +393,12 @@ impl PoolImportOwner {
         &mut self,
         metadata_dir: &Path,
         options: &StoreOptions,
-        view: AdmittedVolumeOpen,
+        view: AdmittedPoolOpen,
     ) -> Result<Pool, ImportError> {
-        if view == AdmittedVolumeOpen::OfflineRebake {
+        if view == AdmittedPoolOpen::MountAccessProbe {
+            return Err(ImportError::Assembly { msg: "mounted access needs a filesystem claim".into() });
+        }
+        if view == AdmittedPoolOpen::OfflineRebake {
             return Err(ImportError::Assembly { msg: "offline rebake needs an exported Pool claim".into() });
         }
         let OwnedLabels::PendingActivation { devices, .. } = &self.labels else {
@@ -405,7 +408,7 @@ impl PoolImportOwner {
         };
         let _claim = self.retain_member_io()?;
         let pool = open_retained_pool(&self.imported.config, devices, metadata_dir, options, view)?;
-        if view == AdmittedVolumeOpen::Writable {
+        if view == AdmittedPoolOpen::Writable {
             let OwnedLabels::PendingActivation { held_writer_generation, .. } = &mut self.labels else {
                 unreachable!("pending writer label activation");
             };
@@ -422,7 +425,7 @@ fn open_retained_pool(
     devices: &[DeviceHandle],
     metadata_dir: &Path,
     options: &StoreOptions,
-    view: AdmittedVolumeOpen,
+    view: AdmittedPoolOpen,
 ) -> Result<Pool, ImportError> {
     let mut configs = Vec::with_capacity(devices.len());
     let mut members = BTreeMap::new();
@@ -446,7 +449,7 @@ fn open_retained_pool(
             msg: "missing verified carrier label".into(),
         })?;
         let file = device.file.try_clone().map_err(io)?;
-        members.insert(path.clone(), AdmittedVolumeMember { file, selected_label });
+        members.insert(path.clone(), AdmittedPoolMember { file, selected_label });
         configs.push(DeviceConfig {
             media_class: DeviceMediaClass::Ssd,
             path: path.clone(),
@@ -457,7 +460,7 @@ fn open_retained_pool(
             compression: None,
         });
     }
-    Pool::open_admitted_volume(
+    Pool::open_admitted(
         StorePoolConfig {
             name: config.pool_name.clone(),
             root_path: metadata_dir.to_path_buf(),
@@ -475,6 +478,34 @@ fn open_retained_pool(
 }
 
 impl PoolImportOwner {
+    /// Open the mounted view on the same roster used to admit the Pool.
+    /// Unlike a standalone volume, a mount can replace members after startup
+    /// and must export the resulting topology, not the initial fixed roster.
+    pub fn open_mounted_pool(
+        &mut self,
+        metadata_dir: &Path,
+        options: &StoreOptions,
+        view: AdmittedPoolOpen,
+    ) -> Result<Pool, ImportError> {
+        let _claim = self.retain_member_io()?;
+        let activated;
+        let devices = match (&self.labels, view) {
+            (OwnedLabels::PendingActivation { held_writer_generation: None, .. }, AdmittedPoolOpen::Writable) => {
+                // The access probe is complete. Activate before writable recovery,
+                // and leave Active set for unwind even on a partial label write.
+                activated = self.activate_writer()?;
+                &activated
+            }
+            (OwnedLabels::PendingActivation { devices, held_writer_generation: None, .. },
+                AdmittedPoolOpen::MountAccessProbe | AdmittedPoolOpen::ReadOnly) => devices,
+            (OwnedLabels::Unchanged { devices }, AdmittedPoolOpen::ReadOnly) => devices,
+            _ => return Err(ImportError::Assembly {
+                msg: "mounted Pool view does not match import custody".into(),
+            }),
+        };
+        open_retained_pool(&self.imported.config, devices, metadata_dir, options, view)
+    }
+
     /// Activate writer labels while retaining the exact import claim.
     /// Mounted callers do this after their access probe; standalone ublk
     /// does it after Pool recovery admits the target volume.
@@ -483,6 +514,10 @@ impl PoolImportOwner {
             return Ok(());
         }
         let _claim = self.retain_member_io()?;
+        self.activate_writer().map(drop)
+    }
+
+    fn activate_writer(&mut self) -> Result<Vec<DeviceHandle>, ImportError> {
         let OwnedLabels::PendingActivation { mut devices, recovery_commit_group, held_writer_generation } =
             std::mem::replace(&mut self.labels, OwnedLabels::Active)
         else {
@@ -497,11 +532,12 @@ impl PoolImportOwner {
                 &config, recovery_commit_group, &mut devices,
             );
             self.labels = OwnedLabels::ActiveOnAdmittedMembers { devices, topology_generation };
-            result
+            result.map(|()| Vec::new())
         } else {
             PoolImport::activate_admitted_labels(
                 &self.imported.config, recovery_commit_group, &mut devices,
-            )
+            )?;
+            Ok(devices)
         }
     }
 
@@ -612,7 +648,7 @@ impl PoolImportOwner {
                 let admitted = read_admitted_admin_labels(&expected, devices)?;
                 export_admitted_labels(admitted, false)?;
             }
-            OwnedLabels::Unchanged | OwnedLabels::PendingActivation { .. } => {}
+            OwnedLabels::Unchanged { .. } | OwnedLabels::PendingActivation { .. } => {}
         }
         release_import_lock(&self.lock_dir, &pool_uuid)
     }
@@ -859,7 +895,7 @@ fn pool_import_owned_inner(
         stats,
     };
     let labels = if read_only {
-        OwnedLabels::Unchanged
+        OwnedLabels::Unchanged { devices: admission.devices }
     } else if defer_label_activation {
         OwnedLabels::PendingActivation {
             devices: admission.devices,
@@ -1096,7 +1132,7 @@ pub fn with_exported_singleton_pool<T>(
 ) -> Result<T, ImportError> {
     with_offline_pool_claim(lock_dir, expected_pool, || {
         let (config, member) = admit_exported_singleton(path, expected_pool, false)?;
-        let pool = open_retained_pool(&config, &[member], metadata_dir, options, AdmittedVolumeOpen::ReadOnly)?;
+        let pool = open_retained_pool(&config, &[member], metadata_dir, options, AdmittedPoolOpen::ReadOnly)?;
         Ok(inspect(pool))
     })
 }
@@ -1124,7 +1160,7 @@ pub fn with_exported_singleton_rebake<T>(
     let claim = acquire_import_lock(&claim_path, expected_pool, ImportClaim::Ordinary)?;
     let result = (|| {
         let (config, member) = admit_exported_singleton(path, expected_pool, true)?;
-        let pool = open_retained_pool(&config, &[member], metadata_dir, options, AdmittedVolumeOpen::OfflineRebake)?;
+        let pool = open_retained_pool(&config, &[member], metadata_dir, options, AdmittedPoolOpen::OfflineRebake)?;
         Ok(operate(pool))
     })();
     let release = (|| {
@@ -3191,6 +3227,9 @@ impl PoolImport {
                 "activate",
             )?;
             device.write_label_bytes(&out_buf)?;
+            if device.admitted_label.is_some() {
+                device.admitted_label = Some(out_buf);
+            }
         }
 
         Ok(())
@@ -5990,7 +6029,7 @@ mod tests {
         let before = |path| blake3::hash(&fs::read(path).unwrap());
         let original_digest = before(&held_path);
         let replacement_digest = before(&path);
-        for view in [AdmittedVolumeOpen::VolumeProbe, AdmittedVolumeOpen::ReadOnly] {
+        for view in [AdmittedPoolOpen::VolumeProbe, AdmittedPoolOpen::ReadOnly] {
             let pool = owner.open_admitted_volume(&metadata_dir, &options, view).unwrap();
             assert!(pool.is_read_only());
             assert_eq!(pool.pool_guid(), guid);
@@ -6002,7 +6041,7 @@ mod tests {
         assert_eq!(before(&held_path), original_digest);
         assert_eq!(before(&path), replacement_digest);
 
-        let mut pool = owner.open_admitted_volume(&metadata_dir, &options, AdmittedVolumeOpen::Writable).unwrap();
+        let mut pool = owner.open_admitted_volume(&metadata_dir, &options, AdmittedPoolOpen::Writable).unwrap();
         assert_eq!(pool.pool_guid(), guid);
         assert!(!pool.is_read_only());
         assert_eq!(owner.imported().config.topology_generation, 0);
@@ -6025,7 +6064,7 @@ mod tests {
         let mut successor = pool_import_owned_for_carrier(
             std::slice::from_ref(&held_path), &lock_dir, guid, None,
         ).unwrap();
-        let pool = successor.open_admitted_volume(&metadata_dir, &options, AdmittedVolumeOpen::ReadOnly).unwrap();
+        let pool = successor.open_admitted_volume(&metadata_dir, &options, AdmittedPoolOpen::ReadOnly).unwrap();
         assert_eq!(pool.read_canonical_root_for_open().unwrap().0.as_deref(), Some(new_root.as_slice()));
         drop(pool);
         successor.export().unwrap();

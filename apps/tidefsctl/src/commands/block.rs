@@ -686,7 +686,7 @@ fn open_admitted_volume(
     owner: &mut tidefs_pool_import::PoolImportOwner,
     metadata_dir: &Path,
     options: &tidefs_local_object_store::StoreOptions,
-    view: tidefs_local_object_store::pool::AdmittedVolumeOpen,
+    view: tidefs_local_object_store::pool::AdmittedPoolOpen,
 ) -> Result<tidefs_pool_runtime::PoolRuntime, String> {
     let pool = owner.open_admitted_volume(metadata_dir, options, view)
         .map_err(|error| error.to_string())?;
@@ -846,11 +846,11 @@ fn handle_attach(
     .map_err(|error| format!("import Pool: {error}"))?;
     let metadata_dir = super::offline_pool::metadata_dir("block", "attach", &config.pool_uuid);
     let store_options = tidefs_local_object_store::StoreOptions::default();
-    use tidefs_local_object_store::pool::AdmittedVolumeOpen;
+    use tidefs_local_object_store::pool::AdmittedPoolOpen;
     // Resolve access under the import claim without another member path
     // lookup. An inadmissible target must not cause recovery or reclamation.
     let admission = open_admitted_volume(
-        &mut import_owner, &metadata_dir, &store_options, AdmittedVolumeOpen::VolumeProbe,
+        &mut import_owner, &metadata_dir, &store_options, AdmittedPoolOpen::VolumeProbe,
     )
     .and_then(|probe| {
         probe.open_volume_export(&target.dataset)
@@ -872,7 +872,7 @@ fn handle_attach(
         &mut import_owner,
         &metadata_dir,
         &store_options,
-        if read_only { AdmittedVolumeOpen::ReadOnly } else { AdmittedVolumeOpen::Writable },
+        if read_only { AdmittedPoolOpen::ReadOnly } else { AdmittedPoolOpen::Writable },
     );
     let runtime = match open {
         Ok(runtime) => runtime,

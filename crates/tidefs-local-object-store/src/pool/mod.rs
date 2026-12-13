@@ -1969,19 +1969,21 @@ enum PoolOpenMode {
 
 /// Open an existing Pool on members retained under an import claim.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AdmittedVolumeOpen {
+pub enum AdmittedPoolOpen {
     /// Resolve access before permitting the writer's recovery.
     VolumeProbe,
-    /// Serve an already read-only volume without repair.
+    /// Resolve mounted access, including pending device removal, without repair.
+    MountAccessProbe,
+    /// Serve a read-only Pool without repair.
     ReadOnly,
-    /// Recover and serve an admitted writable volume.
+    /// Recover and serve an admitted writable Pool.
     Writable,
     /// Open an exported raw singleton without startup writeback.
     OfflineRebake,
 }
 
 /// One exact open raw member and its selected label bytes from import.
-pub struct AdmittedVolumeMember {
+pub struct AdmittedPoolMember {
     /// Installed member opened and verified by the import owner.
     pub file: fs::File,
     /// Exact label copy chosen and verified by the import owner.
@@ -4675,18 +4677,19 @@ impl Pool {
     /// Open an existing Pool from the exact roster admitted by
     /// the caller. The caller must retain its import claim until all I/O is
     /// terminal. Paths are roster keys and diagnostics, not I/O authority.
-    pub fn open_admitted_volume(
+    pub fn open_admitted(
         config: PoolConfig,
         properties: PoolProperties,
         options: &StoreOptions,
-        view: AdmittedVolumeOpen,
-        members: BTreeMap<PathBuf, AdmittedVolumeMember>,
+        view: AdmittedPoolOpen,
+        members: BTreeMap<PathBuf, AdmittedPoolMember>,
     ) -> Result<Self> {
         let mode = match view {
-            AdmittedVolumeOpen::VolumeProbe => PoolOpenMode::StandaloneVolumeProbe,
-            AdmittedVolumeOpen::ReadOnly => PoolOpenMode::ReadOnlyExisting,
-            AdmittedVolumeOpen::Writable => PoolOpenMode::Writable,
-            AdmittedVolumeOpen::OfflineRebake => PoolOpenMode::OfflineRebake,
+            AdmittedPoolOpen::MountAccessProbe => PoolOpenMode::MountAccessProbe,
+            AdmittedPoolOpen::VolumeProbe => PoolOpenMode::StandaloneVolumeProbe,
+            AdmittedPoolOpen::ReadOnly => PoolOpenMode::ReadOnlyExisting,
+            AdmittedPoolOpen::Writable => PoolOpenMode::Writable,
+            AdmittedPoolOpen::OfflineRebake => PoolOpenMode::OfflineRebake,
         };
         Self::open_with_mode(config, properties, options, mode, Some(members))
     }
@@ -4696,7 +4699,7 @@ impl Pool {
         properties: PoolProperties,
         options: &StoreOptions,
         mode: PoolOpenMode,
-        admitted: Option<BTreeMap<PathBuf, AdmittedVolumeMember>>,
+        admitted: Option<BTreeMap<PathBuf, AdmittedPoolMember>>,
     ) -> Result<Self> {
         if mode.opens_writable_devices() {
             properties.validate_local_placement_policy()?;
@@ -4729,7 +4732,7 @@ impl Pool {
         } else {
             (BTreeMap::new(), None)
         };
-        let admitted_volume = admitted_files.is_some();
+        let admitted_roster = admitted_files.is_some();
         let mut properties = properties;
         if mode.has_read_only_namespace() {
             if !config.root_path.is_dir() {
@@ -5263,8 +5266,8 @@ impl Pool {
         // Only a named carrier with an exact import claim and complete
         // raw mirror may accept a marker-only cut. Read-only views keep the
         // lower limit; only the writable serving view may repair the split.
-        let allow_split = admitted_volume
-            && matches!(mode, PoolOpenMode::StandaloneVolumeProbe
+        let allow_split = admitted_roster
+            && matches!(mode, PoolOpenMode::StandaloneVolumeProbe | PoolOpenMode::MountAccessProbe
                 | PoolOpenMode::ReadOnlyExisting | PoolOpenMode::Writable)
             && !label_is_encrypted
             && selected_lifecycle.is_none()
@@ -5278,7 +5281,7 @@ impl Pool {
         // and a singleton cannot repair a split receipt ceiling. Keep the
         // separate preflight on other carriers, including path-based opens.
         let held_plain_singleton = matches!(mode, PoolOpenMode::Writable | PoolOpenMode::OfflineRebake)
-            && admitted_volume
+            && admitted_roster
             && !locked
             && !label_is_encrypted
             && selected_lifecycle.is_none()
@@ -26673,13 +26676,13 @@ mod tests {
                 let (_, labels) = select_highest_complete_pool_topology(&config).unwrap().unwrap();
                 let members = config.devices.iter().map(|member| {
                     let file = std::fs::OpenOptions::new().read(true)
-                        .write(view == AdmittedVolumeOpen::Writable).open(&member.path).unwrap();
+                        .write(view == AdmittedPoolOpen::Writable).open(&member.path).unwrap();
                     let selected_label = labels[&member.path].clone();
-                    (member.path.clone(), AdmittedVolumeMember { file, selected_label })
+                    (member.path.clone(), AdmittedPoolMember { file, selected_label })
                 }).collect();
-                Pool::open_admitted_volume(config.clone(), properties.clone(), &options, view, members)
+                Pool::open_admitted(config.clone(), properties.clone(), &options, view, members)
             };
-            for view in [AdmittedVolumeOpen::VolumeProbe, AdmittedVolumeOpen::ReadOnly] {
+            for view in [AdmittedPoolOpen::VolumeProbe, AdmittedPoolOpen::ReadOnly] {
                 let opened = admitted(view);
                 if !allowed {
                     assert_invalid_options_reason_contains(opened, reason);
@@ -26693,12 +26696,12 @@ mod tests {
                 assert!(opened.put_with_receipt(IoClass::Data, key, b"no write").is_err());
             }
             if !allowed {
-                assert_invalid_options_reason_contains(admitted(AdmittedVolumeOpen::Writable), reason);
+                assert_invalid_options_reason_contains(admitted(AdmittedPoolOpen::Writable), reason);
                 continue;
             }
             assert_invalid_options_reason_contains(Pool::open_read_only_existing(config.clone(), properties.clone(), &options), "markers conflict");
             assert_invalid_options_reason_contains(Pool::open(config.clone(), properties.clone(), &options), "markers conflict");
-            let mut recovered = admitted(AdmittedVolumeOpen::Writable).unwrap();
+            let mut recovered = admitted(AdmittedPoolOpen::Writable).unwrap();
             assert_eq!(receipt_generation_high_water_for_devices(&recovered.devices, recovered.pool_guid).unwrap(), high);
             assert_eq!(recovered.next_placement_receipt_generation, high + 1);
             assert_eq!(recovered.get_with_current_receipt(IoClass::Data, key).unwrap().unwrap().0, b"prior root");
@@ -27214,9 +27217,9 @@ mod tests {
             let member = &config.devices[0];
             let file = fs::OpenOptions::new().read(true).write(true).open(&member.path).unwrap();
             let selected_label = read_pool_label_copies(member).unwrap().remove(0).bytes;
-            Pool::open_admitted_volume(
-                config.clone(), properties.clone(), &options, AdmittedVolumeOpen::Writable,
-                [(member.path.clone(), AdmittedVolumeMember { file, selected_label })].into(),
+            Pool::open_admitted(
+                config.clone(), properties.clone(), &options, AdmittedPoolOpen::Writable,
+                [(member.path.clone(), AdmittedPoolMember { file, selected_label })].into(),
             )
         };
         let mut pool = Pool::create(config.clone(), properties.clone(), &options).unwrap();

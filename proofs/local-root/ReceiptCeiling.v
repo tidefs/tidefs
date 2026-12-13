@@ -239,3 +239,27 @@ Proof.
 Qed.
 
 Print Assumptions readonly_split_root_stays_within_old_authority.
+
+(* A selected root may still name older file, directory and volume records.
+   Assume all reachable receipts are in the verified inventory. The mounted
+   probe and read-only service use that same inventory under one held claim. *)
+Theorem mounted_split_covers_every_reachable_receipt
+    old high reserve batch parent tail highest root first count receipts :
+  readonly_split_root
+    (recoverable_ceiling_split old high reserve batch parent tail highest)
+    true old root = true ->
+  inventory_within highest receipts ->
+  root <= old /\ inventory_within old receipts /\
+  may_stage (Pending old high) first count = false.
+Proof.
+  intros View Inventory.
+  pose proof (readonly_split_root_stays_within_old_authority
+    old high reserve batch parent tail highest root first count View)
+    as [Selected [Limit PendingOnly]].
+  split; [exact Selected|]. split; [|exact PendingOnly].
+  unfold inventory_within in Inventory |- *.
+  rewrite Forall_forall in Inventory |- *.
+  intros g Member. specialize (Inventory g Member). lia.
+Qed.
+
+Print Assumptions mounted_split_covers_every_reachable_receipt.

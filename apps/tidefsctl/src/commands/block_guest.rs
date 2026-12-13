@@ -88,11 +88,11 @@ pub(super) fn run(raw_target: &str, devices: &[PathBuf], socket: PathBuf) -> Res
     let meta = super::super::offline_pool::metadata_dir("block", "guest", &config.pool_uuid);
     let options = StoreOptions::default();
     let mut withhold_export = false;
-    use tidefs_local_object_store::pool::AdmittedVolumeOpen;
+    use tidefs_local_object_store::pool::AdmittedPoolOpen;
     let served = (|| {
         let (id, readonly) = {
             let probe = super::open_admitted_volume(
-                &mut owner, &meta, &options, AdmittedVolumeOpen::VolumeProbe,
+                &mut owner, &meta, &options, AdmittedPoolOpen::VolumeProbe,
             )
             .map_err(|e| format!("inspect canonical Pool: {e}"))?;
             let volume = probe
@@ -104,7 +104,7 @@ pub(super) fn run(raw_target: &str, devices: &[PathBuf], socket: PathBuf) -> Res
             &mut owner,
             &meta,
             &options,
-            if readonly { AdmittedVolumeOpen::ReadOnly } else { AdmittedVolumeOpen::Writable },
+            if readonly { AdmittedPoolOpen::ReadOnly } else { AdmittedPoolOpen::Writable },
         )
         .map_err(|e| format!("open canonical Pool: {e}"))?;
         let backend = PoolVolumeBackend::open_standalone(runtime, &target.dataset, false)

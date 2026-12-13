@@ -6364,6 +6364,20 @@ impl PoolDatasetOwner {
                 RecoveryPolicy::ReadOnly,
             )?
         };
+        Self::probe_mounted_access_on_pool(pool, dataset_path, pending_removal_recovery_key)
+    }
+
+    /// Check the catalog before an admitted mount can activate labels or repair.
+    pub fn probe_mounted_access_on_pool(
+        pool: Pool,
+        dataset_path: &str,
+        pending_removal_recovery_key: Option<RootAuthenticationKey>,
+    ) -> Result<MountedAccessReadonlyProbe> {
+        if !pool.is_read_only() {
+            return Err(FileSystemError::CorruptState {
+                reason: "mounted access probe requires a read-only Pool",
+            });
+        }
         if pool.is_locked() {
             return Err(FileSystemError::DatasetLocked {
                 reason: "encrypted pool opened without encryption key; supply a key to unlock"
@@ -6474,6 +6488,29 @@ impl PoolDatasetOwner {
         Self::open_filesystem_on_pool(
             store, dataset_path, options, allocator_policy, root_authentication_key,
             key_for_struct, log_device_device_path, recovery_policy,
+        )
+    }
+
+    /// Use the admitted raw Pool as the only serving runtime for this mount.
+    pub fn open_mounted_on_pool(
+        pool: Pool,
+        dataset_path: &str,
+        options: StoreOptions,
+        allocator_policy: LocalStorageAllocatorPolicy,
+        root_authentication_key: RootAuthenticationKey,
+        recovery_policy: RecoveryPolicy,
+    ) -> Result<Self> {
+        allocator_policy.validate()?;
+        if recovery_policy.allows_device_rebuild()
+            || pool.is_read_only() == recovery_policy.allows_any_mutation()
+        {
+            return Err(FileSystemError::CorruptState {
+                reason: "mounted recovery policy disagrees with Pool access",
+            });
+        }
+        Self::open_filesystem_on_pool(
+            pool, dataset_path, options, allocator_policy, root_authentication_key,
+            None, None, recovery_policy,
         )
     }
 

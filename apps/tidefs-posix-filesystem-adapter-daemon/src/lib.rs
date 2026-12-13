@@ -1685,7 +1685,7 @@ struct PreparedMount {
 
 fn prepare_mount(
     config: &MountConfig,
-    import_owner: Option<&mut tidefs_pool_import::PoolImportOwner>,
+    mut import_owner: Option<&mut tidefs_pool_import::PoolImportOwner>,
     mount: bool,
     managed_root: bool,
 ) -> Result<PreparedMount, String> {
@@ -1859,6 +1859,12 @@ fn prepare_mount(
             },
             ..StoreOptions::default()
         };
+        use tidefs_local_object_store::pool::AdmittedPoolOpen;
+        // Only ordinary local imports have this claim. Development images,
+        // rebuilds, cluster mounts and transform refusals keep their own opens.
+        let admitted = import_owner.is_some() && config.block_devices.is_some()
+            && !config.rebuild_only && !config.mount_authority.is_cluster_authorized()
+            && config.encryption.is_none() && config.runtime.compression.is_none();
         let open_owner = |mode: EffectiveMountMode, recovery_policy: RecoveryPolicy| {
             PoolDatasetOwner::open_named_pool_filesystem_dataset_with_allocator_policy_and_root_authentication_key(
                 &config.backing_dir,
@@ -1889,20 +1895,30 @@ fn prepare_mount(
             || PoolDatasetOwner::default_development_device_path(&config.backing_dir).exists();
         if !effective_mode.read_only && existing_catalog_carrier {
             let property_read_only_mode = effective_mount_mode(config, true);
-            let probe = PoolDatasetOwner::probe_named_pool_filesystem_dataset_access_readonly(
-                &config.backing_dir,
-                config.pool_name.as_deref().unwrap_or("tidefs"),
-                config.pool_redundancy_policy,
-                selected_dataset_path,
-                MountedAccessReadonlyProbeConfig {
-                    pending_removal_recovery_key: (!config.rebuild_only).then_some(root_auth_key),
-                    options: store_options_for_mode(property_read_only_mode),
-                    allocator_policy,
-                    encryption: config.encryption.clone(),
-                    compression: config.runtime.compression.clone(),
-                    block_devices: config.block_devices.as_deref(),
-                },
-            )
+            let options = store_options_for_mode(property_read_only_mode);
+            let probe = if let Some(owner) = import_owner.as_deref_mut().filter(|_| admitted) {
+                let pool = owner.open_mounted_pool(
+                    &config.backing_dir, &options, AdmittedPoolOpen::MountAccessProbe,
+                ).map_err(|e| format!("probe mounted access.readonly: {e}"))?;
+                PoolDatasetOwner::probe_mounted_access_on_pool(
+                    pool, selected_dataset_path, Some(root_auth_key),
+                )
+            } else {
+                PoolDatasetOwner::probe_named_pool_filesystem_dataset_access_readonly(
+                    &config.backing_dir,
+                    config.pool_name.as_deref().unwrap_or("tidefs"),
+                    config.pool_redundancy_policy,
+                    selected_dataset_path,
+                    MountedAccessReadonlyProbeConfig {
+                        pending_removal_recovery_key: (!config.rebuild_only).then_some(root_auth_key),
+                        options,
+                        allocator_policy,
+                        encryption: config.encryption.clone(),
+                        compression: config.runtime.compression.clone(),
+                        block_devices: config.block_devices.as_deref(),
+                    },
+                )
+            }
             .map_err(|e| format!("probe mounted access.readonly: {e}"))?;
             if probe == MountedAccessReadonlyProbe::Resolved(true) {
                 effective_mode = property_read_only_mode;
@@ -1918,13 +1934,27 @@ fn prepare_mount(
         } else {
             recovery_policy
         };
-        if !effective_mode.read_only {
-            if let Some(owner) = import_owner {
-                owner.activate_admitted_labels()
-                    .map_err(|error| format!("activate mounted Pool labels: {error}"))?;
+        let mut lfs = if let Some(owner) = import_owner.as_deref_mut().filter(|_| admitted) {
+            let options = store_options_for_mode(effective_mode);
+            let view = if effective_mode.read_only {
+                AdmittedPoolOpen::ReadOnly
+            } else {
+                AdmittedPoolOpen::Writable
+            };
+            let pool = owner.open_mounted_pool(&config.backing_dir, &options, view)
+                .map_err(|e| format!("open store: {e}"))?;
+            PoolDatasetOwner::open_mounted_on_pool(
+                pool, selected_dataset_path, options, allocator_policy, root_auth_key, open_recovery_policy,
+            ).map_err(|e| format!("open store: {e}"))?
+        } else {
+            if !effective_mode.read_only {
+                if let Some(owner) = import_owner {
+                    owner.activate_admitted_labels()
+                        .map_err(|error| format!("activate mounted Pool labels: {error}"))?;
+                }
             }
-        }
-        let mut lfs = open_owner(effective_mode, open_recovery_policy)?;
+            open_owner(effective_mode, open_recovery_policy)?
+        };
         lfs.configure_write_workers(config.runtime.node_write_workers);
         lfs.configure_parity_workers(config.runtime.node_parity_workers);
 
