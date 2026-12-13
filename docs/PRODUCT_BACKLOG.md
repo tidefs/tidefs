@@ -13529,6 +13529,12 @@ admits initialization only without a selection or raw slot evidence.
 The mounted receipt-cut harness is unchanged; this does not qualify
 physical power loss or the recovery of legacy formats.
 
+**Taken — snajpagent ba0690, foreground import reporting.** Distinguish
+acquiring the import claim from a ready owner. Verify the foreground
+CLI's startup refusal and successful FUSE retry, and update the VM
+checks that consume the provisional message. No change to custody,
+background import, or mount readiness.
+
 For sequential closes, reuse the exact dataset/inode/version/size predecessor
 layout within one exclusive patch rewrite: planning, replacement accounting,
 and placement all consume one strict Pool read. Keep chunk receipt checks,
