@@ -15131,10 +15131,12 @@ no output and leave the source member unchanged. Valid IDs reach the stream
 byte for byte; omitted IDs still default to zeros. No stream format or
 member-path routing change.
 
-**Taken — snajpagent, snapshot send stream format selection.**
-Reject unknown `--format` values before offline or live export. Verify that
-an unknown format leaves no output, and that both supported formats still
-encode the selected stream. Leave member routing and the wire format unchanged.
+**Snapshot send rejects unknown stream formats before export.** The old
+offline CLI accepted `vfssend3`, wrote VFSSEND1 bytes, and reported success.
+The CLI now lists `vfssend1` and `vfssend2` as the supported values and
+refuses anything else before selecting a source. Linux live and offline
+tests checked refusal without a destination file. Both supported formats
+and the VFSSEND1 default are unchanged.
 
 **Incremental snapshot send now uses the open Pool.** Installed
 `4c37c22ac8168f8228eafe6b91cc181d6275d349` refused a base the live FUSE
