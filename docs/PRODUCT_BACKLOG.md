@@ -22501,6 +22501,10 @@ grant returns and a fresh FUSE reopen. The small fixture does not qualify
 mixed working-set performance or a cluster-wide limit. The runtime remains
 on `experiment/shared-fuse-peer-ram-slot`.
 
+**Taken — Pool cache delivery:** measure the fixed half-slot experiment
+with the same FUSE and direct ublk requests on both sides of the reduced
+FUSE dataset limit. Keep the product runtime and scan policy unchanged.
+
 Managed Linux clustered block readers can share the
 [host RAM policy](../validation/mounted-ram-admission/README.md) with local
 FUSE. A slot holds either one FUSE Pool or up to 320 independently locked
