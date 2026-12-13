@@ -1318,22 +1318,32 @@ impl Governor {
     #[must_use]
     pub fn backpressure(&self, category: BudgetCategory) -> BackpressureSignal {
         let inner = self.inner.lock().unwrap();
-        let idx = Self::category_index(category);
-        let state = &inner.categories[idx];
-        if state.hard_pressure {
-            BackpressureSignal::HardPressure
-        } else if state.soft_pressure {
-            BackpressureSignal::SoftPressure
-        } else {
-            BackpressureSignal::None
-        }
+        Self::backpressure_signal_locked(&inner.categories[Self::category_index(category)])
+    }
+
+    /// Return the category signal and the worst signal across all categories
+    /// from one snapshot. Neither signal reserves capacity.
+    #[must_use]
+    pub fn backpressure_with_global(
+        &self,
+        category: BudgetCategory,
+    ) -> (BackpressureSignal, BackpressureSignal) {
+        let inner = self.inner.lock().unwrap();
+        let state = &inner.categories[Self::category_index(category)];
+        (
+            Self::backpressure_signal_locked(state),
+            Self::global_backpressure_locked(&inner),
+        )
     }
 
     /// Return the global backpressure signal (worst-case across all
     /// categories).
     #[must_use]
     pub fn global_backpressure(&self) -> BackpressureSignal {
-        let inner = self.inner.lock().unwrap();
+        Self::global_backpressure_locked(&self.inner.lock().unwrap())
+    }
+
+    fn global_backpressure_locked(inner: &GovernorInner) -> BackpressureSignal {
         let mut worst = BackpressureSignal::None;
         for state in &inner.categories {
             if state.hard_pressure {
@@ -2700,6 +2710,32 @@ mod tests {
             g.backpressure(BudgetCategory::DataCache),
             BackpressureSignal::None
         );
+    }
+
+    #[test]
+    fn backpressure_with_global_preserves_category_under_other_pressure() {
+        let g = Governor::new(GovernorConfig {
+            total_budget_bytes: 2000,
+            data_cache_fraction: 0.5,
+            meta_cache_fraction: 0.0,
+            dirty_bytes_fraction: 0.0,
+            inode_state_fraction: 0.5,
+            cluster_queues_fraction: 0.0,
+            misc_fraction: 0.0,
+            auto_tune: false,
+        })
+        .unwrap();
+        use BackpressureSignal::{HardPressure, None, SoftPressure};
+        let snapshot = || g.backpressure_with_global(BudgetCategory::InodeState);
+        assert_eq!(snapshot(), (None, None));
+        g.admit(BudgetCategory::DataCache, 960).unwrap();
+        assert_eq!(snapshot(), (None, HardPressure));
+        g.admit(BudgetCategory::InodeState, 750).unwrap();
+        assert_eq!(snapshot(), (SoftPressure, HardPressure));
+        g.release(BudgetCategory::DataCache, 960);
+        assert_eq!(snapshot(), (SoftPressure, SoftPressure));
+        g.release(BudgetCategory::InodeState, 750);
+        assert_eq!(snapshot(), (None, None));
     }
 
     #[test]

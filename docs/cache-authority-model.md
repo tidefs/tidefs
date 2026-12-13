@@ -207,6 +207,20 @@ entries are hot. Compare the plan and the queue for mixed sizes, verify
 that old protection expires under continued pressure, and test a mounted
 scan of the full queue with one frequently reused file.
 
+### Take one pressure snapshot for FUSE admission
+
+At `tidefs/tidefs@0b4fabe90`, FUSE took the governor lock three times
+before an ordinary cache hit: once for inode pressure, once for the
+operation's category and once for global pressure. Global pressure is
+the maximum across all six categories, including the operation's own.
+Sample inode and global pressure together. If inode pressure warrants a
+prune attempt, release the lock before notifying and check global pressure
+again afterward. A callback can free memory or cause another charge.
+
+A snapshot cannot reserve memory. The governor still checks capacity on
+admission. Read-only checks precede the snapshot, and the same request
+classes can make progress under pressure.
+
 ### Build the read caller context only when consumed
 
 At `tidefs/tidefs@d4b99d0a8` the FUSE callback built a group vector

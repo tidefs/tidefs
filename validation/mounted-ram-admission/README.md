@@ -536,6 +536,43 @@ p95 from 7.73× to 12.92×. Ordinary warm reads bypassed the owner.
 | After, advised | TideFS FUSE | 9222.0 | 135.4995 | 536.026, 558.553, 696.169, 954.319, 365.422, 350.580, 355.483, 379.161 | 7641, 7333, 5884, 4292, 11209, 11683, 11522, 10803 | 168.867, 179.947, 215.053, 446.078, 102.132, 89.875, 95.879, 96.882 |
 | After, advised | OpenZFS | 89561.5 | 10.4845 | 107.757, 49.276, 55.712, 71.357, 41.929, 42.667, 42.296, 41.088 | 38011, 83123, 73521, 57401, 97689, 96000, 96842, 99688 | 42.893, 11.634, 20.513, 30.279, 9.085, 9.335, 8.914, 8.204 |
 
+### Governor pressure snapshot
+
+The adapter takes one governor lock instead of three when it admits a
+read without inode pruning. Two comparisons disagreed on throughput.
+In the non-root workload above, the median advised rate fell from
+10,739 to 5,762.5 reads/s. OpenZFS reached 81,152 reads/s in the
+second comparison. Its first four runs with the new build had a median
+of 30,074 reads/s versus 86,889 in reverse order. The gap remains open.
+
+Run `warm-reads.py --non-root` as above in both build orders. Use the
+release sources from the disabled timer comparison with the timer fix
+on both sides. Change only the governor and FUSE adapter pressure checks.
+The first four runs used the old build first, with compilation between
+builds. Runs 5–8 used the new build first, without compilation.
+
+To compare the owners closer together, use `configure('two')` and one
+fresh `Pool` per build. Mount both with `noatime,allow_other` and use the
+same files, advice, reader and eight warmup reads. Alternate the two open
+handles in eight rounds, reversing their order each round. Each batch
+had 64 untimed and 4,096 timed reads. Check each owner's counters before
+and after the timed batch: 4,096 more window hits, no further fills or
+misses. This pair reached 11,600.5 versus 10,837 reads/s with p95 of
+95.736 versus 101.662 µs. It does not establish a general speedup.
+
+| Build, case | Filesystem | Median reads/s | Median p95 µs | Batch ms, runs 1–8 | Reads/s, runs 1–8 | p95 µs, runs 1–8 |
+|---|---|---:|---:|---|---|---|
+| Before, warm | TideFS FUSE | 230801.0 | 4.6630 | 255.773, 295.356, 263.078, 275.166, 300.353, 528.767, 274.831, 293.315 | 256227, 221888, 249113, 238169, 218197, 123941, 238459, 223433 | 3.288, 5.133, 3.549, 4.413, 4.919, 12.217, 2.912, 4.913 |
+| Before, warm | OpenZFS | 98027.0 | 12.8480 | 640.677, 681.390, 681.604, 648.210, 674.093, 663.095, 675.489, 648.125 | 102292, 96180, 96150, 101103, 97221, 98833, 97020, 101116 | 14.406, 18.393, 17.468, 16.057, 11.290, 10.801, 10.152, 9.461 |
+| Before, advised | TideFS FUSE | 10739.0 | 110.1245 | 382.415, 374.256, 339.724, 339.102, 512.860, 382.725, 380.406, 544.008 | 10711, 10944, 12057, 12079, 7987, 10702, 10767, 7529 | 109.380, 101.992, 88.568, 88.205, 206.675, 110.869, 111.561, 194.321 |
+| Before, advised | OpenZFS | 88252.5 | 14.1560 | 46.033, 45.396, 46.606, 45.128, 48.293, 48.339, 46.220, 47.820 | 88981, 90228, 87886, 90765, 84816, 84735, 88619, 85655 | 17.446, 11.550, 19.358, 19.025, 11.281, 11.668, 13.533, 14.779 |
+| After, warm | TideFS FUSE | 194508.0 | 8.3390 | 387.071, 323.925, 351.030, 380.031, 506.260, 323.232, 296.434, 317.015 | 169313, 202319, 186697, 172449, 129451, 202752, 221081, 206728 | 11.147, 7.197, 9.481, 11.483, 13.404, 5.876, 4.727, 5.756 |
+| After, warm | OpenZFS | 78901.0 | 18.9770 | 928.410, 887.769, 952.826, 780.366, 661.269, 679.425, 910.501, 733.092 | 70589, 73821, 68781, 83981, 99106, 96458, 71978, 89397 | 26.161, 24.391, 31.211, 18.624, 10.216, 12.556, 19.330, 12.737 |
+| After, advised | TideFS FUSE | 5762.5 | 258.6880 | 818.202, 741.251, 837.400, 1024.934, 682.818, 458.488, 453.935, 501.939 | 5006, 5526, 4891, 3996, 5999, 8934, 9023, 8160 | 289.945, 236.553, 280.823, 316.531, 305.237, 147.736, 140.777, 148.388 |
+| After, advised | OpenZFS | 81152.0 | 12.2290 | 182.317, 160.633, 118.212, 49.235, 51.776, 47.205, 47.076, 46.985 | 22466, 25499, 34649, 83193, 79111, 86770, 87008, 87176 | 52.045, 45.560, 56.623, 12.282, 12.176, 9.823, 10.154, 10.128 |
+| Before, paired | TideFS FUSE | 10837.0 | 101.6620 | 436.704, 378.119, 349.682, 377.808, 405.755, 396.506, 359.538, 362.959 | 9379, 10833, 11714, 10841, 10095, 10330, 11392, 11285 | 156.840, 107.001, 92.266, 105.887, 97.437, 107.380, 95.855, 95.754 |
+| After, paired | TideFS FUSE | 11600.5 | 95.7360 | 351.128, 353.369, 407.087, 374.366, 352.788, 351.007, 375.096, 345.995 | 11665, 11591, 10062, 10941, 11610, 11669, 10920, 11838 | 94.572, 93.185, 125.710, 105.999, 91.441, 96.900, 100.969, 92.026 |
+
 ## Compare retention under a synced writer
 
 Run `compare.py` in the same private mount namespace and tmpfs as `run.py`:

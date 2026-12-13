@@ -3095,68 +3095,6 @@ impl FuseAdmissionOp {
             | Self::Statx => FuseAdmissionClass::Deferrable,
         }
     }
-
-    fn category(self) -> BudgetCategory {
-        match self {
-            Self::Read => BudgetCategory::DataCache,
-            Self::Write | Self::Fallocate | Self::CopyFileRange => BudgetCategory::DirtyBytes,
-            Self::BatchForget
-            | Self::Flock
-            | Self::Forget
-            | Self::Getlk
-            | Self::Release
-            | Self::Releasedir
-            | Self::Setlk => BudgetCategory::InodeState,
-            Self::Access
-            | Self::Bmap
-            | Self::Create
-            | Self::Tmpfile
-            | Self::Exchange
-            | Self::Flush
-            | Self::Fsync
-            | Self::Fsyncdir
-            | Self::Getattr
-            | Self::Getxattr
-            | Self::Ioctl
-            | Self::Link
-            | Self::Listxattr
-            | Self::Lookup
-            | Self::Lseek
-            | Self::Mkdir
-            | Self::Mknod
-            | Self::Open
-            | Self::Opendir
-            | Self::Poll
-            | Self::Readdir
-            | Self::Readdirplus
-            | Self::Readlink
-            | Self::Removexattr
-            | Self::Rename
-            | Self::Rmdir
-            | Self::Setattr
-            | Self::Setxattr
-            | Self::Statfs
-            | Self::Statx
-            | Self::Symlink
-            | Self::Syncfs
-            | Self::Unlink => BudgetCategory::MetaCache,
-        }
-    }
-}
-
-fn strongest_backpressure(
-    first: BackpressureSignal,
-    second: BackpressureSignal,
-) -> BackpressureSignal {
-    match (first, second) {
-        (BackpressureSignal::HardPressure, _) | (_, BackpressureSignal::HardPressure) => {
-            BackpressureSignal::HardPressure
-        }
-        (BackpressureSignal::SoftPressure, _) | (_, BackpressureSignal::SoftPressure) => {
-            BackpressureSignal::SoftPressure
-        }
-        _ => BackpressureSignal::None,
-    }
 }
 
 const MAX_PRUNE_CANDIDATES_PER_TICK: usize = 128;
@@ -3720,14 +3658,18 @@ impl FuseVfsAdapter {
         }
 
         let class = op.class();
-        if self.governor.backpressure(BudgetCategory::InodeState) != BackpressureSignal::None {
+        // Global pressure already includes this operation's category.
+        // Prune callbacks may change the budget, so run them without the
+        // governor lock and refresh the decision after they return.
+        let (inode, global) = self
+            .governor
+            .backpressure_with_global(BudgetCategory::InodeState);
+        let signal = if inode == BackpressureSignal::None {
+            global
+        } else {
             let _ = self.emit_governor_prune_notifications();
-        }
-
-        let signal = strongest_backpressure(
-            self.governor.backpressure(op.category()),
-            self.governor.global_backpressure(),
-        );
+            self.governor.global_backpressure()
+        };
 
         let rejection = match (signal, class, self.fuse_admission_hard_policy) {
             (BackpressureSignal::HardPressure, FuseAdmissionClass::AlwaysAdmit, _) => None,
@@ -11870,6 +11812,31 @@ mod tests {
         assert_eq!(tick.sent, 1);
         assert_eq!(tick.acknowledged, 1);
         assert_eq!(sink.inodes(), vec![30]);
+    }
+
+    #[test]
+    fn fuse_admission_read_rechecks_global_pressure_after_pruning() {
+        struct ReleaseInodeCharge(Governor);
+        impl FusePruneNotifySink for ReleaseInodeCharge {
+            fn boundary_status(&self) -> FusePruneNotifyBoundaryStatus {
+                FusePruneNotifyBoundaryStatus::Available
+            }
+
+            fn notify_prune(&self, ino: u64) -> Result<(), FusePruneUnavailableReason> {
+                assert_eq!(ino, 42);
+                self.0.release(BudgetCategory::InodeState, 701);
+                Ok(())
+            }
+        }
+
+        let governor = governor_with_used(BudgetCategory::InodeState, 701);
+        let adapter = fresh_test_adapter()
+            .with_governor(governor.clone())
+            .with_prune_notify_sink(Arc::new(ReleaseInodeCharge(governor.clone())));
+        adapter.bump_forget_refcount(42);
+        assert_eq!(governor.global_backpressure(), BackpressureSignal::SoftPressure);
+        assert_eq!(adapter.admit_fuse_request(FuseAdmissionOp::Read), Ok(()));
+        assert_eq!(governor.global_backpressure(), BackpressureSignal::None);
     }
 
     #[test]

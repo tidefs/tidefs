@@ -19671,10 +19671,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
-**Taken — session 1550, sample mounted admission pressure once.**
-Combine inode and global pressure under one governor lock. Drop the
-lock before pruning, then refresh pressure. Check rejection, recovery,
-and ordinary mounted cache hits.
+**FUSE samples inode and global pressure under one governor lock.**
+After a prune callback, the adapter checks global pressure again.
+[Alternating two mounted owners](../validation/mounted-ram-admission/README.md#governor-pressure-snapshot)
+showed 11,600.5 versus 10,837 reads/s before the change. Separate runs
+against OpenZFS gave lower throughput, so the speedup remains uncertain.
 
 **FUSE skips the diagnostic clock when slow-request reports are off.**
 The [mounted trace](../validation/mounted-ram-admission/README.md#disabled-slow-request-timing)

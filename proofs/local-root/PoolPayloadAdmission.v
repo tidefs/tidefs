@@ -272,3 +272,31 @@ Lemma framed_competitor_admission free pending prior next blocks full tail total
 Proof. intros G R. unfold replace, file_append_floor in R.
   rewrite (proj2 (Nat.leb_gt _ _) G) in R. simpl in R.
   destruct (_ <=? free) eqn:F; try discriminate. apply Nat.leb_le in F. lia. Qed.
+
+(* FUSE pressure is advisory. Admission uses a single governor snapshot,
+   refreshed after inode notifications. Every category contributes to
+   the global maximum: 0 is clear, 1 soft, 2 hard. *)
+Definition global_pressure (levels : list nat) := fold_right Nat.max 0 levels.
+
+Lemma global_includes_request_category levels category :
+  In category levels -> Nat.max category (global_pressure levels) = global_pressure levels.
+Proof.
+  intro Present. apply Nat.max_r. unfold global_pressure.
+  induction levels as [|a rest IH]; simpl in *; [contradiction|].
+  destruct Present as [E|InRest]; [subst; apply Nat.le_max_l|].
+  eapply Nat.le_trans; [apply IH; exact InRest|apply Nat.le_max_r].
+Qed.
+
+Definition pressure_for_admission inode (before after : list nat) :=
+  global_pressure (if inode =? 0 then before else after).
+
+Theorem admission_uses_current_pressure inode before after category :
+  In category (if inode =? 0 then before else after) ->
+  pressure_for_admission inode before after =
+  Nat.max category (pressure_for_admission inode before after).
+Proof. intro Present. symmetry. now apply global_includes_request_category. Qed.
+
+Example cleared_pressure_does_not_defer :
+  pressure_for_admission 1 (1 :: 0 :: nil) (0 :: 0 :: nil) = 0.
+Proof. reflexivity. Qed.
+Print Assumptions admission_uses_current_pressure.
