@@ -1272,6 +1272,16 @@ write that the unmoved control refused, and verified live and snapshot
 bytes in a new guest. This does not reclaim packs left by failures after
 admission or make the path operator-accessible.
 
+**Taken — session 926a, retire an exact named pack left before custody.**
+On the existing named singleton ublk owner, exercise an interrupted move
+that left a sealed staging entry but never bound the Pool's custody name.
+Test the existing exact-key `retire` command: accept only the Pool's own
+sealed, sole-linked inode after the retained graph and exact selected root
+exclude it. Prove space is reusable on the original attachment and check
+cold bytes. Do not scan for candidates, change the durability path, or
+extend support to other carriers.
+
+
 **Native Pool import refuses selected named-pack roots.** On Linux 7.3.8,
 the installed `pool import --owner kernel --no-mount` accepted a plain
 singleton in both read-only and range-writes modes. The unpatched module
