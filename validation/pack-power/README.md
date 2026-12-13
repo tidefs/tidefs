@@ -233,6 +233,23 @@ staging name, then retires successfully after restoring the exact alias. The
 private, locked directory still requires cooperative namespace ownership;
 prechecking an inode does not make `unlinkat` atomic against external writers.
 
+On December 13, 2026, the release CLI from `f6a2e8cad17ef41d2f7a3389f709e719613bd4f0`
+passed all four modes on Linux `7.0.0-44-generic`. CLI SHA-256:
+`ce0a4f88401fdb1bfeb20d394c0a3f7eb512348e49f03c8f8a77f10ea1296326`.
+The backing filesystem reported 663 free blocks before retirement, 681 after
+retirement, and 663 after the new move. The descriptor kept diskseq 12. The
+separate reader-pin test passed on a mounted fs-verity filesystem.
+
+| Mode | Write console SHA-256 | Cold console SHA-256 |
+| --- | --- | --- |
+| `retirement` | `bf4e3d071227109de18f6082fff8958e8beb9420fedd677791807e51bb052189` | `1c139e8867c039ae9299863b81f6772e04c2bf2e0ddd95f01cc90bf4a49f05aa` |
+| `staging-cut` | `2970850bc8984d09605baf09924b29724a1f3adf857d29e72cc3ad9371abbdfb` | `a125377780d3724133e2533d3305037f31f3b914061505fac4da668cf83b1b94` |
+| `custody-cut` | `6367aa6cf74bb9b9a26b4e8e87ce22713d8ad2b6bd039b118375b3ea3abfce7c` | `07223e79c823d962a3a9440e3e511258d415469d01460b9dcd7b6dbafdff2b88` |
+
+Rocq checked the root equality predicate used by the installed command and
+the two namespace barriers under the model's durability assumptions. It
+does not model ext4 allocation or the carrier's worker scheduling.
+
 ## Exercise a Pool-selected local pack on ordinary named ublk
 
 The ignored `storage_backend::pack_ublk_test::selected_local_pack_funds_a_new_write_on_original_named_ublk_fd`

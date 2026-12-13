@@ -1161,13 +1161,13 @@ coalescing, FUSE, native, mirror, S3, and cluster jobs remain open. No change
 to the foreground sync contract, and no claim of OpenZFS throughput or p95
 parity.
 
-**Taken — session 926a, retire one unreachable named local pack.**
-Use the original ordinary standalone ublk owner and its private local
-backing directory. Refuse when any selected root or held reader names the
-pack, the exact selected raw receipt cannot be verified, or the graph
-exceeds the turn budget. Verify both custody and any staging alias before
-unlinking. Test backing-space reuse on the original descriptor and cold
-live and snapshot bytes. Excludes coalescing and auxiliary pack banks.
+**Retire an unreachable named local pack through an open ublk attachment.**
+The Pool refuses while a selected root or open reader names the pack, or
+when it cannot verify the selected raw receipt and walk the graph in one turn.
+On the tested backing filesystem, retiring the pack returned 18 blocks and
+let the same previously refused allocation succeed without closing the ublk
+descriptor. See [retirement and cold checks](../validation/pack-power/README.md#retire-a-named-pack-and-use-the-freed-backing-space-on-ublk).
+Coalescing, automatic candidate discovery, and the other carriers remain open.
 
 **Named local pack moves check raw space before allocating the pack.**
 On a plain raw singleton, a rejected root append no longer creates a
