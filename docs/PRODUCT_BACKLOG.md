@@ -25742,11 +25742,11 @@ both stdout and file extraction to refuse without publishing output. With one
 owner reachable, extraction returned that Pool's saved bytes. Explicit exported
 members, send, and other owner routing are unchanged.
 
-**Taken — snajpagent 326b, live extraction from a named mounted filesystem.**
-Route `snapshot extract POOL/FILESYSTEM@SNAP` to the exact mounted child by
-dataset identity; never read the same-named root snapshot on a miss. Preserve
-same-mount output writes and the bare `POOL@SNAP` route. No changes to offline
-extraction or routing of other commands.
+**Live extraction selects the named mounted filesystem.** On Linux,
+`snapshot extract POOL/FILESYSTEM@SNAP` returned different bytes from the
+same-named root snapshot, both to stdout and to a new file on the child mount.
+Unmounting the child caused both forms to refuse without output, while bare
+`POOL@SNAP` still returned the root snapshot. Offline extraction is unchanged.
 
 **Name-only snapshot holds require a unique live Pool.** Linux reproduced
 `snapshot holds` listing one of two same-name Pools. Listing, placing, and

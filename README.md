@@ -778,6 +778,10 @@ sparse files. Omit `--output` to write the file's bytes to standard output.
 For stdout, the command stages the file in the system temporary directory
 (`TMPDIR` on Linux) and releases the Pool claim before writing any bytes.
 
+For a live Pool, omit `--devices`. `POOL/FILESYSTEM@SNAP` selects the named
+filesystem, which must be mounted by the live owner. If it is not mounted,
+the command refuses rather than reading a snapshot from the primary filesystem.
+
 `tidefsctl device get tank <member-guid> all` reads the existing observations
 for that member through the live owner. Use `device status` to find the GUID
 or exact runtime path. `compression.bytes_in` and `compression.bytes_out`
