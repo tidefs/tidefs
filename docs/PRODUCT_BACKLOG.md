@@ -3306,10 +3306,12 @@ an interrupted removal, and the label-scan control all recovered the exact
 5 MiB file and passed the snapshot scrub on read-only reopen. No admission
 or runtime behavior changed.
 
-**Taken — snajpagent deeb, reopened Pool name for offline dataset inventory.**
-Refuse to report offline dataset rows if the retained read-only Pool has the
-same identity but a different name from the request. Live owner routing and
-Pool integrity are separate.
+**Offline dataset inventory checks the reopened Pool name.** On Linux,
+replacing the member after discovery with one carrying the same Pool UUID
+and a different name previously returned inventory under the original name.
+The command now refuses without returning rows, releases the import claim,
+and leaves both members unchanged. A request using the reopened name
+succeeds. Live owner routing is unchanged.
 
 **Offline dataset listing opens exported members read-only.** On Linux
 `6.8.0-147-generic`, the previous `dataset list --devices` opened members
