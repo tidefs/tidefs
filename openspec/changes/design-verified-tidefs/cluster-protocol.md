@@ -276,6 +276,28 @@ mounted workload does not reduce reads at both directory sizes. Check
 cold handback, refusal and resize. Compare timings without tracing:
 quorum, media flushes and the remaining full walks can dominate.
 
+### Verify each side of publication separately
+
+After planning, every applying voter checks the old root before it
+stages an edit and reads back the new root before it acknowledges the
+edit. At `tidefs/tidefs@147f319fe`, each check read the retained data,
+then reread the selected files for their logical digest. Use the same
+[single pass](#check-each-retained-payload-once) as a voter barrier
+for each check. Do not share either result with another check.
+
+Before staging, require the current enrollment, held root, frontier and
+permission to rotate. After publication, require the successor enrollment,
+exact published stamp and both copies. Failure still fences the owner.
+A newly overwritten file can verify while its predecessor is corrupt.
+The readback must reject that case even when the new digest matches.
+Offline inspection, reservation and takeover keep their own walks.
+
+Reject the change if it accepts stale state, acknowledges a damaged
+retained frame or fails to reduce member reads for synced overwrites
+with and without siblings. Check rename and restart too. The change
+needs no persistent cache or new recovery state. It still costs a full
+retained scan on each side of each voter's serialized publication.
+
 ### Truncate to the current length
 
 At `tidefs/tidefs@ba4604aab`, the clustered FUSE adapter checked the

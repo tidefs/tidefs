@@ -42269,10 +42269,11 @@ file’s descriptor and a truncate after all three voters restarted changed
 only that inode and its hard link. A second holder verified both files.
 This covers two moves to vacant names, not replacement of an open inode.
 
-**Taken — session 6952, clustered FUSE publication checks.**
-Use a fresh single-pass voter check before and after each committed
-edit in `tidefs-local-member`. Measure mounted writes. Verify refusal
-on stale roots and damage, including a retained predecessor.
+**Clustered FUSE publication checks.** Each voter checks the old root
+before staging and the new root after publication, in separate passes.
+With 13 siblings, [24 synced overwrites](../validation/clustered-filesystem/README.md#publication-checks)
+took 9,174 member reads instead of 11,622. Damage to the predecessor
+after publication still blocked acknowledgment and fenced the owner.
 
 **Clustered FUSE overwrite and resize planning.** The voter computes
 both digests from the same verified bytes. Apply repeats the check

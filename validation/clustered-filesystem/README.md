@@ -315,6 +315,27 @@ write and sync rose from 93.6 to 137.8 ms in the middle pair and fell in
 the other two. All voters ran on one Linux VM. These results don't
 establish lower tail latency or performance against CephFS.
 
+#### Publication checks
+
+Each voter [checks the old and new roots separately](../../openspec/changes/design-verified-tidefs/cluster-protocol.md#verify-each-side-of-publication-separately).
+Each check now reads selected payloads once. The same 24-pair trace
+on one Linux VM measured these totals across three voters:
+
+| Siblings | `tidefs/tidefs@147f319fe` | One pass per check |
+| ---: | ---: | ---: |
+| 0 | 6,006 calls, 26,959,872 bytes | 5,412 calls, 24,518,656 bytes |
+| 13 | 11,622 calls, 49,963,008 bytes | 9,174 calls, 39,936,000 bytes |
+
+With 13 siblings, three pairs of untraced debug runs reached 21.2–23.5
+pairs/s before the change and 23.7–23.9 after it. Each run measured 96
+pairs. The middle comparison ran the changed build first. The p95 fell
+in one comparison and rose by less than 1 ms in the other two.
+
+The member test `publication_readback_rejects_damage_to_the_predecessor`
+damages an old payload after both copies of the new root reach storage.
+Readback must fail and fence the owner. After the test restores that
+byte, reopening at the committed position must return the new contents.
+
 ## Clustered virtiofs
 
 Run this fixture as root in a disposable Linux guest with `/dev/fuse`,

@@ -132,10 +132,21 @@ impl Enrollment {
         }
         Ok(())
     }
-    pub(super) fn checked_view(self, reader: &MemberReader) -> Result<PoolView<'_>, Error> {
-        let (_, view, _) = reader.inspect_catalog(0.into(), CatalogUse::VerifyFilesystemBinding)?;
-        self.check(&view)?;
+
+    // Publication checks the held enrollment before staging and the new
+    // enrollment after both writes. Neither can reuse an earlier walk.
+    fn walk<'a>(
+        &self,
+        reader: &'a MemberReader,
+        check: VoterCheck<'_>,
+    ) -> Result<PoolView<'a>, Error> {
+        let (view, _) =
+            reader.walk_for(&reader.retained_roots(0)?, WalkGoal::Voter(self, check))?;
         Ok(view)
+    }
+
+    pub(super) fn checked_view<'a>(&self, reader: &'a MemberReader) -> Result<PoolView<'a>, Error> {
+        self.walk(reader, VoterCheck::Observe(None))
     }
 }
 
@@ -263,7 +274,8 @@ impl MemberReader {
         &self,
         expected: FilesystemBinding,
     ) -> Result<RootStamp, Error> {
-        let view = Enrollment::initial(expected).checked_view(self)?;
+        let (_, view, _) = self.inspect_catalog(0.into(), CatalogUse::VerifyFilesystemBinding)?;
+        Enrollment::initial(expected).check(&view)?;
         if view.missing_root_copies() != Some(0) {
             return Err(Error::FilesystemBindingMismatch);
         }
@@ -673,11 +685,14 @@ impl FilesystemVoterMember {
         edit: FileEdit<'_>,
     ) -> Result<([u8; 32], Vec<u8>), Error> {
         let mut reply = None;
-        self.verify(VoterCheck::Plan {
-            inode,
-            edit,
-            reply: &mut reply,
-        })?;
+        self.selected.walk(
+            self.reader()?,
+            VoterCheck::Plan {
+                inode,
+                edit,
+                reply: &mut reply,
+            },
+        )?;
         reply.ok_or(Error::FilesystemBindingMismatch)
     }
 
@@ -798,23 +813,13 @@ impl FilesystemVoterMember {
         }
     }
 
-    // Admission and committed apply each start with a fresh retained walk.
-    // Neither can reuse an earlier observation or its allocator mark.
-    fn verify(&self, check: VoterCheck<'_>) -> Result<PoolView<'_>, Error> {
-        let reader = self.reader()?;
-        let (view, _) = reader.walk_for(
-            &reader.retained_roots(0)?,
-            WalkGoal::Voter(&self.selected, check),
-        )?;
-        Ok(view)
-    }
-
     pub fn verify_selected(&self) -> Result<(), Error> {
-        self.verify(VoterCheck::Observe(None)).map(|_| ())
+        self.selected.checked_view(self.reader()?).map(|_| ())
     }
 
     pub fn entries(&self) -> Result<DirectoryEntries, Error> {
-        self.verify(VoterCheck::Observe(None))?
+        self.selected
+            .checked_view(self.reader()?)?
             .into_voter_entries(self.selected.binding.dataset)
     }
 
@@ -839,10 +844,13 @@ impl FilesystemVoterMember {
 
     fn observe_file(&self, query: FileQuery<'_>) -> Result<Option<(NamedFile, Vec<u8>)>, Error> {
         let mut reply = None;
-        self.verify(VoterCheck::Observe(Some(FileRead {
-            query,
-            reply: &mut reply,
-        })))?;
+        self.selected.walk(
+            self.reader()?,
+            VoterCheck::Observe(Some(FileRead {
+                query,
+                reply: &mut reply,
+            })),
+        )?;
         Ok(reply)
     }
 
@@ -851,4 +859,78 @@ impl FilesystemVoterMember {
             .checked_view(self.reader()?)?
             .read_named_file(self.selected.binding.dataset, name)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn publication_readback_rejects_damage_to_the_predecessor() {
+    use std::fs;
+    use tidefs_canonical_frame::FrameError;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("voter");
+    let member = MemberIdentity {
+        pool: [1; 16],
+        member: [2; 16],
+    };
+    let id = DatasetId([4; 16]);
+    let mut pool = LocalPool::create_new(&path, member, 2 * LABEL_AREA_BYTES + 96 * BLOCK).unwrap();
+    pool.create_filesystem(id).unwrap();
+    let old = b"before publication";
+    pool.create_file(id, b"file", old).unwrap();
+    drop(pool);
+    let seed = MemberReader::open(&path, member)
+        .unwrap()
+        .recover_pool(0)
+        .unwrap()
+        .verified_filesystem_seed(id)
+        .unwrap();
+    let journal = [3; 32];
+    let binding = FilesystemBinding {
+        dataset: id,
+        slot: 1,
+        seed,
+        journal,
+    };
+    LocalPool::bind_filesystem(&path, member, id, 1, seed, || Ok(((), journal))).unwrap();
+    let open = |cursor| FilesystemVoterMember::open(&path, member, binding, |_| Ok(cursor));
+    let mut voter = open(FilesystemApplyCursor::from_seed(seed)).unwrap();
+    let inode = voter.lookup(b"file").unwrap().unwrap().inode;
+    let edit = FileEdit::Resize { size: 2 };
+    let (after, frames) = voter.plan_committed_file_edit(inode, edit).unwrap();
+    let stamp = FilesystemRenameStamp {
+        index: 1,
+        term: 1,
+        entry: [8; 32],
+        before: seed,
+        after,
+    };
+    let next = voter.selected.advance(stamp).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let mut places = bytes.windows(old.len());
+    let at = places.position(|b| b == old).unwrap() as u64;
+    assert!(!places.any(|b| b == old));
+    let disk = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    let result = voter.publish_committed_edit(next, frames, |owner, current| {
+        let published = owner.publish_file_edit(current, stamp, inode, &old[..2])?;
+        assert!(matches!(
+            current.checked_view(owner.member.reader()),
+            Err(Error::FilesystemBindingMismatch)
+        ));
+        // Both copies are stable. Only the old root still needs this frame.
+        disk.write_all_at(b"!", at).unwrap();
+        disk.sync_all().unwrap();
+        Ok(published)
+    });
+    assert!(matches!(
+        result,
+        Err(Error::Frame(FrameError::DigestMismatch))
+    ));
+    assert!(voter.owner.is_none());
+    assert_eq!(voter.cursor(), FilesystemApplyCursor::from_seed(seed));
+    drop(voter);
+    disk.write_all_at(&old[..1], at).unwrap();
+    disk.sync_all().unwrap();
+    let recovered = open(next.cursor).unwrap();
+    assert_eq!(recovered.read(b"file").unwrap(), &old[..2]);
 }
