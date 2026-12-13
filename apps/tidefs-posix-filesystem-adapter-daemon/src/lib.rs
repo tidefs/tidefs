@@ -2240,7 +2240,19 @@ fn start_mount(
             options.push(fuser::MountOption::WritebackCache);
         }
 
-        let session = fuser::spawn_mount2(adapter, &config.mountpoint, &options)
+        let mountpoint = config.mountpoint.as_path();
+        #[cfg(target_os = "linux")]
+        let snapshot_mountpoint;
+        #[cfg(target_os = "linux")]
+        let mountpoint = if snapshot_export {
+            snapshot_mountpoint = std::path::absolute(mountpoint)
+                .map_err(|error| format!("resolve snapshot export mountpoint: {error}"))?;
+            live_owner::inspect_mount_directory(&snapshot_mountpoint, true)?;
+            snapshot_mountpoint.as_path()
+        } else {
+            mountpoint
+        };
+        let session = fuser::spawn_mount2(adapter, mountpoint, &options)
             .map_err(|e| format!("FUSE mount: {e}"))?;
 
         if session.guard.is_finished() {

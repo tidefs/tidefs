@@ -103,6 +103,20 @@ Proof. destruct mounting, authenticated, retained; simpl; intuition discriminate
 
 Print Assumptions refused_snapshot_export_keeps_directory.
 
+(* The directory observation is made before FUSE mount. The caller must
+   keep the namespace stable until the kernel attaches the session. *)
+Definition admit_snapshot_mount mounting authenticated retained plain empty mounted :=
+  prepare_export_directory mounting authenticated retained && plain && empty && negb mounted.
+
+Theorem occupied_snapshot_destination_refuses_mount mounting authenticated retained plain empty mounted :
+  empty = false \/ mounted = true ->
+  admit_snapshot_mount mounting authenticated retained plain empty mounted = false.
+Proof. destruct mounting, authenticated, retained, plain, empty, mounted; cbn; intuition discriminate. Qed.
+
+Theorem authenticated_snapshot_can_mount_an_empty_destination :
+  admit_snapshot_mount true true true true true false = true.
+Proof. reflexivity. Qed.
+
 (* The live owner receives the operation but not the explicit member paths.
    Discovery contributes at most one selected leaf for each supplied path. *)
 Definition route_explicit_snapshot reachable disjoint (supplied selected : nat) :=
