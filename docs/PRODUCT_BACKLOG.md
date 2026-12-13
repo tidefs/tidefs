@@ -493,7 +493,8 @@ begins. Check fencing and exact acknowledged data after recovery, not
 survival of unsynced writes. The separate mirror file path is a control, not
 evidence that it used combined file preparation.
 
-- **Recover the same Pool through either owner.** Extend the [interrupted
+- **Taken — session two, recover a split receipt reservation through the mounted owner.**
+  Extend the [interrupted
   reservation case](../validation/power-cut/README.md#recover-an-interrupted-receipt-reservation-on-an-ordinary-ublk-mirror)
   to ordinary mounted import with a synced file, directory and named volume.
   Check read-only reopen without a single media change, then cut writable
@@ -18385,7 +18386,22 @@ These were source builds, not disconnected installs.
 
 <a id="mixed-file-grants-after-mirror-rebuild"></a>
 
-**Taken — session two, recover mixed file grants and volume data after mirror member loss.**
+**Two cuts passed on a healthy mirror and after member replacement.**
+After the [bounded relocation change](design/pool-writeback-and-reuse.md#keep-both-append-windows-usable-after-replacement),
+both fresh 96 MiB pairs recovered two 4 MiB file prefixes and 63 MiB of
+volume writes. Both files spent the remaining 4 MiB each. After the second
+guest cut the two 8 MiB files, the volume and the first refused block all
+matched. Both balances were zero and both Pools exported cleanly. The
+replacement run used only the survivor and a blank disk after the first cut.
+The release build with `d70d2a4e1` ran on Linux 7.0.0-44. The
+[disconnected install](../validation/power-cut/README.md#repeat-after-retired-receipts-can-extend-the-current-window)
+also passed on Linux 7.3.8. These runs cover VM loss, not physical power loss.
+
+**Taken — session two, replay the saved rebuilt pair that failed during grant spending.**
+Check the same remaining balances and final readback on that layout, not
+just on fresh mirrors.
+
+**Rebuild and grant recovery history.**
 After the guest acknowledges both file prefixes and the volume fill, remove
 one member. Rebuild from the read-only survivor onto a blank device, then
 reimport the pair and finish both reservations. Check the acknowledged volume
@@ -18648,7 +18664,7 @@ The 16 MiB rebuild check also moved a live 2 MiB record on both members
 and read it back cold with the original receipt. These results establish
 progress at a blocked checkpoint, not completion of both grants.
 
-**Both 96 MiB arms still fail on the same offline-installed package.**
+**Earlier disconnected install: both 96 MiB arms failed on `6af5a2d98`.**
 On December 12, 2026, the disconnected install of `tidefs/tidefs@6af5a2d98`
 used Linux 7.3.8 and included the wider survivor window and cold-read checks.
 Both arms recovered every acknowledged byte, the 63 MiB volume prefix and
