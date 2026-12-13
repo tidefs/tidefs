@@ -876,6 +876,12 @@ async fn canonical_journey(_native: bool, voters: Option<&[tokio::runtime::Runti
         .unwrap();
     assert_eq!(missing, refs, "the refused read must not warm either fragment");
     assert_eq!(dst, bytes);
+    let warm_refs = b.canonical_block_witness(new, &readers[1], rb, block).await.unwrap();
+    assert_eq!(warm_refs, refs);
+    let warm = cache.prepare_witnessed_block::<CacheReadError>(
+        &readers[1], rb, warm_refs, |_, _| panic!("authenticated warm reply fetched a frame"),
+    ).unwrap().publish_owned().unwrap();
+    assert_eq!(warm, bytes);
     let permit = a
         .prepare_return(new, &readers[0], ra.serial)
         .await

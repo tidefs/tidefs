@@ -413,6 +413,68 @@ mod tests {
     use tidefs_canonical_frame::{DatasetId, FrameKey, Kind, ObjectId, FRAME_BYTES};
 
     #[test]
+    fn no_fill_replies_publish_while_the_cache_is_locked() {
+        use crate::{Access, BoundView, GrantOffer, Recall, Scope};
+        use rcgen::{CertificateParams, KeyPair};
+        use rustls::{RootCertStore, pki_types::PrivatePkcs8KeyDer};
+        use std::{sync::mpsc, time::Duration};
+
+        let dir = tempfile::tempdir().unwrap();
+        let key = KeyPair::generate().unwrap();
+        let cert = CertificateParams::new(vec!["localhost".into()]).unwrap()
+            .self_signed(&key).unwrap();
+        let number = |n| NonZeroU64::new(n).unwrap();
+        let scope = Scope { pool: [1; 16], dataset: [2; 16], holder: [3; 16], incarnation: number(1) };
+        let holder = Holder::start(dir.path(), scope, RootCertStore::empty(),
+            vec![cert.der().clone()], PrivatePkcs8KeyDer::from(key.serialize_der()).into()).unwrap();
+        let offer = GrantOffer { scope, serial: number(4), mode: Access::Read,
+            view: BoundView { applied_index: number(8), root_digest: [9; 32] } };
+        holder.offer(offer).unwrap();
+        let cache = VolumeCache::default();
+        let block = [0x51; VOLUME_BLOCK_BYTES];
+        let refs_for = |bytes: &[u8; VOLUME_BLOCK_BYTES]| std::array::from_fn(|part| {
+            tidefs_canonical_frame::encode_into(FrameKey {
+                kind: Kind::Data, object: ObjectId([4; 16]), dataset: DatasetId(scope.dataset),
+                version: 1, ordinal: part as u64,
+            }, bytes.chunks(MAX_PAYLOAD).nth(part).unwrap(), &mut [0; FRAME_BYTES]).unwrap()
+        });
+        let refs = refs_for(&block);
+        let fetch = |r: FrameRef, dst: &mut [u8]| {
+            dst.copy_from_slice(block.chunks(MAX_PAYLOAD).nth(r.key.ordinal as usize).unwrap());
+            Ok::<(), CacheReadError>(())
+        };
+        let never_fetch = |_, _: &mut [u8]| -> Result<(), CacheReadError> { panic!("expected a hit") };
+        cache.prepare_witnessed_block(&holder, offer, refs, fetch).unwrap().publish_owned().unwrap();
+        let hit = cache.prepare_witnessed_block(&holder, offer, refs, never_fetch).unwrap();
+        cache.set_frame_limit(0).unwrap();
+        let bypass = cache.prepare_witnessed_block(&holder, offer, refs, fetch).unwrap();
+        let zero = cache.prepare_witnessed_block(&holder, offer, refs_for(&[0; VOLUME_BLOCK_BYTES]), never_fetch).unwrap();
+        let recalled = cache.prepare_witnessed_block(&holder, offer, refs, fetch).unwrap();
+        assert_eq!(cache.state.lock().unwrap().frames.len(), 0);
+        let recall = Recall { scope, grant: offer.serial, correlation: number(12), term: number(1), config: number(1) };
+
+        std::thread::scope(|threads| {
+            let guard = cache.state.lock().unwrap();
+            let (done, result) = mpsc::channel();
+            let holder = &holder;
+            threads.spawn(move || {
+                assert_eq!(hit.publish_owned().unwrap(), block);
+                assert_eq!(bypass.publish_owned().unwrap(), block);
+                assert_eq!(zero.publish_owned().unwrap(), [0; VOLUME_BLOCK_BYTES]);
+                assert!(holder.recall(&recall).unwrap().is_none());
+                let mut dst = [0x24; VOLUME_BLOCK_BYTES];
+                assert!(matches!(recalled.publish(&mut dst), Err(CacheReadError::Gate(GateError::Retired))));
+                assert_eq!(dst, [0x24; VOLUME_BLOCK_BYTES]);
+                assert!(holder.recall(&recall).unwrap().is_some());
+                done.send(()).unwrap();
+            });
+            let published = result.recv_timeout(Duration::from_secs(2));
+            drop(guard);
+            assert!(published.is_ok(), "a no-fill reply waited on the cache lock");
+        });
+    }
+
+    #[test]
     fn resident_limit_charges_table_and_long_payloads() {
         const CELL: usize = 128 * 1024;
         let cache = VolumeCache::with_resident_limit(CELL);
