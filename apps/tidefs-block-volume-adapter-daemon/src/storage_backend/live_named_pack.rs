@@ -3,9 +3,10 @@
 use super::{PoolVolumeBackend, PoolVolumeOwner};
 use std::{
     collections::HashSet,
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     io::{self, Read},
-    path::PathBuf,
+    os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
@@ -61,10 +62,25 @@ impl CompletedCoalescing {
 struct Request {
     volume: String,
     action: NamedPackAction,
-    directory: Option<NamedPackDirectoryCandidate>,
+    directory: Option<CheckedPackDirectory>,
     coalescing_turn: Option<u64>,
     deadline: Instant,
     reply: mpsc::Sender<Result<NamedPackObservation, String>>,
+}
+
+struct CheckedPackDirectory {
+    candidate: NamedPackDirectoryCandidate,
+    dependencies: HashSet<PathBuf>,
+}
+
+impl CheckedPackDirectory {
+    fn open(path: &Path) -> Result<Self, String> {
+        let candidate = NamedPackDirectoryCandidate::open(path).map_err(|error| error.to_string())?;
+        let dev = candidate.device().map_err(|error| error.to_string())?;
+        let dependencies = block_dependencies(dev)
+            .map_err(|error| format!("inspect pack backing dependencies: {error}"))?;
+        Ok(Self { candidate, dependencies })
+    }
 }
 
 impl NamedPackControl {
@@ -84,11 +100,11 @@ impl NamedPackControl {
         };
         let (reply, result) = mpsc::channel();
         let deadline = Instant::now() + Duration::from_secs(2);
-        // Path resolution may issue block reads on the serving disk. Keep
-        // it off the data queue, and send the exact descriptor for admission.
+        // Resolving the directory or querying a loop's backing file can
+        // issue I/O on the serving disk. Do both on the admin thread.
         let directory = match &action {
             NamedPackAction::Configure(path) => {
-                Some(NamedPackDirectoryCandidate::open(path).map_err(|error| error.to_string())?)
+                Some(CheckedPackDirectory::open(path)?)
             }
             _ => None,
         };
@@ -169,11 +185,11 @@ impl PoolVolumeBackend {
                     }
                 }
                 NamedPackAction::Configure(_) => {
-                    let candidate = directory.expect("queued configuration holds its directory");
-                    let dev = candidate.device().map_err(|error| error.to_string())?;
-                    if directory_depends_on_serving_disk(device, dev)
-                        .map_err(|error| error.to_string())?
-                    {
+                    let CheckedPackDirectory { candidate, dependencies } =
+                        directory.expect("queued configuration holds its directory");
+                    let serving = fs::canonicalize(format!("/sys/block/ublkb{device}"))
+                        .map_err(|error| error.to_string())?;
+                    if include!("named_pack_block_dependency.inc") {
                         return Err("pack directory depends on the serving ublk attachment".into());
                     }
                     runtime.configure_named_pack_candidate(candidate).map_err(describe)?;
@@ -202,25 +218,18 @@ impl PoolVolumeBackend {
     }
 }
 
-// The device-mapper table and backing mount must remain under operator
-// custody. Sysfs supplies block dependencies, not all filesystem-level
-// dependencies (notably anonymous devices and files behind loop devices).
-fn directory_depends_on_serving_disk(device: u32, backing_dev: u64) -> io::Result<bool> {
+// The operator must keep the mount and block graph stable. Anonymous
+// filesystems can hide dependencies that the block graph cannot describe.
+fn block_dependencies(dev: u64) -> io::Result<HashSet<PathBuf>> {
     const GRAPH_EDGES: usize = include!("named_pack_graph_limit.inc");
-    let major = libc::major(backing_dev);
-    if major == 0 {
-        return Ok(false); // Filesystems with a kernel-assigned anonymous dev_t.
+    let mut pending = Vec::new();
+    if let Some(initial) = block_path(dev) {
+        pending.push(initial.canonicalize()?);
     }
-    let serving = fs::canonicalize(format!("/sys/block/ublkb{device}"))?;
-    let initial = fs::canonicalize(format!("/sys/dev/block/{major}:{}", libc::minor(backing_dev)))?;
-    let mut pending = vec![initial];
-    let mut visited = HashSet::new();
+    let mut dependencies = HashSet::new();
     let mut remaining = GRAPH_EDGES;
     while let Some(backing) = pending.pop() {
-        if include!("named_pack_direct_dependency.inc") {
-            return Ok(true);
-        }
-        if !visited.insert(backing.clone()) {
+        if !dependencies.insert(backing.clone()) {
             continue;
         }
         let mut follow = |dependency: PathBuf| -> io::Result<()> {
@@ -230,8 +239,6 @@ fn directory_depends_on_serving_disk(device: u32, backing_dev: u64) -> io::Resul
             Ok(())
         };
         if backing.join("partition").try_exists()? {
-            // Look at the whole device even when the partition is on an
-            // intermediate device-mapper node rather than on ublk itself.
             let parent = backing.parent()
                 .ok_or_else(|| io::Error::other("named-pack partition has no block parent"))?;
             follow(parent.to_path_buf())?;
@@ -239,7 +246,30 @@ fn directory_depends_on_serving_disk(device: u32, backing_dev: u64) -> io::Resul
             for entry in fs::read_dir(backing.join("slaves"))? {
                 follow(entry?.path())?;
             }
+            if backing.join("loop").try_exists()? {
+                if let Some(source) = block_path(loop_backing_device(&backing)?) {
+                    follow(source)?;
+                }
+            }
         }
     }
-    Ok(false)
+    Ok(dependencies)
+}
+
+fn block_path(dev: u64) -> Option<PathBuf> {
+    let major = libc::major(dev);
+    (major != 0).then(|| PathBuf::from(format!("/sys/dev/block/{major}:{}", libc::minor(dev))))
+}
+
+fn loop_backing_device(node: &Path) -> io::Result<u64> {
+    let name = node.file_name().ok_or_else(|| io::Error::other("loop device has no name"))?;
+    let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(Path::new("/dev").join(name))?;
+    let metadata = file.metadata()?;
+    if !metadata.file_type().is_block_device()
+        || block_path(metadata.rdev()).is_none_or(|path| path.canonicalize().ok().as_deref() != Some(node))
+    {
+        return Err(io::Error::other("loop device identity differs from sysfs"));
+    }
+    tidefs_pool_scan::linux_loop_backing_device(&file)
 }

@@ -692,25 +692,9 @@ Qed.
 
 Print Assumptions coalescing_keeps_all_fitting_sources.
 
-Definition direct_pack_dependency same_disk partition_of_serving :=
-  orb same_disk partition_of_serving.
-
-(* The adapter supplies the kernel's resolved sysfs identity of the held
-   directory. With that premise, a direct self dependency cannot reach
-   the Pool's backing probe, even if the directory has a different name. *)
-Theorem named_pack_direct_self_dependency_refused same_disk partition_of_serving :
-  same_disk = true \/ partition_of_serving = true ->
-  negb (direct_pack_dependency same_disk partition_of_serving) = false.
-Proof. intros [equal | parent]; unfold direct_pack_dependency;
-  [rewrite equal | rewrite parent; destruct same_disk]; reflexivity. Qed.
-
-Redirect "named-pack-direct-dependency" Eval vm_compute in
-  "backing == serving || backing.parent() == Some(serving.as_path())"%string.
-Print Assumptions named_pack_direct_self_dependency_refused.
-
-(* The kernel supplies a stable graph during admission. This models the
-   observed dependency lists (including partition parents), not recursive
-   dependencies inside a filesystem. An incomplete walk cannot allow. *)
+(* The kernel supplies a stable graph during admission. Edges are the
+   observed slave links, partition parents and block-addressable loop
+   backing devices. An incomplete walk cannot allow. *)
 Definition pack_graph_limit := 64.
 Definition charge_pack_edge remaining :=
   match remaining with 0 => None | S rest => Some rest end.
@@ -751,7 +735,19 @@ Proof.
   - exact (absent key root hit).
   - apply IH. exact (closed key child root edge).
 Qed.
+Theorem admitted_pack_walk_excludes_dependency (observed : Key -> Prop) start :
+  observed start ->
+  (forall key child, observed key -> In child (dependencies key) -> observed child) ->
+  (forall key, serving key -> ~ observed key) -> ~ reaches_serving start.
+Proof.
+  intros root closed absent.
+  apply (completed_pack_walk_excludes_dependency observed start root closed).
+  intros key member target. exact (absent key target member).
+Qed.
 End PackGraph.
+
+Redirect "named-pack-block-dependency" Eval vm_compute in "dependencies.contains(&serving)"%string.
+Print Assumptions admitted_pack_walk_excludes_dependency.
 
 Redirect "named-pack-graph-limit" Eval vm_compute in "64"%string.
 Redirect "named-pack-graph-charge" Eval vm_compute in "remaining.checked_sub(1)"%string.

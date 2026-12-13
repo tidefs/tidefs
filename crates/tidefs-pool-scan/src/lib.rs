@@ -1940,7 +1940,8 @@ pub fn linux_member_range(
     };
     const LOOP_MAJOR: u32 = 7;
     let backing_file = if parent_major == LOOP_MAJOR {
-        linux_loop_file_backing(file)?
+        let info = linux_loop_status(file)?;
+        (info.rdevice == 0).then_some((info.device, info.inode, info.offset))
     } else {
         None
     };
@@ -1959,28 +1960,35 @@ pub fn linux_member_range(
     Ok((backing, start, end))
 }
 
-/// Identity and byte offset of the backing file of an open Linux loop device.
-/// Non-file backing (another block device) has no file range to compare.
+/// The block identity behind an open, bound Linux loop device. For a file
+/// this is the containing filesystem's device, not a path or a devnode.
+#[cfg(target_os = "linux")]
+pub fn linux_loop_backing_device(file: &fs::File) -> std::io::Result<u64> {
+    let info = linux_loop_status(file)?;
+    Ok(if info.rdevice == 0 { info.device } else { info.rdevice })
+}
+
+// Linux UAPI loop_info64. Only the leading identity and offset are used.
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct LoopInfo64 {
+    device: u64,
+    inode: u64,
+    rdevice: u64,
+    offset: u64,
+    _unused: [u8; 200],
+}
+
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
-fn linux_loop_file_backing(file: &fs::File) -> std::io::Result<Option<(u64, u64, u64)>> {
+fn linux_loop_status(file: &fs::File) -> std::io::Result<LoopInfo64> {
     use rustix::ioctl::{ioctl, Getter, Opcode};
 
-    // Linux UAPI loop_info64. Only the leading identity and offset are used.
-    #[repr(C)]
-    struct LoopInfo64 {
-        device: u64,
-        inode: u64,
-        rdevice: u64,
-        offset: u64,
-        _unused: [u8; 200],
-    }
     const LOOP_GET_STATUS64: Opcode = 0x4c05;
     const _: () = assert!(std::mem::size_of::<LoopInfo64>() == 232);
     // SAFETY: LOOP_GET_STATUS64 initializes a complete loop_info64 on success.
-    // The ioctl is issued only on an opened loop device or its partition.
     let info = unsafe { ioctl(file, Getter::<LOOP_GET_STATUS64, LoopInfo64>::new()) }?;
-    Ok((info.rdevice == 0).then_some((info.device, info.inode, info.offset)))
+    Ok(info)
 }
 
 /// Format a byte count as a human-readable string.
