@@ -52,6 +52,12 @@ tracepoint:syscalls:sys_exit_pread64 /pid == {server} && @io_start[tid]/ {{
     delete(@io_start[tid]);
     delete(@io_size[tid]);
 }}
+tracepoint:syscalls:sys_exit_preadv /pid == {server} && @start[tid, "backend"]/ {{
+    {CLASSIFY}
+    if (args.ret <= 0) {{ @short_read = count(); }}
+    @vector_calls[$bucket] = count();
+    @vector_bytes[$bucket] = sum(args.ret);
+}}
 ''']
     for phase, name in PHASES.items():
         addresses = {int(line.split()[0], 16) for line in symbols if line.endswith(name)}
@@ -135,6 +141,8 @@ def summarize(log, requests):
                 mean_phase_us_per_request=mean_us(maps['@ns']),
                 pread_calls=named_buckets('@preads'), pread_bytes=named_buckets('@bytes'),
                 mean_pread_us_per_request=mean_us(named_buckets('@pread_ns')),
+                preadv_calls=named_buckets('@vector_calls') if '@vector_calls' in maps else {},
+                preadv_transferred_bytes=named_buckets('@vector_bytes') if '@vector_bytes' in maps else {},
                 verify_calls=named_buckets('@verify_calls'),
                 mean_verify_us_per_request=mean_us(named_buckets('@verify_ns')))
 
