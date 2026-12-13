@@ -13530,6 +13530,33 @@ mod tests {
     }
 
     #[test]
+    fn standalone_clean_flush_defers_only_for_a_pin_free_reserved_turn() {
+        use volume_ranges::BLOCK;
+        let dir = tempfile::tempdir().unwrap();
+        let mut pool = runtime(dir.path());
+        create_volume(&mut pool, "reader", 5);
+        create_volume(&mut pool, "guard", 6);
+        let mut reader = pool.open_volume_export("reader").unwrap();
+        let guard = pool.open_volume_export("guard").unwrap();
+        reader.write_blocks(&pool, 0, &[7; BLOCK]).unwrap();
+        reader.flush(&mut pool).unwrap();
+        assert!(!guard.clean_flush_waits_for_checkpoint(&pool));
+        let pin = reader.prepare_volume_map_read(&pool, 1, 1, true).unwrap().unwrap();
+        let admission = pool.standalone_checkpoint_admission();
+        let turn = admission.reserve().unwrap();
+        assert!(pool.standalone_checkpoint_pins_active());
+        assert!(!guard.clean_flush_waits_for_checkpoint(&pool));
+        drop(pin);
+        assert!(guard.clean_flush_waits_for_checkpoint(&pool));
+        drop(turn);
+        assert!(!guard.clean_flush_waits_for_checkpoint(&pool));
+
+        reader.write_blocks(&pool, 0, &[8; BLOCK]).unwrap();
+        let _turn = admission.reserve().unwrap();
+        assert!(!reader.clean_flush_waits_for_checkpoint(&pool));
+    }
+
+    #[test]
     fn standalone_block_read_shares_member_pins_and_preserves_guarded_results() {
         use volume_ranges::{BLOCK, BLOCKS};
         let dir = tempfile::tempdir().unwrap();
