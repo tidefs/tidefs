@@ -3332,9 +3332,12 @@ For a valid leaf, all member writes stay inside one import claim. A fresh
 read-only mount finds the leaf gone and recovers the exact surviving file
 and catalog entries. Volume destroy and live routing are unchanged.
 
-**Taken — snajpagent deeb, two-member filesystem recovery fixture.**
-Reproduce the failed live-write reopen test. Verify the selected typed
-filesystem root and exact acknowledged bytes across a real two-member Pool.
+**Two-member filesystem recovery uses the ordinary Pool mirror fixture.**
+The old test could not open a filesystem with legacy Store replica paths.
+The Linux replacement syncs a file across two raw members, reopens read-only,
+and verifies both copies of the same selected typed root and the exact file
+bytes. The separate raw Store quorum tests remain. This is a clean reopen
+check; it does not qualify interrupted publication or degraded import.
 
 **Mirrored repair after reopen preserves replayed and committed inodes.**
 The old test dropped a create intent still queued in memory. The corrected
