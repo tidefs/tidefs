@@ -535,6 +535,15 @@ pub struct DatasetRootUpdate<'a> {
     pub unwritten_bytes: u64,
 }
 
+/// A short-lived row budget for one private selecting checkpoint. It does
+/// not reserve member space or grant authority to acknowledge file writes.
+pub struct ReclaimCheckpointRows {
+    owner: Arc<PendingPayload>,
+    generation: u64,
+    predecessor: [u8; 32],
+    reserved: usize,
+}
+
 /// The filesystem supplies an immutable queue index and the new pages it names.
 /// The Pool publishes the index with the same selector as the semantic roots.
 #[derive(Clone, Copy)]
@@ -2152,6 +2161,54 @@ impl PoolRuntime {
         Ok(true)
     }
 
+    /// Quote the active slot before materializing any successor content.
+    /// A later Pool selection makes the quote unusable.
+    pub fn quote_reclaim_checkpoint_rows(&self, reserved: usize) -> Result<Option<ReclaimCheckpointRows>> {
+        use filesystem_reclaim_index::{MAX_DEBT_ROWS, debt_index};
+        let Some((_, predecessor)) = self.filesystem_reclaim_index_reference(ROOT_DATASET_ID) else { return Ok(None); };
+        let generation = self.root.generation;
+        let Some(index) = self.verified_reclaim_predecessor(generation, predecessor)? else { return Ok(None); };
+        let active = debt_index(&index)?.active.map_or(0, |(count, _)| count);
+        if reserved == 0 || reserved > MAX_DEBT_ROWS - active {
+            return Ok(None);
+        }
+        Ok(Some(ReclaimCheckpointRows { owner: Arc::clone(&self.pending_payload), generation, predecessor, reserved }))
+    }
+
+    /// Select an authenticated filesystem successor and its debt in one
+    /// root publication. The filesystem is responsible for a conservative
+    /// row bound and freshly verifying its full selected reclaim graph.
+    pub fn publish_reclaim_filesystem_checkpoint(
+        &mut self, quote: ReclaimCheckpointRows, update: &DatasetRootUpdate<'_>,
+        rows: &[tidefs_types_reclaim_queue_core::ReclaimQueueEntry],
+        metadata: &[(ObjectKey, Vec<u8>)],
+    ) -> Result<bool> {
+        let id = ROOT_DATASET_ID;
+        if !Arc::ptr_eq(&quote.owner, &self.pending_payload) || rows.is_empty() || rows.len() > quote.reserved
+            || update.dataset_id != id || update.kind != DatasetRootKind::Filesystem
+            || self.root.dataset_roots.len() != 1 || self.root.filesystem_reclaim_indexes.len() != 1
+            || update.unwritten_bytes != self.filesystem_reserved_bytes(id)
+            || self.dataset_root(id).is_none_or(|old| update.semantic_generation <= old.semantic_generation)
+        {
+            return Ok(false);
+        }
+        let Some((envelope, batch)) = self.prepare_reclaim_append(quote.generation, quote.predecessor, rows)? else { return Ok(false); };
+        let mut next = self.root.clone();
+        next.generation = next_generation(next.generation)?;
+        let reference = make_dataset_root_ref(id, update.kind, update.semantic_generation, update.bytes);
+        next.dataset_roots.insert(id, reference);
+        let mut entries = Vec::with_capacity(metadata.len() + 3);
+        entries.push((reference.object_key, update.bytes));
+        entries.extend(metadata.iter().map(|(key, bytes)| (*key, bytes.as_slice())));
+        append_reclaim_update(&mut next, FilesystemReclaimQueueUpdate {
+            dataset_id: id, index: &envelope, pages: std::slice::from_ref(&batch),
+        }, &mut entries)?;
+        validate_catalog_root_types(&next.catalog, &next.dataset_roots)?;
+        let held = self.held_administrative_payload_bytes()?;
+        self.publish_root_with_required_dependencies(next, &entries, Some(held))?;
+        Ok(true)
+    }
+
     /// Only the migrating owner can append: ordinary writable opens of this
     /// format and all other publications through this owner stay fenced.
     /// Call under the same owner that checked the selected base and batches.
@@ -2159,18 +2216,27 @@ impl PoolRuntime {
         &mut self, generation: u64, predecessor: [u8; 32],
         rows: &[tidefs_types_reclaim_queue_core::ReclaimQueueEntry],
     ) -> Result<bool> {
+        let Some((envelope, batch)) = self.prepare_reclaim_append(generation, predecessor, rows)? else { return Ok(false); };
+        self.publish_reclaim_debt(&envelope, &[batch])?;
+        Ok(true)
+    }
+
+    fn prepare_reclaim_append(
+        &self, generation: u64, predecessor: [u8; 32],
+        rows: &[tidefs_types_reclaim_queue_core::ReclaimQueueEntry],
+    ) -> Result<Option<(Vec<u8>, (ObjectKey, Vec<u8>))>> {
         use filesystem_reclaim_index::{MAX_DEBT_ROWS, debt_batch_key, debt_index, with_active_batch};
         use tidefs_types_reclaim_queue_core::ReclaimQueueEntry;
         let id = ROOT_DATASET_ID;
         if rows.is_empty() || rows.len() > MAX_DEBT_ROWS {
-            return Ok(false);
+            return Ok(None);
         }
         let Some(index) = self.verified_reclaim_predecessor(generation, predecessor)? else {
-            return Ok(false);
+            return Ok(None);
         };
         let previous = debt_index(&index)?;
         let mut bytes = if let Some((count, digest)) = previous.active {
-            if count + rows.len() > MAX_DEBT_ROWS { return Ok(false); }
+            if count + rows.len() > MAX_DEBT_ROWS { return Ok(None); }
             let key = debt_batch_key(id, digest);
             let (bytes, receipt) = self.pool.get_with_current_receipt(DeviceIoClass::Data, key)?
                 .ok_or(PoolRuntimeError::CorruptRoot("selected active reclaim debt is missing"))?;
@@ -2184,8 +2250,7 @@ impl PoolRuntime {
         bytes.extend(rows.iter().flat_map(|row| row.encode()));
         let digest = blake3::hash(&bytes);
         let envelope = with_active_batch(&index, bytes.len() / ReclaimQueueEntry::ENCODED_SIZE, digest.as_bytes())?;
-        self.publish_reclaim_debt(&envelope, &[(debt_batch_key(id, digest.as_bytes()), bytes)])?;
-        Ok(true)
+        Ok(Some((envelope, (debt_batch_key(id, digest.as_bytes()), bytes))))
     }
 
     /// Freeze one verified nonempty active batch without staging a payload.
