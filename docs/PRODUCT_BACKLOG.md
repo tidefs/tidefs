@@ -29608,6 +29608,20 @@ and acknowledgment ordering under assumed custody facts; it is not a
 Rust refinement. Evidence:
 `75153e44a261e74e305b259fb1ed8bc2cc2dd4ac545a53dbb0acb8ee786bce3c`.
 
+The private implementation verified the actual fallback in two Writeback
+runs, including one complete cold gate. It selected a 4 KiB overwrite
+before returning success from `pwrite` even though the ordinary 9,190-byte
+claim could not fit. On the full cold gate the staged placement cost
+36,864 bytes and left 8,384,512 bytes selected free, 4,096 bytes above
+the unchanged recovery floor. The owner was killed without a caller
+flush; all synced files and all 8 MiB of the named volume were checked
+on fresh opens. A subsequent write into a hole still returned `ENOSPC`
+and did not alter the selected bytes. Eight Strict runs used ordinary
+admission and did not exercise the fallback. This is process-loss
+validation on a singleton loop, not a sector power cut or evidence of
+release readiness. Evidence:
+`576ea2fccab8c63ad39a4afb6505ce58681b5649656e26235accd632aad1214c`.
+
 **Landed — exact raw root replacement after an inventory move.**
 An inventory can move the selected canonical body independently of its
 receipt. A fresh capture can now use their exact indexed locations and
