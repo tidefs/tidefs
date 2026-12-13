@@ -2666,6 +2666,12 @@ refusal without output under another claim, and retry after release. A wrong
 key and a missing snapshot also refused without output. Both member images
 stayed unchanged. Live routing and hold mutations are unchanged.
 
+**Taken — snajpagent 1c37, offline snapshot hold mutations.** Check and fix
+ownership for explicit-device `snapshot hold` and `snapshot release`. Refuse
+before writable open if another import claim owns the Pool and no live owner
+can serve the operation. Verify durable hold and release after a clean offline
+reopen. Leave snapshot list, send, prune, and live-owner mutation unchanged.
+
 **Offline Pool property reads respect the import claim.** The previous
 `pool get --devices` could return a value while another process held the
 claim. Both `pool get` and `pool list-props` now use the retained read-only
