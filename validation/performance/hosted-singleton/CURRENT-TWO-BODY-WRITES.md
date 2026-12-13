@@ -261,7 +261,7 @@ The implementation and reproducer are on `experiment/detached-shared-read`.
 The tests cover aligned 128 KiB direct reads on disposable file-backed
 singletons. The writes in that run used ordinary FUSE and the Pool publisher.
 The following trials cover scoped shared WRITE and buffered READ paths.
-Matched OpenZFS performance remains unverified.
+A later matched run missed the OpenZFS target.
 
 | Item | Revision or SHA-256 |
 | --- | --- |
@@ -379,3 +379,31 @@ timeout behavior. The direct-I/O stale and timeout controls still passed.
 | Linux same-mount log | `3796a05d3199b6a98fc74310b48764b3a215eace5f665ef4904dd97d3053e18a` |
 | Linux shared width log | `6813fa0ee0e8f12e5b06d4d52f42c194736e2292773bd18f058e63c12cb6c800` |
 | Linux direct-read regression log | `58df04452e688ed76d63df013d0be36c2f7078aa5bdec5add9c73eb0c394b147` |
+
+
+## The hosted path missed the OpenZFS target
+
+Four alternating rounds on one disposable Linux VM compared ordinary TideFS,
+inline detached TideFS, hosted detached TideFS, and OpenZFS. Each run synced
+16 fresh 128 KiB file writes and read every file twice after reimport. A
+separate read-only import verified all files. All 32 measured runs returned
+the same payload digest.
+
+| Two-client median | Ordinary TideFS | Inline detached | Hosted detached | OpenZFS |
+| --- | ---: | ---: | ---: | ---: |
+| Durable writes, MiB/s | 15.78 | 13.58 | 13.97 | 55.19 |
+| Durable writes, p95 ms | 17.515 | 21.912 | 19.238 | 11.779 |
+| First buffered reads, MiB/s | 125.30 | 134.28 | 88.40 | 428.22 |
+| First buffered reads, p95 ms | 2.796 | 2.448 | 3.537 | 0.948 |
+
+Both one- and two-client hosted runs fell short. The small write gain over
+inline detached falls within run variation. First reads were measured after
+reimport, not after a backing-cache flush. Keep the candidate off `master`.
+Measure backing barriers and worker handoff cost before changing the publisher
+or adding more workers. This small batch does not replace xfstests, extraction,
+pressure recovery, or power-loss tests.
+
+| Item | Revision or SHA-256 |
+| --- | --- |
+| Experiment report and reproducer | `7a437628e3ad7775230c91f63d9bff6cad41b188` |
+| Linux measured output | `4b26f22fca66c94bf966f688547c670d39169d0f96d92c7d214004ca9b1c260a` |

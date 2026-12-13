@@ -12860,8 +12860,11 @@ then routed two ordinary fresh writes from one mount through the shared WRITE
 service. With two workers, B synced while A's write was still pending. A fresh
 owner recovered only B after a process cut, a timeout, or an interrupted write.
 Scrub detected damage in B's exact frame. Same-inode metadata changes remain
-unqualified. Next, separate already acknowledged dirty buffers from the set a
-commit can publish.
+unqualified. The [first matched workload](../validation/performance/hosted-singleton/CURRENT-TWO-BODY-WRITES.md#the-hosted-path-missed-the-openzfs-target)
+missed the OpenZFS target. At two clients, hosted writes reached 13.97 MiB/s
+versus 55.19 MiB/s for OpenZFS; first buffered reads reached 88.40 versus
+428.22 MiB/s. Next, attribute the publication barriers and read handoff cost.
+Already acknowledged dirty buffers still need a separate ready commit set.
 The format stays on its experiment branch. Existing carrier, allocator, repair
 and membership claims keep their current owners.
 
