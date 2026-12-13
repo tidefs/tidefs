@@ -78,7 +78,7 @@ pub struct CanonicalAttachOptions {
     #[arg(long, requires = "pack_copy_dir")]
     pack_bytes: Option<tidefs_vfs_engine::ByteSize>,
     /// Refresh the copy after writes and retire superseded packs.
-    /// Without S3, a busy directory disables copying for this attachment.
+    /// A busy directory disables optional copying only without S3, hard ceiling checks, or a required owner marker.
     #[arg(long, requires = "pack_copy_dir")]
     pack_follow: bool,
     /// Mirror sealed packs to a path-style S3 bucket/prefix without changing the commit path.
@@ -509,7 +509,8 @@ fn attach_canonical(
     use super::pool::canonical_id as id;
     let (pool_id, member_id, volume_id) = (id(p)?, id(member)?, id(v)?);
     #[cfg(target_os = "linux")]
-    let strict_pack_directory = canonical.require_pack_quota_owner || canonical.pack_quota_max_inodes.is_some();
+    // Inode ceilings already require block ceilings at argument parsing.
+    let strict_pack_directory = canonical.require_pack_quota_owner || canonical.pack_quota_max_kib.is_some();
     #[cfg(not(target_os = "linux"))]
     let strict_pack_directory = false;
     use daemon::storage_backend::CanonicalVolumeBackend;

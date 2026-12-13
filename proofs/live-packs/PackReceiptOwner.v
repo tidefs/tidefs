@@ -81,3 +81,20 @@ Proof.
 Qed.
 
 Print Assumptions published_placement_has_every_observed_charge.
+
+(* Mandatory destination checks cannot be replaced by an uncached export
+   when another owner holds the directory. Identity alone does not require
+   a worker when its optional destination is busy. *)
+Definition bypass_busy follow mirror hard_ceiling owner_required :=
+  follow && negb mirror && negb (hard_ceiling || owner_required).
+
+Theorem busy_with_required_hard_ceiling_refuses follow mirror owner_required :
+  bypass_busy follow mirror true owner_required = false.
+Proof. now destruct follow, mirror. Qed.
+
+Theorem optional_local_follow_may_bypass_busy :
+  bypass_busy true false false false = true.
+Proof. reflexivity. Qed.
+
+Print Assumptions busy_with_required_hard_ceiling_refuses.
+Print Assumptions optional_local_follow_may_bypass_busy.
