@@ -322,6 +322,7 @@ pub(crate) use raw_receipt_wire::{
 };
 mod raw_span;
 mod raw_span_wire;
+mod rebake_guard;
 pub(crate) use raw_span_wire::TARGET as RAW_RELOCATION_COPY_LIMIT;
 #[cfg(all(test, target_os = "linux"))]
 mod selected_partial_reply_tests;
@@ -2196,11 +2197,18 @@ impl LocalObjectStore {
                 .map_err(|reason| StoreError::InvalidOptions { reason })?;
             let capacity = file.seek(SeekFrom::End(0))
                 .map_err(|source| io_error("guarded_member_capacity", Path::new("<block-device>"), source))?;
-            guarded_member_header::guard_range(capacity)
+            let guard = guarded_member_header::guard_range(capacity)
                 .map_err(|reason| StoreError::InvalidOptions { reason })?;
-            return Err(StoreError::InvalidOptions {
-                reason: "guarded raw member format does not yet admit replay or mutation",
-            });
+            let mut sector = [0; rebake_guard::SECTOR_BYTES];
+            file.read_exact_at(&mut sector, guard.start)
+                .map_err(|source| io_error("read_rebake_guard", Path::new("<block-device>"), source))?;
+            let reason = match rebake_guard::decode(&encoded, guard.start, &sector) {
+                Ok(rebake_guard::State::Clear) => "guarded raw member has a clear guard; replay and mutation are not enabled",
+                Ok(rebake_guard::State::Preparing) => "guarded raw member has a preparing rebake guard",
+                Ok(rebake_guard::State::Armed) => "guarded raw member has an armed rebake guard",
+                Err(reason) => reason,
+            };
+            return Err(StoreError::InvalidOptions { reason });
         }
         Self::decode_block_format_header(&encoded)
     }
@@ -15707,7 +15715,6 @@ mod block_device_open_tests {
             store.sync_all().unwrap();
         }
         let guard = guarded_member_header::guard_range(capacity).unwrap();
-        file.write_all_at(&[0x5a; guarded_member_header::GUARD_BYTES as usize], guard.start).unwrap();
         let header = guarded_member_header::encode_fixture(identity);
         assert_eq!(raw_member_wire::decode(&header), Err("block-device store format header has invalid or retired magic"));
         let image = || {
@@ -15719,13 +15726,31 @@ mod block_device_open_tests {
             }
             hash.finalize()
         };
-        let mut bad = header;
-        bad[47] ^= 1;
-        for (bytes, expected) in [
-            (header, "guarded raw member format does not yet admit replay or mutation"),
-            (bad, "guarded raw member header checksum mismatch"),
+        let mut bad_header = header;
+        bad_header[47] ^= 1;
+        let clear = rebake_guard::fixture(&header, guard.start, 0, 1, 0, [0; 32]);
+        let preparing = rebake_guard::fixture(&header, guard.start, 1, 2, 2, [0x33; 32]);
+        let armed = rebake_guard::fixture(&header, guard.start, 2, 3, 2, [0x33; 32]);
+        let mut torn = armed;
+        torn[2048..].fill(0);
+        let foreign = guarded_member_header::encode_fixture(BlockStoreIdentity {
+            device_guid: [0x61; 16],
+            ..identity
+        });
+        let copied = rebake_guard::fixture(&foreign, guard.start, 0, 1, 0, [0; 32]);
+        let misplaced = rebake_guard::fixture(&header, guard.end, 0, 1, 0, [0; 32]);
+        for (bytes, sector, expected) in [
+            (&header, &clear, "guarded raw member has a clear guard; replay and mutation are not enabled"),
+            (&header, &preparing, "guarded raw member has a preparing rebake guard"),
+            (&header, &armed, "guarded raw member has an armed rebake guard"),
+            (&header, &[0; rebake_guard::SECTOR_BYTES], "guarded raw member has a missing rebake guard"),
+            (&header, &torn, "rebake guard checksum or member binding mismatch"),
+            (&header, &copied, "rebake guard checksum or member binding mismatch"),
+            (&header, &misplaced, "rebake guard checksum or member binding mismatch"),
+            (&bad_header, &clear, "guarded raw member header checksum mismatch"),
         ] {
-            file.write_all_at(&bytes, BLOCK_DEVICE_DATA_REGION_OFFSET).unwrap();
+            file.write_all_at(bytes, BLOCK_DEVICE_DATA_REGION_OFFSET).unwrap();
+            file.write_all_at(sector, guard.start).unwrap();
             file.sync_all().unwrap();
             let before = image();
             let refuse = |result: Result<LocalObjectStore>| {

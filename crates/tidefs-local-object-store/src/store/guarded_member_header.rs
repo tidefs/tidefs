@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note
 //! Recognition of a guarded raw member. The legacy shared decoder still
-//! refuses this magic. Recognition grants no access to the log or guard.
+//! refuses this magic. Recognition grants no access to the log.
 
 use super::{raw_receipt_wire, RECORD_HEADER_LEN_U64};
 use crate::{device_layout::MIN_SEGMENT_SIZE_BYTES, pool_label::POOL_LABEL_SIZE};
 
 const MAGIC: [u8; 8] = *b"TFSBLK3\0";
 const VERSION: u32 = 3;
-const HEADER_BYTES: usize = raw_receipt_wire::FORMAT_HEADER_LEN as usize;
+pub(super) const HEADER_BYTES: usize = raw_receipt_wire::FORMAT_HEADER_LEN as usize;
 const DIGEST_AT: usize = 48;
 pub(super) const GUARD_BYTES: u64 = 4096;
 const MIN_LOG_END: u64 = raw_receipt_wire::DATA_START + MIN_SEGMENT_SIZE_BYTES + RECORD_HEADER_LEN_U64;

@@ -553,10 +553,16 @@ still fence writers.
 
 Userspace now recognizes the `TFSBLK3` raw header at the existing format
 offset. It checks the fixed header length and version, checksum, nonzero
-identities and capacity-derived guard range, then refuses replay even if
-these checks pass. This does not read or interpret the guard sector, qualify
-physical alignment, or enable guarded creation. The legacy shared decoder
-still refuses the new magic.
+identities and capacity-derived guard range. It then reads a single
+`TFSRBG1` sector on the same descriptor. The checksum binds the sector to
+the exact raw header and byte offset. A clear sector has a nonzero revision
+and no attempt or digest. `Preparing` uses its revision as the attempt ID;
+`Armed` keeps that ID and advances the revision by one without wrapping.
+Both held states carry a nonzero expected inventory digest. The decoder
+checks a single observation, not its persistence or order against earlier
+observations. Every result still refuses replay or mutation. This does not
+qualify physical alignment or enable guarded creation. The legacy shared
+decoder still refuses the new raw magic.
 
 Derive one immutable geometry on the retained descriptor. Pass its data end
 to Store replay, span recovery and rollover, checkpoint inventory verification,

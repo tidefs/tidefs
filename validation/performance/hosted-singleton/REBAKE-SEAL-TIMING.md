@@ -466,6 +466,23 @@ The QA copy supplied the missing argument at the same ten unrelated
 retirement test calls noted above. Log SHA-256:
 `a780b15ea131c97562ded1c97cef26dbad720c4dc1cd24e05974193fcc383a65`.
 
+## Read the rebake guard without opening the log
+
+On a regular file and a 64 MiB Linux loop device, the retained raw Store
+recognized `Clear`, `Preparing`, and `Armed` without admitting replay. Zero,
+torn, foreign-member, and wrong-offset sectors refused, as did a damaged
+raw header. Whole-image BLAKE3 hashes matched after each retained writable,
+unbound writable, unbound read-only, and bootstrap refusal. Restoring the
+legacy raw header recovered the original object. Decoder checks also
+rejected checksummed invalid phase, revision and reserved-byte cases.
+
+The focused checks used `tidefs/tidefs@4755c256b` with the change applied.
+The QA copy supplied the missing argument at the same ten unrelated
+retirement test calls noted above. Log SHA-256:
+`2fe43eb62d42ac6bffb25dc0f1e417aac5016237525b441a85f432c98aa5e400`.
+The run did not test a guard writer, physical power loss or rollback of a
+valid old sector.
+
 ## Distinguish funded append from exact restage
 
 A successful staging call does not prove that the funded append ran.
