@@ -20083,6 +20083,11 @@ from 33,040 to 8,272 bytes; removing the last reply released the rest.
 The sibling's charge was unchanged and the mounted permissions were exact.
 Denied table growth leaves the existing replies in place.
 
+**Taken — session 1550, admit repeated pages across a bitmap region.**
+Use all 64 positions for cold demand and paid growth. Check a one-pass
+scan, byte and credit limits, and full-region loops on mounted TideFS and
+OpenZFS. Include the cost of the first two passes.
+
 **Pool status shows read cache activity by dataset.** The mounted
 sibling test attributed 171 misses and one eviction to the root and a
 hit to the child. After remount, the child started at zero hits. The
