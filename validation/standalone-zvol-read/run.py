@@ -42,12 +42,14 @@ def command(*args):
 
 
 @contextlib.contextmanager
-def loop_device(path):
+def loop_device(path, *, settle=True):
     with path.open('xb') as f:
         f.truncate(MEMBER)
     device = command('losetup', '--find', '--show', path)
     try:
-        command('udevadm', 'settle', '--timeout=10')
+        if settle:
+            command('udevadm', 'settle', '--timeout=10')
+        block.wait_for(lambda: Path(device).is_block_device(), lambda: f'no loop device at {device}')
         yield device
     finally:
         command('losetup', '--detach', device)

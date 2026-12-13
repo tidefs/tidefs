@@ -20141,13 +20141,18 @@ no change to the quiet sibling's charge. Detach and read-only reopen
 also passed. This covers the history buffers, not allocator RSS or
 cluster-wide RAM. It does not qualify performance.
 
-**Taken — Pool cache delivery:** measure backend I/O and latency for repeated
-4 KiB reads through an ordinary named ublk volume, including two readers
-that share a Pool, against a matched OpenZFS zvol. Separate immutable map
-loads, data amplification, and owner-lock wait before changing the read
-path. Preserve snapshot and clone reads, exact digest checks, and corruption
-refusal. This does not claim FUSE close, Pool write publication, reclaim,
-canonical cluster attachment, or voter transport work.
+**Measured — shared Pool warm reads miss the OpenZFS target.** The
+[base-and-clone comparison](../validation/standalone-zvol-read/README.md#compare-a-base-volume-and-its-clone-under-one-owner)
+checked exact 4 KiB direct reads in three alternating pairs per workload.
+TideFS reached 37% of the zvol throughput at 1.99× p95 with one reader,
+and 33% at 2.40× p95 with two readers. Both workloads stayed within the
+5% noise bound. No runtime change or cold-media result follows.
+
+**Taken — Pool cache delivery:** separate immutable map loads, payload
+verification, and owner-lock wait on the shared named ublk read path
+before changing it. Preserve snapshot and clone reads, exact digest
+checks, and corruption refusal. This does not claim write publication,
+reclaim, canonical cluster attachment, or voter transport work.
 
 The [mixed-carrier loss test](../validation/mounted-ram-admission/#verify-shared-admission-with-a-managed-block-reader)
 verified that a fresh ordinary FUSE import took the node RAM slot after a

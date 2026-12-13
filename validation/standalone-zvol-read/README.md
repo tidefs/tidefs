@@ -48,6 +48,46 @@ The untraced TideFS runs each counted just nine loop reads including warm-up.
 The results show member-read amplification on this warm path, not physical
 I/O amplification. They do not measure write durability or clustered reads.
 
+## Compare a base volume and its clone under one owner
+
+Run `shared.py` in place of `run.py` with the same CLI, digest, scratch
+arguments, and isolation requirements. Pass `--zvol-id /absolute/path/to/zvol_id`
+in a guest without udev. The runner seeds identical data on both carriers,
+snapshots and clones each volume, then overwrites the first 4 KiB on each
+base. It checks the different base and clone bytes after reopening. On
+TideFS, the clone attaches through the base volume's live standalone Pool
+owner. The runner checks that detaching the clone leaves the base device
+and its disk sequence unchanged.
+
+Three alternating pairs per workload check 8,192 warm 4 KiB `O_DIRECT`
+reads per reader per trial by default. In the two-reader arm, each reader
+uses queue depth one and starts the measured batch at the same barrier.
+Throughput counts both readers; p95 is the higher of their two p95s.
+Exit status 1 with both timing summaries means the comparison completed
+but missed the gate. Do not mix traced runs with these timing results.
+
+The optimized CLI from `tidefs/tidefs@716025fa1` ran on Linux
+`7.0.0-44-generic` in a four-vCPU guest with OpenZFS kernel module 2.4.1
+and userspace 2.2.2. Both arms used 64 MiB volumes and separate 256 MiB
+loop members. All timed replies were exact.
+
+| Workload | TideFS median IOPS / p95 | OpenZFS median IOPS / p95 | Largest deviation from a median |
+| --- | ---: | ---: | ---: |
+| One reader | 1,915 / 0.641 ms | 5,129 / 0.322 ms | 4.36% |
+| Base and clone | 3,774 / 0.693 ms | 11,359 / 0.289 ms | 3.68% |
+
+Both workloads met the 5% noise bound and missed the throughput and p95
+targets. The loop counters include warm-up; they do not separate member
+record loads, payload verification, or time waiting for the Pool owner.
+An earlier timed attempt stopped on a retryable `owner_busy` status during
+clone setup. The runner now retries that typed readiness response, not
+failed reads. The completed run did not change TideFS runtime code.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| CLI | `df5540574950b6b33d3b79739c5b9109feca6ba39ddc3f85b6899c4399077846` |
+| Completed timing log | `e505c47ed04fc2b5a845b58d3436c8904dd6c119251a961b6116331b38af7a14` |
+
 ## Verify positioned buffer reuse
 
 On Linux with glibc, build the test-only allocation probe:
