@@ -2395,6 +2395,71 @@ fn offline_pool_export_refuses_an_unused_device_before_label_writes() {
 
 #[test]
 #[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_snapshot_commands_refuse_unused_supplied_devices() {
+    let work = tempfile::tempdir().unwrap();
+    let pool = Pool::new(work.path(), "live-snapshot-roster");
+    json(pool.create().arg("--mountpoint").arg(&pool.mount));
+    let blank = work.path().join("unused.img");
+    File::create(&blank).unwrap().set_len(64 << 20).unwrap();
+    let blank_digest = || {
+        blake3::Hasher::new()
+            .update_reader(File::open(&blank).unwrap())
+            .unwrap()
+            .finalize()
+    };
+    let before = blank_digest();
+    let status = || json(ctl().args(["pool", "status", &pool.name]));
+    let owner = status();
+    let claim = Path::new("/run/tidefs/import")
+        .join(owner["pool_uuid"].as_str().unwrap().replace('-', ""));
+    let held = fs::read(&claim).unwrap();
+    let payload = pool.mount.join("payload");
+    let data = b"synced file survives refused snapshot routing";
+    fs::write(&payload, data).unwrap();
+    File::open(&payload).unwrap().sync_all().unwrap();
+    success(ctl().args(["snapshot", "create", &format!("{}@retained", pool.name)])
+        .output().unwrap());
+
+    let command = |op, target, paths: &[&Path]| {
+        let mut command = ctl();
+        command.args(["snapshot", op, &pool.name]);
+        if let Some(target) = target {
+            command.arg(target);
+        }
+        if !paths.is_empty() {
+            command.arg("--devices").args(paths);
+        }
+        command.output().unwrap()
+    };
+    let table = |output| String::from_utf8(success(output)).unwrap();
+    let exact = [pool.member.as_path()];
+    let inventory = table(command("list", None, &exact));
+    assert!(inventory.contains("snapshot 'retained'"), "{inventory}");
+    let holds = |paths: &[&Path]| table(command("holds", Some("retained"), paths));
+    assert_eq!(holds(&[]), "snapshot hold 'retained' kind=snapshot holds=0\n");
+    for paths in [[pool.member.as_path(), blank.as_path()], [&blank, &pool.member]] {
+        for (op, target) in [("list", None), ("hold", Some("retained"))] {
+            let refused = command(op, target, &paths);
+            assert_eq!(refused.status.code(), Some(1), "{op}: {refused:?}");
+            assert!(refused.stdout.is_empty(), "{op}: {refused:?}");
+            assert!(String::from_utf8_lossy(&refused.stderr)
+                .contains("every supplied device must be a selected Pool member"), "{op}: {refused:?}");
+        }
+    }
+    assert_eq!(holds(&[]), "snapshot hold 'retained' kind=snapshot holds=0\n");
+    success(command("hold", Some("retained"), &exact));
+    assert_eq!(holds(&exact), "snapshot hold 'retained' kind=snapshot holds=1\n");
+    assert_eq!(status()["pid"], owner["pid"]);
+    assert_eq!(fs::read(&claim).unwrap(), held);
+    assert_eq!(fs::read(&payload).unwrap(), data);
+    assert_eq!(blank_digest(), before);
+    pool.export();
+    assert_eq!(holds(&exact), "snapshot hold 'retained' kind=snapshot holds=1\n");
+    assert!(!claim.exists());
+}
+
+#[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
 fn live_pool_export_refuses_unused_paths_without_stopping_the_owner() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "live-exact-export");
