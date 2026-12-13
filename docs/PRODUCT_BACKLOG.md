@@ -953,13 +953,14 @@ reclamation, mounted filesystem payloads, native, mirror, S3, and cluster
 jobs remain open. No change to the foreground sync contract, and no claim
 of OpenZFS throughput or p95 parity.
 
-**Taken — session 926a, native owner refusal for a selected named-pack root.**
-Check the authenticated root shape before a headless native Pool import
-retains member custody. An unsupported selected pack directory must refuse
-both read-only and writable imports, leave the member unchanged, and let
-the ordinary userspace owner read the exact bytes. Keep native import of an
-ordinary local root working. Scope: the VFS owner's admission through
-`pool import --owner kernel`; no new pack support or mirror publisher work.
+**Native Pool import refuses selected named-pack roots.** On Linux 7.3.8,
+the installed `pool import --owner kernel --no-mount` accepted a plain
+singleton in both read-only and range-writes modes. The unpatched module
+also accepted the same workload with a selected sealed local pack. The
+fixed module refused both packed imports without changing the member.
+The userspace owner then reopened it writable and read the exact live
+and snapshot bytes. This prevents a native owner that cannot read the
+pack from taking custody; it does not add native pack support.
 
 **Retire an unmarked authoritative bank pack without moving data.**
 On a standalone canonical ublk writer with a pack bank, use `tidefsctl
