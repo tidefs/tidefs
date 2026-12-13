@@ -1132,6 +1132,9 @@ evidence that it used combined file preparation.
      peak on each member. Record the first forced switch and the actual
      space returned before each sync. Keep the 80 MiB grant, both copies
      and the sibling volume. Test a cut on either side of the switch.
+     **Taken — session six:** specify when a file mapping can supply the
+     transaction's ordered chunk rows, including holes and retained births.
+     Check the projection only. No native page, writer or format changes.
      **Recover the [shape of the grant](design/pool-writeback-and-reuse.md#price-the-shape-of-an-unwritten-range).**
      Compare equal bytes in one grain, across grain boundaries and in
      separate files. Sync one byte per grain, pin the result with a
