@@ -33,6 +33,25 @@ Proof. intro H. unfold publish, within_ceiling. rewrite Nat.eqb_refl.
   now rewrite (proj2 (Nat.leb_gt _ _) H), andb_false_r.
 Qed.
 
+(* Directory inheritance is not the observed charge of the linked inode. *)
+Definition accept_charged verified same_cut admitted observed hard_limit ceiling
+    expected_project actual_project expected_group actual_group :=
+  accept verified same_cut admitted observed hard_limit ceiling &&
+  ((expected_project =? actual_project) && (expected_group =? actual_group)).
+
+Theorem wrong_linked_charge_refuses_receipt
+    verified same_cut admitted observed hard_limit ceiling
+    expected_project actual_project expected_group actual_group :
+  expected_project <> actual_project \/ expected_group <> actual_group ->
+  accept_charged verified same_cut admitted observed hard_limit ceiling
+    expected_project actual_project expected_group actual_group = false.
+Proof.
+  intros [H|H]; apply Nat.eqb_neq in H; unfold accept_charged; rewrite H.
+  - now rewrite andb_false_r.
+  - now rewrite !andb_false_r.
+Qed.
+
+Print Assumptions wrong_linked_charge_refuses_receipt.
 Print Assumptions drift_after_link_refuses_receipt.
 Print Assumptions drift_after_accept_refuses_placement.
 Print Assumptions raised_limit_after_link_refuses_receipt.
