@@ -30389,6 +30389,11 @@ the last selected control shape, not an authenticated bound for future
 publications. Keep it private; the real demand, reopen invariant, native
 path, and equal-durability performance remain open. Evidence SHA-256:
 `2db788968825e0580ca7dc9070d06194e37064f6caab41f56a6ac9f8f7ab916d`.
+In a fresh control with the same executable and only that check disabled,
+both profiles went back to 257,949,696 bytes on the first fill and
+257,818,624 bytes with one shortened file on every refill. The named
+writer kept flushing and both cold imports were exact. Control SHA-256:
+`f6ad32ca649302eb0ec3ca4b44128d93204ff52f97e5f0fbfb05ec90109d1aac`.
 
 **Private first concurrent refill passes; sustained refill remains open.**
 Selecting the updated volume together with four exact predecessor-only
