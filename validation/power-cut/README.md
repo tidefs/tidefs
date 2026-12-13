@@ -387,20 +387,18 @@ at a controlled publication boundary, not a physical power-loss test.
 python3 validation/power-cut/run.py "$CLI" "$KERNEL" "$BUSYBOX" "$ARTIFACTS" --ordinary-receipt-damage
 ```
 
-This test starts both overwrites from the same exported seed image. In one
-boot the owner writes the canonical receipt's framing, but the hook damages
-one byte of its logical digest during the receipt flush and never returns
-control to the writer. In the other boot normal FUSE `fsync` succeeds and the
-client reads back the new file before the host kills the VM and damages the
-same field. The recorded offset must name an actual canonical receipt. Both
-probes must reach a conclusive result: an exact predecessor and guard after
-the interrupted append, and refusal after damage to the acknowledged receipt.
-This injects a fully framed body error; it is not a physical-sector test.
+This test starts both overwrites from the same exported seed image. The hook
+identifies the prepared receipt before the first normal selector write. One
+boot stops there; the other continues until FUSE `fsync` and client readback
+succeed. After killing each VM, the runner checks the raw selector sectors
+for the expected predecessor or successor. It then changes and verifies the
+same byte of the receipt body while leaving the framing intact.
 
-The `35ed08746` CLI refused at the receipt checksum in both cases. This
-mode therefore exits nonzero on that build, even though its earlier
-`--ordinary-fuse` cut before the receipt succeeds. Do not treat refusal as
-successful crash recovery or add blind fallback to an older checkpoint.
+The disconnected Linux 7.3.8 install from `tidefs/tidefs@3e0834899` recovered
+the exact predecessor and guard after damage to the unselected receipt. It
+refused fresh import at the recorded receipt offset after damage to the
+acknowledged receipt. This is a guest cut and an injected body error, not a
+physical-sector tear or power cut.
 
 ## First ordinary Pool catalog publication
 

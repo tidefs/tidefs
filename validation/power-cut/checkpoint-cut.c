@@ -320,6 +320,11 @@ static int ordinary_fuse_before_selector(void)
     return access("/fuse-before-selector", F_OK) == 0;
 }
 
+static int ordinary_fuse_receipt_observe(void)
+{
+    return access("/fuse-receipt-observe", F_OK) == 0;
+}
+
 static void observe_checkpoint_batch(int fd, const unsigned char *buf, size_t count,
                                      off64_t base)
 {
@@ -334,7 +339,7 @@ static void observe_checkpoint_batch(int fd, const unsigned char *buf, size_t co
     // Walk only complete physical record frames. A user payload that
     // contains matching magic cannot arm the checkpoint witness. A mirror
     // write may start with the root or with dependency/receipt pairs.
-    if (want_prefix || ((require_mirror || ordinary_fuse_before_selector()) &&
+    if (want_prefix || ((require_mirror || ordinary_fuse_before_selector() || ordinary_fuse_receipt_observe()) &&
                         !is_pool_root(buf + HEADER, count - HEADER))) {
         while (root < count - HEADER) {
             size_t remaining = count - HEADER - root;
@@ -399,7 +404,10 @@ static void observe_checkpoint_batch(int fd, const unsigned char *buf, size_t co
         root_readback.root_end = base + receipt;
         root_readback.receipt_birth = le64_at(row + 16);
     }
-    if (ordinary_fuse_before_selector()) root_readback.receipt_birth = le64_at(row + 16);
+    if (ordinary_fuse_before_selector() || ordinary_fuse_receipt_observe()) {
+        root_readback.receipt_birth = le64_at(row + 16);
+        receipt_offset = base + receipt + HEADER;
+    }
     root_fd = fd;
     root_offset = base + root + HEADER;
     root_generation = le64_at(root_frame + HEADER + 10);
@@ -514,7 +522,8 @@ int fsync(int fd)
     int rc = observe_mirror_sync(real, fd);
     if (rc == 0) {
         if (fd == root_fd && shared_prepare && access("/observe-receipt", F_OK) != 0 &&
-            !ordinary_fuse_before_selector()) {
+            !ordinary_fuse_before_selector() && !ordinary_fuse_receipt_observe() &&
+            access("/arm", F_OK) == 0) {
             unsigned char header[18];
             if (pread(fd, header, sizeof(header), root_offset) != sizeof(header) ||
                 !is_pool_root(header, sizeof(header)) || le64_at(header + 10) != root_generation)
@@ -931,7 +940,8 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
             }
         }
     }
-    if (receipt && ordinary_fuse_before_selector() && !access("/arm", F_OK)) {
+    if (receipt && (ordinary_fuse_before_selector() || ordinary_fuse_receipt_observe()) &&
+        !access("/arm", F_OK)) {
         struct stat target, opened;
         if (stat("/dev/vda", &target) || fstat(fd, &opened) || !S_ISBLK(opened.st_mode))
             _exit(35);
@@ -947,7 +957,16 @@ ssize_t pwrite64(int fd, const void *buf, size_t count, off64_t offset)
                 pread(fd, witness, sizeof(witness), 290816) != sizeof(witness) ||
                 memcmp(here, peer, sizeof(here)) || le64_at(here) != generation - 1 ||
                 memcmp(witness, buf, sizeof(witness))) _exit(35);
-            mark("fuse-before-first-selector", offset, generation);
+            if (ordinary_fuse_receipt_observe()) {
+                // Record the exact prepared receipt before selection. In the
+                // acknowledged arm let this write proceed; userspace records
+                // its separate fsync and readback before the host cuts power.
+                if (unlink("/fuse-receipt-observe") || unlink("/arm")) _exit(35);
+                mark("fuse-prepared-receipt", receipt_offset, generation);
+                if (!ordinary_fuse_before_selector()) return real(fd, buf, count, offset);
+            } else {
+                mark("fuse-before-first-selector", offset, generation);
+            }
             for (;;) pause();
         }
     }
@@ -1216,8 +1235,9 @@ int fdatasync(int fd)
         return rc;
     }
     int rc = observe_mirror_sync(real, fd);
-    if (rc != 0 || fd != root_fd || access("/observe-receipt", F_OK) == 0 ||
-        ordinary_fuse_before_selector()) return rc;
+    if (rc != 0 || fd != root_fd || access("/arm", F_OK) != 0 ||
+        access("/observe-receipt", F_OK) == 0 || ordinary_fuse_before_selector() ||
+        ordinary_fuse_receipt_observe()) return rc;
     unsigned char header[18];
     uint64_t generation;
     if (pread(fd, header, sizeof(header), root_offset) != sizeof(header) ||

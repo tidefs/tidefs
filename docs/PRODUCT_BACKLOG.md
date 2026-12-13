@@ -23239,13 +23239,24 @@ filesystem. Rocq 9.3 checked the prepared/selected distinction in
 | Disconnected install, two cuts, emulated NVMe and original missed cut | `2f0f41b7ecca5b4eea5ad213de48fd23505fc335d4ebe0cf10f149f93a4d5e88` |
 | Selector fixture results and byte-identical closure | `d1506457d14f63252e1b7d9139cf419a6bf7b416daa51b2a851bc26cb3ce4f86` |
 
-**Taken — session b851, rebind the ordinary FUSE receipt-damage check.**
-The receipt-damage arm also returned before its old hook fired; it did not
-inject a fault. Bind the pre-acknowledgment fault to the prepared receipt
-before selector activation, and the post-acknowledgment fault to the
-selected receipt after the client reads back the new bytes. Keep the
-expected predecessor recovery and corruption refusal distinct. Neither
-the successful VM cuts nor this gate can replace the physical NVMe run.
+**Ordinary FUSE distinguishes unselected and acknowledged receipt damage.**
+The repaired gate checks surviving selectors after each VM cut, then injects
+and verifies the same receipt-body fault. The unselected arm reopened the
+exact predecessor and guard. Fresh import of the acknowledged arm refused
+at the exact damaged offset. The before-selector and first-publication
+FUSE rows, the joint-selector ublk row, and both mixed mirror cut rows
+passed on the same installed runtime. No product code or barrier changed.
+Evidence: `2106e11e6a8cb3e31feacbb33d60786bee7edd1318cbbca1f919a5659748c092`.
+
+**Taken — session b851, restore the standalone ublk receipt-witness cut.**
+On unmodified `tidefs/tidefs@b62c91305`, the cut described as after the first
+selector write left both normal selectors and the witness on the successor.
+The old hook observed readback after the joint selection, not the gap between
+writes. Restore the interrupted-choice gate on the actual single-member
+publisher, verify the media observation before testing recovery, and retain
+the acknowledged corruption arms. Control evidence:
+`5de61e785d12a4adab250031061acc5169cfd67d18f099825b64bcc28205be25`.
+Neither repair qualifies physical NVMe power loss.
 
 [Stage the installed recovery workload for an external boot](../validation/power-cut/PHYSICAL.md).
 The initramfs checks the scratch ext4 UUID before mounting. It reuses the

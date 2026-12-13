@@ -574,15 +574,14 @@ def ordinary_first_publication(opts):
 
 
 def ordinary_receipt_damage(opts):
-    # Compare one simulated torn selecting write with the same body damage
-    # injected after the consumer's fsync returned. Both records retain their
-    # framing. This does not claim to have torn a physical sector.
+    # Reproduce the same body fault on a prepared-only and on an acknowledged
+    # receipt. Observe the surviving choices before changing either image.
     dst = opts.artifacts
     seed = dst / 'seed.raw'
     with seed.open('xb') as image:
         image.truncate(128 << 20)
     boot(opts, 'fuse-seed', seed, expect=('M2:fuse-seed-exported',))
-    receipt_marker = 'M2:fuse-selecting-receipt-written '
+    receipt_marker = 'M2:fuse-prepared-receipt '
     ack_marker = 'M2:fuse-receipt-acked'
     refused_marker = 'M2:fuse-receipt-damage-refused'
     previous_marker = 'M2:fuse-receipt-predecessor-exact'
@@ -595,6 +594,8 @@ def ordinary_receipt_damage(opts):
         forbidden = ('M2:fuse-unexpected-ack',) + ((ack_marker,) if phase == 'cut' else ())
         lines = boot(opts, f'fuse-receipt-{phase}', disk, cut_when=markers, forbid=forbidden)
         line, = [line for line in lines if line.startswith(receipt_marker)]
+        if phase == 'ack' and lines.index(line) >= lines.index(ack_marker):
+            raise RuntimeError('client acknowledged before the observed receipt')
         receipt = dict(field.split('=') for field in line.removeprefix(receipt_marker).split())
         offset, generation = int(receipt['offset']), int(receipt['generation'])
         with disk.open('r+b') as image:
@@ -602,21 +603,34 @@ def ordinary_receipt_damage(opts):
                 raise RuntimeError(f'{phase}: invalid receipt offset {offset}')
             image.seek(offset - 96)
             header = image.read(96)
-            if header[:8] != b'VLOSREC1' or header[56:64] != b'TFSPRCPT':
-                raise RuntimeError(f'{phase}: not a framed receipt record')
-            body_prefix = image.read(56)
-            if body_prefix[:8] != b'TFSPRC3\0' or int.from_bytes(body_prefix[48:56], 'little') != generation:
-                raise RuntimeError(f'{phase}: wrong receipt body or generation')
-            receipt_identities.append((body_prefix[8:40], generation))
-            if phase == 'ack':
-                # Match the pre-ack injection without touching framing,
-                # receipt identity, generation, or integrity metadata.
-                image.seek(offset + 76)
-                original = image.read(1)
-                image.seek(offset + 76)
-                image.write(bytes((original[0] ^ 0x80,)))
-                image.flush()
-                os.fsync(image.fileno())
+            if header[:8] != b'VLOSREC1' or header[15] != 2 or header[56:64] != b'TFSPRCPT':
+                raise RuntimeError(f'{phase}: not a framed prepared receipt record')
+            birth, length = struct.unpack_from('<QQ', header, 16)
+            if length <= 76 or offset + length + 128 > seed.stat().st_size:
+                raise RuntimeError(f'{phase}: truncated receipt body')
+            body_prefix = image.read(77)
+            if body_prefix[:8] != b'TFSPRC3\0' or not birth:
+                raise RuntimeError(f'{phase}: wrong receipt body or birth')
+            receipt_identities.append((body_prefix[8:40], body_prefix[48:56], generation))
+            choices = []
+            for position in (282624, 286720, 290816):
+                image.seek(position)
+                choices.append(image.read(80))
+            left, right, witness = choices
+            if (left != right or struct.unpack_from('<QQ', witness) != (generation, birth) or
+                    (phase == 'cut' and (struct.unpack_from('<Q', left)[0] + 1 != generation or
+                                         struct.unpack_from('<Q', left, 8)[0] == birth)) or
+                    (phase == 'ack' and left != witness)):
+                raise RuntimeError(f'{phase}: surviving selectors do not prove the observed boundary')
+            image.seek(offset + 76)
+            image.write(bytes((body_prefix[76] ^ 0x80,)))
+            image.flush()
+            os.fsync(image.fileno())
+            image.seek(offset)
+            modified = image.read(77)
+            if modified != body_prefix[:76] + bytes((body_prefix[76] ^ 0x80,)):
+                raise RuntimeError(f'{phase}: the exact receipt fault was not persisted')
+            print(f'M2-host: {phase} damaged receipt birth={birth} at payload offset={offset}', flush=True)
         lines = boot(opts, f'fuse-receipt-probe:{offset}:{phase}', disk)
         outcomes = [line for line in lines if line in (refused_marker, previous_marker)]
         if len(outcomes) != 1:
@@ -625,7 +639,7 @@ def ordinary_receipt_damage(opts):
     if receipt_identities[0] != receipt_identities[1]:
         raise RuntimeError('the two cuts did not observe the same receipt identity and generation')
     if results != [previous_marker, refused_marker]:
-        raise RuntimeError(f'torn receipt recovery contract not met: {results}')
+        raise RuntimeError(f'receipt recovery contract not met: {results}')
 
 
 def verify_inventory_selectors(disk, *, offset=0):

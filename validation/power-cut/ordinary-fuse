@@ -117,8 +117,8 @@ fuse-cut|fuse-receipt-cut|fuse-receipt-ack)
     unset LD_PRELOAD
     case "$1" in
         fuse-cut) : > /fuse-before-selector;;
-        fuse-receipt-cut) : > /observe-receipt; : > /cut-receipt;;
-        fuse-receipt-ack) : > /observe-receipt;;
+        fuse-receipt-cut) : > /fuse-before-selector; : > /fuse-receipt-observe;;
+        fuse-receipt-ack) : > /fuse-receipt-observe;;
     esac
     : > /arm
     m2-consumer fuse-cut /mnt
