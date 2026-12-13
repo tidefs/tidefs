@@ -41609,6 +41609,11 @@ file’s descriptor and a truncate after all three voters restarted changed
 only that inode and its hard link. A second holder verified both files.
 This covers two moves to vacant names, not replacement of an open inode.
 
+**Taken — session 6952, verified clustered FUSE name lookup.**
+Measure redundant member reads for hits and misses. Use the current
+retained-root check for the reply in `tidefs-local-member`, with
+`FilesystemMount.v` and mounted verification. No cross-call cache.
+
 **Clustered FUSE partial read replies.** In the [mounted tests](../validation/clustered-filesystem/README.md#partial-observation-replies),
 the holder reconnected after a partial reply and returned the exact
 range or `ENOENT` for a missing name. When all three reconnects failed,
