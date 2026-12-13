@@ -4282,9 +4282,11 @@ and `snapshot hold` does not change the count when supplied ranges overlap.
 Both input orders left the owner, claim, and backing bytes unchanged. The
 disjoint roster still listed, placed a hold, and read it after export.
 
-**Taken — snajpagent 065d, deterministic snapshot overlap fixture.**
-Isolate the refusing commands from writable FUSE witness reads in the
-backing-byte comparison. Keep claim, retained hold, and exact file checks.
+**The snapshot overlap fixture compares media before reading the witness.**
+A Linux `strictatime` control showed that reading the witness before the
+comparison could change the backing bytes independently of either refused
+command. The fixture now compares those bytes first and still checks the
+witness contents, import claim, and retained hold. Three complete Linux runs passed.
 
 **Taken — session e384, refuse unsupported selected label features before snapshot routing.**
 Apply the same label feature rules as ordinary Pool import to explicit
