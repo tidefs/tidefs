@@ -981,6 +981,30 @@ that the compiled probe targets match the source or that reclaim is safe.
 | Runner output | `e4328aa18e2250b0f0b061b3f720a1cc0ab1af4943c34bf635dc8852ff4e3711` |
 | Checked model log | `f8165659d248dce3d74a71d766be497ae1b5b3049fbe2ac997717e84ef969ecb` |
 
+### Repeated queue preparation did not publish
+
+A third trace used the same `29a174f2f` CLI. After the last file `fsync`,
+file reclaim drain took 177.886 s. Its exact pre-drain queue preparation
+took **169.865 s** in 7,731 calls. None entered queue publication. The
+pre-drain Pool barrier took 5.352 s in 7,731 calls, and all other work
+inside the drain took 2.669 s. These are elapsed times on the volume
+worker; other callers can still change the queue. The trace does not
+separate encoding from selected-authority reads within preparation.
+
+The measurement used probes immediately before and after the three calls
+in the installed ELF, including the Pool barrier called through a
+relocation. The trace kept all 203,790 events. All volume and file syncs
+finished, and cold reopen, content checks, rollback and export passed.
+The first verified file read took 19.112 s. This was not an OpenZFS
+comparison. Keep the existing fresh predecessor checks, queue admission,
+and durability ordering while removing redundant preparation.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Compressed call-site trace | `2f8700c51f432d7e8ef67172425667f23abd850a4942a08e993036ca6f0d26b3` |
+| Runner output | `55697713ac9b12baa49cf7a3dd6763e00af8d723152cddcd703da39d7d138ded` |
+| Cold reopen and rollback console | `cc789a356e44b05011d22f7fe658cab8157ecbdffea05e5e118c1cdf4d0f71ab` |
+
 
 ## Adjacent normal selector write trial
 

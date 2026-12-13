@@ -1033,10 +1033,14 @@ qualification programs. Extend the linked fixtures where a case is missing.
     queued file reclaim; the retirement selector did not run on the write
     worker. Cold reopen and rollback passed in 15.391 s to the first
     verified read. This does not erase the earlier timeout or meet speed.
-    **Taken — session four:** isolate why the file reclaim drain repeats
-    so much work and remove redundant work at the mounted Pool owner.
-    Coordinate with session six's separate shared checkpoint deferral
-    model; keep existing barriers, reclaim reservations and admission.
+    A [call-site trace](../validation/sustained-mirror-zvol/README.md#repeated-queue-preparation-did-not-publish)
+    spent 169.865 s preparing the queue in 7,731 calls without entering
+    publication. The separate barrier took 5.352 s. Exact cold recovery
+    passed; throughput still was not qualified.
+    **Taken — session four:** remove repeated queue preparation in this
+    volume-triggered drain. Preserve fresh predecessor checks, reclaim
+    reservations, admission and barriers. Keep this separate from session
+    six's protection walk and the combined file-sync staging work.
     **Shared checkpoint scheduling:** test [bounded groups before a due
     checkpoint](design/pool-writeback-and-reuse.md#let-writes-pass-a-due-checkpoint-without-starving-it).
     Charge both writers together. Bound how much preparation each edit
