@@ -13734,6 +13734,11 @@ throughput rose by 11% with one client and 6% with four. A failed final
 selector reread still fences the owner. Dirty Store work keeps the
 full sync. OpenZFS remains ahead; this does not qualify shared execution.
 
+**Taken — snajpagent, split file chunk preparation from its binding.**
+Give the existing encoder an identity-free preparation step and keep the
+inode, version, and chunk index in the owner's binding step. Preserve the
+wire bytes, plain-path copy count, and ordinary mounted dispatch.
+
 **The private hosted checkpoint did not select a later unsynced write.**
 The shared write worker completed the later file's body during the hold.
 After release, the first `fsync` and the later `write` returned. An owner
