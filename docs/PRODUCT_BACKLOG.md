@@ -4723,10 +4723,13 @@ refusal with and without a live owner, unchanged member bytes and live import
 claim, and no disk record. The intact member still reached the live owner.
 Name-only and canonical member attachment are unchanged.
 
-**Taken — snajpagent deeb, live label-agreement regression and owner-owned writes.**
-Stop treating background writes on the genuine mounted members as effects of
-refused requests against detached copies. Preserve the request-input, claim,
-catalog, property, snapshot, data and export assertions.
+**Mirror label-agreement regression separates detached inputs from live media.**
+On Linux the previous test failed when a mounted member changed while the
+owner was still running. The test now compares detached input bytes during
+refusal and compares the genuine member bytes after export. It still checks
+owner and claim identity, the property value, mounted data, snapshot
+inventory and hold count, and export. The revised test passed three
+consecutive runs. No production behavior changed.
 
 **Explicit operator routing checks the selected label's committed-root extent.**
 On Linux, `block attach` previously forwarded a validly checksummed label
@@ -4735,9 +4738,7 @@ selected label now uses the same containment check as read-only Store open.
 The regression verified refusal for an out-of-range extent with and without a
 live owner, and for overflow with a live owner. No member bytes or live claim
 changed, no disk record appeared, and an intact label still reached the owner.
-Offline label administration is unchanged. The separate mirror import
-agreement test failed its live-member fingerprint comparison on both the
-baseline and candidate; it is not counted as passing evidence.
+Offline label administration is unchanged.
 
 **Explicit label admission checks the layout against its declared policy.**
 On Linux, a label with the original capacity and a valid checksum but a
