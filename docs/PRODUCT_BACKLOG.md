@@ -7712,6 +7712,19 @@ pending I/O, unlink the other name, then verify the surviving inode, link
 count, data and sync. This slice does not claim last-link writable orphans,
 rename victims, pending range journals, or the shared manifest layout.
 
+**Open — native alias unlink refuses an otherwise admitted writable FD.**
+After a disconnected install of `tidefs/tidefs@2076d7804`, an `O_RDWR`
+open with no pending writes succeeded on the alias, but `unlinkat` returned
+`EOPNOTSUPP` in all four same-/cross-parent and inline/indexed cases.
+The inode, both names, bytes and raw member digest were unchanged across
+cold opens. With the same Linux 7.3.8 kernel and application probe, ext4
+removed only the alias, kept the original inode at link count one, and
+completed a write and sync on the original descriptor. A read through the
+surviving name returned the new bytes; all four ext4 images passed `e2fsck`.
+This does not cover last-link writable orphans or pending range writes.
+Guest b851 `m3-signed-clean-writer-unlink.kOlcmm` evidence manifest:
+`a096348d36640625e64e93c4a2e44fae6c05a32730bd501314cee6908186bc46`.
+
 **Native `generic/001` correctness restored after cross-directory rename.**
 The Linux 7.3.8 native module from `tidefs/tidefs@4d558cf2e` failed the
 second copy chain with `EUCLEAN` writing `sub/m00.0`; its immediate
