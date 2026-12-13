@@ -30130,9 +30130,17 @@ Evidence: `e24dbbd8a9b0ff49dfac613a682da18c7ee8bf164602dc666116d32ebf35a129`.
 on installed `86ef45722` placed 97.4–98.0% of the extra time against
 OpenZFS after `pwrite` returned. The loop member averaged three flushes
 per overwrite versus one. All eight pairs reopened with exact bytes.
-**Taken — session six:** repeat the split on the integrated two-barrier
-publisher. Check the remaining gap on the same host, not a different
-machine's absolute times. No runtime edits.
+
+**Integrated [two-barrier repeat](../validation/standalone-zvol-read/README.md#repeat-with-two-barriers):**
+on the same guest `47f11c544` averaged two loop flushes per overwrite
+with the same member bytes. Strict and Writeback reached 47% and 50%
+of matched zvol throughput. Even zero caller write time would not close
+the gap at unchanged sync cost. The next [dataset log trial](design/transaction-writeback.md#reserve-a-persistent-intent-log-per-dataset)
+must cover the named volume under a mounted owner. Compare one waiting
+writer across repeated folds and slot reuse. Cut after a durable reply
+before fold and check the whole volume and a previously synced file.
+Charge drain, log reuse and cold replay. Do not elide a selector wait
+based on loop counters or require a second writer to make progress.
 
 **Landed — two barriers for bounded singleton shared publication.**
 The shared Pool publisher writes its existing receipt witness with the

@@ -423,7 +423,7 @@ lists one metric across the four runs. Phase times are means per run.
 | --- | --- | --- | --- | --- |
 | Strict ublk | 181, 180, 170, 177 | 5.92, 6.23, 6.58, 6.41 | 178, 180, 192, 173 | 5333, 5377, 5677, 5477 |
 | Strict zvol | 522, 496, 504, 488 | 2.04, 2.12, 2.14, 2.20 | 89, 93, 112, 98 | 1822, 1918, 1867, 1947 |
-| Writeback ublk | 165, 171, 170, 168 | 6.68, 6.38, 6.51, 6.80 | 208, 178, 183, 185 | 5830, 5644, 5693, 5751 |
+| Writeback ublk | 165, 171, 170, 168 | 6.67, 6.38, 6.51, 6.80 | 208, 178, 183, 185 | 5830, 5644, 5693, 5751 |
 | Writeback zvol | 456, 505, 478, 484 | 2.42, 2.14, 2.27, 2.17 | 109, 98, 106, 102 | 2079, 1877, 1980, 1960 |
 
 Median throughput ratios were 0.357 and 0.352. Median p95 ratios were
@@ -446,3 +446,37 @@ before Pool creation, outside the measured interval.
 | `6de6f387e44b0929c790d5393809600adb818af5c52d20c0677ea1f34350524b` | Strict split |
 | `1c0a0f5b51ea8168673e644c3b634b4be59f4679444f1b6d2fb1c4e4e829c721` | Writeback split |
 | `be185bcc617571e1036c40d2640909d4d4800d6f66a89e8ffa7d3960e4a88748` | Strict unsplit |
+
+### Repeat with two barriers
+
+The installed `47f11c544` build includes `8c39c6c74`. In the [same
+comparison](#where-the-caller-waits) on the same guest, each TideFS batch
+now recorded 384 loop flushes and 960 writes instead of 576 and 1,248.
+Read and write bytes were unchanged on both sides. The matched zvol still
+recorded 192 flushes. The two builds ran separately, not interleaved.
+
+| Profile and carrier | IOPS | p95 (ms) | Write (µs) | Sync (µs) |
+| --- | --- | --- | --- | --- |
+| Strict ublk | 245, 249, 238, 242 | 4.43, 4.27, 4.65, 4.76 | 159, 155, 160, 166 | 3920, 3848, 4044, 3967 |
+| Strict zvol | 555, 503, 500, 527 | 1.91, 2.25, 2.32, 2.05 | 81, 97, 89, 88 | 1717, 1886, 1903, 1804 |
+| Writeback ublk | 245, 236, 251, 252 | 4.88, 4.79, 4.30, 4.27 | 156, 162, 150, 154 | 3925, 4068, 3823, 3809 |
+| Writeback zvol | 493, 499, 499, 513 | 2.30, 2.31, 2.34, 2.20 | 103, 89, 95, 84 | 1921, 1909, 1903, 1859 |
+
+Strict medians were 243 vs 515 IOPS and 4.54 vs 2.15 ms p95 (0.472×
+throughput, 2.11× latency). Writeback reached 248 vs 499 IOPS and
+4.54 vs 2.31 ms (0.497×, 1.97×). The sync interval still accounted for
+96.5–97.4% of the paired gap. Even the shortest TideFS mean sync time
+exceeded the longest zvol mean **total** time across the eight pairs.
+Optimizing only the write call cannot close that gap at unchanged sync cost.
+
+Strict without the split reached 246 vs 520 IOPS and 4.36 vs 2.15 ms
+p95. All 24 arms verified the full volume after reopen. Maximum p95
+deviation reached 11.07%. This does not qualify parity, isolate the effect
+of one commit or test crash recovery.
+
+| SHA-256 | Artifact |
+| --- | --- |
+| `eb7d8e2ab38fa27f0477146233f3b51b99da7bf739e560b463ba72f73f1d9a66` | Installed CLI |
+| `b6cfe852b429ca56bb35e141c719dafaacd27598fdbf99e13751600dd9af15c8` | Strict split |
+| `d9b40cef74b7390afc7805bfbda6950202b368e037e654ad2c80049c9aff46e2` | Writeback split |
+| `2357114f057006f1cba3d70d026579a4e9d2d287f2b8bf3f5d21900f64ce1c9a` | Strict unsplit |
