@@ -37010,6 +37010,12 @@ hold establishes sibling progress, not an uncontended speedup or a power cut.
 | Low-space completion | `5a6f000e1eb68342b93a07d832ed257761187ba841703f3a01bf9b5a6abde480` |
 | Low-space refusal | `0df9815ffb7dcede67f9a2fe363247b77264434e2194dba9268ffcb29de8e253` |
 
+**Taken — detach the deepest single-path standalone FLUSH map (snajpagent).**
+Use the existing pinned walk for one path at root level five. The live
+owner still checks every predecessor record and selects the successor.
+Check sibling progress, corruption refusal and exact reopen; keep the
+deep two-path and mounted cases guarded.
+
 **Standalone ublk FLUSH can read a single path in a five-level map outside
 the Pool lock.** The root and four descendants fill the five-object cap.
 On Linux, a sibling wrote and synced during the held bottom-node read;
