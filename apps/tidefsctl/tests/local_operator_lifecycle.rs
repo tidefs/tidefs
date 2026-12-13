@@ -706,6 +706,39 @@ fn offline_snapshot_list_reads_exported_members_without_activation() {
 }
 
 #[test]
+#[ignore = "requires /dev/fuse, mount and unmount permissions, and writable TideFS runtime directories"]
+fn live_strategy_refusal_does_not_leave_a_partial_flag_change() {
+    let work = tempfile::tempdir().unwrap();
+    let mut pool = Pool::new(work.path(), "filesys-live-strategy");
+    File::options().write(true).open(&pool.member).unwrap().set_len(64 << 20).unwrap();
+    assert_eq!(json(pool.create().arg("--no-mount"))["state"], "EXPORTED");
+    pool.mount_again(&[]);
+    let strategy = |options: &[&str]| {
+        ctl().args(["filesystem", "set-strategy", &pool.name]).args(options).output().unwrap()
+    };
+    let feature = "org.tidefs:posix_acl";
+    let absent = "org.tidefs:snapshot_v2";
+    let before = success(strategy(&["--list"]));
+    let refused = strategy(&["--enable", feature, "--disable", absent]);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("failed to disable"));
+    assert_eq!(success(strategy(&["--list"])), before);
+
+    // Persist a different edit through the live owner; it must not carry the
+    // rejected candidate from the first request into the reopened flag set.
+    let accepted = "org.tidefs:xattr_support";
+    success(strategy(&["--enable", accepted]));
+    let live = success(strategy(&["--list"]));
+    assert!(String::from_utf8_lossy(&live).contains(accepted));
+    assert!(!String::from_utf8_lossy(&live).contains(feature));
+    pool.export();
+    let cold = success(ctl().args(["filesystem", "set-strategy", &pool.name, "--list", "--devices"])
+        .arg(&pool.member).output().unwrap());
+    assert_eq!(cold, live);
+}
+
+#[test]
 fn offline_strategy_without_an_edit_never_opens_writable() {
     let work = tempfile::tempdir().unwrap();
     let pool = Pool::new(work.path(), "filesys-strategy-no-op");
